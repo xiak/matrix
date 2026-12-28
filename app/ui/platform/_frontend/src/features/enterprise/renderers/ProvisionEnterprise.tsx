@@ -49,7 +49,7 @@ export function ProvisionEnterprise({ enterprise }: { enterprise?: Enterprise })
   useAccessDraft({ dirty, busy: command.busy, title: t("leave"), description: t("discard"), form });
 
   const heading = <ContentPage.Heading title={title} scrollKey={created ? "provisioned" : "provision"}
-    back={{ label: t(enterprise ? "viewCompany" : "returnList"), parentLabel: t(enterprise ? "details" : "list"),
+    back={{ label: t(enterprise ? "returnDetails" : "returnList"),
       disabled: command.busy, onClick: () => navigation.navigate(back, { replace: !!created }) }} />;
   if (created) return <>{heading}<ProvisionResult result={created} tenantId={draft.tenantId.trim()}
     administrator={enterprise ? undefined : draft.adminLogin.trim()} /></>;

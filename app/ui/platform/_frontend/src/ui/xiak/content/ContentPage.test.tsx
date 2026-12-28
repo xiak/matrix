@@ -40,7 +40,7 @@ describe("ContentPage context heading", () => {
   it("names the real return destination independently of the module and keeps it current after a refresh", async () => {
     const user = userEvent.setup();
     const original = vi.fn(), current = vi.fn(), refresh = vi.fn();
-    const page = (onClick: () => void, pending = false) => <ContentPage parentLabel="DevOps" pending={pending}>
+    const page = (onClick: () => void, pending = false) => <ContentPage pending={pending}>
       <ContentPage.Header title="DevOps" moduleTitle="DevOps" />
       <ContentPage.Body>
         <ContentPage.Heading title="Repositories" focus
@@ -161,7 +161,7 @@ describe("ContentPage context heading", () => {
       const [value, setValue] = useState("");
       return <><ContentPage.Heading title="Create user" back={{ label: "Back", onClick: () => back(value) }} /><input aria-label="Draft name" value={value} onChange={event => setValue(event.target.value)} /></>;
     }
-    render(<ContentPage parentLabel="Users"><Profiler id="header" onRender={headerRendered}><ContentPage.Header title="Create user" /></Profiler><ContentPage.Body><Draft /></ContentPage.Body></ContentPage>);
+    render(<ContentPage><Profiler id="header" onRender={headerRendered}><ContentPage.Header title="Create user" /></Profiler><ContentPage.Body><Draft /></ContentPage.Body></ContentPage>);
     const commits = headerRendered.mock.calls.length;
     await user.type(screen.getByRole("textbox"), "latest draft");
     expect(headerRendered).toHaveBeenCalledTimes(commits);
@@ -414,7 +414,7 @@ describe("ContentPage context heading", () => {
 
   it("hides outgoing actions while pending and restores them on cancellation; cleans up on exit", () => {
     const action = vi.fn();
-    const page = (pending: boolean, detail: boolean) => <ContentPage parentLabel="Users" pending={pending}>
+    const page = (pending: boolean, detail: boolean) => <ContentPage pending={pending}>
       <ContentPage.Header title="Users" />
       <ContentPage.Body pending={pending} transitionKey="users">
         {detail ? <ContentPage.Heading title="admin" back={{ label: "Back to users", onClick: action }} actions={<button>Edit user</button>} focus /> : <p>User list</p>}
@@ -426,7 +426,7 @@ describe("ContentPage context heading", () => {
     expect(screen.getAllByRole("heading")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Edit user" })).toBeNull();
     view.rerender(page(false, true));
-    expect(screen.getByRole("button", { name: "Back to users" }).textContent).toBe("Users");
+    expect(screen.getByRole("button", { name: "Back to users" }).textContent).toBe("Back to users");
     view.rerender(page(false, false));
     expect(screen.getByRole("heading", { name: "Users" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit user" })).toBeNull();
@@ -435,10 +435,10 @@ describe("ContentPage context heading", () => {
 
   it("keeps a single title element from the destination's loading state through late feature registration", () => {
     const back = vi.fn();
-    const page = (pending: boolean, ready: boolean) => <ContentPage pending={pending} parentLabel="Policies">
-      <ContentPage.Header title="Create policy" back={{ label: "Back to policies", parentLabel: "Policies", onClick: back }} />
+    const page = (pending: boolean, ready: boolean) => <ContentPage pending={pending}>
+      <ContentPage.Header title="Create policy" back={{ label: "Back to policies", onClick: back }} />
       <ContentPage.Body pending={pending} transitionKey="create-policy">
-        {ready ? <ContentPage.Heading title="Create policy" back={{ label: "Back to policies", parentLabel: "Policies", onClick: back }} actions={<button>Inspect draft</button>} /> : <p>Loading policy data</p>}
+        {ready ? <ContentPage.Heading title="Create policy" back={{ label: "Back to policies", onClick: back }} actions={<button>Inspect draft</button>} /> : <p>Loading policy data</p>}
       </ContentPage.Body>
     </ContentPage>;
     const view = render(page(true, false));
@@ -455,8 +455,8 @@ describe("ContentPage context heading", () => {
 
   it("changes route identity immediately, masks outgoing actions and restores context on cancellation", () => {
     const oldBack = vi.fn(), nextBack = vi.fn();
-    const page = (pending: boolean, detail: boolean) => <ContentPage pending={pending} parentLabel="Users">
-      <ContentPage.Header title={pending ? "Create policy" : "Users"} back={pending ? { label: "Back to policies", parentLabel: "Policies", onClick: nextBack } : undefined} />
+    const page = (pending: boolean, detail: boolean) => <ContentPage pending={pending}>
+      <ContentPage.Header title={pending ? "Create policy" : "Users"} back={pending ? { label: "Back to policies", onClick: nextBack } : undefined} />
       <ContentPage.Body pending={pending} transitionKey="users">
         {detail ? <ContentPage.Heading title="admin" back={{ label: "Back to users", onClick: oldBack }} actions={<button>Edit user</button>} /> : <p>User list</p>}
       </ContentPage.Body>
@@ -479,8 +479,8 @@ describe("ContentPage context heading", () => {
   });
 
   it("switches heading identity immediately even when regional loading has no placeholders yet", () => {
-    const page = (pending: boolean) => <ContentPage pending={pending} parentLabel="Users">
-      <ContentPage.Header title="Policies" back={{ label: "Back to policies", parentLabel: "Policies", onClick() {} }} />
+    const page = (pending: boolean) => <ContentPage pending={pending}>
+      <ContentPage.Header title="Policies" back={{ label: "Back to policies", onClick() {} }} />
       <ContentPage.Body pending={pending} transitionKey="users">
         <ContentPage.Heading title="admin" back={{ label: "Back to users", onClick() {} }} actions={<button>Edit user</button>} />
       </ContentPage.Body>

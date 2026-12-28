@@ -168,7 +168,7 @@ export function LiveRoleCreationWizard({ client, scene, onBack, onDone }: {
   const steps = ["trust", "details", "review"] as const;
   const currentStep = steps[step] ?? "trust";
   return <div className={styles.root}>
-    <ContentPage.Heading title={w("createRole")} scrollKey="create-live-role" back={{ label: t("back"), parentLabel: w("roles"), disabled: busy, onClick: cancel }} />
+    <ContentPage.Heading title={w("createRole")} scrollKey="create-live-role" back={{ label: t("back"), disabled: busy, onClick: cancel }} />
     <Wizard label={w("createRole")} steps={steps.map((key) => ({ id: key, label: t(`liveSteps.${key}`) }))} currentStep={step}
       onStepChange={(next) => { if (!uncertain) { setValidationError(null); setLiveError(null); setStep(next); } }} completed={created} busy={busy}
       formRef={form} onSubmit={submit} title={created ? t("created") : t(`liveSteps.${currentStep}`)}

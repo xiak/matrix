@@ -45,7 +45,7 @@
   place-items: center;
   padding: var(--xiak-space-24);
 }
-.shellBase[data-prerender][data-optional-back]:not([data-show-back]) .pageHeader :is(button:has(+ svg + h1), svg:has(+ h1)) { display: none; }
+.shellBase[data-prerender][data-optional-back]:not([data-show-back]) .pageHeader button:has(> [data-page-parent]) { display: none; }
 .shellBase[data-console-pending][data-single] .rail,
 .shellBase[data-console-pending][data-rail-only] :is(.contextMenu, .mobileMenuButton) { display: none; }
 .shellBase[data-console-pending] .mobileMenuButton {
@@ -73,8 +73,6 @@
 .shellBase[data-rail-only] .workspaceBody > div { height: 100%; }
 .shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-comfortable); scrollbar-gutter: auto; }
 .shellBase[data-rail-only] .rail :is(a,button) > svg { width: 20px; height: 20px; }
-.shellBase[data-rail-only] .pageHeader :is(button:has(+ svg + h1) span, svg:has(+ h1)) { display: none; }
-.shellBase[data-rail-only] .pageHeader button:has(+ svg + h1) { width: 30px; padding: 0; }
 @container matrix-control-shell (max-width: 38.75rem) {
   .shellBase[data-rail-only] .sider { display: none; }
   .shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-tight); gap: var(--xiak-spacing-narrow); }

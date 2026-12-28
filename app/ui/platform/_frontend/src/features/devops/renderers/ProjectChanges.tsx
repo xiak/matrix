@@ -2,8 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
-import { Alert, Button, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
+import { GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
+import { Alert, Button, ContentPage, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
 import { SupplyChainDialog } from "./SupplyChain";
 import { ChangeTimingDialog } from "./ChangeTiming";
 import { useProjectRead } from "./useProjectRead";
@@ -88,9 +88,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const filtered = Boolean(q || pipelineId || status);
   return <section className={styles.project} data-project-changes={project} aria-label={t("title")}>
     <div className={styles.projectHeading}>
-      <Button variant="ghost" onClick={onBack} data-action="back" aria-label={t("back")} title={t("back")}>
-        <ArrowLeft aria-hidden /><span>{t("back")}</span>
-      </Button>
+      <ContentPage.ReturnLink action="back" label={t("back")} onClick={onBack} />
       <h2>{t("title")}</h2>
       <NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
         onChange={(e) => visit(projectChanges(e.currentTarget.value), true)}>

@@ -121,7 +121,7 @@ export function LivePolicyCreationWizard(props: {
   const complete = previewComplete || createdId !== null;
   const leave = () => { if (complete) onBack(); else requestLeave(onBack); };
   return <>
-    <ContentPage.Heading title={title} scrollKey="create-policy" back={{ label: w("back"), parentLabel: w("policies"), disabled: busy, onClick: leave }} />
+    <ContentPage.Heading title={title} scrollKey="create-policy" back={{ label: w("back"), disabled: busy, onClick: leave }} />
     <Wizard label={title} steps={steps} currentStep={review ? 1 : 0} onStepChange={edit}
       title={createdId ? t("created", { id: createdId }) : previewComplete ? t("previewCompleteTitle") : t(review ? "reviewTitle" : "editTitle")}
       formRef={form} busy={busy} completed={complete}

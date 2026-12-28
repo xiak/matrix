@@ -107,7 +107,7 @@ export function UserAssociationWorkflow({ user, workspace, kind, onBack }: {
   }
 
   return <div className={styles.associationWorkflow}>
-    <ContentPage.Heading title={title} scrollKey={`user-associations:${user.id}:${kind}`} back={{ label: t("back"), parentLabel: user.loginName, disabled: busy, onClick: leave }} />
+    <ContentPage.Heading title={title} scrollKey={`user-associations:${user.id}:${kind}`} back={{ label: t("back"), disabled: busy, onClick: leave }} />
     <Wizard
       label={`${title} · ${user.loginName}`}
       steps={[{ id: "select", label: p("selectAssociations") }, { id: "review", label: p("reviewAssociations") }]}

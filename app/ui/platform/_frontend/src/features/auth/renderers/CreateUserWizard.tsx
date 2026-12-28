@@ -69,11 +69,11 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
   }
   function cancel() { requestLeave(() => { setPassword(""); creation?.finish(); onBack(); }); }
   if (!workspace && !creation) return <div className={styles.wizard}>
-    <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user-unavailable" back={{ label: t("backUsers"), parentLabel: a("usersTitle"), disabled: busy, onClick: cancel }} />
+    <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user-unavailable" back={{ label: t("backUsers"), disabled: busy, onClick: cancel }} />
     <EmptyState title={t("livePendingTitle")} description={t("livePendingHint")} action={<Button variant="secondary" onClick={cancel}>{t("backUsers")}</Button>} />
   </div>;
   if (!preview && (liveState?.phase === "unknown" || liveState?.phase === "submitting")) return <div className={styles.wizard}>
-    <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user-result" back={{ label: t("backUsers"), parentLabel: a("usersTitle"), disabled: busy, onClick: cancel }} />
+    <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user-result" back={{ label: t("backUsers"), disabled: busy, onClick: cancel }} />
     <Wizard label={a("createUserTitle")} steps={steps.map((item) => ({ id: item, label: t(`steps.${item}`) }))} currentStep={steps.length - 1} busy={busy}
       formRef={form} onSubmit={(event) => event.preventDefault()}
       title={t(liveState.phase === "unknown" ? "liveUnknownTitle" : "liveSubmitting")} description={t("secureFooter")}
@@ -127,7 +127,7 @@ export function CreateUserWizard({ onBack }: { onBack(): void }) {
   const errorFor = (field: keyof Errors) => errors[field] ? `${id}-${field}-error` : undefined;
   const updateProfile = (next: Partial<PreviewUserProfile>) => setProfile((previous) => ({ ...previous, ...next }));
   return <div className={styles.wizard}>
-    <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user" back={{ label: t("backUsers"), parentLabel: a("usersTitle"), disabled: busy, onClick: cancel }} />
+    <ContentPage.Heading title={a("createUserTitle")} scrollKey="create-user" back={{ label: t("backUsers"), disabled: busy, onClick: cancel }} />
     <Wizard label={a("createUserTitle")} steps={steps.map((item) => ({ id: item, label: t(`steps.${item}`) }))} currentStep={step} onStepChange={changeStep} busy={busy} completed={complete}
       title={complete ? t("created") : t(`steps.${current}`)} description={complete ? t("createdHint", { name: liveState?.phase === "applied" ? liveState.user.loginName : login.trim() }) : !preview && current === "permissions" ? t("liveBoundaryStep") : t(`hints.${current}`)} progressLabel={complete ? undefined : t("stepCount", { current: step + 1, total: steps.length })}
       formRef={form} onSubmit={submit} hint={<><ShieldCheck aria-hidden="true" />{t(preview ? "previewFooter" : "secureFooter")}</>}

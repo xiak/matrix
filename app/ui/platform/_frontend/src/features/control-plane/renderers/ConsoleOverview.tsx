@@ -196,7 +196,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
     inventoryDenied={inventoryDenied} inventoryError={inventoryError} inventoryMessage={inventoryMessage} tools={tools} />;
   if (detail) return <>
     <ContentPage.Heading title={detail.label} scrollKey="product-detail"
-      back={{ label: t("returnProducts", { name: catalogTitle }), parentLabel: catalogTitle, onClick: () => navigation.navigate(listHref) }} />
+      back={{ label: t("returnProducts", { name: catalogTitle }), onClick: () => navigation.navigate(listHref) }} />
     <Card.Facts layout="summary">
       <div><dt>{t("product")}</dt><dd>{detail.id}</dd></div>
       <div><dt>{t("version")}</dt><dd>{detail.version}</dd></div>

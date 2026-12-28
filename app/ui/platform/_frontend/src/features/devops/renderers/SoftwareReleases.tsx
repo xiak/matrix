@@ -73,8 +73,7 @@ export default function SoftwareReleases(props: Props) {
   const list = !selection || denied;
   return <section ref={top} className={styles.workspace} data-software-releases={project.id} aria-label={t("heading")} tabIndex={-1}>
     <ContentPage.Heading title={t(list ? "heading" : "details")} scrollKey={list ? "release-directory" : "release-record"}
-      back={{ action: "back", label: t(!list ? "heading" : props.source ? "changes" : "back"),
-        parentLabel: !list ? t("heading") : props.source ? t("changes") : "DevOps", disabled: busy,
+      back={{ action: "back", label: t(!list ? "returnList" : props.source ? "changes" : "back"), disabled: busy,
         onClick: () => list ? onBack() : select(undefined) }}
       refresh={pipeline && list ? { action: "refresh-releases", label: t("refresh"), onClick: () => { deny(false); refresh(revision + 1); } } : undefined}
       actions={pipeline && list && !denied && !salesClosed && <Button data-action="new-release" size="small" aria-haspopup="dialog" onClick={() => pick(true)}>
