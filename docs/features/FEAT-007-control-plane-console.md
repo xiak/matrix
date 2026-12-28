@@ -328,10 +328,16 @@ button can become disabled and force layout. Only the visible result enters
 the document, keyboard order and accessibility tree. Leaving a page closes
 its details. Selection resets on page size, page and filter changes. A new
 scene, scope, cursor or failed read cannot reuse the retained body. Search
-on the ten-row page remains synchronous. Larger searches and clears keep
-the interruptible result update. Selection and batch actions are disabled
-on visible stale results. Detached rows retain their permission state without
-toggling every checkbox during the pending input.
+on the ten-row page remains synchronous. When the complete first page is
+already mounted, a search replaces that page directly. This avoids changing
+the disabled state of every checkbox just before its row leaves the table.
+When a different result is still waiting for the next frame, its visible
+stale rows and batch actions remain disabled. A newer search supersedes the
+pending update. Detached rows retain the authority of their own snapshot.
+
+The browser checks the first and last row groups together. At 10 and 50 rows, the table keeps a divider between groups and omits the final
+divider. Dismissing the size picker leaves the visible row count unchanged.
+A cursor-backed directory only uses its authorized window.
 
 #### Directory performance budget
 
