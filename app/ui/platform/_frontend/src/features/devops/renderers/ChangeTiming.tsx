@@ -24,6 +24,21 @@ function TimeRange({ startedAt, completedAt }: Pick<ChangeTiming, "startedAt" | 
   </div>;
 }
 
+const resultTones = { PASSED: "success", FAILED: "danger", CANCELLED: "warning", NOT_RUN: "neutral" } as const;
+
+function VerificationResults({ task }: { task: ChangeTiming["tasks"][number] }) {
+  const t = useTranslations("ChangeTiming");
+  const name = useTranslations("TaskMarket.names");
+  const receipt = task.verification;
+  if (!receipt) return <p>{t(task.completedAt ? "missingSteps" : "pendingSteps")}</p>;
+  return <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt.conclusion}>
+    {receipt.steps.map(step => <div className={styles.line} key={step.kind} data-check-step={step.kind} data-result={step.conclusion}>
+      <dt>{name(step.kind)}</dt>
+      <dd><Badge status={resultTones[step.conclusion]}>{t(`result.${step.conclusion}`)}</Badge></dd>
+    </div>)}
+  </dl>;
+}
+
 function Summary({ timing }: { timing: ChangeTiming }) {
   const t = useTranslations("ChangeTiming");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
@@ -57,6 +72,7 @@ function Summary({ timing }: { timing: ChangeTiming }) {
             </span>
           </summary>
           <TimeRange {...task} />
+          {task.stage === "VERIFY" && <VerificationResults task={task} />}
           {task.reclaimed && <p>{t("recovery")}</p>}
         </details>
       </li>)}</ol>

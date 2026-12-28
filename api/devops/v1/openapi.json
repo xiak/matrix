@@ -497,6 +497,11 @@
           ]
         },
         "description": "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay.",
+        "if": {
+          "required": [
+            "verification"
+          ]
+        },
         "properties": {
           "attempt": {
             "maximum": 100,
@@ -524,6 +529,9 @@
           },
           "startedAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/CheckVerification"
           }
         },
         "required": [
@@ -531,6 +539,97 @@
           "reclaimed",
           "stage",
           "startedAt"
+        ],
+        "then": {
+          "properties": {
+            "stage": {
+              "const": "VERIFY"
+            }
+          },
+          "required": [
+            "completedAt"
+          ]
+        },
+        "type": "object"
+      },
+      "CheckVerification": {
+        "description": "Recorded verification outcomes for this completed command. NOT_RUN requires an explicit receipt. No per-step duration is inferred.",
+        "enum": [
+          {
+            "conclusion": "PASSED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "NOT_RUN",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ]
+          },
+          {
+            "conclusion": "CANCELLED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "CANCELLED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ]
+          },
+          {
+            "conclusion": "CANCELLED",
+            "steps": [
+              {
+                "conclusion": "CANCELLED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "NOT_RUN",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ]
+          }
         ],
         "type": "object"
       },

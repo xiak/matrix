@@ -2249,6 +2249,17 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 				t.Fatal("revoking claim revoked receipt")
 			}
 		})
+		// Inspect through the tenant route after the second runner has
+		// confirmed cancellation and replayed its own receipt.
+		timingPath := api + "/v1/projects/" + string(g.run.ProjectID) + "/changes/" + string(g.run.ID) + "/timing?pipelineId=" + string(g.run.PipelineID)
+		raw := call(http.MethodGet, timingPath, actor, nil, http.StatusOK)
+		var check domain.CheckTiming
+		if err := json.Unmarshal(raw, &check); err != nil || check.CheckState != devopsv1.PipelineRunCancelled ||
+			check.RunID != g.run.ID || check.InputDigest != g.run.InputDigest || bytes.Contains(raw, []byte("runnerProof")) ||
+			bytes.Contains(raw, []byte("executorId")) || bytes.Contains(raw, []byte("commandId")) {
+			t.Fatal("unexpected check evidence after signed takeover")
+		}
+		assertVerificationResult(t, check, "CANCELLED", "CANCELLED", "NOT_RUN")
 		finishRoute(actor)
 		return
 	}

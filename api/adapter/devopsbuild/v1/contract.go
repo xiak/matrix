@@ -235,7 +235,7 @@ func ValidateReceiptShape(value Receipt) error {
 	}
 	if value.ExecutorProfile != devopsv1.ExecutorMatrixNativeIsolatedV1 ||
 		value.ToolchainImageDigest != devopsv1.Go126OfflineToolchainImageDigest ||
-		!validConclusions(value.Conclusion, value.Steps) {
+		!devopsv1.ValidFixedStepResults(string(value.Conclusion), string(value.Steps[0].Conclusion), string(value.Steps[1].Conclusion)) {
 		problems = append(problems, errors.New("build receipt execution evidence is invalid"))
 	}
 	if value.RunnerProof != (RunnerProof{}) && !value.RunnerProof.verifies(value) {
@@ -470,23 +470,6 @@ func writeAll(destination io.Writer, content []byte) error {
 func fixedSteps() [2]devopsv1.VerificationStep {
 	steps := devopsv1.FixedVerificationSteps()
 	return [2]devopsv1.VerificationStep{steps[0], steps[1]}
-}
-
-func validConclusions(conclusion Conclusion, steps [2]StepReceipt) bool {
-	left := steps[0].Conclusion
-	right := steps[1].Conclusion
-	switch conclusion {
-	case ConclusionPassed:
-		return left == StepConclusionPassed && right == StepConclusionPassed
-	case ConclusionFailed:
-		return (left == StepConclusionFailed && right == StepConclusionNotRun) ||
-			(left == StepConclusionPassed && right == StepConclusionFailed)
-	case ConclusionCancelled:
-		return (left == StepConclusionCancelled && right == StepConclusionNotRun) ||
-			(left == StepConclusionPassed && right == StepConclusionCancelled)
-	default:
-		return false
-	}
 }
 
 func validateCanonicalTime(name string, value time.Time) error {

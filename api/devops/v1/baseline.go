@@ -32,6 +32,20 @@ func FixedVerificationSteps() []VerificationStep {
 	}
 }
 
+// ValidFixedStepResults is shared by the executor receipt and the public
+// step summary. The fixed profile stops on the first unsuccessful step.
+func ValidFixedStepResults(conclusion, test, vet string) bool {
+	switch conclusion {
+	case "PASSED":
+		return test == "PASSED" && vet == "PASSED"
+	case "FAILED", "CANCELLED":
+		return (test == conclusion && vet == "NOT_RUN") ||
+			(test == "PASSED" && vet == conclusion)
+	default:
+		return false
+	}
+}
+
 func FixedVerificationLimits() VerificationLimits {
 	return VerificationLimits{
 		StepTimeoutSeconds: FixedStepTimeoutSeconds,

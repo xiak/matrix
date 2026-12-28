@@ -244,7 +244,7 @@
     "STOPPED": "已停止"
   },
   "ChangeTiming": {
-    "title": "检查耗时",
+    "title": "检查耗时与结果",
     "close": "关闭检查耗时",
     "refresh": "刷新检查耗时",
     "loading": "正在读取检查耗时…",
@@ -263,6 +263,15 @@
     "recovery": "同一次任务被重新领取，耗时从首次领取算起，包含等待和恢复时间。",
     "unfinished": "未记录结束时间",
     "scope": "从领取到回执的时间包含等待，不能直接用作执行器的运行时间。",
+    "steps": "核验步骤",
+    "missingSteps": "本次核验没有步骤回执。",
+    "pendingSteps": "尚未收到步骤回执。",
+    "result": {
+      "PASSED": "通过",
+      "FAILED": "失败",
+      "CANCELLED": "已取消",
+      "NOT_RUN": "未执行"
+    },
     "coverage": {
       "COMPLETE": "记录完整",
       "PARTIAL": "记录不完整",

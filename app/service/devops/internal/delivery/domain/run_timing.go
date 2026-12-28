@@ -8,14 +8,34 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
+// CheckVerification contains only the public step outcomes for one settled
+// command. Failed reporting cannot change these outcomes.
+type CheckVerification struct {
+	Conclusion string      `json:"conclusion"`
+	Steps      []CheckStep `json:"steps"`
+}
+
+type CheckStep struct {
+	devops.VerificationStep
+	Conclusion string `json:"conclusion"`
+}
+
+func (v CheckVerification) valid() bool {
+	steps := devops.FixedVerificationSteps()
+	return len(v.Steps) == 2 && len(steps) == 2 &&
+		v.Steps[0].VerificationStep == steps[0] && v.Steps[1].VerificationStep == steps[1] &&
+		devops.ValidFixedStepResults(v.Conclusion, v.Steps[0].Conclusion, v.Steps[1].Conclusion)
+}
+
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
-	Stage       devops.PipelineRunStage `json:"stage"`
-	Attempt     int                     `json:"attempt"`
-	StartedAt   time.Time               `json:"startedAt"`
-	CompletedAt *time.Time              `json:"completedAt,omitempty"`
-	Reclaimed   bool                    `json:"reclaimed"`
+	Stage        devops.PipelineRunStage `json:"stage"`
+	Attempt      int                     `json:"attempt"`
+	StartedAt    time.Time               `json:"startedAt"`
+	CompletedAt  *time.Time              `json:"completedAt,omitempty"`
+	Reclaimed    bool                    `json:"reclaimed"`
+	Verification *CheckVerification      `json:"verification,omitempty"`
 }
 
 type CheckTaskTiming struct {
@@ -76,6 +96,14 @@ func MeasureCheck(run devops.PipelineRun, windows []CheckTaskWindow) (CheckTimin
 			(next == stage && window.Attempt <= attempt) || window.StartedAt.Before(end) ||
 			(out.CompletedAt != nil && window.StartedAt.After(*out.CompletedAt)) {
 			return CheckTiming{}, errCheckClock
+		}
+		if v := window.Verification; v != nil {
+			if window.Stage != devops.PipelineRunStageVerify || window.CompletedAt == nil ||
+				(i+1 < len(windows) && windows[i+1].Stage == window.Stage) ||
+				(run.Status.State == devops.PipelineRunSucceeded && v.Conclusion != "PASSED") ||
+				(i+1 < len(windows) && v.Conclusion == "CANCELLED") || !v.valid() {
+				return CheckTiming{}, errCheckClock
+			}
 		}
 		sinceStart, ok := checkInterval(out.StartedAt, window.StartedAt)
 		if !ok {

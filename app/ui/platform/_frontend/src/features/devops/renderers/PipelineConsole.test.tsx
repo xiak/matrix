@@ -4205,12 +4205,19 @@ const finished = "2026-12-20T01:02:05.000001Z";
 const timed = { ...archive, flow: { ...archive.flow, completedAt: finished } };
 const verify = { stage: "VERIFY", attempt: 1, startedAt: "2026-12-20T01:02:04Z", completedAt: "2026-12-20T01:02:04.850Z",
   elapsedUs: 850000, reclaimed: false };
+function stepResult(conclusion: string, test: string, vet: string) {
+  return { conclusion, steps: [
+    { ordinal: 1, kind: "GO_TEST", conclusion: test },
+    { ordinal: 2, kind: "GO_VET", conclusion: vet }
+  ] };
+}
+const passedSteps = stepResult("PASSED", "PASSED", "PASSED");
 const timing = {
   scope: archive.scope, projectId: "sales", pipelineId: "orders", inputDigest: digest, runId, checkState: "SUCCEEDED",
   startedAt: observedAt, completedAt: finished, elapsedUs: 2000001, firstClaimUs: 100000, taskUs: 1750000, gapUs: 150001,
   coverage: "COMPLETE", tasks: [
     { stage: "FETCH", attempt: 1, startedAt: "2026-12-20T01:02:03.1Z", completedAt: verify.startedAt, elapsedUs: 900000, reclaimed: false },
-    verify, { stage: "REPORT", attempt: 1, startedAt: finished, completedAt: finished, elapsedUs: 0, reclaimed: false }
+    { ...verify, verification: passedSteps }, { stage: "REPORT", attempt: 1, startedAt: finished, completedAt: finished, elapsedUs: 0, reclaimed: false }
   ]
 };
 const noTasks = { ...timing, coverage: "MISSING", tasks: [], firstClaimUs: undefined, taskUs: undefined, gapUs: undefined };
@@ -4228,6 +4235,11 @@ it("only reads MR timing on demand, preserving exact microseconds and changing c
   expect(count()).toBe(1);
   expect(panel("COMPLETE")!.textContent).toContain("2.000001 s");
   expect(panel("COMPLETE")!.textContent).toContain("150.001 ms");
+  const verification = panel("COMPLETE")!.querySelector<HTMLElement>("[data-timing-stage=VERIFY]")!;
+  fireEvent.click(verification.querySelector("summary")!);
+  expect(verification.querySelector('[data-check-step=GO_TEST][data-result=PASSED]')?.textContent).toMatch(/Go /);
+  expect(verification.querySelector('[data-check-step=GO_VET][data-result=PASSED]')?.textContent).toMatch(/通过|Passed/);
+  expect(count()).toBe(1);
   expect(document.querySelector('[data-timing-stage=REPORT][data-attempt="1"]')?.textContent).toContain("0 µs");
   value = { ...noTasks, coverage: "PARTIAL", tasks: [{ ...verify, reclaimed: true }] };
   fireEvent.click(chainButton("refresh-timing")!);
@@ -4235,6 +4247,8 @@ it("only reads MR timing on demand, preserving exact microseconds and changing c
   await waitFor(() => expect(panel("PARTIAL")).toBeTruthy());
   expect(panel("PARTIAL")!.textContent).toMatch(/已接管|Reclaimed/);
   expect(panel("PARTIAL")!.textContent).not.toContain("150.001 ms");
+  expect(panel("PARTIAL")!.querySelector("[data-check-step]")).toBeNull();
+  expect(panel("PARTIAL")!.textContent).toMatch(/本次核验没有步骤回执|No step receipt/);
   value = noTasks;
   fireEvent.click(chainButton("refresh-timing")!);
   await waitFor(() => expect(panel("MISSING")).toBeTruthy());
@@ -4253,6 +4267,7 @@ it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries th
   expect(reads.mock.calls.some(([url]) => url.includes("/timing"))).toBe(false);
   fireEvent.click(show);
   await waitFor(() => expect(document.querySelector("[data-timing-stage]")).toBeTruthy());
+  expect(document.querySelector("[data-check-step=GO_VET]")).toBeTruthy();
   denied = true;
   fireEvent.click(chainButton("refresh-timing")!);
   await screen.findByRole("alert");
@@ -4268,6 +4283,7 @@ it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries th
       await waitFor(() => expect(selectedRun()).toBe(runId));
     }
   }
+  expect(document.querySelector("[data-check-step]")).toBeNull();
   expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(2);
 });
 
@@ -4283,10 +4299,29 @@ it("supports open checks with no artifact, never estimating a running task or fe
   fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
   await waitFor(() => expect(document.querySelector("[data-coverage=OPEN]")).toBeTruthy());
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/未记录结束时间|End time missing/);
+  expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/尚未收到步骤回执|Waiting for the step receipt/);
+  expect(document.querySelector("[data-check-step]")).toBeNull();
   expect(chainButton("supply-chain")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /关闭检查耗时|Close check timing/ }));
   expect(selectedRun()).toBe(runId);
   expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
+});
+
+it("accepts a recorded cancellation on either step and rejects a receipt on the wrong attempt", async () => {
+  const terminal = { ...timed, flow: { ...timed.flow, checkState: "CANCELLED" } };
+  const check = { ...noTasks, coverage: "PARTIAL", checkState: "CANCELLED" };
+  const read = async (tasks: unknown[]) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...check, tasks })));
+    return changeTiming({ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }, "browser",
+      terminal as Parameters<typeof changeTiming>[2], new AbortController().signal);
+  };
+  const verification = stepResult("CANCELLED", "CANCELLED", "NOT_RUN");
+  const task = { ...verify, reclaimed: true, verification };
+  await expect(read([task])).resolves.toMatchObject({ tasks: [task] });
+  const vetCancelled = { ...verify, verification: stepResult("CANCELLED", "PASSED", "CANCELLED") };
+  await expect(read([vetCancelled])).resolves.toMatchObject({ tasks: [vetCancelled] });
+  for (const next of [[task, timing.tasks[2]], [task, { ...verify, attempt: 2, startedAt: finished, completedAt: finished, elapsedUs: 0 }],
+    [{ ...task, stage: "FETCH" }], [{ ...task, stage: "REPORT" }]]) await expect(read(next)).rejects.toThrow();
 });
 
 it("binds combined and installed timing reads to the exact check and validates task order and breakdown", async () => {
@@ -4299,6 +4334,14 @@ it("binds combined and installed timing reads to the exact check and validates t
     return response;
   };
   await expect(read(timing)).resolves.toEqual(timing);
+  const [first, second] = passedSteps.steps;
+  for (const verification of [null, {}, { ...passedSteps, steps: [first] }, { ...passedSteps, steps: [second, first] },
+    { ...passedSteps, steps: [first, { ...second, ordinal: 1 }] }, { ...passedSteps, steps: [first, { ...second, kind: "BUILD" }] },
+    { ...passedSteps, steps: [first, second, first] }, stepResult("PASSED", "FAILED", "NOT_RUN"),
+    stepResult("PASSED", "PASSED", "FAILED"), stepResult("FAILED", "PASSED", "FAILED"),
+    stepResult("FAILED", "FAILED", "PASSED"), stepResult("CANCELLED", "CANCELLED", "NOT_RUN")]) {
+    await expect(read({ ...timing, tasks: [timing.tasks[0], { ...verify, verification }, timing.tasks[2]] })).rejects.toThrow();
+  }
   for (const mismatch of [{ scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "returns" }, { runId: replayId },
     { inputDigest: sourceDigest }, { checkState: "FAILED" }, { startedAt: "2026-12-20T01:02:03.000001Z" },
     { completedAt: "2026-12-20T01:02:05.000002Z" }]) {

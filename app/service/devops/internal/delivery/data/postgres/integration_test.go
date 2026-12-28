@@ -680,9 +680,17 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(e)
 			}
 			stamp := time.Now().UTC().Truncate(time.Microsecond)
+			routeTemplate := func(action iamv1.Action, seed string) iamv1.ServiceRoleTemplateReference {
+				t.Helper()
+				role, ok := port.WorkloadRole(action)
+				if !ok || role.ResourceKind() != iamv1.ResourceDevOpsDeliveryRoute {
+					t.Fatalf("missing delivery route role for %s", action)
+				}
+				return iamv1.ServiceRoleTemplateReference{ID: role.Template, Version: role.CurrentVersion(), ContentDigest: domain.ContentDigest([]byte(seed))}
+			}
 			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
 				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
-				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 6, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Template: routeTemplate(iamv1.ActionDevOpsRouteHeartbeat, "consent"),
 				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
 			intent := domain.ContentDigest([]byte("authorize path"))
 			initial, e := repository.RouteStatus(ctx, route)
@@ -721,7 +729,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				permission := b
 				permission.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("d", 64))
 				permission.RoleID = "hosting-release"
-				permission.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-release", Version: 2, ContentDigest: domain.ContentDigest([]byte("release"))}
+				permission.Template = routeTemplate(action, "release")
 				pair := mainline.HostingPermit{Binding: permission, Target: "wrb-" + strings.Repeat("e", 64), Scope: &s}
 				for range 2 {
 					if e := repository.PairEffect(ctx, route, action, pair); e != nil {
@@ -767,7 +775,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			h := b
 			h.RoleID = "hosting-observer"
 			h.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
-			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 3, ContentDigest: domain.ContentDigest([]byte("hosting"))}
+			h.Template = routeTemplate(iamv1.ActionDevOpsRouteHostingObserve, "hosting")
 			target := "wrb-" + strings.Repeat("b", 64)
 			other := "wrb-" + strings.Repeat("c", 64)
 			for range 2 {
@@ -2033,7 +2041,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	}
 	assertRunLifecyclePersistenceAndFencing(
 		t, ctx, admin, pool, workerPool, checkReporterPool, sourceFetcher, buildRepository,
-		checkRepository, runController,
+		checkRepository, runController, ledger,
 	)
 	assertTerminalAuditFacts(t, ctx, admin)
 	assertCancellationAuditFacts(t, ctx, admin)
@@ -2134,6 +2142,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			resumed := readCheckTiming(t, ctx, ledger, result)
+			assertVerificationResult(t, resumed, "CANCELLED", "CANCELLED", "NOT_RUN")
 			if resumed.Coverage != "PARTIAL" || len(resumed.Tasks) != 2 || !resumed.Tasks[1].Reclaimed ||
 				resumed.TaskUs != nil || resumed.GapUs != nil || resumed.ElapsedUs == nil ||
 				!reflect.DeepEqual(readCheckTiming(t, ctx, ledger, cancelledQueued.Value), cancelledTiming) {
@@ -2338,6 +2347,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		during := time.Now()
 		measured := readCheckTiming(t, ctx, ledger, r)
+		assertVerificationResult(t, measured, "PASSED", "PASSED", "PASSED")
 		if measured.Coverage != "PARTIAL" || len(measured.Tasks) != 3 || measured.TaskUs != nil || measured.GapUs != nil ||
 			measured.ElapsedUs == nil || *measured.ElapsedUs != r.Status.CompletedAt.Sub(r.CreatedAt).Microseconds() ||
 			measured.FirstClaimUs == nil || *measured.FirstClaimUs != measured.Tasks[0].StartedAt.Sub(r.CreatedAt).Microseconds() {
@@ -2628,6 +2638,25 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 	})
+}
+
+func assertVerificationResult(t *testing.T, timing domain.CheckTiming, outcome, test, vet string) {
+	t.Helper()
+	found := false
+	for _, task := range timing.Tasks {
+		v := task.Verification
+		if v == nil {
+			continue
+		}
+		if found || task.Stage != devopsv1.PipelineRunStageVerify || task.CompletedAt == nil ||
+			v.Conclusion != outcome || len(v.Steps) != 2 || v.Steps[0].Conclusion != test || v.Steps[1].Conclusion != vet {
+			t.Fatalf("wrong or duplicate verification outcome %+v", task)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("missing settled verification outcome", timing.RunID)
+	}
 }
 
 func readCheckTiming(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) domain.CheckTiming {
@@ -3660,6 +3689,7 @@ func assertRunLifecyclePersistenceAndFencing(
 	buildRepository *devopspostgres.BuildExecutionRepository,
 	checkRepository *devopspostgres.CheckReportingRepository,
 	runController *runcontrol.Service,
+	ledger mainline.Ledger,
 ) {
 	t.Helper()
 	if command, found, err := checkRepository.Claim(
@@ -3830,6 +3860,7 @@ func assertRunLifecyclePersistenceAndFencing(
 	}); err != nil {
 		t.Fatalf("advance reconciliation run to report: %v", err)
 	}
+	assertVerificationResult(t, readCheckTiming(t, ctx, ledger, fetch.Run), "FAILED", "PASSED", "FAILED")
 	report = claimExpectedCheckReport(
 		t, ctx, checkRepository, fetch.Run.ID, runlifecycle.ClaimExecute,
 	)
