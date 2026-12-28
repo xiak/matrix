@@ -171,9 +171,15 @@ button.returnLink > svg {
   gap: var(--xiak-space-8);
   padding-bottom: var(--xiak-space-16);
 }
-.directorySearch { min-width: 0; flex: 1 1 11rem; max-width: var(--xiak-directory-search-width, 16rem); }
+/* The field spans the table edge. Only its icon follows the first cell inset. */
+.directorySearch {
+  --xiak-control-padding-inline: var(--xiak-table-cell-padding-inline);
+  min-width: 0;
+  flex: 1 1 11rem;
+  max-width: var(--xiak-directory-search-width, 16rem);
+}
 @container xiak-directory (max-width: 50rem) {
-  .directoryToolbar { padding-inline: var(--xiak-table-edge); }
+  .directorySearch { --xiak-control-padding-inline: var(--xiak-table-edge); }
 }
 @container xiak-directory (max-width: 30rem) {
   .directorySearch { max-width: none; }

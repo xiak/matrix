@@ -397,6 +397,17 @@
   .paginationControls .pageStep:focus-visible { outline: none; }
   .paginationControls .pageStep:focus-visible > svg { outline: .1rem solid var(--xiak-color-button-focus); outline-offset: .05rem; }
 }
+/* In a page directory the last arrow shares the toolbar button's centre,
+   including on touch screens where the hit area is wider than the icon. */
+@container xiak-directory (inline-size) {
+  .footerMain:has(> .pagination .pageStep:last-child) { padding-inline-end: 0; }
+  .paginationControls .pageStep {
+    min-width: var(--xiak-control-height-small);
+    min-height: var(--xiak-control-height-small);
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
 @container xiak-table (max-width: 30rem) {
   .pagination, .paginationControls { gap: var(--xiak-space-8); }
   .pageSize { width: 3.75rem; }
