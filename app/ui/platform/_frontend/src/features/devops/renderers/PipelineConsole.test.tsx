@@ -612,6 +612,27 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
   }
 );
 
+it("reads and removes an installed v1 hosting observer before explicitly consenting to v2", async () => {
+  const current = { ...observer, template: { ...observer.template, version: 2, contentDigest: routePin } };
+  const old = boundObserver();
+  const next = { ...boundObserver(observerExpiry(45)), template: current.template, bindingId: "wrb-" + "3".repeat(64) };
+  render(view());
+  const f = await openDelivery("hosting-observer", old, { ...old, observation },
+    { ...observer, status: "REVOKED", bindingId }, current, next, next);
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  hostConfirm("REVOKE");
+  await waitHost("UNBOUND");
+  fireEvent.change(document.querySelector('[name="hosting-expires-at"]')!, { target: { value: next.expiresAt.slice(0, 19) } });
+  hostConfirm("BIND");
+  await waitHost("ACTIVE");
+  expect(f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(req.body))).toEqual([
+    { action: "CHECK", bindingId, projectId: "sales" }, { action: "REVOKE", bindingId },
+    { action: "BIND", projectId: "sales", template: current.template, generation: 2, resourceVersion: 5, expiresAt: next.expiresAt }
+  ]);
+});
+
 it("offers hosting observation for an enrolled target without an executor, never for a targetless pipeline", async () => {
   const requests = vi.fn().mockResolvedValueOnce(Response.json(state))
     .mockResolvedValueOnce(Response.json({ ...routeTimeline, executor: undefined }));
@@ -738,7 +759,7 @@ it("rejects unrelated authorities, malformed bindings and mismatched observation
   const query = (checking: boolean) => hostingObserver(installedRoutes, "browser", "sales", path, false,
     new AbortController().signal, checking ? { grant, action: "CHECK" } : undefined);
   for (const diff of [{ sourcePrincipalId: "service-other" }, { deploymentId: "other" }, { bindingId: "wrb-bad" },
-    { expiresAt: "2026-12-20T00:00:00.0Z" }, { template: { ...observer.template, version: 2 } },
+    { expiresAt: "2026-12-20T00:00:00.0Z" }, { template: { ...observer.template, version: 3 } },
     { status: "UNBOUND" }, { status: "INCOMPLETE" }, { observation }]) {
     fetch.mockResolvedValueOnce(Response.json({ ...grant, ...diff }));
     await expect(query(false)).rejects.toThrow();
@@ -1354,7 +1375,7 @@ it("revalidates the target at confirmation and refuses rebinding, drift, expiry 
   const current = boundObserver();
   const replies = [{ bindingId: "wrb-" + "5".repeat(64) }, { projectId: "foreign" }, { resourceVersion: 6 },
     { generation: 3 }, { installationId: "mxi-other" }, { expiresAt: observerExpiry(40) },
-    { template: { ...observer.template, contentDigest: routePin } }, { status: "EXPIRED" }];
+    { template: { ...observer.template, contentDigest: routePin } }, { template: { ...observer.template, version: 2 } }, { status: "EXPIRED" }];
   render(view());
   const f = await openDelivery("route-hosting", ...replies.flatMap(change => [routeHosting, current, { ...current, ...change }]),
     routeHosting, current, 503, routeHosting, current, 403);

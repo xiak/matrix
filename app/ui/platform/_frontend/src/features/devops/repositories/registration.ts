@@ -445,7 +445,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
             current.installationId !== reviewed.installationId || current.bindingId !== reviewed.bindingId ||
             current.expiresAt !== reviewed.expiresAt || Date.parse(reviewed.expiresAt) <= Date.now() ||
             current.generation !== reviewed.generation || current.resourceVersion !== reviewed.resourceVersion ||
-            current.template.contentDigest !== reviewed.template.contentDigest) conflict();
+            current.template.version !== reviewed.template.version || current.template.contentDigest !== reviewed.template.contentDigest) conflict();
         const pair = { ...command, templateDigest: plan.template.contentDigest, targetBindingId: reviewed.bindingId };
         return saveGrant(path, pair, key);
       }

@@ -3030,6 +3030,20 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
+  const currentObserver = { ...deploymentObserver, version: 2, contentDigest: `sha256:${"9".repeat(64)}` };
+  const deploymentAction = (purpose: "release" | "rollback") => ({
+    ...serviceRoleTemplate("paas.deployment-delivery-" + purpose),
+    spec: {
+      ...deploymentObserver.spec,
+      roleName: purpose === "release" ? "PaaSDeploymentDeliveryRelease" : "PaaSDeploymentDeliveryRollback",
+      roleDescription: "Delegates " + purpose + " for one deployment generation.",
+      policyVersion: { ...deploymentObserver.spec.policyVersion, policyId: "system.paas-deployment-delivery-" + purpose,
+        versionId: "version-deployment-" + purpose + "-v1" },
+      workloads: [{ resourceKind: "DEPLOYMENT", bindAction: `paas.deployment.delivery.${purpose}.bind`,
+        unbindAction: `paas.deployment.delivery.${purpose}.unbind` }]
+    }
+  });
+
   const routeObserver = {
     ...serviceRoleTemplate("devops.delivery-route-observer"),
     spec: {
@@ -3092,12 +3106,12 @@ describe("IAM HTTP account boundary", () => {
       { ...routeHeartbeat, version: 4 }, routeAction("hosting.observe"), { ...routeObserver, version: 5 },
       { ...routeAction("publication.read"), version: 2 }, { ...routeAction("publication.write"), version: 2 },
       { ...verification("claim"), version: 7 }, { ...heartbeat, version: 8 }, { ...observer, version: 9 },
-      { ...verification("receipt"), version: 7 }, serviceRoleTemplate(), deploymentObserver];
+      { ...verification("receipt"), version: 7 }, serviceRoleTemplate(), currentObserver, deploymentAction("release"), deploymentAction("rollback")];
     const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
     const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
-    expect(templates.items).toHaveLength(112);
+    expect(templates.items).toHaveLength(114);
     expect(templates.items.slice(0, builtIns.length).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
@@ -3130,15 +3144,19 @@ describe("IAM HTTP account boundary", () => {
     { revision: 10, source: routeAction("publication.read"), serviceAction: "devops.delivery-route.publication.read" },
     { revision: 10, source: routeAction("publication.write"), serviceAction: "devops.delivery-route.publication.write" },
     { revision: 11, source: routeAction("hosting.observe"), serviceAction: "devops.delivery-route.hosting.observe" },
-    { revision: 16, source: deploymentObserver, serviceAction: "paas.deployment.delivery.observe" }
+    { revision: 16, source: deploymentObserver, serviceAction: "paas.deployment.delivery.observe" },
+    { revision: 17, source: currentObserver, serviceAction: "paas.deployment.delivery.observe" },
+    { revision: 17, source: deploymentAction("release"), serviceAction: "paas.deployment.delivery.release" },
+    { revision: 17, source: deploymentAction("rollback"), serviceAction: "paas.deployment.delivery.rollback" }
   ])("preserves $serviceAction v$revision instance subjects and frozen service policy without deriving grants", async ({ revision, source, serviceAction }) => {
     const { product, servicePurpose } = source.spec;
     const workload = source.spec.workloads[0]!;
     const instance = (action: string, resourceKind: string, subject = "USER") => ({
       action, resourceKind, scope: "TENANT", resourceShapes: [{ mode: "INSTANCE", prefixAllowed: false }], subjectTypes: [subject]
     });
+    const roleActions = serviceAction === "paas.deployment.delivery.release" ? [serviceAction, serviceAction + ".revision"] : [serviceAction];
     const actions = [instance(workload.bindAction, workload.resourceKind), instance(workload.unbindAction, workload.resourceKind),
-      instance(serviceAction, workload.resourceKind, "ROLE"),
+      ...roleActions.map(action => instance(action, workload.resourceKind, "ROLE")),
       ...(product === "devops" ? ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"] : [])
         .map((key) => instance("devops.release." + key, "DEVOPS_PROJECT"))];
     const entry = profileEntry(product);
@@ -3151,7 +3169,7 @@ describe("IAM HTTP account boundary", () => {
     expect(reviewServiceTemplateProfile(template, parsed).compatible).toBe(true);
     const { policyId, versionId, contentDigest } = template.spec.policyVersion;
     const policy = { ...tenantPolicy, id: policyId, displayName: template.spec.roleName, defaultVersionId: versionId };
-    const statement = { sid: "delegate", effect: "ALLOW", actions: [serviceAction], resources: [{ kind: workload.resourceKind, match: "ANY_IN_AUTHORITY" }] };
+    const statement = { sid: "delegate", effect: "ALLOW", actions: roleActions, resources: [{ kind: workload.resourceKind, match: "ANY_IN_AUTHORITY" }] };
     const compilation = { compilationVersion: "1", profiles: [{ product, revision, contentDigest: entry.contentDigest }],
       resolvedStatements: [{ sid: statement.sid, actions: statement.actions }] };
     const version = { policyId, versionId, contentDigest, contractVersion: 2, compilation,
@@ -3163,7 +3181,8 @@ describe("IAM HTTP account boundary", () => {
 
   it.each([
     { definition: observer, workload: { kind: "DEVOPS_EXECUTOR_POOL", id: "commerce" } },
-    { definition: deploymentObserver, workload: { kind: "DEPLOYMENT", id: "freight-live" } }
+    ...[deploymentObserver, currentObserver, deploymentAction("release"), deploymentAction("rollback")].map(definition =>
+      ({ definition, workload: { kind: "DEPLOYMENT", id: "freight-live" } }))
   ])("reads the exact $workload.kind binding and 60-second service session without a user source", async ({ definition, workload }) => {
     const { product, roleName, servicePurpose, policyVersion } = definition.spec;
     const service = { installationId: "installation-" + product, principalId: "service-" + product, purpose: servicePurpose };

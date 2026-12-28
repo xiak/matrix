@@ -2,7 +2,7 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { pipelineID, type DeliveryRoutes } from "./delivery";
 import { deploymentPhases, isUTCInstant } from "./releaseImpact";
 
-type Template = { id: "paas.deployment-delivery-observer"; version: 1; contentDigest: string };
+type Template = { id: "paas.deployment-delivery-observer"; version: 1 | 2; contentDigest: string };
 type Observation = {
   generation: number; resourceVersion: number; observedGeneration: number;
   phase: typeof deploymentPhases[number]; revisionId: string; observedRevisionId?: string;
@@ -36,7 +36,7 @@ function validate(g: HostingGrant, deployment: string, checking: boolean) {
   const o = g.observation;
   if (g.deploymentId !== deployment || !positive(g.generation) || !positive(g.resourceVersion) ||
       !id(g.installationId) || g.sourcePrincipalId !== "service-devops" ||
-      g.template?.id !== "paas.deployment-delivery-observer" || g.template.version !== 1 ||
+      g.template?.id !== "paas.deployment-delivery-observer" || ![1, 2].includes(g.template.version) ||
       typeof g.template.contentDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(g.template.contentDigest) ||
       !["UNBOUND", "ACTIVE", "EXPIRED", "INCOMPLETE", "REVOKED"].includes(g.status) ||
       (g.status === "UNBOUND" ? g.bindingId !== undefined : typeof g.bindingId !== "string" || !/^wrb-[0-9a-f]{64}$/.test(g.bindingId)) ||
@@ -93,7 +93,7 @@ export async function hostingObserver(routes: DeliveryRoutes, credential: string
     return current;
   }
   const matches = (value: HostingGrant) => value.status === "ACTIVE" && value.projectId === project &&
-    value.template.contentDigest === op.grant.template.contentDigest &&
+    value.template.version === op.grant.template.version && value.template.contentDigest === op.grant.template.contentDigest &&
     value.expiresAt === (op.action === "BIND" ? op.expiresAt : op.grant.expiresAt);
   if (!matches(result)) throw changed();
   if (op.action === "CHECK") {
