@@ -895,7 +895,7 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
   vi.stubGlobal("fetch", f);
   const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
   for (const patch of [
-    { template: unbound.template }, { template: { ...routeGrant.template, version: 5 } }, { permission: unbound.permission },
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 6 } }, { permission: unbound.permission },
     { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
     { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
     { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
@@ -1081,7 +1081,7 @@ it("fails closed on mixed purposes, invalid signed states, timestamps, assignmen
     routeGrant, { ...waitingRoute, state: "INACTIVE" }, { ...routeHeartbeat, state: "WAITING_POOL" },
     { ...routeHeartbeat, state: "BLOCKED" }, { ...routeHeartbeat, state: undefined }, { ...waitingRoute, state: "ONLINE" },
     { ...routeHeartbeat, permission: routeGrant.permission }, { ...routeHeartbeat, template: routeGrant.template },
-    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 4 } }, { ...waitingRoute, observedAt },
+    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 5 } }, { ...waitingRoute, observedAt },
     { ...signedRoute, observedAt: undefined }, { ...signedRoute, state: "STALE", observedAt: "2026-02-30T12:34:56Z" },
     { ...signedRoute, observedAt: "2026-12-19T22:01:02-03:00" }, { ...signedRoute, state: "STALE", observedAt: null },
     { ...signedRoute, assignmentVersion: 2 }, { ...signedRoute, target: undefined }, { ...signedRoute, registryPin: digest }
@@ -1270,8 +1270,8 @@ it.each([{ bindingId }, { sourceConnectionId: "other" }, { workloadId: "route-" 
   });
 
 it.each([
-  ["observer", routeGrant, 4], ["heartbeat", routeHeartbeat, 3], ["build-claim", buildClaim, 2], ["build-receipt", buildReceipt, 2],
-  ["publication-read", publicationRead, 1], ["publication-write", publicationWrite, 1]
+  ["observer", routeGrant, 5], ["heartbeat", routeHeartbeat, 4], ["build-claim", buildClaim, 3], ["build-receipt", buildReceipt, 3],
+  ["publication-read", publicationRead, 2], ["publication-write", publicationWrite, 2]
 ] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -1544,7 +1544,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 7 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 8 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -1596,7 +1596,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 7 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 8 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -1641,7 +1641,7 @@ const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
 
 it.each([
-  ["observer", unbound, 8], ["heartbeat", inactive, 7], ["claim", claimPlan, 6], ["receipt", receiptPlan, 6]
+  ["observer", unbound, 9], ["heartbeat", inactive, 8], ["claim", claimPlan, 7], ["receipt", receiptPlan, 7]
 ] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -1794,7 +1794,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 8 } },
+    { ...inactive, template: { ...inactive.template, version: 9 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -1966,7 +1966,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 9 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 10 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];

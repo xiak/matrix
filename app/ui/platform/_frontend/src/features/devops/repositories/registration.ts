@@ -9,12 +9,12 @@ type Starter = {
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 export type VerificationPurpose = "claim" | "receipt";
 const deliveryTemplates = {
-  observer: { permission: "devops.delivery-route.discover", versions: [1, 2, 3, 4] },
-  heartbeat: { permission: "devops.delivery-route.heartbeat", versions: [1, 2, 3] },
-  "build-claim": { permission: "devops.delivery-route.build.claim", versions: [1, 2] },
-  "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2] },
-  "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1] },
-  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1] }
+  observer: { permission: "devops.delivery-route.discover", versions: [1, 2, 3, 4, 5] },
+  heartbeat: { permission: "devops.delivery-route.heartbeat", versions: [1, 2, 3, 4] },
+  "build-claim": { permission: "devops.delivery-route.build.claim", versions: [1, 2, 3] },
+  "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2, 3] },
+  "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1, 2] },
+  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1, 2] }
 } as const;
 export type DeliveryPurpose = keyof typeof deliveryTemplates;
 type DeliveryPermission = {
@@ -24,6 +24,12 @@ type DeliveryPermission = {
   }
 };
 export type PoolPurpose = "observer" | "heartbeat" | VerificationPurpose;
+const poolVersions = {
+  observer: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+  heartbeat: [1, 2, 3, 4, 5, 6, 7, 8],
+  claim: [1, 2, 3, 4, 5, 6, 7],
+  receipt: [1, 2, 3, 4, 5, 6, 7]
+} as const;
 type DelegationPlan = {
   workloadId: string; sessionSeconds: 60;
 } & ({ status: "UNBOUND"; bindingId?: never } | { status: "ACTIVE"; bindingId: string });
@@ -50,16 +56,16 @@ export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
 type PoolDelegationPlan = DelegationPlan & {
   poolId: string;
   permission: "devops.executor-pool.discover";
-  template: { id: "devops.executor-pool-observer"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; contentDigest: string };
+  template: { id: "devops.executor-pool-observer"; version: typeof poolVersions.observer[number]; contentDigest: string };
 };
 type VerificationPlan = DelegationPlan & {
   poolId: string;
   permission: `devops.executor-pool.${VerificationPurpose}`;
-  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: 1 | 2 | 3 | 4 | 5 | 6; contentDigest: string };
+  template: { id: `devops.executor-pool-${VerificationPurpose}`; version: (typeof poolVersions)[VerificationPurpose][number]; contentDigest: string };
 };
 export type PoolHeartbeatPlan = HeartbeatStatus & {
   poolId: string; workloadId: string; sessionSeconds: 60; permission: "devops.executor-pool.heartbeat";
-  template: { id: "devops.executor-pool-heartbeat"; version: 1 | 2 | 3 | 4 | 5 | 6 | 7; contentDigest: string };
+  template: { id: "devops.executor-pool-heartbeat"; version: typeof poolVersions.heartbeat[number]; contentDigest: string };
 };
 export type PoolGrantPlan = PoolDelegationPlan | PoolHeartbeatPlan | VerificationPlan;
 export type GrantPlan = PoolGrantPlan | DeliveryGrantPlan;
@@ -189,15 +195,15 @@ function checkGrant(plan: PoolGrantPlan, poolId: string, purpose: PoolPurpose) {
         ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId)
         : plan.status !== "UNBOUND")) throw new Error("INVALID_POOL_DELEGATION");
   if (plan.template.id !== `devops.executor-pool-${purpose}` ||
+      !poolVersions[purpose].some(version => version === plan.template.version) ||
       plan.permission !== (purpose === "observer" ? "devops.executor-pool.discover" : `devops.executor-pool.${purpose}`)) {
     throw new Error("INVALID_POOL_DELEGATION");
   }
   if (plan.permission !== "devops.executor-pool.heartbeat") {
-    if (!(purpose === "observer" ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5, 6]).includes(plan.template.version) ||
-        Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
+    if (Object.keys(plan).length !== (plan.status === "ACTIVE" ? 7 : 6)) throw new Error("INVALID_POOL_DELEGATION");
     return;
   }
-  if (![1, 2, 3, 4, 5, 6, 7].includes(plan.template.version) || !validHeartbeat(plan) ||
+  if (!validHeartbeat(plan) ||
       Object.keys(plan).length !== 7 + Number(plan.status === "ACTIVE") + Number(plan.observedAt !== undefined)) {
     throw new Error("INVALID_POOL_HEARTBEAT");
   }

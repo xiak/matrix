@@ -3052,12 +3052,12 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
-  const routeAction = (purpose: "build.claim" | "build.receipt" | "publication.read" | "publication.write") => {
-    const suffix = purpose.replace(".", "-");
+  const routeAction = (purpose: "build.claim" | "build.receipt" | "publication.read" | "publication.write" | "hosting.observe") => {
+    const suffix = purpose === "hosting.observe" ? "hosting-observer" : purpose.replace(".", "-");
     return {
       ...serviceRoleTemplate("devops.delivery-route-" + suffix),
       spec: {
-        ...routeObserver.spec, roleName: "DevOpsRoute" + purpose.split(".").map((word) => word[0]!.toUpperCase() + word.slice(1)).join(""),
+        ...routeObserver.spec, roleName: "DevOpsRoute" + suffix.split("-").map((word) => word[0]!.toUpperCase() + word.slice(1)).join(""),
         roleDescription: "Delegates a single action on one delivery route.",
         policyVersion: { ...routeObserver.spec.policyVersion, policyId: "system.devops-route-" + suffix,
           versionId: "version-" + suffix + "-v1" },
@@ -3088,14 +3088,16 @@ describe("IAM HTTP account boundary", () => {
           unbindAction: `devops.executor-pool.${purpose}.unbind` }]
       }
     });
-    const builtIns = [{ ...routeAction("build.claim"), version: 2 }, { ...routeAction("build.receipt"), version: 2 },
-      { ...routeHeartbeat, version: 3 }, { ...routeObserver, version: 4 }, routeAction("publication.read"), routeAction("publication.write"),
-      verification("claim"), heartbeat, observer, verification("receipt"), serviceRoleTemplate(), deploymentObserver];
+    const builtIns = [{ ...routeAction("build.claim"), version: 3 }, { ...routeAction("build.receipt"), version: 3 },
+      { ...routeHeartbeat, version: 4 }, routeAction("hosting.observe"), { ...routeObserver, version: 5 },
+      { ...routeAction("publication.read"), version: 2 }, { ...routeAction("publication.write"), version: 2 },
+      { ...verification("claim"), version: 7 }, { ...heartbeat, version: 8 }, { ...observer, version: 9 },
+      { ...verification("receipt"), version: 7 }, serviceRoleTemplate(), deploymentObserver];
     const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
     const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
-    expect(templates.items).toHaveLength(111);
+    expect(templates.items).toHaveLength(112);
     expect(templates.items.slice(0, builtIns.length).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
@@ -3127,6 +3129,7 @@ describe("IAM HTTP account boundary", () => {
     { revision: 9, source: routeAction("build.receipt"), serviceAction: "devops.delivery-route.build.receipt" },
     { revision: 10, source: routeAction("publication.read"), serviceAction: "devops.delivery-route.publication.read" },
     { revision: 10, source: routeAction("publication.write"), serviceAction: "devops.delivery-route.publication.write" },
+    { revision: 11, source: routeAction("hosting.observe"), serviceAction: "devops.delivery-route.hosting.observe" },
     { revision: 16, source: deploymentObserver, serviceAction: "paas.deployment.delivery.observe" }
   ])("preserves $serviceAction v$revision instance subjects and frozen service policy without deriving grants", async ({ revision, source, serviceAction }) => {
     const { product, servicePurpose } = source.spec;
