@@ -1022,4 +1022,7 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 | [检查回写丢失响应](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离代理在 Gitea 返回 201 后切断响应。运行进入 `RECONCILING`，原命令尚无本地回执。终止回写进程，由新进程按正常重试间隔接管。两进程合计向状态接口发出一次 POST 和一次 GET，同一提交上只有一条失败检查。本地唯一回执的远端状态 ID、提交、修订、输入和汇总摘要均匹配，运行以 `VERIFICATION_FAILED` 结束 |
 | [仓库与工作台接口](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 精确授权后可读三个阶段及两项独立检查的结果。接管期间的执行和等待无法拆分，耗时标为 `PARTIAL`，不返回任务与间隔合计。撤权后日志和耗时均返回 403。隔离验收中 622 次 IAM 决策各对应一个审计发件箱事件 |
 | [工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/PipelineConsole.test.tsx) | 依赖方向决定展示顺序，静态检查前置失败时测试显示未运行。独立检查注明可以分别执行，不推定实际并发时长。在两个内嵌入口连接隔离 IAM 和 DevOps，用 Chrome 验证中英文共六组视口（320 至 1450 像素）。按需读取接管后的部分耗时、静态检查通过和测试失败两项结果。分页与跟随读到相同日志，终态停止跟随。键盘关闭后焦点返回，六组均无横向溢出与业务写入 |
-| 验收边界 | 图修订和排队记录由测试装入，执行端提交受控的输出和签名结果。图激活保持 412，旧顺序流水线继续运行。开放条件见[图编排设计](FEAT-015-design.md#源码检查的节点执行契约) |
+| [执行器分配](../../../app/service/devops/internal/delivery/domain/executor.go) | 按当前租户和流水线的生效指针读取不可变修订，核对修订归属、序号、摘要和仓库绑定。草稿修改依赖不改变生效修订的分配。仓库绑定被替换或修订不符时拒绝分配。人工执行器在安装仓库回调前以既有流水线读取权复核该修订 |
+| [真实节点运行](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go) | `TestGraphSandboxWithGiteaAndIAM` 在一次性数据库中预置生效的图修订。隔离 Gitea 1.27.3 同一个运费 MR 先后提交错误和修正代码。测试为各提交构造签名事件并向正式接收入口重复投递，各生成一次运行。每次取源后，单槽执行器分别在两个禁网、根文件系统只读的 `runsc` 容器内执行 `go test` 和 `go vet`。四份签名回执逐项对应实际请求、执行器和各次运行的源码归档 |
+| 业务结果 | 订单金额 5000 分时本应免运费，首版收取 650 分，单测失败、静态检查通过，Gitea 仅有一条失败检查。修正后 IAM 暂停 47 秒，未产生新容器、日志或结果。恢复后两项均通过，Gitea 仅有一条成功检查。两次均未生成交付制品。737 次 IAM 决策各对应一条审计发件箱记录 |
+| 验收边界 | 上述单槽运行未经过公开图激活。多租户轮转与回写接管测试仍使用受控执行端。图激活保持 412，旧顺序流水线继续运行。开放条件见[图编排设计](FEAT-015-design.md#源码检查的节点执行契约) |

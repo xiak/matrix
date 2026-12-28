@@ -44,6 +44,7 @@ type ExecutorStore interface {
 	Pool(context.Context, devops.ResourceID, devops.ResourceID) ([]Executor, error)
 	Observe(context.Context, domain.ExecutorHeartbeat) error
 	Configuration(context.Context) (devops.Pipeline, devops.RepositoryBinding, devops.SourceConnection, error)
+	LoadPipelineRevision(context.Context, devops.ResourceID) (devops.PipelineRevision, bool, error)
 	SaveAssignment(context.Context, domain.Assignment) error
 }
 
@@ -106,6 +107,16 @@ func (l Ledger) Assign(ctx context.Context, a port.Authorization, id devops.Reso
 		if err != nil {
 			return err
 		}
+		if p.ActiveRevision == nil || p.ActiveRevision.ContentDigest != c.Revision {
+			return domain.ErrPublicationDenied
+		}
+		revision, ok, err := tx.LoadPipelineRevision(ctx, p.ActiveRevision.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return domain.ErrPublicationDenied
+		}
 		rows, err := tx.Pool(ctx, s.Metadata.ID, c.ExecutorID)
 		if err != nil {
 			return err
@@ -114,7 +125,7 @@ func (l Ledger) Assign(ctx context.Context, a port.Authorization, id devops.Reso
 			return domain.ErrPublicationDenied
 		}
 		x := rows[0]
-		assignment, err := c.Assign(x.Profile, p, b, s, x.Assignment)
+		assignment, err := c.Assign(x.Profile, p, revision, b, s, x.Assignment)
 		if errors.Is(err, domain.ErrStaleAssignment) {
 			return ErrStale
 		}

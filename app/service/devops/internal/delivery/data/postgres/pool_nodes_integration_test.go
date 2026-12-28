@@ -35,6 +35,7 @@ const (
 	deliveryPublicationDSN = "MATRIX_DEVOPS_DELIVERY_PUBLICATION_PROCESS_TEST_DSN"
 	deliveryBuildDSN       = "MATRIX_DEVOPS_DELIVERY_BUILD_PROCESS_TEST_DSN"
 	idleSlotDSN            = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
+	graphSlotDSN           = "MATRIX_DEVOPS_GRAPH_PROCESS_TEST_DSN"
 	repairSlotDSN          = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
 	lostSlotDSN            = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
 )
@@ -47,6 +48,12 @@ func TestDelegatedMainlineBuildWithGiteaAndIAM(t *testing.T) {
 
 func TestDelegatedPublicationWithZotGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, deliveryPublicationDSN)
+}
+
+// The two real commands consume the same Gitea head but sign separate
+// results. Only the initial active graph revision is seeded.
+func TestGraphSandboxWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, graphSlotDSN)
 }
 
 func TestDelegatedPoolBuildWithGiteaAndIAM(t *testing.T) {

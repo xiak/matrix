@@ -48,6 +48,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
@@ -123,7 +124,8 @@ func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
 func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
 	delivery := environment == deliveryBuildDSN || environment == deliveryPublicationDSN
-	sandbox := delivery || environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
+	graph := environment == graphSlotDSN
+	sandbox := delivery || graph || environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
 	adminDSN := os.Getenv(environment)
 	if adminDSN == "" {
 		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", environment)
@@ -270,7 +272,10 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	configureSourceProcess(t, ctx, configuration, endpoint, repository)
+	active := configureSourceProcess(t, ctx, configuration, endpoint, repository)
+	if graph {
+		seedSourceProcessGraph(t, ctx, admin, active)
+	}
 	runController, err := runcontrol.NewService(
 		controlRepository, runcontrol.Config{MaxTransactionAttempts: 5},
 	)
@@ -661,8 +666,12 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					if outage {
 						live.restartedAt = started
 					}
-					effect := waitExecutionProcessContainerRunning(t, buildCtx, docker, live.runner)
-					t.Logf("observed dedicated sandbox %.12s after %s", effect, time.Since(started))
+					if graph {
+						docker.waitGraphSandboxes(t, buildCtx, live.runner)
+					} else {
+						effect := waitExecutionProcessContainerRunning(t, buildCtx, docker, live.runner)
+						t.Logf("observed dedicated sandbox %.12s after %s", effect, time.Since(started))
+					}
 					reporting := waitExecutionProcessRunReporting(t, buildCtx, runController, current.Scope.TenantID, current.ID, live.runner, worker, g.gateway, live.gateway, live.api)
 					if reporting.Input != current.Input || reporting.InputDigest != current.InputDigest || len(docker.gateContainers(t)) != 0 {
 						t.Fatal("input changed or residual sandbox")
@@ -675,7 +684,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					if providerCalls.statusCreates.Load() != prior+1 || terminal.Input != current.Input || terminal.InputDigest != current.InputDigest {
 						t.Fatal("duplicate report or substituted input")
 					}
-					assertSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject, lost)
+					if graph {
+						assertGraphSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject)
+					} else {
+						assertSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject, lost)
+					}
 					from := "slot launch"
 					if outage {
 						from = "IAM restart"
@@ -718,9 +731,12 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		}
 		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
 		if environment == signedSlotDSN || sandbox {
-			expectedReports := 1
+			expectedReceipts := 1
 			if sandbox {
-				expectedReports = 2
+				expectedReceipts = 2
+				if graph {
+					expectedReceipts *= 2
+				}
 				expectedArtifacts := 0
 				if environment == deliveryPublicationDSN {
 					expectedArtifacts = 1
@@ -749,7 +765,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			if err := admin.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action_name='devops.executor-pool.claim'),
 			  count(*) FILTER (WHERE action_name='devops.executor-pool.receipt'),
 			  count(DISTINCT document#>>'{subject,roleSession,sessionId}'),count(DISTINCT document->>'correlationId')
-			  FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claims, &receipts, &sessions, &decisions); err != nil || (!sandbox && claims != 4) || (sandbox && claims < 2*expectedReports) || receipts != expectedReports || claims+receipts != sessions || sessions != decisions {
+			  FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claims, &receipts, &sessions, &decisions); err != nil || (!sandbox && claims != 4) || (sandbox && claims < 2*expectedReceipts) || receipts != expectedReceipts || claims+receipts != sessions || sessions != decisions {
 				t.Fatalf("task grants %d/%d, sessions %d, correlations %d: %v", claims, receipts, sessions, decisions, err)
 			}
 			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
@@ -3722,7 +3738,7 @@ func configureSourceProcess(
 	configuration *pipelineconfiguration.Usecase,
 	endpoint string,
 	repository sourceProcessRepository,
-) {
+) devopsv1.PipelineActivation {
 	t.Helper()
 	projectID := devopsv1.ResourceID("project-source-process")
 	if _, err := configuration.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
@@ -3794,7 +3810,7 @@ func configureSourceProcess(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := configuration.ActivatePipeline(
+	active, err := configuration.ActivatePipeline(
 		ctx,
 		pipelineconfiguration.ActivatePipelineCommand{
 			Authorization: authForTenant(
@@ -3805,9 +3821,29 @@ func configureSourceProcess(
 			ExpectedResourceVersion: pipeline.Value.Metadata.ResourceVersion,
 			IdempotencyKey:          "activate-pipeline-source-process",
 		},
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return active.Value
+}
+
+// Until graph activation is open, install only a validated revision in
+// the empty fixture. Both runs must be admitted by the actual webhook.
+func seedSourceProcessGraph(t *testing.T, ctx context.Context, admin *pgx.Conn, active devopsv1.PipelineActivation) {
+	t.Helper()
+	p, r := seedGraphRevision(t, ctx, admin, active.Pipeline, active.Revision, active.Revision.Revision+1, false)
+	p.Metadata.ResourceVersion++
+	p.Draft.Spec.VerificationProfile = r.Spec.VerificationProfile
+	p.Draft.Spec.VerificationGraph = r.Spec.VerificationGraph
+	p.Draft.ContentDigest = devopsv1.PipelineDraftSpecDigest(p.Draft.Spec)
+	active.Pipeline, active.Revision = p, r
+	if err := devopsv1.ValidatePipelineActivation(active); err != nil {
+		t.Fatal("invalid graph fixture", err)
+	}
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.pipelines SET active_revision_id=$3, active_revision=$4,
+        active_revision_digest=$5, draft_digest=$6, resource_version=$7, document=$8
+        WHERE tenant_id=$1 AND id=$2 AND resource_version=$7::bigint-1`, r.Scope.TenantID, r.PipelineID, r.ID, r.Revision, r.ContentDigest, p.Draft.ContentDigest, p.Metadata.ResourceVersion, p)
 }
 
 func waitSourceProcessConfigurationReady(
@@ -4217,6 +4253,71 @@ type sourceProcessProviderStatus struct {
 	TargetURL   string `json:"target_url"`
 	Description string `json:"description"`
 	Context     string `json:"context"`
+}
+
+func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, status uint64, reject bool) {
+	t.Helper()
+	var revision devopsv1.PipelineRevision
+	var base devopsbuildv1.Request
+	var join checkreporting.VerificationJoin
+	var nodes map[string]buildexecution.Reservation
+	var check []byte
+	var output string
+	err := admin.QueryRow(ctx, `SELECT r.document,a.archive_digest,a.archive_bytes,a.expanded_bytes,a.path_count,
+        t.command_id,t.created_at,t.runner_set,t.verification_nodes,b.document,c.document,
+        (SELECT coalesce(string_agg(chunk->>'content','' ORDER BY l.last_sequence,i),'')
+         FROM delivery.pipeline_run_logs l CROSS JOIN LATERAL jsonb_array_elements(l.document->'chunks') WITH ORDINALITY parts(chunk,i)
+         WHERE l.tenant_id=t.tenant_id AND l.run_id=t.run_id AND l.input_digest=t.input_digest AND l.step_kind='GO_TEST')
+        FROM delivery.pipeline_run_tasks t JOIN delivery.source_archives a USING(tenant_id,run_id,input_digest)
+        JOIN delivery.build_receipts b ON b.tenant_id=t.tenant_id AND b.run_id=t.run_id AND b.command_id=t.command_id
+        JOIN delivery.pipeline_revisions r ON r.tenant_id=t.tenant_id AND r.id=$3
+        JOIN delivery.check_receipts c ON c.tenant_id=t.tenant_id AND c.run_id=t.run_id
+        WHERE t.tenant_id=$1 AND t.run_id=$2 AND t.stage='VERIFY' AND t.verification_joined_at IS NOT NULL
+        AND b.executor_id IS NULL AND b.conclusion=t.verification_verdict`, run.Scope.TenantID, run.ID, run.Input.PipelineRevisionID).Scan(
+		&revision, &base.SourceArchiveDigest, &base.SourceArchiveBytes, &base.SourceExpandedBytes, &base.SourcePathCount,
+		&base.CommandID, &base.StartedAt, &base.RunnerSet, &nodes, &join, &check, &output)
+	if err != nil || revision.Spec.VerificationGraph == nil || len(nodes) != 2 || len(join.Steps) != 2 || output == "" {
+		t.Fatal("missing graph or incomplete evidence", err)
+	}
+	base.TenantID, base.RunID, base.InputDigest = run.Scope.TenantID, run.ID, run.InputDigest
+	base.PipelineRevisionID, base.PipelineRevisionDigest = run.Input.PipelineRevisionID, run.Input.PipelineRevisionDigest
+	spec := revision.Spec
+	base.VerificationProfile, base.ExecutorProfile, base.ToolchainImageDigest = spec.VerificationProfile, spec.ExecutorProfile, spec.ToolchainImageDigest
+	base.DependencyEgress, base.Limits = spec.DependencyEgress, spec.Limits
+	base.StartedAt = base.StartedAt.UTC()
+	base.DeadlineAt = base.StartedAt.Add(buildexecution.ExecutionDeadline)
+	_, commands, err := devopsbuildv1.NodeRequests(base, *spec.VerificationGraph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := devopsbuildv1.ConclusionPassed
+	if reject {
+		want = devopsbuildv1.ConclusionFailed
+		if !strings.Contains(output, "subtotal 5000: fee 650, want 0") {
+			t.Fatal("unexpected regression")
+		}
+	}
+	if join.Conclusion != want || join.SourceArchiveDigest != base.SourceArchiveDigest || len(join.Waves) != 1 || !slices.Equal(join.Waves[0], []string{"GO_TEST", "GO_VET"}) {
+		t.Fatal("invalid graph conclusion or source")
+	}
+	for i, task := range devopsv1.SourceTaskVersions() {
+		n, q := nodes[task.ID], commands[task.ID]
+		if n.Observation == nil || n.Observation.Receipt == nil || devopsbuildv1.ValidateObservation(q, *n.Observation) != nil ||
+			n.Approval == nil || !n.Approval.Valid() || n.Approval.Runner != winner || n.Approval.Request != n.RequestDigest {
+			t.Fatal("missing signed command and approval", task.ID)
+		}
+		r := n.Observation.Receipt
+		expected := devopsbuildv1.ConclusionPassed
+		if i == 0 {
+			expected = want
+		}
+		if r.Conclusion != expected || r.ExecutorID != winner || r.RunnerProof.FencingToken != 1 || r.RunnerProof.RequestDigest != n.RequestDigest ||
+			join.Steps[i].ReceiptDigest != r.ContentDigest || join.Steps[i].Conclusion != string(expected) {
+			t.Fatal("unbound node evidence", task.ID)
+		}
+		t.Logf("%s -> %s (signed, archive %.19s)", task.ID, expected, r.SourceArchiveDigest)
+	}
+	assertReportedChange(t, run, join.ContentDigest, status, check)
 }
 
 func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, statusID uint64, reject bool, lost devopsbuildv1.Assignment) {

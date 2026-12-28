@@ -30,6 +30,11 @@ func (t mainlineTx) Configuration(ctx context.Context) (devops.Pipeline, devops.
 	return p, b, s, nil
 }
 
+func (t mainlineTx) LoadPipelineRevision(ctx context.Context, id devops.ResourceID) (devops.PipelineRevision, bool, error) {
+	tx := configurationTransaction{tx: t.tx, tenantID: t.auth.TenantID}
+	return tx.LoadPipelineRevision(ctx, id)
+}
+
 func (t mainlineTx) Observe(ctx context.Context, h domain.ExecutorHeartbeat) error {
 	result, err := t.tx.Exec(ctx, `INSERT INTO delivery.delivery_executors AS x
  (tenant_id,id,connection_id,principal,profile,decision_id,seen_at,ready_for)

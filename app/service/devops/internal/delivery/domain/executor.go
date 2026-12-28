@@ -172,15 +172,15 @@ func (a Assignment) Digest() string {
 
 // Route, build input and deployment authority are immutable. Pause/resume
 // drains new claims without losing the receipts of work already underway.
-func (c ExecutorCommand) Assign(p ExecutorProfile, pipeline devops.Pipeline, binding devops.RepositoryBinding, source devops.SourceConnection, prior *Assignment) (Assignment, error) {
+func (c ExecutorCommand) Assign(p ExecutorProfile, pipeline devops.Pipeline, revision devops.PipelineRevision, binding devops.RepositoryBinding, source devops.SourceConnection, prior *Assignment) (Assignment, error) {
 	if p.Validate() != nil || c.ExecutorID != p.ID || c.ProfileDigest != p.Digest() || !devops.ValidMainPackage(c.Package) ||
 		c.Expected >= devops.MaximumContractInteger || (c.Deploy && p.Target == (DeliveryTarget{})) ||
-		devops.ValidatePipeline(pipeline) != nil || pipeline.ActiveRevision == nil || pipeline.ActiveRevision.ContentDigest != c.Revision ||
+		devops.ValidateActiveRevision(pipeline, revision) != nil || revision.ContentDigest != c.Revision ||
 		pipeline.Metadata.Scope != p.Scope || pipeline.ProjectID != binding.ProjectID || binding.Metadata.Scope != p.Scope ||
 		source.Metadata.Scope != p.Scope || source.Metadata.ID != p.Binding.SourceConnectionID || source.Spec != p.Source ||
 		binding.Spec != p.Binding || devops.ValidateSourceConnection(source) != nil || devops.ValidateRepositoryBinding(binding) != nil ||
 		pipeline.Draft.Spec.RepositoryBindingID != binding.Metadata.ID ||
-		devops.PipelineRevisionSpecDigest(fixedRevisionSpec(binding)) != c.Revision {
+		revision.Spec.RepositoryBindingID != binding.Metadata.ID || revision.Spec.RepositoryBindingDigest != binding.ContentDigest {
 		return Assignment{}, ErrPublicationDenied
 	}
 	target := DeliveryTarget{}
