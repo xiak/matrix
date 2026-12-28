@@ -953,6 +953,7 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 | [项目与仓库配置](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | 独立 PostgreSQL 场景中，同一项目在两个连接下创建三个绑定，同路径与同编号可跨连接共存。同一连接下改路径重复创建被拒绝。不能用更新操作替换连接或远端仓库，改名后要重新核验。跨租户读取不可见 |
 | [目录与分页](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service_test.go) | 在 103 条绑定中按逐项授权结果翻页。无权项不计入页长，下一页锚点必须在本项目内且仍可读。跨项目、锚点撤权、鉴权服务不可用均不返回旧数据。权限声明验证见 [IAM](../iam/FEAT-IAM-008-product-enforcement.md#devops-项目仓库目录) |
 | [项目代码仓库](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRepositories.tsx) | 隔离网络内使用两台 Gitea 1.27.3、PostgreSQL 18、IAM、DevOps、观测进程和两种正式内嵌页面。测试代理提供已安装产品目录。通过 API 创建项目与绑定，无流水线。独立入口 1440 像素显示同一项目三条绑定，不含另一项目的第四条。手动重检只发一次请求，受理后手动刷新可见新观测。组合入口 360 像素下，另一用户无项目目录权限，按 ID 进入后仅看到获准的 B 仓，无需连接和流水线目录。重检返回 403，原列表清空 |
+| [工作负载委托](../../../app/service/devops/internal/delivery/port/security_test.go) | 按 IAM 的 DevOps 授权档案 14 核对执行器池 4 项、交付路径 9 项委托。逐项核对 77 个既有版本的摘要，旧绑定按原版本和摘要解析，拒绝替换摘要。新增授权只认当前模板。隔离运行 [Gitea 与 IAM 签名接管测试](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go)，验证实际领取、接管、取消、拒绝迟到回执与撤销，563 次 IAM 决策各有唯一审计发件箱事件 |
 | 适用边界 | DevOps、API、控制台服务、架构测试及静态检查通过。事件、观测、取源、回写、Gitea 和主干进程通过 Go 竞态检查。项目仓库页面覆盖列举和重检。页面内发现与新增仓库、带订阅的完整三仓任务、出站通知重试和其他供应商仍需验收 |
 
 ### 6.16 D41 官方任务与无源码预检

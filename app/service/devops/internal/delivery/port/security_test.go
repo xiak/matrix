@@ -8,6 +8,55 @@ import (
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 )
 
+// IAM publishes a new immutable consent template for every DevOps profile
+// that carries the delegated action. A stale head makes even UNBOUND
+// discovery unavailable and can hide an existing grant during an upgrade.
+func TestWorkloadRolesFollowDevOpsProfileHistory(t *testing.T) {
+	current, ok := iamv1.LookupAuthorizationProfile(iamv1.ProductDevOps)
+	if !ok {
+		t.Fatal("DevOps profile missing")
+	}
+	history := iamv1.HistoricalAuthorizationProfiles()
+	checked := 0
+	for _, action := range current.Actions {
+		role, known := WorkloadRole(action.Action)
+		if !known {
+			continue
+		}
+		checked++
+		want := uint64(1)
+		for _, profile := range history {
+			if profile.Product != current.Product {
+				continue
+			}
+			for _, previous := range profile.Actions {
+				if previous.Action == action.Action {
+					want++
+					break
+				}
+			}
+		}
+		if role.CurrentVersion() != want {
+			t.Errorf("%s requires template version %d at profile %d, got %d", action.Action, want, current.Revision, role.CurrentVersion())
+			continue
+		}
+		for version := want; version > 1; version-- {
+			ref, found := role.Previous(version)
+			if !found || ref.Version != version-1 || ref.ID != role.Template ||
+				devopsv1.ValidateDigest("template", ref.ContentDigest) != nil || !role.Recognizes(ref) {
+				t.Fatalf("missing previous consent for %s at version %d", role.Template, version)
+			}
+			ref.ContentDigest = "sha256:" + strings.Repeat("0", 64)
+			if role.Recognizes(ref) {
+				t.Fatalf("accepted a different historical digest for %s", role.Template)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no delegated actions checked")
+	}
+}
+
 func TestAuthorizationIsBoundToExactRequest(t *testing.T) {
 	value := Authorization{
 		TenantID:   "tenant-one",

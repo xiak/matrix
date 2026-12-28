@@ -650,10 +650,19 @@ func assignedBuildRoute(t *testing.T) (Approval, domain.MainlineSource, ed25519.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
 		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
-		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 6, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Template: routeTemplate(t, iam.ActionDevOpsRouteHeartbeat, domain.ContentDigest([]byte("heartbeat"))),
 		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
 	return a, source, key, c
+}
+
+func routeTemplate(t *testing.T, action iam.Action, digest string) iam.ServiceRoleTemplateReference {
+	t.Helper()
+	role, ok := port.WorkloadRole(action)
+	if !ok || role.ResourceKind() != iam.ResourceDevOpsDeliveryRoute {
+		t.Fatalf("missing delivery route role for %s", action)
+	}
+	return iam.ServiceRoleTemplateReference{ID: role.Template, Version: role.CurrentVersion(), ContentDigest: digest}
 }
 
 func TestRouteAttestationRequiresAuthorityAfterTheInstallationReplies(t *testing.T) {
@@ -732,14 +741,14 @@ func (s *buildRevocation) CommitBuild(_ context.Context, o BuildOffer, reply dom
 func TestRevokeDuringMainlineExchange(t *testing.T) {
 	a, src, key, c := assignedBuildRoute(t)
 	head := src.Run.Input.Change
-	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
+	grant := func(action iam.Action, name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 5, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = routeTemplate(t, action, domain.ContentDigest([]byte(name)))
 		v.RoleID = iam.RoleID(name)
 		return v
 	}
-	offer := BuildOffer{Claim: grant("claim", "2"), Receipt: grant("receipt", "3")}
+	offer := BuildOffer{Claim: grant(iam.ActionDevOpsRouteBuildClaim, "claim", "2"), Receipt: grant(iam.ActionDevOpsRouteBuildReceipt, "receipt", "3")}
 	offer.Request = domain.BuildRequest{Version: 1, Source: src, PoolVersion: c.PoolVersion, ClaimDigest: domain.ContentDigest([]byte(offer.Claim.ID)), ReceiptDigest: domain.ContentDigest([]byte(offer.Receipt.ID)),
 		Candidate: domain.Candidate{RunID: src.Run.ID, Head: head.HeadCommit, Base: head.TrustedBaseCommit, Number: head.Number, Revision: src.Run.Input.PipelineRevisionDigest, Input: src.Run.InputDigest, Binding: src.Run.Input.RepositoryBindingDigest, MergeID: "merge", PushID: "push", Commit: a.MergeCommit}}
 	for _, tc := range []struct {
@@ -810,10 +819,10 @@ func TestPublicationConsentDoesNotTransferToAnotherEffect(t *testing.T) {
 	const write = iam.ActionDevOpsRoutePublicationWrite
 	a, src, key, c := assignedBuildRoute(t)
 	head := src.Run.Input.Change
-	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
+	grant := func(action iam.Action, name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 4, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = routeTemplate(t, action, domain.ContentDigest([]byte(name)))
 		v.RoleID = iam.RoleID("publication-" + name)
 		return v
 	}
@@ -845,7 +854,7 @@ func TestPublicationConsentDoesNotTransferToAnotherEffect(t *testing.T) {
 			q := domain.BuildRequest{Challenge: s.saved.Challenge, Version: 1, Source: src, PoolVersion: c.PoolVersion, ClaimDigest: domain.ContentDigest([]byte("claim")), ReceiptDigest: domain.ContentDigest([]byte("receipt")), Candidate: domain.Candidate{RunID: src.Run.ID, Head: head.HeadCommit, Base: head.TrustedBaseCommit, Number: head.Number, Revision: src.Run.Input.PipelineRevisionDigest, Input: src.Run.InputDigest, Binding: src.Run.Input.RepositoryBindingDigest, MergeID: "merge", PushID: "push", Commit: a.MergeCommit}}
 			hash := domain.ContentDigest([]byte("freight"))
 			built := s.sign(q.Result(&domain.BuildEvidence{SourceDigest: hash, BinaryDigest: hash, ManifestDigest: hash, Toolchain: devops.Go126OfflineToolchainImageDigest}))
-			s.pub = PublicationOffer{Readiness: *s.saved, Reader: grant("read", "4"), Writer: grant("write", "5"), Request: domain.PublicationRequest{Candidate: q.Candidate, Challenge: q.Challenge, Source: src, Proof: s.saved.Report, PoolVersion: q.PoolVersion, Built: *built}}
+			s.pub = PublicationOffer{Readiness: *s.saved, Reader: grant(read, "read", "4"), Writer: grant(write, "write", "5"), Request: domain.PublicationRequest{Candidate: q.Candidate, Challenge: q.Challenge, Source: src, Proof: s.saved.Report, PoolVersion: q.PoolVersion, Built: *built}}
 			if tc.withdrawn {
 				s.pub.Writer = iam.WorkloadRoleBinding{}
 			}
@@ -1493,7 +1502,7 @@ func TestHostingObservationRequiresLivePairAndPublishedEvidence(t *testing.T) {
 	v := c.Binding
 	v.ID = "wrb-" + iam.WorkloadRoleBindingID(strings.Repeat("6", 64))
 	v.RoleID = "hosting"
-	v.Template = iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 3, ContentDigest: digest}
+	v.Template = routeTemplate(t, iam.ActionDevOpsRouteHostingObserve, digest)
 	for _, tc := range []struct {
 		name              string
 		contacts, commits bool
