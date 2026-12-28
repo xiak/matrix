@@ -264,6 +264,8 @@
     "unfinished": "End time missing",
     "scope": "Time from claim to receipt includes waiting. Runner execution time may be shorter.",
     "steps": "Verification steps",
+    "independent": "These checks can run independently.",
+    "sequential": "The second check runs only if the first passes.",
     "missingSteps": "No step receipt is available for this attempt.",
     "pendingSteps": "Waiting for the step receipt.",
     "result": {

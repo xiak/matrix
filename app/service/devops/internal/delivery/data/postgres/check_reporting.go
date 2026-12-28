@@ -137,9 +137,12 @@ func (repository *CheckReportingRepository) Claim(
 	); err != nil {
 		return checkreporting.Command{}, false, err
 	}
-	if err := decodeDocument(
-		"build receipt", buildReceipt, &command.BuildReceipt,
-	); err != nil {
+	if command.Revision.Spec.VerificationGraph != nil {
+		command.Join = &checkreporting.VerificationJoin{}
+		if err := decodeDocument("verification join", buildReceipt, command.Join); err != nil {
+			return checkreporting.Command{}, false, err
+		}
+	} else if err := decodeDocument("build receipt", buildReceipt, &command.BuildReceipt); err != nil {
 		return checkreporting.Command{}, false, err
 	}
 	if err := checkreporting.ValidateCommand(command); err != nil {

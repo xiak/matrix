@@ -195,7 +195,9 @@ func (repository *BuildExecutionRepository) ReconcileNodes(ctx context.Context, 
 		return empty, err
 	}
 	if verdict != nil {
-		if joinedAt == nil || decision.Conclusion != *verdict {
+		// A cancellation between join and completion supersedes even
+		// a persisted pass, but cannot change the stored verdict.
+		if joinedAt == nil || (decision.Conclusion != *verdict && !(command.Lease.Run.Status.CancellationRequestedAt != nil && decision.Conclusion == devopsbuildv1.ConclusionCancelled)) {
 			return empty, buildexecution.ErrInvalidReceipt
 		}
 	} else if decision.Conclusion != "" || len(decision.Ready) > 0 {

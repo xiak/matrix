@@ -877,7 +877,7 @@ CREATE TABLE IF NOT EXISTS delivery.build_receipts (
     source_archive_digest text COLLATE "C" NOT NULL,
     pipeline_revision_id text COLLATE "C" NOT NULL,
     pipeline_revision_digest text COLLATE "C" NOT NULL,
-    executor_id text COLLATE "C" NOT NULL,
+    executor_id text COLLATE "C",
     executor_profile text COLLATE "C" NOT NULL,
     toolchain_image_digest text COLLATE "C" NOT NULL,
     conclusion text COLLATE "C" NOT NULL,
@@ -895,8 +895,16 @@ CREATE TABLE IF NOT EXISTS delivery.build_receipts (
         ON DELETE CASCADE,
     CONSTRAINT build_receipts_revision_fk FOREIGN KEY (
         tenant_id, pipeline_revision_id, pipeline_revision_digest
-    ) REFERENCES delivery.pipeline_revisions (tenant_id, id, content_digest),
-    CONSTRAINT build_receipts_values_valid CHECK (
+    ) REFERENCES delivery.pipeline_revisions (tenant_id, id, content_digest)
+);
+
+-- A joined verification may span two executors. Preserve each signed
+-- observation on its task; never invent an executor for the entire run.
+ALTER TABLE delivery.build_receipts
+    ALTER COLUMN executor_id DROP NOT NULL,
+    DROP CONSTRAINT IF EXISTS build_receipts_values_valid;
+ALTER TABLE delivery.build_receipts
+    ADD CONSTRAINT build_receipts_values_valid CHECK (coalesce(
         tenant_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND run_id COLLATE "C" ~ '^pipeline-run-[0-9a-f]{48}$'
         AND split_part(command_id, ':', 1) = run_id
@@ -907,7 +915,6 @@ CREATE TABLE IF NOT EXISTS delivery.build_receipts (
         AND pipeline_revision_id COLLATE "C"
             ~ '^pipeline-revision-[0-9a-f]{48}$'
         AND pipeline_revision_digest COLLATE "C" ~ '^sha256:[0-9a-f]{64}$'
-        AND executor_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND executor_profile = 'MATRIX_NATIVE_ISOLATED_V1'
         AND toolchain_image_digest =
             'sha256:07558d5472e9acb5fc5656b485e963602e925e00111b8ad676a804306e711ba3'
@@ -920,13 +927,18 @@ CREATE TABLE IF NOT EXISTS delivery.build_receipts (
         AND document->>'sourceArchiveDigest' = source_archive_digest
         AND document->>'pipelineRevisionId' = pipeline_revision_id
         AND document->>'pipelineRevisionDigest' = pipeline_revision_digest
-        AND document->>'executorId' = executor_id
+        AND CASE WHEN executor_id IS NULL THEN
+            NOT document ?| ARRAY['executorId','runnerProof'] AND document ? 'waves'
+            AND jsonb_array_length(document->'steps') = 2 AND conclusion <> 'CANCELLED'
+        ELSE
+            executor_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+            AND document->>'executorId' = executor_id AND NOT document ? 'waves'
+        END
         AND document->>'executorProfile' = executor_profile
         AND document->>'toolchainImageDigest' = toolchain_image_digest
         AND document->>'conclusion' = conclusion
         AND document->>'contentDigest' = content_digest
-    )
-);
+    ,false));
 
 CREATE TABLE IF NOT EXISTS delivery.check_receipts (
     tenant_id text COLLATE "C" NOT NULL,
@@ -5064,6 +5076,16 @@ REVOKE ALL ON FUNCTION delivery.claim_build_task(text, integer)
 GRANT EXECUTE ON FUNCTION delivery.claim_build_task(text, integer)
     TO matrix_devops_worker;
 
+-- Same length-prefixed UTF-8 encoding as the build and reporting contracts.
+CREATE OR REPLACE FUNCTION delivery.verification_fields(VARIADIC fields text[])
+RETURNS bytea LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $fields$
+    SELECT CASE WHEN count(*)=count(field) THEN
+        string_agg(int8send(octet_length(convert_to(field,'UTF8'))::bigint) || convert_to(field,'UTF8'),
+                   ''::bytea ORDER BY pos) END
+    FROM unnest(fields) WITH ORDINALITY items(field,pos)
+$fields$;
+REVOKE ALL ON FUNCTION delivery.verification_fields(text[]) FROM PUBLIC;
+
 -- The worker calls this under one transaction, first applying at most
 -- one gateway observation, then committing the derived readiness or join.
 -- A lease replacement must not turn an old reservation into a new dispatch.
@@ -5082,6 +5104,7 @@ DECLARE
     slot jsonb;
     receipt jsonb;
     approval jsonb;
+    unsigned_receipt bytea;
     spec jsonb;
     status text;
 BEGIN
@@ -5124,17 +5147,38 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unknown or conflicting node observation';
         END IF;
         IF NOT slot ? 'observation' THEN
+            IF item->>'state'='TERMINAL' THEN
+                -- Bind the exact outcome to the independent gateway approval,
+                -- including the ordinal of this task in the source catalog.
+                unsigned_receipt:=delivery.verification_fields(
+                    'matrix-devops-build-receipt-v1',k.tenant_id,k.run_id,slot->>'commandId',
+                    k.input_digest,guard->>'source',receipt->>'pipelineRevisionId',rev,
+                    receipt->>'executorId',receipt->>'executorProfile',receipt->>'toolchainImageDigest',
+                    receipt->>'conclusion',receipt#>>'{node,planDigest}',id)
+                    || int8send(1::bigint) || int8send((CASE WHEN id='GO_TEST' THEN 1 ELSE 2 END)::bigint)
+                    || delivery.verification_fields(id,receipt->>'conclusion');
+            END IF;
             IF conclusion IS NOT NULL OR (CASE item->>'state'
               WHEN 'TERMINAL' THEN NOT coalesce(
                 receipt->>'commandId'=slot->>'commandId' AND receipt->>'runId'=k.run_id
                 AND receipt->>'tenantId'=k.tenant_id AND receipt->>'inputDigest'=k.input_digest
                 AND receipt#>>'{node,task,id}'=id AND receipt#>>'{node,task,version}'='1'
                 AND receipt->>'executorId'=approval->>'runnerId'
+                AND receipt->>'sourceArchiveDigest'=guard->>'source'
+                AND receipt->>'pipelineRevisionDigest'=rev
+                AND jsonb_array_length(receipt->'steps')=1 AND receipt#>>'{steps,0,kind}'=id
+                AND receipt#>>'{steps,0,ordinal}'=CASE WHEN id='GO_TEST' THEN '1' ELSE '2' END
+                AND receipt#>>'{steps,0,conclusion}'=receipt->>'conclusion'
+                AND approval->>'evidenceDigest'='sha256:'||encode(sha256(unsigned_receipt),'hex')
+                AND receipt->>'contentDigest'='sha256:'||encode(sha256(unsigned_receipt
+                    || delivery.verification_fields(slot->>'requestDigest')
+                    || int8send((approval->>'fencingToken')::bigint)
+                    || delivery.verification_fields(receipt#>>'{runnerProof,publicKey}',receipt#>>'{runnerProof,signature}')),'hex')
                 AND receipt#>>'{runnerProof,requestDigest}'=slot->>'requestDigest'
                 AND receipt#>>'{runnerProof,fencingToken}'=approval->>'fencingToken'
                 AND receipt->>'conclusion' IN ('PASSED','FAILED','CANCELLED')
                 AND (receipt->>'conclusion'='CANCELLED')=(approval->>'effect'='CANCELLED'), false)
-              WHEN 'CANCELLED' THEN NOT (cancelling AND approval IS NULL AND receipt IS NOT DISTINCT FROM 'null'::jsonb)
+              WHEN 'CANCELLED' THEN NOT (approval IS NULL AND receipt IS NOT DISTINCT FROM 'null'::jsonb)
               ELSE true END) THEN
                 RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unapproved verification result';
             END IF;
@@ -5182,7 +5226,7 @@ BEGIN
         IF EXISTS (SELECT FROM jsonb_each(nodes) n WHERE NOT n.value ? 'observation') THEN
             RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unfinished verification node';
         END IF;
-        SELECT CASE WHEN cancelling OR bool_or(n.value#>>'{observation,receipt,conclusion}'='CANCELLED') THEN 'CANCELLED'
+        SELECT CASE WHEN cancelling OR bool_or(n.value#>>'{observation,state}'='CANCELLED' OR n.value#>>'{observation,receipt,conclusion}'='CANCELLED') THEN 'CANCELLED'
                     WHEN bool_or(n.value#>>'{observation,receipt,conclusion}'='FAILED')
                         AND NOT EXISTS (SELECT FROM jsonb_array_elements(graph) spec_node
                             WHERE NOT nodes ? (spec_node#>>'{task,id}') AND jsonb_array_length(spec_node->'needs')=0)
@@ -5942,7 +5986,8 @@ AS $function$
                     'conclusion', step.value->'conclusion'
                 ) ORDER BY step.pos)
                   FROM jsonb_array_elements(b.document->'steps') WITH ORDINALITY step(value, pos))
-            ) END
+            ) || CASE WHEN b.executor_id IS NULL THEN jsonb_build_object('waves',b.document->'waves')
+                      ELSE '{}'::jsonb END END
         ) ORDER BY t.created_at, t.stage, t.attempt)
           FROM delivery.pipeline_run_tasks t
           LEFT JOIN delivery.build_receipts b
@@ -6781,6 +6826,17 @@ DECLARE
     current_fencing_token bigint;
     expected_receipt_digest text;
     authorized_runners text;
+    graph jsonb;
+    verified jsonb;
+    verdict text;
+    joined timestamptz;
+    cancelled boolean;
+    expired boolean;
+    waves jsonb;
+    test_result text;
+    vet_result text;
+    test_digest text;
+    vet_digest text;
 BEGIN
     SELECT run.input_digest,
            run.pipeline_revision_id,
@@ -6793,7 +6849,11 @@ BEGIN
            task.lease_owner,
            task.lease_expires_at,
            task.fencing_token,
-           task.runner_set
+           task.runner_set,
+           CASE WHEN revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_DAG_V1'
+                THEN revision.document#>'{spec,verificationGraph,nodes}' END,
+           task.verification_nodes, task.verification_verdict, task.verification_joined_at,
+           run.cancellation_requested_at IS NOT NULL, task.created_at+interval '20 minutes' <= clock_timestamp()
       INTO current_input_digest,
            current_pipeline_revision_id,
            current_pipeline_revision_digest,
@@ -6805,7 +6865,7 @@ BEGIN
            current_lease_owner,
            current_lease_expires_at,
            current_fencing_token,
-           authorized_runners
+           authorized_runners,graph,verified,verdict,joined,cancelled,expired
       FROM delivery.pipeline_runs AS run
       JOIN delivery.pipeline_run_tasks AS task
         ON task.tenant_id = run.tenant_id
@@ -6819,7 +6879,9 @@ BEGIN
         ON revision.tenant_id = run.tenant_id
        AND revision.id = run.pipeline_revision_id
        AND revision.content_digest = run.pipeline_revision_digest
-       AND revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_V1'
+       AND (revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_V1'
+         OR (revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_DAG_V1'
+             AND jsonb_array_length(revision.document#>'{spec,verificationGraph,nodes}')=2))
      WHERE run.tenant_id = requested_tenant_id
        AND run.id = requested_run_id
      FOR UPDATE OF run, task;
@@ -6835,12 +6897,48 @@ BEGIN
             MESSAGE = 'build task lease or fencing token is stale';
     END IF;
 
-    IF requested_state = 'REPORTING' AND submitted_receipt IS NULL THEN
+    IF graph IS NOT NULL THEN
+        IF submitted_receipt IS NOT NULL OR coalesce(authorized_runners,'')=''
+           OR EXISTS (SELECT FROM jsonb_each(verified) n WHERE NOT n.value ? 'observation')
+           OR NOT coalesce(CASE requested_state
+             WHEN 'REPORTING' THEN NOT cancelled AND joined IS NOT NULL AND verdict IN ('PASSED','FAILED')
+             WHEN 'CANCELLED' THEN cancelled AND requested_reason='CANCELLED'
+             WHEN 'FAILED' THEN NOT cancelled AND
+                  ((requested_reason='EXECUTOR_UNAVAILABLE' AND verdict='CANCELLED')
+                    OR (requested_reason='DEADLINE_EXCEEDED' AND expired AND coalesce(verdict,'CANCELLED')='CANCELLED'))
+             ELSE false END,false) THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='verification join cannot complete this run';
+        END IF;
+        IF requested_state='REPORTING' THEN
+            SELECT CASE WHEN bool_or(n#>>'{task,id}'='GO_TEST' AND jsonb_array_length(n->'needs')=1)
+                       THEN '[["GO_VET"],["GO_TEST"]]'::jsonb
+                       WHEN bool_or(n#>>'{task,id}'='GO_VET' AND jsonb_array_length(n->'needs')=1)
+                       THEN '[["GO_TEST"],["GO_VET"]]'::jsonb
+                       ELSE '[["GO_TEST","GO_VET"]]'::jsonb END
+              INTO waves FROM jsonb_array_elements(graph) n;
+            test_result:=coalesce(verified#>>'{GO_TEST,observation,receipt,conclusion}','NOT_RUN');
+            vet_result:=coalesce(verified#>>'{GO_VET,observation,receipt,conclusion}','NOT_RUN');
+            test_digest:=coalesce(verified#>>'{GO_TEST,observation,receipt,contentDigest}','');
+            vet_digest:=coalesce(verified#>>'{GO_VET,observation,receipt,contentDigest}','');
+            expected_receipt_digest:='sha256:'||encode(sha256(delivery.verification_fields(
+                'matrix-devops-verification-join-v1',requested_tenant_id,requested_run_id,requested_command_id,
+                current_input_digest,current_source_archive_digest,current_pipeline_revision_id,
+                current_pipeline_revision_digest,verdict,test_result,test_digest,vet_result,vet_digest)),'hex');
+            submitted_receipt:=jsonb_build_object(
+                'tenantId',requested_tenant_id,'runId',requested_run_id,'commandId',requested_command_id,
+                'inputDigest',current_input_digest,'sourceArchiveDigest',current_source_archive_digest,
+                'pipelineRevisionId',current_pipeline_revision_id,'pipelineRevisionDigest',current_pipeline_revision_digest,
+                'executorProfile',current_executor_profile,'toolchainImageDigest',current_toolchain_image_digest,
+                'conclusion',verdict,'contentDigest',expected_receipt_digest,'waves',waves,
+                'steps',jsonb_build_array(
+                  jsonb_build_object('ordinal',1,'kind','GO_TEST','conclusion',test_result,'receiptDigest',test_digest),
+                  jsonb_build_object('ordinal',2,'kind','GO_VET','conclusion',vet_result,'receiptDigest',vet_digest)));
+        END IF;
+    ELSIF requested_state = 'REPORTING' AND submitted_receipt IS NULL THEN
         RAISE EXCEPTION USING
             ERRCODE = '22023',
             MESSAGE = 'reporting requires a build receipt';
-    END IF;
-    IF submitted_receipt IS NOT NULL THEN
+    ELSIF submitted_receipt IS NOT NULL THEN
         IF jsonb_typeof(submitted_receipt) IS DISTINCT FROM 'object'
            OR NOT (submitted_receipt ?& ARRAY[
                 'tenantId', 'runId', 'commandId', 'inputDigest',
@@ -7030,7 +7128,9 @@ BEGIN
                 ERRCODE = '22023',
                 MESSAGE = 'build receipt digest is invalid';
         END IF;
+    END IF;
 
+    IF submitted_receipt IS NOT NULL THEN
         INSERT INTO delivery.build_receipts (
             tenant_id, run_id, command_id, input_digest,
             source_archive_digest, pipeline_revision_id,

@@ -20,15 +20,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	build "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
-	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
@@ -212,9 +209,9 @@ func receiveSlotSource(t *testing.T, ctx context.Context, worker *executionProce
 
 func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy domain.PoolPolicy, cancelRun func() func() devops.PipelineRun, revokeClaim func()) {
 	t.Helper()
+	address := g.launch(t, ctx)
 	ctx, stop := context.WithTimeout(ctx, 145*time.Second)
 	defer stop()
-	address := g.launch(t, ctx)
 	gateway := g.gateway
 	worker := g.launchWorker()
 	trust := x509.NewCertPool()
@@ -325,12 +322,12 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 	g.snapshot = src
 }
 
-// Exercise the graph persistence seam with the exact Gitea snapshot,
+// Exercise automatic dispatch and takeover with the exact Gitea snapshot,
 // real IAM decisions and two mTLS clients. Clients supply controlled test
 // outcomes. This lane has no sandbox and must never imply a passed MR.
-func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *pgx.Conn, run devops.PipelineRun) {
 	t.Helper()
-	ctx, stop := context.WithTimeout(ctx, 24*time.Second)
+	ctx, stop := context.WithTimeout(ctx, 45*time.Second)
 	defer stop()
 	trust := x509.NewCertPool()
 	pair, err := tls.X509KeyPair(g.pki.adminCertificate, g.pki.adminKey)
@@ -341,33 +338,8 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := pgxpool.New(ctx, g.workerDSN)
-	if err != nil {
-		t.Fatal("open build worker database")
-	}
-	defer db.Close()
-	worker, err := devopspostgres.NewBuildExecutionRepository(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, start := prepareGraphClaims(t, ctx, admin, worker, g.run.Scope.TenantID, g.run.PipelineID, g.run.ID)
-	command := start(false)
-	d, err := worker.ReconcileNodes(ctx, command, nil)
-	if err != nil || len(d.Ready) != 2 || domain.ContentDigest(g.snapshot) != command.Archive.ArchiveDigest {
-		t.Fatal("reserve two real snapshot checks", err)
-	}
-	type completion struct {
-		q   build.Request
-		r   build.Receipt
-		err error
-	}
-	done := make(chan completion, 2)
-	for _, q := range d.Ready {
-		go func() {
-			r, e := client.Execute(ctx, q, bytes.NewReader(g.snapshot))
-			done <- completion{q, r, e}
-		}()
-	}
+	worker := g.launchWorker()
+	defer func() { worker.stop() }()
 	peer := func(i int) *executorgatewayhttp.RunnerClient {
 		r, e := executorgatewayhttp.NewRunnerClient("https://"+g.runnerAddress, executionProcessGatewayName, g.certificates[i], trust, executionProcessRunnerNamespace)
 		if e != nil {
@@ -383,6 +355,9 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 	for i := range 2 {
 		r := peer(i)
 		for {
+			if done, e := worker.poll(); done {
+				t.Fatal("graph worker stopped before dispatch", e, worker.output())
+			}
 			var body bytes.Buffer
 			a, ok, e := r.Claim(ctx, func(build.Assignment) (io.Writer, error) { return &body, nil })
 			if e != nil || ctx.Err() != nil {
@@ -392,7 +367,8 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
-			if !slices.Contains(d.Ready, a.Request) || !bytes.Equal(body.Bytes(), g.snapshot) || a.Request.Steps.Len() != 1 ||
+			if a.Request.RunID != run.ID || a.Request.InputDigest != run.InputDigest || a.Request.PipelineRevisionDigest != run.Input.PipelineRevisionDigest ||
+				a.Request.SourceArchiveDigest != domain.ContentDigest(g.snapshot) || !bytes.Equal(body.Bytes(), g.snapshot) || a.Request.Steps.Len() != 1 ||
 				a.Mode != build.AssignmentExecute || a.FencingToken != 1 {
 				t.Fatal("graph snapshot or step changed")
 			}
@@ -450,28 +426,53 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 		if err := c.client.Complete(ctx, c.a, r); err != nil {
 			t.Fatal("signed graph result", id, err)
 		}
-		result := <-done
-		if result.q != q || result.err != nil || result.r.Conclusion != outcome {
-			t.Fatal("gateway result", id, result.err)
+		// A real process must persist the first result before its peer has
+		// completed. Force only the worker lease due; runner leases stay live.
+		var command string
+		for {
+			if exited, e := worker.poll(); exited {
+				t.Fatal("graph worker stopped before join", id, e, worker.output())
+			}
+			var fence int64
+			var stored, state string
+			if e := admin.QueryRow(ctx, `SELECT task.command_id,task.fencing_token,
+				coalesce(task.verification_nodes->$3::text->'observation'->'receipt'->>'conclusion',''),r.state
+				FROM delivery.pipeline_run_tasks task JOIN delivery.pipeline_runs r ON r.tenant_id=task.tenant_id AND r.id=task.run_id
+				WHERE task.tenant_id=$1 AND task.run_id=$2 AND task.stage='VERIFY'`, run.Scope.TenantID, run.ID, id).Scan(&command, &fence, &stored, &state); e != nil {
+				t.Fatal("read automatic node settlement", e)
+			}
+			if stored == string(outcome) && (i == 0 || state == "REPORTING") {
+				if fence != int64(i+1) || i == 0 && state != "VERIFYING" {
+					t.Fatal("incorrect run or worker fence", state, fence)
+				}
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("graph settlement timed out", id, state, fence, stored)
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
 		batch, found, err := client.ReadLogs(ctx, q, 0)
 		if err != nil || !found || len(batch.Chunks) != 1 || batch.Chunks[0].Content != content {
 			t.Fatal("read graph output", id, err)
 		}
-		if err := worker.AppendLogs(ctx, command, batch); err != nil {
-			t.Fatal("store graph output", id, err)
-		}
-		eid, _ := build.ExecutionID(q)
-		entry := buildexecution.NodeExecution{Request: q, Observation: &build.Observation{APIVersion: build.APIVersion, Kind: build.ObservationKind,
-			State: build.ExecutionTerminal, ExecutionID: eid, Receipt: &result.r}}
-		d, e := worker.ReconcileNodes(ctx, command, &entry)
-		if e != nil || len(d.Ready) > 0 || d.Joined != (i == 1) || i == 0 && len(d.Observe) != 1 || i == 1 && d.Conclusion != build.ConclusionFailed {
-			t.Fatal("unexpected graph decision", id, d.Conclusion, e)
+		if i == 0 {
+			worker.crash(t)
+			makeRunTaskDue(t, ctx, admin, command)
+			worker = g.launchWorker()
 		}
 	}
 	checkSessions(8, 3)
-	g.readGraphLogs(command.Lease.Run.ID)
-	t.Logf("verified %d Gitea source bytes across two independently authorized graph tasks, reverse completion joined FAILED", len(g.snapshot))
+	var verified bool
+	if e := admin.QueryRow(ctx, `SELECT b.executor_id IS NULL AND b.conclusion='FAILED' AND t.verification_verdict=b.conclusion
+		AND b.document->'waves'='[["GO_TEST","GO_VET"]]'::jsonb AND t.verification_joined_at IS NOT NULL
+		AND b.document#>>'{steps,0,receiptDigest}'=t.verification_nodes#>>'{GO_TEST,observation,receipt,contentDigest}'
+		AND b.document#>>'{steps,1,receiptDigest}'=t.verification_nodes#>>'{GO_VET,observation,receipt,contentDigest}'
+		FROM delivery.build_receipts b JOIN delivery.pipeline_run_tasks t USING(tenant_id,run_id,command_id)
+		WHERE b.tenant_id=$1 AND b.run_id=$2`, run.Scope.TenantID, run.ID).Scan(&verified); e != nil || !verified {
+		t.Fatal("unbound graph receipt", e)
+	}
+	t.Logf("verified %d Gitea snapshot bytes via automatic dispatch, worker takeover and reverse completion joined FAILED", len(g.snapshot))
 }
 
 const nodeProbeDSN = "MATRIX_DEVOPS_POOL_PROCESS_TEST_DSN"

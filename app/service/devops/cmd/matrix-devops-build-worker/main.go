@@ -211,6 +211,11 @@ func runBuildLoop(
 			startBuild()
 		case outcome := <-outcomes:
 			pending--
+			// No definitive result. Leave the immutable reservation in place
+			// for fenced observation and keep other runs progressing.
+			if errors.Is(outcome.err, buildexecution.ErrExecutionUncertain) {
+				continue
+			}
 			if outcome.err != nil {
 				if ctx.Err() != nil {
 					return nil

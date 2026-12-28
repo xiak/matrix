@@ -51,6 +51,7 @@ type Repository interface {
 	Claim(context.Context, string, time.Duration) (Command, bool, error)
 	Renew(context.Context, runlifecycle.LeaseGuard, time.Duration) (time.Time, error)
 	AppendLogs(context.Context, Command, devopsbuildv1.LogBatch) error
+	ReconcileNodes(context.Context, Command, *NodeExecution) (NodeDecision, error)
 	Complete(context.Context, Completion) (devopsv1.PipelineRun, error)
 	Readiness(context.Context) (devopsv1.Readiness, error)
 }
@@ -328,7 +329,8 @@ func Schedule(command Command, reservations map[string]Reservation) (NodeDecisio
 					return NodeDecision{}, ErrInvalidReceipt
 				}
 			case devopsbuildv1.ExecutionCancelled:
-				if !cancelling || slot.Approval != nil {
+				// A definitive absence closes only an unapproved reservation.
+				if slot.Approval != nil {
 					return NodeDecision{}, ErrInvalidReceipt
 				}
 			default:
@@ -369,6 +371,17 @@ func ValidateCompletion(value Completion) error {
 		value.Reason,
 	); err != nil {
 		return fmt.Errorf("build execution completion is invalid: %w", err)
+	}
+	if value.Command.Revision.Spec.VerificationGraph != nil {
+		// The transaction constructs the aggregate exclusively from committed
+		// node observations. A worker may never submit a replacement receipt.
+		cancelled := value.Command.Lease.Run.Status.CancellationRequestedAt != nil
+		if value.Receipt == nil && (cancelled && value.State == devopsv1.PipelineRunCancelled && value.Reason == devopsv1.PipelineRunReasonCancelled ||
+			!cancelled && (value.State == devopsv1.PipelineRunReporting && value.Reason == "" ||
+				value.State == devopsv1.PipelineRunFailed && (value.Reason == devopsv1.PipelineRunReasonExecutorUnavailable || value.Reason == devopsv1.PipelineRunReasonDeadlineExceeded))) {
+			return nil
+		}
+		return ErrInvalidReceipt
 	}
 	request, err := requestForCommand(value.Command)
 	if err != nil {

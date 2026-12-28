@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
@@ -97,6 +98,9 @@ func (service *Service) BuildOnce(ctx context.Context) (Result, error) {
 
 func (service *Service) runClaim(ctx context.Context, command Command) (Result, error) {
 	result := Result{Claimed: true, CommandID: command.Lease.Intent.CommandID}
+	if command.Revision.Spec.VerificationGraph != nil {
+		return service.runGraph(ctx, result, command)
+	}
 	request, err := requestForCommand(command)
 	if err != nil {
 		return result, err
@@ -185,6 +189,166 @@ func (service *Service) runClaim(ctx context.Context, command Command) (Result, 
 		)
 	}
 	return service.completeReceipt(ctx, result, command, receipt)
+}
+
+// A graph shares the VERIFY lease and the original absolute deadline. Once a
+// reservation is committed it is never submitted again, even on a new lease.
+func (service *Service) runGraph(ctx context.Context, result Result, command Command) (Result, error) {
+	lease, stop := context.WithCancel(ctx)
+	renewed := make(chan error, 1)
+	go service.renewUntilDone(lease, command.Lease, renewed, stop)
+	cancelled := command.Lease.Run.Status.CancellationRequestedAt != nil
+	var verdict devopsbuildv1.Conclusion
+	var err error
+	if !cancelled && command.DeadlineAt.After(time.Now()) {
+		running, end := context.WithDeadline(lease, command.DeadlineAt)
+		verdict, err = service.drainGraph(running, command, false)
+		end()
+	}
+	expired := !command.DeadlineAt.After(time.Now())
+	if lease.Err() == nil && (cancelled || expired && verdict == "" && (err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrExecutionUncertain))) {
+		grace, end := context.WithTimeout(lease, service.config.CancelGrace)
+		verdict, err = service.drainGraph(grace, command, true)
+		end()
+	}
+	stop()
+	if renewalErr := <-renewed; renewalErr != nil {
+		return result, renewalErr
+	}
+	switch {
+	case ctx.Err() != nil:
+		return result, ctx.Err()
+	case errors.Is(err, context.DeadlineExceeded):
+		return result, ErrExecutionUncertain
+	case err != nil:
+		return result, err
+	case cancelled:
+		return service.complete(ctx, result, Completion{Command: command, State: devopsv1.PipelineRunCancelled, Reason: devopsv1.PipelineRunReasonCancelled})
+	case verdict == devopsbuildv1.ConclusionPassed || verdict == devopsbuildv1.ConclusionFailed:
+		return service.complete(ctx, result, Completion{Command: command, State: devopsv1.PipelineRunReporting})
+	case expired:
+		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonDeadlineExceeded, nil)
+	default:
+		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonExecutorUnavailable, nil)
+	}
+}
+
+func (service *Service) drainGraph(ctx context.Context, command Command, stopping bool) (devopsbuildv1.Conclusion, error) {
+	next, err := service.repository.ReconcileNodes(ctx, command, nil)
+	for err == nil {
+		switch {
+		case next.Conclusion != "":
+			if next.JoinedAt.IsZero() {
+				return "", ErrInvalidReceipt
+			}
+			return next.Conclusion, nil
+		case len(next.Ready)+len(next.Observe)+len(next.Cancel) != 0:
+			next, err = service.runNodes(ctx, command, next, stopping)
+		case stopping:
+			// A deadline can pass with no capacity reserved.
+			return "", nil
+		default:
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Second):
+				next, err = service.repository.ReconcileNodes(ctx, command, nil)
+			}
+		}
+	}
+	return "", err
+}
+
+// The immutable plan has at most two nodes. Commit each result on arrival,
+// without waiting for its peer or keeping a transaction open during I/O.
+func (service *Service) runNodes(ctx context.Context, command Command, next NodeDecision, stopping bool) (NodeDecision, error) {
+	type outcome struct {
+		node NodeExecution
+		err  error
+	}
+	count := len(next.Ready) + len(next.Observe) + len(next.Cancel)
+	results := make(chan outcome, count)
+	work, stop := context.WithCancel(ctx)
+	var pending sync.WaitGroup
+	defer func() { stop(); pending.Wait() }()
+	for _, requests := range []struct {
+		items          []devopsbuildv1.Request
+		submit, cancel bool
+	}{
+		{next.Ready, true, stopping}, {next.Observe, false, stopping}, {next.Cancel, false, true},
+	} {
+		for _, q := range requests.items {
+			pending.Add(1)
+			go func() {
+				defer pending.Done()
+				node, err := service.runNode(work, command, q, requests.submit, requests.cancel)
+				results <- outcome{node, err}
+			}()
+		}
+	}
+	for range count {
+		select {
+		case <-ctx.Done():
+			return NodeDecision{}, ctx.Err()
+		case r := <-results:
+			if r.err != nil {
+				return NodeDecision{}, r.err
+			}
+			var err error
+			next, err = service.repository.ReconcileNodes(ctx, command, &r.node)
+			if err != nil || len(next.Cancel) > 0 && !stopping {
+				return next, err
+			}
+		}
+	}
+	return next, nil
+}
+
+func (service *Service) runNode(ctx context.Context, command Command, q devopsbuildv1.Request, submit, cancel bool) (NodeExecution, error) {
+	id, err := devopsbuildv1.ExecutionID(q)
+	if err != nil {
+		return NodeExecution{}, ErrInvalidCommand
+	}
+	var receipt devopsbuildv1.Receipt
+	var retained bool
+	switch {
+	case cancel:
+		receipt, retained, err = service.executor.Cancel(ctx, q)
+	case submit:
+		stream, openErr := service.archives.Open(ctx, command.Archive)
+		if stream != nil {
+			defer stream.Close()
+		}
+		if openErr != nil || stream == nil {
+			err = ErrArchiveUnavailable
+		} else {
+			receipt, err = service.executor.Execute(ctx, q, stream)
+			retained = err == nil
+		}
+	default:
+		receipt, retained, err = service.executor.Observe(ctx, q)
+	}
+	if ctx.Err() != nil {
+		return NodeExecution{}, ctx.Err()
+	}
+	o := devopsbuildv1.Observation{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.ObservationKind, ExecutionID: id}
+	switch {
+	case retained && err == nil:
+		o.State, o.Receipt = devopsbuildv1.ExecutionTerminal, &receipt
+	case !retained && (errors.Is(err, port.ErrBuildUnavailable) || errors.Is(err, ErrArchiveUnavailable)):
+		o.State = devopsbuildv1.ExecutionCancelled
+	default:
+		return NodeExecution{}, ErrExecutionUncertain
+	}
+	if devopsbuildv1.ValidateObservation(q, o) != nil {
+		return NodeExecution{}, ErrInvalidReceipt
+	}
+	if retained {
+		if err = service.drainLogs(ctx, command, q, ""); err != nil {
+			return NodeExecution{}, err
+		}
+	}
+	return NodeExecution{Request: q, Observation: &o}, nil
 }
 
 func (service *Service) settleCancellation(
@@ -404,7 +568,7 @@ func (service *Service) drainLogs(
 		if !found {
 			return nil
 		}
-		if count >= len(request.Steps) ||
+		if count >= request.Steps.Len() ||
 			devopsbuildv1.ValidateLogBatch(request, batch) != nil ||
 			batch.Previous != progress || batch.Step.Ordinal <= previousStep ||
 			ValidateLogAppend(command, batch) != nil {

@@ -4472,6 +4472,34 @@ it("supports open checks with no artifact, never estimating a running task or fe
   expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
 });
 
+it("shows independent checks and vet-first failures without inventing a test result", async () => {
+  const failed = { ...timed, flow: { ...timed.flow, history: [], checkState: "FAILED", reason: "CHECK_FAILED", stages: stages("FAILED") },
+    delivery: undefined, target: undefined };
+  const page = (verification: unknown) => ({ ...timing, checkState: "FAILED",
+    tasks: [timing.tasks[0], { ...verify, verification }, timing.tasks[2]] });
+  const parallel = { ...stepResult("FAILED", "FAILED", "PASSED"), waves: [["GO_TEST", "GO_VET"]] };
+  const blocked = { ...stepResult("FAILED", "NOT_RUN", "FAILED"), waves: [["GO_VET"], ["GO_TEST"]] };
+  let value = page(parallel);
+  changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "FAILED" }]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(failed) : path === timingPath ? Response.json(value) : missing());
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  const panel = () => document.querySelector("[data-timing-stage=VERIFY]")!;
+  await waitFor(() => expect(panel()?.querySelector("[data-check-dependency=independent]")).toBeTruthy());
+  expect(panel().querySelector("[data-check-step=GO_VET][data-result=PASSED]")).toBeTruthy();
+  value = page(blocked);
+  fireEvent.click(document.querySelector("[data-action=refresh-timing]")!);
+  await waitFor(() => expect(panel()?.querySelector("[data-check-dependency=sequential]")).toBeTruthy());
+  expect(panel().querySelector("[data-check-step]")?.getAttribute("data-check-step")).toBe("GO_VET");
+  expect(panel().querySelector("[data-check-step=GO_TEST][data-result=NOT_RUN]")).toBeTruthy();
+  for (const waves of [null, [], [["GO_VET"], ["GO_VET"]], [["GO_TEST"], ["GO_VET"]], parallel.waves]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(page({ ...blocked, waves }))));
+    await expect(changeTiming({ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }, "browser",
+      failed as Parameters<typeof changeTiming>[2], new AbortController().signal)).rejects.toThrow();
+  }
+});
+
 it("accepts a recorded cancellation on either step and rejects a receipt on the wrong attempt", async () => {
   const terminal = { ...timed, flow: { ...timed.flow, checkState: "CANCELLED" } };
   const check = { ...noTasks, coverage: "PARTIAL", checkState: "CANCELLED" };
