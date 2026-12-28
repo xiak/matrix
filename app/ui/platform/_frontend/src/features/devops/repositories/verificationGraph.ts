@@ -1,6 +1,6 @@
 import { HttpProblem, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
-import { sourceLimits } from "./taskCatalog";
+import { matchesSourceLimits, type sourceLimits } from "./taskCatalog";
 
 const fixed = "GO_1_26_OFFLINE_V1";
 const dag = "GO_1_26_OFFLINE_DAG_V1";
@@ -22,6 +22,16 @@ type Pipeline = {
   metadata: { scope: { tenantId: string }; id: string; resourceVersion: number };
   draft: { contentDigest: string; spec: Draft };
   activeRevision?: { id: string; revision: number; contentDigest: string };
+};
+type Activation = {
+  apiVersion: string; kind: "PipelineActivation"; pipeline: Pipeline;
+  revision: NonNullable<Pipeline["activeRevision"]> & {
+    apiVersion: string; kind: "PipelineRevision"; scope: { tenantId: string }; projectId: string; pipelineId: string;
+    spec: Draft & {
+      repositoryBindingDigest: string; executorProfile: string; toolchainImageDigest: string;
+      steps: { kind: string; ordinal: number }[]; limits: typeof sourceLimits;
+    };
+  };
 };
 export type GraphTarget = Pipeline & { order?: Order };
 export type Context = { tenant: string; project: string; routes: DeliveryRoutes; credential: string };
@@ -77,18 +87,18 @@ export async function previewGraph(context: Context, order: Order, toolchain: st
   if (status !== 200 || body?.scope?.tenantId !== context.tenant || body.projectId !== context.project ||
       !sameGraph(body.graph, order) || !digest(body.planDigest) || !digest(toolchain) || body.toolchainImageDigest !== toolchain ||
       JSON.stringify(body.waves) !== JSON.stringify(stages(order)) ||
-      !body.limits || Object.keys(body.limits).length !== Object.keys(sourceLimits).length ||
-      !Object.entries(sourceLimits).every(([k,v]) => body.limits[k as keyof typeof sourceLimits] === v)) invalid();
+      !matchesSourceLimits(body.limits)) invalid();
   return body;
 }
 
-function target(context: Context, pipeline: string, response: { status: number; body: Pipeline; headers: Headers }): GraphTarget {
+function target(context: Context, pipeline: string, response: { status: number; body: Pipeline; headers: Headers },
+  expected: 200 | 201 = 200): GraphTarget {
   const { body, status } = response;
   const spec = body?.draft?.spec;
   const active = body?.activeRevision;
   const meta = body?.metadata;
   const etag = response.headers.get("ETag");
-  if (status !== 200 || body?.kind !== "Pipeline" || body.apiVersion !== "devops.matrix.xiak.com/v1" ||
+  if (status !== expected || body?.kind !== "Pipeline" || body.apiVersion !== "devops.matrix.xiak.com/v1" ||
       body.projectId !== context.project || meta?.id !== pipeline || meta.scope?.tenantId !== context.tenant ||
       !valid(meta.resourceVersion) || (etag !== null && etag !== '"' + meta.resourceVersion + '"') ||
       !digest(body.draft?.contentDigest) || !id(spec?.repositoryBindingId) || spec.triggerPolicy !== "CHANGE" ||
@@ -134,5 +144,44 @@ export async function saveGraph(context: Context, previous: GraphTarget, order: 
   if (!matches(previous, current, order) || current.draft.contentDigest !== saved.draft.contentDigest) {
     throw new HttpProblem(409, "GRAPH_CHANGED");
   }
+  return current;
+}
+
+function activatedDraft(before: GraphTarget, after: GraphTarget, revision: Activation["revision"]) {
+  const active = after.activeRevision;
+  return after.metadata.resourceVersion === before.metadata.resourceVersion + 1 &&
+    after.draft.contentDigest === before.draft.contentDigest && after.order === before.order &&
+    after.draft.spec.repositoryBindingId === before.draft.spec.repositoryBindingId &&
+    active?.revision === (before.activeRevision?.revision ?? 0) + 1 &&
+    active.id !== before.activeRevision?.id && active.contentDigest !== before.activeRevision?.contentDigest &&
+    active.id === revision.id && active.revision === revision.revision && active.contentDigest === revision.contentDigest;
+}
+
+export async function activateGraph(context: Context, previous: GraphTarget, toolchain: string, signal: AbortSignal) {
+  const { id: pipeline, resourceVersion, scope } = previous.metadata;
+  if (!id(pipeline) || !valid(resourceVersion) || scope.tenantId !== context.tenant ||
+      previous.projectId !== context.project || !digest(toolchain)) invalid();
+  const path = context.routes.devops + "pipelines/" + encodeURIComponent(pipeline) + "/activate";
+  const response = await requestJSONResponse<Activation>(path, {
+    method: "POST", signal, headers: { ...headers(context), "Idempotency-Key": requestToken("console-"),
+      "If-Match": '"' + resourceVersion + '"' }
+  });
+  const body = response.body;
+  const revision = body?.revision;
+  const spec = revision?.spec;
+  if (body?.apiVersion !== previous.apiVersion || body.kind !== "PipelineActivation" ||
+      revision?.apiVersion !== previous.apiVersion || revision.kind !== "PipelineRevision" ||
+      revision.scope?.tenantId !== context.tenant || revision.projectId !== context.project || revision.pipelineId !== pipeline ||
+      spec?.repositoryBindingId !== previous.draft.spec.repositoryBindingId || !digest(spec.repositoryBindingDigest) ||
+      spec.verificationProfile !== previous.draft.spec.verificationProfile ||
+      (previous.order ? !sameGraph(spec.verificationGraph, previous.order) : spec.verificationGraph !== undefined) ||
+      spec.triggerPolicy !== "CHANGE" || spec.reporterPolicy !== "CHANGE_CHECK_V1" || spec.dependencyEgress !== "NONE" ||
+      spec.executorProfile !== "MATRIX_NATIVE_ISOLATED_V1" || spec.toolchainImageDigest !== toolchain ||
+      !matchesSourceLimits(spec.limits) || !Array.isArray(spec.steps) || spec.steps.length !== tasks.length ||
+      !tasks.every((task, i) => spec.steps[i]?.kind === task && spec.steps[i].ordinal === i + 1)) invalid();
+  const written = target(context, pipeline, { ...response, body: body.pipeline }, 201);
+  if (!activatedDraft(previous, written, revision)) invalid();
+  const current = await readGraph(context, pipeline, signal);
+  if (!activatedDraft(previous, current, revision)) throw new HttpProblem(409, "GRAPH_CHANGED");
   return current;
 }

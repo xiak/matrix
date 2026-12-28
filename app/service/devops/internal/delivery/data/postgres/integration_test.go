@@ -2659,7 +2659,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 	})
-	t.Run("verification graph draft does not replace the running revision", func(t *testing.T) {
+	t.Run("verification graph activation freezes the winning draft without changing admitted runs", func(t *testing.T) {
 		load := func() devopsv1.Pipeline {
 			t.Helper()
 			got, e := usecase.GetPipeline(ctx, pipelineconfiguration.GetPipelineQuery{Authorization: auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID})
@@ -2702,9 +2702,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("stale graph update", e)
 		}
 		if _, e := usecase.ActivatePipeline(ctx, pipelineconfiguration.ActivatePipelineCommand{
-			Authorization: auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID, ExpectedResourceVersion: version + 1, IdempotencyKey: "activate-graph",
-		}); !errors.Is(e, pipelineconfiguration.ErrGraphUnsupported) {
-			t.Fatal("unsupported graph activated", e)
+			Authorization: auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID, ExpectedResourceVersion: version, IdempotencyKey: "activate-stale-graph",
+		}); !errors.Is(e, pipelineconfiguration.ErrResourceVersionConflict) {
+			t.Fatal("stale activation", e)
 		}
 		if now := load(); now.Metadata.ResourceVersion != version+1 || now.Draft.ContentDigest != got.Draft.ContentDigest {
 			t.Fatal("failed activation wrote a revision")
@@ -2742,6 +2742,34 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		graph := winner.Draft.Spec.VerificationGraph
 		if winner.Metadata.ResourceVersion != version+3 || graph == nil || len(graph.Nodes[0].Needs)+len(graph.Nodes[1].Needs) != 1 {
 			t.Fatal("concurrent edit was lost or combined")
+		}
+		command := pipelineconfiguration.ActivatePipelineCommand{
+			Authorization: auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID, ExpectedResourceVersion: winner.Metadata.ResourceVersion, IdempotencyKey: "activate-winning-graph",
+		}
+		result, err := usecase.ActivatePipeline(ctx, command)
+		if err != nil || result.Replayed || devopsv1.ValidatePipelineActivation(result.Value) != nil ||
+			result.Value.Pipeline.Metadata.ResourceVersion != version+4 || result.Value.Pipeline.Draft.ContentDigest != winner.Draft.ContentDigest ||
+			result.Value.Revision.Spec.RepositoryBindingDigest != thirdActivation.Value.Revision.Spec.RepositoryBindingDigest ||
+			result.Value.Revision.Revision != 4 || result.Value.Revision.Spec.VerificationGraph == nil {
+			t.Fatal("activation did not freeze the winning graph and binding", err)
+		}
+		if retry, e := usecase.ActivatePipeline(ctx, command); e != nil || !retry.Replayed || retry.Value.Revision.ID != result.Value.Revision.ID {
+			t.Fatal("replayed activation changed the revision", e)
+		}
+		command.ExpectedResourceVersion++
+		command.IdempotencyKey = "activate-unchanged-graph"
+		if _, e := usecase.ActivatePipeline(ctx, command); !errors.Is(e, pipelineconfiguration.ErrNoDesiredChange) {
+			t.Fatal("reactivated the same graph", e)
+		}
+		old, e := ingressUsecase.Receive(ctx, firstAdmissionCommand)
+		if e != nil || !old.Replayed || len(old.Admission.Runs) != len(firstAdmission.Admission.Runs) {
+			t.Fatal("lost original delivery after activation", e)
+		}
+		for i, run := range old.Admission.Runs {
+			before := firstAdmission.Admission.Runs[i]
+			if run.ID != before.ID || run.Input != before.Input || run.InputDigest != before.InputDigest {
+				t.Fatal("activation rewrote an admitted run")
+			}
 		}
 	})
 	t.Run("tenant rotation, durable graph reservations and authenticated join", func(t *testing.T) {
@@ -2807,9 +2835,8 @@ func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipel
 	return p, r
 }
 
-// Graph activation is still closed. Seed only the immutable revision, run,
-// archive and assignment in the disposable database. Claim, fence, approval,
-// cancellation, pool accounting and join use their deployed roles.
+// The scheduling tests start from queued runs with prepared evidence.
+// The process gates exercise activation and admission through the API.
 func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool) devopsv1.PipelineRun) {
 	t.Helper()

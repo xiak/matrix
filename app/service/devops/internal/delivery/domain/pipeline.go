@@ -8,7 +8,6 @@ import (
 )
 
 var (
-	ErrGraphUnsupported = errors.New("verification graph execution is unavailable")
 	ErrVersionConflict  = errors.New("resource version conflict")
 	ErrUnchangedDraft   = errors.New("pipeline draft has no activatable change")
 	ErrVersionExhausted = errors.New("resource version is exhausted")
@@ -130,11 +129,6 @@ func ActivatePipeline(
 		return devopsv1.PipelineActivation{}, err
 	}
 
-	// The installed executor implements only the fixed, signed pair. Never
-	// flatten dependencies into that pair, even for an apparently serial graph.
-	if current.Draft.Spec.VerificationProfile != devopsv1.VerificationGo126OfflineV1 {
-		return devopsv1.PipelineActivation{}, ErrGraphUnsupported
-	}
 	revisionNumber := uint64(1)
 	if current.ActiveRevision != nil {
 		if current.ActiveRevision.Revision >= devopsv1.MaximumContractInteger {
@@ -142,7 +136,7 @@ func ActivatePipeline(
 		}
 		revisionNumber = current.ActiveRevision.Revision + 1
 	}
-	revisionSpec := fixedRevisionSpec(binding)
+	revisionSpec := resolveRevisionSpec(current.Draft.Spec, binding)
 	if err := devopsv1.ValidatePipelineRevisionSpec(revisionSpec); err != nil {
 		return devopsv1.PipelineActivation{}, err
 	}
@@ -173,6 +167,7 @@ func ActivatePipeline(
 		ActivatedAt:   activatedAt,
 	}
 	updated := current
+	updated.Draft.Spec = canonicalDraft(current.Draft.Spec)
 	updated.Metadata.ResourceVersion++
 	updated.Metadata.UpdatedAt = activatedAt
 	updated.ActiveRevision = &devopsv1.PipelineRevisionReference{
@@ -200,14 +195,16 @@ func canonicalDraft(draft devopsv1.PipelineDraftSpec) devopsv1.PipelineDraftSpec
 	return draft
 }
 
-// The active fixed revision is derived from its binding and the sole
-// admitted profile. Pending graph edits cannot alter that revision.
-func fixedRevisionSpec(binding devopsv1.RepositoryBinding) devopsv1.PipelineRevisionSpec {
+// Freeze dependencies separately from the editable draft. Step ordinals
+// identify the catalog tasks, including when the graph reverses their order.
+func resolveRevisionSpec(draft devopsv1.PipelineDraftSpec, binding devopsv1.RepositoryBinding) devopsv1.PipelineRevisionSpec {
+	draft = canonicalDraft(draft)
 	return devopsv1.PipelineRevisionSpec{
 		RepositoryBindingID:     binding.Metadata.ID,
 		RepositoryBindingDigest: binding.ContentDigest,
 		TriggerPolicy:           devopsv1.TriggerChange,
-		VerificationProfile:     devopsv1.VerificationGo126OfflineV1,
+		VerificationProfile:     draft.VerificationProfile,
+		VerificationGraph:       draft.VerificationGraph,
 		ExecutorProfile:         devopsv1.ExecutorMatrixNativeIsolatedV1,
 		ToolchainImageDigest:    devopsv1.Go126OfflineToolchainImageDigest,
 		DependencyEgress:        devopsv1.DependencyEgressNone,

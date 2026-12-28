@@ -36,7 +36,7 @@ func TestProjectAndPipelineCreationDeriveServerOwnedState(t *testing.T) {
 	}
 }
 
-func TestGraphDraftCannotReplaceTheActiveFixedRevision(t *testing.T) {
+func TestGraphActivationFreezesTheSavedDependencies(t *testing.T) {
 	pipeline := mustNewPipeline(t)
 	actor := devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: "user-alice"}
 	binding := mustRepositoryBinding(t, "repository-binding-api")
@@ -67,8 +67,35 @@ func TestGraphDraftCannotReplaceTheActiveFixedRevision(t *testing.T) {
 	if devopsv1.ValidatePipelineActivation(invalid) == nil {
 		t.Fatal("accepted fixed activation with a graph draft")
 	}
-	if _, err = ActivatePipeline(next, 3, actor, binding, next.Metadata.UpdatedAt.Add(time.Minute)); !errors.Is(err, ErrGraphUnsupported) {
-		t.Fatal("graph flattened at activation", err)
+	if _, err = ActivatePipeline(next, 2, actor, binding, next.Metadata.UpdatedAt.Add(time.Minute)); !errors.Is(err, ErrVersionConflict) {
+		t.Fatal("stale activation", err)
+	}
+	sealed, err := ActivatePipeline(next, 3, actor, binding, next.Metadata.UpdatedAt.Add(time.Minute))
+	if err != nil || sealed.Revision.Revision != 2 || sealed.Revision.ContentDigest == active.Revision.ContentDigest ||
+		sealed.Revision.Spec.RepositoryBindingDigest != binding.ContentDigest || sealed.Revision.Spec.VerificationProfile != devopsv1.VerificationGo126OfflineDAGV1 ||
+		sealed.Revision.Spec.VerificationGraph == nil || sealed.Pipeline.Metadata.ResourceVersion != 4 {
+		t.Fatal("graph did not produce a new sealed revision", err)
+	}
+	if _, err = ActivatePipeline(sealed.Pipeline, 4, actor, binding, sealed.Revision.ActivatedAt.Add(time.Second)); !errors.Is(err, ErrUnchangedDraft) {
+		t.Fatal("unchanged graph created a revision", err)
+	}
+	// Neither a mutation of the input nor of the draft in the response
+	// may rewrite the immutable revision or the other copy of the draft.
+	next.Draft.Spec.VerificationGraph.Nodes[0].Needs[0] = "CHANGED"
+	if err := devopsv1.ValidatePipelineActivation(sealed); err != nil {
+		t.Fatal("input aliases activation", err)
+	}
+	fixed, err := UpdatePipelineDraft(sealed.Pipeline, 4, devopsv1.UpdatePipelineDraftRequest{Draft: pipeline.Draft.Spec}, binding, sealed.Revision.ActivatedAt.Add(time.Minute))
+	if err != nil || devopsv1.ValidateActiveRevision(fixed, sealed.Revision) != nil {
+		t.Fatal("restoring a draft changed the active graph", err)
+	}
+	restored, err := ActivatePipeline(fixed, 5, actor, binding, fixed.Metadata.UpdatedAt.Add(time.Minute))
+	if err != nil || restored.Revision.Revision != 3 || restored.Revision.Spec.VerificationGraph != nil || restored.Revision.ContentDigest != active.Revision.ContentDigest || restored.Revision.ID == active.Revision.ID {
+		t.Fatal("fixed profile digest or revision identity changed", err)
+	}
+	sealed.Pipeline.Draft.Spec.VerificationGraph.Nodes[0].Needs[0] = "CHANGED"
+	if err := devopsv1.ValidatePipelineRevision(sealed.Revision); err != nil || sealed.Revision.Spec.VerificationGraph.Nodes[0].Needs[0] != tasks[1].ID {
+		t.Fatal("revision aliases mutable draft", err)
 	}
 }
 

@@ -3577,6 +3577,7 @@ it("edits graph dependencies both ways without Git or a pipeline and previews on
   const editor = document.querySelector<HTMLTextAreaElement>('[name="graph-text"]')!;
   expect(projectAction("save-graph")).toBeNull();
   fireEvent.click(document.querySelector('[data-graph-order="testFirst"]')!);
+  expect(projectAction("activate-graph")).toBeNull();
   expect(editor.value).toBe("GO_TEST@1\nGO_VET@1 <- GO_TEST");
   for (const text of ["GO_TEST@1", "GO_TEST@1\nGO_TEST@1", "GO_TEST@2\nGO_VET@1",
     "GO_VET@1\nGO_TEST@1 <- GO_TEST", "GO_TEST@1 <- GO_VET\nGO_VET@1 <- GO_TEST"]) {
@@ -3658,6 +3659,76 @@ it("confirms a draft update and fixed-flow restore with exact versions and readb
   }
   expect(f).toHaveBeenCalledTimes(10);
 });
+
+function sourceActivation(graph: boolean, resourceVersion = 5) {
+  const ref = { id: "pipeline-revision-" + "d".repeat(48), revision: 3, contentDigest: "sha256:" + "e".repeat(64) };
+  const pipeline = { ...sourcePipeline(resourceVersion, graph), activeRevision: ref };
+  return { apiVersion: pipeline.apiVersion, kind: "PipelineActivation", pipeline, revision: {
+    ...ref, apiVersion: pipeline.apiVersion, kind: "PipelineRevision", scope: pipeline.metadata.scope,
+    projectId: pipeline.projectId, pipelineId: pipeline.metadata.id,
+    spec: { ...pipeline.draft.spec, repositoryBindingDigest: digest, toolchainImageDigest: digest,
+      executorProfile: "MATRIX_NATIVE_ISOLATED_V1", limits: sourceTask.limits,
+      steps: [{ ordinal: 1, kind: "GO_TEST" }, { ordinal: 2, kind: "GO_VET" }] }
+  } };
+}
+
+const savedDraft = (n: number) => [Response.json(sourcePipeline(n, n === 4)), Response.json(sourcePipeline(n, n === 4))];
+const activate = () => fireEvent.click(projectAction("activate-graph"));
+const confirmActivation = () => fireEvent.click(document.querySelector('[data-confirm="activate-graph"]')!);
+
+it.each([true, false])("confirms the exact saved profile and verifies its new revision (graph %s)", async graph => {
+  const version = graph ? 4 : 5;
+  const receipt = sourceActivation(graph, version + 1);
+  const f = await editSourceGraph(...savedDraft(4), ...(graph ? [] : savedDraft(5)),
+    Response.json(receipt, { status: 201 }), Response.json(receipt.pipeline));
+  await waitFor(() => expect(document.querySelector('[data-graph-saved="4"]')).toBeTruthy());
+  fireEvent.click(document.querySelector('[data-graph-order="testFirst"]')!);
+  expect(projectAction("activate-graph").disabled).toBe(true);
+  fireEvent.click(document.querySelector('[data-graph-order="parallel"]')!);
+  if (!graph) {
+    fireEvent.click(projectAction("restore-fixed"));
+    fireEvent.click(document.querySelector('[data-confirm="restore-fixed"]')!);
+    await waitFor(() => expect(document.querySelector('[data-graph-saved="5"]')).toBeTruthy());
+  }
+  const count = f.mock.calls.length;
+  activate();
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("bound");
+  expect(dialog.textContent).toContain(graph ? "GO_TEST@1 + GO_VET@1" : "GO_TEST@1 → GO_VET@1");
+  expect(f).toHaveBeenCalledTimes(count);
+  confirmActivation();
+  await waitFor(() => expect(document.querySelector('[data-graph-activated="3"]')).toBeTruthy());
+  expect(projectAction("activate-graph")).toBeNull();
+  expect(document.querySelector("[data-graph-saved]")).toBeNull();
+  const [url, options] = f.mock.calls[count]!;
+  expect(url).toBe(installedRoutes.devops + "pipelines/dispatch/activate");
+  expect(options.method).toBe("POST");
+  expect(options.body).toBeUndefined();
+  expect(options.headers).toMatchObject({ "If-Match": '"' + version + '"', "Idempotency-Key": expect.any(String) });
+  expect(f.mock.calls[count + 1]![0]).toBe(installedRoutes.devops + "pipelines/dispatch");
+  expect(f).toHaveBeenCalledTimes(count + 2);
+});
+
+it.each(["forbidden", "conflict", "stale", "graph", "pipeline", "revision", "toolchain", "revoked", "readback", "down"])(
+  "clears activation evidence without resubmitting after %s", async reason => {
+    const receipt = sourceActivation(true);
+    if (reason === "graph") receipt.revision.spec.verificationGraph = sourceGraph(true);
+    if (reason === "pipeline") receipt.revision.pipelineId = "other";
+    if (reason === "revision") receipt.revision.contentDigest = digest;
+    if (reason === "toolchain") receipt.revision.spec.toolchainImageDigest = receipt.revision.contentDigest;
+    const status = reason === "forbidden" ? 403 : reason === "conflict" ? 409 : reason === "stale" ? 412 : 201;
+    const read = reason === "revoked" ? refused() : reason === "down" ? refused(503) : Response.json(sourcePipeline(5, true));
+    const f = await editSourceGraph(...savedDraft(4), status === 201 ? Response.json(receipt, { status }) : refused(status), read);
+    await waitFor(() => expect(document.querySelector('[data-graph-saved="4"]')).toBeTruthy());
+    activate();
+    confirmActivation();
+    const failure = ["forbidden", "revoked"].includes(reason) ? "denied" :
+      ["conflict", "stale", "readback"].includes(reason) ? "changed" : "uncertain";
+    await waitFor(() => expect(document.querySelector("[data-graph-error=" + failure + "]")).toBeTruthy());
+    expect(document.querySelector("[data-graph-saved],[data-graph-activated],[data-graph-version],[data-graph-plan]")).toBeNull();
+    expect(f.mock.calls.filter(([url]) => url.endsWith("/activate"))).toHaveLength(1);
+    expect(f).toHaveBeenCalledTimes(["revoked", "down", "readback"].includes(reason) ? 10 : 9);
+  });
 
 it.each([403,409,412,503,200])("withdraws draft and plan after write uncertainty or stale readback %i", async status => {
   const reply = sourcePipeline(4, true);

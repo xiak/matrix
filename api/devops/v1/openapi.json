@@ -8903,7 +8903,7 @@
       },
       "TaskCatalog": {
         "additionalProperties": false,
-        "description": "Active official definitions only. Actions are prerequisites, not a grant to execute. Source tasks run only in the fixed verification profile.",
+        "description": "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles use the same required source checks. Graph dependencies determine which checks are ready.",
         "properties": {
           "items": {
             "items": {
@@ -9448,7 +9448,7 @@
     },
     "/v1/pipelines/{pipelineId}/activate": {
       "post": {
-        "description": "No caller body is accepted; IAM supplies the actor and If-Match selects the exact draft resource version.",
+        "description": "No request body. IAM supplies the actor. If-Match selects the exact saved draft. Activation freezes the repository binding and the fixed checks or graph dependencies in one immutable revision. Existing runs keep their original revision.",
         "operationId": "activatePipeline",
         "parameters": [
           {
@@ -12837,7 +12837,7 @@
     },
     "/v1/projects/{projectId}/verification-plan": {
       "post": {
-        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving requires a separate pipeline draft update. The fixed executor cannot activate graph drafts.",
+        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving and activating a graph are separate pipeline operations. Graph tasks require node-capable pool runners.",
         "operationId": "previewVerificationGraph",
         "parameters": [
           {
