@@ -243,6 +243,44 @@
     "STOPPING": "Stopping",
     "STOPPED": "Stopped"
   },
+  "ChangeTiming": {
+    "title": "Check timing",
+    "close": "Close check timing",
+    "refresh": "Refresh check timing",
+    "loading": "Loading check timing…",
+    "denied": "You cannot access this change. Its details have been cleared.",
+    "missing": "The check record was not found. Reload this change.",
+    "changed": "The check record changed. Reload the selected change.",
+    "unavailable": "Check timing could not be verified. Refresh to try again.",
+    "reload": "Reload change details",
+    "span": "MR check",
+    "first": "Before first claim",
+    "tasks": "Task spans",
+    "gaps": "Between tasks",
+    "attempts": "Task records ({count})",
+    "attempt": "Attempt {attempt}",
+    "reclaimed": "Reclaimed",
+    "recovery": "This attempt was claimed again. Its span starts at the first claim and includes waiting and recovery.",
+    "unfinished": "End time missing",
+    "scope": "Time from claim to receipt includes waiting. Runner execution time may be shorter.",
+    "coverage": {
+      "COMPLETE": "Complete records",
+      "PARTIAL": "Partial records",
+      "OPEN": "Check in progress",
+      "MISSING": "No task records"
+    },
+    "note": {
+      "COMPLETE": "Total time runs from check admission to completion. Mainline delivery is measured separately.",
+      "PARTIAL": "Missing records or reclaimed tasks prevent a full breakdown.",
+      "OPEN": "Only recorded times are shown. Refresh to see progress.",
+      "MISSING": "Only the start and end of the check are known. No task breakdown is available."
+    },
+    "stage": {
+      "FETCH": "Fetch source",
+      "VERIFY": "Run checks",
+      "REPORT": "Report result"
+    }
+  },
   "SupplyChain": {
     "title": "Quality & supply chain",
     "close": "Close quality and supply chain",

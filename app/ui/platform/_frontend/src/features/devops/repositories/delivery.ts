@@ -233,6 +233,15 @@ export type DeliveryRoutes =
   | { devops: "/api/devops/v1/"; hosting: "/api/paas/v1/" };
 export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v1/", hosting: "/api/platform/paas/v1/" };
 
+export function changeResource(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom" | "timing") {
+  if (!e.scope.tenantId || !pipelineID.test(e.projectId) || (resource !== "timing" && !e.delivery?.artifact) ||
+      !validReference({ pipelineId: e.pipelineId, runId: e.flow.runId, inputDigest: e.inputDigest })) {
+    throw new Error("INVALID_CHANGE_REFERENCE");
+  }
+  return routes.devops + "projects/" + e.projectId + "/changes/" + e.flow.runId + "/" + resource +
+    "?pipelineId=" + encodeURIComponent(e.pipelineId);
+}
+
 export function deliveryClient(tenant: string, credential: string, routes: DeliveryRoutes) {
   const read = <T,>(resource: string, signal: AbortSignal) =>
     requestJSON<T>(routes.devops + resource, { signal, headers: { Authorization: "Bearer " + credential } });

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
@@ -3102,6 +3103,121 @@ const changePath = "projects/sales/changes/" + runId;
 const supplyPath = changePath + "/supply-chain?pipelineId=orders";
 const sbomPath = changePath + "/sbom?pipelineId=orders";
 const chainButton = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]');
+
+const timingPath = changePath + "/timing?pipelineId=orders";
+const finished = "2026-12-20T01:02:05.000001Z";
+const timed = { ...archive, flow: { ...archive.flow, completedAt: finished } };
+const verify = { stage: "VERIFY", attempt: 1, startedAt: "2026-12-20T01:02:04Z", completedAt: "2026-12-20T01:02:04.850Z",
+  elapsedUs: 850000, reclaimed: false };
+const timing = {
+  scope: archive.scope, projectId: "sales", pipelineId: "orders", inputDigest: digest, runId, checkState: "SUCCEEDED",
+  startedAt: observedAt, completedAt: finished, elapsedUs: 2000001, firstClaimUs: 100000, taskUs: 1750000, gapUs: 150001,
+  coverage: "COMPLETE", tasks: [
+    { stage: "FETCH", attempt: 1, startedAt: "2026-12-20T01:02:03.1Z", completedAt: verify.startedAt, elapsedUs: 900000, reclaimed: false },
+    verify, { stage: "REPORT", attempt: 1, startedAt: finished, completedAt: finished, elapsedUs: 0, reclaimed: false }
+  ]
+};
+const noTasks = { ...timing, coverage: "MISSING", tasks: [], firstClaimUs: undefined, taskUs: undefined, gapUs: undefined };
+
+it("only reads MR timing on demand, preserving exact microseconds and changing coverage without reusing totals", async () => {
+  let value: unknown = timing;
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(timed) : path === timingPath ? Response.json(value) : missing());
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  const panel = (coverage: string) => document.querySelector('[data-change-timing="ready"][data-coverage="' + coverage + '"]');
+  await waitFor(() => expect(panel("COMPLETE")).toBeTruthy());
+  const count = () => reads.mock.calls.filter(([url]) => url.endsWith(timingPath)).length;
+  expect(count()).toBe(1);
+  expect(panel("COMPLETE")!.textContent).toContain("2.000001 s");
+  expect(panel("COMPLETE")!.textContent).toContain("150.001 ms");
+  expect(document.querySelector('[data-timing-stage=REPORT][data-attempt="1"]')?.textContent).toContain("0 µs");
+  value = { ...noTasks, coverage: "PARTIAL", tasks: [{ ...verify, reclaimed: true }] };
+  fireEvent.click(chainButton("refresh-timing")!);
+  expect(panel("COMPLETE")).toBeNull();
+  await waitFor(() => expect(panel("PARTIAL")).toBeTruthy());
+  expect(panel("PARTIAL")!.textContent).toMatch(/已接管|Reclaimed/);
+  expect(panel("PARTIAL")!.textContent).not.toContain("150.001 ms");
+  value = noTasks;
+  fireEvent.click(chainButton("refresh-timing")!);
+  await waitFor(() => expect(panel("MISSING")).toBeTruthy());
+  expect(document.querySelector("[data-timing-stage]")).toBeNull();
+  expect(panel("MISSING")!.textContent).not.toContain("0 µs");
+  expect(count()).toBe(3);
+});
+
+it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries the selected detail explicitly", async status => {
+  let denied = false;
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === timingPath ? denied ? Response.json({}, { status }) : Response.json(timing) : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  const show = await screen.findByRole("button", { name: /检查耗时|Check timing/ });
+  expect(reads.mock.calls.some(([url]) => url.includes("/timing"))).toBe(false);
+  fireEvent.click(show);
+  await waitFor(() => expect(document.querySelector("[data-timing-stage]")).toBeTruthy());
+  denied = true;
+  fireEvent.click(chainButton("refresh-timing")!);
+  await screen.findByRole("alert");
+  expect(document.querySelector("[data-timing-stage]")).toBeNull();
+  if (status === 503) {
+    expect(selectedRun()).toBe(runId);
+    expect(chainButton("refresh-timing")).toBeTruthy();
+  } else {
+    expect(selectedRun()).toBeFalsy();
+    expect(chainButton("supply-chain")).toBeNull();
+    if (status === 409) {
+      fireEvent.click(chainButton("reload-change")!);
+      await waitFor(() => expect(selectedRun()).toBe(runId));
+    }
+  }
+  expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(2);
+});
+
+it("supports open checks with no artifact, never estimating a running task or fetching again on close", async () => {
+  const current = { ...archive, flow: { ...flow, checkState: "VERIFYING", completedAt: undefined, history: [],
+    stages: stages("RUNNING") }, delivery: undefined };
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "VERIFYING" }]) :
+    path === timingPath ? Response.json({ ...noTasks, coverage: "OPEN", completedAt: undefined, elapsedUs: undefined,
+      checkState: "VERIFYING", firstClaimUs: timing.firstClaimUs, tasks: [timing.tasks[0],
+        { ...verify, completedAt: undefined, elapsedUs: undefined }] }) : Response.json(current));
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(document.querySelector("[data-coverage=OPEN]")).toBeTruthy());
+  expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/未记录结束时间|End time missing/);
+  expect(chainButton("supply-chain")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /关闭检查耗时|Close check timing/ }));
+  expect(selectedRun()).toBe(runId);
+  expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
+});
+
+it("binds combined and installed timing reads to the exact check and validates task order and breakdown", async () => {
+  const combined = { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const;
+  const read = async (value: unknown) => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json(value));
+    vi.stubGlobal("fetch", fetcher);
+    const response = changeTiming(combined, "browser", timed as Parameters<typeof changeTiming>[2], new AbortController().signal);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(combined.devops + timingPath);
+    return response;
+  };
+  await expect(read(timing)).resolves.toEqual(timing);
+  for (const mismatch of [{ scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "returns" }, { runId: replayId },
+    { inputDigest: sourceDigest }, { checkState: "FAILED" }, { startedAt: "2026-12-20T01:02:03.000001Z" },
+    { completedAt: "2026-12-20T01:02:05.000002Z" }]) {
+    await expect(read({ ...timing, ...mismatch })).rejects.toMatchObject({ status: 409 });
+  }
+  for (const invalid of [{ gapUs: 150000 }, { firstClaimUs: 100001, gapUs: 150000 }, { elapsedUs: 2000000 },
+    { taskUs: 1750001, gapUs: 150000 }, { taskUs: undefined }, { firstClaimUs: -1 }, { coverage: "PARTIAL" },
+    { coverage: "OPEN" }, { tasks: [] }, { tasks: [...timing.tasks].reverse() }, { tasks: Array(301).fill(verify) },
+    ...[{ elapsedUs: 849999 }, { elapsedUs: undefined }, { attempt: 101 }, { stage: "UNKNOWN" },
+      { reclaimed: true }, { reclaimed: 0 }, { startedAt: "2026-12-20T01:02:04+00:00" }]
+      .map(fields => ({ tasks: [timing.tasks[0], { ...verify, ...fields }, timing.tasks[2]] }))]) {
+    await expect(read({ ...timing, ...invalid })).rejects.toThrow();
+  }
+});
+
 async function openChain(read: (path: string) => Response | Promise<Response>) {
   const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
     path === changePath + "?pipelineId=orders" ? Response.json(signedChange) : read(path));

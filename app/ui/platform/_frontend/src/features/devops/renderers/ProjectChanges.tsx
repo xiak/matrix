@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
 import { Alert, Button, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
 import { SupplyChainDialog } from "./SupplyChain";
+import { ChangeTimingDialog } from "./ChangeTiming";
 import { useProjectRead } from "./useProjectRead";
 import {
   deliveryClient, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
@@ -164,28 +165,45 @@ function Evidence({ row, location, visit, client, onExpired, onRelated, onCreate
   const changes = useTranslations("ProjectChanges");
   const chain = useTranslations("SupplyChain");
   const releases = useTranslations("SoftwareReleases");
-  const [open, setOpen] = useState(false);
+  const timing = useTranslations("ChangeTiming");
+  const [open, setOpen] = useState<"timing" | "supply">();
+  const [revision, reload] = useState(0);
+  const [timingError, setTimingError] = useState<"denied" | "changed" | "missing">();
+  const retry = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (timingError) retry.current?.focus(); }, [timingError]);
   const [invalid, invalidate] = useState<"denied" | "changed" | "missing">();
   const { project, selection } = location;
   const request = useMemo(() => (signal: AbortSignal) => client.change(project, row, signal), [client, project, row]);
-  const result = useProjectRead<ChangeEvidence>(request, onExpired);
+  const result = useProjectRead<ChangeEvidence>(request, onExpired, undefined, 0, revision);
   if (!result) return <div className={styles.wait} role="status"><Spinner />{t("loading")}</div>;
   if (!result.data) return <Alert status="warning">{result.error === "changed" ? changes("changed") : t(result.error)}</Alert>;
+  if (timingError) return <Alert status="warning" role="alert">
+    {timing(timingError)}{" "}
+    <Button ref={retry} data-action="reload-change" size="small" variant="secondary" onClick={() => {
+      setTimingError(undefined); reload(value => value + 1);
+    }}>{timing("reload")}</Button>
+  </Alert>;
   const asset = result.data.delivery?.artifact;
   const source = asset && releaseSource(asset);
   return <>
     {invalid ? <Alert status="warning">{chain(invalid)}</Alert> :
       <RunDetails pending={false} readLog={client.log} onExpired={onExpired}
         review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
-          artifactActions: asset && <>
-            <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
-              onClick={() => setOpen(true)}>{chain("title")}</Button>
+          changeActions: <>
+            <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
+              onClick={() => setOpen("timing")}>{timing("title")}</Button>
+            {asset && <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
+              onClick={() => setOpen("supply")}>{chain("title")}</Button>}
             {source && onCreateRelease && <Button data-action="create-release" size="small" variant="secondary"
               onClick={() => onCreateRelease(source)}>{releases("create")}</Button>}
           </>,
           choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
           openPipeline: () => visit({ ...location, mode: "pipeline" }, true) }} />}
-    {open && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
-      onExpired={onExpired} close={() => setOpen(false)} invalidate={invalidate} />}
+    {open === "supply" && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
+      onExpired={onExpired} close={() => setOpen(undefined)} invalidate={invalidate} />}
+    {open === "timing" && <ChangeTimingDialog routes={routes} credential={credential} evidence={result.data}
+      onExpired={onExpired} close={() => setOpen(undefined)} invalidate={error => {
+        setOpen(undefined); setTimingError(error);
+      }} />}
   </>;
 }
