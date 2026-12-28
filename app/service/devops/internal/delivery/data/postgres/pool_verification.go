@@ -77,14 +77,31 @@ func (r *ControlPlaneRepository) LiveVerification(ctx context.Context, v domain.
 	}
 	g.Pool.Tenant = v.Tenant
 	err := r.withinTenantTransaction(ctx, v.Tenant, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT connection_id,principal,pool_id,public_key,pool_version,assignment_version,worker_fence,cancelling,binding
-			FROM delivery.live_verification($1,$2,$3,$4,$5,$6,$7) WHERE binding->>'status'='ACTIVE'`,
-			v.Run, v.Command, v.Input, v.Source, v.Revision, v.Nodes, v.Effect).Scan(
-			&g.Pool.Connection, &g.Pool.Owner, &g.Pool.Pool, &g.Pool.Signer, &g.PoolVersion, &g.AssignmentVersion, &g.WorkerFence, &g.Cancelling, &g.Binding)
+		err := tx.QueryRow(ctx, `SELECT connection_id,principal,pool_id,public_key,pool_version,assignment_version,worker_fence,cancelling,binding,node
+			FROM delivery.live_verification($1,$2,$3,$4,$5,$6,$7,$8) WHERE binding->>'status'='ACTIVE'`,
+			v.Run, v.Command, v.Input, v.Source, v.Revision, v.Nodes, v.Effect, v.Request).Scan(
+			&g.Pool.Connection, &g.Pool.Owner, &g.Pool.Pool, &g.Pool.Signer, &g.PoolVersion, &g.AssignmentVersion, &g.WorkerFence, &g.Cancelling, &g.Binding, &g.Node)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return port.ErrPermissionDenied
 		}
 		return err
 	})
 	return g, err
+}
+
+func (r *ControlPlaneRepository) ApproveVerificationNode(ctx context.Context, v domain.VerificationAccess, g mainline.VerificationGrant) error {
+	if !v.Valid() || !g.Node || v.Tenant != g.Pool.Tenant || (v.Effect != "RECEIPT" && v.Effect != "CANCELLED") {
+		return port.ErrPermissionDenied
+	}
+	return r.withinTenantTransaction(ctx, v.Tenant, func(tx pgx.Tx) error {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT delivery.approve_verification_node($1,$2,$3,$4,$5)`,
+			v, g.WorkerFence, g.PoolVersion, g.AssignmentVersion, g.Binding).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return port.ErrPermissionDenied
+		}
+		return nil
+	})
 }

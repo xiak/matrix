@@ -11,6 +11,7 @@ import (
 // VerificationGrant is a snapshot, not a capability. Re-read it after IAM
 // returns so changing the pool, revoking or handing over a worker invalidates it.
 type VerificationGrant struct {
+	Node                                        bool
 	Cancelling                                  bool
 	Pool                                        domain.PoolWorkload
 	Binding                                     iam.WorkloadRoleBinding
@@ -20,6 +21,7 @@ type VerificationStore interface {
 	PendingVerifications(context.Context, HeartbeatProof) (int, error)
 	RecordVerificationGrant(context.Context, domain.PoolWorkload, iam.WorkloadRoleBinding, iam.Action) error
 	LiveVerification(context.Context, domain.VerificationAccess) (VerificationGrant, error)
+	ApproveVerificationNode(context.Context, domain.VerificationAccess, VerificationGrant) error
 }
 
 // VerificationScheduler wakes up installed MR slots. The execution
@@ -107,6 +109,9 @@ func (l *Ledger) VerifySlot(ctx context.Context, v domain.VerificationAccess) er
 		if v.Effect != "CANCELLED" {
 			return port.ErrPermissionDenied
 		}
+	}
+	if current.Node && action == iam.ActionDevOpsExecutorPoolReceipt {
+		return l.Verifications.ApproveVerificationNode(ctx, v, current)
 	}
 	return nil
 }

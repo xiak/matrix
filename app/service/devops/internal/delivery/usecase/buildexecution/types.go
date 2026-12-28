@@ -4,6 +4,7 @@ package buildexecution
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -128,23 +129,21 @@ func ValidateCommand(value Command) error {
 		value.DeadlineAt.Sub(value.StartedAt) != ExecutionDeadline {
 		problems = append(problems, errors.New("build execution time boundary is invalid"))
 	}
-	request, err := requestForCommand(value)
-	if err == nil {
-		err = devopsbuildv1.ValidateRequest(request)
+	if graph := value.Revision.Spec.VerificationGraph; graph != nil {
+		_, _, err := devopsbuildv1.NodeRequests(commandInput(value), *graph)
+		problems = append(problems, err)
+	} else {
+		_, err := requestForCommand(value)
+		problems = append(problems, err)
 	}
-	problems = append(problems, err)
 	if err := errors.Join(problems...); err != nil {
 		return errors.Join(ErrInvalidCommand, err)
 	}
 	return nil
 }
 
-func requestForCommand(value Command) (devopsbuildv1.Request, error) {
-	steps := value.Revision.Spec.Steps
-	if len(steps) != 2 {
-		return devopsbuildv1.Request{}, ErrInvalidCommand
-	}
-	request := devopsbuildv1.Request{
+func commandInput(value Command) devopsbuildv1.Request {
+	return devopsbuildv1.Request{
 		RunnerSet:              value.RunnerSet,
 		TenantID:               value.Lease.TenantID,
 		RunID:                  value.Lease.Run.ID,
@@ -160,11 +159,19 @@ func requestForCommand(value Command) (devopsbuildv1.Request, error) {
 		ExecutorProfile:        value.Revision.Spec.ExecutorProfile,
 		ToolchainImageDigest:   value.Revision.Spec.ToolchainImageDigest,
 		DependencyEgress:       value.Revision.Spec.DependencyEgress,
-		Steps:                  [2]devopsv1.VerificationStep{steps[0], steps[1]},
 		Limits:                 value.Revision.Spec.Limits,
 		StartedAt:              value.StartedAt,
 		DeadlineAt:             value.DeadlineAt,
 	}
+}
+
+func requestForCommand(value Command) (devopsbuildv1.Request, error) {
+	steps := value.Revision.Spec.Steps
+	if len(steps) != 2 || value.Revision.Spec.VerificationGraph != nil {
+		return devopsbuildv1.Request{}, ErrInvalidCommand
+	}
+	request := commandInput(value)
+	request.Steps = [2]devopsv1.VerificationStep{steps[0], steps[1]}
 	if err := devopsbuildv1.ValidateRequest(request); err != nil {
 		return devopsbuildv1.Request{}, errors.Join(ErrInvalidCommand, err)
 	}
@@ -195,8 +202,11 @@ type NodeExecution struct {
 // still reserve capacity and commit the join under the run version guard.
 type NodeDecision struct {
 	Ready      []devopsbuildv1.Request
+	Observe    []devopsbuildv1.Request
 	Cancel     []devopsbuildv1.Request
 	Conclusion devopsbuildv1.Conclusion
+	Joined     bool // true only for the transaction that persisted the verdict
+	JoinedAt   time.Time
 }
 
 // ReconcileNodes accepts no caller-provided waves or aggregate verdict. It
@@ -206,6 +216,10 @@ func ReconcileNodes(base devopsbuildv1.Request, graph devopsv1.VerificationGraph
 	if err != nil || len(reserved) > len(commands) {
 		return NodeDecision{}, ErrInvalidCommand
 	}
+	return reconcilePlan(plan, commands, reserved, cancelling)
+}
+
+func reconcilePlan(plan devopsv1.VerificationPlan, commands map[string]devopsbuildv1.Request, reserved []NodeExecution, cancelling bool) (NodeDecision, error) {
 	results := make(map[string]devopsbuildv1.Conclusion, len(reserved))
 	for _, item := range reserved {
 		id := item.Request.Node.Task.ID
@@ -252,6 +266,8 @@ func ReconcileNodes(base devopsbuildv1.Request, graph devopsv1.VerificationGraph
 			pending = true
 			if cancelling {
 				decision.Cancel = append(decision.Cancel, commands[id])
+			} else {
+				decision.Observe = append(decision.Observe, commands[id])
 			}
 		case result == devopsbuildv1.ConclusionFailed:
 			failed = true
@@ -271,6 +287,76 @@ func ReconcileNodes(base devopsbuildv1.Request, graph devopsv1.VerificationGraph
 		return NodeDecision{}, ErrInvalidCommand
 	}
 	return decision, nil
+}
+
+// Reservation contains no caller-provided steps or execution parameters.
+// Approval is the independent per-effect authorization recorded by the
+// gateway path, not a credential or an assertion from the build worker.
+type Reservation struct {
+	CommandID     string                     `json:"commandId"`
+	RequestDigest string                     `json:"requestDigest"`
+	Approval      *domain.VerificationAccess `json:"approval,omitempty"`
+	Observation   *devopsbuildv1.Observation `json:"observation,omitempty"`
+}
+
+// Schedule reconstructs every request from the immutable claim. Ready is a
+// list of candidates until the caller has committed the pool reservations.
+func Schedule(command Command, reservations map[string]Reservation) (NodeDecision, error) {
+	graph := command.Revision.Spec.VerificationGraph
+	if graph == nil || ValidateCommand(command) != nil {
+		return NodeDecision{}, ErrInvalidCommand
+	}
+	plan, commands, err := devopsbuildv1.NodeRequests(commandInput(command), *graph)
+	if err != nil {
+		return NodeDecision{}, ErrInvalidCommand
+	}
+	reserved := make([]NodeExecution, 0, len(reservations))
+	cancelling := command.Lease.Run.Status.CancellationRequestedAt != nil
+	for id, slot := range reservations {
+		q, ok := commands[id]
+		digest, e := devopsbuildv1.DigestRequest(q)
+		if !ok || e != nil || slot.CommandID != q.CommandID || slot.RequestDigest != digest {
+			return NodeDecision{}, ErrInvalidCommand
+		}
+		if observed := slot.Observation; observed != nil {
+			if devopsbuildv1.ValidateObservation(q, *observed) != nil {
+				return NodeDecision{}, ErrInvalidReceipt
+			}
+			switch observed.State {
+			case devopsbuildv1.ExecutionTerminal:
+				if !approvedReceipt(q, slot, *observed.Receipt) {
+					return NodeDecision{}, ErrInvalidReceipt
+				}
+			case devopsbuildv1.ExecutionCancelled:
+				if !cancelling || slot.Approval != nil {
+					return NodeDecision{}, ErrInvalidReceipt
+				}
+			default:
+				return NodeDecision{}, ErrInvalidReceipt
+			}
+		}
+		reserved = append(reserved, NodeExecution{Request: q, Observation: slot.Observation})
+	}
+	return reconcilePlan(plan, commands, reserved, cancelling)
+}
+
+// Receipt approval is for the unsigned content that the gateway verified
+// before adding its proof. A valid signature under an unrelated key is not
+// evidence that the gateway assigned or authorized this slot.
+func approvedReceipt(q devopsbuildv1.Request, slot Reservation, r devopsbuildv1.Receipt) bool {
+	a, proof := slot.Approval, r.RunnerProof
+	if a == nil || !a.Valid() || a.Request != slot.RequestDigest || a.Command != q.CommandID ||
+		a.Tenant != q.TenantID || a.Run != q.RunID || a.Input != q.InputDigest || a.Revision != q.PipelineRevisionDigest ||
+		a.Source != q.SourceArchiveDigest || a.Nodes != q.RunnerSet || a.Runner != r.ExecutorID || a.Fence != proof.FencingToken {
+		return false
+	}
+	effect := "RECEIPT"
+	if r.Conclusion == devopsbuildv1.ConclusionCancelled {
+		effect = "CANCELLED"
+	}
+	key, err := base64.RawURLEncoding.Strict().DecodeString(proof.PublicKey)
+	r.RunnerProof = devopsbuildv1.RunnerProof{}
+	return err == nil && a.Key == domain.ContentDigest(key) && a.Effect == effect && a.Evidence == devopsbuildv1.DigestReceipt(r)
 }
 
 func ValidateCompletion(value Completion) error {

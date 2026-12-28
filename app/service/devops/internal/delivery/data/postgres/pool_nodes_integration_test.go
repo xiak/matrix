@@ -19,11 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	build "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
+	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
@@ -79,11 +84,13 @@ type poolInstallation struct {
 // The takeover gate drives two wire clients for a cancellation. The
 // business gates run the actual node process with a dedicated sandbox.
 type signedSlotGate struct {
-	publication     *publicationFault
-	delivery        bool
-	idle, loseFirst bool
-	workerReady     string
-	restartGateway  func() *executionProcessChild
+	adminAddress, runnerAddress string
+	snapshot                    []byte
+	publication                 *publicationFault
+	delivery                    bool
+	idle, loseFirst             bool
+	workerReady                 string
+	restartGateway              func() *executionProcessChild
 
 	socket       string
 	launchWorker func() *executionProcessChild
@@ -155,7 +162,8 @@ func (g *signedSlotGate) launch(t *testing.T, ctx context.Context) string {
 	tmp := t.TempDir()
 	chmodExact(t, tmp, 0700)
 	spool := makeExecutionProcessDirectory(t, tmp, "spool", 0700)
-	gatewayEnv, workerEnv, _, address, ready, workerReady := configureExecutionGateway(t, tmp, spool, g.workerDSN, g.archiveRoot, g.pki)
+	gatewayEnv, workerEnv, admin, address, ready, workerReady := configureExecutionGateway(t, tmp, spool, g.workerDSN, g.archiveRoot, g.pki)
+	g.adminAddress, g.runnerAddress = admin, address
 	gatewayEnv = append(gatewayEnv, "MATRIX_DEVOPS_MR_GATEWAY_DIRECTORY="+g.verificationRoute)
 	launch := func(env string, config []string, probe string) *executionProcessChild {
 		binary := requiredExecutionProcessBinary(t, env)
@@ -312,6 +320,130 @@ func (g *signedSlotGate) takeover(t *testing.T, ctx context.Context, policy doma
 		t.Fatal("replay after restart", err)
 	}
 	waitExecutionProcessHTTPStatus(t, ctx, worker, "http://"+g.workerReady+"/ready", http.StatusOK)
+	worker.stop()
+	g.snapshot = src
+}
+
+// Exercise the graph persistence seam with the exact Gitea snapshot,
+// real IAM decisions and two mTLS clients. Clients supply controlled test
+// outcomes. This lane has no sandbox and must never imply a passed MR.
+func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(ctx, 24*time.Second)
+	defer stop()
+	trust := x509.NewCertPool()
+	pair, err := tls.X509KeyPair(g.pki.adminCertificate, g.pki.adminKey)
+	if err != nil || !trust.AppendCertsFromPEM(g.pki.serverCA) {
+		t.Fatal("gateway identity", err)
+	}
+	client, err := executorgatewayhttp.NewAdminClient("https://"+g.adminAddress, executionProcessGatewayName, pair, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgxpool.New(ctx, g.workerDSN)
+	if err != nil {
+		t.Fatal("open build worker database")
+	}
+	defer db.Close()
+	worker, err := devopspostgres.NewBuildExecutionRepository(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, start := prepareGraphClaims(t, ctx, admin, worker, g.run.Scope.TenantID, g.run.PipelineID, g.run.ID)
+	command := start(false)
+	d, err := worker.ReconcileNodes(ctx, command, nil)
+	if err != nil || len(d.Ready) != 2 || domain.ContentDigest(g.snapshot) != command.Archive.ArchiveDigest {
+		t.Fatal("reserve two real snapshot checks", err)
+	}
+	type completion struct {
+		q   build.Request
+		r   build.Receipt
+		err error
+	}
+	done := make(chan completion, 2)
+	for _, q := range d.Ready {
+		go func() {
+			r, e := client.Execute(ctx, q, bytes.NewReader(g.snapshot))
+			done <- completion{q, r, e}
+		}()
+	}
+	peer := func(i int) *executorgatewayhttp.RunnerClient {
+		r, e := executorgatewayhttp.NewRunnerClient("https://"+g.runnerAddress, executionProcessGatewayName, g.certificates[i], trust, executionProcessRunnerNamespace)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	type claim struct {
+		a      build.Assignment
+		client *executorgatewayhttp.RunnerClient
+	}
+	claims := map[string]claim{}
+	for i := range 2 {
+		r := peer(i)
+		for {
+			var body bytes.Buffer
+			a, ok, e := r.Claim(ctx, func(build.Assignment) (io.Writer, error) { return &body, nil })
+			if e != nil || ctx.Err() != nil {
+				t.Fatal("graph claim", e, ctx.Err())
+			}
+			if !ok {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			if !slices.Contains(d.Ready, a.Request) || !bytes.Equal(body.Bytes(), g.snapshot) || a.Request.Steps.Len() != 1 ||
+				a.Mode != build.AssignmentExecute || a.FencingToken != 1 {
+				t.Fatal("graph snapshot or step changed")
+			}
+			claims[a.Request.Node.Task.ID] = claim{a, r}
+			break
+		}
+		if i == 0 {
+			if _, ok, e := peer(2).Claim(ctx, func(build.Assignment) (io.Writer, error) {
+				t.Fatal("foreign runner read graph source")
+				return nil, nil
+			}); ok || e != nil {
+				t.Fatal("foreign graph claim", e)
+			}
+		}
+	}
+	for i, id := range []string{"GO_VET", "GO_TEST"} {
+		c, ok := claims[id]
+		if !ok {
+			t.Fatal("missing graph task", id)
+		}
+		q := c.a.Request
+		outcome := build.ConclusionPassed
+		if i == 1 {
+			outcome = build.ConclusionFailed
+		}
+		r := build.Receipt{Node: q.Node, TenantID: q.TenantID, RunID: q.RunID, CommandID: q.CommandID, InputDigest: q.InputDigest,
+			SourceArchiveDigest: q.SourceArchiveDigest, PipelineRevisionID: q.PipelineRevisionID, PipelineRevisionDigest: q.PipelineRevisionDigest,
+			ExecutorProfile: q.ExecutorProfile, ToolchainImageDigest: q.ToolchainImageDigest, ExecutorID: c.client.RunnerID(), Conclusion: outcome,
+			Steps: build.Steps[build.StepReceipt]{{Ordinal: q.Steps[0].Ordinal, Kind: q.Steps[0].Kind, Conclusion: build.StepConclusion(outcome)}}}
+		r.ContentDigest = build.DigestReceipt(r)
+		if err := c.client.Complete(ctx, c.a, r); err != nil {
+			t.Fatal("signed graph result", id, err)
+		}
+		result := <-done
+		if result.q != q || result.err != nil || result.r.Conclusion != outcome {
+			t.Fatal("gateway result", id, result.err)
+		}
+		eid, _ := build.ExecutionID(q)
+		entry := buildexecution.NodeExecution{Request: q, Observation: &build.Observation{APIVersion: build.APIVersion, Kind: build.ObservationKind,
+			State: build.ExecutionTerminal, ExecutionID: eid, Receipt: &result.r}}
+		d, e := worker.ReconcileNodes(ctx, command, &entry)
+		if e != nil || len(d.Ready) > 0 || d.Joined != (i == 1) || i == 0 && len(d.Observe) != 1 || i == 1 && d.Conclusion != build.ConclusionFailed {
+			t.Fatal("unexpected graph decision", id, d.Conclusion, e)
+		}
+	}
+	var claimsCount, receipts, sessions int
+	if e := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE action_name='devops.executor-pool.claim'),
+		count(*) FILTER(WHERE action_name='devops.executor-pool.receipt'),count(DISTINCT document#>>'{subject,roleSession,sessionId}')
+		FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claimsCount, &receipts, &sessions); e != nil || claimsCount != 6 || receipts != 3 || sessions != 9 {
+		t.Fatalf("expected two additional claims and two receipts under separate roles, got %d/%d/%d: %v", claimsCount, receipts, sessions, e)
+	}
+	t.Logf("verified %d Gitea source bytes across two independently authorized graph tasks, reverse completion joined FAILED", len(g.snapshot))
 }
 
 const nodeProbeDSN = "MATRIX_DEVOPS_POOL_PROCESS_TEST_DSN"

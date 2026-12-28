@@ -197,10 +197,18 @@ BEGIN
       OR has_table_privilege('matrix_devops_api','delivery.release_flow_versions','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.release_permission_policies','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.rollback_requests','UPDATE,DELETE,TRUNCATE')
-      OR NOT has_function_privilege('matrix_devops_api','delivery.live_verification(text,text,text,text,text,text,text)','EXECUTE')
+      OR NOT has_function_privilege('matrix_devops_worker','delivery.verification_turn(jsonb,jsonb,jsonb,text)','EXECUTE')
+      OR NOT has_function_privilege('matrix_devops_api','delivery.approve_verification_node(jsonb,bigint,bigint,bigint,jsonb)','EXECUTE')
+      OR EXISTS (SELECT FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_api','matrix_devops_source_fetcher',
+             'matrix_devops_check_reporter','matrix_devops_source_observer']) AS role(name)
+          WHERE (role.name<>'matrix_devops_worker' AND has_function_privilege(role.name,'delivery.verification_turn(jsonb,jsonb,jsonb,text)','EXECUTE'))
+             OR (role.name<>'matrix_devops_api' AND has_function_privilege(role.name,'delivery.approve_verification_node(jsonb,bigint,bigint,bigint,jsonb)','EXECUTE'))
+             OR EXISTS (SELECT FROM unnest(ARRAY['verification_nodes','verification_verdict','verification_joined_at']) AS node(col)
+                  WHERE has_column_privilege(role.name,'delivery.pipeline_run_tasks',node.col,'UPDATE')))
+      OR NOT has_function_privilege('matrix_devops_api','delivery.live_verification(text,text,text,text,text,text,text,text)','EXECUTE')
       OR EXISTS (SELECT 1 FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_observer',
            'matrix_devops_source_fetcher','matrix_devops_check_reporter']) AS role(name)
-          WHERE has_function_privilege(role.name,'delivery.live_verification(text,text,text,text,text,text,text)','EXECUTE'))
+          WHERE has_function_privilege(role.name,'delivery.live_verification(text,text,text,text,text,text,text,text)','EXECUTE'))
       OR EXISTS (SELECT 1 FROM unnest(ARRAY['mr_claim_binding','mr_receipt_binding','heartbeat_binding','heartbeat_blocked','heartbeat_generation',
              'heartbeat_due_at','heartbeat_decision','heartbeat_version','heartbeat_intent','heartbeat_prior_intents']) AS h(col)
           WHERE NOT has_column_privilege('matrix_devops_api','delivery.executor_capacity',h.col,'UPDATE')
@@ -529,7 +537,11 @@ BEGIN
             ('record_build_worker_heartbeat',
              'requested_worker_id text'),
             ('live_verification',
-              'requested_run text, requested_command text, requested_input text, requested_source text, requested_revision text, requested_nodes text, requested_effect text'),
+              'requested_run text, requested_command text, requested_input text, requested_source text, requested_revision text, requested_nodes text, requested_effect text, requested_digest text'),
+            ('approve_verification_node',
+             'v jsonb, worker bigint, pool bigint, assignment bigint, approved_binding jsonb'),
+            ('verification_turn',
+             'guard jsonb, settled jsonb, candidates jsonb, verdict text'),
             ('claim_build_task',
              'requested_worker_id text, requested_lease_seconds integer'),
             ('renew_build_task',
@@ -1022,6 +1034,7 @@ BEGIN
            AND function_info.proname IN (
                 'record_build_worker_heartbeat',
                 'claim_build_task',
+                'verification_turn',
                 'renew_build_task',
                 'append_build_logs',
                 'complete_build_task',
