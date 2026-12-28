@@ -72,9 +72,9 @@
 
 **职责**　项目复用平台身份，按已获准的范围展示。
 
-**已有能力**　[项目用例](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)从授权决定取得租户，创建项目无需绑定仓库。[界面](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevOpsWorkspace.tsx)先读项目，再等待连接和流水线两个目录均返回。任一目录拖到共享的 30 秒截止时间，整个项目区都会被清空。
+**已有能力**　[创建项目](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)从授权决定取得租户，允许先建空项目。[工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevOpsWorkspace.tsx)核实项目后即可处理需求与计划。项目、连接和流水线目录各有独立请求与 30 秒截止时间。项目目录明确拒绝时可按 ID 读取单个项目。此路径不自动读取可选目录，不创建或缓存项目。
 
-**待补工作**　把项目加载与外部资源目录分开。先验证安装、登录与可见项目，连接、流水线和环境按用途独立就绪。项目读取失败清除其从属内容，连接读取失败仅影响相关操作。验证旧会话慢响应不会被新账号接受。
+**待补工作**　补齐项目成员与授权入口、名称和标识分栏、归档与恢复。在正式安装下核对切换账号与项目时的慢响应隔离和失权清理。
 
 **详细设计**　用户、组及生命周期沿用 IAM。流程保存执行时主体和决策引用，展示时在已授权业务范围内解析用户名，必要时查看原 ID。禁止为显示头像或名字遍历全租户用户。改名不改变历史责任人，离职不删除回执。
 
@@ -96,9 +96,11 @@
 
 **职责**　明确谁可以改动哪一层配置。
 
-**已有能力**　[安装配置](../../../app/service/installation/internal/localmachine/configuration.go)归安装器。[流水线定义](../../../app/service/devops/internal/delivery/domain/pipeline.go)已有草稿、版本比较与激活。当前流水线要求仓库绑定。
+**已有能力**　[安装配置](../../../app/service/installation/internal/localmachine/configuration.go)归安装器。[流水线定义](../../../app/service/devops/internal/delivery/domain/pipeline.go)已有草稿、版本比较与激活。[项目计划策略](../../../app/service/devops/internal/delivery/domain/plan_policy.go)可以独立读取、收紧与恢复，支持空项目。
 
 **待补工作**　补齐按字段说明来源、当前值、替换值、受影响的任务及生效范围的差异预览。保存比较期望版本，激活固定解析后的摘要和依赖版本。恢复旧内容要创建新修订，重新检查现时权限、任务撤销和资源可用性。密钥沿用[连接引用](../../../api/devops/v1/types.go)，页面、预览和审计只显示用途与轮换状态。配置读取失败没有默认放行路径。
+
+**项目计划策略**　[接口](../../../api/devops/v1/openapi.json)的 `GET projects/{projectId}/plan-policy` 要求本项目的 `devops.project.read`。省略版本读取当前值，`?version=0` 读取平台默认值。每批需求上限可设为 1 至 20，最长发布窗口可设为 1 至 1440 分钟。通过同一路径 POST 激活或恢复时，[用例](../../../app/service/devops/internal/delivery/usecase/mainline/plan_policy.go)另验本项目的 `devops.release.activate`，要求幂等键、期望版本、摘要及理由。恢复读取原修订内容并创建新版本。相同限额、过时依据及同键不同内容均拒绝。要求版本计划的联合发布在发起时固定当时的策略。已冻结批次沿用原依据，不追改历史摘要。策略不授予审批或放行权限。
 
 **详细设计**　安装器持有平台连接与可信根。项目持有准入规则和资源选择。流程与流水线各自保存草稿、不可变修订和当前生效指针。运行只接受定义允许的参数。每个字段声明可覆盖范围，局部值不能放宽更高层限制。相同配置键在不同租户互不可见。
 
@@ -216,11 +218,11 @@
 
 **职责**　托管产品、来源适配和外部 CI 分别接入。
 
-**已有能力**　[服务清单](../../../app/service/installation/release/manifest.go)区分产品。[执行器](../../../app/service/devops/internal/delivery/domain/executor.go)、[登记](../../../app/service/devops/internal/delivery/domain/registration.go)和[控制台](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)仍限定 Gitea。主干[取证](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)也直接调用该适配器。
+**已有能力**　[按用途注册](../../../app/service/devops/internal/delivery/port/source.go)覆盖入站验真、连接与仓库核验、精确取源、检查回写和[受管交付](../../../app/service/devops/cmd/matrix-devops-mainline/main.go)的仓库发现、原生回调、合入核对、主干取源。首个实现为 Gitea。[绑定](../../../app/service/devops/internal/delivery/domain/source.go)固定连接及远端仓库 ID。路径和可信分支可在校验版本后调整，修改后待核验。
 
-**待补工作**　清除通用登记、池、事件入口、主干读取和 UI 对单一厂商的假设，先回归现有 Gitea，再对 GitLab、GitHub 逐项验证。处理仓库改名、同名重建、强推、重复事件、远端限流和降权。没有可靠基线约束时仅提供核对。源码任务仍必须定位可信快照。
+**待补工作**　独立开放项目仓库列表与接入，分清只读授权和管理原生回调所需权限。按[代码源适配契约](#代码源适配契约)补齐各产品协议边界与验收。
 
-**详细设计**　项目与流程不依赖特定厂商。连接负责能力探测、用途授权和轮换。仓库身份使用连接与远端稳定标识，路径仅用于显示。适配器返回变更、评审、保护规则、冲突、条件写入和结果回写各自的证据。没有外部 CI 时，平台仍可执行自己的任务。 入口与退出按[项目管理与仓库接入](#项目管理与仓库接入)执行。 实现遵循[代码源适配契约](#代码源适配契约)。
+**详细设计**　项目与流程不依赖特定厂商。连接负责能力探测、用途授权和轮换。仓库身份使用连接与远端稳定标识，路径用于展示和访问定位，远端身份需要单独比对。适配器返回变更、评审、保护规则、冲突、条件写入和结果回写各自的证据。没有外部 CI 时，平台仍可执行自己的任务。入口与退出按[项目管理与仓库接入](#项目管理与仓库接入)执行。
 
 [验收场景](FEAT-015-delivery.md#平台基础服务逐项核对) · [返回全图](#全图分解与阅读顺序)
 
@@ -1225,7 +1227,7 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 | 操作 | 现有实现 | 尚缺的独立操作 |
 | --- | --- | --- |
-| 建项目 | [项目工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevOpsWorkspace.tsx)用项目选择器切换。首次为「开通并创建项目」，后续为「新建项目」。[创建逻辑](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)把同一输入作为 ID 与名称，先读同 ID，找不到才创建。界面限 1–63 位小写字母、数字与内部连字符 | 独立的项目列表、可读名称与稳定标识分栏、明确的重复提示、成员与权限入口、归档和恢复 |
+| 建项目 | [项目工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevOpsWorkspace.tsx)用项目选择器切换。首次为「开通并创建项目」，后续为「新建项目」。[创建逻辑](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)把同一输入作为 ID 与名称，先读同 ID，找不到才创建。界面限 1–63 位小写字母、数字与内部连字符。目录返回 403 时可按 ID 打开已获准项目。无权与不存在显示同一提示，离开后清空选择 | 独立的项目列表、可读名称与稳定标识分栏、明确的重复提示、成员与权限入口、归档和恢复 |
 | 配置连接 | [连接契约](../../../api/devops/v1/types.go)将适配器、端点与用途凭据引用分开。服务端支持创建、更新凭据引用、按 ID 重检。工作台选择已配置的连接 | 管理员独立配置与授权路径，按用途核验读、收事件、回写和条件合入，显式显示各项状态 |
 | 关联代码仓库 | [后端用例](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)已能单独创建、读取、更新、重检项目下的仓库绑定。现有 [控制台向导](../../../app/ui/platform/_frontend/src/features/devops/renderers/PipelineSetup.tsx)在受管交付中选择已登记执行器，或从账号可用的 Gitea 仓库注册，并指定 Zot 去向。创建流水线时逐项核对项目、连接及绑定 | 项目中的仓库列表、按授权发现和添加、仅核验读取、逐仓接入结果、改名确认与安全解联。现有接入范围不能代表 GitLab、GitHub 或所有可读 Git 仓库 |
 | 交付 | 流水线修订引用仓库绑定，可按项目把多条流水线编为一批。应用托管可选 | 从已接入仓库按需配置触发与执行，展示未满足的具体能力。无托管、无制品库、无在线执行器时仍可做已授权的非执行工作 |
@@ -1243,7 +1245,7 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 **变更与退出**
 
-- 凭据轮换后重检受影响用途。远端 ID 不变的改名或默认分支调整，展示新旧差异和受影响的流水线，按资源版本确认、重检并重新确认受影响的修订。路径相同但远端 ID 已变时停止新触发，以新绑定重新选择。现有更新接口可替换绑定配置，独立入口还需在服务端限制换源，不能只依赖 UI。
+- 凭据轮换后重检受影响用途。远端 ID 不变的改名或默认分支调整，展示新旧差异和受影响的流水线，按资源版本确认、重检并重新确认受影响的修订。路径相同但远端 ID 已变时停止新触发，以新绑定重新选择。更新接口和数据库写入边界均核对原连接与远端 ID。跨实例迁移需创建新绑定，原绑定保留历史。
 - 断开前列出受影响的触发规则、活动运行、流水线、待审版本和专属授权。确认后先阻止新执行，再核对在途结果与未决写入，清理本绑定持有的订阅与授权。远端清理失败显示待处理并可重试。共享连接和其他项目订阅继续有效。项目归档须在活动交付和相关绑定处置完毕后完成，恢复须重新验权，不能恢复旧授权。
 - 绑定、变更、重检与退出记录操作者、项目、绑定、配置版本、时间、结果和关联审计标识。历史运行依旧指向当时的绑定摘要、提交、制品与审批。切项目、切租户或失权时取消请求并清空不可读内容，迟到的结果不回填新项目。
 
@@ -1278,7 +1280,7 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 **后续厂商准入。** 新适配器先用相同契约验证多实例路由、未知能力与租户隔离，再接真实仓库验证分页发现、改名、同名重建、签名事件、精确快照、检查回写、撤权、限流、未决写入恢复和退出。未申请的能力不注册。研发流程只消费提交、检查与准入证据。任务输出、日志、发行版、制品、审批和部署归原责任域。外部 CI 数据单独标注来源。
 
-**现有约束与迁移顺序。** 先复用按连接路由的入站接口，再按相同规则装配核验、取源与回写。必须继续拆出受管仓库发现、回调维护与主干核验，核对[执行器描述](../../../app/service/devops/internal/delivery/domain/executor.go)、[容量登记](../../../app/service/devops/internal/delivery/domain/registration.go)、检查回执数据库约束和控制台中的 Gitea 专用限制。路径层级、远端标识格式、提交与状态标识由相应协议验证。新增供应商前逐项定义可接受的规范化值，不能简单删除现有校验。未通过真实环境的供应商不对用户开放。
+**现有约束与迁移顺序。** [入站 HTTP](../../../app/service/devops/internal/delivery/service/nethttp/source_ingress.go)仍识别 Gitea 事件头。[执行器描述](../../../app/service/devops/internal/delivery/domain/executor.go)、[容量登记](../../../app/service/devops/internal/delivery/domain/registration.go)、[检查回执约束](../../../app/service/devops/internal/delivery/data/postgres/migrations/000001_configuration_core/up.sql)与[控制台向导](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)仍限定 Gitea。新增厂商前，先按用途明确可接受的事件头、仓库层级、远端标识、提交格式与状态回执，再补齐对应验证与界面能力。不得删除原有保护或只替换厂商名。没有通过实测的能力不向用户开放。
 
 #### 从已绑定仓库创建流水线
 
