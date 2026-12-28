@@ -16,6 +16,7 @@
 }
 .workspace h2 { font-size: var(--xiak-font-size-subtitle); }
 .workspace h3 { font-size: var(--xiak-font-size-title); }
+.record h3, .summary strong, .stack > strong { text-wrap: balance; }
 .workspace h4, .stack h4 { font-size: var(--xiak-font-size-body); }
 .workspace svg, .stack svg, .picker svg { flex: none; width: 1rem; height: 1rem; }
 .bar, .line, .labels, .byline, .tag {
@@ -69,7 +70,7 @@
 .record { gap: 1.25rem; }
 .split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(17rem, 33%, 24rem);
+  grid-template-columns: minmax(0, 1fr) clamp(18rem, 33%, 24rem);
   gap: 1.25rem 2rem;
   align-items: start;
   padding-top: 1.25rem;
@@ -83,7 +84,14 @@
 .stack dl { display: grid; min-width: 0; gap: .25rem; }
 .stack dd + dt { margin-top: .375rem; }
 .stack summary { color: var(--xiak-color-accent-text); cursor: pointer; padding-block: .375rem; }
-.stack code, .picker code { font-family: var(--xiak-font-mono); font-size: var(--xiak-font-size-small); white-space: normal; }
+.stack code, .picker code {
+  display: block;
+  font-family: var(--xiak-font-mono);
+  font-size: var(--xiak-font-size-small);
+  white-space: normal;
+  word-break: break-all;
+  text-wrap: balance;
+}
 .stack code { user-select: all; }
 .picker p { margin: 0; }
 .picker button {
