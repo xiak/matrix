@@ -2,12 +2,15 @@ import { HttpProblem, requestJSON, requestJSONResponse, requestToken } from "@/i
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
 
 export type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
+export type RepositoryBindingSpec = {
+  sourceConnectionId: string; externalRepositoryId: string; repositoryPath: string; trustedDefaultBranch: string;
+};
 export type Slot = {
   digest: string; online: boolean; lastSeen: string; assignment?: { pipelineId: string; command: BuildCommand };
   profile: {
     id: string; scope: { tenantId: string }; registryPin: string; repository: string;
     source: { adapterId: string; endpointOrigin: string; webhookSecretRef: string; fetchCredentialRef: string; reportCredentialRef: string };
-    binding: { sourceConnectionId: string; externalRepositoryId: string; repositoryPath: string; trustedDefaultBranch: string };
+    binding: RepositoryBindingSpec;
     target?: Location;
   };
 };

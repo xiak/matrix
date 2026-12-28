@@ -7,6 +7,7 @@ import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
+import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
 import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
@@ -3481,6 +3482,179 @@ async function openByIdPrompt(replies: (Response | Promise<Response>)[], closed 
   expect(document.querySelector('input[name="project-name"]')).toBeNull();
   return http;
 }
+
+const repositoryPath = installedRoutes.devops + "projects/sales/repository-bindings";
+const repoItem = (id = "git:east", connection = "gitea-east"): RepositoryBinding => ({
+  apiVersion: "devops.matrix.xiak.com/v1", kind: "RepositoryBinding", projectId: "sales", contentDigest: digest,
+  metadata: { ...projectRecord().metadata, id, name: "checkout" },
+  spec: { sourceConnectionId: connection, externalRepositoryId: "42", repositoryPath: "shop/checkout", trustedDefaultBranch: "release/q4" },
+  status: { health: "PENDING", reason: "CONFIGURATION_CHANGED", observedAt: "2027-01-26T02:03:03.120001Z" }
+});
+const repoPage = (items: unknown[], extra: object = {}) => page(items, { projectId: "sales", ...extra });
+const bindingRow = (id = "git:east") => document.querySelector<HTMLTableRowElement>('[data-repository-binding="' + id + '"]');
+const repositoryError = () => document.querySelector("[data-project-repositories] [role=alert]");
+async function visitRepositories(replies: (Response | Promise<Response>)[], closed = false) {
+  const f = await openByIdPrompt([Response.json(projectRecord()), ...replies], closed);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  expect(f).toHaveBeenCalledTimes(2);
+  projectAction("project-repositories").focus();
+  fireEvent.click(projectAction("project-repositories"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
+  expect(f.mock.calls[2]![0]).toBe(repositoryPath);
+  expect(f.mock.calls[2]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
+  return f;
+}
+
+it("distinguishes identical repository paths and remote IDs by connection, and only treats a recheck as accepted", async () => {
+  const east = repoItem();
+  const west = { ...repoItem("git:west", "gitea-west"), status: { ...east.status, health: "UNAVAILABLE", reason: "IDENTITY_MISMATCH" } };
+  const updated = { ...east, metadata: { ...east.metadata, resourceVersion: 3 },
+    status: { health: "READY", reason: "OBSERVED", observedAt: east.metadata.updatedAt } };
+  const f = await visitRepositories([repoPage([east, west]), Response.json(east, { status: 202 }), repoPage([updated, west])]);
+  await waitFor(() => expect(bindingRow("git:west")).toBeTruthy());
+  expect(screen.getAllByText("shop/checkout")).toHaveLength(2);
+  expect(bindingRow()?.textContent).toContain("gitea-east");
+  expect(bindingRow("git:west")?.textContent).toContain("gitea-west");
+  expect(bindingRow("git:west")?.textContent).toMatch(/身份与绑定不符|does not match/);
+  expect(bindingRow()?.querySelector("time")?.dateTime).toBe(east.status.observedAt);
+  expect(bindingRow()?.textContent).toContain("release/q4");
+  fireEvent.click(projectAction("recheck-repository"));
+  await waitFor(() => expect(bindingRow()?.querySelector("[data-recheck-state=accepted]")).toBeTruthy());
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "repository-bindings/git%3Aeast/recheck");
+  const request = f.mock.calls[3]![1];
+  expect(request).toMatchObject({ method: "POST", headers: { "If-Match": '"2"', Authorization: "Bearer browser",
+    "Idempotency-Key": expect.stringMatching(/^console-[0-9a-f]{32}$/) } });
+  expect(request.body).toBeUndefined();
+  expect(request.headers["Content-Type"]).toBeUndefined();
+  expect(bindingRow()?.dataset.health).toBe("PENDING");
+  expect(projectAction("recheck-repository").disabled).toBe(true);
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(bindingRow()?.dataset.health).toBe("READY"));
+  expect(bindingRow()?.querySelector("[data-recheck-state]")).toBeNull();
+  expect(f.mock.calls[4]![0]).toBe(repositoryPath);
+  fireEvent.click(projectAction("back"));
+  expect(document.activeElement).toBe(projectAction("project-repositories"));
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("keeps a lost recheck key for that revision only and purges the directory on revocation", async () => {
+  const east = repoItem();
+  const newer = { ...east, metadata: { ...east.metadata, resourceVersion: 4 } };
+  const f = await visitRepositories([repoPage([east]), refused(503), repoPage([east]), Response.json(east, { status: 202 }),
+    repoPage([newer]), refused()]);
+  for (const status of ["uncertain", "accepted"]) {
+    await waitFor(() => expect(bindingRow()).toBeTruthy());
+    fireEvent.click(projectAction("recheck-repository"));
+    await waitFor(() => expect(document.querySelector('[data-recheck-state="' + status + '"]')).toBeTruthy());
+    fireEvent.click(projectAction("refresh-repositories"));
+  }
+  await waitFor(() => expect(bindingRow()).toBeTruthy());
+  fireEvent.click(projectAction("recheck-repository"));
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  const [a, b, c] = f.mock.calls.filter(call => call[1].method === "POST").map(call => call[1].headers);
+  expect(a["Idempotency-Key"]).toBe(b["Idempotency-Key"]);
+  expect(a["Idempotency-Key"]).not.toBe(c["Idempotency-Key"]);
+  expect(c["If-Match"]).toBe('"4"');
+  expect(bindingRow()).toBeNull();
+  expect(screen.queryByText(east.spec.repositoryPath)).toBeNull();
+});
+
+it("discards an invalid cursor without following it automatically and only retries the first page on request", async () => {
+  const first = repoItem(), last = repoItem("git:west", "gitea-west");
+  const f = await visitRepositories([repoPage([first], { nextAfter: first.metadata.id }), repoPage([last]),
+    refused(409), repoPage([])]);
+  fireEvent.click(await screen.findByRole("button", { name: /下一页|Next page/ }));
+  await waitFor(() => expect(bindingRow("git:west")).toBeTruthy());
+  expect(bindingRow()).toBeNull();
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(bindingRow("git:west")).toBeNull();
+  expect(f.mock.calls.slice(3).map(([path]) => path)).toEqual(Array(2).fill(repositoryPath + "?after=git%3Aeast"));
+  fireEvent.click(projectAction("refresh-repositories"));
+  await screen.findByText(/暂无可查看的仓库|No visible repositories/);
+  expect(f.mock.calls[5]![0]).toBe(repositoryPath);
+  expect(f).toHaveBeenCalledTimes(6);
+});
+
+it("keeps the repository view independent of late optional reads, read-only after sale, and tied to the project", async () => {
+  const optional = delayedDirectory(), stale = delayedDirectory();
+  const f = vi.fn().mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(optional.promise).mockResolvedValueOnce(refused())
+    .mockResolvedValueOnce(repoPage([repoItem()])).mockResolvedValueOnce(stale.promise).mockResolvedValueOnce(repoPage([], { projectId: "tools" }));
+  vi.stubGlobal("fetch", f);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" git={false} zot={false} hosting={false}
+    canProvision={false} salesClosed version="1.0" routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }} /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Sales/ });
+  fireEvent.click(projectAction("project-repositories"));
+  await waitFor(() => expect(bindingRow()).toBeTruthy());
+  await act(async () => { optional.resolve(refused()); await optional.promise; });
+  expect(bindingRow()).toBeTruthy();
+  expect(projectAction("recheck-repository")).toBeNull();
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
+  fireEvent.click(projectAction("back"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  fireEvent.change(document.querySelector("select[name=project]")!, { target: { value: "tools" } });
+  fireEvent.click(projectAction("project-repositories"));
+  await screen.findByText(/暂无可查看的仓库|No visible repositories/);
+  await act(async () => { stale.resolve(repoPage([repoItem()])); await stale.promise; });
+  expect(bindingRow()).toBeNull();
+  expect(f.mock.calls.slice(3).map(([path]) => path)).toEqual(["sales", "sales", "tools"]
+    .map(name => "/api/devops/v1/projects/" + name + "/repository-bindings"));
+});
+
+it("refuses mismatched recheck receipts, clears on 403 and expires a 401 without leaving references", async () => {
+  const f = await visitRepositories([repoPage([repoItem()]), Response.json(repoItem("git:other"), { status: 202 }),
+    repoPage([repoItem()]), refused(), refused(401)]);
+  await waitFor(() => expect(bindingRow()).toBeTruthy());
+  fireEvent.click(projectAction("recheck-repository"));
+  await waitFor(() => expect(repositoryError()?.textContent).toMatch(/重新核对|first page/));
+  expect(bindingRow()).toBeNull();
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(bindingRow()).toBeTruthy());
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(bindingRow()).toBeNull();
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("browser"));
+  expect(document.querySelector("[data-project-repositories]")).toBeNull();
+  expect(projectAction("project-repositories")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(7);
+});
+
+it("rejects cross-project, malformed and out-of-order repository evidence without consulting pipeline or source catalogs", async () => {
+  const item = repoItem(), page = { scope: item.metadata.scope, projectId: "sales", items: [item] };
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
+  const { signal } = new AbortController();
+  const invalid = [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { items: null }, { nextAfter: "elsewhere" },
+    { items: [], nextAfter: "invalid" }, { items: [item, item] }, { items: [repoItem("b"), repoItem("a")] },
+    { items: Array.from({ length: 25 }, (_, n) => repoItem("x" + (100 + n))) }
+  ];
+  for (const patch of [
+    { apiVersion: "other" }, { kind: "Pipeline" }, { projectId: "tools" }, { contentDigest: "invalid" },
+    { metadata: { ...item.metadata, scope: { tenantId: "other" } } }, { metadata: { ...item.metadata, resourceVersion: 0 } },
+    { metadata: { ...item.metadata, id: "../a" } }, { spec: { ...item.spec, sourceConnectionId: "" } },
+    { spec: { ...item.spec, repositoryPath: "../checkout" } }, { spec: { ...item.spec, trustedDefaultBranch: "a//b" } },
+    { status: { ...item.status, health: "READY" } }, { status: { ...item.status, observedAt: "2027-01-26T02:03:04.000001Z" } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...page, items: [{ ...item, ...patch }] }));
+    await expect(client.list(undefined, signal)).rejects.toThrow();
+  }
+  for (const patch of invalid) {
+    f.mockResolvedValueOnce(Response.json({ ...page, ...patch }));
+    await expect(client.list(undefined, signal)).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json(page));
+  await expect(client.list(item.metadata.id, signal)).rejects.toThrow();
+  for (const status of [200, 202]) {
+    f.mockResolvedValueOnce(Response.json(status === 200 ? item : { ...item, metadata: { ...item.metadata, resourceVersion: 3 } }, { status }));
+    await expect(client.recheck(item, "key", signal)).rejects.toThrow();
+  }
+});
 
 it("opens only the exact project by ID, keeping requirements and policy accessible when neither directory is granted", async () => {
   const f = await openByIdPrompt([Response.json(projectRecord()), refused(), refused(),
