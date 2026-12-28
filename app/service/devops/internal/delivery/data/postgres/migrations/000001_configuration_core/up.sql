@@ -5602,6 +5602,35 @@ GRANT EXECUTE ON FUNCTION delivery.append_build_logs(
     text, text, text, text, bigint, jsonb
 ) TO matrix_devops_worker;
 
+-- One statement snapshot for a single authorized run. No lease identity,
+-- fencing token, logs or runner placement may leave the task boundary.
+CREATE OR REPLACE FUNCTION delivery.read_check_windows(
+    requested_project_id text, requested_pipeline_id text, requested_run_id text
+)
+RETURNS TABLE (run_document jsonb, task_windows jsonb)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+    SELECT r.document, COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'stage', t.stage, 'attempt', t.attempt,
+            'startedAt', to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'completedAt', to_char(t.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'reclaimed', t.fencing_token > 1
+        ) ORDER BY t.created_at, t.stage, t.attempt)
+          FROM delivery.pipeline_run_tasks t
+         WHERE t.tenant_id = r.tenant_id AND t.run_id = r.id AND t.input_digest = r.input_digest
+    ), '[]'::jsonb)
+      FROM delivery.pipeline_runs r
+     WHERE r.tenant_id = delivery.current_tenant_id()
+       AND r.project_id = requested_project_id AND r.pipeline_id = requested_pipeline_id
+       AND r.id = requested_run_id
+$function$;
+REVOKE ALL ON FUNCTION delivery.read_check_windows(text, text, text)
+    FROM PUBLIC, matrix_devops_worker, matrix_devops_check_reporter,
+         matrix_devops_source_fetcher, matrix_devops_source_observer;
+GRANT EXECUTE ON FUNCTION delivery.read_check_windows(text, text, text) TO matrix_devops_api;
+
 CREATE OR REPLACE FUNCTION delivery.read_pipeline_run_logs(
     requested_run_id text,
     requested_after_sequence bigint,

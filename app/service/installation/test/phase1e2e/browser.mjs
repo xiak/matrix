@@ -328,6 +328,47 @@ async function inspectDeployedArtifact(target, panel, candidate) {
   }
 }
 
+// Check timing is an opt-in projection of one MR. A successful publication
+// may have recovered commands, which cannot establish a continuous breakdown.
+async function inspectCheckTiming(target, project, path, item) {
+  const { runId, pipelineId, inputDigest } = item;
+  const [response] = await Promise.all([
+    target.waitForResponse(r => {
+      const u = new URL(r.url());
+      return u.pathname === path + "/" + runId + "/timing" && u.searchParams.get("pipelineId") === pipelineId;
+    }),
+    project.locator(`section[data-flow-id="${runId}"] button[data-action="change-timing"]`).click()
+  ]);
+  assert.equal(response.status(), 200);
+  const timing = await response.json();
+  assert.equal(timing.runId, runId);
+  assert.equal(timing.pipelineId, pipelineId);
+  assert.equal(timing.inputDigest, inputDigest);
+  assert.equal(timing.checkState, "SUCCEEDED");
+  assert.equal(timing.startedAt, item.startedAt);
+  assert.ok(Number.isSafeInteger(timing.elapsedUs) && Number.isSafeInteger(timing.firstClaimUs));
+  assert.deepEqual([...new Set(timing.tasks.map(task => task.stage))], ["FETCH", "VERIFY", "REPORT"]);
+  const panel = target.locator('dialog[open] [data-change-timing="ready"]');
+  await panel.waitFor();
+  assert.equal(await panel.getAttribute("data-coverage"), timing.coverage);
+  assert.equal(await panel.locator("[data-timing-stage]").count(), timing.tasks.length);
+  for (const task of timing.tasks) {
+    assert.ok(Number.isSafeInteger(task.elapsedUs) && task.elapsedUs >= 0);
+    assert.equal(await panel.locator(`[data-timing-stage="${task.stage}"][data-attempt="${task.attempt}"]`).count(), 1);
+  }
+  if (timing.tasks.some(task => task.reclaimed)) {
+    assert.equal(timing.coverage, "PARTIAL");
+    assert.equal(timing.taskUs, undefined);
+    assert.equal(timing.gapUs, undefined);
+  } else {
+    assert.equal(timing.coverage, "COMPLETE");
+    assert.equal(timing.taskUs, timing.tasks.reduce((sum, task) => sum + task.elapsedUs, 0));
+    assert.equal(timing.elapsedUs, timing.firstClaimUs + timing.taskUs + timing.gapUs);
+  }
+  await target.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+}
+
 // Check each frozen candidate in the same browser that observed the deployment.
 // Validate the actual saved bytes, not the success notification or a fresh export.
 async function inspectPublishedInventories(target, projectId, candidates) {
@@ -350,6 +391,7 @@ async function inspectPublishedInventories(target, projectId, candidates) {
     assert.equal(items[0].pipelineId, pipelineId);
     assert.equal(items[0].runId, runId);
     await project.locator(`button[data-pipeline-id="${pipelineId}"][data-run-id="${runId}"]`).click();
+    await inspectCheckTiming(target, project, path, items[0]);
     const [response] = await Promise.all([
       target.waitForResponse(r => {
         const u = new URL(r.url());

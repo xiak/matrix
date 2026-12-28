@@ -164,6 +164,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/timing":                   object{"get": timingOperation()},
 		"/v1/projects/{projectId}/changes/{runId}/sbom":                     object{"get": supplyOperation(true)},
 		"/v1/projects/{projectId}/changes/{runId}":                          object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
@@ -756,6 +757,14 @@ func projectChangesOperation(detail bool) object {
 	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
 }
 
+func timingOperation() object {
+	op := projectChangesOperation(true)
+	op["operationId"] = "getChangeTiming"
+	op["summary"] = "Read check timing for the exact authorized run, independently of mainline delivery"
+	op["responses"].(object)["200"] = response("UTC evidence at microsecond precision. Command spans include waits and are not executor slot usage.", "ChangeTiming", nil)
+	return op
+}
+
 func supplyOperation(download bool) object {
 	op := projectChangesOperation(true)
 	responses := op["responses"].(object)
@@ -1132,6 +1141,30 @@ func deliverySchemas(s object) {
 	s["GoLinkedModule"].(object)["not"] = object{"required": []string{"local", "replacement"}}
 	closed("GoInventory", object{"module": modulePath, "goVersion": pattern("^go1[.]26[.](0|[1-9][0-9]{0,3})$"), "binaryDigest": digest, "modules": list("GoLinkedModule", 0, 256)})
 	s["GoInventory"].(object)["description"] = "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB."
+	micros := object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
+	timestamps := object{"completedAt": []string{"elapsedUs"}, "elapsedUs": []string{"completedAt"}}
+	closed("CheckTaskTiming", object{
+		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
+		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b,
+	}, "completedAt", "elapsedUs")
+	taskTiming := s["CheckTaskTiming"].(object)
+	taskTiming["dependentRequired"] = timestamps
+	taskTiming["description"] = "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay."
+	closed("ChangeTiming", object{
+		"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
+		"checkState": ref("PipelineRunState"), "startedAt": stamp, "completedAt": stamp, "elapsedUs": micros,
+		"firstClaimUs": micros, "taskUs": micros, "gapUs": micros,
+		"coverage": enum("COMPLETE", "PARTIAL", "MISSING", "OPEN"), "tasks": list("CheckTaskTiming", 0, 300),
+	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs")
+	timing := s["ChangeTiming"].(object)
+	timing["dependentRequired"] = timestamps
+	timing["description"] = "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration."
+	timing["oneOf"] = []any{
+		object{"properties": object{"coverage": object{"const": "OPEN"}, "completedAt": false, "taskUs": false, "gapUs": false}},
+		object{"properties": object{"coverage": object{"const": "MISSING"}, "tasks": object{"maxItems": 0}, "firstClaimUs": false, "taskUs": false, "gapUs": false}, "required": []string{"completedAt"}},
+		object{"properties": object{"coverage": object{"const": "PARTIAL"}, "tasks": object{"minItems": 1}, "taskUs": false, "gapUs": false}, "required": []string{"completedAt"}},
+		object{"properties": object{"coverage": object{"const": "COMPLETE"}, "tasks": object{"minItems": 1, "items": object{"required": []string{"completedAt"}, "properties": object{"reclaimed": object{"const": false}}}}}, "required": []string{"completedAt", "firstClaimUs", "taskUs", "gapUs"}},
+	}
 	closed("ChangeSupplyChain", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
 		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest, "revisionDigest": digest,
 		"signerDigest": digest, "recordedAt": stamp, "checkState": object{"const": "SUCCEEDED"}, "inventoryStatus": enum("MISSING", "VERIFIED"),

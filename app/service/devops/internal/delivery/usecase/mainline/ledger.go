@@ -42,6 +42,7 @@ type Transaction interface {
 	SaveSoftwareRelease(context.Context, SoftwareReleaseRecord) error
 	SaveRequirement(context.Context, RequirementRecord) error
 	ChangeRows(context.Context, ChangeFilter, devops.ResourceID, ProjectChange, int) ([]ProjectChange, error)
+	CheckWindows(context.Context, devops.ResourceID, devops.ResourceID) (devops.PipelineRun, []domain.CheckTaskWindow, error)
 	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)
 	HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error)
 	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)

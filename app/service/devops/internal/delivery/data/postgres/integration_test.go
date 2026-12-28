@@ -1682,6 +1682,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	}); !errors.Is(err, runcontrol.ErrNotFound) {
 		t.Fatalf("cross-tenant PipelineRun read error=%v", err)
 	}
+	pendingTiming := readCheckTiming(t, ctx, ledger, queuedRun)
+	if pendingTiming.Coverage != "OPEN" || pendingTiming.ElapsedUs != nil || pendingTiming.FirstClaimUs != nil || len(pendingTiming.Tasks) != 0 {
+		t.Fatal("unclaimed run was assigned time")
+	}
 	queuedCancellation := runcontrol.CancelCommand{
 		Authorization: auth(iamv1.ActionDevOpsRunCancel, iamv1.ResourcePipelineRun, queuedRun.ID),
 		RunID:         queuedRun.ID, ExpectedResourceVersion: queuedRun.Status.ResourceVersion,
@@ -1693,6 +1697,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		cancelledQueued.Value.Status.CancellationRequestedAt == nil ||
 		cancelledQueued.Value.Status.CompletedAt == nil {
 		t.Fatalf("cancel queued PipelineRun=%#v err=%v", cancelledQueued, err)
+	}
+	cancelledTiming := readCheckTiming(t, ctx, ledger, cancelledQueued.Value)
+	if cancelledTiming.Coverage != "MISSING" || cancelledTiming.ElapsedUs == nil || cancelledTiming.TaskUs != nil ||
+		cancelledTiming.GapUs != nil || cancelledTiming.FirstClaimUs != nil || len(cancelledTiming.Tasks) != 0 {
+		t.Fatal("cancelled queue entry counted as zero-cost execution")
 	}
 	replayedQueued, err := runController.Cancel(ctx, queuedCancellation)
 	if err != nil || !replayedQueued.Replayed || !reflect.DeepEqual(replayedQueued.Value, cancelledQueued.Value) {
@@ -1881,6 +1890,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		_, err := pool.Exec(ctx, `SELECT count(*) FROM delivery.pipeline_run_tasks`)
 		return err
 	})
+	for _, other := range []*pgxpool.Pool{workerPool, checkReporterPool} {
+		assertDenied(t, func() error {
+			_, err := other.Exec(ctx, `SELECT * FROM delivery.read_check_windows($1,$2,$3)`, queuedRun.ProjectID, queuedRun.PipelineID, queuedRun.ID)
+			return err
+		})
+	}
 	assertRunLifecyclePersistenceAndFencing(
 		t, ctx, admin, pool, workerPool, checkReporterPool, sourceFetcher, buildRepository,
 		checkRepository, runController,
@@ -1983,6 +1998,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if _, err := buildRepository.Heartbeat(ctx, "build-worker-current"); err != nil {
 				t.Fatal(err)
 			}
+			resumed := readCheckTiming(t, ctx, ledger, result)
+			if resumed.Coverage != "PARTIAL" || len(resumed.Tasks) != 2 || !resumed.Tasks[1].Reclaimed ||
+				resumed.TaskUs != nil || resumed.GapUs != nil || resumed.ElapsedUs == nil ||
+				!reflect.DeepEqual(readCheckTiming(t, ctx, ledger, cancelledQueued.Value), cancelledTiming) {
+				t.Fatal("replay with identical input reused the cancelled parent or counted reclaimed time")
+			}
 			ready, err := buildRepository.Readiness(ctx)
 			if err != nil || ready.State != devopsv1.ReadinessReady {
 				t.Fatalf("cancelled execution receipt poisoned build readiness: %s %v", ready.State, err)
@@ -1993,6 +2014,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			Command: command, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable,
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if failedEarlierFetches == 0 {
+			timing := readCheckTiming(t, ctx, ledger, run)
+			if timing.Coverage != "COMPLETE" || timing.CheckState != devopsv1.PipelineRunFailed ||
+				len(timing.Tasks) != 1 || *timing.FirstClaimUs+*timing.TaskUs != *timing.ElapsedUs || *timing.GapUs != 0 {
+				t.Fatal("failed fetch lost its measured duration")
+			}
 		}
 		failedEarlierFetches++
 	}
@@ -2173,6 +2201,22 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if json.Unmarshal(raw, &r) != nil || devopsv1.ValidatePipelineRun(r) != nil {
 			t.Fatal("invalid terminal check")
 		}
+		during := time.Now()
+		measured := readCheckTiming(t, ctx, ledger, r)
+		if measured.Coverage != "PARTIAL" || len(measured.Tasks) != 3 || measured.TaskUs != nil || measured.GapUs != nil ||
+			measured.ElapsedUs == nil || *measured.ElapsedUs != r.Status.CompletedAt.Sub(r.CreatedAt).Microseconds() ||
+			measured.FirstClaimUs == nil || *measured.FirstClaimUs != measured.Tasks[0].StartedAt.Sub(r.CreatedAt).Microseconds() {
+			t.Fatalf("reclaimed check timing: %+v", measured)
+		}
+		for i, stage := range []devopsv1.PipelineRunStage{"FETCH", "VERIFY", "REPORT"} {
+			v := measured.Tasks[i]
+			if v.Stage != stage || !v.Reclaimed || v.Attempt != 1 || v.CompletedAt == nil ||
+				v.ElapsedUs == nil || *v.ElapsedUs != v.CompletedAt.Sub(v.StartedAt).Microseconds() {
+				t.Fatal("reclaim inflated the number of attempts or reported the last lease", i)
+			}
+		}
+		t.Logf("check timing: three reclaimed commands, single read %v excluding IAM", time.Since(during))
+		assertTimingIsolation(t, ctx, ledger, r)
 		key := map[devopsv1.ResourceID]ed25519.PrivateKey{pipelineID: primaryKey, secondaryPipelineID: secondaryKey}[r.PipelineID]
 		if len(key) == 0 {
 			t.Fatal("unexpected winning pipeline")
@@ -2338,6 +2382,44 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("disclosed distribution after a source event changed", e)
 		}
 	})
+}
+
+func readCheckTiming(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) domain.CheckTiming {
+	t.Helper()
+	got, err := ledger.ChangeTiming(ctx, r.ProjectID, r.PipelineID, r.ID,
+		auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, r.ProjectID),
+		auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, r.PipelineID),
+		auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID))
+	if err != nil || got.RunID != r.ID || got.Scope != r.Scope || got.PipelineID != r.PipelineID ||
+		got.ProjectID != r.ProjectID || got.InputDigest != r.InputDigest || !got.StartedAt.Equal(r.CreatedAt) || got.Tasks == nil {
+		t.Fatalf("wrong timing identity: %v", err)
+	}
+	return got
+}
+
+func assertTimingIsolation(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) {
+	t.Helper()
+	for _, tc := range []struct {
+		tenant            devopsv1.TenantID
+		project, pipeline devopsv1.ResourceID
+		differentActor    bool
+	}{
+		{"tenant-other", r.ProjectID, r.PipelineID, false},
+		{r.Scope.TenantID, "other-project", r.PipelineID, false},
+		{r.Scope.TenantID, r.ProjectID, "other-pipeline", false},
+		{r.Scope.TenantID, r.ProjectID, r.PipelineID, true},
+	} {
+		read := authForTenant(tc.tenant, iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID)
+		if tc.differentActor {
+			read.Subject.ID = "another-reader"
+		}
+		got, err := ledger.ChangeTiming(ctx, tc.project, tc.pipeline, r.ID,
+			authForTenant(tc.tenant, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, tc.project),
+			authForTenant(tc.tenant, iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, tc.pipeline), read)
+		if !errors.Is(err, domain.ErrPublicationDenied) || got.ElapsedUs != nil || got.RunID != "" || len(got.Tasks) > 0 {
+			t.Fatal("returned timing outside the exact change", tc, err)
+		}
+	}
 }
 
 func assertDistribution(t *testing.T, ctx context.Context, ledger mainline.Ledger, a port.Authorization, r devopsv1.PipelineRun, artifact domain.ArtifactVersion, tag string, permit func(port.Authorization) mainline.ProjectAuthorization) {

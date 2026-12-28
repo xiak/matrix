@@ -292,6 +292,212 @@
         },
         "type": "object"
       },
+      "ChangeTiming": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "completedAt": [
+            "elapsedUs"
+          ],
+          "elapsedUs": [
+            "completedAt"
+          ]
+        },
+        "description": "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration.",
+        "oneOf": [
+          {
+            "properties": {
+              "completedAt": false,
+              "coverage": {
+                "const": "OPEN"
+              },
+              "gapUs": false,
+              "taskUs": false
+            }
+          },
+          {
+            "properties": {
+              "coverage": {
+                "const": "MISSING"
+              },
+              "firstClaimUs": false,
+              "gapUs": false,
+              "taskUs": false,
+              "tasks": {
+                "maxItems": 0
+              }
+            },
+            "required": [
+              "completedAt"
+            ]
+          },
+          {
+            "properties": {
+              "coverage": {
+                "const": "PARTIAL"
+              },
+              "gapUs": false,
+              "taskUs": false,
+              "tasks": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "completedAt"
+            ]
+          },
+          {
+            "properties": {
+              "coverage": {
+                "const": "COMPLETE"
+              },
+              "tasks": {
+                "items": {
+                  "properties": {
+                    "reclaimed": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "completedAt"
+                  ]
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "completedAt",
+              "firstClaimUs",
+              "taskUs",
+              "gapUs"
+            ]
+          }
+        ],
+        "properties": {
+          "checkState": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "coverage": {
+            "enum": [
+              "COMPLETE",
+              "PARTIAL",
+              "MISSING",
+              "OPEN"
+            ],
+            "type": "string"
+          },
+          "elapsedUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "firstClaimUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gapUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "taskUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckTaskTiming"
+            },
+            "maxItems": 300,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "checkState",
+          "coverage",
+          "inputDigest",
+          "pipelineId",
+          "projectId",
+          "runId",
+          "scope",
+          "startedAt",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "CheckTaskTiming": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "completedAt": [
+            "elapsedUs"
+          ],
+          "elapsedUs": [
+            "completedAt"
+          ]
+        },
+        "description": "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay.",
+        "properties": {
+          "attempt": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "elapsedUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reclaimed": {
+            "type": "boolean"
+          },
+          "stage": {
+            "enum": [
+              "FETCH",
+              "VERIFY",
+              "REPORT"
+            ],
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "attempt",
+          "reclaimed",
+          "stage",
+          "startedAt"
+        ],
+        "type": "object"
+      },
       "CreateDevOpsProjectRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10177,6 +10383,75 @@
           }
         },
         "summary": "Reverify the signed publication of one exact authorized change"
+      }
+    },
+    "/v1/projects/{projectId}/changes/{runId}/timing": {
+      "get": {
+        "operationId": "getChangeTiming",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeTiming"
+                }
+              }
+            },
+            "description": "UTC evidence at microsecond precision. Command spans include waits and are not executor slot usage."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read check timing for the exact authorized run, independently of mainline delivery"
       }
     },
     "/v1/projects/{projectId}/pipelines/{pipelineId}/releases": {

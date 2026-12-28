@@ -223,6 +223,27 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 	return state, err
 }
 
+func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.ResourceID) (devops.PipelineRun, []domain.CheckTaskWindow, error) {
+	var r devops.PipelineRun
+	var run, tasks []byte
+	err := t.tx.QueryRow(ctx, `SELECT run_document, task_windows FROM delivery.read_check_windows($1,$2,$3)`,
+		project, t.auth.Resource.ID, id).Scan(&run, &tasks)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, nil, domain.ErrPublicationDenied
+	}
+	if err != nil {
+		return r, nil, err
+	}
+	if err = decodeDocument("PipelineRun", run, &r); err != nil {
+		return devops.PipelineRun{}, nil, err
+	}
+	var windows []domain.CheckTaskWindow
+	if err = decodeDocument("Check task windows", tasks, &windows); err != nil {
+		return devops.PipelineRun{}, nil, err
+	}
+	return r, windows, nil
+}
+
 // FlowEvidence retrieves the union of the two authorized windows in one trip.
 // Only selected candidates participate in the history and artifact joins.
 // One surplus row makes an overlong transition chain a hard failure.

@@ -909,6 +909,10 @@ func (workspaceRows) ChangeRows(_ context.Context, q mainline.ChangeFilter, anch
 	return rows, nil
 }
 
+func (workspaceRows) CheckWindows(context.Context, devopsv1.ResourceID, devopsv1.ResourceID) (devopsv1.PipelineRun, []domain.CheckTaskWindow, error) {
+	return devopsv1.PipelineRun{}, nil, domain.ErrPublicationDenied
+}
+
 func (workspaceRows) FlowEvidence(context.Context, []devopsv1.ResourceID, []devopsv1.ResourceID) ([]mainline.RunEvidence, error) {
 	return nil, nil
 }
@@ -953,16 +957,16 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
 		t.Fatal("continued past pipeline refusal")
 	}
-	for _, suffix := range []string{"/supply-chain", "/sbom"} {
+	for _, suffix := range []string{"/supply-chain", "/sbom", "/timing"} {
 		get(run+suffix, 400)
 		get(run+suffix+"?pipelineId=visible&tenantId=foreign", 400)
 		get(run+suffix+"?pipelineId=hidden", 403)
 		if a.request.Action != iamv1.ActionDevOpsPipelineRead {
-			t.Fatal("artifact lookup continued past pipeline refusal", suffix)
+			t.Fatal("change lookup continued past pipeline refusal", suffix)
 		}
 		get(run+suffix+"?pipelineId=visible", 403)
 		if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
-			t.Fatal("artifact lookup did not require the exact run", suffix)
+			t.Fatal("change lookup did not require the exact run", suffix)
 		}
 	}
 	a.mismatch = true

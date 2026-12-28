@@ -57,6 +57,11 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if strings.HasSuffix(r.Pattern, "/timing") {
+			result, err := v.config.Mainline.ChangeTiming(r.Context(), project, filter.Pipeline, run, a, pipeline, current)
+			writeDelivery(w, r, result, err)
+			return
+		}
 		export := strings.HasSuffix(r.Pattern, "/sbom")
 		if export || strings.HasSuffix(r.Pattern, "/supply-chain") {
 			result, err := v.config.Mainline.SupplyChain(r.Context(), project, filter.Pipeline, run, a, pipeline, current)

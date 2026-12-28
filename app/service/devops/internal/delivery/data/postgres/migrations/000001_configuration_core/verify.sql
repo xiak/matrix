@@ -527,6 +527,8 @@ BEGIN
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, requested_lease_seconds integer'),
             ('append_build_logs',
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, submitted_batch jsonb'),
+            ('read_check_windows',
+             'requested_project_id text, requested_pipeline_id text, requested_run_id text'),
             ('read_pipeline_run_logs',
              'requested_run_id text, requested_after_sequence bigint, submitted_operation jsonb, submitted_audit_event jsonb'),
             ('complete_build_task',
@@ -575,6 +577,15 @@ BEGIN
      );
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'delivery protected functions are missing or unsafe: %', missing;
+    END IF;
+
+    IF NOT has_function_privilege('matrix_devops_api', 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
+       OR EXISTS (
+           SELECT 1 FROM unnest(ARRAY['matrix_devops_worker', 'matrix_devops_source_fetcher',
+                    'matrix_devops_source_observer', 'matrix_devops_check_reporter']) AS runtime(role_name)
+            WHERE has_function_privilege(runtime.role_name, 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
+       ) THEN
+        RAISE EXCEPTION 'invalid DevOps check timing privileges';
     END IF;
 
     IF EXISTS (

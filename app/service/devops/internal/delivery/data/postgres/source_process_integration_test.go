@@ -1171,9 +1171,11 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	preview(false)
 	changeURL := api + "/v1/projects/" + string(run.ProjectID) + "/changes"
 	detail := changeURL + "/" + string(run.ID) + "?pipelineId=" + string(run.PipelineID)
+	timingURL := changeURL + "/" + string(run.ID) + "/timing?pipelineId=" + string(run.PipelineID)
 	call(http.MethodGet, changeURL, "", nil, http.StatusUnauthorized)
 	call(http.MethodGet, changeURL+"?tenantId=other", credential, nil, http.StatusBadRequest)
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
+	call(http.MethodGet, timingURL, credential, nil, http.StatusForbidden)
 	start := time.Now()
 	page := call(http.MethodGet, changeURL+"?q=MR+%23"+strconv.FormatUint(run.Input.Change.Number, 10), credential, nil, http.StatusOK)
 	listDuration := time.Since(start)
@@ -1182,6 +1184,28 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	start = time.Now()
 	item := call(http.MethodGet, detail, credential, nil, http.StatusOK)
 	detailDuration := time.Since(start)
+	start = time.Now()
+	timed := call(http.MethodGet, timingURL, credential, nil, http.StatusOK)
+	var measured domain.CheckTiming
+	if json.Unmarshal(timed, &measured) != nil || measured.RunID != run.ID || measured.InputDigest != run.InputDigest ||
+		measured.ProjectID != run.ProjectID || measured.PipelineID != run.PipelineID || measured.Scope != run.Scope ||
+		measured.CheckState != run.Status.State || !measured.StartedAt.Equal(run.CreatedAt) ||
+		len(measured.Tasks) == 0 || measured.Tasks[0].Stage != "FETCH" || !measured.Tasks[0].Reclaimed ||
+		measured.Tasks[0].Attempt != 1 || measured.Tasks[0].ElapsedUs == nil || measured.FirstClaimUs == nil ||
+		*measured.FirstClaimUs != measured.Tasks[0].StartedAt.Sub(run.CreatedAt).Microseconds() ||
+		measured.TaskUs != nil || measured.GapUs != nil {
+		t.Fatal("timing did not preserve the first task across fetcher recovery")
+	}
+	if run.Status.CompletedAt == nil {
+		if measured.Coverage != "OPEN" || measured.ElapsedUs != nil || len(measured.Tasks) != 1 {
+			t.Fatal("open check reported invented work")
+		}
+	} else if measured.Coverage != "PARTIAL" || measured.ElapsedUs == nil || *measured.ElapsedUs != run.Status.CompletedAt.Sub(run.CreatedAt).Microseconds() {
+		t.Fatal("reclaimed terminal check lost its admission or closure")
+	}
+	t.Logf("real MR timing: %v including IAM, first claim %dus, recovered FETCH span %dus, coverage=%s",
+		time.Since(start), *measured.FirstClaimUs, *measured.Tasks[0].ElapsedUs, measured.Coverage)
+
 	var view mainline.ChangeDetail
 	var result mainline.ChangePage
 	if json.Unmarshal(page, &result) != nil || len(result.Items) != 1 || result.Items[0].RunID != run.ID || result.Items[0].Head != run.Input.Change.HeadCommit || result.Items[0].InputDigest != run.InputDigest ||
@@ -1309,10 +1333,12 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	call(http.MethodGet, reqPath, other, nil, 403)
 	t.Logf("linked real freight run to requirement: save=%s review=%s, premature acceptance denied", saveDuration, reviewDuration)
 	call(http.MethodGet, detail, other, nil, http.StatusForbidden)
+	call(http.MethodGet, timingURL, other, nil, http.StatusForbidden)
 	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(permission.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",
 	}, http.StatusOK)
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
+	call(http.MethodGet, timingURL, credential, nil, http.StatusForbidden)
 	call(http.MethodGet, changeURL, credential, nil, http.StatusOK)
 	call(http.MethodGet, reqPath, credential, nil, 403)
 	call(http.MethodGet, reqPath+"?version=1", credential, nil, 403)
@@ -1322,6 +1348,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	call(http.MethodGet, permissionsURL, credential, nil, http.StatusUnauthorized)
 	call(http.MethodGet, reviewURL, credential, nil, 401)
 	call(http.MethodGet, detail, credential, nil, http.StatusUnauthorized)
+	call(http.MethodGet, timingURL, credential, nil, http.StatusUnauthorized)
 	// The tenant operator manages this single connection. The bootstrap user
 	// only provisions IAM policies and never acts as the executor owner.
 	grant("proof-pool-operator",
