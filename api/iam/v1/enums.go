@@ -349,8 +349,14 @@ const (
 	ActionDevOpsRouteBuildReceipt           Action = "devops.delivery-route.build.receipt"
 	ActionDevOpsRouteBuildReceiptBind       Action = "devops.delivery-route.build.receipt.bind"
 	ActionDevOpsRouteBuildReceiptUnbind     Action = "devops.delivery-route.build.receipt.unbind"
+	ActionDevOpsRouteHostingRelease         Action = "devops.delivery-route.hosting.release"
+	ActionDevOpsRouteHostingRollback        Action = "devops.delivery-route.hosting.rollback"
 	ActionDevOpsRouteHostingObserve         Action = "devops.delivery-route.hosting.observe"
+	ActionDevOpsRouteHostingReleaseBind     Action = "devops.delivery-route.hosting.release.bind"
+	ActionDevOpsRouteHostingRollbackBind    Action = "devops.delivery-route.hosting.rollback.bind"
 	ActionDevOpsRouteHostingObserveBind     Action = "devops.delivery-route.hosting.observe.bind"
+	ActionDevOpsRouteHostingReleaseUnbind   Action = "devops.delivery-route.hosting.release.unbind"
+	ActionDevOpsRouteHostingRollbackUnbind  Action = "devops.delivery-route.hosting.rollback.unbind"
 	ActionDevOpsRouteHostingObserveUnbind   Action = "devops.delivery-route.hosting.observe.unbind"
 	ActionDevOpsRoutePublicationRead        Action = "devops.delivery-route.publication.read"
 	ActionDevOpsRoutePublicationReadBind    Action = "devops.delivery-route.publication.read.bind"
@@ -596,7 +602,7 @@ func BootstrapServicePurposes() []ServicePurpose {
 var authorizationProfiles = authorizationProfilesForBuild([]AuthorizationProfile{
 	iamEnterpriseDirectoryProfile(),
 	paasProfileRevisionSeventeen,
-	devOpsProfileRevisionEleven,
+	devOpsProfileRevisionTwelve,
 	managedServiceProfileRevisionEight,
 	auditProfileRevisionFour,
 	declaredProductProfile(ProductPlatform, ServicePlatform, 1,
@@ -653,7 +659,7 @@ var iamProfileRevisionOne = declaredProductProfile(ProductIAM, ServiceIAM, 1,
 )
 
 func HistoricalAuthorizationProfiles() []AuthorizationProfile {
-	return []AuthorizationProfile{cloneAuthorizationProfile(iamProfileRevisionOne), iamRoleManagementProfile(), iamRoleSessionProfile(), iamRoleSessionManagementProfile(), iamAccessKeyManagementProfile(), iamSecuritySettingsReadProfile(), iamSecuritySettingsProfile(), iamServiceRoleProfile(), iamSecurityReportProfile(), iamAccessAnalyzerProfile(), iamAccessFindingProfile(), iamAccessDispositionProfile(), iamPolicyAttachmentChangeProfile(), cloneAuthorizationProfile(paasProfileRevisionOne), cloneAuthorizationProfile(paasProfileRevisionTwo), cloneAuthorizationProfile(paasProfileRevisionThree), cloneAuthorizationProfile(paasProfileRevisionFour), cloneAuthorizationProfile(paasProfileRevisionFive), cloneAuthorizationProfile(paasProfileRevisionSix), cloneAuthorizationProfile(paasProfileRevisionSeven), cloneAuthorizationProfile(paasProfileRevisionEight), cloneAuthorizationProfile(paasProfileRevisionNine), cloneAuthorizationProfile(paasProfileRevisionTen), cloneAuthorizationProfile(paasProfileRevisionEleven), cloneAuthorizationProfile(paasProfileRevisionTwelve), cloneAuthorizationProfile(paasProfileRevisionThirteen), cloneAuthorizationProfile(paasProfileRevisionFifteen), cloneAuthorizationProfile(paasProfileRevisionSixteen), cloneAuthorizationProfile(managedServiceProfileRevisionOne), cloneAuthorizationProfile(managedServiceProfileRevisionTwo), cloneAuthorizationProfile(managedServiceProfileRevisionThree), cloneAuthorizationProfile(managedServiceProfileRevisionFour), cloneAuthorizationProfile(managedServiceProfileRevisionFive), cloneAuthorizationProfile(managedServiceProfileRevisionSix), cloneAuthorizationProfile(managedServiceProfileRevisionSeven), cloneAuthorizationProfile(auditProfileRevisionOne), cloneAuthorizationProfile(auditProfileRevisionTwo), cloneAuthorizationProfile(auditProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionTwo), cloneAuthorizationProfile(devOpsProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionFour), cloneAuthorizationProfile(devOpsProfileRevisionFive), cloneAuthorizationProfile(devOpsProfileRevisionTen), cloneAuthorizationProfile(devOpsProfileRevisionNine), cloneAuthorizationProfile(devOpsProfileRevisionEight), cloneAuthorizationProfile(devOpsProfileRevisionSeven), cloneAuthorizationProfile(devOpsProfileRevisionSix)}
+	return []AuthorizationProfile{cloneAuthorizationProfile(iamProfileRevisionOne), iamRoleManagementProfile(), iamRoleSessionProfile(), iamRoleSessionManagementProfile(), iamAccessKeyManagementProfile(), iamSecuritySettingsReadProfile(), iamSecuritySettingsProfile(), iamServiceRoleProfile(), iamSecurityReportProfile(), iamAccessAnalyzerProfile(), iamAccessFindingProfile(), iamAccessDispositionProfile(), iamPolicyAttachmentChangeProfile(), cloneAuthorizationProfile(paasProfileRevisionOne), cloneAuthorizationProfile(paasProfileRevisionTwo), cloneAuthorizationProfile(paasProfileRevisionThree), cloneAuthorizationProfile(paasProfileRevisionFour), cloneAuthorizationProfile(paasProfileRevisionFive), cloneAuthorizationProfile(paasProfileRevisionSix), cloneAuthorizationProfile(paasProfileRevisionSeven), cloneAuthorizationProfile(paasProfileRevisionEight), cloneAuthorizationProfile(paasProfileRevisionNine), cloneAuthorizationProfile(paasProfileRevisionTen), cloneAuthorizationProfile(paasProfileRevisionEleven), cloneAuthorizationProfile(paasProfileRevisionTwelve), cloneAuthorizationProfile(paasProfileRevisionThirteen), cloneAuthorizationProfile(paasProfileRevisionFifteen), cloneAuthorizationProfile(paasProfileRevisionSixteen), cloneAuthorizationProfile(managedServiceProfileRevisionOne), cloneAuthorizationProfile(managedServiceProfileRevisionTwo), cloneAuthorizationProfile(managedServiceProfileRevisionThree), cloneAuthorizationProfile(managedServiceProfileRevisionFour), cloneAuthorizationProfile(managedServiceProfileRevisionFive), cloneAuthorizationProfile(managedServiceProfileRevisionSix), cloneAuthorizationProfile(managedServiceProfileRevisionSeven), cloneAuthorizationProfile(auditProfileRevisionOne), cloneAuthorizationProfile(auditProfileRevisionTwo), cloneAuthorizationProfile(auditProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionTwo), cloneAuthorizationProfile(devOpsProfileRevisionThree), cloneAuthorizationProfile(devOpsProfileRevisionFour), cloneAuthorizationProfile(devOpsProfileRevisionFive), cloneAuthorizationProfile(devOpsProfileRevisionEleven), cloneAuthorizationProfile(devOpsProfileRevisionTen), cloneAuthorizationProfile(devOpsProfileRevisionNine), cloneAuthorizationProfile(devOpsProfileRevisionEight), cloneAuthorizationProfile(devOpsProfileRevisionSeven), cloneAuthorizationProfile(devOpsProfileRevisionSix)}
 }
 
 // Revision one remains archived because compiled policy content and decisions
@@ -826,6 +832,12 @@ var devOpsProfileRevisionTen = func() AuthorizationProfile {
 }()
 
 var devOpsProfileRevisionEleven = withDeliveryRouteRole(devOpsProfileRevisionTen, ActionDevOpsRouteHostingObserveBind, ActionDevOpsRouteHostingObserveUnbind, ActionDevOpsRouteHostingObserve)
+
+var devOpsProfileRevisionTwelve = func() AuthorizationProfile {
+	profile := withDeliveryRouteRole(devOpsProfileRevisionEleven, ActionDevOpsRouteHostingReleaseBind, ActionDevOpsRouteHostingReleaseUnbind, ActionDevOpsRouteHostingRelease)
+	addDeliveryRouteRole(&profile, ActionDevOpsRouteHostingRollbackBind, ActionDevOpsRouteHostingRollbackUnbind, ActionDevOpsRouteHostingRollback)
+	return profile
+}()
 
 func withDeliveryRouteRole(prior AuthorizationProfile, bind, unbind, effect Action) AuthorizationProfile {
 	profile := cloneAuthorizationProfile(prior)

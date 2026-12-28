@@ -208,7 +208,7 @@ func (usecase *Usecase) executeInTransaction(
 	}
 	if i := command.delivery; i != nil {
 		if i.request.Mode != "APPLY" {
-			return Result{}, ErrNotFound
+			return Result{}, ErrDeliveryAbsent
 		}
 		if !found || !matchesTarget(i.grant.Scope, current) || !time.Now().Before(i.until) || i.grant.Purpose == paasv1.DeliveryRollback && spec.ApplicationRevisionID != i.grant.Scope.SourceRevisionID {
 			return Result{}, ErrResourceVersionConflict

@@ -1,6 +1,7 @@
 package nethttp
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -244,7 +245,14 @@ func (v *handler) manageRouteRole(purpose iam.Action) http.HandlerFunc {
 				return
 			}
 			expected := 4
-			if purpose == iam.ActionDevOpsRouteHostingObserve && cmd.Action == "BIND" {
+			if mainline.HostingPermission(purpose) && cmd.Action == "BIND" {
+				if purpose != iam.ActionDevOpsRouteHostingObserve {
+					expected++
+					if devops.Decode(bytes.NewReader(fields["targetScope"]), &cmd.TargetScope) != nil || cmd.TargetScope == nil {
+						writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+						return
+					}
+				}
 				expected++
 				if json.Unmarshal(fields["targetBindingId"], &cmd.TargetBinding) != nil || cmd.TargetBinding == "" {
 					writeDelivery(w, r, nil, domain.ErrInvalidFlow)

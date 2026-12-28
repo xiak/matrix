@@ -103,7 +103,8 @@ func (db *ControlPlaneRepository) PendingReadiness(ctx context.Context, proof ma
          ORDER BY v.confirmed_at DESC,v.id LIMIT 1
        ) recent
        WHERE NOT EXISTS (SELECT 1 FROM delivery.hosting_observations h
-         WHERE h.tenant_id=x.tenant_id AND h.artifact_id=recent.id AND h.binding_id=x.hosting_binding->>'id'))
+         WHERE h.tenant_id=x.tenant_id AND h.artifact_id=recent.id AND h.binding_id=x.hosting_binding->>'id')),
+   x.hosting_target IS NOT NULL AND (x.hosting_release IS NOT NULL OR x.hosting_rollback IS NOT NULL)
    FROM delivery.delivery_executors x
    JOIN delivery.executor_capacity c USING(tenant_id,connection_id,principal)
    JOIN delivery.executor_pools p USING(tenant_id,connection_id,principal)
@@ -121,7 +122,7 @@ func (db *ControlPlaneRepository) PendingReadiness(ctx context.Context, proof ma
 		for rows.Next() {
 			item := mainline.RouteRenewal{PoolGeneration: c.Generation + 1, PoolVersion: c.Policy.Version, Renewal: domain.ContentDigest([]byte(proof.Report.Signature))}
 			var raw []byte
-			if err := rows.Scan(&item.Route.Assignment.Pipeline, &raw, &item.Generation, &item.HasBuild, &item.HasPublication, &item.HasHosting); err != nil {
+			if err := rows.Scan(&item.Route.Assignment.Pipeline, &raw, &item.Generation, &item.HasBuild, &item.HasPublication, &item.HasHosting, &item.HasEffect); err != nil {
 				return err
 			}
 			if decodeDocument("route consent", raw, &item.Binding) == nil {

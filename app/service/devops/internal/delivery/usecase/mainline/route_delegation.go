@@ -3,11 +3,13 @@ package mainline
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
+	paas "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
@@ -36,6 +38,7 @@ type RouteObservation struct {
 }
 
 type RouteDelegationPlan struct {
+	TargetScope       *paas.DeliveryPermitScope        `json:"targetScope,omitempty"`
 	TargetBinding     string                           `json:"targetBindingId,omitempty"`
 	State             string                           `json:"state,omitempty"`
 	ObservedAt        time.Time                        `json:"observedAt,omitzero"`
@@ -60,6 +63,7 @@ type RouteDelegationPlan struct {
 }
 
 type RouteDelegationCommand struct {
+	TargetScope    *paas.DeliveryPermitScope `json:"targetScope,omitempty"`
 	TargetBinding  string                    `json:"targetBindingId,omitempty"`
 	Action         string                    `json:"action"`
 	Workload       string                    `json:"workloadId"`
@@ -102,14 +106,14 @@ func (l Ledger) deliveryIdentity(ctx context.Context, a port.Authorization, pipe
 
 func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipeline devops.ResourceID, credential string, purpose iam.Action) (RouteDelegationPlan, error) {
 	var plan RouteDelegationPlan
-	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && purpose != iam.ActionDevOpsRouteHostingObserve && !routeTaskPurpose(purpose) {
+	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && !HostingPermission(purpose) && !routeTaskPurpose(purpose) {
 		return plan, domain.ErrInvalidFlow
 	}
 	route, workload, err := l.deliveryIdentity(ctx, a, pipeline)
 	if err != nil {
 		return plan, err
 	}
-	if purpose == iam.ActionDevOpsRouteHostingObserve && (route.Assignment.Enrollment.Target == (domain.DeliveryTarget{}) || l.HostingStore == nil) {
+	if HostingPermission(purpose) && (route.Assignment.Enrollment.Target == (domain.DeliveryTarget{}) || l.HostingStore == nil || effectPurpose(purpose) != "" && l.Effects == nil) {
 		return plan, ErrStale
 	}
 	template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
@@ -127,8 +131,8 @@ func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipelin
 		RepositoryBinding: route.BindingID, Connection: route.Pool.Connection, Package: d.Package, Repository: d.Repository, RegistryPin: d.RegistryPin, Target: assignment.Enrollment.Target}
 	if resolved.Binding != nil {
 		plan.Binding = resolved.Binding.ID
-		if purpose == iam.ActionDevOpsRouteHostingObserve {
-			plan.TargetBinding, err = l.HostingStore.HostingPair(ctx, route, *resolved.Binding)
+		if HostingPermission(purpose) {
+			plan.TargetBinding, plan.TargetScope, err = l.pairedTarget(ctx, route, *resolved.Binding, purpose)
 			if err != nil {
 				return RouteDelegationPlan{}, err
 			}
@@ -158,7 +162,11 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	}
 	renewal := purpose == iam.ActionDevOpsRouteHeartbeat
 	bind, check, resume := cmd.Action == "BIND", cmd.Action == "CHECK" && purpose == iam.ActionDevOpsRouteDiscover, cmd.Action == "RESUME" && renewal
-	hosting := purpose == iam.ActionDevOpsRouteHostingObserve
+	hosting := HostingPermission(purpose)
+	write := effectPurpose(purpose) != ""
+	if (bind && write) != (cmd.TargetScope != nil) {
+		return empty, domain.ErrInvalidFlow
+	}
 	if hosting && bind {
 		if !poolReference(cmd.TargetBinding, "wrb-") {
 			return empty, domain.ErrInvalidFlow
@@ -185,6 +193,14 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	if hosting {
 		if route.Assignment.Enrollment.Target == (domain.DeliveryTarget{}) {
 			return empty, ErrStale
+		}
+		if write {
+			if l.Effects == nil || bind && !l.effectConfigured(route.Pool) {
+				return empty, port.ErrAuthorizationUnavailable
+			}
+			if bind && !matchesPermit(route, purpose, *cmd.TargetScope, time.Now()) {
+				return empty, ErrStale
+			}
 		}
 		if l.HostingStore == nil || bind && (l.Hosting == nil || !l.routeConfigured(route.Pool) || devops.ValidateID("installationId", l.Installation) != nil) {
 			return empty, port.ErrAuthorizationUnavailable
@@ -223,6 +239,10 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		}
 		if hosting {
 			scope = "matrix." + string(purpose) + ".v1\x00" + cmd.TargetBinding
+			if cmd.TargetScope != nil {
+				raw, _ := json.Marshal(cmd.TargetScope)
+				scope += "\x00" + domain.ContentDigest(raw)
+			}
 		}
 		intent := domain.ContentDigest([]byte(scope + "\x00" + workload.ID + "\x00" + key))
 		requestID, err := iam.WorkloadRoleCommandRequestID(kind, intent)
@@ -247,11 +267,11 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 					return empty, err
 				}
 				if hosting && current.Binding != nil {
-					target, e := l.HostingStore.HostingPair(ctx, route, *current.Binding)
+					target, paired, e := l.pairedTarget(ctx, route, *current.Binding, purpose)
 					if e != nil {
 						return empty, e
 					}
-					if target != cmd.TargetBinding {
+					if target != cmd.TargetBinding || write && (paired == nil || *paired != *cmd.TargetScope) {
 						return empty, ErrStale
 					}
 				}
@@ -286,7 +306,7 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 				return empty, port.ErrAuthorizationUnavailable
 			}
 			if hosting {
-				return l.pairHosting(ctx, route, binding, "")
+				return l.pairHosting(ctx, route, binding, "", nil, purpose)
 			}
 			if routeTaskPurpose(purpose) {
 				return l.recordTaskRole(ctx, route, purpose, binding)
@@ -315,7 +335,7 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	}
 	binding = *resolved.Binding
 	if hosting {
-		return l.pairHosting(ctx, route, binding, cmd.TargetBinding)
+		return l.pairHosting(ctx, route, binding, cmd.TargetBinding, cmd.TargetScope, purpose)
 	}
 	if routeTaskPurpose(purpose) {
 		return l.recordTaskRole(ctx, route, purpose, binding)

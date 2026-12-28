@@ -184,6 +184,17 @@ func run(ctx context.Context) error {
 	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
 		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Publisher: publishers, Publications: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
+	signers, hostingPools, err := loadPoolRoutes("MATRIX_DEVOPS_DELIVERY_SIGNING_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, pool := range hostingPools {
+		id, err := pool.ID()
+		if err != nil || !publishers.Configured(id) {
+			return errors.New("hosting signing requires publication for the same pool")
+		}
+	}
+	ledger.Effects = repository
 	ledger.HostingStore = repository
 	if dir := os.Getenv("MATRIX_DEVOPS_HOSTING_OBSERVER_DIRECTORY"); dir != "" {
 		ledger.Installation = os.Getenv("MATRIX_DEVOPS_INSTALLATION_ID")
@@ -193,6 +204,20 @@ func run(ctx context.Context) error {
 		}
 		ledger.Hosting = observer
 	}
+	if dir := os.Getenv("MATRIX_DEVOPS_HOSTING_WRITER_DIRECTORY"); dir != "" {
+		if ledger.Hosting == nil || len(hostingPools) == 0 {
+			return errors.New("hosting writer requires the independent observer and signing authorities")
+		}
+		writer, err := paashttp.NewWriter(dir, ledger.Installation)
+		if err != nil {
+			return err
+		}
+		ledger.Writer = writer
+		ledger.Signer = signers
+	} else if len(hostingPools) != 0 {
+		return errors.New("hosting signer configured without writer")
+	}
+
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,

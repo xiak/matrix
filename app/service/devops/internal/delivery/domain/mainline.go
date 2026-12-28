@@ -187,16 +187,71 @@ type Delivery struct {
 }
 
 type Transition struct {
-	Handoff    Handoff           `json:"handoff,omitzero"`
-	RunID      devops.ResourceID `json:"runId"`
-	Commit     string            `json:"mergeCommit"`
-	Inventory  *GoInventory      `json:"inventory,omitempty"`
-	Expected   uint64            `json:"expectedVersion"`
-	Phase      DeliveryPhase     `json:"phase"`
-	Artifact   *ArtifactVersion  `json:"artifact,omitempty"`
-	BuildScope string            `json:"buildScope,omitempty"`
-	Task       string            `json:"buildTask,omitempty"`
-	Build      *BuildEvidence    `json:"build,omitempty"`
+	HostingIntent string            `json:"hostingIntent,omitempty"`
+	Handoff       Handoff           `json:"handoff,omitzero"`
+	RunID         devops.ResourceID `json:"runId"`
+	Commit        string            `json:"mergeCommit"`
+	Inventory     *GoInventory      `json:"inventory,omitempty"`
+	Expected      uint64            `json:"expectedVersion"`
+	Phase         DeliveryPhase     `json:"phase"`
+	Artifact      *ArtifactVersion  `json:"artifact,omitempty"`
+	BuildScope    string            `json:"buildScope,omitempty"`
+	Task          string            `json:"buildTask,omitempty"`
+	Build         *BuildEvidence    `json:"build,omitempty"`
+}
+
+// HostingSignature is a request to the registered signer, not to PaaS.
+// The gateway cannot supply a deployment URL, bearer token or arbitrary
+// bytes to sign. Both entry and completion descend from a signed publication.
+type HostingSignature struct {
+	Challenge   RouteChallenge    `json:"challenge"`
+	Proof       RouteAttestation  `json:"proof"`
+	PoolVersion uint64            `json:"poolVersion"`
+	Candidate   Candidate         `json:"candidate"`
+	Publication SignedTransition  `json:"publication"`
+	Deployment  *SignedTransition `json:"deployment,omitempty"`
+	Started     *SignedTransition `json:"started,omitempty"`
+	Statement   Transition        `json:"statement"`
+}
+
+func (q HostingSignature) Valid(r DeliveryRoute, now time.Time) bool {
+	c, e := q.Candidate, r.Assignment.Enrollment
+	v, x := q.Publication.Change, q.Statement
+	if q.PoolVersion == 0 || !r.Assignment.Command.Deploy || q.Proof.Verify(r, q.Challenge, now) != nil ||
+		q.Publication.Verify(e) != nil || v.Phase != Published || v.Expected == 0 || v.Expected >= devops.MaximumContractInteger-4 ||
+		v.RunID != c.RunID || v.Commit != c.Commit || v.Artifact == nil || v.Artifact.InputDigest != c.Input || v.Artifact.RunID != c.RunID ||
+		v.Artifact.Destination != e.Destination || v.Artifact.MergeCommit != c.Commit || v.Artifact.BindingDigest != r.BindingDigest || c.Binding != r.BindingDigest ||
+		c.Revision != e.Destination.RevisionDigest || v.Inventory == nil || v.Inventory.Validate() != nil || devops.ValidateDigest("task", v.Task) != nil ||
+		v.Build != nil || v.BuildScope != "" || v.Handoff != (Handoff{}) || v.HostingIntent != "" || devops.ValidateDigest("manifest", v.Artifact.ManifestDigest) != nil ||
+		x.Handoff == (Handoff{}) || devops.ValidateDigest("intent", x.HostingIntent) != nil {
+		return false
+	}
+	if id, err := v.Artifact.CommandID(); err != nil || id != v.Artifact.ID {
+		return false
+	}
+	d := Delivery{Phase: Published, Version: v.Expected + 1, Candidate: c, Artifact: v.Artifact}
+	if q.Deployment != nil {
+		prior := q.Deployment.Change
+		if q.Deployment.Verify(e) != nil || prior.RunID != c.RunID || prior.Commit != c.Commit || prior.Expected != d.Version+1 ||
+			(prior.Phase != Deployed && prior.Phase != DeployFailed) || prior.Handoff.Generation != prior.Handoff.SourceGeneration+1 ||
+			prior.Handoff.Revision == "" || prior.Handoff.Observed <= prior.Handoff.Expected || prior.Handoff.Operation == "" ||
+			devops.ValidateDigest("prior", prior.HostingIntent) != nil {
+			return false
+		}
+		d.Version, d.Phase, d.Handoff = prior.Expected+1, prior.Phase, prior.Handoff
+	}
+	if q.Started != nil {
+		if q.Started.Verify(e) != nil || q.Started.Change.HostingIntent != x.HostingIntent {
+			return false
+		}
+		var err error
+		d, err = d.Advance(e, q.Started.Change, now)
+		if err != nil || d.Phase != Deploying && d.Phase != RollingBack {
+			return false
+		}
+	}
+	_, err := d.Advance(e, x, now)
+	return err == nil
 }
 
 type SignedTransition struct {
@@ -241,6 +296,7 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 	c := d.Candidate
 	if e.Validate() != nil || c.Revision != e.Destination.RevisionDigest || now.IsZero() || now.Before(d.ObservedAt) ||
 		change.RunID != c.RunID || change.Commit != c.Commit || change.Expected != d.Version ||
+		change.HostingIntent != "" && (change.Handoff == (Handoff{}) || devops.ValidateDigest("hostingIntent", change.HostingIntent) != nil) ||
 		(change.Artifact != nil) != (change.Phase == Published) ||
 		change.BuildScope != "" && (change.Phase != Built || devops.ValidateDigest("scope", change.BuildScope) != nil) ||
 		(change.Build != nil) != (change.Phase == Built) || change.Build != nil && (change.Task == "" || !change.Build.Valid()) ||

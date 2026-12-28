@@ -192,9 +192,11 @@ BEGIN
           WHERE NOT has_column_privilege('matrix_devops_api','delivery.executor_capacity',h.col,'UPDATE')
              OR has_column_privilege('matrix_devops_worker','delivery.executor_capacity',h.col,'UPDATE'))
       OR has_column_privilege('matrix_devops_api','delivery.executor_capacity','public_key','UPDATE')
+      OR NOT has_column_privilege('matrix_devops_api','delivery.mainline_history','hosting_evidence','INSERT')
+      OR has_column_privilege('matrix_devops_api','delivery.mainline_history','hosting_evidence','UPDATE')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_capacity','SELECT')
       OR has_table_privilege('matrix_devops_api','delivery.executor_assignments','UPDATE,DELETE,TRUNCATE')
-      OR EXISTS (SELECT 1 FROM unnest(ARRAY['build_claim','build_receipt','publication_read','publication_write','hosting_binding','hosting_target','hosting_since','hosting_due','route_binding','route_blocked','route_generation','route_intent','route_prior_intents','route_seen_at','route_proof']) AS h(col)
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['build_claim','build_receipt','publication_read','publication_write','hosting_release','hosting_rollback','hosting_binding','hosting_target','hosting_since','hosting_due','route_binding','route_blocked','route_generation','route_intent','route_prior_intents','route_seen_at','route_proof']) AS h(col)
           WHERE NOT has_column_privilege('matrix_devops_api','delivery.delivery_executors',h.col,'UPDATE')
              OR EXISTS (SELECT 1 FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_check_reporter',
                   'matrix_devops_source_fetcher','matrix_devops_source_observer']) AS actor(name)

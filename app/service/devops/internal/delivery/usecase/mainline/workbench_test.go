@@ -231,6 +231,14 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		if err := inspect(); err != nil {
 			t.Fatal("valid signed deployment", err)
 		}
+		last := &proof.Records[len(proof.Records)-1].Receipt
+		saved := *last
+		last.Change.HostingIntent = domain.ContentDigest([]byte("other dispatch"))
+		last.Signature = hex.EncodeToString(ed25519.Sign(key, last.Change.SigningBytes(enrollment)))
+		if err := inspect(); err == nil {
+			t.Fatal("accepted terminal signature for another dispatch")
+		}
+		*last = saved
 		live.Rollback = &domain.RollbackRequest{RunID: r.ID}
 		if err := inspect(); err == nil {
 			t.Fatal("rollback pending")
@@ -447,6 +455,7 @@ func (r *changeArchive) HistoricalEnrollment(context.Context, devops.PipelineRun
 }
 
 type releaseFence struct {
+	last RecordedTransition
 	Transaction
 	state  Timeline
 	gate   domain.ReleaseFlow
@@ -460,7 +469,14 @@ func (r *releaseFence) Snapshot(context.Context) (Timeline, error) { return r.st
 func (r *releaseFence) ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error) {
 	return r.gate, "", nil
 }
-func (r *releaseFence) Append(_ context.Context, d domain.Delivery, _ domain.SignedTransition) error {
+func (r *releaseFence) FlowEvidence(_ context.Context, _ []devops.ResourceID, ids []devops.ResourceID) ([]RunEvidence, error) {
+	if len(ids) != 1 || r.last.Receipt.Change.RunID != ids[0] {
+		return nil, ErrStale
+	}
+	return []RunEvidence{{Run: devops.PipelineRun{ID: ids[0]}, Records: []RecordedTransition{r.last}}}, nil
+}
+func (r *releaseFence) Append(_ context.Context, d domain.Delivery, signed domain.SignedTransition) error {
+	r.last = RecordedTransition{Delivery: d, Receipt: signed}
 	r.writes++
 	r.state.Deliveries[0] = d
 	return nil
@@ -615,7 +631,7 @@ func assignedBuildRoute(t *testing.T) (Approval, domain.MainlineSource, ed25519.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
 		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
-		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 4, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 5, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
 		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
 	return a, source, key, c
@@ -700,7 +716,7 @@ func TestRevokeDuringMainlineExchange(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 3, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 4, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID(name)
 		return v
 	}
@@ -778,7 +794,7 @@ func TestPublicationConsentDoesNotTransferToAnotherEffect(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 2, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 3, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID("publication-" + name)
 		return v
 	}
@@ -1278,6 +1294,13 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 		if _, err := live.Report(t.Context(), writer, s.PipelineID, signed); err != nil || committed.writes != 6 {
 			t.Fatal("lost ack caused another write", err)
 		}
+		held := committed.last
+		committed.last.Receipt.Change.HostingIntent = domain.ContentDigest([]byte("service handoff"))
+		committed.last.Receipt.Signature = hex.EncodeToString(ed25519.Sign(key, committed.last.Receipt.Change.SigningBytes(*s.Enrollment)))
+		if _, err := live.Report(t.Context(), writer, s.PipelineID, signed); !errors.Is(err, domain.ErrPublicationDenied) || committed.writes != 6 {
+			t.Fatal("human receipt adopted service intent", err)
+		}
+		committed.last = held
 		view, e := l.Release(t.Context(), "Bearer execute", s.ProjectID, viewer, nil, "", permit)
 		if e != nil || view.State != "FAILED" || view.PlanStatus != "CHANGED" {
 			t.Fatal("redeemed stale release", e, view.State, view.PlanStatus)
@@ -1440,7 +1463,7 @@ func TestHostingObservationRequiresLivePairAndPublishedEvidence(t *testing.T) {
 	v := c.Binding
 	v.ID = "wrb-" + iam.WorkloadRoleBindingID(strings.Repeat("6", 64))
 	v.RoleID = "hosting"
-	v.Template = iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 1, ContentDigest: digest}
+	v.Template = iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 2, ContentDigest: digest}
 	for _, tc := range []struct {
 		name              string
 		contacts, commits bool
@@ -1510,6 +1533,177 @@ func TestHostingObservationRequiresLivePairAndPublishedEvidence(t *testing.T) {
 			if o.Accepts(s.evidence, now) {
 				t.Fatal("proof reused after rebind")
 			}
+		})
+	}
+}
+
+// The fixture signs real transitions. The target can lose a receipt after
+// applying it, explicitly prove absence, or return a stale observation.
+type interruptedHandoff struct {
+	hostingChange
+	HostingEffectStore
+	order    EffectOffer
+	log      []string
+	behavior string
+	applied  string
+	evidence []EffectEvidence
+}
+
+func (s *interruptedHandoff) PendingEffect(context.Context, ReadinessProof, string) (EffectOffer, error) {
+	return s.order, nil
+}
+func (s *interruptedHandoff) ConfirmEffect(_ context.Context, o EffectOffer, d iam.AuthorizationDecision) error {
+	if s.behavior == "superseded" || len(s.evidence) == 0 || !o.AllowsDispatch(d, time.Now()) {
+		return ErrStale
+	}
+	return nil
+}
+func (s *interruptedHandoff) CommitEffect(_ context.Context, o EffectOffer, e EffectEvidence) error {
+	if s.behavior == "lost lease" || !o.Accepts(e, time.Now()) {
+		return ErrStale
+	}
+	s.evidence = append(s.evidence, e)
+	s.order.Request.Started = &e.Signed
+	return nil
+}
+func (s *interruptedHandoff) SignHosting(_ context.Context, q domain.HostingSignature) (domain.SignedTransition, error) {
+	if !q.Valid(s.order.Readiness.Claim.Route, time.Now()) {
+		return domain.SignedTransition{}, domain.ErrPublicationDenied
+	}
+	v := q.Statement
+	if s.behavior == "altered signature" {
+		v.HostingIntent = domain.ContentDigest([]byte("substitute"))
+	}
+	return *s.sign(v), nil
+}
+func (s *interruptedHandoff) Probe(_ context.Context, q paas.DeliveryProbe) (paas.DeliveryProof, error) {
+	v := paas.DeliveryObservation{CheckedAt: time.Now().UTC(), Phase: paas.DeploymentReady, Generation: 1, ResourceVersion: 1, RevisionID: "initial", DecisionID: "observation"}
+	if s.applied != "" {
+		v.Generation, v.ResourceVersion, v.RevisionID = 2, 3, "released"
+	}
+	if s.behavior == "other deployment" {
+		v.RevisionID = "other"
+	}
+	v.ObservedGeneration, v.ObservedRevisionID = v.Generation, v.RevisionID
+	return paas.DeliveryProof{RequestDigest: q.Digest(), ExpiresAt: time.Now().UTC().Add(time.Hour), Observation: v}, nil
+}
+func (s *interruptedHandoff) Deliver(_ context.Context, q paas.DeliveryEffect) (paas.DeliveryReceipt, bool, error) {
+	s.log = append(s.log, q.Mode)
+	if q.Mode == "APPLY" {
+		if len(s.evidence) != 1 || s.evidence[0].Signed.Change.HostingIntent != q.Intent || s.applied != "" {
+			panic("uncommitted or duplicate apply")
+		}
+		if s.behavior != "before write" {
+			s.applied = q.Intent
+		}
+		return paas.DeliveryReceipt{}, false, ErrSource
+	}
+	if s.behavior == "uncertain" {
+		return paas.DeliveryReceipt{}, false, nil
+	}
+	if s.applied == "" {
+		return paas.DeliveryReceipt{RequestDigest: q.Digest()}, false, nil
+	}
+	if q.Intent != s.applied {
+		panic("recovery changed the operation identity")
+	}
+	return paas.DeliveryReceipt{RequestDigest: q.Digest(), OperationID: paas.OperationID("operation-" + strings.Repeat("a", 64)), Generation: 2, RevisionID: "released", State: paas.OperationSucceeded}, true, nil
+}
+
+func TestDelegatedHandoffRequiresDurableIntentAndVerifiedRecovery(t *testing.T) {
+	for _, mode := range []string{"after write", "before write", "other deployment", "lost lease", "superseded", "altered signature", "waiting approval", "tampered scope", "revoked before apply"} {
+		t.Run(mode, func(t *testing.T) {
+			a, src, key, c := assignedBuildRoute(t)
+			c.Route.Assignment.Enrollment.Target = domain.DeliveryTarget{Application: "shop", Deployment: "freight", Component: "api", Generation: 1, Version: 1}
+			c.Route.Assignment.Command.Deploy = true
+			route, err := c.Route.ID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Binding.Workload.ID = route
+			s := &interruptedHandoff{behavior: mode}
+			s.key = key
+			l := Ledger{Delegations: s, Heartbeats: s, Renewals: s, Readiness: s, Attestations: s, Hosting: s, HostingStore: s, Signer: s, Writer: s, Effects: s, Installation: "matrix"}
+			if err = l.renewRoute(t.Context(), c); err != nil || s.saved == nil {
+				t.Fatal("renew", err)
+			}
+			p := *s.saved
+			s.offer.Readiness = p
+			role := func(action iam.Action, digit string) iam.WorkloadRoleBinding {
+				v := c.Binding
+				spec, _ := port.WorkloadRole(action)
+				v.RoleID = iam.RoleID("role-" + digit)
+				v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(digit, 64))
+				v.Template = iam.ServiceRoleTemplateReference{ID: spec.Template, Version: spec.CurrentVersion(), ContentDigest: domain.ContentDigest([]byte(digit))}
+				return v
+			}
+			d := a.Destination
+			sc := paas.DeliveryPermitScope{ProjectID: string(d.ProjectID), PipelineID: string(d.PipelineID), ApplicationID: "shop", Component: "api", RegistryPin: d.RegistryPin,
+				Repository: d.Repository, Generation: 1, ResourceVersion: 1, RevisionID: "initial", ExpiresAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+			h := domain.ContentDigest([]byte("release"))
+			art := domain.ArtifactVersion{MainlineInput: domain.MainlineInput{Destination: d, RunID: src.Run.ID, BindingDigest: c.Route.BindingDigest, InputDigest: src.Run.InputDigest,
+				MergeCommit: a.MergeCommit, SourceDigest: h, Toolchain: devops.Go126OfflineToolchainImageDigest}, ManifestDigest: h}
+			art.ID, err = art.CommandID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := s.sign(domain.Transition{Phase: domain.Published, Expected: 3, RunID: art.RunID, Commit: art.MergeCommit, Task: h, Artifact: &art, Inventory: &domain.GoInventory{Module: "shop/freight", GoVersion: "go1.26.12", BinaryDigest: h, Modules: []domain.LinkedModule{}}})
+			const action = iam.ActionDevOpsRouteHostingRelease
+			s.order = EffectOffer{Readiness: p, Reader: role(iam.ActionDevOpsRouteHostingObserve, "2"), ReadTarget: "wrb-" + strings.Repeat("3", 64),
+				Order: HostingOrder{Installation: "matrix", Gate: h, Route: route, Assignment: c.Route.Assignment.Version, Publication: v.Signature, Action: action,
+					Permit: HostingPermit{Binding: role(action, "4"), Target: "wrb-" + strings.Repeat("5", 64), Scope: &sc}},
+				Request: domain.HostingSignature{Challenge: p.Challenge, Proof: p.Report, PoolVersion: c.PoolVersion, Publication: *v,
+					Candidate: domain.Candidate{RunID: art.RunID, Commit: art.MergeCommit, Binding: c.Route.BindingDigest, Input: src.Run.InputDigest, Revision: d.RevisionDigest}},
+				CanApply: mode != "waiting approval"}
+			if !s.order.Valid(time.Now()) {
+				t.Fatal("invalid fixture")
+			}
+			if mode == "tampered scope" {
+				sc.PipelineID = "foreign"
+			}
+			if mode == "revoked before apply" {
+				s.deny = action
+			}
+			run := func() error { return l.advanceEffect(t.Context(), p) }
+			if run() == nil {
+				t.Fatal("lost confirmation appeared successful")
+			}
+			if mode != "after write" && mode != "before write" {
+				if len(s.log) > 0 || len(s.evidence) != 0 && mode != "superseded" {
+					t.Fatal("unguarded dispatch", s.log)
+				}
+				return
+			}
+			if len(s.evidence) != 1 || !slices.Equal(s.log, []string{"APPLY"}) {
+				t.Fatal("missing signed intent", s.log)
+			}
+			if mode == "before write" {
+				s.behavior = "uncertain"
+				if run() == nil || !slices.Equal(s.log, []string{"APPLY", "LOOKUP"}) {
+					t.Fatal("unknown operation retried")
+				}
+				s.behavior = "after write"
+				if run() == nil || !slices.Equal(s.log, []string{"APPLY", "LOOKUP", "LOOKUP", "APPLY"}) {
+					t.Fatal("known absence did not retry the original intent")
+				}
+			}
+			s.order.CanApply = false
+			s.deny = action
+			s.behavior = "other deployment"
+			if run() == nil || len(s.evidence) != 1 {
+				t.Fatal("wrong target confirmed")
+			}
+			pending := s.order
+			s.behavior = "reconcile"
+			if err := run(); err != nil || len(s.evidence) != 2 || s.log[len(s.log)-1] != "LOOKUP" || s.evidence[1].Signed.Change.Phase != domain.Deployed {
+				t.Fatal("recovery with read grant only", err)
+			}
+			changed := s.evidence[1]
+			changed.Lookup = changed.Read
+			if pending.Accepts(changed, time.Now()) {
+				t.Fatal("target observation cannot stand in for receipt lookup")
+			}
+
 		})
 	}
 }

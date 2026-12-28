@@ -107,7 +107,7 @@ func (u *Usecase) Deliver(ctx context.Context, roles port.DeliveryWriter, instal
 	defer cancel()
 	b := port.DeploymentRoleScope{ID: iam.WorkloadRoleBindingID(read.BindingID), AccountID: iam.AccountID(read.Tenant), RoleID: iam.RoleID(read.RoleID), Workload: iam.ResourceReference{Kind: iam.ResourceDeployment, ID: string(read.Deployment)}}
 	var result Result
-	var applied bool
+	var applied, absent bool
 	err = roles.WithDeploymentObserver(ctx, b, p.Correlation, func(auth port.Authorization) error {
 		if !read.allows(auth) || ctx.Err() != nil {
 			return port.ErrPermissionDenied
@@ -122,7 +122,14 @@ func (u *Usecase) Deliver(ctx context.Context, roles port.DeliveryWriter, instal
 			return e
 		}
 		if q.Mode == "LOOKUP" {
-			return perform(port.Authorization{}, port.Authorization{})
+			err := perform(port.Authorization{}, port.Authorization{})
+			if err == ErrDeliveryAbsent {
+				// Absence is a read result. Finish the observer's second
+				// authorization and session close before disclosing it.
+				absent = true
+				return nil
+			}
+			return err
 		}
 		writer := b
 		writer.ID = iam.WorkloadRoleBindingID(g.BindingID)
@@ -136,6 +143,9 @@ func (u *Usecase) Deliver(ctx context.Context, roles port.DeliveryWriter, instal
 	}
 	if err != nil {
 		return receipt, err
+	}
+	if absent && ctx.Err() == nil {
+		return receipt, ErrDeliveryAbsent
 	}
 	op, gen := result.Operation, result.Generation
 	if ctx.Err() != nil || !i.authorizedReceipt(op, gen) {

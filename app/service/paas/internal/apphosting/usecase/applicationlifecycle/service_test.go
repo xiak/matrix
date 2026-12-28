@@ -662,6 +662,19 @@ func TestDelegatedDeliveryReplaysOnlyItsOriginalAuthorizedIntent(t *testing.T) {
 		t.Fatal("denied operation mutated target")
 	}
 	o.afterRead = port.ErrPermissionDenied
+	negative := q
+	negative.Mode = "LOOKUP"
+	if _, err := u.Deliver(t.Context(), o, "matrix", negative); !errors.Is(err, port.ErrPermissionDenied) {
+		t.Fatal("absence leaked across revocation", err)
+	}
+	o.afterRead = nil
+	beforeLookup := o.issued
+	lookup := q
+	lookup.Mode = "LOOKUP"
+	if v, e := u.Deliver(t.Context(), o, "matrix", lookup); !errors.Is(e, ErrDeliveryAbsent) || v != (paasv1.DeliveryReceipt{}) || o.issued != beforeLookup || tx.submission != nil {
+		t.Fatalf("authorized lookup must distinguish absence without a writer: %v", e)
+	}
+	o.afterRead = port.ErrPermissionDenied
 	if v, err := u.Deliver(t.Context(), o, "matrix", q); !errors.Is(err, ErrDeliveryUnconfirmed) || v != (paasv1.DeliveryReceipt{}) {
 		t.Fatalf("lost confirmation mistaken for refusal: %v", err)
 	}

@@ -71,6 +71,17 @@ func (p *PoolRoutes) ScheduleVerification(ctx context.Context, v domain.Verifica
 
 const HeartbeatPath = "/v1/pool/capacity-renewal"
 
+const RouteHostingPath = "/v1/pool/mainline-hosting-signature"
+
+func (p *PoolRoutes) SignHosting(ctx context.Context, q domain.HostingSignature) (domain.SignedTransition, error) {
+	var result domain.SignedTransition
+	if !p.Configured(q.Challenge.PoolID) {
+		return result, domain.ErrPublicationDenied
+	}
+	err := p.request(ctx, q.Challenge.PoolID, RouteHostingPath, 8192, q, &result)
+	return result, err
+}
+
 const RoutePublicationPath = "/v1/pool/mainline-publication"
 const PublicationReceiptLimit = 256 << 10
 

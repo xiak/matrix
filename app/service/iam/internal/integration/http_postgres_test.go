@@ -29964,7 +29964,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 		t.Fatal("unavailable template directory", res.Code)
 	}
 	proveDeploymentObservation(t, handler, service, root, directory, post, attach)
-	var template, renewal, claim, receipt, route, readiness, buildClaim, buildReceipt, publicationRead, publicationWrite, hosting iamv1.ServiceRoleTemplate
+	var template, renewal, claim, receipt, route, readiness, buildClaim, buildReceipt, publicationRead, publicationWrite, hosting, hostingRelease, hostingRollback iamv1.ServiceRoleTemplate
 	for _, item := range directory.Items {
 		if item.ID == "devops.delivery-route-build-claim" {
 			buildClaim = item
@@ -29974,6 +29974,12 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 		}
 		if item.ID == "devops.delivery-route-publication-read" {
 			publicationRead = item
+		}
+		if item.ID == "devops.delivery-route-hosting-release" {
+			hostingRelease = item
+		}
+		if item.ID == "devops.delivery-route-hosting-rollback" {
+			hostingRollback = item
 		}
 		if item.ID == "devops.delivery-route-hosting-observer" {
 			hosting = item
@@ -30000,7 +30006,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 9 || renewal.Version != 8 || claim.Version != 7 || receipt.Version != 7 || route.Version != 5 || readiness.Version != 4 || buildClaim.Version != 3 || buildReceipt.Version != 3 || publicationRead.Version != 2 || publicationWrite.Version != 2 || hosting.Version != 1 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 10 || renewal.Version != 9 || claim.Version != 8 || receipt.Version != 8 || route.Version != 6 || readiness.Version != 5 || buildClaim.Version != 4 || buildReceipt.Version != 4 || publicationRead.Version != 3 || publicationWrite.Version != 3 || hosting.Version != 2 || hostingRelease.Version != 1 || hostingRollback.Version != 1 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -30009,6 +30015,8 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	attach(publicationRead.Spec.PolicyVersion.PolicyID, 1, "publication-read-ceiling-direct", http.StatusForbidden)
 	attach(publicationWrite.Spec.PolicyVersion.PolicyID, 1, "publication-write-ceiling-direct", http.StatusForbidden)
 	attach(hosting.Spec.PolicyVersion.PolicyID, 1, "hosting-observer-ceiling-direct", http.StatusForbidden)
+	attach(hostingRollback.Spec.PolicyVersion.PolicyID, 1, "hosting-rollback-ceiling-direct", http.StatusForbidden)
+	attach(hostingRelease.Spec.PolicyVersion.PolicyID, 1, "hosting-release-ceiling-direct", http.StatusForbidden)
 	attach(readiness.Spec.PolicyVersion.PolicyID, 1, "readiness-ceiling-direct", http.StatusForbidden)
 	attach(route.Spec.PolicyVersion.PolicyID, 1, "route-ceiling-direct", http.StatusForbidden)
 	cmd := serviceRoleBindingRequest(t, template, pool, "checkout-consent")

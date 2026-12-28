@@ -2420,7 +2420,8 @@
               4,
               5,
               6,
-              7
+              7,
+              8
             ],
             "type": "integer"
           }
@@ -2831,7 +2832,8 @@
               5,
               6,
               7,
-              8
+              8,
+              9
             ],
             "type": "integer"
           }
@@ -2899,7 +2901,8 @@
               6,
               7,
               8,
-              9
+              9,
+              10
             ],
             "type": "integer"
           }
@@ -2993,7 +2996,8 @@
               4,
               5,
               6,
-              7
+              7,
+              8
             ],
             "type": "integer"
           }
@@ -4864,7 +4868,8 @@
             "enum": [
               1,
               2,
-              3
+              3,
+              4
             ],
             "type": "integer"
           }
@@ -5011,7 +5016,8 @@
             "enum": [
               1,
               2,
-              3
+              3,
+              4
             ],
             "type": "integer"
           }
@@ -5599,7 +5605,8 @@
               1,
               2,
               3,
-              4
+              4,
+              5
             ],
             "type": "integer"
           }
@@ -5824,6 +5831,626 @@
         ],
         "type": "object"
       },
+      "RouteHostingReleaseCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "BIND"
+                ],
+                "type": "string"
+              },
+              "bindingId": false
+            },
+            "required": [
+              "templateDigest",
+              "targetBindingId",
+              "targetScope"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "REVOKE"
+                ],
+                "type": "string"
+              },
+              "targetBindingId": false,
+              "targetScope": false,
+              "templateDigest": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "targetBindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "targetScope": {
+            "$ref": "#/components/schemas/RouteHostingReleaseScope"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHostingReleasePlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "enum": [
+                  "UNBOUND"
+                ],
+                "type": "string"
+              },
+              "targetBindingId": false,
+              "targetScope": false
+            }
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "INCOMPLETE"
+                ],
+                "type": "string"
+              },
+              "targetBindingId": false,
+              "targetScope": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "ACTIVE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId",
+              "targetBindingId",
+              "targetScope"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.hosting.release"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "INCOMPLETE",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "targetBindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "targetScope": {
+            "$ref": "#/components/schemas/RouteHostingReleaseScope"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RouteHostingReleaseTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "target",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHostingReleaseScope": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "component": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revisionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "applicationId",
+          "component",
+          "expiresAt",
+          "generation",
+          "pipelineId",
+          "projectId",
+          "registryPin",
+          "repository",
+          "resourceVersion",
+          "revisionId"
+        ],
+        "type": "object"
+      },
+      "RouteHostingReleaseTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-hosting-release"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RouteHostingRollbackCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "BIND"
+                ],
+                "type": "string"
+              },
+              "bindingId": false
+            },
+            "required": [
+              "templateDigest",
+              "targetBindingId",
+              "targetScope"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "REVOKE"
+                ],
+                "type": "string"
+              },
+              "targetBindingId": false,
+              "targetScope": false,
+              "templateDigest": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "BIND",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "targetBindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "targetScope": {
+            "$ref": "#/components/schemas/RouteHostingRollbackScope"
+          },
+          "templateDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHostingRollbackPlan": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "status": {
+                "enum": [
+                  "UNBOUND"
+                ],
+                "type": "string"
+              },
+              "targetBindingId": false,
+              "targetScope": false
+            }
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "INCOMPLETE"
+                ],
+                "type": "string"
+              },
+              "targetBindingId": false,
+              "targetScope": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "ACTIVE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bindingId",
+              "targetBindingId",
+              "targetScope"
+            ]
+          }
+        ],
+        "properties": {
+          "assignmentVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "executorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "package": {
+            "type": "string"
+          },
+          "permission": {
+            "enum": [
+              "devops.delivery-route.hosting.rollback"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "profileDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sessionSeconds": {
+            "const": 60,
+            "type": "integer"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "status": {
+            "enum": [
+              "UNBOUND",
+              "INCOMPLETE",
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "targetBindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "targetScope": {
+            "$ref": "#/components/schemas/RouteHostingRollbackScope"
+          },
+          "template": {
+            "$ref": "#/components/schemas/RouteHostingRollbackTemplate"
+          },
+          "workloadId": {
+            "pattern": "^route-[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignmentVersion",
+          "executorId",
+          "package",
+          "permission",
+          "pipelineId",
+          "profileDigest",
+          "projectId",
+          "registryPin",
+          "repository",
+          "repositoryBindingId",
+          "revisionDigest",
+          "sessionSeconds",
+          "sourceConnectionId",
+          "status",
+          "target",
+          "template",
+          "workloadId"
+        ],
+        "type": "object"
+      },
+      "RouteHostingRollbackScope": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "component": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revisionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sourceGeneration": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sourceRevisionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "applicationId",
+          "component",
+          "expiresAt",
+          "generation",
+          "pipelineId",
+          "projectId",
+          "registryPin",
+          "repository",
+          "resourceVersion",
+          "revisionId",
+          "sourceGeneration",
+          "sourceRevisionId"
+        ],
+        "type": "object"
+      },
+      "RouteHostingRollbackTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "devops.delivery-route-hosting-rollback"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "RouteHostingTemplate": {
         "additionalProperties": false,
         "properties": {
@@ -5838,7 +6465,10 @@
             "type": "string"
           },
           "version": {
-            "const": 1,
+            "enum": [
+              1,
+              2
+            ],
             "type": "integer"
           }
         },
@@ -5894,7 +6524,8 @@
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "type": "integer"
           }
@@ -6040,7 +6671,8 @@
           "version": {
             "enum": [
               1,
-              2
+              2,
+              3
             ],
             "type": "integer"
           }
@@ -6186,7 +6818,8 @@
           "version": {
             "enum": [
               1,
-              2
+              2,
+              3
             ],
             "type": "integer"
           }
@@ -7817,6 +8450,262 @@
           }
         },
         "summary": "Pair or revoke a read-only delivery route grant"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-hosting-release": {
+      "get": {
+        "operationId": "planRouteHostingRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteHostingReleasePlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the route's release pairing"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per purpose and intent. BIND confirms the original target authorization and immutable scope. ACTIVE represents a DevOps pairing only. Neither project approval nor rollback confirmation is implied. REVOKE needs only the DevOps binding and route version.",
+        "operationId": "delegateRouteHostingRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteHostingReleaseCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteTaskReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Pair or revoke this route's release authorization"
+      }
+    },
+    "/v1/pipelines/{pipelineId}/delivery-hosting-rollback": {
+      "get": {
+        "operationId": "planRouteHostingRollback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteHostingRollbackPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the route's rollback pairing"
+      },
+      "post": {
+        "description": "Use one Idempotency-Key per purpose and intent. BIND confirms the original target authorization and immutable scope. ACTIVE represents a DevOps pairing only. Neither project approval nor rollback confirmation is implied. REVOKE needs only the DevOps binding and route version.",
+        "operationId": "delegateRouteHostingRollback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteHostingRollbackCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteTaskReceipt"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Pair or revoke this route's rollback authorization"
       }
     },
     "/v1/pipelines/{pipelineId}/delivery-publication-read": {

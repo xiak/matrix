@@ -365,6 +365,9 @@ func (o operator) serve(ctx context.Context) error {
 		}
 	}
 	if a.env.Workers != nil {
+		if a.env.Workers.Hosting != nil && a.env.Workers.Publication == nil {
+			return domain.ErrPublicationDenied
+		}
 		if a.env.Workers.Publication != nil && a.env.Workers.Build == nil {
 			return domain.ErrPublicationDenied
 		}
@@ -423,6 +426,13 @@ func (o operator) serve(ctx context.Context) error {
 						return err
 					}
 					defer stopPublisher()
+					if a.env.Workers.Hosting != nil {
+						stopHosting, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.RouteHostingPath, builds)
+						if err != nil {
+							return err
+						}
+						defer stopHosting()
+					}
 				}
 			}
 			// Service execution never falls back to a user token, machine

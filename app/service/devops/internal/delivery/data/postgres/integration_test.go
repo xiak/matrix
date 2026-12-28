@@ -25,6 +25,7 @@ import (
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	paas "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
@@ -680,7 +681,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			stamp := time.Now().UTC().Truncate(time.Microsecond)
 			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
 				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
-				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 4, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 5, ContentDigest: domain.ContentDigest([]byte("consent"))},
 				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
 			intent := domain.ContentDigest([]byte("authorize path"))
 			initial, e := repository.RouteStatus(ctx, route)
@@ -710,12 +711,62 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal("foreign denial affected the owner", e)
 			}
 
+			t.Run("release pairing cannot follow another target, grant, tenant or revision", func(t *testing.T) {
+				const action = iamv1.ActionDevOpsRouteHostingRelease
+				e := route.Assignment.Enrollment
+				s := paas.DeliveryPermitScope{ApplicationID: paas.ResourceID(e.Target.Application), ProjectID: string(e.Destination.ProjectID), PipelineID: string(e.Destination.PipelineID),
+					Repository: e.Destination.Repository, RegistryPin: e.Destination.RegistryPin, Generation: e.Target.Generation, ResourceVersion: e.Target.Version, RevisionID: "current",
+					Component: e.Target.Component, ExpiresAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+				permission := b
+				permission.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("d", 64))
+				permission.RoleID = "hosting-release"
+				permission.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-release", Version: 1, ContentDigest: domain.ContentDigest([]byte("release"))}
+				pair := mainline.HostingPermit{Binding: permission, Target: "wrb-" + strings.Repeat("e", 64), Scope: &s}
+				for range 2 {
+					if e := repository.PairEffect(ctx, route, action, pair); e != nil {
+						t.Fatal(e)
+					}
+				}
+				if got, e := repository.EffectPair(ctx, route, action, permission); e != nil || got.Scope == nil || *got.Scope != s || got.Target != pair.Target {
+					t.Fatal("lost scope", e)
+				}
+				if e := repository.PairEffect(ctx, foreign, action, pair); !errors.Is(e, domain.ErrPublicationDenied) {
+					t.Fatal("another tenant", e)
+				}
+				if e := repository.PairEffect(ctx, route, iamv1.ActionDevOpsRouteHostingRollback, pair); !errors.Is(e, domain.ErrPublicationDenied) {
+					t.Fatal("purpose changed", e)
+				}
+				changed, v := pair, s
+				v.RevisionID = "other"
+				changed.Scope = &v
+				if e := repository.PairEffect(ctx, route, action, changed); !errors.Is(e, mainline.ErrStale) {
+					t.Fatal("retargeted consent", e)
+				}
+				v.ProjectID = "other"
+				if e := repository.PairEffect(ctx, route, action, changed); !errors.Is(e, domain.ErrPublicationDenied) {
+					t.Fatal("other project", e)
+				}
+				closed := mainline.HostingPermit{Binding: permission}
+				closed.Binding.Status = iamv1.WorkloadRoleBindingRevoked
+				closed.Binding.ResourceVersion++
+				closed.Binding.UpdatedAt = closed.Binding.CreatedAt.Add(time.Microsecond)
+				closed.Binding.RevokedAt = &closed.Binding.UpdatedAt
+				if e := repository.PairEffect(ctx, route, action, closed); e != nil {
+					t.Fatal(e)
+				}
+				if e := repository.PairEffect(ctx, route, action, pair); !errors.Is(e, mainline.ErrStale) {
+					t.Fatal("old permit revived after revoke", e)
+				}
+				if got, e := repository.EffectPair(ctx, route, action, permission); e != nil || got.Target != "" || got.Scope != nil {
+					t.Fatal("revocation left write scope", e)
+				}
+			})
 			// PaaS has a different authority. The local pairing is just a pointer
 			// to an immutable grant, not permission to substitute a later one.
 			h := b
 			h.RoleID = "hosting-observer"
 			h.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
-			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 1, ContentDigest: domain.ContentDigest([]byte("hosting"))}
+			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 2, ContentDigest: domain.ContentDigest([]byte("hosting"))}
 			target := "wrb-" + strings.Repeat("b", 64)
 			other := "wrb-" + strings.Repeat("c", 64)
 			for range 2 {

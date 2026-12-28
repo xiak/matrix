@@ -537,6 +537,8 @@ const (
 	SystemPolicyDevOpsRoutePublicationRead       PolicyID = "system.devops-route-publication-read"
 	SystemPolicyDevOpsRoutePublicationWrite      PolicyID = "system.devops-route-publication-write"
 	SystemPolicyDevOpsRouteHostingObserver       PolicyID = "system.devops-route-hosting-observer"
+	SystemPolicyDevOpsRouteHostingRollback       PolicyID = "system.devops-route-hosting-rollback"
+	SystemPolicyDevOpsRouteHostingRelease        PolicyID = "system.devops-route-hosting-release"
 	SystemPolicyDevOpsRouteHeartbeat             PolicyID = "system.devops-route-heartbeat"
 	SystemPolicyDevOpsRouteObserver              PolicyID = "system.devops-route-observer"
 	SystemPolicyDevOpsPoolClaim                  PolicyID = "system.devops-pool-claim"

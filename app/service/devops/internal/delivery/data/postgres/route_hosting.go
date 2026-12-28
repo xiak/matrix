@@ -12,6 +12,69 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+func effectColumn(a iam.Action) string {
+	switch a {
+	case iam.ActionDevOpsRouteHostingRelease:
+		return "hosting_release"
+	case iam.ActionDevOpsRouteHostingRollback:
+		return "hosting_rollback"
+	}
+	return ""
+}
+func (db *ControlPlaneRepository) EffectPair(ctx context.Context, r domain.DeliveryRoute, a iam.Action, b iam.WorkloadRoleBinding) (mainline.HostingPermit, error) {
+	var pair mainline.HostingPermit
+	col := effectColumn(a)
+	if col == "" {
+		return pair, domain.ErrPublicationDenied
+	}
+	err := db.withinTenantTransaction(ctx, r.Pool.Tenant, func(tx pgx.Tx) error {
+		if err := confirmRoute(ctx, tx, r); err != nil {
+			return err
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, `SELECT `+col+` FROM delivery.delivery_executors WHERE tenant_id=$1 AND id=$2`, r.Pool.Tenant, r.Assignment.Command.ExecutorID).Scan(&raw); err != nil {
+			return err
+		}
+		if len(raw) == 0 {
+			return nil
+		}
+		var saved mainline.HostingPermit
+		if decodeDocument("hosting permit", raw, &saved) != nil {
+			return domain.ErrPublicationDenied
+		}
+		if saved.Binding == b && saved.Valid(r, a, time.Time{}) {
+			pair = saved
+		}
+		return nil
+	})
+	return pair, err
+}
+func (db *ControlPlaneRepository) PairEffect(ctx context.Context, r domain.DeliveryRoute, a iam.Action, p mainline.HostingPermit) error {
+	col := effectColumn(a)
+	if col == "" || !p.Valid(r, a, time.Now()) {
+		return domain.ErrPublicationDenied
+	}
+	b := p.Binding
+	revoked := b.Status == iam.WorkloadRoleBindingRevoked
+	return db.withinTenantTransaction(ctx, r.Pool.Tenant, func(tx pgx.Tx) error {
+		if err := confirmRoute(ctx, tx, r); err != nil {
+			return err
+		}
+		// Same-id consent is immutable, including the revision and deadline.
+		// A late revoke is harmless and an earlier bind cannot revive it.
+		res, err := tx.Exec(ctx, `UPDATE delivery.delivery_executors SET `+col+`=$3::jsonb
+ WHERE tenant_id=$1 AND id=$2 AND
+ (`+col+` IS NULL OR `+col+`=$3 OR
+    (`+col+`#>>'{binding,id}'=$4 AND $6) OR
+    (`+col+`#>>'{binding,id}'<>$4 AND (`+col+`#>>'{binding,createdAt}')::timestamptz < $5))`,
+			r.Pool.Tenant, r.Assignment.Command.ExecutorID, p, b.ID, b.CreatedAt, revoked)
+		if err == nil && !revoked && res.RowsAffected() != 1 {
+			return mainline.ErrStale
+		}
+		return err
+	})
+}
+
 func (db *ControlPlaneRepository) HostingPair(ctx context.Context, r domain.DeliveryRoute, b iam.WorkloadRoleBinding) (string, error) {
 	var target string
 	err := db.withinTenantTransaction(ctx, r.Pool.Tenant, func(tx pgx.Tx) error {

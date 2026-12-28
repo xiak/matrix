@@ -458,6 +458,8 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{PolicyID: iamv1.SystemPolicyDevOpsRoutePublicationRead, DisplayName: "DevOpsRoutePublicationRead"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRoutePublicationWrite, DisplayName: "DevOpsRoutePublicationWrite"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteHostingObserver, DisplayName: "DevOpsRouteHostingObserver"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHostingRollback, DisplayName: "DevOpsRouteHostingRollback"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHostingRelease, DisplayName: "DevOpsRouteHostingRelease"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteHeartbeat, DisplayName: "DevOpsRouteHeartbeat"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteObserver, DisplayName: "DevOpsRouteObserver"},
 		{PolicyID: iamv1.SystemPolicyDevOpsPoolClaim, DisplayName: "DevOpsPoolClaim"},

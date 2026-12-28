@@ -792,6 +792,10 @@ func systemPolicyVersion(id iamv1.PolicyID, profiles []iamv1.AuthorizationProfil
 		actions = []iamv1.Action{iamv1.ActionPaaSDeliveryObserve}
 	case iamv1.SystemPolicyDevOpsRoutePublicationRead:
 		actions = []iamv1.Action{iamv1.ActionDevOpsRoutePublicationRead}
+	case iamv1.SystemPolicyDevOpsRouteHostingRelease:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHostingRelease}
+	case iamv1.SystemPolicyDevOpsRouteHostingRollback:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHostingRollback}
 	case iamv1.SystemPolicyDevOpsRouteHostingObserver:
 		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHostingObserve}
 	case iamv1.SystemPolicyDevOpsRoutePublicationWrite:

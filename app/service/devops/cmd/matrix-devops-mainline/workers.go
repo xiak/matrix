@@ -29,6 +29,7 @@ import (
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
 	Publication   *probeListener `json:"publication,omitempty"`
+	Hosting       *probeListener `json:"hosting,omitempty"`
 	Build         *probeListener `json:"mainlineBuild,omitempty"`
 	Verification  *probeListener `json:"verification,omitempty"`
 	Heartbeat     *probeListener `json:"heartbeat,omitempty"`
@@ -177,6 +178,8 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 		entry, caName = config.Probe, "pool-observer-ca.pem"
 	case executorgatewayhttp.HeartbeatPath:
 		entry, caName = config.Heartbeat, "pool-heartbeat-ca.pem"
+	case executorgatewayhttp.RouteHostingPath:
+		entry, caName = config.Hosting, "pool-hosting-ca.pem"
 	case executorgatewayhttp.RoutePublicationPath:
 		entry, caName = config.Publication, "pool-publication-ca.pem"
 	case executorgatewayhttp.RouteBuildPath:
@@ -187,7 +190,7 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 	if entry == nil {
 		return nil, domain.ErrPublicationDenied
 	}
-	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification, config.Build, config.Publication} {
+	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification, config.Build, config.Publication, config.Hosting} {
 		if other != nil && other != entry && (other.ClientIdentity == entry.ClientIdentity || other.Owner != entry.Owner || other.Pool != entry.Pool) {
 			return nil, domain.ErrPublicationDenied
 		}
@@ -248,7 +251,7 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limit := int64(2048)
 	if readiness {
 		limit = 8192
-	} else if h.path == executorgatewayhttp.RouteBuildPath || h.path == executorgatewayhttp.RoutePublicationPath {
+	} else if h.path == executorgatewayhttp.RouteBuildPath || h.path == executorgatewayhttp.RoutePublicationPath || h.path == executorgatewayhttp.RouteHostingPath {
 		limit = 256 << 10
 	}
 	if r.Method != http.MethodPost || (!readiness && r.RequestURI != h.path) ||
@@ -259,6 +262,29 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now()); err != nil {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if h.path == executorgatewayhttp.RouteHostingPath {
+		var q domain.HostingSignature
+		if h.builds == nil || devops.Decode(http.MaxBytesReader(w, r.Body, limit), &q) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		c := q.Challenge
+		route := domain.DeliveryRoute{Pool: h.pool, RevisionID: c.RevisionID, BindingID: c.BindingID, BindingDigest: c.BindingDigest, Assignment: c.Assignment}
+		if !q.Valid(route, time.Now()) || !h.workers.AcceptsBuild(c.Renewal, q.PoolVersion) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if _, _, ok := h.approvedRoute(c, &h.builds.latest); !ok || r.Context().Err() != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		sig := ed25519.Sign(h.key, q.Statement.SigningBytes(c.Assignment.Enrollment))
+		raw, _ := json.Marshal(domain.SignedTransition{Change: q.Statement, Signature: hex.EncodeToString(sig)})
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		_, _ = w.Write(raw)
 		return
 	}
 	if h.path == executorgatewayhttp.RoutePublicationPath {

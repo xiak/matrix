@@ -205,29 +205,31 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 ### DevOps 执行器池的服务角色
 
-[授权声明](../../../api/iam/v1/enums.go)第 11 版为调用托管核对增加独立权限，保持制品读回与写入分权。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。七种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。
+[授权声明](../../../api/iam/v1/enums.go)第 12 版为托管发布和回滚分别设置独立的用户授权动作和后台执行动作。每个交付路径角色只能访问对应租户的单个 `DEVOPS_DELIVERY_ROUTE`。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。七种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。
 
 | 当前模板 | 用户绑定、撤销权限 | 角色唯一权限 |
 | --- | --- | --- |
-| `devops.executor-pool-observer` v9 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
-| `devops.executor-pool-heartbeat` v8 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
-| `devops.executor-pool-claim` v7 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
-| `devops.executor-pool-receipt` v7 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
-| `devops.delivery-route-observer` v5 | `devops.delivery-route.service-role.bind`、`devops.delivery-route.service-role.unbind` | `devops.delivery-route.discover` |
-| `devops.delivery-route-heartbeat` v4 | `devops.delivery-route.heartbeat.bind`、`devops.delivery-route.heartbeat.unbind` | `devops.delivery-route.heartbeat` |
-| `devops.delivery-route-build-claim` v3 | `devops.delivery-route.build.claim.bind`、`devops.delivery-route.build.claim.unbind` | `devops.delivery-route.build.claim` |
-| `devops.delivery-route-build-receipt` v3 | `devops.delivery-route.build.receipt.bind`、`devops.delivery-route.build.receipt.unbind` | `devops.delivery-route.build.receipt` |
-| `devops.delivery-route-publication-read` v2 | `devops.delivery-route.publication.read.bind`、`devops.delivery-route.publication.read.unbind` | `devops.delivery-route.publication.read` |
-| `devops.delivery-route-publication-write` v2 | `devops.delivery-route.publication.write.bind`、`devops.delivery-route.publication.write.unbind` | `devops.delivery-route.publication.write` |
-| `devops.delivery-route-hosting-observer` v1 | `devops.delivery-route.hosting.observe.bind`、`devops.delivery-route.hosting.observe.unbind` | `devops.delivery-route.hosting.observe` |
+| `devops.executor-pool-observer` v10 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
+| `devops.executor-pool-heartbeat` v9 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
+| `devops.executor-pool-claim` v8 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
+| `devops.executor-pool-receipt` v8 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
+| `devops.delivery-route-observer` v6 | `devops.delivery-route.service-role.bind`、`devops.delivery-route.service-role.unbind` | `devops.delivery-route.discover` |
+| `devops.delivery-route-heartbeat` v5 | `devops.delivery-route.heartbeat.bind`、`devops.delivery-route.heartbeat.unbind` | `devops.delivery-route.heartbeat` |
+| `devops.delivery-route-build-claim` v4 | `devops.delivery-route.build.claim.bind`、`devops.delivery-route.build.claim.unbind` | `devops.delivery-route.build.claim` |
+| `devops.delivery-route-build-receipt` v4 | `devops.delivery-route.build.receipt.bind`、`devops.delivery-route.build.receipt.unbind` | `devops.delivery-route.build.receipt` |
+| `devops.delivery-route-publication-read` v3 | `devops.delivery-route.publication.read.bind`、`devops.delivery-route.publication.read.unbind` | `devops.delivery-route.publication.read` |
+| `devops.delivery-route-publication-write` v3 | `devops.delivery-route.publication.write.bind`、`devops.delivery-route.publication.write.unbind` | `devops.delivery-route.publication.write` |
+| `devops.delivery-route-hosting-observer` v2 | `devops.delivery-route.hosting.observe.bind`、`devops.delivery-route.hosting.observe.unbind` | `devops.delivery-route.hosting.observe` |
+| `devops.delivery-route-hosting-release` v1 | `devops.delivery-route.hosting.release.bind`、`devops.delivery-route.hosting.release.unbind` | `devops.delivery-route.hosting.release` |
+| `devops.delivery-route-hosting-rollback` v1 | `devops.delivery-route.hosting.rollback.bind`、`devops.delivery-route.hosting.rollback.unbind` | `devops.delivery-route.hosting.rollback` |
 
-池观察 v1–v8、容量续报 v1–v7、MR 领取和回执各 v1–v6、交付观察 v1–v4、交付续报 v1–v3、主干构建领取和回执各 v1–v2、制品读回和写入各 v1 仍按原声明和摘要核对。升级保留历史授权的精确查询、原用途调用及撤销。新授权使用当前模板。全新安装不插入历史同意。查询已知历史模板引用仍需服务凭据、用户会话和对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
+池观察 v1–v9、容量续报 v1–v8、MR 领取和回执各 v1–v7、交付观察 v1–v5、交付续报 v1–v4、主干构建领取和回执各 v1–v3、制品读回和写入各 v1–v2、托管观察 v1 仍按原声明和摘要核对。升级保留历史授权的精确查询、原用途调用及撤销。新授权使用当前模板。全新安装不插入历史同意。查询已知历史模板引用仍需服务凭据、用户会话和对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
 
-[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 15 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
+[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 17 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
 
-PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 114 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
+PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 116 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
 
-升级演练在 PostgreSQL 18 上使用 `0f9faba87` 的第 10 版权限声明，创建四笔池委托和六笔交付路径委托。在同一数据库升级至第 11 版后，按原绑定和模板摘要分别取得十个新会话。十次原用途鉴权均通过。逐个请求托管核对和核对绑定，二十次均被拒绝。产品侧运行与升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md#托管核对授权)。
+升级演练在 PostgreSQL 18 上从 `5511fd540` 的第 11 版开始。四项执行器池委托及七项交付路径委托在同库升级后，按原绑定和模板摘要换取 11 个新会话。原用途逐项成功，依次请求新增发布和回滚动作共 22 次，全部拒绝。第 12 版初始测试另核对 161 笔 IAM 决定及各自的审计记录。托管的目标授权、来源配对和业务结果见 [FEAT-015](../devops/FEAT-015-delivery.md#托管发布与回滚授权)。
 
 ### 对象与入口
 

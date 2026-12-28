@@ -1586,6 +1586,8 @@ ALTER TABLE delivery.delivery_executors
     ADD COLUMN IF NOT EXISTS build_claim jsonb,
     ADD COLUMN IF NOT EXISTS build_receipt jsonb,
     ADD COLUMN IF NOT EXISTS publication_read jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_release jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_rollback jsonb,
     ADD COLUMN IF NOT EXISTS hosting_binding jsonb,
     ADD COLUMN IF NOT EXISTS hosting_target text COLLATE "C",
     ADD COLUMN IF NOT EXISTS hosting_since timestamptz,
@@ -1955,6 +1957,12 @@ CREATE TABLE IF NOT EXISTS delivery.mainline_history (
         receipt#>>'{change,phase}'=phase AND receipt#>>'{change,runId}'=run_id AND
         (receipt#>>'{change,expectedVersion}')::bigint=version-1) IS TRUE)
 );
+-- A signed effect and its immutable inputs share a commit. A newer merge
+-- must not hide an uncertain outcome for the previous run.
+ALTER TABLE delivery.mainline_history ADD COLUMN IF NOT EXISTS hosting_evidence jsonb;
+CREATE INDEX IF NOT EXISTS hosting_pending_lookup ON delivery.mainline_history
+    (tenant_id,pipeline_id,revision_digest,run_id,version DESC)
+    WHERE hosting_evidence IS NOT NULL AND phase IN ('DEPLOYING','ROLLING_BACK');
 CREATE TABLE IF NOT EXISTS delivery.artifact_versions (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -9159,7 +9167,7 @@ GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
-GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,publication_read,publication_write,hosting_binding,hosting_target,hosting_since,hosting_due,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
+GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,publication_read,publication_write,hosting_release,hosting_rollback,hosting_binding,hosting_target,hosting_since,hosting_due,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;
 GRANT SELECT ON delivery.source_connections TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_bindings TO matrix_devops_api;

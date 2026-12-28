@@ -65,6 +65,9 @@ type Repository interface {
 
 type Ledger struct {
 	Installation  string
+	Effects       HostingEffectStore
+	Writer        HostingWriter
+	Signer        HostingSigner
 	Hosting       HostingObserver
 	HostingStore  HostingObservationStore
 	Publications  RoutePublicationStore
@@ -130,7 +133,7 @@ func (l Ledger) Activate(ctx context.Context, a port.Authorization, id devops.Re
 func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.ResourceID, signed domain.SignedTransition) (domain.Delivery, error) {
 	var out domain.Delivery
 	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsPipelineActivate, iam.ResourcePipeline, id) != nil ||
-		signed.Change.Task != "" || signed.Change.BuildScope != "" || signed.Change.Build != nil || signed.Change.Phase == domain.Built ||
+		signed.Change.HostingIntent != "" || signed.Change.Task != "" || signed.Change.BuildScope != "" || signed.Change.Build != nil || signed.Change.Phase == domain.Built ||
 		(l.SalesClosed && (signed.Change.Phase == domain.Building || signed.Change.Phase == domain.Deploying)) {
 		return out, domain.ErrPublicationDenied
 	}
@@ -152,7 +155,7 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 			if d.Phase == domain.Built || d.Phase == domain.Publishing && d.LeaseUntil.IsZero() {
 				return domain.ErrPublicationDenied
 			}
-			if d.Phase == domain.Building || d.Phase == domain.BuildFailed {
+			if d.Phase == domain.Deploying || d.Phase == domain.RollingBack || d.Phase == domain.Building || d.Phase == domain.BuildFailed {
 				rows, err := tx.FlowEvidence(ctx, nil, []devops.ResourceID{c.RunID})
 				if err != nil {
 					return err
@@ -161,7 +164,7 @@ func (l Ledger) Report(ctx context.Context, a port.Authorization, id devops.Reso
 					return ErrStale
 				}
 				last := rows[0].Records[len(rows[0].Records)-1]
-				if last.Receipt.Verify(*state.Enrollment) != nil || last.Delivery.Version != d.Version || last.Receipt.Change.Task != "" {
+				if last.Receipt.Verify(*state.Enrollment) != nil || last.Delivery.Version != d.Version || last.Receipt.Change.Task != "" || last.Receipt.Change.HostingIntent != "" {
 					return domain.ErrPublicationDenied
 				}
 			}

@@ -79,6 +79,13 @@ func DeliveryEffectHandler(installation string, u *applicationlifecycle.Usecase,
 			return
 		}
 		switch {
+		case q.Mode == "LOOKUP" && errors.Is(err, applicationlifecycle.ErrDeliveryAbsent):
+			// Only this authenticated, challenge-bound negative receipt can
+			// permit another attempt. A generic 404 is an unknown outcome.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(paas.DeliveryReceipt{RequestDigest: q.Digest()})
+			return
 		case errors.Is(err, port.ErrPermissionDenied), errors.Is(err, applicationlifecycle.ErrNotFound):
 			w.WriteHeader(http.StatusForbidden)
 			return

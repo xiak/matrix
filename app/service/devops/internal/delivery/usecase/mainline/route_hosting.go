@@ -10,6 +10,7 @@ import (
 	iam "github.com/xiak/matrix/api/iam/v1"
 	paas "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
 var ErrNoHostingProbe = errors.New("no new publication for hosting observation")
@@ -25,8 +26,73 @@ type HostingObservationStore interface {
 	RecordHosting(context.Context, HostingOffer, HostingEvidence) error
 }
 
-func (l Ledger) pairHosting(ctx context.Context, r domain.DeliveryRoute, b iam.WorkloadRoleBinding, target string) (RouteDelegationReceipt, error) {
-	if err := l.HostingStore.PairHosting(ctx, r, b, target); err != nil {
+func HostingPermission(action iam.Action) bool {
+	return action == iam.ActionDevOpsRouteHostingObserve || effectPurpose(action) != ""
+}
+func effectPurpose(action iam.Action) string {
+	switch action {
+	case iam.ActionDevOpsRouteHostingRelease:
+		return paas.DeliveryRelease
+	case iam.ActionDevOpsRouteHostingRollback:
+		return paas.DeliveryRollback
+	}
+	return ""
+}
+func (l Ledger) pairedTarget(ctx context.Context, r domain.DeliveryRoute, b iam.WorkloadRoleBinding, a iam.Action) (string, *paas.DeliveryPermitScope, error) {
+	if a == iam.ActionDevOpsRouteHostingObserve {
+		target, err := l.HostingStore.HostingPair(ctx, r, b)
+		return target, nil, err
+	}
+	v, err := l.Effects.EffectPair(ctx, r, a, b)
+	return v.Target, v.Scope, err
+}
+
+// A pairing is a reference, not proof of authority. Only the deployment
+// service can attest that the target still matches this exact authorization.
+type HostingPermit struct {
+	Binding iam.WorkloadRoleBinding   `json:"binding"`
+	Target  string                    `json:"targetBindingId,omitempty"`
+	Scope   *paas.DeliveryPermitScope `json:"targetScope,omitempty"`
+}
+
+func matchesPermit(r domain.DeliveryRoute, a iam.Action, s paas.DeliveryPermitScope, now time.Time) bool {
+	e := r.Assignment.Enrollment
+	d, t := e.Destination, e.Target
+	if !r.Assignment.Command.Deploy || t == (domain.DeliveryTarget{}) || !s.Valid(effectPurpose(a)) ||
+		s.ProjectID != string(d.ProjectID) || s.PipelineID != string(d.PipelineID) || string(s.ApplicationID) != string(t.Application) ||
+		s.Component != t.Component || s.Repository != d.Repository || s.RegistryPin != d.RegistryPin ||
+		s.Generation < t.Generation || s.ResourceVersion < t.Version || a == iam.ActionDevOpsRouteHostingRollback && s.SourceGeneration < t.Generation {
+		return false
+	}
+	if now.IsZero() {
+		return true
+	}
+	expires, _ := time.Parse(time.RFC3339, s.ExpiresAt)
+	return now.Before(expires) && !expires.After(now.Add(24*time.Hour))
+}
+func (p HostingPermit) Valid(r domain.DeliveryRoute, a iam.Action, now time.Time) bool {
+	b := p.Binding
+	role, ok := port.WorkloadRole(a)
+	id, err := r.ID()
+	if !ok || effectPurpose(a) == "" || err != nil || iam.ValidateWorkloadRoleBinding(b) != nil || !role.Recognizes(b.Template) ||
+		b.Workload != (iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id}) || b.AccountID != iam.AccountID(r.Pool.Tenant) ||
+		!ValidHostingPair(b, p.Target) {
+		return false
+	}
+	if b.Status == iam.WorkloadRoleBindingRevoked {
+		return p.Scope == nil
+	}
+	return p.Scope != nil && matchesPermit(r, a, *p.Scope, now)
+}
+
+func (l Ledger) pairHosting(ctx context.Context, r domain.DeliveryRoute, b iam.WorkloadRoleBinding, target string, scope *paas.DeliveryPermitScope, purpose iam.Action) (RouteDelegationReceipt, error) {
+	var err error
+	if purpose == iam.ActionDevOpsRouteHostingObserve {
+		err = l.HostingStore.PairHosting(ctx, r, b, target)
+	} else {
+		err = l.Effects.PairEffect(ctx, r, purpose, HostingPermit{b, target, scope})
+	}
+	if err != nil {
 		return RouteDelegationReceipt{}, err
 	}
 	return RouteDelegationReceipt{Binding: b.ID, Workload: b.Workload.ID, Status: b.Status}, nil

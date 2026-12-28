@@ -225,9 +225,20 @@ func (t Timeline) projectDelivery(f *ChangeFlow, d domain.Delivery, e RunEvidenc
 		f.Stages[deployStage].State = "SKIPPED"
 	}
 	var task string
+	var hostingIntent string
 	var published domain.PublicationRequest
 	for _, record := range e.Records {
 		change := record.Receipt.Change
+		// A second valid signature cannot move a result to another
+		// hosting operation, including from a service to a human session.
+		switch change.Phase {
+		case domain.Deploying, domain.RollingBack:
+			hostingIntent = change.HostingIntent
+		case domain.Deployed, domain.DeployFailed, domain.RolledBack, domain.RollbackFailed:
+			if change.HostingIntent != hostingIntent {
+				return errEvidence
+			}
+		}
 		if change.Phase == domain.Building {
 			task = change.Task
 		} else if task != change.Task {

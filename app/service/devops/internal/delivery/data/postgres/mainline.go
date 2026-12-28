@@ -43,8 +43,11 @@ func (t mainlineTx) Activate(ctx context.Context, e domain.Enrollment) error {
 }
 
 func (t mainlineTx) Append(ctx context.Context, d domain.Delivery, s domain.SignedTransition) error {
-	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.mainline_history(tenant_id,pipeline_id,revision_digest,run_id,version,phase,document,receipt,decision_id,request_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.auth.TenantID, t.auth.Resource.ID, d.Candidate.Revision, d.Candidate.RunID, d.Version, d.Phase, d, s, t.auth.DecisionID, t.auth.RequestID)
+	return t.appendHistory(ctx, d, s, nil)
+}
+func (t mainlineTx) appendHistory(ctx context.Context, d domain.Delivery, s domain.SignedTransition, hosting *effectRecord) error {
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.mainline_history(tenant_id,pipeline_id,revision_digest,run_id,version,phase,document,receipt,decision_id,request_id,hosting_evidence)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, t.auth.TenantID, t.auth.Resource.ID, d.Candidate.Revision, d.Candidate.RunID, d.Version, d.Phase, d, s, t.auth.DecisionID, t.auth.RequestID, hosting)
 	if err != nil {
 		return err
 	}
