@@ -1984,6 +1984,7 @@
     "degraded": "异常",
     "control": "控制面状态",
     "statusPage": "平台状态",
+    "statusDetails": "详情",
     "viewStatus": "查看平台状态",
     "companies": "企业管理",
     "companyHint": "企业与租户使用情况",

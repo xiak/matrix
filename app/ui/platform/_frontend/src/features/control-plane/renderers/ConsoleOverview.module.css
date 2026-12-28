@@ -28,19 +28,44 @@
 .entries a svg:last-child { margin-inline-start: auto; }
 .entries small { display: block; margin-top: var(--xiak-spacing-narrow); color: var(--xiak-color-text-subtle); }
 .help { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-control); margin: var(--xiak-space-16) 0 0; }
-.observation {
+.observation, .statusHeading {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   min-width: 0;
-  margin-inline-start: auto;
-  gap: var(--xiak-space-8) var(--xiak-space-16);
-  color: var(--xiak-color-text-muted);
-  font-size: var(--xiak-font-size-caption);
+  gap: var(--xiak-space-16);
   overflow-wrap: anywhere;
 }
-@container xiak-directory (max-width: 44rem) {
-  .observation { order: 1; flex-basis: 100%; margin-inline-start: 0; }
+.observation { margin-bottom: var(--xiak-space-16); }
+.statusHeading { flex: none; gap: var(--xiak-space-8); }
+.statusHeading h2 { font-size: var(--xiak-font-size-control); }
+.statusToggle { display: none; }
+@container matrix-page-content (width > 35rem) {
+  .statusFacts { display: flex; flex: 1; gap: var(--xiak-space-16); }
+  .statusFacts > div {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+    min-height: 0;
+    padding-block: 0;
+    padding-inline-start: var(--xiak-space-16);
+    border-inline-start: var(--xiak-border-subtle);
+  }
+  .statusFacts > div + div { flex: none; border-block-start: 0; }
+  .statusFacts dt { flex: none; }
+}
+@container matrix-page-content (max-width: 35rem) {
+  .observation { flex-direction: column; align-items: start; gap: var(--xiak-space-8); margin-bottom: var(--xiak-spacing-tight); }
+  .statusHeading { max-width: 100%; flex-wrap: wrap; }
+  .statusToggle { display: inline-flex; gap: var(--xiak-spacing-micro); color: var(--xiak-color-accent-text); }
+  .statusToggle svg { width: var(--xiak-control-chevron-size); height: var(--xiak-control-chevron-size); }
+  .statusToggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .statusFacts { width: 100%; }
+  .statusHeading:has([aria-expanded="false"]) + .statusFacts { display: none; }
+}
+@container matrix-page-content (max-width: 16rem) {
+  .statusHeading { gap: var(--xiak-spacing-narrow); }
+  .statusHeading h2, .statusToggle { font-size: var(--xiak-font-size-small); }
+  .statusToggle { padding-inline: var(--xiak-spacing-micro); }
 }
 @container xiak-directory (max-width: 30rem) {
   .productContext { order: 1; flex-basis: 100%; padding-inline: var(--xiak-table-edge); }

@@ -1380,6 +1380,7 @@ describe("live console authority and navigation", () => {
     expect(screen.queryByText("尚未安装业务产品")).toBeNull();
     expect(screen.queryByText("暂时无法读取控制面状态。")).toBeNull();
     const search = screen.getByRole("searchbox", { name: "搜索产品名称或 ID" });
+    expect(screen.queryByRole("region", { name: "控制面状态" })).toBeNull();
     fireEvent.change(search, { target: { value: "no-such-product" } });
     expect(screen.getByText("没有符合当前条件的记录")).toBeTruthy();
     expect(within(table).getAllByRole("row")).toHaveLength(1);
@@ -1393,7 +1394,20 @@ describe("live console authority and navigation", () => {
     expect(within(table).getByRole("link", { name: "DevOps" })).toBe(product);
     finish();
     await screen.findByText("尚未安装业务产品");
-    expect(await screen.findByText("正常")).toBeTruthy();
+    const status = await screen.findByRole("region", { name: "控制面状态" });
+    expect(status.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(status).getByText("正常")).toBeTruthy();
+    const details = within(status).getByRole("button", { name: "详情" });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    const facts = document.getElementById(details.getAttribute("aria-controls")!)!;
+    expect(within(facts).getByText("v1")).toBeTruthy();
+    expect(facts.querySelector("time")?.dateTime).toBe("2026-12-24T00:00:00Z");
+    fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    expect(search).toHaveProperty("value", "DEVOPS");
+    expect(controlPlaneInventory).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("暂时无法读取控制面状态。")).toBeNull();
     expect(screen.queryByRole("link", { name: "DevOps" })).toBeNull();
   });
@@ -1419,7 +1433,7 @@ describe("live console authority and navigation", () => {
     })));
     vi.mocked(controlPlaneInventory).mockResolvedValue("empty");
     fireEvent.click(screen.getByRole("button", { name: "刷新平台状态" }));
-    await screen.findByText("异常");
+    expect(within(await screen.findByRole("region", { name: "控制面状态" })).getByText("异常")).toBeTruthy();
     await screen.findByText("共 0 个产品");
     expect(screen.getByRole("columnheader", { name: "产品" })).toBe(first);
     expect(screen.getByRole("table", { name: "已安装产品" })).toBe(table);
