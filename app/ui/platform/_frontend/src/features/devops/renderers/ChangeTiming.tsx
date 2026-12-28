@@ -4,12 +4,12 @@ import { useCallback, useState } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
-import type { ChangeEvidence, DeliveryRoutes } from "../repositories/delivery";
-import { changeTiming, type ChangeTiming } from "../repositories/changeTiming";
+import type { TimingReference, DeliveryRoutes } from "../repositories/delivery";
+import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ChangeTiming.module.css";
 
-const duration = (us: number) => {
+export const duration = (us: number) => {
   if (us < 1000) return us + " µs";
   if (us < 1_000_000) return us / 1000 + " ms";
   const minutes = Math.floor(us / 60_000_000);
@@ -85,14 +85,14 @@ function Summary({ timing }: { timing: ChangeTiming }) {
   </>;
 }
 
-export function ChangeTimingDialog({ routes, credential, evidence, onExpired, close, invalidate }: {
-  routes: DeliveryRoutes; credential: string; evidence: ChangeEvidence; onExpired(): void; close(): void;
+export function ChangeTimingDialog({ routes, credential, evidence, expected, onExpired, close, invalidate }: {
+  routes: DeliveryRoutes; credential: string; evidence: TimingReference; expected?: CheckSnapshot; onExpired(): void; close(): void;
   invalidate(error: "denied" | "changed" | "missing"): void;
 }) {
   const t = useTranslations("ChangeTiming");
   const [revision, refresh] = useState(0);
-  const read = useCallback((signal: AbortSignal) => changeTiming(routes, credential, evidence, signal),
-    [routes, credential, evidence]);
+  const read = useCallback((signal: AbortSignal) => changeTiming(routes, credential, evidence, signal, expected),
+    [routes, credential, evidence, expected]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     if (error && error !== "unavailable") invalidate(error);
   }, 0, revision);

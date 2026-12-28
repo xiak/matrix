@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { checkMetrics } from "../repositories/checkMetrics";
 import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
@@ -4457,6 +4458,96 @@ const timing = {
   ]
 };
 const noTasks = { ...timing, coverage: "MISSING", tasks: [], firstClaimUs: undefined, taskUs: undefined, gapUs: undefined };
+
+const week = { from: "2026-12-14T00:00:00Z", until: "2026-12-21T00:00:00Z" };
+const reportPath = "projects/sales/check-metrics?" + new URLSearchParams(week);
+const checkSample = {
+  pipelineId: "orders", repositoryBindingId: "checkout-bind", revisionDigest: digest, inputDigest: digest, runId,
+  changeNumber: 23, replay: true, checkState: "SUCCEEDED", reason: "COMPLETED", startedAt: observedAt,
+  completedAt: finished, elapsedUs: 2000001, firstClaimUs: 100000, taskUs: 1750000,
+  coverage: "COMPLETE", attempts: 3, retriedAttempts: 0, reclaimedAttempts: 0
+};
+const band = (value: number) => ({ samples: 1, p50Us: value, p95Us: value, p99Us: value });
+const summary = {
+  succeeded: 1, failed: 0, cancelled: 0, manual: 0, open: 0, replays: 1, complete: 1, missing: 0, partial: 0,
+  attempts: 3, retriedAttempts: 0, reclaimedAttempts: 0,
+  elapsed: band(2000001), firstClaim: band(100000), tasks: band(1750000)
+};
+const metricReport = {
+  scope: archive.scope, projectId: "sales", window: week, observedAt: finished, evidenceDigest: digest, status: "READY",
+  items: [checkSample], summary
+};
+const reportState = (state: string) => document.querySelector('[data-check-metrics="' + state + '"]');
+
+it("reads project check metrics only on demand and discards the report when task evidence changes", async () => {
+  let stale = false;
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === reportPath ? Response.json(metricReport) :
+      path === timingPath ? Response.json(stale ? noTasks : timing) : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(chainButton("check-metrics")?.disabled).toBe(false));
+  const reports = () => reads.mock.calls.filter(([url]) => url.includes("/check-metrics"));
+  expect(reports()).toHaveLength(0);
+  fireEvent.click(chainButton("check-metrics")!);
+  await waitFor(() => expect(reportState("READY")).toBeTruthy());
+  expect(reportState("READY")!.querySelector('[data-check-duration="elapsed"][data-samples="1"]')?.textContent).toContain("2.000001 s");
+  expect(reports()).toHaveLength(1);
+  fireEvent.click(document.querySelector("[data-check-sample] summary")!);
+  fireEvent.click(chainButton("sample-timing")!);
+  await waitFor(() => expect(document.querySelector("[data-change-timing=ready]")).toBeTruthy());
+  stale = true;
+  fireEvent.click(chainButton("refresh-timing")!);
+  await waitFor(() => expect(reportState("changed")).toBeTruthy());
+  expect(document.querySelector("[data-change-timing], [data-check-sample]")).toBeNull();
+  expect(reports()).toHaveLength(1);
+  fireEvent.click(chainButton("refresh-check-metrics")!);
+  await waitFor(() => expect(reportState("READY")).toBeTruthy());
+  const from = document.querySelector("input[name=metrics-from]")!;
+  fireEvent.change(from, { target: { value: "2026-10-01T00:00" } });
+  expect(reportState("editing")).toBeTruthy();
+  expect(document.querySelector("[data-check-sample]")).toBeNull();
+  expect(chainButton("refresh-check-metrics")!.disabled).toBe(true);
+  expect(reports()).toHaveLength(2);
+});
+
+it.each([401, 403, 404, 409, 503])("removes old metrics after HTTP %s without retry", async status => {
+  let ok = true;
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === reportPath ? ok ? Response.json(metricReport) : Response.json({}, { status }) : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(chainButton("check-metrics")?.disabled).toBe(false));
+  fireEvent.click(chainButton("check-metrics")!);
+  await waitFor(() => expect(reportState("READY")).toBeTruthy());
+  ok = false;
+  fireEvent.click(chainButton("refresh-check-metrics")!);
+  await waitFor(() => expect(reportState("loading")).toBeNull());
+  expect(document.querySelector("[data-check-sample]")).toBeNull();
+  expect(reads.mock.calls.filter(([url]) => url.includes("/check-metrics"))).toHaveLength(2);
+});
+
+it("binds both metrics routes to the exact scope, checks nearest ranks, and never accepts a truncated report", async () => {
+  const read = (data: unknown, window = week, routes = installedRoutes) => {
+    const fetcher = vi.fn<(url: string) => Promise<Response>>(async () => Response.json(data));
+    vi.stubGlobal("fetch", fetcher);
+    const result = checkMetrics(routes, "browser", "tenant", "sales", window, new AbortController().signal);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(routes.devops + "projects/sales/check-metrics?" + new URLSearchParams(window));
+    return result;
+  };
+  await expect(read(metricReport)).resolves.toEqual(metricReport);
+  const single = { ...week, pipelineId: "orders" };
+  const limited = { ...metricReport, status: "LIMIT", window: single, evidenceDigest: undefined, summary: undefined, items: [] };
+  await expect(read(limited, single, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" })).resolves.toMatchObject({ status: "LIMIT" });
+  for (const invalid of [{ scope: { tenantId: "foreign" } }, { projectId: "elsewhere" }, { status: "LIMIT" },
+    { evidenceDigest: "" }, { window: single }, { items: [checkSample, checkSample] },
+    { summary: { ...summary, elapsed: band(2000000) } }, { summary: { ...summary, replays: 0 } },
+    ...[{ reason: "CANCELLED" }, { startedAt: week.until }, { elapsedUs: 2000000 }, { taskUs: 2100000 },
+      { coverage: "MISSING" }, { reclaimedAttempts: 1 }, { retriedAttempts: -1 }, { replay: 1 },
+      { startedAt: "2026-12-20T01:02:03.0000001Z" }].map(fields => ({ items: [{ ...checkSample, ...fields }] }))]) {
+    await expect(read({ ...metricReport, ...invalid })).rejects.toThrow();
+  }
+});
 
 it("only reads MR timing on demand, preserving exact microseconds and changing coverage without reusing totals", async () => {
   let value: unknown = timing;

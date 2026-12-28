@@ -1,5 +1,5 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes } from "./delivery";
+import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes, type TimingReference } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
@@ -31,7 +31,7 @@ function micros(value: string) {
   return BigInt(Math.floor(Date.parse(value) / 1000)) * 1_000_000n + BigInt(fraction.slice(0, 6).padEnd(6, "0"));
 }
 
-function span({ startedAt, completedAt, elapsedUs }: Span) {
+export function checkSpan({ startedAt, completedAt, elapsedUs }: Span) {
   if (!isUTCInstant(startedAt)) invalid();
   const start = micros(startedAt);
   if (completedAt === undefined && elapsedUs === undefined) return { start };
@@ -61,7 +61,11 @@ function validVerification(value: Verification, next: Task | undefined, check: C
     (waves[0][0] === "GO_VET" && waves[1][0] === "GO_TEST" && sequential(vet.conclusion, test.conclusion));
 }
 
-export async function changeTiming(routes: DeliveryRoutes, credential: string, detail: ChangeEvidence, signal: AbortSignal) {
+export type CheckSnapshot = Pick<ChangeTiming, "coverage" | "firstClaimUs" | "taskUs"> & {
+  attempts: number; retriedAttempts: number; reclaimedAttempts: number;
+};
+
+export async function changeTiming(routes: DeliveryRoutes, credential: string, detail: TimingReference, signal: AbortSignal, expected?: CheckSnapshot) {
   const { status, body: data } = await requestJSONResponse<ChangeTiming>(changeResource(routes, detail, "timing"),
     { signal, headers: { Authorization: "Bearer " + credential } });
   if (status !== 200) invalid();
@@ -74,11 +78,11 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
     throw new HttpProblem(409, "CHANGE_TIMING_CHANGED");
   }
   const { tasks, coverage, firstClaimUs, taskUs, gapUs } = data;
-  const { start, end } = span(data);
+  const { start, end } = checkSpan(data);
   const closed = ["SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"].includes(flow.checkState);
   if (!Array.isArray(tasks) || tasks.length > 300 || closed !== (end !== undefined)) invalid();
-  const expected = !closed ? ["OPEN"] : tasks.length ? ["COMPLETE", "PARTIAL"] : ["MISSING"];
-  if (!expected.includes(coverage)) invalid();
+  const allowedCoverage = !closed ? ["OPEN"] : tasks.length ? ["COMPLETE", "PARTIAL"] : ["MISSING"];
+  if (!allowedCoverage.includes(coverage)) invalid();
 
   let last = start;
   let total = 0;
@@ -87,7 +91,7 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
   for (const [index, task] of tasks.entries()) {
     const { stage, attempt, reclaimed } = task;
     const current = stages.indexOf(stage);
-    const times = span(task);
+    const times = checkSpan(task);
     if (task.verification !== undefined && (stage !== "VERIFY" || times.end === undefined ||
         !validVerification(task.verification, tasks[index + 1], data.checkState))) invalid();
     if (current < 0 || current < priorStage || !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
@@ -112,5 +116,11 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
     if (last !== end || !duration(firstClaimUs) || !duration(taskUs) || !duration(gapUs) || total !== taskUs ||
         firstClaimUs + taskUs + gapUs !== data.elapsedUs) invalid();
   } else if (taskUs !== undefined || gapUs !== undefined) invalid();
+  if (expected && (expected.coverage !== coverage || expected.firstClaimUs !== firstClaimUs ||
+      expected.taskUs !== taskUs || expected.attempts !== tasks.length ||
+      expected.retriedAttempts !== tasks.filter(t => t.attempt > 1).length ||
+      expected.reclaimedAttempts !== tasks.filter(t => t.reclaimed).length)) {
+    throw new HttpProblem(409, "CHANGE_TIMING_CHANGED");
+  }
   return data;
 }

@@ -234,8 +234,13 @@ export type DeliveryRoutes =
   | { devops: "/api/devops/v1/"; hosting: "/api/paas/v1/" };
 export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v1/", hosting: "/api/platform/paas/v1/" };
 
-export function changeResource(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom" | "timing") {
-  if (!e.scope.tenantId || !pipelineID.test(e.projectId) || (resource !== "timing" && !e.delivery?.artifact) ||
+export type TimingReference = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> & {
+  flow: Pick<ChangeFlow, "runId" | "changeNumber" | "checkState" | "startedAt" | "completedAt">;
+};
+export function changeResource(routes: DeliveryRoutes, e: TimingReference, resource: "timing"): string;
+export function changeResource(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom"): string;
+export function changeResource(routes: DeliveryRoutes, e: TimingReference | ChangeEvidence, resource: "supply-chain" | "sbom" | "timing") {
+  if (!e.scope.tenantId || !pipelineID.test(e.projectId) || (resource !== "timing" && (!("delivery" in e) || !e.delivery?.artifact)) ||
       !validReference({ pipelineId: e.pipelineId, runId: e.flow.runId, inputDigest: e.inputDigest })) {
     throw new Error("INVALID_CHANGE_REFERENCE");
   }

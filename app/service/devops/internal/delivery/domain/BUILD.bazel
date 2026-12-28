@@ -5,6 +5,7 @@ matrix_go_library(
     name = "domain",
     srcs = [
         "admission.go",
+        "check_metrics.go",
         "doc.go",
         "executor.go",
         "integration.go",

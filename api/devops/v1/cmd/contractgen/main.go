@@ -167,6 +167,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
+		"/v1/projects/{projectId}/check-metrics":                            object{"get": checkMetricsOperation()},
 		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/timing":                   object{"get": timingOperation()},
@@ -808,6 +809,21 @@ func projectChangesOperation(detail bool) object {
 	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
 }
 
+func checkSecond() object {
+	return object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+}
+
+func checkMetricsOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
+	responses["200"] = response("One authorized snapshot ordered by admission and run ID descending. Above 64 visible runs LIMIT returns no samples or estimates. Narrow the window and read again.", "CheckMetrics", nil)
+	return object{"operationId": "getProjectCheckMetrics", "summary": "Recompute project MR check durations for a UTC admission window of at most 31 days",
+		"parameters": []any{openapi31.PathIDParameter("projectId"),
+			object{"name": "from", "in": "query", "required": true, "schema": checkSecond(), "description": "Inclusive UTC admission time."},
+			object{"name": "until", "in": "query", "required": true, "schema": checkSecond(), "description": "Exclusive UTC admission time."},
+			object{"name": "pipelineId", "in": "query", "schema": openapi31.Ref("ResourceID")}},
+		"responses": responses}
+}
+
 func timingOperation() object {
 	op := projectChangesOperation(true)
 	op["operationId"] = "getChangeTiming"
@@ -1309,6 +1325,42 @@ func deliverySchemas(s object) {
 		object{"properties": object{"coverage": object{"const": "MISSING"}, "tasks": object{"maxItems": 0}, "firstClaimUs": false, "taskUs": false, "gapUs": false}, "required": []string{"completedAt"}},
 		object{"properties": object{"coverage": object{"const": "PARTIAL"}, "tasks": object{"minItems": 1}, "taskUs": false, "gapUs": false}, "required": []string{"completedAt"}},
 		object{"properties": object{"coverage": object{"const": "COMPLETE"}, "tasks": object{"minItems": 1, "items": object{"required": []string{"completedAt"}, "properties": object{"reclaimed": object{"const": false}}}}}, "required": []string{"completedAt", "firstClaimUs", "taskUs", "gapUs"}},
+	}
+	closed("CheckWindow", object{"from": checkSecond(), "until": checkSecond(), "pipelineId": id}, "pipelineId")
+	closed("CheckPercentiles", object{"samples": object{"type": "integer", "minimum": 0, "maximum": 64}, "p50Us": micros, "p95Us": micros, "p99Us": micros}, "p50Us", "p95Us", "p99Us")
+	band := s["CheckPercentiles"].(object)
+	band["description"] = "Nearest rank, microseconds. Only runs with the corresponding evidence contribute."
+	band["if"] = object{"properties": object{"samples": object{"const": 0}}}
+	band["then"] = object{"properties": object{"p50Us": false, "p95Us": false, "p99Us": false}}
+	band["else"] = object{"required": []string{"p50Us", "p95Us", "p99Us"}}
+	closed("CheckSummary", object{
+		"succeeded": n, "failed": n, "cancelled": n, "manual": n, "open": n, "replays": n, "complete": n, "partial": n, "missing": n,
+		"attempts": n, "retriedAttempts": n, "reclaimedAttempts": n, "elapsed": ref("CheckPercentiles"), "firstClaim": ref("CheckPercentiles"), "tasks": ref("CheckPercentiles"),
+	})
+	commandCount := object{"type": "integer", "minimum": 0, "maximum": 300}
+	closed("CheckSample", object{
+		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "revisionDigest": digest,
+		"changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
+		"checkState":   ref("PipelineRunState"), "reason": ref("PipelineRunReason"), "replay": b, "startedAt": stamp, "completedAt": stamp,
+		"coverage": enum("COMPLETE", "PARTIAL", "MISSING", "OPEN"), "elapsedUs": micros, "firstClaimUs": micros, "taskUs": micros,
+		"attempts": commandCount, "retriedAttempts": commandCount, "reclaimedAttempts": commandCount,
+	}, "reason", "completedAt", "elapsedUs", "firstClaimUs", "taskUs")
+	sample := s["CheckSample"].(object)
+	sample["description"] = "One authorized admission including explicit replays. Retries count recorded attempts after the first per stage. A reclaimed attempt counts once regardless of lease count."
+	sample["dependentRequired"] = timestamps
+	sample["oneOf"] = []any{
+		object{"properties": object{"coverage": object{"const": "OPEN"}, "completedAt": false, "taskUs": false}},
+		object{"properties": object{"coverage": object{"const": "MISSING"}, "attempts": object{"const": 0}, "firstClaimUs": false, "taskUs": false}, "required": []string{"completedAt"}},
+		object{"properties": object{"coverage": object{"const": "PARTIAL"}, "attempts": object{"minimum": 1}, "taskUs": false}, "required": []string{"completedAt"}},
+		object{"properties": object{"coverage": object{"const": "COMPLETE"}, "attempts": object{"minimum": 1}, "reclaimedAttempts": object{"const": 0}}, "required": []string{"completedAt", "firstClaimUs", "taskUs"}},
+	}
+	closed("CheckMetrics", object{
+		"scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp,
+		"status": enum("READY", "LIMIT"), "items": list("CheckSample", 0, 64), "summary": ref("CheckSummary"), "evidenceDigest": digest,
+	}, "summary", "evidenceDigest")
+	s["CheckMetrics"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "summary": false, "evidenceDigest": false}},
+		object{"properties": object{"status": object{"const": "READY"}}, "required": []string{"summary", "evidenceDigest"}},
 	}
 	closed("ChangeSupplyChain", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
 		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest, "revisionDigest": digest,

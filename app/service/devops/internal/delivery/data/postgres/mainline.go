@@ -234,11 +234,16 @@ func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.Resourc
 	if err != nil {
 		return r, nil, err
 	}
-	if err = decodeDocument("PipelineRun", run, &r); err != nil {
+	return decodeCheckEvidence(run, tasks)
+}
+
+func decodeCheckEvidence(run, tasks []byte) (devops.PipelineRun, []domain.CheckTaskWindow, error) {
+	var r devops.PipelineRun
+	if err := decodeDocument("PipelineRun", run, &r); err != nil {
 		return devops.PipelineRun{}, nil, err
 	}
 	var windows []domain.CheckTaskWindow
-	if err = decodeDocument("Check task windows", tasks, &windows); err != nil {
+	if err := decodeDocument("Check task windows", tasks, &windows); err != nil {
 		return devops.PipelineRun{}, nil, err
 	}
 	return r, windows, nil

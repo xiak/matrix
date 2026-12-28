@@ -8,6 +8,66 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestCheckSummaryRanksEachObservedSpanAndBindsItsEvidence(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	w := CheckWindow{From: start, Until: start.Add(31 * 24 * time.Hour)}
+	scope := devopsv1.ResourceScope{TenantID: "one"}
+	read := func(rows []CheckSample, at time.Time) CheckMetrics {
+		t.Helper()
+		r, e := SummarizeChecks(scope, "shop", w, at, rows)
+		if e != nil || r.Status != "READY" || r.Summary == nil || r.Items == nil || r.Digest == "" || !r.ObservedAt.Equal(at) {
+			t.Fatal("missing snapshot", e)
+		}
+		return r
+	}
+	empty := read(nil, w.Until)
+	if empty.Summary.Elapsed.Samples != 0 || empty.Summary.Elapsed.P50 != nil || empty.Summary.FirstClaim.P95 != nil || empty.Summary.Tasks.P99 != nil {
+		t.Fatal("invented an empty percentile")
+	}
+	var rows []CheckSample
+	for i := 20; i >= 0; i-- {
+		duration, zero := int64(i), int64(0)
+		r := CheckSample{RunID: devopsv1.ResourceID(string(rune('a' + i))), PipelineID: "build", StartedAt: start.Add(time.Duration(i) * time.Second), ElapsedUs: &duration, State: "SUCCEEDED", Coverage: "MISSING"}
+		end := r.StartedAt.Add(time.Duration(i) * time.Microsecond)
+		r.CompletedAt = &end
+		switch i {
+		case 20:
+			r.State, r.Coverage, r.ElapsedUs, r.CompletedAt = "VERIFYING", "OPEN", nil, nil
+			r.FirstClaimUs, r.Attempts = &duration, 1
+		case 19:
+			r.State, r.Coverage, r.Replay = "FAILED", "PARTIAL", true
+			r.FirstClaimUs, r.Attempts, r.Retried, r.Reclaimed = &zero, 2, 1, 1
+		case 18:
+			r.State = "CANCELLED"
+		case 17:
+			r.State = "MANUAL_INTERVENTION"
+		case 0:
+			r.Coverage, r.FirstClaimUs, r.TaskUs, r.Attempts = "COMPLETE", &zero, &zero, 3
+		}
+		rows = append(rows, r)
+	}
+	report := read(rows, w.Until)
+	s := report.Summary
+	if s.Elapsed.Samples != 20 || *s.Elapsed.P50 != 9 || *s.Elapsed.P95 != 18 || *s.Elapsed.P99 != 19 ||
+		s.FirstClaim.Samples != 3 || *s.FirstClaim.P95 != 20 || s.Tasks.Samples != 1 || *s.Tasks.P50 != 0 ||
+		s.Replays != 1 || s.Succeeded != 17 || s.Cancelled != 1 || s.Manual != 1 || s.Failed != 1 || s.Open != 1 ||
+		s.Complete != 1 || s.Partial != 1 || s.Missing != 18 || s.Attempts != 6 || s.Retried != 1 || s.Reclaimed != 1 {
+		t.Fatalf("bad sample counts or nearest rank: %+v", s)
+	}
+	if report.Digest != read(rows, w.Until.Add(time.Hour)).Digest {
+		t.Fatal("query time changed evidence identity")
+	}
+	rows[0].BindingID = "new-source"
+	if report.Digest == read(rows, w.Until).Digest {
+		t.Fatal("evidence change did not change digest")
+	}
+	for _, bad := range [][]CheckSample{{rows[1], rows[0]}, {rows[0], rows[0]}, {{StartedAt: w.Until, State: "QUEUED", Coverage: "OPEN"}}} {
+		if _, e := SummarizeChecks(scope, "shop", w, w.Until, bad); e == nil {
+			t.Fatal("accepted duplicate, unordered or out of window admission")
+		}
+	}
+}
+
 func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 	run := lifecycleRunAtState(t, devopsv1.PipelineRunReporting)
 	at := func(us int) time.Time { return run.CreatedAt.Add(time.Duration(us) * time.Microsecond) }
@@ -39,6 +99,16 @@ func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 	passed := receipt("PASSED", "PASSED", "PASSED")
 	retry.Verification = passed
 	complete := []CheckTaskWindow{fetch, verify, retry, report}
+	sample, err := SampleCheck(run, complete)
+	if err != nil || sample.Attempts != 4 || sample.Retried != 1 || sample.Reclaimed != 0 || *sample.TaskUs != 22 || sample.Coverage != "COMPLETE" || sample.RunID != run.ID || sample.Number != run.Input.Change.Number || sample.Revision != run.Input.PipelineRevisionDigest {
+		t.Fatalf("complete sample: %+v %v", sample, err)
+	}
+	interrupted := retry
+	interrupted.Reclaimed = true
+	sample, err = SampleCheck(run, []CheckTaskWindow{fetch, verify, interrupted, report})
+	if err != nil || sample.Attempts != 4 || sample.Retried != 1 || sample.Reclaimed != 1 || sample.TaskUs != nil || sample.Coverage != "PARTIAL" || *sample.FirstClaimUs != 2 {
+		t.Fatalf("retry and takeover: %+v %v", sample, err)
+	}
 	if got, err := MeasureCheck(run, complete); err != nil || len(got.Tasks) != 4 ||
 		got.Tasks[1].Verification != nil || got.Tasks[2].Verification == nil || got.Tasks[2].Verification.Steps[1].Conclusion != "PASSED" {
 		t.Fatal("verification receipt attached to the wrong attempt")
