@@ -1269,6 +1269,8 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 	changeURL := api + "/v1/projects/" + string(run.ProjectID) + "/changes"
 	detail := changeURL + "/" + string(run.ID) + "?pipelineId=" + string(run.PipelineID)
 	timingURL := changeURL + "/" + string(run.ID) + "/timing?pipelineId=" + string(run.PipelineID)
+	metricsURL := projectMetricsURL(api, run)
+	deniedReport := readProjectMetrics(t, metricsURL, credential, run, 0, call)
 	call(http.MethodGet, changeURL, "", nil, http.StatusUnauthorized)
 	call(http.MethodGet, changeURL+"?tenantId=other", credential, nil, http.StatusBadRequest)
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
@@ -1299,6 +1301,14 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 		}
 	} else if measured.Coverage != "PARTIAL" || measured.ElapsedUs == nil || *measured.ElapsedUs != run.Status.CompletedAt.Sub(run.CreatedAt).Microseconds() {
 		t.Fatal("reclaimed terminal check lost its admission or closure")
+	}
+	report := readProjectMetrics(t, metricsURL, credential, run, 1, call)
+	row := report.Items[0]
+	if row.RunID != run.ID || row.InputDigest != run.InputDigest || row.State != measured.CheckState || row.Coverage != measured.Coverage ||
+		row.Attempts != len(measured.Tasks) || row.Reclaimed < 1 || report.Digest == deniedReport.Digest || report.Summary.FirstClaim.Samples != 1 ||
+		report.Summary.Tasks.Samples != 0 || report.Summary.FirstClaim.P50 == nil || *report.Summary.FirstClaim.P50 != *measured.FirstClaimUs ||
+		measured.Coverage == "OPEN" && (report.Summary.Elapsed.Samples != 0 || report.Summary.Open != 1) {
+		t.Fatal("metrics lost the exact recovered run", measured.Coverage, row.Coverage)
 	}
 	t.Logf("real MR timing: %v including IAM, first claim %dus, recovered FETCH span %dus, coverage=%s",
 		time.Since(start), *measured.FirstClaimUs, *measured.Tasks[0].ElapsedUs, measured.Coverage)
@@ -1498,6 +1508,10 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 	call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(permission.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 		ResourceVersion: permission.ResourceVersion, RequestID: "proof-revoke-detail",
 	}, http.StatusOK)
+	if current := readProjectMetrics(t, metricsURL, credential, run, 0, call); current.Digest != deniedReport.Digest {
+		t.Fatal("revoked admission influenced empty report")
+	}
+	t.Log("metrics grant: empty, one recovered check, empty after revocation")
 	call(http.MethodGet, detail, credential, nil, http.StatusForbidden)
 	call(http.MethodGet, timingURL, credential, nil, http.StatusForbidden)
 	call(http.MethodGet, changeURL, credential, nil, http.StatusOK)
@@ -1510,6 +1524,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 	call(http.MethodGet, reviewURL, credential, nil, 401)
 	call(http.MethodGet, detail, credential, nil, http.StatusUnauthorized)
 	call(http.MethodGet, timingURL, credential, nil, http.StatusUnauthorized)
+	call(http.MethodGet, metricsURL, credential, nil, http.StatusUnauthorized)
 	// The tenant operator manages this single connection. The bootstrap user
 	// only provisions IAM policies and never acts as the executor owner.
 	grant("proof-pool-operator",
