@@ -54,6 +54,102 @@ func (usecase *Usecase) GetSourceConnection(
 		})
 }
 
+// A project directory decision authorizes discovery, never an individual
+// binding. Keep IAM calls outside database snapshots and fetch only readable
+// documents, including for a sparse page with many hidden entries.
+func (usecase *Usecase) ListRepositoryBindings(ctx context.Context, q ListRepositoryBindingsQuery) (devopsv1.RepositoryBindingPage, error) {
+	var empty devopsv1.RepositoryBindingPage
+	a := q.Directory
+	if q.AuthorizeRead == nil || (q.After != "" && devopsv1.ValidateID("after", string(q.After)) != nil) {
+		return empty, ErrInvalidArgument
+	}
+	sameRequest := func(read port.Authorization) bool {
+		return a.TenantID == read.TenantID && a.Subject == read.Subject && a.RequestID == read.RequestID &&
+			a.CorrelationID == read.CorrelationID && a.TraceParent == read.TraceParent
+	}
+	if port.ValidateAuthorizationForRequest(a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID) != nil ||
+		a.Subject.Kind != devopsv1.SubjectUser || !sameRequest(q.ProjectRead) ||
+		port.ValidateAuthorizationForRequest(q.ProjectRead, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, q.ProjectID) != nil {
+		return empty, port.ErrAuthorizationUnavailable
+	}
+	if _, err := usecase.GetProject(ctx, GetProjectQuery{Authorization: q.ProjectRead, ProjectID: q.ProjectID}); err != nil {
+		return empty, err
+	}
+	page := devopsv1.RepositoryBindingPage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, Items: []devopsv1.RepositoryBinding{}}
+	const size = devopsv1.RepositoryBindingPageSize
+	const batch = 2 * size
+	ids := make([]devopsv1.ResourceID, 0, size)
+	// The cursor is a visible binding, never the last scanned private ID.
+	// Revalidate it in this project, including after an authorization change.
+	lower := q.After
+scan:
+	for {
+		rows, err := readConfiguration(ctx, usecase, a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID,
+			func(ctx context.Context, tx Transaction) ([]devopsv1.ResourceID, bool, error) {
+				rows, err := tx.ProjectBindingIDs(ctx, q.ProjectID, lower, batch+1)
+				return rows, true, err
+			})
+		if err != nil {
+			return empty, err
+		}
+		if q.After != "" && lower == q.After && (len(rows) == 0 || rows[0] != q.After) {
+			return empty, ErrBindingCursor
+		}
+		for i, id := range rows {
+			if devopsv1.ValidateID("id", string(id)) != nil || id < lower || i > 0 && id <= rows[i-1] {
+				return empty, ErrPreconditionFailed
+			}
+			if i == batch {
+				lower = id
+				continue scan
+			}
+			read, err := q.AuthorizeRead(id)
+			if errors.Is(err, port.ErrPermissionDenied) {
+				if id == q.After {
+					return empty, ErrBindingCursor
+				}
+				continue
+			}
+			if err != nil {
+				return empty, err
+			}
+			if !sameRequest(read) || port.ValidateAuthorizationForRequest(read, iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id) != nil {
+				return empty, port.ErrAuthorizationUnavailable
+			}
+			if id == q.After {
+				continue
+			}
+			if len(ids) == size {
+				page.NextAfter = ids[size-1]
+				break scan
+			}
+			ids = append(ids, id)
+		}
+		break
+	}
+	if len(ids) == 0 {
+		return page, nil
+	}
+	values, err := readConfiguration(ctx, usecase, a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID,
+		func(ctx context.Context, tx Transaction) ([]devopsv1.RepositoryBinding, bool, error) {
+			values, err := tx.LoadProjectBindings(ctx, q.ProjectID, ids)
+			return values, true, err
+		})
+	if err != nil {
+		return empty, err
+	}
+	if len(values) != len(ids) {
+		return empty, ErrBindingCursor
+	}
+	for i, b := range values {
+		if b.Metadata.Scope != page.Scope || b.Metadata.ID != ids[i] || b.ProjectID != q.ProjectID || devopsv1.ValidateRepositoryBinding(b) != nil {
+			return empty, errors.New("stored binding does not match the authorized project directory")
+		}
+	}
+	page.Items = values
+	return page, nil
+}
+
 func (usecase *Usecase) GetRepositoryBinding(
 	ctx context.Context,
 	query GetRepositoryBindingQuery,

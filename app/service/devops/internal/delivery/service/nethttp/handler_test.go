@@ -207,6 +207,47 @@ func TestHandlerSchedulesSourceRechecksWithoutAcceptingObservationState(t *testi
 	}
 }
 
+func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T) {
+	const path = "/v1/projects/project-one/repository-bindings"
+	for _, tc := range []struct {
+		query  string
+		deny   int
+		err    error
+		status int
+	}{
+		{"", 0, nil, 200},
+		{"?after=binding-one", 0, nil, 200},
+		{"?after=missing", 0, pipelineconfiguration.ErrBindingCursor, 409},
+		{"?after=", 0, nil, 400}, {"?after=bad%2fid", 0, nil, 400}, {"?after=a&after=b", 0, nil, 400},
+		{"?projectId=other", 0, nil, 400}, {"?after=a&", 0, nil, 400}, {"?tenant=other", 0, nil, 400},
+		{"", 1, nil, 403}, {"", 2, nil, 403}, {"", 0, port.ErrUnauthenticated, 401}, {"", 0, port.ErrAuthorizationUnavailable, 503},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		f := newFakeWorkflow(t)
+		f.err = tc.err
+		req := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, f).ServeHTTP(res, req)
+		if res.Code != tc.status || strings.Contains(res.Body.String(), "secret-") {
+			t.Fatalf("GET %q status %d want %d", tc.query, res.Code, tc.status)
+		}
+		if tc.status != 200 {
+			if strings.Contains(res.Body.String(), "binding-one") || tc.status == 400 && a.calls != 0 {
+				t.Fatal("invalid or unauthorized request accessed a binding")
+			}
+			continue
+		}
+		var page devopsv1.RepositoryBindingPage
+		if json.Unmarshal(res.Body.Bytes(), &page) != nil || page.ProjectID != "project-one" || page.Scope != f.binding.Metadata.Scope ||
+			a.request.Action != iamv1.ActionDevOpsRepositoryBindingRead || a.request.Resource.ID != "binding-one" || a.request.List ||
+			page.Items == nil || (tc.query == "" && (len(page.Items) != 1 || page.Items[0].ContentDigest != f.binding.ContentDigest)) ||
+			(tc.query != "" && len(page.Items) != 0) {
+			t.Fatal("incorrect project, authorization or page")
+		}
+	}
+}
+
 func TestHandlerReadsRevisionThroughParentPipelineAuthority(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	workflow := newFakeWorkflow(t)
@@ -916,6 +957,21 @@ func (workflow *fakeWorkflow) GetProject(_ context.Context, query pipelineconfig
 }
 func (workflow *fakeWorkflow) GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error) {
 	return workflow.connection, workflow.err
+}
+func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipelineconfiguration.ListRepositoryBindingsQuery) (devopsv1.RepositoryBindingPage, error) {
+	b := workflow.binding
+	page := devopsv1.RepositoryBindingPage{ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
+	if q.Directory.Action != iamv1.ActionDevOpsRepositoryBindingList || q.ProjectRead.Action != iamv1.ActionDevOpsProjectRead ||
+		q.ProjectID != b.ProjectID || q.Directory.Resource.ID != string(q.ProjectID) || q.ProjectRead.Resource.ID != string(q.ProjectID) {
+		return page, port.ErrAuthorizationUnavailable
+	}
+	if _, err := q.AuthorizeRead(b.Metadata.ID); err != nil {
+		return page, err
+	}
+	if q.After == "" {
+		page.Items = append(page.Items, b)
+	}
+	return page, workflow.err
 }
 func (workflow *fakeWorkflow) GetRepositoryBinding(context.Context, pipelineconfiguration.GetRepositoryBindingQuery) (devopsv1.RepositoryBinding, error) {
 	return workflow.binding, workflow.err

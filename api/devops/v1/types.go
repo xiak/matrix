@@ -107,6 +107,15 @@ type RepositoryBinding struct {
 	Status        RepositoryBindingStatus `json:"status"`
 }
 
+const RepositoryBindingPageSize = 24
+
+type RepositoryBindingPage struct {
+	Scope     ResourceScope       `json:"scope"`
+	ProjectID ResourceID          `json:"projectId"`
+	Items     []RepositoryBinding `json:"items"`
+	NextAfter ResourceID          `json:"nextAfter,omitempty"`
+}
+
 type CreateRepositoryBindingRequest struct {
 	ID        ResourceID            `json:"id"`
 	Name      string                `json:"name"`

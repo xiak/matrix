@@ -153,15 +153,52 @@ func (transaction *configurationTransaction) LoadRepositoryBinding(
 	if err := devopsv1.ValidateID("repositoryBindingId", string(id)); err != nil {
 		return devopsv1.RepositoryBinding{}, false, err
 	}
+	row := transaction.tx.QueryRow(ctx, bindingSelect+` WHERE tenant_id=$1 AND id=$2`, transaction.tenantID, id)
+	value, found, err := transaction.scanRepositoryBinding(row)
+	if err == nil && found && value.Metadata.ID != id {
+		return devopsv1.RepositoryBinding{}, false, errors.New("stored RepositoryBinding ID mismatch")
+	}
+	return value, found, err
+}
+
+const bindingSelect = `SELECT id,project_id,source_connection_id,external_repository_id,
+        content_digest,resource_version,document FROM delivery.repository_bindings`
+
+func (transaction *configurationTransaction) ProjectBindingIDs(ctx context.Context, project, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+	rows, err := transaction.tx.Query(ctx, `SELECT id FROM delivery.repository_bindings
+        WHERE tenant_id=$1 AND project_id=$2 AND id>=$3 ORDER BY id LIMIT $4`, transaction.tenantID, project, lower, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[devopsv1.ResourceID])
+}
+
+func (transaction *configurationTransaction) LoadProjectBindings(ctx context.Context, project devopsv1.ResourceID, ids []devopsv1.ResourceID) ([]devopsv1.RepositoryBinding, error) {
+	rows, err := transaction.tx.Query(ctx, bindingSelect+` WHERE tenant_id=$1 AND project_id=$2 AND id=ANY($3::text[]) ORDER BY id`, transaction.tenantID, project, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]devopsv1.RepositoryBinding, 0, len(ids))
+	for rows.Next() {
+		b, found, err := transaction.scanRepositoryBinding(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !found || b.ProjectID != project {
+			return nil, errors.New("stored RepositoryBinding project mismatch")
+		}
+		items = append(items, b)
+	}
+	return items, rows.Err()
+}
+
+func (transaction *configurationTransaction) scanRepositoryBinding(row pgx.Row) (devopsv1.RepositoryBinding, bool, error) {
+	var id devopsv1.ResourceID
 	var projectID, connectionID, externalRepositoryID, contentDigest string
 	var resourceVersion uint64
 	var document []byte
-	err := transaction.tx.QueryRow(ctx,
-		`SELECT project_id, source_connection_id, external_repository_id,
-		        content_digest, resource_version, document
-		   FROM delivery.repository_bindings WHERE tenant_id = $1 AND id = $2`,
-		string(transaction.tenantID), string(id),
-	).Scan(&projectID, &connectionID, &externalRepositoryID, &contentDigest, &resourceVersion, &document)
+	err := row.Scan(&id, &projectID, &connectionID, &externalRepositoryID, &contentDigest, &resourceVersion, &document)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return devopsv1.RepositoryBinding{}, false, nil
 	}

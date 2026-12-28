@@ -24,6 +24,7 @@ var (
 	ErrNotFound                = errors.New("delivery configuration resource not found")
 	ErrAlreadyExists           = errors.New("delivery configuration resource already exists")
 	ErrIdempotencyConflict     = errors.New("idempotency key was reused for a different request")
+	ErrBindingCursor           = errors.New("repository binding cursor is no longer available")
 	ErrResourceVersionConflict = errors.New("delivery configuration resource version conflict")
 	ErrNoDesiredChange         = errors.New("delivery configuration contains no desired change")
 	ErrPreconditionFailed      = errors.New("delivery configuration precondition failed")
@@ -139,6 +140,8 @@ type Transaction interface {
 	ProjectCapacityReached(context.Context, uint32) (bool, error)
 	LoadProject(context.Context, devopsv1.ResourceID) (devopsv1.DevOpsProject, bool, error)
 	LoadSourceConnection(context.Context, devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error)
+	ProjectBindingIDs(context.Context, devopsv1.ResourceID, devopsv1.ResourceID, int) ([]devopsv1.ResourceID, error)
+	LoadProjectBindings(context.Context, devopsv1.ResourceID, []devopsv1.ResourceID) ([]devopsv1.RepositoryBinding, error)
 	LoadRepositoryBinding(context.Context, devopsv1.ResourceID) (devopsv1.RepositoryBinding, bool, error)
 	LoadPipeline(context.Context, devopsv1.ResourceID) (devopsv1.Pipeline, bool, error)
 	LoadPipelineRevision(context.Context, devopsv1.ResourceID) (devopsv1.PipelineRevision, bool, error)
@@ -183,6 +186,14 @@ type GetProjectQuery struct {
 type GetSourceConnectionQuery struct {
 	Authorization      port.Authorization
 	SourceConnectionID devopsv1.ResourceID
+}
+
+type ListRepositoryBindingsQuery struct {
+	ProjectID     devopsv1.ResourceID
+	After         devopsv1.ResourceID
+	ProjectRead   port.Authorization
+	Directory     port.Authorization
+	AuthorizeRead func(devopsv1.ResourceID) (port.Authorization, error)
 }
 
 type GetRepositoryBindingQuery struct {

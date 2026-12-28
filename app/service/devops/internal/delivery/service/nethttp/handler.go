@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
@@ -18,6 +20,7 @@ import (
 type Workflow interface {
 	GetProject(context.Context, pipelineconfiguration.GetProjectQuery) (devopsv1.DevOpsProject, error)
 	GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error)
+	ListRepositoryBindings(context.Context, pipelineconfiguration.ListRepositoryBindingsQuery) (devopsv1.RepositoryBindingPage, error)
 	GetRepositoryBinding(context.Context, pipelineconfiguration.GetRepositoryBindingQuery) (devopsv1.RepositoryBinding, error)
 	GetPipeline(context.Context, pipelineconfiguration.GetPipelineQuery) (devopsv1.Pipeline, error)
 	GetPipelineRevision(context.Context, pipelineconfiguration.GetPipelineRevisionQuery) (devopsv1.PipelineRevision, error)
@@ -87,6 +90,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/requirements", value.requirements)
 	routes.HandleFunc("/v1/projects/{projectId}/requirements/{requirementId}", value.requirements)
 	routes.HandleFunc("/v1/projects/{projectId}/requirements/{requirementId}/integration", value.integration)
+	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", value.projectBindings)
 	routes.HandleFunc("/v1/projects/{projectId}/changes", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/timing", value.changes)
@@ -326,6 +330,47 @@ func (value *handler) sourceConnectionRecheck(response http.ResponseWriter, requ
 	})
 	writeMutation(response, request, http.StatusAccepted, "/v1/source-connections/"+string(id),
 		result.Value.Metadata.ResourceVersion, result.Value, devopsv1.ValidateSourceConnection, err)
+}
+
+func (value *handler) projectBindings(w http.ResponseWriter, r *http.Request) {
+	if !value.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	after := query.Get("after")
+	if err != nil || r.URL.ForceQuery || (r.URL.RawQuery != "" && (strings.Contains(r.URL.RawQuery, "&") || devopsv1.ValidateID("after", after) != nil)) {
+		writeProblem(w, requestID(r), 400, devopsv1.ErrorInvalidArgument, "Invalid argument", "invalid project repository cursor", false)
+		return
+	}
+	read, ok := value.authorize(w, r, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	list, err := value.authorizeRelated(r, read, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, project)
+	if err != nil {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	page, err := value.workflow.ListRepositoryBindings(r.Context(), pipelineconfiguration.ListRepositoryBindingsQuery{
+		ProjectID: project, After: devopsv1.ResourceID(after), ProjectRead: read, Directory: list,
+		AuthorizeRead: func(id devopsv1.ResourceID) (port.Authorization, error) {
+			return value.authorizeRelated(r, read, iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id)
+		},
+	})
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, page)
+	case errors.Is(err, pipelineconfiguration.ErrBindingCursor):
+		writeProblem(w, requestID(r), 409, devopsv1.ErrorConflict, "Directory changed", "reload the first page of repository bindings", false)
+	case errors.Is(err, port.ErrUnauthenticated), errors.Is(err, port.ErrAuthorizationUnavailable), errors.Is(err, port.ErrPermissionDenied):
+		writeAuthorizationError(w, requestID(r), err)
+	default:
+		writeWorkflowError(w, requestID(r), err)
+	}
 }
 
 func (value *handler) repositoryBindings(response http.ResponseWriter, request *http.Request) {

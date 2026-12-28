@@ -121,6 +121,7 @@ func buildDocument() object {
 			"RepositoryBindingSpec":          openapi31.StructType[devopsv1.RepositoryBindingSpec](),
 			"RepositoryBindingStatus":        openapi31.StructType[devopsv1.RepositoryBindingStatus](),
 			"RepositoryBinding":              openapi31.StructType[devopsv1.RepositoryBinding](),
+			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
 			"UpdateRepositoryBindingRequest": openapi31.StructType[devopsv1.UpdateRepositoryBindingRequest](),
 			"PipelineDraftSpec":              openapi31.StructType[devopsv1.PipelineDraftSpec](),
@@ -162,6 +163,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
 		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/timing":                   object{"get": timingOperation()},
@@ -772,6 +774,13 @@ func requirementOperation(detail, write bool) object {
 	return op
 }
 
+func projectBindingsOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
+	responses["200"] = response("Readable repository bindings in ascending binding ID order.", "RepositoryBindingPage", nil)
+	return object{"operationId": "listProjectRepositoryBindings", "summary": "List authorized repository bindings independently of pipelines and executors",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible binding ID from the previous page of this project. Restart on 409."}}, "responses": responses}
+}
+
 func projectChangesOperation(detail bool) object {
 	id, summary, schema := "listProjectChanges", "List project checks in descending creation time and run ID order", "ProjectChangePage"
 	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "pipelineId", "in": "query", "required": detail, "schema": openapi31.Ref("ResourceID")}}
@@ -1247,6 +1256,8 @@ func deliverySchemas(s object) {
 
 func applySemanticOverlays(schemas object) {
 	deliverySchemas(schemas)
+	bindings := schemas["RepositoryBindingPage"].(object)["properties"].(object)
+	bindings["items"].(object)["maxItems"] = devopsv1.RepositoryBindingPageSize
 	for owner, kind := range map[string]string{
 		"DevOpsProject":      "DevOpsProject",
 		"SourceConnection":   "SourceConnection",
