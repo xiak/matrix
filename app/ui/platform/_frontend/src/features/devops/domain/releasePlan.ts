@@ -7,7 +7,7 @@ export type ReleasePlan = {
 export const planStatuses = ["UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED"] as const;
 export type PlanStatus = typeof planStatuses[number];
 const day = 24 * 60 * 60 * 1000;
-function wholeSecond(value: string) {
+export function wholeSecond(value: string) {
   return typeof value === "string" && value.length === 20 && planTime(value.slice(0, -1)) === value;
 }
 

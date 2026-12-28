@@ -31,8 +31,11 @@ func (l PlanLimits) Valid() bool {
 }
 
 func (l PlanLimits) Allows(count int, opens, closes time.Time) bool {
-	return l.Valid() && count > 0 && count <= l.MaxRequirements &&
-		opens.Before(closes) && closes.Sub(opens) <= time.Duration(l.MaxWindowMinutes)*time.Minute
+	return l.Valid() && count > 0 && count <= l.MaxRequirements && l.allowsWindow(opens, closes)
+}
+
+func (l PlanLimits) allowsWindow(opens, closes time.Time) bool {
+	return opens.Before(closes) && closes.Sub(opens) <= time.Duration(l.MaxWindowMinutes)*time.Minute
 }
 
 // PlanPolicy is the non-sensitive input to a planned batch. Its checksum is

@@ -26,6 +26,7 @@ matrix_go_library(
         "route_publication.go",
         "service.go",
         "software_release.go",
+        "task_catalog.go",
         "workbench.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline",

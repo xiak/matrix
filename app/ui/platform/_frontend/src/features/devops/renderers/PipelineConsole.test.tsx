@@ -8,6 +8,8 @@ import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
+import { taskCatalog } from "../repositories/taskCatalog";
+import { checkPlan } from "../repositories/planCheck";
 import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
@@ -3482,6 +3484,284 @@ async function openByIdPrompt(replies: (Response | Promise<Response>)[], closed 
   expect(document.querySelector('input[name="project-name"]')).toBeNull();
   return http;
 }
+
+const registeredTask = { version: 1, provider: "MATRIX", network: "NONE" };
+const sourceTask = { ...registeredTask, input: "SOURCE_SNAPSHOT", execution: "FIXED_PIPELINE",
+  requiredActions: ["devops.pipeline.activate"], toolchainDigest: digest,
+  limits: { stepTimeoutSeconds: 600, runTimeoutSeconds: 1200, cpuMillis: 2000, memoryBytes: 2147483648,
+    writableBytes: 2147483648, processLimit: 256, maxLogBytes: 8388608 } };
+const catalogItems = [
+  { ...sourceTask, id: "GO_TEST", output: "TEST_RESULT" }, { ...sourceTask, id: "GO_VET", output: "VET_RESULT" },
+  ...["PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES"].map(id => ({ ...registeredTask, id, input: "RELEASE_PLAN",
+    execution: "READ_ONLY", output: "REQUIREMENT_BLOCKERS", requiredActions: ["devops.project.read", "devops.requirement.read"] }))
+];
+const catalogPage = (projectId = "sales") => page(catalogItems, { projectId });
+const marketTask = (id: string) => document.querySelector<HTMLButtonElement>('button[data-task-id="' + id + '"][data-task-version="1"]')!;
+const taskCount = () => document.querySelectorAll("button[data-task-id]").length;
+async function visitMarket(replies: (Response | Promise<Response>)[] = []) {
+  const f = await openByIdPrompt([Response.json(projectRecord()), catalogPage(), ...replies]);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  expect(f).toHaveBeenCalledTimes(2);
+  projectAction("task-market").focus();
+  fireEvent.click(projectAction("task-market"));
+  await waitFor(() => expect(taskCount()).toBe(5));
+  expect(f.mock.calls[2]![0]).toBe(installedRoutes.devops + "projects/sales/task-catalog");
+  expect(f.mock.calls[2]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
+  return f;
+}
+
+it("browses only registered task versions on demand by exact project, with local input filters and focus return", async () => {
+  const f = await visitMarket();
+  const filter = document.querySelector('select[name="task-input"]')!;
+  fireEvent.change(filter, { target: { value: "SOURCE_SNAPSHOT" } });
+  expect(taskCount()).toBe(2);
+  for (const id of ["GO_TEST", "GO_VET"]) {
+    const button = marketTask(id);
+    button.focus();
+    fireEvent.click(button);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("[data-task-detail]")?.getAttribute("data-task-detail")).toBe(id);
+    expect(dialog.textContent).toContain("devops.pipeline.activate");
+    expect(dialog.textContent).toContain(digest);
+    expect(dialog.textContent).toContain("8 MiB");
+    expect(projectAction("plan-check")).toBeNull();
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(button);
+  }
+  fireEvent.change(filter, { target: { value: "RELEASE_PLAN" } });
+  expect(taskCount()).toBe(3);
+  fireEvent.click(marketTask("PLAN_WINDOW"));
+  const detail = screen.getByRole("dialog");
+  expect(detail.textContent).toContain("devops.requirement.read");
+  expect(detail.textContent).not.toContain(digest);
+  fireEvent(detail, new Event("cancel", { cancelable: true }));
+  fireEvent.change(filter, { target: { value: "ALL" } });
+  expect(taskCount()).toBe(5);
+  fireEvent.click(projectAction("back"));
+  expect(document.activeElement).toBe(projectAction("task-market"));
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("clears task market data at refresh, denial and session expiry without background reloads", async () => {
+  const pending = delayedDirectory();
+  const f = await visitMarket([pending.promise, catalogPage(), refused(401)]);
+  fireEvent.click(projectAction("refresh-task-market"));
+  expect(taskCount()).toBe(0);
+  pending.resolve(refused());
+  await screen.findByRole("alert");
+  expect(taskCount()).toBe(0);
+  fireEvent.click(projectAction("refresh-task-market"));
+  await waitFor(() => expect(taskCount()).toBe(5));
+  fireEvent.click(projectAction("refresh-task-market"));
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("browser"));
+  expect(projectAction("task-market")).toBeNull();
+  expect(document.querySelector("[data-task-market]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(6);
+});
+
+it("opens the task market with no Git and drops stale reads across project changes in the combined console", async () => {
+  const pending = delayedDirectory();
+  const f = vi.fn().mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused())
+    .mockResolvedValueOnce(pending.promise).mockResolvedValueOnce(catalogPage("tools"));
+  vi.stubGlobal("fetch", f);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" git={false} zot={false} hosting={false}
+    canProvision={false} salesClosed version="1.0" routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }} /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Sales/ });
+  fireEvent.click(projectAction("task-market"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  fireEvent.click(projectAction("back"));
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  fireEvent.change(document.querySelector("select[name=project]")!, { target: { value: "tools" } });
+  fireEvent.click(projectAction("task-market"));
+  await waitFor(() => expect(taskCount()).toBe(5));
+  await act(async () => { pending.resolve(refused(401)); await pending.promise; });
+  expect(document.querySelector("[data-task-market=tools]")).toBeTruthy();
+  expect(f.mock.calls[4]![0]).toBe("/api/devops/v1/projects/tools/task-catalog");
+  expect(expire).not.toHaveBeenCalled();
+});
+
+it("rejects unverified scopes, task substitutions, expanded permissions and unsupported runtime limits", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  for (const invalid of [page(catalogItems, { projectId: "sales", scope: { tenantId: "other" } }), catalogPage("tools"),
+    page(catalogItems.slice(1), { projectId: "sales" }), page([...catalogItems].reverse(), { projectId: "sales" }),
+    ...[{ id: "GO_VET" }, { provider: "TEAM" }, { version: 2 }, { execution: "READ_ONLY" }, { output: "VET_RESULT" },
+      { requiredActions: ["devops.pipeline.activate", "devops.project.create"] }, { network: "ANY" }, { toolchainDigest: "abc" },
+      { limits: { ...sourceTask.limits, memoryBytes: 1 } }].map(overrides =>
+        page([{ ...catalogItems[0], ...overrides }, ...catalogItems.slice(1)], { projectId: "sales" })),
+    ...[{ toolchainDigest: digest }, { limits: sourceTask.limits }, { requiredActions: ["devops.project.read"] }].map(overrides =>
+      page([...catalogItems.slice(0, 4), { ...catalogItems[4], ...overrides }], { projectId: "sales" }))]) {
+    f.mockResolvedValueOnce(invalid);
+    await expect(taskCatalog(installedRoutes, "tenant", "sales", "browser", new AbortController().signal))
+      .rejects.toThrow("INVALID_TASK_CATALOG");
+  }
+});
+
+const checkWindow = { release: "checkout-二月", opensAt: "2020-02-20T00:00:00Z", closesAt: "2020-02-20T01:15:03Z" };
+const taskResult = (id: string, failedIds: string[] = []) => ({ id, version: 1, status: failedIds.length ? "BLOCKED" : "PASSED", failedIds });
+const checkScope = { scope: { tenantId: "tenant" }, projectId: "sales", ...checkWindow,
+  policy: { version: 3, digest, limits: { maxRequirements: 10, maxWindowMinutes: 90 } } };
+const precheck = { ...checkScope, inputDigest: digest, status: "PASSED",
+  requirements: [{ id: "free-shipping", version: 2 }, { id: "winter", version: 4 }], checks: [taskResult("PLAN_WINDOW")] };
+const checkField = (name: string) => document.querySelector<HTMLInputElement>('input[name="plan-' + name + '"]')!;
+const tickTask = (id: string) => document.querySelector<HTMLInputElement>('input[name="check-task"][value="' + id + '"]')!;
+const planResult = () => document.querySelector<HTMLElement>("[data-plan-check]");
+const runCheck = () => fireEvent.click(projectAction("run-plan-check"));
+function fillCheck() {
+  fireEvent.change(checkField("release"), { target: { value: checkWindow.release } });
+  fireEvent.change(checkField("opens-at"), { target: { value: checkWindow.opensAt.slice(0, 16) } });
+  fireEvent.change(checkField("closes-at"), { target: { value: checkWindow.closesAt.slice(0, -1) } });
+}
+async function visitCheck(replies: (Response | Promise<Response>)[]) {
+  const f = await visitMarket(replies);
+  fireEvent.click(marketTask("PLAN_WINDOW"));
+  fireEvent.click(projectAction("plan-check"));
+  expect(document.activeElement).toBe(checkField("release"));
+  expect(projectAction("run-plan-check").disabled).toBe(true);
+  fillCheck();
+  expect(f).toHaveBeenCalledTimes(3);
+  return f;
+}
+
+it("runs only the selected plan checks, returning verified blockers and versions without Git or release commands", async () => {
+  const blocked = { ...precheck, status: "BLOCKED",
+    checks: [taskResult("PLAN_REVIEW", ["winter"]), taskResult("PLAN_WINDOW"), taskResult("PLAN_CHANGES", ["free-shipping", "winter"])] };
+  const f = await visitCheck([Response.json(precheck), Response.json(blocked)]);
+  expect(tickTask("PLAN_WINDOW").checked).toBe(true);
+  expect(tickTask("PLAN_REVIEW").checked || tickTask("PLAN_CHANGES").checked).toBe(false);
+  fireEvent.click(tickTask("PLAN_WINDOW"));
+  expect(projectAction("run-plan-check").disabled).toBe(true);
+  fireEvent.click(tickTask("PLAN_WINDOW"));
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("PASSED"));
+  expect(planResult()?.textContent).toMatch(/1 \/ 3|1 of 3/);
+  expect(planResult()?.querySelector("[data-check-policy='3']")).toBeTruthy();
+  expect(planResult()?.textContent).toContain("winter · v4");
+  expect(planResult()?.textContent).toContain(digest);
+  expect(document.querySelectorAll("[data-check-task]")).toHaveLength(1);
+  fireEvent.click(tickTask("PLAN_CHANGES"));
+  expect(planResult()).toBeNull();
+  fireEvent.click(tickTask("PLAN_REVIEW"));
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("BLOCKED"));
+  const row = document.querySelector("[data-check-task=PLAN_CHANGES][data-check-status=BLOCKED]")!;
+  expect([...row.querySelectorAll("[data-failed-id]")].map(node => node.textContent)).toEqual(["free-shipping", "winter"]);
+  expect(document.querySelector("[data-check-task=PLAN_WINDOW][data-check-status=PASSED] [data-failed-id]")).toBeNull();
+  expect(f.mock.calls.slice(3).map(([path, init]) => {
+    expect(path).toBe(installedRoutes.devops + "projects/sales/plan-check");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).has("Idempotency-Key")).toBe(false);
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer browser");
+    return JSON.parse(init.body);
+  })).toEqual([["PLAN_WINDOW"], ["PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES"]].map(ids =>
+    ({ ...checkWindow, tasks: ids.map(id => ({ id, version: 1 })) })));
+  fireEvent.click(projectAction("task-details"));
+  expect(planResult()).toBeNull();
+  expect(document.activeElement).toBe(projectAction("plan-check"));
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  for (const id of ["PLAN_REVIEW", "PLAN_CHANGES"]) {
+    fireEvent.click(marketTask(id));
+    fireEvent.click(projectAction("plan-check"));
+    expect(tickTask(id).checked).toBe(true);
+    expect(tickTask("PLAN_WINDOW").checked).toBe(false);
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  }
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("accepts historical and over-limit plan windows but never treats an empty or excessive plan as evaluated", async () => {
+  const later = "2020-02-21T00:00:01Z";
+  const empty = { ...checkScope, status: "EMPTY", requirements: [], checks: [] };
+  const f = await visitCheck([Response.json(empty), Response.json({ ...empty, status: "LIMIT", closesAt: later })]);
+  for (const release of [" bad", "bad ", "字".repeat(65)]) {
+    fireEvent.change(checkField("release"), { target: { value: release } });
+    expect(projectAction("run-plan-check").disabled).toBe(true);
+  }
+  fillCheck();
+  for (const value of ["1999-12-31T00:00", checkWindow.opensAt.slice(0, 16), "2020-02-20T00:00:00.123"]) {
+    fireEvent.change(checkField("closes-at"), { target: { value } });
+    expect(projectAction("run-plan-check").disabled).toBe(true);
+  }
+  fillCheck();
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("EMPTY"));
+  expect(document.querySelector("[data-check-task]")).toBeNull();
+  fireEvent.change(checkField("closes-at"), { target: { value: later.slice(0, -1) } });
+  expect(planResult()).toBeNull();
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("LIMIT"));
+  expect(document.querySelector("[data-check-task]")).toBeNull();
+  expect(planResult()?.textContent).not.toContain(digest);
+  expect(JSON.parse(f.mock.calls[4]![1].body).closesAt).toBe(later);
+});
+
+it("cancels plan checks on edits and dismissal, ignores late results and clears the report on denial", async () => {
+  const first = delayedDirectory(), last = delayedDirectory();
+  const f = await visitCheck([first.promise, Response.json(precheck), refused(), refused(503), last.promise]);
+  runCheck();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  expect(projectAction("run-plan-check").disabled).toBe(true);
+  fireEvent.change(checkField("opens-at"), { target: { value: "2020-02-20T00:01" } });
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  await act(async () => { first.resolve(Response.json(precheck)); await first.promise; });
+  expect(planResult()).toBeNull();
+  fillCheck();
+  runCheck();
+  await waitFor(() => expect(planResult()).toBeTruthy());
+  fireEvent.change(checkField("release"), { target: { value: "changed" } });
+  expect(planResult()).toBeNull();
+  fillCheck();
+  for (const count of [6, 7]) {
+    runCheck();
+    await screen.findByRole("alert");
+    expect(f).toHaveBeenCalledTimes(count);
+    expect(screen.getByRole("dialog").textContent).not.toContain("free-shipping");
+  }
+  runCheck();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(8));
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(f.mock.calls[7]![1].signal.aborted).toBe(true);
+  await act(async () => { last.resolve(Response.json(precheck)); await last.promise; });
+  expect(planResult()).toBeNull();
+});
+
+it("expires project access on a 401 during a plan check and removes previous requirement evidence", async () => {
+  const f = await visitCheck([Response.json(precheck), refused(401)]);
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("PASSED"));
+  runCheck();
+  expect(planResult()).toBeNull();
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("browser"));
+  expect(projectAction("task-market")).toBeNull();
+  expect(document.querySelector("[data-task-market]")).toBeNull();
+  expect(document.body.textContent).not.toContain("free-shipping");
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("rejects plan checks outside the requested project, selection, policy, UTC window or requirement revisions", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const read = () => checkPlan({ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }, "tenant", "sales",
+    "browser", checkWindow, ["PLAN_WINDOW"], new AbortController().signal);
+  for (const changed of [{ scope: { tenantId: "else" } }, { projectId: "tools" }, { release: "new" },
+    { closesAt: checkWindow.opensAt }, { opensAt: checkWindow.closesAt }, { inputDigest: undefined }, { status: "BLOCKED" },
+    { status: "LIMIT", checks: [], requirements: [] }, { status: "EMPTY", inputDigest: undefined }, { status: "OTHER" },
+    { checks: [] }, { checks: [taskResult("PLAN_REVIEW")] }, { checks: [{ ...taskResult("PLAN_WINDOW"), version: 2 }] },
+    { checks: [taskResult("PLAN_WINDOW", ["winter"])] }, { requirements: [] }, { requirements: [...precheck.requirements].reverse() },
+    { requirements: [{ id: "a", version: 0 }] }, { requirements: Array(21).fill(precheck.requirements[0]) },
+    ...[["outside"], ["winter", "winter"], ["winter", "free-shipping"]].map(ids => ({
+      status: "BLOCKED", checks: [taskResult("PLAN_WINDOW", ids)] })),
+    ...[{ version: -1 }, { digest: "abc" }, { limits: { maxWindowMinutes: 60, maxRequirements: 10 } },
+      { limits: { maxWindowMinutes: 90, maxRequirements: 1 } }, { limits: { maxWindowMinutes: 1441, maxRequirements: 21 } }]
+      .map(change => ({ policy: { ...precheck.policy, ...change } }))]) {
+    f.mockResolvedValueOnce(Response.json({ ...precheck, ...changed }));
+    await expect(read()).rejects.toThrow("INVALID_PLAN_CHECK");
+  }
+  f.mockResolvedValueOnce(Response.json(precheck));
+  expect(await read()).toEqual(precheck);
+  expect(f.mock.calls.at(-1)?.[0]).toBe("/api/devops/v1/projects/sales/plan-check");
+});
 
 const repositoryPath = installedRoutes.devops + "projects/sales/repository-bindings";
 const repoItem = (id = "git:east", connection = "gitea-east"): RepositoryBinding => ({

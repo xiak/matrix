@@ -209,6 +209,8 @@ func buildPaths() object {
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
 		"/v1/projects/{projectId}/release-review": object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
+		"/v1/projects/{projectId}/task-catalog":   object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
+		"/v1/projects/{projectId}/plan-check":     object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
 		"/v1/projects/{projectId}/plan-policy": object{
 			"get":  deliveryOperation("getPlanPolicy", "Read release plan limits for an authorized project or a specific revision", "", "PlanPolicyRevision"),
 			"post": deliveryOperation("revisePlanPolicy", "Activate or restore the project's release plan limits", "PlanPolicyCommand", "PlanPolicyRevision"),
@@ -830,11 +832,14 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+	if output == "TaskCatalog" || output == "PlanCheckResult" || output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
+	}
+	if output == "TaskCatalog" {
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
 	if output == "PlanPolicyRevision" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
@@ -846,7 +851,10 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
-	if input != "" {
+	if input == "PlanCheckRequest" {
+		op["description"] = "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Only selected checks run, in request order. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release."
+		op["requestBody"] = openapi31.JSONRequestBody(input)
+	} else if input != "" {
 		params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
 		op["description"] = "Idempotency-Key is sha256:<hex> of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
@@ -1156,6 +1164,40 @@ func deliverySchemas(s object) {
 	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
 	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})
 	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+	planIDs := enum("PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES")
+	v1 := object{"const": 1}
+	closed("SourceTask", object{
+		"id": enum("GO_TEST", "GO_VET"), "version": v1, "provider": enum("MATRIX"), "input": enum("SOURCE_SNAPSHOT"),
+		"output": enum("TEST_RESULT", "VET_RESULT"), "execution": enum("FIXED_PIPELINE"), "network": enum("NONE"),
+		"toolchainDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits"),
+		"requiredActions": object{"const": []string{"devops.pipeline.activate"}},
+	})
+	closed("PlanTask", object{
+		"id": planIDs, "version": v1, "provider": enum("MATRIX"), "input": enum("RELEASE_PLAN"),
+		"output": enum("REQUIREMENT_BLOCKERS"), "execution": enum("READ_ONLY"), "network": enum("NONE"),
+		"requiredActions": object{"const": []string{"devops.project.read", "devops.requirement.read"}},
+	})
+	s["OfficialTask"] = object{"oneOf": []any{ref("SourceTask"), ref("PlanTask")}}
+	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 5, 5)})
+	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. Source tasks run only in the fixed verification profile."
+	closed("PlanTaskVersion", object{"id": planIDs, "version": v1})
+	selected := list("PlanTaskVersion", 1, 3)
+	selected["uniqueItems"] = true
+	utc := object{"type": "string", "format": "date-time", "pattern": "^[2-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+	closed("PlanCheckRequest", object{"release": release, "opensAt": utc, "closesAt": utc, "tasks": selected})
+	failed := list("RequirementID", 0, 20)
+	failed["uniqueItems"] = true
+	closed("PlanTaskResult", object{"id": planIDs, "version": v1, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
+	closed("PlanCheckResult", object{
+		"scope": ref("ResourceScope"), "projectId": id, "release": release, "opensAt": utc, "closesAt": utc,
+		"policy": ref("PlanPolicy"), "status": enum("PASSED", "BLOCKED", "EMPTY", "LIMIT"),
+		"requirements": list("PlannedRequirement", 0, 20), "checks": list("PlanTaskResult", 0, 3), "inputDigest": digest,
+	}, "inputDigest")
+	result := s["PlanCheckResult"].(object)
+	result["if"] = object{"properties": object{"status": enum("EMPTY", "LIMIT")}}
+	result["then"] = object{"properties": object{"inputDigest": false, "requirements": list("PlannedRequirement", 0, 0), "checks": list("PlanTaskResult", 0, 0)}}
+	result["else"] = object{"required": []string{"inputDigest"}, "properties": object{"requirements": list("PlannedRequirement", 1, 20), "checks": list("PlanTaskResult", 1, 3)}}
+	result["description"] = "The digest covers the active tenant-scoped project policy, exact release and UTC window, all current requirement IDs and immutable revisions ordered by ID, and selected task IDs and versions in order. A failed ID identifies one of those revisions."
 	closed("ReleasePlan", object{"release": release, "opensAt": second, "closesAt": second, "requirements": list("PlannedRequirement", 1, 20)})
 	s["ReleasePlan"].(object)["description"] = "Every current requirement for this project release, ordered by ID. All must be reviewed, scheduled in the half-open UTC window of at most 24 hours and cover exactly the verified inputs."
 	risk := enum("LOW", "MEDIUM", "HIGH")
