@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
+import { ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, LayoutGrid, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -19,6 +19,7 @@ const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
 const ProjectRepositories = lazy(() => import("./ProjectRepositories"));
+const TaskMarket = lazy(() => import("./TaskMarket"));
 const PlanPolicyDialog = lazy(() => import("./PlanPolicy"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 type View = "overview" | "pipelines" | "environments";
@@ -66,6 +67,8 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const requirements = useTranslations("Requirements");
   const repositories = useTranslations("ProjectRepositories");
   const [repositoryProject, showRepositories] = useState<string>();
+  const tasks = useTranslations("TaskMarket");
+  const [marketProject, showMarket] = useState<string>();
   const policy = useTranslations("PlanPolicy");
   const [policyProject, showPolicy] = useState<string>();
   const releases = useTranslations("SoftwareReleases");
@@ -78,14 +81,15 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const reviewTrigger = useRef<HTMLButtonElement>(null);
   const requirementsTrigger = useRef<HTMLButtonElement>(null);
   const repositoriesTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterBack = useRef<"review" | "requirements" | "repositories" | undefined>(undefined);
+  const marketTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterBack = useRef<"review" | "requirements" | "repositories" | "market" | undefined>(undefined);
   useEffect(() => {
-    if (!releasePage && !planning && !repositoryProject && focusAfterBack.current) {
-      const triggers = { review: reviewTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger };
+    if (!releasePage && !planning && !repositoryProject && !marketProject && focusAfterBack.current) {
+      const triggers = { review: reviewTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger, market: marketTrigger };
       triggers[focusAfterBack.current].current?.focus();
       focusAfterBack.current = undefined;
     }
-  }, [releasePage, planning, repositoryProject]);
+  }, [releasePage, planning, repositoryProject, marketProject]);
   const expire = useExpireEffectiveCredential();
   const history = useTableHistory<string, Labels>(
     pipelinesSlot, true, JSON.stringify([tenant, sessionId, subjectId, routes.devops, version]));
@@ -116,6 +120,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     setDistribution(undefined);
     setPlanning(undefined);
     showRepositories(undefined);
+    showMarket(undefined);
     showPolicy(undefined);
     setReleasePage(undefined);
     setAdding(false);
@@ -279,6 +284,13 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         onPipeline={(pipelineId) => remember({ project, pipelineId })} onBack={() => setDistribution(undefined)} />
     </Suspense>;
   }
+  if (marketProject === project && selected && view !== "environments") {
+    return <Suspense fallback={<Card.Loading label={tasks("loading")} />}>
+      <TaskMarket key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        onExpired={() => { invalidate("denied"); expire(credential); }}
+        onBack={() => { focusAfterBack.current = "market"; showMarket(undefined); }} />
+    </Suspense>;
+  }
   if (repositoryProject === project && selected && view !== "environments") {
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectRepositories key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
@@ -390,6 +402,9 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         <Button ref={repositoriesTrigger} data-action="project-repositories" size="small" variant="secondary"
           disabled={locked} onClick={() => showRepositories(project)}>
           <BookMarked aria-hidden />{repositories("title")}</Button>
+        <Button ref={marketTrigger} data-action="task-market" size="small" variant="secondary"
+          disabled={locked || !selected} onClick={() => showMarket(project)}>
+          <LayoutGrid aria-hidden />{tasks("title")}</Button>
         <Button data-action="project-changes" size="small" variant="secondary" disabled={locked}
           onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
           <GitPullRequest aria-hidden />{changes("title")}</Button>
