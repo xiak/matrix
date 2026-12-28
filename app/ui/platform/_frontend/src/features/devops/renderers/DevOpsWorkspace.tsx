@@ -287,6 +287,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   if (marketProject === project && selected && view !== "environments") {
     return <Suspense fallback={<Card.Loading label={tasks("loading")} />}>
       <TaskMarket key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
         onExpired={() => { invalidate("denied"); expire(credential); }}
         onBack={() => { focusAfterBack.current = "market"; showMarket(undefined); }} />
     </Suspense>;

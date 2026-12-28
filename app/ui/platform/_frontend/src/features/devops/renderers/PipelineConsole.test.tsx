@@ -3511,6 +3511,129 @@ async function visitMarket(replies: (Response | Promise<Response>)[] = []) {
   return f;
 }
 
+
+const sourceGraph = (vetFirst = false) => ({ nodes: [
+  { task: { id: "GO_TEST", version: 1 }, needs: vetFirst ? ["GO_VET"] : [] },
+  { task: { id: "GO_VET", version: 1 }, needs: [] }
+] });
+const sourcePlan = (vetFirst = false) => ({
+  scope: { tenantId: "tenant" }, projectId: "sales", toolchainImageDigest: digest, limits: sourceTask.limits, planDigest: digest,
+  graph: sourceGraph(vetFirst), waves: vetFirst ? [["GO_VET"], ["GO_TEST"]] : [["GO_TEST", "GO_VET"]]
+});
+function sourcePipeline(resourceVersion: number, graph = false) {
+  return {
+    ...projectRecord(), kind: "Pipeline", projectId: "sales",
+    metadata: { ...projectRecord().metadata, id: "dispatch", name: "Dispatch", resourceVersion },
+    activeRevision: { id: "pipeline-revision-" + "c".repeat(48), revision: 2, contentDigest: digest },
+    draft: {
+      spec: { repositoryBindingId: "bound", triggerPolicy: "CHANGE", dependencyEgress: "NONE", reporterPolicy: "CHANGE_CHECK_V1",
+        verificationProfile: graph ? "GO_1_26_OFFLINE_DAG_V1" : "GO_1_26_OFFLINE_V1",
+        verificationGraph: graph ? sourceGraph() : undefined },
+      contentDigest: graph ? "sha256:" + "b".repeat(64) : digest
+    }
+  };
+}
+
+it("edits graph dependencies both ways without Git or a pipeline and previews only on request", async () => {
+  const f = await visitMarket([Response.json(sourcePlan(true)), refused()]);
+  fireEvent.click(projectAction("verification-graph"));
+  const editor = document.querySelector<HTMLTextAreaElement>('[name="graph-text"]')!;
+  expect(projectAction("save-graph")).toBeNull();
+  fireEvent.click(document.querySelector('[data-graph-order="testFirst"]')!);
+  expect(editor.value).toBe("GO_TEST@1\nGO_VET@1 <- GO_TEST");
+  for (const text of ["GO_TEST@1", "GO_TEST@1\nGO_TEST@1", "GO_TEST@2\nGO_VET@1",
+    "GO_VET@1\nGO_TEST@1 <- GO_TEST", "GO_TEST@1 <- GO_VET\nGO_VET@1 <- GO_TEST"]) {
+    fireEvent.change(editor, { target: { value: text } });
+    expect(projectAction("preview-graph").disabled).toBe(true);
+    expect(document.querySelector("[data-graph-layout]")).toBeNull();
+  }
+  fireEvent.change(editor, { target: { value: "GO_VET@1\nGO_TEST@1<-GO_VET" } });
+  expect(document.querySelector('[data-graph-wave="1"] [data-graph-task="GO_VET"]')).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(document.querySelector("[data-graph-plan=ready]")).toBeTruthy());
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/sales/verification-plan");
+  expect(f.mock.calls[3]![1].method).toBe("POST");
+  expect(f.mock.calls[3]![1].headers).not.toHaveProperty("Idempotency-Key");
+  expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual(sourceGraph(true));
+  fireEvent.click(document.querySelector('[data-graph-order="parallel"]')!);
+  expect(document.querySelector("[data-graph-plan]")).toBeNull();
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(document.querySelector("[data-graph-error=denied]")).toBeTruthy());
+  expect(document.querySelector("[data-graph-layout]")).toBeNull();
+  fireEvent.click(projectAction("back"));
+  expect(document.activeElement).toBe(projectAction("verification-graph"));
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("rejects previews whose project, ordering, tasks or toolchain differ from the local graph", async () => {
+  const f = await visitMarket([{ projectId: "other" }, { scope: { tenantId: "other" } }, { waves: sourcePlan(true).waves },
+    { graph: sourceGraph(true) }, { toolchainImageDigest: "sha256:" + "d".repeat(64) },
+    { limits: { ...sourceTask.limits, cpuMillis: 9999 } }].map(changes => Response.json({ ...sourcePlan(), ...changes })));
+  fireEvent.click(projectAction("verification-graph"));
+  for (let i = 0; i < 6; i++) {
+    fireEvent.click(projectAction("preview-graph"));
+    await screen.findByRole("alert");
+    expect(document.querySelector("[data-graph-plan]")).toBeNull();
+  }
+  expect(f).toHaveBeenCalledTimes(9);
+});
+
+async function editSourceGraph(...replies: Response[]) {
+  const f = await openByIdPrompt([Response.json(projectRecord()),
+    page([{ id: "dispatch", name: "Dispatch", projectId: "sales" }]), catalogPage(),
+    Response.json(sourcePipeline(3)), Response.json(sourcePlan()), ...replies]);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!);
+  await waitFor(() => expect(document.querySelector('[data-directory="pipelines"][data-state="ready"]')).toBeTruthy());
+  fireEvent.click(projectAction("task-market"));
+  await waitFor(() => expect(taskCount()).toBe(5));
+  fireEvent.click(projectAction("verification-graph"));
+  fireEvent.change(document.querySelector('[name="graph-pipeline"]')!, { target: { value: "dispatch" } });
+  await waitFor(() => expect(document.querySelector('[data-graph-version="3"]')).toBeTruthy());
+  expect(projectAction("save-graph").disabled).toBe(true);
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(projectAction("save-graph").disabled).toBe(false));
+  fireEvent.click(projectAction("save-graph"));
+  expect(f).toHaveBeenCalledTimes(6);
+  fireEvent.click(document.querySelector('[data-confirm="save-graph"]')!);
+  return f;
+}
+
+it("confirms a draft update and fixed-flow restore with exact versions and readbacks, without activating", async () => {
+  const f = await editSourceGraph(...[4,4,5,5].map(n => Response.json(sourcePipeline(n, n === 4))));
+  await waitFor(() => expect(document.querySelector('[data-graph-saved="4"]')).toBeTruthy());
+  expect(projectAction("save-graph").disabled).toBe(true);
+  fireEvent.click(projectAction("restore-fixed"));
+  expect(f).toHaveBeenCalledTimes(8);
+  fireEvent.click(document.querySelector('[data-confirm="restore-fixed"]')!);
+  await waitFor(() => expect(document.querySelector('[data-graph-saved="5"]')).toBeTruthy());
+  expect(projectAction("restore-fixed")).toBeNull();
+  expect(document.querySelector("[data-graph-plan]")).toBeNull();
+  for (const [index, version] of [[6, 3], [8, 4]] as const) {
+    const [url, options] = f.mock.calls[index]!;
+    expect(url).toBe(installedRoutes.devops + "pipelines/dispatch/draft");
+    expect(options.method).toBe("PUT");
+    expect(options.headers).toMatchObject({ "If-Match": '"' + version + '"', "Idempotency-Key": expect.any(String) });
+    expect(JSON.parse(options.body)).toEqual({ draft: sourcePipeline(version + 1, version === 3).draft.spec });
+    expect(f.mock.calls[index + 1]![0]).toBe(installedRoutes.devops + "pipelines/dispatch");
+  }
+  expect(f).toHaveBeenCalledTimes(10);
+});
+
+it.each([403,409,412,503,200])("withdraws draft and plan after write uncertainty or stale readback %i", async status => {
+  const reply = sourcePipeline(4, true);
+  const f = await editSourceGraph(...(status === 200 ? [Response.json(reply), Response.json({
+    ...reply, activeRevision: { ...reply.activeRevision, revision: 3 }
+  })] : [refused(status)]));
+  const failure = status === 503 ? "uncertain" : status === 403 ? "denied" : "changed";
+  await waitFor(() => expect(document.querySelector("[data-graph-error=" + failure + "]")).toBeTruthy());
+  expect(document.querySelector("[data-graph-saved],[data-graph-version],[data-graph-plan]")).toBeNull();
+  expect(f.mock.calls.filter(([, init]) => init.method === "PUT")).toHaveLength(1);
+  expect(f).toHaveBeenCalledTimes(status === 200 ? 8 : 7);
+});
+
 it("browses only registered task versions on demand by exact project, with local input filters and focus return", async () => {
   const f = await visitMarket();
   const filter = document.querySelector('select[name="task-input"]')!;
