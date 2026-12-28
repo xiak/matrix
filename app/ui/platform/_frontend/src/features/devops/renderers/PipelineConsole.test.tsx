@@ -419,6 +419,19 @@ async function enterSetup() {
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /选择仓库|Use repository/ }));
 }
+it("returns focus to the originating action after cancelling a pipeline or pool draft", () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  render(view());
+  for (const name of [/创建流水线|Create pipeline/, /管理执行器池|Manage executor pool/]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name }));
+    fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name }));
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("rejects an executor advertised outside the effective tenant", async () => {
   const f = vi.fn().mockResolvedValueOnce(Response.json([{ ...slot, profile: { ...slot.profile, scope: { tenantId: "another" } } }]));
   vi.stubGlobal("fetch", f);

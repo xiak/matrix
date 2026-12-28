@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, RefreshCw } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, Card, FormField, LoadingNotice, Typography } from "@ui/xiak";
@@ -38,6 +38,15 @@ function Workspace({ view = "overview", restoring, routes, tenant, credential, d
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential, routes);
   const [creating, setCreating] = useState<"create" | "manage">();
+  const createButton = useRef<HTMLButtonElement>(null);
+  const manageButton = useRef<HTMLButtonElement>(null);
+  const openedFrom = useRef<typeof creating>(undefined);
+  useLayoutEffect(() => {
+    if (!creating && openedFrom.current) {
+      (openedFrom.current === "manage" ? manageButton : createButton).current?.focus();
+    }
+    openedFrom.current = creating;
+  }, [creating]);
   const [query, choose] = useState(entry?.pipelineId ?? initialPipeline ?? "");
   function setQuery(pipeline: string) { choose(pipeline); onPipeline?.(pipeline); }
   const [result, setResult] = useState<Timeline>();
@@ -168,11 +177,11 @@ function Workspace({ view = "overview", restoring, routes, tenant, credential, d
         <div><Typography.Title as="h2" level={3}>{t(environments ? "views.environments" : "title")}</Typography.Title>
         <Typography.Text tone="muted">{t(environments ? "environmentHint" : !pipelines.length ? "firstPipeline" : "scope")}</Typography.Text></div>}
       {!creating && <div className={styles.actions}>
-        <Button type="button" size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
+        <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
           onClick={() => { clear(); setCreating("manage"); }}>
           <span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span>
         </Button>
-        {!environments && <Button type="button" size="small" disabled={restoring || !canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
+        {!environments && <Button type="button" ref={createButton} size="small" disabled={restoring || !canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
       </div>}
     </div>
     {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
