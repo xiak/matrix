@@ -21,6 +21,7 @@ const integrationStates = ["CHECKED", "MERGED", "CHECK_INCOMPLETE", "REPLAY", "C
 type IntegrationItem = ChangeReference & Pick<ProjectChange, "repositoryBindingId" | "changeNumber" | "headCommit" | "checkState"> & {
   baseCommit: string; status: typeof integrationStates[number];
   currentHead?: string; currentBase?: string; mergeable?: boolean; mergeCommit?: string;
+  mergeTrial?: { status: "PREPARED"; mergeBase: string; archiveDigest: string } | { status: "CONFLICT" | "UNAVAILABLE" };
 };
 export type AdmissionAction = "SUBMIT" | "APPROVE" | "RETURN" | "CANCEL";
 type AdmissionReceipt = ProjectScope & {
@@ -67,9 +68,21 @@ function checkIntegrationItem(row: IntegrationItem, ref: ChangeReference) {
       typeof row.headCommit !== "string" || !commit.test(row.headCommit) ||
       typeof row.baseCommit !== "string" || !commit.test(row.baseCommit) ||
       !states.includes(row.checkState) || !integrationStates.includes(row.status)) reject();
+  const trial = row.mergeTrial;
+  if (trial !== undefined) {
+    if (!trial) reject();
+    if (trial.status === "PREPARED") {
+      if (Object.keys(trial).length !== 3 || typeof trial.mergeBase !== "string" || !commit.test(trial.mergeBase) ||
+          /^0+$/.test(trial.mergeBase) || trial.mergeBase.length !== row.headCommit.length ||
+          trial.mergeBase.length !== row.baseCommit.length || !digest(trial.archiveDigest) ||
+          row.checkState === "QUEUED" || row.checkState === "FETCHING") reject();
+    } else if ((trial.status !== "CONFLICT" && trial.status !== "UNAVAILABLE") ||
+        Object.keys(trial).length !== 1 || row.checkState !== "FAILED") reject();
+  }
   const live = row.currentHead !== undefined || row.currentBase !== undefined;
   if ((live && (!remoteCommit(row.currentHead) || !remoteCommit(row.currentBase))) ||
       (row.mergeable !== undefined && (!live || typeof row.mergeable !== "boolean"))) reject();
+  if (row.status === "CHECK_INCOMPLETE" && row.checkState === "SUCCEEDED") reject();
   if (row.status === "MERGED") {
     if (row.checkState !== "SUCCEEDED" || !remoteCommit(row.mergeCommit) || live) reject();
   } else if (row.mergeCommit !== undefined) reject();

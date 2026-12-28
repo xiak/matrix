@@ -19,7 +19,9 @@ type VerificationNode struct {
 }
 
 type VerificationGraph struct {
-	Nodes []VerificationNode `json:"nodes"`
+	// Omission retains the original admitted head as the source.
+	MergeCandidate bool               `json:"mergeCandidate,omitempty"`
+	Nodes          []VerificationNode `json:"nodes"`
 }
 
 type VerificationPlan struct {
@@ -80,6 +82,7 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 		nodes[n.Task.ID] = n
 	}
 	plan := VerificationPlan{ToolchainImageDigest: Go126OfflineToolchainImageDigest, Limits: FixedVerificationLimits()}
+	plan.Graph.MergeCandidate = graph.MergeCandidate
 	for _, task := range required {
 		node := nodes[task.ID]
 		node.Needs = slices.Clone(node.Needs)
@@ -120,6 +123,9 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 }
 
 func writeVerificationGraph(digest *contractDigest, graph VerificationGraph) {
+	if graph.MergeCandidate {
+		writeString(digest, "merge-candidate-v1")
+	}
 	writeUint64(digest, uint64(len(graph.Nodes)))
 	for _, n := range graph.Nodes {
 		writeString(digest, n.Task.ID)

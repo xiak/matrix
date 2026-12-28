@@ -183,6 +183,9 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 			b.ProjectID != r.ProjectID || b.Metadata.ID != r.Input.RepositoryBindingID || c.Metadata.ID != b.Spec.SourceConnectionID {
 			return nil, domain.ErrPublicationDenied
 		}
+		if r.MergeTrial != nil {
+			v.Trial = *r.MergeTrial
+		}
 		v.Change = domain.RequirementChange{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}
 		if v.Change != links[len(out)] {
 			return nil, domain.ErrRequirementConflict

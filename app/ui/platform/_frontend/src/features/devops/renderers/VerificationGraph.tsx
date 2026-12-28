@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, CheckCheck, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, ContentPage, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, ContentPage, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
@@ -86,6 +86,8 @@ type EditorProps = Omit<Props, "project" | "pipelines" | "onBack"> & {
 function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, saving, busy }: EditorProps) {
   const t = useTranslations("VerificationGraph");
   const [target, update] = useState(initial);
+  const savedTrial = !!target?.draft.spec.verificationGraph?.mergeCandidate;
+  const [trial, setTrial] = useState(savedTrial);
   const [activated, markActivated] = useState(false);
   const [text, setText] = useState(graphText(initial?.order ?? "parallel"));
   const order = parseGraph(text);
@@ -102,9 +104,9 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
   const locked = pending || saving;
   const write = useRef<AbortController | null>(null);
   const field = useId();
-  const canSave = !!(order && plan?.data && target && target.order !== order && !salesClosed);
+  const canSave = !!(order && plan?.data && target && (target.order !== order || savedTrial !== trial) && !salesClosed);
   const canRestore = !!(target?.order && !salesClosed);
-  const canActivate = !!target && !salesClosed && !activated &&
+  const canActivate = !!target && !salesClosed && !activated && savedTrial === trial &&
     (target.order ? order === target.order : text === graphText("parallel") && !request);
   const allowed = { "save-graph": canSave, "restore-fixed": canRestore, "activate-graph": canActivate };
   useEffect(() => () => {
@@ -112,10 +114,11 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     changed(false);
     busy(false);
   }, [busy, changed]);
-  function change(next: string) {
+  function change(next: string, candidate = trial) {
+    setTrial(candidate);
     setText(next);
     submit(undefined);
-    changed(next !== graphText(target?.order ?? "parallel"));
+    changed(candidate !== savedTrial || next !== graphText(target?.order ?? "parallel"));
   }
   async function save() {
     if (!target || !action || write.current || locked || !allowed[action]) return;
@@ -133,9 +136,10 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     try {
       const next = action === "activate-graph"
         ? await activateGraph(context, target, toolchain, signal)
-        : await saveGraph(context, target, action === "save-graph" ? order : undefined, signal);
+        : await saveGraph(context, target, action === "save-graph" ? order : undefined, signal, action === "save-graph" && trial);
       if (signal.aborted) return;
       update(next);
+      setTrial(!!next.draft.spec.verificationGraph?.mergeCandidate);
       markActivated(action === "activate-graph");
       setText(graphText(next.order ?? "parallel"));
       if (!next.order) submit(undefined);
@@ -156,6 +160,7 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     {target ? <div className={styles.line} data-graph-version={target.metadata.resourceVersion}>
       <strong>{t("draft")} v{target.metadata.resourceVersion}</strong>
       <Badge status="info">{t(target.order ?? "fixed")}</Badge>
+      <span>{t(savedTrial ? "trial" : "head")}</span>
       <span>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")}</span>
       {activated ? <span role="status" data-graph-activated={target.activeRevision?.revision}>{t("activated")}</span> :
         target !== initial && <span role="status" data-graph-saved={target.metadata.resourceVersion}>{t("saved")}</span>}
@@ -165,6 +170,11 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       </Button>}
     </div> : <p className={styles.hint}>{t("try")}</p>}
     {target && !target.order && <p className={styles.hint}>{t("fixedHint")}</p>}
+    <div>
+      <Checkbox name="merge-candidate" checked={trial} disabled={locked}
+        onChange={event => change(text, event.currentTarget.checked)}>{t("verifyTrial")}</Checkbox>
+      <p className={styles.hint}>{t(trial ? "trialHint" : "headHint")}</p>
+    </div>
     <div className={styles.line} role="group" aria-label={t("dependency")}>
       {orders.map(item => <Button key={item} variant="secondary" size="small" aria-pressed={order === item}
         data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
@@ -179,7 +189,7 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     </details>
     <div className={styles.line}>
       <Button variant={plan?.data ? "secondary" : "primary"} data-action="preview-graph" disabled={!order || locked}
-        loading={pending} onClick={() => order && submit(() => (signal: AbortSignal) => previewGraph(context, order, toolchain, signal))}>
+        loading={pending} onClick={() => order && submit(() => (signal: AbortSignal) => previewGraph(context, order, toolchain, signal, trial))}>
         {t("preview")}
       </Button>
       {target && !salesClosed && <Button data-action="save-graph" disabled={!canSave || locked} aria-haspopup="dialog"
@@ -192,6 +202,7 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     {plan?.data && <div className={styles.report} data-graph-plan="ready">
       <div className={styles.line} role="status">
         <Badge status="success">{t("compiled")}</Badge>
+        <span data-graph-source={trial ? "TRIAL" : "HEAD"}>{t(trial ? "trial" : "head")}</span>
         <span>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>
       </div>
       <details>
@@ -212,6 +223,9 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       </>}>
       <div className={styles.editor}>
         <strong><bdi>{target.metadata.id}</bdi> · v{target.metadata.resourceVersion}</strong>
+        {action === "save-graph" && target.order === order ?
+          <span>{t(savedTrial ? "trial" : "head")} → {t(trial ? "trial" : "head")}</span> :
+          <span>{t(action !== "restore-fixed" && trial ? "trial" : "head")}</span>}
         {action === "activate-graph" ? <>
           <span>{t("binding")} · <bdi>{target.draft.spec.repositoryBindingId}</bdi></span>
           <span>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")} → v{(target.activeRevision?.revision ?? 0) + 1}</span>
@@ -223,7 +237,8 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
           </details>
           <p>{t("activateHint")}</p>
         </> : <>
-          <span>{t(target.order ?? "fixed")} → {t(action === "save-graph" && order ? order : "fixed")}</span>
+          <span>{t(target.order ?? "fixed")}{(target.order !== order || action === "restore-fixed") &&
+            <> → {t(action === "save-graph" && order ? order : "fixed")}</>}</span>
           <p>{t("confirmHint")}</p>
         </>}
       </div>

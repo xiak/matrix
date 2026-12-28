@@ -38,6 +38,7 @@ type MergeObservation struct {
 // Facts captured together under a tenant transaction. A successful replay
 // can be viewed but cannot supersede an original MR check.
 type IntegrationInput struct {
+	Trial                                        devops.MergeTrial
 	Change                                       RequirementChange
 	Probe                                        MergeProbe
 	Binding                                      devops.ResourceID
@@ -48,6 +49,9 @@ type IntegrationInput struct {
 
 func (v IntegrationInput) Item() IntegrationItem {
 	i := IntegrationItem{RequirementChange: v.Change, Binding: v.Binding, Number: v.Probe.Number, Head: v.Head, Base: v.Base, Check: v.Check}
+	if v.Trial != (devops.MergeTrial{}) {
+		i.Trial = &v.Trial
+	}
 	switch {
 	case v.Replay:
 		i.Status = "REPLAY"
@@ -66,6 +70,7 @@ func (v IntegrationInput) Item() IntegrationItem {
 }
 
 type IntegrationItem struct {
+	Trial *devops.MergeTrial `json:"mergeTrial,omitempty"`
 	RequirementChange
 	Binding     devops.ResourceID       `json:"repositoryBindingId"`
 	Number      uint64                  `json:"changeNumber"`
@@ -250,6 +255,7 @@ func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, las
 		return ErrRequirementConflict
 	}
 	type branch struct {
+		Trial *devops.MergeTrial `json:",omitempty"`
 		RequirementChange
 		Binding                  devops.ResourceID
 		Connection               devops.ResourceID
@@ -261,10 +267,10 @@ func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, las
 	for n, q := range inputs {
 		row := v.Items[n]
 		if q.Change != r.Changes[n] || row.RequirementChange != q.Change || row.Binding != q.Binding ||
-			row.Number != q.Probe.Number || row.Head != q.Head || row.Base != q.Base || row.Check != q.Check {
+			row.Number != q.Probe.Number || row.Head != q.Head || row.Base != q.Base || row.Check != q.Check || !row.Trial.Equal(q.Item().Trial) {
 			return ErrRequirementConflict
 		}
-		branches = append(branches, branch{q.Change, q.Binding, q.Probe.Binding.SourceConnectionID, q.Probe.ConnectionDigest, q.Head, q.Base, q.Probe.Number})
+		branches = append(branches, branch{row.Trial, q.Change, q.Binding, q.Probe.Binding.SourceConnectionID, q.Probe.ConnectionDigest, q.Head, q.Base, q.Probe.Number})
 		switch row.Status {
 		case "CHECKED", "REVIEW_REQUIRED":
 		case "HEAD_CHANGED", "BASE_CHANGED", "CONFIG_CHANGED", "CLOSED":

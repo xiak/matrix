@@ -54,7 +54,7 @@ func (*Adapter) FetchMerge(ctx context.Context, client *http.Client, token []byt
 	}
 	gitRepo, err := fetchReferences(ctx, client, origin, remote, path, token, []gitconfig.RefSpec{
 		gitconfig.RefSpec("+" + branch.String() + ":" + localBaseReference.String()),
-	})
+	}, 1)
 	if err != nil || !referenceMatches(gitRepo, localBaseReference, plumbing.NewHash(expected)) {
 		return domain.ErrPublicationDenied
 	}

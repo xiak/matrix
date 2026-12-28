@@ -72,6 +72,20 @@ func queueTenantChecks(t *testing.T, ctx context.Context, admin *pgx.Conn, runs 
 			t.Fatal("unexpected source or project in competing input")
 		}
 	}
+	if peer.run.MergeTrial != nil {
+		t.Fatal("other tenant received a trial snapshot")
+	}
+	for _, check := range []tenantCheck{first, next} {
+		var digest string
+		if err := admin.QueryRow(ctx, `SELECT archive_digest FROM delivery.source_archives WHERE tenant_id=$1 AND run_id=$2`, check.run.Scope.TenantID, check.run.ID).Scan(&digest); err != nil {
+			t.Fatal(err)
+		}
+		trial := check.run.MergeTrial
+		if trial == nil || trial.Status != "PREPARED" || trial.MergeBase == check.head.BaseCommit || trial.MergeBase != check.head.TrialAncestor || trial.ArchiveDigest != digest {
+			t.Fatal("missing original common base or prepared archive")
+		}
+		t.Logf("trial %.10s + %.10s based on %.10s verified archive %.19s", check.head.HeadCommit, check.head.BaseCommit, trial.MergeBase, digest)
+	}
 	// FETCH finished first for both graph inputs. Rotation must give the
 	// newer sequential check a turn before the second ready graph.
 	return []tenantCheck{first, peer, next}
@@ -178,7 +192,7 @@ func verifyTenantReports(t *testing.T, ctx context.Context, admin *pgx.Conn, run
 		r := check.run
 		rejected := i == 0
 		current := waitSourceProcessReported(t, ctx, runs, r.Scope.TenantID, r.ID, reporter, rejected)
-		if current.Input != r.Input || current.InputDigest != r.InputDigest {
+		if current.Input != r.Input || current.InputDigest != r.InputDigest || !r.MergeTrial.Equal(current.MergeTrial) {
 			t.Fatal("report identity mismatch")
 		}
 		status := assertSourceProcessProviderStatus(t, upstream, check.repo, check.head, current)

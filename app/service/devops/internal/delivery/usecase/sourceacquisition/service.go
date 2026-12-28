@@ -126,6 +126,9 @@ func (service *Service) FetchOnce(ctx context.Context) (Result, error) {
 	if timedOut {
 		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonDeadlineExceeded)
 	}
+	if command.MergeCandidate() && errors.Is(operationErr, sourcearchive.ErrPathConflict) {
+		return service.complete(ctx, result, Completion{Command: command, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable, TrialConflict: true})
+	}
 	if operationErr != nil || !published {
 		reason := devopsv1.PipelineRunReasonSourceUnavailable
 		if errors.Is(operationErr, ErrCommitMismatch) {
@@ -225,6 +228,9 @@ func (service *Service) complete(
 		completion.Reason,
 	); err != nil {
 		return result, err
+	}
+	if !completion.Trial().Equal(updated.MergeTrial) {
+		return result, ErrInvalidReceipt
 	}
 	result.Run = updated
 	return result, nil

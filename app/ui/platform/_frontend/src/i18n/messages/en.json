@@ -838,6 +838,11 @@
     "activated": "Active revision verified",
     "activateTitle": "Activate this check plan?",
     "binding": "Repository binding",
+    "verifyTrial": "Verify a trial merge",
+    "trial": "Trial snapshot",
+    "head": "Source commit",
+    "trialHint": "Check a temporary snapshot of the source and target commits. Different edits to the same file stop the check. Nothing is written to the repository.",
+    "headHint": "Check the source commit of this change alone.",
     "fixedHint": "The saved fixed flow runs tests before vet. You can save the plan below as a new draft.",
     "activateHint": "New changes will use this revision. Existing runs keep their revision. Activation does not start a check or assign an executor.",
     "boundary": "Preview only validates dependencies. Activate the saved draft separately to use it for new changes.",
@@ -1054,6 +1059,13 @@
       "reload": "Reload requirement",
       "noAutoMerge": "Cannot merge automatically.",
       "head": "Checked head",
+      "ancestor": "Common ancestor",
+      "archive": "Trial archive digest",
+      "trial": {
+        "PREPARED": "Trial snapshot prepared",
+        "CONFLICT": "Conflicting file changes",
+        "UNAVAILABLE": "Trial snapshot unavailable"
+      },
       "base": "Checked base",
       "currentHead": "Current head",
       "currentBase": "Current base",
@@ -1066,7 +1078,6 @@
       "item": {
         "CHECKED": "Checks match",
         "MERGED": "Merged",
-        "CHECK_INCOMPLETE": "Check needs attention",
         "REPLAY": "Replayed run",
         "CONFIG_CHANGED": "Configuration changed",
         "HEAD_CHANGED": "Head changed · recheck",

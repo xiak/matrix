@@ -295,6 +295,14 @@ type PipelineRunReplay struct {
 	RequestedBy SubjectRef `json:"requestedBy"`
 }
 
+// MergeTrial identifies the actual code given to VERIFY. PREPARED only
+// confirms acquisition. The run outcome decides whether the checks passed.
+type MergeTrial struct {
+	Status        string `json:"status"`
+	MergeBase     string `json:"mergeBase,omitempty"`
+	ArchiveDigest string `json:"archiveDigest,omitempty"`
+}
+
 type PipelineRun struct {
 	APIVersion  string             `json:"apiVersion"`
 	Kind        string             `json:"kind"`
@@ -305,6 +313,7 @@ type PipelineRun struct {
 	Input       PipelineRunInput   `json:"input"`
 	InputDigest string             `json:"inputDigest"`
 	Replay      *PipelineRunReplay `json:"replay,omitempty"`
+	MergeTrial  *MergeTrial        `json:"mergeTrial,omitempty"`
 	Status      PipelineRunStatus  `json:"status"`
 	CreatedAt   time.Time          `json:"createdAt"`
 	UpdatedAt   time.Time          `json:"updatedAt"`

@@ -1992,6 +1992,7 @@ BEGIN
                     AND r.document#>>'{input,change,number}'=item->>'changeNumber'
                     AND r.document#>>'{input,change,headCommit}'=item->>'headCommit'
                     AND r.document#>>'{input,change,trustedBaseCommit}'=item->>'baseCommit'
+                    AND item->'mergeTrial' IS NOT DISTINCT FROM r.document->'mergeTrial'
                     AND r.state='SUCCEEDED' AND r.replay_of_run_id IS NULL) THEN
                 RAISE EXCEPTION 'invalid integration evidence' USING ERRCODE='42501';
             END IF;
@@ -5122,7 +5123,9 @@ BEGIN
                 'archiveBytes', archive.archive_bytes,
                 'expandedBytes', archive.expanded_bytes,
                 'pathCount', archive.path_count
-           )
+           ) || CASE WHEN run.document ? 'mergeTrial' THEN
+                jsonb_build_object('mergeBase',run.document#>>'{mergeTrial,mergeBase}')
+                ELSE '{}'::jsonb END
       INTO frozen_set, claimed_task_started_at,
            claimed_revision_document,
            claimed_archive_document
@@ -6747,6 +6750,11 @@ BEGIN
         transaction_timestamp(),
         current_updated_at + interval '1 microsecond'
     );
+    -- Fenced source completion checked the only newly writable field.
+    -- All later transitions must preserve it byte for byte.
+    IF current_state='FETCHING' AND submitted_run_document ? 'mergeTrial' THEN
+        current_run_document := current_run_document || jsonb_build_object('mergeTrial',submitted_run_document->'mergeTrial');
+    END IF;
     IF jsonb_typeof(submitted_run_document->'status') IS DISTINCT FROM 'object'
        OR NOT ((submitted_run_document->'status') ?& ARRAY[
             'state', 'stage', 'resourceVersion', 'observedAt'
@@ -7701,6 +7709,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $function$
 DECLARE
+    trial boolean;
     current_input_digest text;
     current_run_document jsonb;
     current_task_stage text;
@@ -7709,14 +7718,15 @@ DECLARE
     current_lease_expires_at timestamptz(6);
     current_fencing_token bigint;
 BEGIN
-    SELECT run.input_digest,
+    SELECT coalesce(revision.document#>'{spec,verificationGraph,mergeCandidate}'='true'::jsonb, false),
+           run.input_digest,
            run.document,
            task.stage,
            task.status,
            task.lease_owner,
            task.lease_expires_at,
            task.fencing_token
-      INTO current_input_digest,
+      INTO trial, current_input_digest,
            current_run_document,
            current_task_stage,
            current_task_status,
@@ -7724,6 +7734,9 @@ BEGIN
            current_lease_expires_at,
            current_fencing_token
       FROM delivery.pipeline_runs AS run
+      JOIN delivery.pipeline_revisions AS revision
+        ON revision.tenant_id = run.tenant_id AND revision.id = run.pipeline_revision_id
+       AND revision.content_digest = run.pipeline_revision_digest
       JOIN delivery.pipeline_run_tasks AS task
         ON task.tenant_id = run.tenant_id
        AND task.run_id = run.id
@@ -7743,6 +7756,27 @@ BEGIN
             MESSAGE = 'source fetch task lease or fencing token is stale';
     END IF;
 
+    -- Only this fenced FETCH can attach trial evidence. The immutable revision
+    -- selects the source mode, never a field supplied by the caller.
+    IF current_run_document ? 'mergeTrial' OR
+       (CASE
+       WHEN trial AND requested_state='VERIFYING' THEN
+            jsonb_typeof(submitted_receipt->'mergeBase') IS DISTINCT FROM 'string'
+            OR (submitted_receipt->>'mergeBase') COLLATE "C" !~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+            OR (submitted_receipt->>'mergeBase') ~ '^0+$'
+            OR length(submitted_receipt->>'mergeBase') <> length(submitted_receipt->>'headCommit')
+            OR length(submitted_receipt->>'mergeBase') <> length(submitted_receipt->>'trustedBaseCommit')
+            OR submitted_run_document->'mergeTrial' IS DISTINCT FROM jsonb_build_object(
+                'status','PREPARED','mergeBase',submitted_receipt->>'mergeBase','archiveDigest',submitted_receipt->>'archiveDigest')
+       WHEN trial AND requested_state='FAILED' THEN
+            submitted_run_document->'mergeTrial' IS DISTINCT FROM '{"status":"UNAVAILABLE"}'::jsonb
+            AND (requested_reason IS DISTINCT FROM 'SOURCE_UNAVAILABLE'
+                 OR submitted_run_document->'mergeTrial' IS DISTINCT FROM '{"status":"CONFLICT"}'::jsonb)
+       ELSE submitted_run_document ? 'mergeTrial' OR coalesce(submitted_receipt ? 'mergeBase',false)
+       END) THEN
+        RAISE EXCEPTION 'invalid source trial evidence' USING ERRCODE='22023';
+    END IF;
+
     IF requested_state = 'VERIFYING' THEN
         IF requested_reason IS NOT NULL
            OR jsonb_typeof(submitted_receipt) IS DISTINCT FROM 'object'
@@ -7752,6 +7786,7 @@ BEGIN
                 'archiveDigest', 'archiveBytes', 'expandedBytes', 'pathCount'
            ])
            OR (submitted_receipt - ARRAY[
+                'mergeBase',
                 'tenantId', 'runId', 'commandId', 'inputDigest',
                 'headCommit', 'trustedBaseCommit', 'mediaType',
                 'archiveDigest', 'archiveBytes', 'expandedBytes', 'pathCount'

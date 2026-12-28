@@ -49,6 +49,11 @@ type Command struct {
 	Event           devopsv1.SourceEvent
 }
 
+func (c Command) MergeCandidate() bool {
+	g := c.Revision.Spec.VerificationGraph
+	return g != nil && g.MergeCandidate
+}
+
 type ArchiveContent = sourcearchive.Content
 
 type ArchiveWriter func(io.Writer) (ArchiveContent, error)
@@ -72,10 +77,11 @@ type ArchiveStore interface {
 }
 
 type Completion struct {
-	Command Command
-	State   devopsv1.PipelineRunState
-	Reason  devopsv1.PipelineRunReason
-	Receipt *sourcearchive.Receipt
+	TrialConflict bool
+	Command       Command
+	State         devopsv1.PipelineRunState
+	Reason        devopsv1.PipelineRunReason
+	Receipt       *sourcearchive.Receipt
 }
 
 type Config struct {
@@ -164,6 +170,9 @@ func ValidateReceipt(command Command, value sourcearchive.Receipt) error {
 		ValidateCommand(command),
 		sourcearchive.ValidateReceipt(value),
 	)
+	if (value.MergeBase != "") != command.MergeCandidate() {
+		return ErrInvalidReceipt
+	}
 	if value.TenantID != command.Lease.TenantID ||
 		value.RunID != command.Lease.Run.ID ||
 		value.CommandID != command.Lease.Intent.CommandID ||
@@ -178,7 +187,25 @@ func ValidateReceipt(command Command, value sourcearchive.Receipt) error {
 	return nil
 }
 
+// Trial records which files were prepared. A prepared snapshot is not a successful check.
+func (c Completion) Trial() *devopsv1.MergeTrial {
+	if !c.Command.MergeCandidate() || c.State == devopsv1.PipelineRunCancelled {
+		return nil
+	}
+	if c.Receipt != nil {
+		return &devopsv1.MergeTrial{Status: "PREPARED", MergeBase: c.Receipt.MergeBase, ArchiveDigest: c.Receipt.ArchiveDigest}
+	}
+	if c.TrialConflict {
+		return &devopsv1.MergeTrial{Status: "CONFLICT"}
+	}
+	return &devopsv1.MergeTrial{Status: "UNAVAILABLE"}
+}
+
 func ValidateCompletion(value Completion) error {
+	if value.TrialConflict && (!value.Command.MergeCandidate() || value.State != devopsv1.PipelineRunFailed || value.Reason != devopsv1.PipelineRunReasonSourceUnavailable) {
+		return errors.New("conflict requires a failed trial fetch")
+	}
+
 	if err := ValidateCommand(value.Command); err != nil {
 		return err
 	}

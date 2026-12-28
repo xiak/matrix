@@ -59,6 +59,10 @@ func (s Service) Prepare(ctx context.Context, pack func(domain.MainlineInput, []
 		BindingDigest: source.Binding.ContentDigest, MergeCommit: a.MergeCommit,
 		SourceDigest: domain.ContentDigest(archive), Toolchain: devops.Go126OfflineToolchainImageDigest,
 	}
+	if t := source.Run.MergeTrial; t != nil && (t.Status != "PREPARED" || t.ArchiveDigest != input.SourceDigest) {
+		clear(archive)
+		return none, ErrSource
+	}
 	id, err := input.CommandID()
 	if err != nil {
 		return none, err
@@ -77,7 +81,7 @@ func (s Service) Prepare(ctx context.Context, pack func(domain.MainlineInput, []
 	// A changed project, revision, instance or default branch invalidates the
 	// approval even when the build finished successfully.
 	current, observed, err := s.approved(ctx)
-	if err != nil || current != a || observed.Run.InputDigest != input.InputDigest {
+	if err != nil || current != a || observed.Run.InputDigest != input.InputDigest || !source.Run.MergeTrial.Equal(observed.Run.MergeTrial) {
 		return none, domain.ErrPublicationDenied
 	}
 	verified, err := s.Fetch(ctx, observed, a.MergeCommit)

@@ -194,8 +194,10 @@ function IntegrationRow({ row }: { row: IntegrationReview["items"][number] }) {
       <span className={styles.changeName}><Icon aria-hidden /><strong title={row.pipelineId}>{row.pipelineId}</strong></span>
       <span className={styles.mr}>MR #{row.changeNumber}</span>
       <span className={styles.finding}>
-        <Badge status={merged ? "success" : row.status === "CHECKED" ? "info" : "warning"}>{t(`item.${row.status}`)}</Badge>
-        {row.status === "CHECK_INCOMPLETE" && <span>{pipeline(row.checkState)}</span>}
+        {row.status === "CHECK_INCOMPLETE"
+          ? <Badge status={row.checkState === "FAILED" ? "danger" : "warning"}>{pipeline(row.checkState)}</Badge>
+          : <Badge status={merged ? "success" : row.status === "CHECKED" ? "info" : "warning"}>{t(`item.${row.status}`)}</Badge>}
+        {row.mergeTrial && <span data-merge-trial={row.mergeTrial.status}>{t(`trial.${row.mergeTrial.status}`)}</span>}
         {row.mergeCommit && <code>{row.mergeCommit.slice(0, 8)}</code>}
         {row.mergeable === false && <span>{t("noAutoMerge")}</span>}
       </span>
@@ -207,6 +209,10 @@ function IntegrationRow({ row }: { row: IntegrationReview["items"][number] }) {
       <dt>{labels("binding")}</dt><dd>{row.repositoryBindingId}</dd>
       <dt>{t("head")}</dt><dd><code>{row.headCommit}</code></dd>
       <dt>{t("base")}</dt><dd><code>{row.baseCommit}</code></dd>
+      {row.mergeTrial?.status === "PREPARED" && <>
+        <dt>{t("ancestor")}</dt><dd><code>{row.mergeTrial.mergeBase}</code></dd>
+        <dt>{t("archive")}</dt><dd><code>{row.mergeTrial.archiveDigest}</code></dd>
+      </>}
       {row.currentHead && <>
         <dt>{t("currentHead")}</dt><dd><code>{row.currentHead}</code></dd>
         <dt>{t("currentBase")}</dt><dd><code>{row.currentBase}</code></dd>

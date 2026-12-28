@@ -48,6 +48,11 @@ func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 		},
 	}
 	ctx := context.Background()
+	s.Run.MergeTrial = &devops.MergeTrial{Status: "PREPARED", MergeBase: s.Run.Input.Change.TrustedBaseCommit, ArchiveDigest: domain.ContentDigest([]byte("other tree"))}
+	if _, err := service.Deliver(ctx); !errors.Is(err, ErrSource) || builds != 0 || writes != 0 {
+		t.Fatal("different tree reached build", err)
+	}
+	s.Run.MergeTrial.ArchiveDigest = domain.ContentDigest([]byte("verified tree"))
 	revoked = true
 	if _, err := service.Deliver(ctx); err == nil || writes != 0 || confirmed != 0 {
 		t.Fatal("revoked grant reached registry", err)

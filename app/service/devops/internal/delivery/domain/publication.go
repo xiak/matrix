@@ -233,7 +233,7 @@ func (q PublicationRequest) Valid(r DeliveryRoute, now time.Time) bool {
 
 func (q PublicationRequest) Artifact() (ArtifactVersion, error) {
 	b, c := q.Built.Change.Build, q.Candidate
-	if b == nil || !b.Valid() {
+	if b == nil || !b.Valid() || c.TrialDigest != "" && b.SourceDigest != c.TrialDigest {
 		return ArtifactVersion{}, ErrPublicationDenied
 	}
 	m := MainlineInput{Destination: q.Challenge.Assignment.Enrollment.Destination, RunID: c.RunID, InputDigest: c.Input,

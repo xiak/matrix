@@ -225,7 +225,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	if delivery {
 		freight = checkoutProgram(freight)
 	}
-	change := provisionSourceProcessChange(t, upstream, repository, freight)
+	change := provisionSourceProcessChange(t, upstream, repository, freight, rotation)
 	fetchCredential := provisionSourceProcessToken(
 		t, upstream, repository.owner, "source-process-fetch", []string{"read:repository", "read:user"},
 	)
@@ -466,7 +466,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 
 	users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
 	if graph {
-		active = activateSourceProcessGraph(t, users, iamEndpoint, apiEndpoint, active, rotation || powerLoss)
+		active = activateSourceProcessGraph(t, users, iamEndpoint, apiEndpoint, active, rotation || powerLoss, rotation)
 	}
 
 	body := sourceProcessWebhookBody(t, provider.URL, repository, change, "opened")
@@ -572,7 +572,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					defer cancel()
 					peer, webhook := configurePeerSource(t, competing, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
 					left := tenantCheck{run: completed, repo: repository, head: change}
-					right := tenantCheck{repo: peer, head: provisionSourceProcessChange(t, upstream, peer, strings.Replace(sourceProcessFreight, "subtotalCents >= 5000", "subtotalCents == 0 || subtotalCents >= 5000", 1))}
+					right := tenantCheck{repo: peer, head: provisionSourceProcessChange(t, upstream, peer, strings.Replace(sourceProcessFreight, "subtotalCents >= 5000", "subtotalCents == 0 || subtotalCents >= 5000", 1), false)}
 					fetcher := start(fetcherBinary, secondFetcherEnvironment)
 					checks := queueTenantChecks(t, competing, admin, runController, fetcher, provider.URL, apiEndpoint, upstream, left, right, webhook)
 					fetcher.stop()
@@ -792,7 +792,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
 			if environment == signedSlotDSN {
 				_, admit := prepareGraphRuns(t, ctx, admin, completed.Scope.TenantID, completed.PipelineID, completed.ID)
-				queued := admit(false)
+				queued := admit(false, false)
 				fetcher := start(fetcherBinary, secondFetcherEnvironment)
 				defer fetcher.stop()
 				checked := waitSourceProcessVerifying(t, ctx, runController, sourceProcessTenantID, queued.ID, fetcher)
@@ -2732,9 +2732,10 @@ type sourceProcessRepository struct {
 }
 
 type sourceProcessChange struct {
-	Number     uint64
-	HeadCommit string
-	BaseCommit string
+	TrialAncestor string
+	Number        uint64
+	HeadCommit    string
+	BaseCommit    string
 }
 
 type sourceProcessToken struct {
@@ -3363,7 +3364,7 @@ func TestCheckoutFreight(t *testing.T) {
 func provisionSourceProcessChange(
 	t *testing.T,
 	upstream *url.URL,
-	repository sourceProcessRepository, freight string,
+	repository sourceProcessRepository, freight string, trial bool,
 ) sourceProcessChange {
 	t.Helper()
 	prefix := "/api/v1/repos/" + repository.FullName
@@ -3430,6 +3431,12 @@ go 1.26.0
 	if !sourceProcessSHA1(base.Commit.ID) {
 		t.Fatal("source process base commit is invalid")
 	}
+	var ancestor string
+	if trial {
+		// Only main provides the rate. Testing the MR head by itself cannot compile.
+		freight = strings.Replace(freight, "return 650", "return standardFreight", 1)
+		ancestor = base.Commit.ID
+	}
 	sourceProcessFixtureRequestAs(
 		t, upstream, repository.owner, http.MethodPost, prefix+"/contents/freight.go",
 		map[string]any{
@@ -3447,6 +3454,15 @@ go 1.26.0
 			"message": "check both sides of the free shipping threshold",
 		}, http.StatusCreated, nil,
 	)
+	if trial {
+		sourceProcessFixtureRequestAs(t, upstream, repository.owner, http.MethodPost, prefix+"/contents/rate.go", map[string]any{
+			"branch": "main", "message": "Set the standard shipping rate", "content": base64.StdEncoding.EncodeToString([]byte("package processgate\nconst standardFreight = 650\n")),
+		}, http.StatusCreated, nil)
+		sourceProcessFixtureRequestAs(t, upstream, repository.owner, http.MethodGet, prefix+"/branches/main", nil, http.StatusOK, &base)
+		if !sourceProcessSHA1(base.Commit.ID) || base.Commit.ID == ancestor {
+			t.Fatal("target did not advance")
+		}
+	}
 	var pull struct {
 		Number int64 `json:"number"`
 		Head   struct {
@@ -3468,7 +3484,8 @@ go 1.26.0
 		t.Fatalf("source process Gitea pull=%#v", pull)
 	}
 	return sourceProcessChange{
-		Number: uint64(pull.Number), HeadCommit: pull.Head.SHA, BaseCommit: pull.Base.SHA,
+		TrialAncestor: ancestor,
+		Number:        uint64(pull.Number), HeadCommit: pull.Head.SHA, BaseCommit: pull.Base.SHA,
 	}
 }
 
@@ -3640,6 +3657,9 @@ func correctFreightThreshold(t *testing.T, upstream *url.URL, repo sourceProcess
 	freight := sourceProcessFreight
 	if delivery {
 		freight = checkoutProgram(freight)
+	}
+	if previous.TrialAncestor != "" {
+		freight = strings.Replace(freight, "return 650", "return standardFreight", 1)
 	}
 	t.Helper()
 	prefix := "/api/v1/repos/" + repo.FullName
@@ -3970,7 +3990,7 @@ func configureSourceProcess(
 
 // Exercise the public draft and activation routes with separate exact
 // privileges. Neither permission survives into the subsequent MR gate.
-func activateSourceProcessGraph(t *testing.T, u sourceProcessUsers, iam, api string, original devopsv1.PipelineActivation, serial bool) devopsv1.PipelineActivation {
+func activateSourceProcessGraph(t *testing.T, u sourceProcessUsers, iam, api string, original devopsv1.PipelineActivation, serial, trial bool) devopsv1.PipelineActivation {
 	t.Helper()
 	line := original.Pipeline
 	path := api + "/v1/pipelines/" + string(line.Metadata.ID)
@@ -3983,7 +4003,7 @@ func activateSourceProcessGraph(t *testing.T, u sourceProcessUsers, iam, api str
 	edit := grant("graph-edit", iamv1.ActionDevOpsPipelineRead, iamv1.ActionDevOpsPipelineUpdate)
 	draft := line.Draft.Spec
 	tasks := devopsv1.SourceTaskVersions()
-	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+	graph := devopsv1.VerificationGraph{MergeCandidate: trial, Nodes: []devopsv1.VerificationNode{
 		{Task: tasks[1], Needs: []string{}}, {Task: tasks[0], Needs: []string{}},
 	}}
 	if serial {

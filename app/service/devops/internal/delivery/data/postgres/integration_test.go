@@ -2867,7 +2867,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			r = ready
 			return ready
 		}
-		assertDurableVerification(t, ctx, admin, repository, buildRepository, checkRepository, secondaryPipelineID, seedSequential)
+		assertDurableVerification(t, ctx, admin, repository, buildRepository, checkRepository, secondaryPipelineID, seedSequential, sourceFetcher)
 		t.Run("integration stage recovery and concurrent decision", func(t *testing.T) {
 			projectID := r.ProjectID
 			editor := authForTenant(r.Scope.TenantID, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
@@ -3009,7 +3009,7 @@ func graphFixtureExec(t *testing.T, ctx context.Context, admin *pgx.Conn, query 
 	}
 }
 
-func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipeline devopsv1.Pipeline, revision devopsv1.PipelineRevision, number uint64, serial bool) (devopsv1.Pipeline, devopsv1.PipelineRevision) {
+func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipeline devopsv1.Pipeline, revision devopsv1.PipelineRevision, number uint64, serial, trial bool) (devopsv1.Pipeline, devopsv1.PipelineRevision) {
 	t.Helper()
 	var err error
 	r := revision
@@ -3019,6 +3019,7 @@ func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipel
 	if serial {
 		graph.Nodes[0].Needs = []string{tasks[1].ID}
 	}
+	graph.MergeCandidate = trial
 	r.Spec.VerificationGraph = &graph
 	r.Spec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
 	r.ContentDigest = devopsv1.PipelineRevisionSpecDigest(r.Spec)
@@ -3037,7 +3038,7 @@ func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipel
 // The scheduling tests start from queued runs with prepared evidence.
 // The process gates exercise activation and admission through the API.
 func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
-	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool) devopsv1.PipelineRun) {
+	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool, bool) devopsv1.PipelineRun) {
 	t.Helper()
 	var pipeline devopsv1.Pipeline
 	var revision devopsv1.PipelineRevision
@@ -3063,17 +3064,17 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 	}
 	sequence := 100
 	configured := map[string]bool{}
-	start := func(serial bool) devopsv1.PipelineRun {
+	start := func(serial, trial bool) devopsv1.PipelineRun {
 		t.Helper()
 		sequence++
-		p, r := seedGraphRevision(t, ctx, admin, pipeline, revision, uint64(sequence), serial)
+		p, r := seedGraphRevision(t, ctx, admin, pipeline, revision, uint64(sequence), serial, trial)
 		run, e := domain.NewPipelineRun(event, p, r)
 		if e != nil {
 			t.Fatal("admit graph", e)
 		}
 		// The process lane starts from a queued run. Only the repository-
 		// only tests synthesize a completed FETCH with no filesystem.
-		if sourceRun == "" {
+		if sourceRun == "" && !trial {
 			for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying} {
 				run, e = domain.AdvancePipelineRun(run, state, "", run.UpdatedAt.Add(time.Microsecond))
 				if e != nil {
@@ -3108,7 +3109,7 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 			tenant, run.ID, run.InputDigest, input.SourceEventID, input.SourceEventDigest, r.PipelineID, r.ProjectID, r.ID, r.ContentDigest,
 			input.RepositoryBindingID, input.RepositoryBindingDigest, run.Status.ResourceVersion, run.CreatedAt, run.UpdatedAt, run,
 			run.Status.State, run.Status.Stage, run.Status.Reason)
-		if sourceRun == "" {
+		if sourceRun == "" && !trial {
 			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.source_archives(tenant_id,run_id,command_id,input_digest,archive_digest,archive_bytes,expanded_bytes,
 			path_count,head_commit,trusted_base_commit,media_type,created_at)
 			VALUES ($1,$2,$3,$4,$5,1024,4096,2,$6,$7,$8,$9)`, tenant, run.ID, string(run.ID)+":fetch:1", run.InputDigest,
@@ -3122,13 +3123,38 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 func assertDurableVerification(
 	t *testing.T, ctx context.Context, admin *pgx.Conn, api *devopspostgres.ControlPlaneRepository,
 	worker *devopspostgres.BuildExecutionRepository, reporter *devopspostgres.CheckReportingRepository,
-	pipelineID devopsv1.ResourceID, seedSequential func() devopsv1.PipelineRun,
+	pipelineID devopsv1.ResourceID, seedSequential func() devopsv1.PipelineRun, fetcher *devopspostgres.SourceAcquisitionRepository,
 ) {
 	t.Helper()
 	const tenant devopsv1.TenantID = "tenant-one"
 	pool, admit := prepareGraphRuns(t, ctx, admin, tenant, pipelineID, "")
 	start := func(serial bool) buildexecution.Command {
-		return claimExpectedBuild(t, ctx, worker, admit(serial).ID, runlifecycle.ClaimExecute)
+		run := admit(serial, serial)
+		if serial {
+			cmd := claimExpectedSourceFetch(t, ctx, fetcher, run.ID)
+			receipt := sourceArchiveReceipt(cmd)
+			complete := sourceacquisition.Completion{Command: cmd, State: devopsv1.PipelineRunVerifying, Receipt: receipt}
+			if _, err := fetcher.Complete(ctx, complete); err == nil {
+				t.Fatal("trial accepted an ordinary MR archive")
+			}
+			receipt.MergeBase = strings.Repeat("c", len(receipt.HeadCommit))
+			ready, err := fetcher.Complete(ctx, complete)
+			if err != nil || !ready.MergeTrial.Equal(complete.Trial()) {
+				t.Fatal("trial fetch completion", err)
+			}
+		}
+		build := claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
+		if serial {
+			if build.Lease.Run.MergeTrial == nil || build.Lease.Run.MergeTrial.MergeBase != build.Archive.MergeBase {
+				t.Fatal("claim lost trial evidence")
+			}
+			forged := build
+			forged.Archive.ArchiveDigest = domain.ContentDigest([]byte("head"))
+			if buildexecution.ValidateCommand(forged) == nil {
+				t.Fatal("trial accepted another archive")
+			}
+		}
+		return build
 	}
 	prefix := devopsv1.PoolRunnerPrefix(tenant)
 	roster := prefix + strings.Repeat("a", 64) + "," + prefix + strings.Repeat("b", 64) + "," + prefix + strings.Repeat("c", 64)
@@ -3241,7 +3267,7 @@ func assertDurableVerification(
 	report := func(c buildexecution.Command, expected devopsbuildv1.Conclusion, test, vet string) {
 		t.Helper()
 		run, e := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunReporting})
-		if e != nil || run.Status.State != devopsv1.PipelineRunReporting {
+		if e != nil || run.Status.State != devopsv1.PipelineRunReporting || !run.MergeTrial.Equal(c.Lease.Run.MergeTrial) {
 			t.Fatal("complete joined verification", e)
 		}
 		command, found, e := reporter.Claim(ctx, "graph-reporter", checkreporting.LeaseDuration)
@@ -3435,6 +3461,14 @@ func assertDurableVerification(
 		t.Fatal("independent failure lost")
 	}
 	report(c, devopsbuildv1.ConclusionFailed, "FAILED", "PASSED")
+	for _, conflict := range []bool{true, false} {
+		cmd := claimExpectedSourceFetch(t, ctx, fetcher, admit(true, true).ID)
+		complete := sourceacquisition.Completion{Command: cmd, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable, TrialConflict: conflict}
+		stopped, err := fetcher.Complete(ctx, complete)
+		if err != nil || stopped.MergeTrial == nil || !stopped.MergeTrial.Equal(complete.Trial()) || (stopped.MergeTrial.Status == "CONFLICT") != conflict {
+			t.Fatal("failed trial lost evidence", err)
+		}
+	}
 	c = start(true)
 	a = turn(c, nil)
 	if len(a.Ready) != 1 || a.Ready[0].Node.Task.ID != "GO_VET" {
@@ -3481,12 +3515,12 @@ func assertDurableVerification(
 	}
 
 	resize(3)
-	firstGraph := admit(false)
+	firstGraph := admit(false, false)
 	fixed := seedSequential()
 	// The second tenant just claimed FETCH. After the first tenant gets
 	// one turn, its backlog must not take the next VERIFY as well.
 	left := claimExpectedBuild(t, ctx, worker, firstGraph.ID, runlifecycle.ClaimExecute)
-	nextGraph := admit(false)
+	nextGraph := admit(false, false)
 	if !nextGraph.UpdatedAt.Before(fixed.UpdatedAt) || fixed.Scope.TenantID == tenant {
 		t.Fatal("expected an older graph competing with a newer sequential run in another tenant")
 	}

@@ -145,6 +145,7 @@ func buildDocument() object {
 			"PipelineRunInput":               openapi31.StructType[devopsv1.PipelineRunInput](),
 			"PipelineRunReplay":              openapi31.StructType[devopsv1.PipelineRunReplay](),
 			"PipelineRunStatus":              openapi31.StructType[devopsv1.PipelineRunStatus](),
+			"MergeTrial":                     openapi31.StructType[devopsv1.MergeTrial](),
 			"PipelineRun":                    openapi31.StructType[devopsv1.PipelineRun](),
 			"PipelineRunLogChunk":            openapi31.StructType[devopsv1.PipelineRunLogChunk](),
 			"PipelineRunLogPage":             openapi31.StructType[devopsv1.PipelineRunLogPage](),
@@ -959,7 +960,7 @@ func deliverySchemas(s object) {
 	closed("DeliveryEnrollment", object{"target": ref("DeliveryTarget"), "destination": ref("DeliveryDestination"), "publicKey": pattern("^[0-9a-f]{64}$")}, "target")
 	closed("MainlineInput", object{"destination": ref("DeliveryDestination"), "runId": run, "inputDigest": digest, "bindingDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest}, "")
 	closed("ArtifactVersion", object{"id": pattern("^artifact-[a-f0-9]{64}$"), "input": ref("MainlineInput"), "manifestDigest": digest}, "")
-	closed("MainlineCandidate", object{"runId": run, "changeNumber": n, "mergeCommit": commit, "headCommit": commit, "baseCommit": commit, "revisionDigest": digest, "inputDigest": digest, "bindingDigest": digest, "pushId": id, "mergeId": id}, "")
+	closed("MainlineCandidate", object{"runId": run, "changeNumber": n, "mergeCommit": commit, "headCommit": commit, "baseCommit": commit, "revisionDigest": digest, "inputDigest": digest, "bindingDigest": digest, "pushId": id, "mergeId": id, "trialDigest": digest}, "trialDigest")
 	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": object{"type": "string", "enum": reportable}, "artifact": ref("ArtifactVersion"), "inventory": ref("GoInventory"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff", "inventory")
 	transition := s["DeliveryTransition"].(object)
 	transition["if"] = object{"properties": object{"phase": object{"const": "PUBLISHED"}}}
@@ -1187,11 +1188,16 @@ func deliverySchemas(s object) {
 	s["RequirementCursor"] = pattern("^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$")
 	s["RequirementVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
 	objectID := pattern("^([a-f0-9]{40}|[a-f0-9]{64})$")
+	closed("MergeTrial", object{"status": enum("PREPARED", "CONFLICT", "UNAVAILABLE"), "mergeBase": objectID, "archiveDigest": digest}, "mergeBase", "archiveDigest")
+	trial := s["MergeTrial"].(object)
+	trial["if"] = object{"properties": object{"status": object{"const": "PREPARED"}}}
+	trial["then"] = object{"required": []string{"mergeBase", "archiveDigest"}}
+	trial["else"] = object{"properties": object{"mergeBase": false, "archiveDigest": false}}
 	closed("IntegrationItem", object{"pipelineId": id, "runId": run, "inputDigest": digest, "repositoryBindingId": id,
 		"changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "headCommit": objectID, "baseCommit": objectID, "checkState": ref("PipelineRunState"),
 		"status":      enum("MERGED", "MERGE_UNCONFIRMED", "CHECKED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED", "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED"),
-		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit},
-		"currentHead", "currentBase", "mergeable", "mergeCommit")
+		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit, "mergeTrial": ref("MergeTrial")},
+		"currentHead", "currentBase", "mergeable", "mergeCommit", "mergeTrial")
 	closed("IntegrationReview", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "version": ref("RequirementVersion"), "observedAt": stamp,
 		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8), "admission": ref("IntegrationStage")}, "admission")
 	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})

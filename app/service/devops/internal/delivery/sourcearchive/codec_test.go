@@ -13,6 +13,39 @@ import (
 	"time"
 )
 
+func TestTrialMergeKeepsWholeBlobsAndExecutableBit(t *testing.T) {
+	a := File{Path: "old", BlobID: strings.Repeat("1", 40)}
+	b := File{Path: "new", BlobID: strings.Repeat("2", 40)}
+	c := a
+	c.Executable = true
+	d := a
+	d.BlobID = b.BlobID
+	nested := b
+	nested.Path = "old/file"
+	snapshot, err := Merge([]File{a}, nil, []File{b, a})
+	if err != nil || len(snapshot) != 1 || snapshot[0].Path != "new" {
+		t.Fatal("delete/add", err)
+	}
+	for _, tc := range []struct {
+		original, target, head []File
+		want                   error
+	}{
+		{[]File{a}, []File{c}, []File{d}, ErrPathConflict},
+		{[]File{a}, nil, []File{c}, ErrPathConflict},
+		{nil, []File{nested}, []File{a}, ErrPathConflict},
+		{[]File{a}, []File{b}, []File{a, nested}, ErrInvalid},
+		{nil, []File{a, a}, nil, ErrInvalid},
+	} {
+		if _, e := Merge(tc.original, tc.target, tc.head); !errors.Is(e, tc.want) {
+			t.Fatal(e, tc.want)
+		}
+	}
+	got, e := Merge([]File{a}, []File{c}, []File{c})
+	if e != nil || len(got) != 1 || !got[0].Executable {
+		t.Fatal("same edit", e)
+	}
+}
+
 func TestWriteIsDeterministicAndInspectReprovesContent(t *testing.T) {
 	files := []File{
 		testFile("cmd/matrix/main.go", "package main\n", true),

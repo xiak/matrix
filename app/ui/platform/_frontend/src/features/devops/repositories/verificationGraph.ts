@@ -8,7 +8,7 @@ export const orders = ["parallel", "testFirst", "vetFirst"] as const;
 export type Order = typeof orders[number];
 type SourceID = "GO_TEST" | "GO_VET";
 const tasks: SourceID[] = ["GO_TEST", "GO_VET"];
-type Graph = { nodes: { task: { id: SourceID; version: 1 }; needs: SourceID[] }[] };
+type Graph = { mergeCandidate?: true; nodes: { task: { id: SourceID; version: 1 }; needs: SourceID[] }[] };
 type Plan = {
   scope: { tenantId: string }; projectId: string; graph: Graph; waves: SourceID[][];
   toolchainImageDigest: string; planDigest: string; limits: typeof sourceLimits;
@@ -36,8 +36,8 @@ type Activation = {
 export type GraphTarget = Pipeline & { order?: Order };
 export type Context = { tenant: string; project: string; routes: DeliveryRoutes; credential: string };
 
-function graph(order: Order): Graph {
-  return { nodes: tasks.map(id => ({
+function graph(order: Order, trial = false): Graph {
+  return { mergeCandidate: trial ? true : undefined, nodes: tasks.map(id => ({
     task: { id, version: 1 },
     needs: order === "testFirst" && id === "GO_VET" ? ["GO_TEST"] :
       order === "vetFirst" && id === "GO_TEST" ? ["GO_VET"] : []
@@ -64,8 +64,9 @@ const digest = (value: string) => typeof value === "string" && /^sha256:[0-9a-f]
 const id = (value: string) => typeof value === "string" && pipelineID.test(value);
 const valid = (value: number) => Number.isSafeInteger(value) && value > 0;
 function invalid(): never { throw new Error("INVALID_VERIFICATION_GRAPH"); }
-function sameGraph(value: Graph | undefined, order: Order) {
-  return Array.isArray(value?.nodes) && Object.keys(value).length === 1 && value.nodes.length === 2 &&
+function sameGraph(value: Graph | undefined, order: Order, trial = value?.mergeCandidate === true) {
+  return Array.isArray(value?.nodes) && value.mergeCandidate === (trial ? true : undefined) &&
+    Object.keys(value).length === (trial ? 2 : 1) && value.nodes.length === 2 &&
     graph(order).nodes.every(({ task, needs }, i) => {
       const node = value.nodes[i];
       return node?.task?.id === task.id && node.task.version === 1 && Object.keys(node).length === 2 &&
@@ -78,14 +79,14 @@ function headers(context: Context) {
   return { Authorization: "Bearer " + context.credential };
 }
 
-export async function previewGraph(context: Context, order: Order, toolchain: string, signal: AbortSignal) {
+export async function previewGraph(context: Context, order: Order, toolchain: string, signal: AbortSignal, trial = false) {
   const path = context.routes.devops + "projects/" + encodeURIComponent(context.project) + "/verification-plan";
   const { body, status } = await requestJSONResponse<Plan>(path, {
     method: "POST", signal, headers: { ...headers(context), "Content-Type": "application/json" },
-    body: JSON.stringify(graph(order))
+    body: JSON.stringify(graph(order, trial))
   });
   if (status !== 200 || body?.scope?.tenantId !== context.tenant || body.projectId !== context.project ||
-      !sameGraph(body.graph, order) || !digest(body.planDigest) || !digest(toolchain) || body.toolchainImageDigest !== toolchain ||
+      !sameGraph(body.graph, order, trial) || !digest(body.planDigest) || !digest(toolchain) || body.toolchainImageDigest !== toolchain ||
       JSON.stringify(body.waves) !== JSON.stringify(stages(order)) ||
       !matchesSourceLimits(body.limits)) invalid();
   return body;
@@ -117,21 +118,23 @@ export async function readGraph(context: Context, pipeline: string, signal: Abor
   return target(context, pipeline, await requestJSONResponse<Pipeline>(path, { signal, headers: headers(context) }));
 }
 
-function matches(previous: GraphTarget, next: GraphTarget, order?: Order) {
+function matches(previous: GraphTarget, next: GraphTarget, order: Order | undefined, trial: boolean) {
   const a = previous.activeRevision, b = next.activeRevision;
   return next.metadata.resourceVersion === previous.metadata.resourceVersion + 1 &&
     next.draft.spec.repositoryBindingId === previous.draft.spec.repositoryBindingId && next.order === order &&
+    !!next.draft.spec.verificationGraph?.mergeCandidate === trial &&
     previous.draft.contentDigest !== next.draft.contentDigest && a?.id === b?.id &&
     a?.revision === b?.revision && a?.contentDigest === b?.contentDigest;
 }
 
-export async function saveGraph(context: Context, previous: GraphTarget, order: Order | undefined, signal: AbortSignal) {
+export async function saveGraph(context: Context, previous: GraphTarget, order: Order | undefined, signal: AbortSignal, trial = false) {
   const { id: pipeline, resourceVersion } = previous.metadata;
   if (!id(pipeline) || previous.projectId !== context.project || previous.metadata.scope.tenantId !== context.tenant ||
-      previous.order === order || !valid(resourceVersion)) invalid();
+      (!order && trial) || (previous.order === order && !!previous.draft.spec.verificationGraph?.mergeCandidate === trial) ||
+      !valid(resourceVersion)) invalid();
   const draft: Draft = {
     repositoryBindingId: previous.draft.spec.repositoryBindingId, triggerPolicy: "CHANGE", reporterPolicy: "CHANGE_CHECK_V1",
-    dependencyEgress: "NONE", verificationProfile: order ? dag : fixed, verificationGraph: order && graph(order)
+    dependencyEgress: "NONE", verificationProfile: order ? dag : fixed, verificationGraph: order && graph(order, trial)
   };
   const path = context.routes.devops + "pipelines/" + encodeURIComponent(pipeline) + "/draft";
   const saved = target(context, pipeline, await requestJSONResponse<Pipeline>(path, {
@@ -139,9 +142,9 @@ export async function saveGraph(context: Context, previous: GraphTarget, order: 
     headers: { ...headers(context), "Content-Type": "application/json", "Idempotency-Key": requestToken("console-"),
       "If-Match": '"' + resourceVersion + '"' }
   }));
-  if (!matches(previous, saved, order)) throw new HttpProblem(409, "GRAPH_CHANGED");
+  if (!matches(previous, saved, order, trial)) throw new HttpProblem(409, "GRAPH_CHANGED");
   const current = await readGraph(context, pipeline, signal);
-  if (!matches(previous, current, order) || current.draft.contentDigest !== saved.draft.contentDigest) {
+  if (!matches(previous, current, order, trial) || current.draft.contentDigest !== saved.draft.contentDigest) {
     throw new HttpProblem(409, "GRAPH_CHANGED");
   }
   return current;
@@ -151,6 +154,7 @@ function activatedDraft(before: GraphTarget, after: GraphTarget, revision: Activ
   const active = after.activeRevision;
   return after.metadata.resourceVersion === before.metadata.resourceVersion + 1 &&
     after.draft.contentDigest === before.draft.contentDigest && after.order === before.order &&
+    after.draft.spec.verificationGraph?.mergeCandidate === before.draft.spec.verificationGraph?.mergeCandidate &&
     after.draft.spec.repositoryBindingId === before.draft.spec.repositoryBindingId &&
     active?.revision === (before.activeRevision?.revision ?? 0) + 1 &&
     active.id !== before.activeRevision?.id && active.contentDigest !== before.activeRevision?.contentDigest &&
@@ -174,7 +178,7 @@ export async function activateGraph(context: Context, previous: GraphTarget, too
       revision.scope?.tenantId !== context.tenant || revision.projectId !== context.project || revision.pipelineId !== pipeline ||
       spec?.repositoryBindingId !== previous.draft.spec.repositoryBindingId || !digest(spec.repositoryBindingDigest) ||
       spec.verificationProfile !== previous.draft.spec.verificationProfile ||
-      (previous.order ? !sameGraph(spec.verificationGraph, previous.order) : spec.verificationGraph !== undefined) ||
+      (previous.order ? !sameGraph(spec.verificationGraph, previous.order, !!previous.draft.spec.verificationGraph?.mergeCandidate) : spec.verificationGraph !== undefined) ||
       spec.triggerPolicy !== "CHANGE" || spec.reporterPolicy !== "CHANGE_CHECK_V1" || spec.dependencyEgress !== "NONE" ||
       spec.executorProfile !== "MATRIX_NATIVE_ISOLATED_V1" || spec.toolchainImageDigest !== toolchain ||
       !matchesSourceLimits(spec.limits) || !Array.isArray(spec.steps) || spec.steps.length !== tasks.length ||
