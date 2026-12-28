@@ -34,11 +34,11 @@ const inputs = [
     "renderers/ProductMenu.tsx", "renderers/ProductLauncher.module.css",
     "renderers/AccessContent.tsx", "renderers/InstalledServices.tsx",
     "renderers/HeaderTool.module.css",
-    ...["HeaderPopover", "AccountMenu", "ConsoleOverview", "NotificationCenter", "PersonalInbox", "SubscriptionSettings"].flatMap((name) =>
+    ...["HeaderPopover", "AccountMenu", "ConsoleOverview", "NotificationCenter", "NotificationDetails", "PersonalInbox", "SubscriptionSettings"].flatMap((name) =>
       [`renderers/${name}.tsx`, `renderers/${name}.module.css`])
   ].map((file) => `src/features/control-plane/${file}`),
   "src/app/layout.tsx", "src/app/page.tsx", "src/app/providers.tsx", "src/app/error.tsx",
-  "src/app/not-found.tsx", "src/app/not-found.module.css",
+  "src/app/not-found.tsx",
   "src/app/ApplicationLoadRecovery.tsx", "src/app/ApplicationLoadRecovery.module.css",
   "src/app/console/page.tsx", "src/app/console/error.tsx", "src/app/console/access", "src/app/console/audit", "src/app/console/messages"
 ];
