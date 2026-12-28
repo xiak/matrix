@@ -191,7 +191,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
     <span>{t("release")} {health.releaseId}</span>
     <span>{t("observed")} <time dateTime={health.checkedAt}>{timestamp}</time></span>
   </div> : healthRead.error === "denied" ? <Typography.Text tone="muted">{t("statusDenied")}</Typography.Text> : null :
-    productContext && <Typography.Text tone="muted">{productContext}</Typography.Text>;
+    productContext && <Typography.Text className={styles.productContext} tone="muted">{productContext}</Typography.Text>;
   const productTable = <ProductList key={page} page={page} platform={platform} products={products} pending={pending} retry={retry} onReturn={reloadDirectory}
     inventoryDenied={inventoryDenied} inventoryError={inventoryError} inventoryMessage={inventoryMessage} tools={tools} />;
   if (detail) return <>

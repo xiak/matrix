@@ -42,6 +42,9 @@
 @container xiak-directory (max-width: 44rem) {
   .observation { order: 1; flex-basis: 100%; margin-inline-start: 0; }
 }
+@container xiak-directory (max-width: 30rem) {
+  .productContext { order: 1; flex-basis: 100%; padding-inline: var(--xiak-table-edge); }
+}
 .summaryTable, .summaryTable :is(th, td) { min-width: 0; }
 @container xiak-table (width > 35rem) {
   .summaryTable { table-layout: fixed; }

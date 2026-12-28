@@ -40,10 +40,7 @@
 @container xiak-directory (max-width: 30rem) {
   .filterTools { flex: 1 1 auto; flex-wrap: nowrap; --xiak-control-padding-inline: var(--xiak-space-8); }
   .filterTools > button:not(.resetFilters) { flex: 1 1 auto; }
-  .filterTools:has(.resetFilters) {
-    flex-basis: 100%;
-    margin-inline-end: calc(-1 * var(--xiak-table-edge));
-  }
+  .filterTools:has(.resetFilters) { flex-basis: 100%; }
   .filterTools .resetFilters { justify-content: flex-end; padding-inline-end: var(--xiak-spacing-tight); }
 }
 @container xiak-directory (max-width: 22rem) {
