@@ -210,17 +210,26 @@ describe("shared themed controls", () => {
     expect(screen.getByRole("link", { name: "Reader" }).getAttribute("href")).toBe("/policies/reader");
   });
   it("pages a controlled collection and preserves the caller's size change contract", async () => {
-    const user = userEvent.setup(), size = vi.fn();
+    const user = userEvent.setup(), size = vi.fn(), prepare = vi.fn();
     function Pages() {
       const [page, setPage] = useState(1);
-      return <Table.Footer><TablePagination page={page} pages={2} pageSize={10} onPageChange={setPage} onPageSizeChange={size} labels={{ summary: `Page ${page} of 2`, pageSize: "Page size", previous: "Previous page", next: "Next page" }} /></Table.Footer>;
+      return <Table.Footer><TablePagination page={page} pages={2} pageSize={10} pageSizes={[10, 40, 20]}
+        onPageChange={setPage} onPageSizeChange={size} onPageSizeFocus={prepare}
+        labels={{ summary: `Page ${page} of 2`, pageSize: "Page size", previous: "Previous page", next: "Next page" }} /></Table.Footer>;
     }
     render(<Pages />);
     expect((screen.getByRole("button", { name: "Previous page" }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Next page" }));
     expect(screen.getByRole("status").textContent).toBe("Page 2 of 2");
     expect((screen.getByRole("button", { name: "Next page" }) as HTMLButtonElement).disabled).toBe(true);
-    await user.click(screen.getByRole("combobox", { name: "Page size" }));
+    expect(prepare).not.toHaveBeenCalled();
+    const picker = screen.getByRole("combobox", { name: "Page size" });
+    await user.click(picker);
+    expect(prepare).toHaveBeenCalledWith(40);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(picker);
+    expect(size).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowDown}");
     await user.click(screen.getByRole("option", { name: "20" }));
     expect(size).toHaveBeenCalledWith(20);
   });
