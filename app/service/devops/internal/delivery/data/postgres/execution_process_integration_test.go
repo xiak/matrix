@@ -211,6 +211,32 @@ func configureExecutionGateway(t *testing.T, temporary, spoolRoot, workerDSN, ar
 	return
 }
 
+func configureProcessRunner(t *testing.T, temporary, dockerSocket, runnerAddress, runnerReadinessAddress string, pki executionProcessPKI) (runnerEnvironment []string, journalRoot string) {
+	t.Helper()
+	runnerStorage := makeExecutionProcessDirectory(t, temporary, "runner-storage", 0o700)
+	journalRoot = makeExecutionProcessDirectory(t, runnerStorage, "journal", 0o700)
+	workspaceRoot := makeExecutionProcessDirectory(t, runnerStorage, "workspaces", 0o700)
+	credentialRoot := makeExecutionProcessDirectory(t, temporary, "runner-credentials", 0o700)
+
+	writeExecutionProcessFile(t, credentialRoot, "client.crt", pki.runnerCertificate, 0o400)
+	writeExecutionProcessFile(t, credentialRoot, "client.key", pki.runnerKey, 0o400)
+	writeExecutionProcessFile(t, credentialRoot, "server-ca.pem", pki.serverCA, 0o400)
+	chmodExact(t, credentialRoot, 0o500)
+	runnerEnvironment = []string{
+		"MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT=" + journalRoot,
+		"MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT=" + workspaceRoot,
+		"MATRIX_DEVOPS_RUNNER_STORAGE_ROOT=" + runnerStorage,
+		"MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=" + dockerSocket,
+		"MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS=" + runnerReadinessAddress,
+		"MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://" + runnerAddress,
+		"MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=" + executionProcessGatewayName,
+		"MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY=" + executionProcessRunnerIdentity,
+		"MATRIX_DEVOPS_RUNNER_NAMESPACE=" + executionProcessRunnerNamespace,
+		"CREDENTIALS_DIRECTORY=" + credentialRoot,
+	}
+	return
+}
+
 func recoverExecutionProcessRun(
 	t *testing.T,
 	ctx context.Context,
@@ -226,32 +252,12 @@ func recoverExecutionProcessRun(
 ) devopsv1.PipelineRun {
 	t.Helper()
 	spoolRoot := makeExecutionProcessDirectory(t, temporary, "executor-spool", 0o700)
-	runnerStorage := makeExecutionProcessDirectory(t, temporary, "runner-storage", 0o700)
-	journalRoot := makeExecutionProcessDirectory(t, runnerStorage, "journal", 0o700)
-	workspaceRoot := makeExecutionProcessDirectory(t, runnerStorage, "workspaces", 0o700)
-	credentialRoot := makeExecutionProcessDirectory(t, temporary, "runner-credentials", 0o700)
-
 	pki := newExecutionProcessPKI(t)
-	writeExecutionProcessFile(t, credentialRoot, "client.crt", pki.runnerCertificate, 0o400)
-	writeExecutionProcessFile(t, credentialRoot, "client.key", pki.runnerKey, 0o400)
-	writeExecutionProcessFile(t, credentialRoot, "server-ca.pem", pki.serverCA, 0o400)
-	chmodExact(t, credentialRoot, 0o500)
 	gatewayEnvironment, workerEnvironment, adminAddress, runnerAddress, gatewayReadinessAddress, workerReadinessAddress := configureExecutionGateway(t, temporary, spoolRoot, workerDSN, archiveRoot, pki)
 	runnerReadinessAddress := reserveDistinctExecutionProcessAddress(
 		t, adminAddress, runnerAddress, gatewayReadinessAddress, workerReadinessAddress,
 	)
-	runnerEnvironment := []string{
-		"MATRIX_DEVOPS_RUNNER_JOURNAL_ROOT=" + journalRoot,
-		"MATRIX_DEVOPS_RUNNER_WORKSPACE_ROOT=" + workspaceRoot,
-		"MATRIX_DEVOPS_RUNNER_STORAGE_ROOT=" + runnerStorage,
-		"MATRIX_DEVOPS_RUNNER_DOCKER_SOCKET=" + dockerSocket,
-		"MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS=" + runnerReadinessAddress,
-		"MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://" + runnerAddress,
-		"MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=" + executionProcessGatewayName,
-		"MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY=" + executionProcessRunnerIdentity,
-		"MATRIX_DEVOPS_RUNNER_NAMESPACE=" + executionProcessRunnerNamespace,
-		"CREDENTIALS_DIRECTORY=" + credentialRoot,
-	}
+	runnerEnvironment, journalRoot := configureProcessRunner(t, temporary, dockerSocket, runnerAddress, runnerReadinessAddress, pki)
 
 	docker := newExecutionProcessDockerClient(t, dockerSocket)
 	children := make([]*executionProcessChild, 0, 5)
