@@ -305,16 +305,21 @@ func digestState(value stateRecord) string {
 }
 
 func initialStepProgress(request devopsbuildv1.Request) [2]port.RunnerStepProgress {
-	return [2]port.RunnerStepProgress{
-		{Ordinal: request.Steps[0].Ordinal, Kind: request.Steps[0].Kind, Phase: port.RunnerStepPending},
-		{Ordinal: request.Steps[1].Ordinal, Kind: request.Steps[1].Kind, Phase: port.RunnerStepPending},
+	var steps [2]port.RunnerStepProgress
+	for i, step := range request.Steps[:request.Steps.Len()] {
+		steps[i] = port.RunnerStepProgress{Ordinal: step.Ordinal, Kind: step.Kind, Phase: port.RunnerStepPending}
 	}
+	return steps
 }
 
 func validStepProgress(
 	request devopsbuildv1.Request,
 	steps [2]port.RunnerStepProgress) bool {
+	active := request.Steps.Len()
 	for index, step := range steps {
+		if index >= active {
+			return step == (port.RunnerStepProgress{})
+		}
 		if step.Ordinal != request.Steps[index].Ordinal ||
 			step.Kind != request.Steps[index].Kind {
 			return false
@@ -336,17 +341,7 @@ func validStepProgress(
 			return false
 		}
 	}
-	left, right := steps[0].Phase, steps[1].Phase
-	validOrder := (left == port.RunnerStepPending && right == port.RunnerStepPending) ||
-		(left == port.RunnerStepStarted && right == port.RunnerStepPending) ||
-		(left == port.RunnerStepPassed && right == port.RunnerStepPending) ||
-		(left == port.RunnerStepFailed && right == port.RunnerStepPending) ||
-		(left == port.RunnerStepCancelled && right == port.RunnerStepPending) ||
-		(left == port.RunnerStepPassed && right == port.RunnerStepStarted) ||
-		(left == port.RunnerStepPassed && right == port.RunnerStepPassed) ||
-		(left == port.RunnerStepPassed && right == port.RunnerStepFailed) ||
-		(left == port.RunnerStepPassed && right == port.RunnerStepCancelled)
-	if !validOrder {
+	if steps[1].Phase != port.RunnerStepPending && steps[0].Phase != port.RunnerStepPassed {
 		return false
 	}
 	return steps[1].StartedAt.IsZero() ||
@@ -359,14 +354,18 @@ func validStepStart(request devopsbuildv1.Request, value time.Time) bool {
 }
 
 func pendingCancellation(steps [2]port.RunnerStepProgress) bool {
-	return (steps[0].Phase == port.RunnerStepCancelled && steps[1].Phase == port.RunnerStepPending) ||
+	return (steps[0].Phase == port.RunnerStepCancelled && (steps[1].Phase == port.RunnerStepPending || steps[1] == (port.RunnerStepProgress{}))) ||
 		(steps[0].Phase == port.RunnerStepPassed && steps[1].Phase == port.RunnerStepCancelled)
 }
 
 func progressMatchesReceipt(
 	steps [2]port.RunnerStepProgress, receipt devopsbuildv1.Receipt,
 ) bool {
+	active := receipt.Steps.Len()
 	for index, step := range steps {
+		if index >= active {
+			return step == (port.RunnerStepProgress{})
+		}
 		if step.Ordinal != receipt.Steps[index].Ordinal ||
 			step.Kind != receipt.Steps[index].Kind ||
 			stepReceiptConclusion(step.Phase) != receipt.Steps[index].Conclusion {
@@ -434,7 +433,7 @@ func requestStepIndex(
 	request devopsbuildv1.Request,
 	step devopsv1.VerificationStep,
 ) (int, bool) {
-	for index, expected := range request.Steps {
+	for index, expected := range request.Steps[:request.Steps.Len()] {
 		if expected == step {
 			return index, true
 		}

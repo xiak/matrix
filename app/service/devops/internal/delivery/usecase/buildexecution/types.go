@@ -1,5 +1,5 @@
 // Package buildexecution owns the fenced VERIFY workflow that turns one
-// immutable source archive into one normalized BuildExecutor receipt.
+// immutable source archive into verified execution evidence.
 package buildexecution
 
 import (
@@ -181,6 +181,96 @@ func validateGatewayReceipt(request devopsbuildv1.Request, receipt devopsbuildv1
 		return errors.Join(ErrInvalidReceipt, err)
 	}
 	return nil
+}
+
+// NodeExecution is one reserved command with its latest authenticated
+// gateway observation. A missing observation is an uncertain effect, never
+// permission to dispatch again. The gateway owns the runner key and fence.
+type NodeExecution struct {
+	Request     devopsbuildv1.Request
+	Observation *devopsbuildv1.Observation
+}
+
+// NodeDecision is recomputed from one coherent snapshot. The caller must
+// still reserve capacity and commit the join under the run version guard.
+type NodeDecision struct {
+	Ready      []devopsbuildv1.Request
+	Cancel     []devopsbuildv1.Request
+	Conclusion devopsbuildv1.Conclusion
+}
+
+// ReconcileNodes accepts no caller-provided waves or aggregate verdict. It
+// only authorizes a successor whose prerequisites have signed passes.
+func ReconcileNodes(base devopsbuildv1.Request, graph devopsv1.VerificationGraph, reserved []NodeExecution, cancelling bool) (NodeDecision, error) {
+	plan, commands, err := devopsbuildv1.NodeRequests(base, graph)
+	if err != nil || len(reserved) > len(commands) {
+		return NodeDecision{}, ErrInvalidCommand
+	}
+	results := make(map[string]devopsbuildv1.Conclusion, len(reserved))
+	for _, item := range reserved {
+		id := item.Request.Node.Task.ID
+		expected, ok := commands[id]
+		if _, duplicate := results[id]; duplicate || !ok || item.Request != expected {
+			return NodeDecision{}, ErrInvalidCommand
+		}
+		results[id] = ""
+		if item.Observation == nil {
+			continue
+		}
+		if devopsbuildv1.ValidateObservation(expected, *item.Observation) != nil {
+			return NodeDecision{}, ErrInvalidReceipt
+		}
+		switch item.Observation.State {
+		case devopsbuildv1.ExecutionTerminal:
+			results[id] = item.Observation.Receipt.Conclusion
+		case devopsbuildv1.ExecutionCancelled:
+			results[id] = devopsbuildv1.ConclusionCancelled
+		case devopsbuildv1.ExecutionCancellationRequested:
+			cancelling = true
+		}
+		if results[id] == devopsbuildv1.ConclusionCancelled {
+			cancelling = true
+		}
+	}
+	var decision NodeDecision
+	pending, failed := false, false
+	for _, node := range plan.Graph.Nodes {
+		id := node.Task.ID
+		result, started := results[id]
+		ready := true
+		for _, need := range node.Needs {
+			if results[need] != devopsbuildv1.ConclusionPassed {
+				ready = false
+			}
+		}
+		switch {
+		case started && !ready:
+			return NodeDecision{}, ErrInvalidCommand
+		case !started && ready && !cancelling:
+			decision.Ready = append(decision.Ready, commands[id])
+		case started && result == "":
+			pending = true
+			if cancelling {
+				decision.Cancel = append(decision.Cancel, commands[id])
+			}
+		case result == devopsbuildv1.ConclusionFailed:
+			failed = true
+		}
+	}
+	if pending || len(decision.Ready) > 0 {
+		return decision, nil
+	}
+	switch {
+	case cancelling:
+		decision.Conclusion = devopsbuildv1.ConclusionCancelled
+	case failed:
+		decision.Conclusion = devopsbuildv1.ConclusionFailed
+	case len(results) == len(commands):
+		decision.Conclusion = devopsbuildv1.ConclusionPassed
+	default:
+		return NodeDecision{}, ErrInvalidCommand
+	}
+	return decision, nil
 }
 
 func ValidateCompletion(value Completion) error {

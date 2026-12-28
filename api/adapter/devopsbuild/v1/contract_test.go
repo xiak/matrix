@@ -12,6 +12,100 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestNodeCommandBindsCompiledPlanAndSingleResult(t *testing.T) {
+	base := requestFixture([]byte("one snapshot"))
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.Steps = Steps[devopsv1.VerificationStep]{}
+	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("1", 64)
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}},
+	}}
+	if ValidateRequest(base) == nil {
+		t.Fatal("unexpanded graph reached executor")
+	}
+	plan, requests, err := NodeRequests(base, graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	test, vet := requests[tasks[0].ID], requests[tasks[1].ID]
+	left, _ := ExecutionID(test)
+	right, _ := ExecutionID(vet)
+	if left == right || vet.Node.PlanDigest != plan.PlanDigest || test.Node.PlanDigest != plan.PlanDigest ||
+		test.InputDigest != vet.InputDigest || test.SourceArchiveDigest != vet.SourceArchiveDigest {
+		t.Fatal("incorrect node identity")
+	}
+	doc, err := EncodeSubmission(vet)
+	if err != nil || bytes.Count(doc, []byte(`"ordinal"`)) != 1 || bytes.Contains(doc, []byte(tasks[0].ID)) {
+		t.Fatal("unexpected sibling in submission", err)
+	}
+	got, err := DecodeSubmission(doc)
+	if err != nil || got != vet || got.Steps.Len() != 1 || got.Steps[0] != fixedSteps()[1] {
+		t.Fatal("noncanonical vet job", err)
+	}
+	if _, err := DecodeSubmission(bytes.Replace(doc, []byte(`],"limits":`), []byte(`,{}],"limits":`), 1)); err == nil {
+		t.Fatal("zero padded steps were accepted on the wire")
+	}
+	for _, edit := range []func(*Request){
+		func(r *Request) { r.Steps[0] = test.Steps[0] },
+		func(r *Request) { r.Steps[1] = test.Steps[0] },
+		func(r *Request) { r.RunnerSet = "" },
+		func(r *Request) { r.VerificationProfile = devopsv1.VerificationGo126OfflineV1 },
+		func(r *Request) { r.CommandID = test.CommandID },
+		func(r *Request) { r.Node.Task.Version++ },
+		func(r *Request) { r.Node.PlanDigest = "" },
+		func(r *Request) { r.CommandID = base.CommandID },
+	} {
+		bad := vet
+		edit(&bad)
+		if ValidateRequest(bad) == nil {
+			t.Fatal("invalid node admitted", bad)
+		}
+	}
+	graph.Nodes[1].Needs = []string{tasks[0].ID}
+	_, serialRequests, err := NodeRequests(base, graph)
+	serial := serialRequests[tasks[1].ID]
+	if err != nil || serial.Node.PlanDigest == vet.Node.PlanDigest {
+		t.Fatal("changed dependencies did not change plan", err)
+	}
+	graph.Nodes[0].Needs = []string{tasks[1].ID}
+	if _, _, err := NodeRequests(base, graph); err == nil {
+		t.Fatal("cycle was dispatched")
+	}
+	for _, outcome := range []Conclusion{ConclusionPassed, ConclusionFailed, ConclusionCancelled} {
+		receipt := receiptFixture(vet, outcome, StepConclusion(outcome), "")
+		receipt.Node = vet.Node
+		receipt.ExecutorID = base.RunnerSet
+		receipt.ContentDigest = DigestReceipt(receipt)
+		doc, err := EncodeReceipt(vet, receipt)
+		if err != nil || bytes.Count(doc, []byte(`"ordinal"`)) != 1 {
+			t.Fatal("wrong node receipt", err)
+		}
+		if got, err := DecodeReceipt(vet, doc); err != nil || got != receipt {
+			t.Fatal("not reversible", err)
+		}
+		if ValidateReceiptShape(receipt) == nil || ValidateReceipt(test, receipt) == nil || ValidateReceipt(serial, receipt) == nil {
+			t.Fatal("node evidence escaped its scope")
+		}
+		for _, edit := range []func(*Receipt){
+			func(r *Receipt) {
+				r.Steps[1] = StepReceipt{Ordinal: 1, Kind: test.Steps[0].Kind, Conclusion: StepConclusionPassed}
+			},
+			func(r *Receipt) { r.Steps[0].Conclusion = StepConclusionNotRun },
+			func(r *Receipt) { r.Steps[0].Ordinal = 1 },
+			func(r *Receipt) { r.Conclusion = "NOT_RUN"; r.Steps[0].Conclusion = StepConclusionNotRun },
+			func(r *Receipt) { r.Node = Node{} },
+		} {
+			bad := receipt
+			edit(&bad)
+			bad.ContentDigest = DigestReceipt(bad)
+			if ValidateReceipt(vet, bad) == nil {
+				t.Fatal("invalid node evidence accepted")
+			}
+		}
+	}
+}
+
 func TestRequestClosesExecutorAuthority(t *testing.T) {
 	valid := requestFixture([]byte("canonical source archive"))
 	if err := ValidateRequest(valid); err != nil {

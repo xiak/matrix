@@ -362,6 +362,9 @@ func (spool *Spool) Claim(
 			!observedAt.Before(execution.request.DeadlineAt) {
 			continue
 		}
+		if execution.request.Node != (devopsbuildv1.Node{}) && !peer.SupportsNodes {
+			continue
+		}
 		if !devopsv1.PoolAllows(execution.request.RunnerSet, runnerID) {
 			continue
 		}

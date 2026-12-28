@@ -194,17 +194,17 @@ func (service *Service) runStep(
 		state != port.RunnerSandboxFailed {
 		return service.failStep(ctx, session, reference, ErrOutcomeUnknown)
 	}
-	return service.followStep(ctx, session, reference, state)
+	return service.followStep(ctx, session, reference, index, state)
 }
 
 func (service *Service) followStep(
 	ctx context.Context,
 	session *leaseSession,
 	reference port.RunnerStepReference,
+	index int,
 	observed port.RunnerSandboxState,
 ) error {
 	entry := session.current()
-	index := int(reference.Step.Ordinal - 1)
 	deadline := boundedDeadline(
 		entry.Steps[index].StartedAt, entry.Assignment.Request.DeadlineAt,
 	)

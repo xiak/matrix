@@ -259,7 +259,7 @@ func validateLogContent(value string) error {
 }
 
 func requestHasStep(request Request, step devopsv1.VerificationStep) bool {
-	return request.Steps[0] == step || request.Steps[1] == step
+	return step.Ordinal != 0 && (request.Steps[0] == step || request.Steps[1] == step)
 }
 
 func writeLogProgress(destination hash.Hash, value LogProgress) {

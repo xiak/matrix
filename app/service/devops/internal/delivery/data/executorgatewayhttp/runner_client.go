@@ -330,6 +330,9 @@ func (client *RunnerClient) post(
 	request.Header.Set("User-Agent", "matrix-devops-runner/v1")
 	if client.signer != nil {
 		request.Header.Set(runnerProofHeader, runnerProofVersion)
+		if request.URL.Path == runnerClaimsPath {
+			request.Header.Set(runnerNodeHeader, string(devopsv1.VerificationGo126OfflineDAGV1))
+		}
 		if len(signature) > 0 {
 			request.Header.Set(runnerSignatureHeader, base64.RawURLEncoding.EncodeToString(signature))
 		}

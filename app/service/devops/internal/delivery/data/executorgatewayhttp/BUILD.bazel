@@ -44,6 +44,7 @@ go_test(
         "//app/service/devops/internal/delivery/port",
         "//app/service/devops/internal/delivery/runnerlog",
         "//app/service/devops/internal/delivery/sourcearchive",
+        "//app/service/devops/internal/delivery/usecase/buildexecution",
     ] + select({
         "@rules_go//go/platform:android": [
             "//app/service/devops/internal/delivery/data/runnersandboxdocker",
