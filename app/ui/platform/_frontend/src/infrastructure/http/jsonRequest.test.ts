@@ -4,6 +4,32 @@ import { HttpProblem, requestJSON, requestPlatform, subscribePlatformInvalidatio
 afterEach(() => vi.restoreAllMocks());
 
 describe("requestJSON", () => {
+  it("invalidates saved directories on denied prechecks but preserves them for read-only outcomes", async () => {
+    const clear = vi.fn();
+    const stop = subscribePlatformInvalidation(clear);
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      for (const prefix of ["/api/devops/v1/", "/api/platform/devops/v1/"]) {
+        const check = prefix + "projects/shop:checkout/plan-check";
+        clear.mockClear();
+        for (const status of [200, 400, 503]) {
+          fetcher.mockResolvedValueOnce(new Response(null, { status }));
+          await requestPlatform(check, { method: "POST" });
+        }
+        expect(clear).not.toHaveBeenCalled();
+        for (const status of [401, 403]) {
+          fetcher.mockResolvedValueOnce(new Response(null, { status }));
+          await requestPlatform(check, { method: "POST" });
+        }
+        expect(clear).toHaveBeenCalledTimes(2);
+        fetcher.mockResolvedValueOnce(new Response("{}"));
+        await requestPlatform(prefix + "projects/shop:checkout/plan-policy", { method: "POST" });
+        expect(clear).toHaveBeenCalledTimes(3);
+      }
+    } finally { stop(); vi.unstubAllGlobals(); }
+  });
+
   it("invalidates on a command, an uncertain delivery or a denied read, without treating background reads as writes", async () => {
     const clear = vi.fn();
     const stop = subscribePlatformInvalidation(clear);

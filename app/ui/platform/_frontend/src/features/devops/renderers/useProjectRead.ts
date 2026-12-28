@@ -6,7 +6,7 @@ type Result<T> = { data: T; error?: never } | { data?: never; error: Failure };
 
 // A result belongs to exactly one request. The render that changes selection
 // hides the old evidence immediately, even before effect cleanup cancels I/O.
-export function useProjectRead<T>(request: (signal: AbortSignal) => Promise<T>, onExpired: () => void,
+export function useProjectRead<T>(request: ((signal: AbortSignal) => Promise<T>) | undefined, onExpired: () => void,
   accept?: (result: Result<T>) => void, delay = 0, revision = 0) {
   const [response, setResponse] = useState<{ request: typeof request; result: Result<T>; revision: number }>();
   const finish = useEffectEvent((result: Result<T>, source: typeof request, version: number) => {
@@ -16,6 +16,8 @@ export function useProjectRead<T>(request: (signal: AbortSignal) => Promise<T>, 
   });
   const expire = useEffectEvent(onExpired);
   useEffect(() => {
+    if (!request) return;
+    const load = request;
     const controller = new AbortController();
     const { signal } = controller;
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -25,7 +27,7 @@ export function useProjectRead<T>(request: (signal: AbortSignal) => Promise<T>, 
         finish({ error: "unavailable" }, request, revision);
       }, 15000);
       try {
-        const data = await request(signal);
+        const data = await load(signal);
         if (!signal.aborted) finish({ data }, request, revision);
       } catch (error) {
         if (signal.aborted) return;
@@ -38,5 +40,5 @@ export function useProjectRead<T>(request: (signal: AbortSignal) => Promise<T>, 
     const timer = setTimeout(read, delay);
     return () => { clearTimeout(timer); clearTimeout(deadline); controller.abort(); };
   }, [request, delay, revision]);
-  return response?.request === request && response.revision === revision ? response.result : undefined;
+  return request && response?.request === request && response.revision === revision ? response.result : undefined;
 }

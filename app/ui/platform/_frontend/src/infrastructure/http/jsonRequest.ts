@@ -74,6 +74,7 @@ function invalidatesReads(path: string, method: string, status: number) {
   // These are reads carried over POST. In particular, never expire a directory
   // just because the inbox renewed its long poll.
   if (method === "POST" && /:(?:query|watch|touch)$/.test(path.split("?")[0]!)) return false;
+  if (method === "POST" && /^\/api\/(?:platform\/)?devops\/v1\/projects\/[^/]+\/plan-check$/.test(path)) return false;
   return status >= 200 && status < 300 || status >= 500;
 }
 

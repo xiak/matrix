@@ -16,7 +16,7 @@ export function sameLimits(a: PlanLimits, b: PlanLimits) {
 
 const version = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n: number, max: number) => Number.isSafeInteger(n) && n > 0 && n <= max;
-function validLimits(limits: PlanLimits) {
+export function validLimits(limits: PlanLimits) {
   return limits && positive(limits.maxRequirements, 20) && positive(limits.maxWindowMinutes, 1440);
 }
 function reject(): never { throw new Error("INVALID_PLAN_POLICY"); }
