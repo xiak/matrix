@@ -746,7 +746,7 @@
   },
   "ProjectRepositories": {
     "title": "代码仓库",
-    "scope": "重检只核对仓库身份和访问状态，不授予交付权限。",
+    "scope": "重检仓库身份和访问权，不授予交付权限。",
     "closed": "产品已停售，仅可查看上次核验结果。",
     "repository": "仓库路径与连接",
     "connection": "连接",

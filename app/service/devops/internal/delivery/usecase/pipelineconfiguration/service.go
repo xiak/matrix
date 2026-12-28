@@ -97,7 +97,7 @@ scan:
 		}
 		for i, id := range rows {
 			if devopsv1.ValidateID("id", string(id)) != nil || id < lower || i > 0 && id <= rows[i-1] {
-				return empty, ErrPreconditionFailed
+				return empty, errors.New("invalid stored repository binding order")
 			}
 			if i == batch {
 				lower = id
