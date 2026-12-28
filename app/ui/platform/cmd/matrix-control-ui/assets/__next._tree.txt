@@ -6,4 +6,4 @@
 :HL["/_next/static/chunks/224-wdmgual-y.css","style"]
 :HL["/fonts/InterVariable.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
 1:[["children",{"s":"__PAGE__","h":160}]]
-0:{"b":"matrix-9eee54afeb02058749ab","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"matrix-d6a8894cd678aebe974f","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
