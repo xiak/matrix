@@ -6123,7 +6123,7 @@
     "personalOnly": "请退出角色会话后查看个人消息。",
     "groupId": "用户组 ID",
     "unreadLabel": "{title}，{id}，{time}，未读，查看详情",
-    "readLabel": "{title}，{id}，{time}，已读",
+    "readLabel": "{title}，{id}，{time}，已读，查看详情",
     "noMessages": "暂无消息",
     "noUnread": "暂无未读消息",
     "loading": "正在加载消息",

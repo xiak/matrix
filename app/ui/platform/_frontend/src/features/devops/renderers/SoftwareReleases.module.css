@@ -29,7 +29,7 @@
 .bar { gap: .75rem 1rem; justify-content: space-between; }
 .bar > *, .line > * { min-width: 0; max-width: 100%; }
 .line select { width: 14rem; max-width: 100%; }
-.workspace button { min-height: 2rem; }
+.workspace .record button { min-height: 2rem; }
 .labels { gap: .375rem; }
 .tag { flex-wrap: nowrap; color: var(--xiak-color-accent-text); font-weight: var(--xiak-font-weight-medium); }
 .tag bdi { min-width: 0; }
@@ -40,15 +40,15 @@
   color: var(--xiak-color-text-muted);
 }
 .workspace time { font-variant-numeric: tabular-nums; }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-spacing-narrow); min-width: 0; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-space-16); min-width: 0; }
 .toolbar > * { min-width: 0; max-width: 100%; }
-.toolbar select { width: min(20rem, 100%); }
+.toolbar select { width: min(16rem, 100%); }
 .split, .picker button { border-top: var(--xiak-border-subtle); }
 .releases :is(th, td):first-child { width: 48%; }
 .releases td:first-child > button { text-wrap: balance; }
 .releases time { white-space: normal; }
 @container (max-width: 36rem) {
-  .toolbar { padding-inline: var(--xiak-space-8); }
+  .toolbar { padding-inline: var(--xiak-table-edge); }
   .toolbar select { width: 100%; }
   .toolbar .muted { display: none; }
   .releases :is(th, td):first-child { width: auto; }
@@ -105,7 +105,7 @@
   .asset { padding-inline: 0; border-inline: none; border-top: var(--xiak-border-subtle); padding-top: 1rem; }
   .bar > .line:has(select) { width: 100%; }
   .line select { flex: 1 1 8rem; }
-  .workspace button { min-height: 2.25rem; }
+  .workspace .record button { min-height: 2.25rem; }
 }
 @container (max-width: 26rem) {
   .bar { gap: .5rem; }

@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, FormField, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, Card, FormField, LoadingNotice, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
@@ -148,7 +148,7 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
   const environments = view === "environments";
   const slot = result?.executor;
   const showConfig = expanded ?? (!slot?.ready || !result?.flows.length);
-  return <section className={styles.panel} aria-label={t("title")} aria-busy={pending}>
+  return <Card variant="plain" className={styles.panel} aria-label={t("title")} aria-busy={pending}>
     <div className={styles.header}>
       {!creating && view === "overview" && pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending) void load(); }}>
         <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required value={query}
@@ -157,9 +157,9 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
           {pipelines.map((item) =>
             <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </NativeSelect></FormField>
-        <Button variant="secondary" type="submit" disabled={pending || !query} aria-label={result ? t("refresh") : t("open")}
+        <Button variant="secondary" type="submit" loading={pending && !!result && "rotate"} disabled={pending || !query} aria-label={result ? t("refresh") : t("open")}
           title={result ? t("refresh") : t("open")}>
-          <RefreshCw size={15} aria-hidden className={pending ? styles.refreshing : undefined} />
+          <RefreshCw size={15} aria-hidden />
           <span>{result ? t("refresh") : t("open")}</span>
         </Button>
       </form> :
@@ -183,7 +183,7 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
     {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}
       salesClosed={salesClosed} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
       onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
-    {pending && !result && <p role="status">{t("loading")}</p>}
+    {pending && (result ? <LoadingNotice label={t("loading")} /> : <Card.Loading label={t("loading")} />)}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
     {result && <>
       <div className={styles.context}>
@@ -238,7 +238,7 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         </dl>
       </details>)}
     </>}
-  </section>;
+  </Card>;
 }
 
 function DeploymentTargets({ routes, tenant, credential }: Pick<Props, "routes" | "tenant" | "credential">) {
@@ -259,7 +259,7 @@ function DeploymentTargets({ routes, tenant, credential }: Pick<Props, "routes" 
     return () => { clearTimeout(timer); controller.abort(); };
   }, [credential, expire, routes, tenant]);
   if (problem) return <Alert status="warning">{t(problem)}</Alert>;
-  if (!targets) return <p role="status">{t("loadingWorkspace")}</p>;
+  if (!targets) return <Card.Loading label={t("loadingWorkspace")} />;
   if (!targets.length) return <p>{t("noTargets")}</p>;
   return <section aria-label={t("hosting")}>
     {targets.map((item) => <div className={styles.route} key={item.deploymentId + "/" + item.component}>

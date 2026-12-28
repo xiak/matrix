@@ -6123,7 +6123,7 @@
     "personalOnly": "Leave the role session to view your messages.",
     "groupId": "Group ID",
     "unreadLabel": "{title}, {id}, {time}, unread, view details",
-    "readLabel": "{title}, {id}, {time}, read",
+    "readLabel": "{title}, {id}, {time}, read, view details",
     "noMessages": "No messages yet",
     "noUnread": "No unread messages",
     "loading": "Loading messages",

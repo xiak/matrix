@@ -172,13 +172,15 @@ function Releases({ environment, pending, run, refresh }: {
 }) {
   const t = useTranslations("ApplicationCenter");
   const { design, rollout } = environment;
-  const [review, setReview] = useState<Awaited<ReturnType<Client["preview"]>>>();
+  const [selection, setSelection] = useState<{ design: Environment["design"]; review: Awaited<ReturnType<Client["preview"]>> }>();
+  // A fresh observation invalidates a prior confirmation, even at the same revision and timestamp.
+  const review = selection?.design === design ? selection.review : undefined;
   const [restore, setRestore] = useState<Environment["rollout"]>();
   const [impact, setImpact] = useState<RolloutImpact | "loading" | "unavailable" | "changed">();
   const plan = review?.preview ?? rollout;
   const active = rollout && !["SUCCEEDED", "RESTORED", "CANCELLED"].includes(rollout.state);
   function discard() {
-    setReview(undefined);
+    setSelection(undefined);
     setImpact(undefined);
   }
   function inspect() {
@@ -188,7 +190,7 @@ function Releases({ environment, pending, run, refresh }: {
       try {
         setImpact(await client.impact(environment, review));
       } catch (error) {
-        setReview(undefined);
+        setSelection(undefined);
         if (error instanceof HttpProblem && (error.status === 401 || error.status === 403)) throw error;
         setImpact(error instanceof HttpProblem && error.status === 409 ? "changed" : "unavailable");
       }
@@ -205,7 +207,7 @@ function Releases({ environment, pending, run, refresh }: {
           unit: key, revision: String(form.get(key + "/revision") ?? "").trim(),
           version: String(form.get(key + "/version") ?? "").trim(), artifact: String(form.get(key + "/artifact") ?? "").trim()
         })).filter(x => x.revision || x.version || x.artifact);
-        void run(async client => { setReview(await client.preview(design, changes)); });
+        void run(async client => { setSelection({ design, review: await client.preview(design, changes) }); });
       }}>
         {design.nodes.filter(n => n.hosting).map(n => <FormField.Group key={n.key} legend={`${n.key} · ${n.version}`}>
           <FormField label={t("revision")}><Input disabled={pending} name={n.key + "/revision"} /></FormField>

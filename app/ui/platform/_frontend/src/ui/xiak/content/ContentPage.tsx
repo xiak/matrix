@@ -16,7 +16,7 @@ export type PageCommand = ActionMenuItem & { variant?: "primary" | "secondary" |
 type HeaderUtility = ActionMenuItem & { icon: ReactNode };
 export type PageCommandsHandle = { focus(actionId?: string): void };
 type PageSelection = Omit<ComponentPropsWithoutRef<typeof TableActions>, "triggerRef">;
-type PageRefresh = { label: string; refreshing?: boolean } & ({ loading?: boolean; onClick(): void } | { loading: true; onClick?: never });
+type PageRefresh = { action?: string; label: string; refreshing?: boolean } & ({ loading?: boolean; onClick(): void } | { loading: true; onClick?: never });
 type PageHeading = { title: string; back?: BackAction; refresh?: PageRefresh; focus?: boolean; scrollKey?: string };
 type HeadingContribution = PageHeading & { owner: string };
 type HeadingSlot = { target: HTMLDivElement | null; parentLabel?: string; utility?: HeaderUtility; utilityRef: RefObject<HTMLButtonElement | null>; update(value: HeadingContribution): void; remove(owner: string): void };
@@ -60,9 +60,9 @@ function HeadingIdentity({ title, back, focus, headingRef }: Omit<PageHeading, "
   </div>;
 }
 
-function Refresh({ label, loading, refreshing, onClick }: PageRefresh) {
+function Refresh({ action, label, loading, refreshing, onClick }: PageRefresh) {
   const rechecking = useContext(HeaderStateContext)?.rechecking;
-  return <Button className={styles.refresh} iconOnly variant="ghost" size="small" title={label} aria-label={label}
+  return <Button data-action={action} className={styles.refresh} iconOnly variant="ghost" size="small" title={label} aria-label={label}
     preparing={loading && !refreshing && !rechecking} loading={(refreshing || rechecking) && "rotate"} onClick={onClick}><RefreshCw aria-hidden="true" /></Button>;
 }
 
@@ -114,6 +114,7 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey }: Pa
   const hasBack = Boolean(onBack);
   const onBackRef = useRef(onBack);
   const invokeBack = useCallback(() => onBackRef.current?.(), []);
+  const refreshAction = refresh?.action;
   const refreshLabel = refresh?.label;
   const refreshLoading = refresh?.loading ?? false;
   const refreshing = refresh?.refreshing ?? false;
@@ -127,8 +128,8 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey }: Pa
   useLayoutEffect(() => {
     update?.({ owner, title, focus, scrollKey,
       back: hasBack && backLabel ? { action, label: backLabel, parentLabel, disabled: backDisabled, onClick: invokeBack } : undefined,
-      refresh: refreshLabel ? { label: refreshLabel, loading: refreshLoading, refreshing, onClick: invokeRefresh } : undefined });
-  }, [update, owner, title, focus, scrollKey, action, backLabel, parentLabel, backDisabled, hasBack, invokeBack, refreshLabel, refreshLoading, refreshing, invokeRefresh]);
+      refresh: refreshLabel ? { action: refreshAction, label: refreshLabel, loading: refreshLoading, refreshing, onClick: invokeRefresh } : undefined });
+  }, [update, owner, title, focus, scrollKey, action, backLabel, parentLabel, backDisabled, hasBack, invokeBack, refreshAction, refreshLabel, refreshLoading, refreshing, invokeRefresh]);
   useLayoutEffect(() => { if (!update && focus) heading.current?.focus({ preventScroll: true }); }, [update, focus]);
   if (!slot) return <header className={styles.standaloneHeading}><HeadingIdentity title={title} back={back} focus={focus} headingRef={heading} />{actions || refresh ? <div className={styles.headerActions}>{actions}{refresh && <Refresh {...refresh} />}</div> : null}</header>;
   return target && actions ? createPortal(<CommandUtilityContext.Provider value={slot}>{actions}</CommandUtilityContext.Provider>, target) : null;
@@ -226,7 +227,7 @@ function Body({ children, className, inactive = false, pending = false, transiti
   // destination can paint its stable frame immediately; otherwise the last
   // committed content remains visible until destination structure exists.
   return <div className={styles.stage}>
-    <div {...props} ref={viewport} onScroll={(event) => {
+    <div {...props} ref={viewport} data-page-scroll="" onScroll={(event) => {
       if (!transitioning && positions) {
         positions.delete(positionKey!);
         positions.set(positionKey!, event.currentTarget.scrollTop);

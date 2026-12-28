@@ -12,7 +12,6 @@ import { ConsoleLink } from "../routes/ConsoleNavigation";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
 import { ConsoleHeaderContent } from "./ConsoleHeaderBar";
 import type { FrameLink } from "./ConsoleFrame";
-import { PersonalNotificationCenter } from "./NotificationCenter";
 import { ProductMenu } from "./ProductMenu";
 import styles from "./ConsoleHeader.module.css";
 

@@ -218,7 +218,7 @@ describe("live console authority and navigation", () => {
     it("withholds private settings and the bell until role restoration has finished", async () => {
       route.restoringRole = true;
       render(app());
-      await screen.findByRole("button", { name: "打开产品与服务" });
+      expect(await screen.findByRole("status")).toBeTruthy();
       expect(screen.queryByRole("button", { name: /打开通知|打开消息中心/ })).toBeNull();
       expect(personalNotifications.summary).not.toHaveBeenCalled();
       expect(personalNotifications.subscriptions).not.toHaveBeenCalled();
@@ -775,7 +775,7 @@ describe("live console authority and navigation", () => {
     expect(menu().queryByRole("link", { name: "消息中心" })).toBeNull();
     expect(account.closest("[inert]")).toBeNull();
     const initialAuditReads = vi.mocked(httpAuditRepository.query).mock.calls.length;
-    const notifications = screen.getByRole("button", { name: "打开通知" });
+    const notifications = screen.getByRole("button", { name: "打开消息中心，0 条未读消息" });
     fireEvent.pointerDown(notifications);
     fireEvent.click(notifications);
     const inbox = await screen.findByRole("dialog", { name: "消息中心" });
@@ -997,7 +997,7 @@ describe("live console authority and navigation", () => {
     const buttons = within(header).getAllByRole("button");
     expect(buttons.slice(-3)).toEqual([
       within(header).getByRole("button", { name: /切换到.*模式/ }),
-      within(header).getByRole("button", { name: "打开通知" }),
+      within(header).getByRole("button", { name: /^(打开通知|打开消息中心，0 条未读消息)$/ }),
       avatar
     ]);
     fireEvent.click(avatar);

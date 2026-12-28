@@ -76,12 +76,9 @@ export default function SoftwareReleases(props: Props) {
       back={{ action: "back", label: t(!list ? "heading" : props.source ? "changes" : "back"),
         parentLabel: !list ? t("heading") : props.source ? t("changes") : "DevOps", disabled: busy,
         onClick: () => list ? onBack() : select(undefined) }}
-      actions={pipeline && list && <>
-        {!denied && !salesClosed && <Button data-action="new-release" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => pick(true)}>
-          <Plus aria-hidden />{t("create")}</Button>}
-        <Button data-action="refresh-releases" iconOnly size="small" variant="ghost" aria-label={t("refresh")} title={t("refresh")}
-          onClick={() => { deny(false); refresh(revision + 1); }}><RefreshCw aria-hidden /></Button>
-      </>} />
+      refresh={pipeline && list ? { action: "refresh-releases", label: t("refresh"), onClick: () => { deny(false); refresh(revision + 1); } } : undefined}
+      actions={pipeline && list && !denied && !salesClosed && <Button data-action="new-release" size="small" aria-haspopup="dialog" onClick={() => pick(true)}>
+        <Plus aria-hidden /><span>{t("create")}</span></Button>} />
     {pipeline && !list && <div className={styles.line}><strong>{project.name}</strong>
       <span className={styles.muted}>{t("pipeline")} · {pipeline.id}</span></div>}
     {list && <div className={styles.toolbar}>

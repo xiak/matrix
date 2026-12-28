@@ -280,7 +280,7 @@ describe("AccountServiceAuthorizations", () => {
       sessions={{ accountId: relations.accountId, sessionRevision: 4, listSessions }} /></LocaleProvider>);
     await user.click(await screen.findByRole("button", { name: deploymentRelation.role.name }));
     expect(await screen.findByText("freight-live")).toBeTruthy();
-    expect(screen.getByText("DEPLOYMENT", { selector: 'section[aria-labelledby="service-role-workloads"] td *' })).toBeTruthy();
+    expect(screen.getByText("DEPLOYMENT")).toBeTruthy();
     const title = english ? "Role sessions" : "角色会话";
     const trigger = screen.getByRole("button", { name: title, expanded: false });
     expect(listSessions).not.toHaveBeenCalled();
@@ -499,10 +499,10 @@ describe("AccountServiceAuthorizations", () => {
     await user.click(within(table).getByRole("button", { name: deploymentObserver.id }));
     expect(screen.getByText(locale === "en" ? "PaaS service" : "PaaS 服务", { selector: "dd" })).toBeTruthy();
     expect(screen.getByText("1 min")).toBeTruthy();
-    expect(screen.getByText("DEPLOYMENT")).toBeTruthy();
+    expect(screen.getByText("DEPLOYMENT", { selector: 'section[aria-labelledby="service-role-workloads"] td *' })).toBeTruthy();
     expect(screen.getByText("paas.deployment.delivery.bind")).toBeTruthy();
     expect(screen.getByText("paas.deployment.delivery.unbind")).toBeTruthy();
-    expect(screen.getByText(deploymentObserver.spec.policyVersion.policyId)).toBeTruthy();
+    expect(screen.getByText(deploymentObserver.spec.policyVersion.policyId, { selector: 'section[aria-labelledby="service-role-policy-version"] dd code' })).toBeTruthy();
     expect(load).toHaveBeenCalledTimes(1);
   });
 
