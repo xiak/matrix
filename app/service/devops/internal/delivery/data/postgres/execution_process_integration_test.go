@@ -1029,6 +1029,56 @@ func waitExecutionProcessContainerRunning(
 	}
 }
 
+// A successful whole-run result alone cannot prove that each node had
+// its own isolated command. Inspect the actual effects while they run.
+func (docker *executionProcessDockerClient) waitGraphSandboxes(t *testing.T, ctx context.Context, runner *executionProcessChild) {
+	t.Helper()
+	commands := map[string]string{"1": "go test -mod=vendor -count=1 ./...", "2": "go vet -mod=vendor ./..."}
+	observed := map[string]bool{}
+	effects := map[string]bool{}
+	for len(commands) > 0 {
+		if exited, err := runner.poll(); exited {
+			t.Fatal("runner stopped before both isolated commands ran", err)
+		}
+		for _, c := range docker.gateContainers(t) {
+			if c.State != "running" || observed[c.ID] {
+				continue
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://matrix-docker/v1.46/containers/"+c.ID+"/json", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := docker.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state struct {
+				Config struct {
+					Cmd    []string
+					Labels map[string]string
+				}
+				HostConfig struct {
+					Runtime, NetworkMode string
+					ReadonlyRootfs       bool
+				}
+			}
+			err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&state)
+			res.Body.Close()
+			effect, ordinal := state.Config.Labels["com.xiak.matrix.devops.effect"], state.Config.Labels["com.xiak.matrix.devops.step"]
+			if err != nil || res.StatusCode != 200 || state.HostConfig.Runtime != "runsc" || state.HostConfig.NetworkMode != "none" || !state.HostConfig.ReadonlyRootfs ||
+				effect == "" || effects[effect] || commands[ordinal] == "" || strings.Join(state.Config.Cmd, " ") != commands[ordinal] {
+				t.Fatal("unexpected or duplicate graph sandbox", res.StatusCode, err)
+			}
+			t.Logf("observed %.12s runsc, no network, read-only root: %s", c.ID, commands[ordinal])
+			observed[c.ID], effects[effect] = true, true
+			delete(commands, ordinal)
+		}
+		if len(commands) > 0 {
+			waitExecutionProcessPoll(t, ctx)
+		}
+	}
+}
+
 func (docker *executionProcessDockerClient) removeExecutionProcessContainers(t *testing.T) {
 	t.Helper()
 	containers := append(docker.gateContainers(t), docker.probeContainers(t)...)

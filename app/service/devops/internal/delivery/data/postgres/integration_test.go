@@ -2782,6 +2782,31 @@ func graphFixtureExec(t *testing.T, ctx context.Context, admin *pgx.Conn, query 
 	}
 }
 
+func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipeline devopsv1.Pipeline, revision devopsv1.PipelineRevision, number uint64, serial bool) (devopsv1.Pipeline, devopsv1.PipelineRevision) {
+	t.Helper()
+	var err error
+	r := revision
+	r.Revision = number
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}}}}
+	if serial {
+		graph.Nodes[0].Needs = []string{tasks[1].ID}
+	}
+	r.Spec.VerificationGraph = &graph
+	r.Spec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	r.ContentDigest = devopsv1.PipelineRevisionSpecDigest(r.Spec)
+	r.ID, err = devopsv1.PipelineRevisionID(r.Scope, r.PipelineID, r.Revision, r.ContentDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pipeline
+	p.ActiveRevision = &devopsv1.PipelineRevisionReference{ID: r.ID, Revision: r.Revision, ContentDigest: r.ContentDigest}
+	graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.pipeline_revisions (tenant_id,id,pipeline_id,project_id,repository_binding_id,repository_binding_digest,revision,content_digest,activated_at,document)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, r.Scope.TenantID, r.ID, r.PipelineID, r.ProjectID, r.Spec.RepositoryBindingID, r.Spec.RepositoryBindingDigest, r.Revision, r.ContentDigest, r.ActivatedAt, r)
+
+	return p, r
+}
+
 // Graph activation is still closed. Seed only the immutable revision, run,
 // archive and assignment in the disposable database. Claim, fence, approval,
 // cancellation, pool accounting and join use their deployed roles.
@@ -2815,22 +2840,7 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 	start := func(serial bool) devopsv1.PipelineRun {
 		t.Helper()
 		sequence++
-		r := revision
-		r.Revision = uint64(sequence)
-		tasks := devopsv1.SourceTaskVersions()
-		graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}}}}
-		if serial {
-			graph.Nodes[0].Needs = []string{tasks[1].ID}
-		}
-		r.Spec.VerificationGraph = &graph
-		r.Spec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
-		r.ContentDigest = devopsv1.PipelineRevisionSpecDigest(r.Spec)
-		r.ID, err = devopsv1.PipelineRevisionID(r.Scope, r.PipelineID, r.Revision, r.ContentDigest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := pipeline
-		p.ActiveRevision = &devopsv1.PipelineRevisionReference{ID: r.ID, Revision: r.Revision, ContentDigest: r.ContentDigest}
+		p, r := seedGraphRevision(t, ctx, admin, pipeline, revision, uint64(sequence), serial)
 		run, e := domain.NewPipelineRun(event, p, r)
 		if e != nil {
 			t.Fatal("admit graph", e)
@@ -2845,8 +2855,6 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 				}
 			}
 		}
-		graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.pipeline_revisions (tenant_id,id,pipeline_id,project_id,repository_binding_id,repository_binding_digest,revision,content_digest,activated_at,document)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, tenant, r.ID, r.PipelineID, r.ProjectID, r.Spec.RepositoryBindingID, r.Spec.RepositoryBindingDigest, r.Revision, r.ContentDigest, r.ActivatedAt, r)
 		if !configured[r.ContentDigest] {
 			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.mainline_enrollments(tenant_id,pipeline_id,revision_digest,document,decision_id)
 			SELECT tenant_id,pipeline_id,$4,jsonb_set(document,'{destination,revisionDigest}',to_jsonb($4::text)),decision_id

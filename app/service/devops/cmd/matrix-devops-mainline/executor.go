@@ -148,16 +148,19 @@ func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c cap
 	// Independently verify the actual active source, not just the route
 	// returned by the heartbeat endpoint, before installing a provider hook.
 	var pipeline devops.Pipeline
+	var revision devops.PipelineRevision
 	var binding devops.RepositoryBinding
 	var source devops.SourceConnection
 	if o.exchange(ctx, grant, "pipelines/"+string(a.Pipeline), nil, &pipeline) != nil || devops.ValidatePipeline(pipeline) != nil ||
+		pipeline.Metadata.ID != a.Pipeline || pipeline.ActiveRevision == nil ||
+		o.exchange(ctx, grant, "pipelines/"+string(a.Pipeline)+"/revisions/"+string(pipeline.ActiveRevision.ID), nil, &revision) != nil ||
 		o.exchange(ctx, grant, "repository-bindings/"+string(pipeline.Draft.Spec.RepositoryBindingID), nil, &binding) != nil ||
 		o.exchange(ctx, grant, "source-connections/"+string(p.Binding.SourceConnectionID), nil, &source) != nil {
 		return "", "", mainline.ErrSource
 	}
 	initial := a.Command
 	initial.Expected = 0
-	verified, err := initial.Assign(p, pipeline, binding, source, nil)
+	verified, err := initial.Assign(p, pipeline, revision, binding, source, nil)
 	if err != nil || verified.Enrollment != a.Enrollment {
 		return "", "", domain.ErrPublicationDenied
 	}
