@@ -2744,8 +2744,32 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("concurrent edit was lost or combined")
 		}
 	})
-	t.Run("durable graph reservations and authenticated join", func(t *testing.T) {
-		assertDurableVerification(t, ctx, admin, repository, buildRepository, checkRepository, secondaryPipelineID)
+	t.Run("tenant rotation, durable graph reservations and authenticated join", func(t *testing.T) {
+		seedSequential := func() devopsv1.PipelineRun {
+			t.Helper()
+			// Keep periodic health checks from earlier subtests out of the
+			// source observer while enrolling a second tenant. Do not adjust
+			// either tenant's run queue or worker claim timestamps.
+			if _, err := admin.Exec(ctx, `UPDATE delivery.source_observation_tasks
+				SET available_at=greatest(available_at,transaction_timestamp()+interval '1 hour')`); err != nil {
+				t.Fatal(err)
+			}
+			observers, err := pgxpool.New(ctx, sourceObserverDSN)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer observers.Close()
+			id := admitExecutionRun(t, ctx, usecase, repository, observers, "tenant-two")
+			cmd := claimExpectedSourceFetch(t, ctx, sourceFetcher, id)
+			ready, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
+				Command: cmd, State: devopsv1.PipelineRunVerifying, Receipt: sourceArchiveReceipt(cmd),
+			})
+			if err != nil || ready.Scope.TenantID != "tenant-two" || ready.Status.State != devopsv1.PipelineRunVerifying {
+				t.Fatal("second tenant did not enter verification", err)
+			}
+			return ready
+		}
+		assertDurableVerification(t, ctx, admin, repository, buildRepository, checkRepository, secondaryPipelineID, seedSequential)
 	})
 
 }
@@ -2861,7 +2885,11 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 	return pool, start
 }
 
-func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Conn, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.BuildExecutionRepository, reporter *devopspostgres.CheckReportingRepository, pipelineID devopsv1.ResourceID) {
+func assertDurableVerification(
+	t *testing.T, ctx context.Context, admin *pgx.Conn, api *devopspostgres.ControlPlaneRepository,
+	worker *devopspostgres.BuildExecutionRepository, reporter *devopspostgres.CheckReportingRepository,
+	pipelineID devopsv1.ResourceID, seedSequential func() devopsv1.PipelineRun,
+) {
 	t.Helper()
 	const tenant devopsv1.TenantID = "tenant-one"
 	pool, admit := prepareGraphRuns(t, ctx, admin, tenant, pipelineID, "")
@@ -3218,10 +3246,34 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 		t.Fatal("cancellation produced a report", e)
 	}
 
-	// Each of two DIFFERENT VERIFY leases holds one slot. They contend
-	// for a single remaining slot under the same pool row lock.
 	resize(3)
-	left, right := start(false), start(false)
+	firstGraph := admit(false)
+	fixed := seedSequential()
+	// The second tenant just claimed FETCH. After the first tenant gets
+	// one turn, its backlog must not take the next VERIFY as well.
+	left := claimExpectedBuild(t, ctx, worker, firstGraph.ID, runlifecycle.ClaimExecute)
+	nextGraph := admit(false)
+	if !nextGraph.UpdatedAt.Before(fixed.UpdatedAt) || fixed.Scope.TenantID == tenant {
+		t.Fatal("expected an older graph competing with a newer sequential run in another tenant")
+	}
+	sequential := claimExpectedBuild(t, ctx, worker, fixed.ID, runlifecycle.ClaimExecute)
+	right := claimExpectedBuild(t, ctx, worker, nextGraph.ID, runlifecycle.ClaimExecute)
+	if left.Lease.TenantID != tenant || sequential.Lease.TenantID != fixed.Scope.TenantID || right.Lease.TenantID != tenant ||
+		sequential.Revision.Spec.VerificationGraph != nil || sequential.Lease.Run.InputDigest != fixed.InputDigest {
+		t.Fatal("mixed tenant rotation changed the run, tenant or verification plan")
+	}
+	if _, err := controller.Get(ctx, runcontrol.GetQuery{Authorization: auth(iamv1.ActionDevOpsRunRead,
+		iamv1.ResourcePipelineRun, fixed.ID), RunID: fixed.ID}); !errors.Is(err, runcontrol.ErrNotFound) {
+		t.Fatal("first tenant read the second tenant's verification", err)
+	}
+	if _, err := worker.Complete(ctx, buildexecution.Completion{Command: sequential, State: devopsv1.PipelineRunReporting,
+		Receipt: buildReceipt(sequential, devopsbuildv1.ConclusionPassed)}); err != nil {
+		t.Fatal("complete second tenant's verification", err)
+	}
+	t.Log("VERIFY rotation: graph tenant, sequential tenant, graph tenant")
+
+	// Each graph already holds one slot. Race for the only remaining
+	// slot in the first tenant's pool.
 	a, b = race(left, right, nil, nil)
 	if len(a.Ready) == 1 {
 		a, b = b, a
@@ -3288,6 +3340,17 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	if complete(right, b.Ready[0]).Joined || !complete(right, released.Ready[0]).Joined {
 		t.Fatal("shared slots lost join")
 	}
+	fixedCheck := claimExpectedCheckReport(t, ctx, reporter, fixed.ID, runlifecycle.ClaimExecute)
+	receipt, err := checkreporting.NewReceipt(fixedCheck, 301)
+	if err != nil || receipt.TenantID != fixed.Scope.TenantID || receipt.InputDigest != fixed.InputDigest {
+		t.Fatal("sequential check was not bound to the second tenant", err)
+	}
+	if _, err := reporter.Complete(ctx, checkreporting.Completion{Command: fixedCheck, State: devopsv1.PipelineRunSucceeded,
+		Reason: devopsv1.PipelineRunReasonCompleted, Receipt: &receipt}); err != nil {
+		t.Fatal("complete second tenant's check", err)
+	}
+	report(left, devopsbuildv1.ConclusionPassed, "PASSED", "PASSED")
+	report(right, devopsbuildv1.ConclusionPassed, "PASSED", "PASSED")
 }
 
 func assertVerificationResult(t *testing.T, timing domain.CheckTiming, outcome, test, vet string) {
@@ -5499,6 +5562,160 @@ func postgresBuildLogBatch(
 		t.Fatal(err)
 	}
 	return batch
+}
+
+func admitExecutionRun(
+	t *testing.T,
+	ctx context.Context,
+	configuration *pipelineconfiguration.Usecase,
+	controlRepository *devopspostgres.ControlPlaneRepository,
+	observerPool *pgxpool.Pool,
+	tenant devopsv1.TenantID,
+) devopsv1.ResourceID {
+	t.Helper()
+	projectID := devopsv1.ResourceID("project-process-gate")
+	connectionID := devopsv1.ResourceID("connection-process-gate")
+	bindingID := devopsv1.ResourceID("binding-process-gate")
+	pipelineID := devopsv1.ResourceID("pipeline-process-gate")
+	if _, err := configuration.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
+		Authorization: authForTenant(tenant, iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
+		Request: devopsv1.CreateDevOpsProjectRequest{
+			ID: projectID, Name: "process-gate-project",
+		},
+		IdempotencyKey: "create-project-process-gate",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := configuration.CreateSourceConnection(
+		ctx,
+		pipelineconfiguration.CreateSourceConnectionCommand{
+			Authorization: authForTenant(
+				tenant, iamv1.ActionDevOpsSourceConnectionCreate,
+				iamv1.ResourceSourceConnection,
+				connectionID,
+			),
+			Request: devopsv1.CreateSourceConnectionRequest{
+				ID: connectionID, Name: "process-gate-source",
+				Spec: devopsv1.SourceConnectionSpec{
+					AdapterID:           "source-adapter-gitea-v1",
+					EndpointOrigin:      "https://gitea.process.example",
+					WebhookSecretRef:    "process-webhook-secret",
+					FetchCredentialRef:  "process-fetch-secret",
+					ReportCredentialRef: "process-report-secret",
+				},
+			},
+			IdempotencyKey: "create-connection-process-gate",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindingRequest := bindingRequest(bindingID, projectID, connectionID, "matrix/process-gate")
+	bindingRequest.Spec.TrustedDefaultBranch = "main"
+	if _, err := configuration.CreateRepositoryBinding(
+		ctx,
+		pipelineconfiguration.CreateRepositoryBindingCommand{
+			Authorization: authForTenant(
+				tenant, iamv1.ActionDevOpsRepositoryBindingCreate,
+				iamv1.ResourceRepositoryBinding,
+				bindingID,
+			),
+			Request: bindingRequest, IdempotencyKey: "create-binding-process-gate",
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	pipeline, err := configuration.CreatePipeline(
+		ctx,
+		pipelineconfiguration.CreatePipelineCommand{
+			Authorization: authForTenant(
+				tenant, iamv1.ActionDevOpsPipelineCreate, iamv1.ResourcePipeline, pipelineID,
+			),
+			Request: devopsv1.CreatePipelineRequest{
+				ID: pipelineID, Name: "process-gate-pipeline", ProjectID: projectID,
+				Draft: draft(bindingID),
+			},
+			IdempotencyKey: "create-pipeline-process-gate",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configuration.ActivatePipeline(
+		ctx,
+		pipelineconfiguration.ActivatePipelineCommand{
+			Authorization: authForTenant(
+				tenant, iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID,
+			),
+			PipelineID: pipelineID, ExpectedResourceVersion: pipeline.Value.Metadata.ResourceVersion,
+			IdempotencyKey: "activate-pipeline-process-gate",
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	observer, err := devopspostgres.NewSourceObservationRepository(observerPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observer.Heartbeat(ctx, "source-observer-process-gate"); err != nil {
+		t.Fatal(err)
+	}
+	connectionLease, found, err := observer.Claim(
+		ctx, "source-observer-process-gate", sourceobservation.LeaseDuration,
+	)
+	if err != nil || !found || connectionLease.TenantID != tenant || connectionLease.ResourceID != connectionID ||
+		connectionLease.Kind != sourceobservation.WorkSourceConnection {
+		t.Fatalf("claim process source connection=%#v found=%t err=%v", connectionLease, found, err)
+	}
+	observedConnection, err := observer.CompleteSourceConnection(
+		ctx,
+		connectionLease,
+		domain.SourceConnectionHealthObservation{
+			Health: devopsv1.SourceConnectionReady,
+			Reason: devopsv1.SourceConnectionReasonObserved,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindingLease, found, err := observer.Claim(
+		ctx, "source-observer-process-gate", sourceobservation.LeaseDuration,
+	)
+	if err != nil || !found || bindingLease.TenantID != tenant || bindingLease.Kind != sourceobservation.WorkRepositoryBinding ||
+		bindingLease.ResourceID != bindingID {
+		t.Fatalf("claim process repository binding=%#v found=%t err=%v", bindingLease, found, err)
+	}
+	if _, err := observer.CompleteRepositoryBinding(
+		ctx,
+		bindingLease,
+		domain.RepositoryBindingHealthObservation{
+			Health: devopsv1.RepositoryBindingReady,
+			Reason: devopsv1.RepositoryBindingReasonObserved,
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	admission, err := runadmission.NewUsecase(
+		controlRepository, runadmission.Config{MaxTransactionAttempts: 5},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := sourceAdmissionCommand(
+		connectionID,
+		observedConnection.Metadata.ResourceVersion,
+		bindingRequest.Spec.ExternalRepositoryID,
+		"123e4567-e89b-42d3-a456-000000000701",
+	)
+	command.Change.Scope.TenantID = tenant
+	command.Change.TrustedBaseBranch = "main"
+	admitted, err := admission.Admit(ctx, command)
+	if err != nil || admitted.Replayed || len(admitted.Admission.Runs) != 1 {
+		t.Fatalf("admit process execution run=%#v err=%v", admitted, err)
+	}
+	return admitted.Admission.Runs[0].ID
 }
 
 func claimExpectedSourceFetch(
