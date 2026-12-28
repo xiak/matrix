@@ -494,7 +494,7 @@ func activateOperation() object {
 	return object{
 		"operationId": "activatePipeline",
 		"summary":     "Activate the current Pipeline draft",
-		"description": "No caller body is accepted; IAM supplies the actor and If-Match selects the exact draft resource version.",
+		"description": "No request body. IAM supplies the actor. If-Match selects the exact saved draft. Activation freezes the repository binding and the fixed checks or graph dependencies in one immutable revision. Existing runs keep their original revision.",
 		"parameters": []any{
 			openapi31.PathIDParameter("pipelineId"),
 			openapi31.ComponentRef("#/components/parameters/IdempotencyKey"),
@@ -860,7 +860,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
 	if input == "VerificationGraph" {
-		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving requires a separate pipeline draft update. The fixed executor cannot activate graph drafts."
+		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving and activating a graph are separate pipeline operations. Graph tasks require node-capable pool runners."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
 	} else if input == "PlanCheckRequest" {
 		op["description"] = "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Only selected checks run, in request order. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release."
@@ -1192,7 +1192,7 @@ func deliverySchemas(s object) {
 	wave := object{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": ref("VerificationStepKind")}
 	closed("ProjectVerificationPlan", object{"scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
 	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 5, 5)})
-	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. Source tasks run only in the fixed verification profile."
+	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles use the same required source checks. Graph dependencies determine which checks are ready."
 	closed("PlanTaskVersion", object{"id": planIDs, "version": v1})
 	selected := list("PlanTaskVersion", 1, 3)
 	selected["uniqueItems"] = true

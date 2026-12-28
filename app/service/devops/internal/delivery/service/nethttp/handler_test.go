@@ -97,9 +97,9 @@ func TestHandlerCreatesProjectWithExactIAMAuthorityAndNoCallerTenant(t *testing.
 	}
 }
 
-func TestGraphActivationReturnsNoRevisionOrRetrySignal(t *testing.T) {
+func TestStaleActivationReturnsNoRevisionOrRetrySignal(t *testing.T) {
 	workflow := newFakeWorkflow(t)
-	workflow.err = pipelineconfiguration.ErrGraphUnsupported
+	workflow.err = pipelineconfiguration.ErrResourceVersionConflict
 	request := httptest.NewRequest(http.MethodPost, "/v1/pipelines/invoice/activate", nil)
 	request.Header.Set("Authorization", "Bearer caller-credential")
 	request.Header.Set("Idempotency-Key", "activate-graph")
@@ -110,7 +110,7 @@ func TestGraphActivationReturnsNoRevisionOrRetrySignal(t *testing.T) {
 	var problem devopsv1.Problem
 	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil || problem.Retryable ||
 		response.Header().Get("Location") != "" || response.Header().Get("Retry-After") != "" {
-		t.Fatalf("unsupported graph returned a revision or a retry: %s", response.Body)
+		t.Fatalf("stale activation returned a revision or a retry: %s", response.Body)
 	}
 }
 

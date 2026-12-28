@@ -27,7 +27,6 @@ var (
 	ErrBindingCursor           = errors.New("repository binding cursor is no longer available")
 	ErrResourceVersionConflict = errors.New("delivery configuration resource version conflict")
 	ErrNoDesiredChange         = errors.New("delivery configuration contains no desired change")
-	ErrGraphUnsupported        = errors.New("executor cannot activate verification graphs")
 	ErrPreconditionFailed      = errors.New("delivery configuration precondition failed")
 	ErrRetryableTransaction    = errors.New("retryable delivery configuration transaction")
 )

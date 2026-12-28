@@ -247,9 +247,6 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		t.Fatal(err)
 	}
 	active := configureSourceProcess(t, ctx, configuration, sourceProcessTenantID, endpoint, repository)
-	if graph {
-		seedSourceProcessGraph(t, ctx, admin, active, rotation || powerLoss)
-	}
 	runController, err := runcontrol.NewService(
 		controlRepository, runcontrol.Config{MaxTransactionAttempts: 5},
 	)
@@ -467,6 +464,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
 
+	users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
+	if graph {
+		active = activateSourceProcessGraph(t, users, iamEndpoint, apiEndpoint, active, rotation || powerLoss)
+	}
+
 	body := sourceProcessWebhookBody(t, provider.URL, repository, change, "opened")
 	webhookEndpoint := apiEndpoint + "/v1/source-ingress/" + string(sourceProcessTenantID) +
 		"/" + string(sourceProcessConnectionID)
@@ -502,6 +504,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		sourceProcessSignature(changedBody, sourceProcessWebhookSecret), http.StatusConflict,
 	)
 	run := readSourceProcessRun(t, ctx, admin, sourceProcessTenantID)
+	if run.Input.PipelineRevisionID != active.Revision.ID || run.Input.PipelineRevisionDigest != active.Revision.ContentDigest {
+		t.Fatal("source admission did not use the activated revision")
+	}
 	waitSourceProcessArchive(t, ctx, archiveRoot, firstFetcher)
 	if providerCalls.uploadPacks.Load() != 1 {
 		t.Fatalf(
@@ -741,7 +746,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				return origin
 			}
 		}
-		verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
+		users.verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
 		if environment == signedSlotDSN || sandbox {
 			expectedReceipts := 1
 			if sandbox {
@@ -1004,16 +1009,16 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			sourceProcessAdminPassword,
 		},
 	)
-	verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, terminal, controlRepository, nil)
+	users.verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, terminal, controlRepository, nil)
 }
 
-// One consent may be blocked more than once without changing its binding.
-// Deliberately retry a human action from two confirmations ago.
-type recoveryAttempt struct {
+type processMutation struct {
 	command any
 	key     string
+	version uint64
 }
 
+// Retry one human consent even after a second confirmation has been blocked.
 func checkRecoveryIntents(t *testing.T, block func(), blocked func(), resume func(string, int), recovered func()) {
 	t.Helper()
 	for _, key := range []string{"first", "second", "third"} {
@@ -1031,11 +1036,20 @@ func checkRecoveryIntents(t *testing.T, block func(), blocked func(), resume fun
 	t.Log("three explicit resumes, old and duplicate confirmations did not reopen the last block")
 }
 
-func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, installation *poolInstallation) {
+type sourceProcessUsers struct {
+	call                                         func(string, string, string, any, int) []byte
+	login                                        func(string, string, string) string
+	activate                                     func(string, string, string, string) string
+	grantTo                                      func(string, string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment
+	user                                         iamv1.User
+	root, credential, readerName, readerPassword string
+}
+
+func provisionSourceProcessUsers(t *testing.T, ctx context.Context, iamAPI string) sourceProcessUsers {
 	t.Helper()
 	call := func(method, path, credential string, data any, want int) []byte {
 		t.Helper()
-		retry, explicit := data.(recoveryAttempt)
+		retry, explicit := data.(processMutation)
 		if explicit {
 			data = retry.command
 		}
@@ -1063,11 +1077,10 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte("delivery-role-"+c.Workload)))
 		}
 		if explicit {
-			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte("recovery-"+retry.key)))
-		}
-		if method == http.MethodPost && strings.HasSuffix(path, "/cancel") {
-			req.Header.Set("If-Match", "\""+strconv.FormatUint(run.Status.ResourceVersion, 10)+"\"")
-			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte(path)))
+			req.Header.Set("Idempotency-Key", domain.ContentDigest([]byte(retry.key)))
+			if retry.version != 0 {
+				req.Header.Set("If-Match", "\""+strconv.FormatUint(retry.version, 10)+"\"")
+			}
 		}
 		if credential != "" {
 			req.Header.Set("Authorization", "Bearer "+credential)
@@ -1106,7 +1119,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	if json.Unmarshal(call(http.MethodPost, iamAPI+"/v1/users", root, map[string]any{
 		"loginName": "freight.reader", "displayName": "Freight reader", "initialPassword": initial,
 		"permissionBoundary": nil, "requestId": "proof-create-user",
-	}, http.StatusCreated), &user) != nil || string(user.AccountID) != string(run.Scope.TenantID) {
+	}, http.StatusCreated), &user) != nil || string(user.AccountID) != string(sourceProcessTenantID) {
 		t.Fatal("reader provisioning")
 	}
 	readerName, readerPassword := user.LoginName+"@"+string(user.AccountID), "Test-7!"+rand.Text()
@@ -1132,6 +1145,17 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 		}
 		return result
 	}
+	return sourceProcessUsers{call: call, login: login, activate: activate, grantTo: grantTo, user: user, root: root, credential: credential, readerName: readerName, readerPassword: readerPassword}
+}
+
+func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, installation *poolInstallation) {
+	t.Helper()
+	if run.Scope.TenantID != sourceProcessTenantID {
+		t.Fatal("run outside enrolled tenant")
+	}
+	call, login, activate, grantTo := u.call, u.login, u.activate, u.grantTo
+	root, user, credential := u.root, u.user, u.credential
+	readerName, readerPassword := u.readerName, u.readerPassword
 	grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
 		return grantTo(string(user.ID), label, statements...)
 	}
@@ -1720,7 +1744,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		}
 	}, func() { plan("BLOCKED") }, func(key string, code int) {
 		c := mainline.PoolDelegationCommand{Action: "RESUME", Workload: id, Binding: role.ID}
-		call(http.MethodPost, endpoint(), operator, recoveryAttempt{c, key}, code)
+		call(http.MethodPost, endpoint(), operator, processMutation{command: c, key: "recovery-" + key}, code)
 	}, func() { s = wait(blockedAt) })
 	policy.Version++
 	policy.Paused = true
@@ -2135,7 +2159,7 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 				}
 			}, func() { read(actor, "BLOCKED", 1) }, func(key string, code int) {
 				since = time.Now()
-				call(http.MethodPost, endpoint, actor, recoveryAttempt{change, key}, code)
+				call(http.MethodPost, endpoint, actor, processMutation{command: change, key: "recovery-" + key}, code)
 			}, func() {
 				if e = repo.BlockReadiness(ctx, denied); e != nil {
 					t.Fatal(e)
@@ -2400,7 +2424,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		var actor string
 		g.takeover(t, ctx, policy, func() func() devopsv1.PipelineRun {
 			actor = loginAgain()
-			call(http.MethodPost, runPath+"/cancel", actor, nil, 200)
+			call(http.MethodPost, runPath+"/cancel", actor, processMutation{key: runPath + "/cancel", version: g.run.Status.ResourceVersion}, 200)
 			return func() devopsv1.PipelineRun {
 				var run devopsv1.PipelineRun
 				if json.Unmarshal(call(http.MethodGet, runPath, actor, nil, 200), &run) != nil || run.ID != g.run.ID || run.InputDigest != g.run.InputDigest {
@@ -2432,7 +2456,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		operator = actor
 		bindAgain := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: claim.Template.ContentDigest}
 		call(http.MethodPost, path+"/pool-claim", actor, bindAgain, 409)
-		call(http.MethodPost, path+"/pool-claim", actor, recoveryAttempt{bindAgain, "new-graph-claim"}, 200)
+		call(http.MethodPost, path+"/pool-claim", actor, processMutation{command: bindAgain, key: "recovery-new-graph-claim"}, 200)
 		if rebound := planFor("/pool-claim", actor, iamv1.ActionDevOpsExecutorPoolClaim, "ACTIVE"); rebound.Binding == claim.Binding {
 			t.Fatal("graph reused a revoked claim")
 		}
@@ -3929,22 +3953,69 @@ func configureSourceProcess(
 	return active.Value
 }
 
-// Until graph activation is open, install only a validated revision in
-// the empty fixture. Both runs must be admitted by the actual webhook.
-func seedSourceProcessGraph(t *testing.T, ctx context.Context, admin *pgx.Conn, active devopsv1.PipelineActivation, serial bool) {
+// Exercise the public draft and activation routes with separate exact
+// privileges. Neither permission survives into the subsequent MR gate.
+func activateSourceProcessGraph(t *testing.T, u sourceProcessUsers, iam, api string, original devopsv1.PipelineActivation, serial bool) devopsv1.PipelineActivation {
 	t.Helper()
-	p, r := seedGraphRevision(t, ctx, admin, active.Pipeline, active.Revision, active.Revision.Revision+1, serial)
-	p.Metadata.ResourceVersion++
-	p.Draft.Spec.VerificationProfile = r.Spec.VerificationProfile
-	p.Draft.Spec.VerificationGraph = r.Spec.VerificationGraph
-	p.Draft.ContentDigest = devopsv1.PipelineDraftSpecDigest(p.Draft.Spec)
-	active.Pipeline, active.Revision = p, r
-	if err := devopsv1.ValidatePipelineActivation(active); err != nil {
-		t.Fatal("invalid graph fixture", err)
+	line := original.Pipeline
+	path := api + "/v1/pipelines/" + string(line.Metadata.ID)
+	grant := func(label string, actions ...iamv1.Action) iamv1.PolicyAttachment {
+		return u.grantTo(string(u.user.ID), label, iamv1.PolicyStatement{SID: "pipeline", Effect: iamv1.PolicyAllow, Actions: actions, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(line.Metadata.ID)}}})
 	}
-	graphFixtureExec(t, ctx, admin, `UPDATE delivery.pipelines SET active_revision_id=$3, active_revision=$4,
-        active_revision_digest=$5, draft_digest=$6, resource_version=$7, document=$8
-        WHERE tenant_id=$1 AND id=$2 AND resource_version=$7::bigint-1`, r.Scope.TenantID, r.PipelineID, r.ID, r.Revision, r.ContentDigest, p.Draft.ContentDigest, p.Metadata.ResourceVersion, p)
+	revoke := func(a iamv1.PolicyAttachment, id string) {
+		u.call(http.MethodPost, iam+"/v1/policy-attachments/"+string(a.ID)+":revoke", u.root, iamv1.RevokePolicyAttachmentRequest{ResourceVersion: a.ResourceVersion, RequestID: id}, 200)
+	}
+	edit := grant("graph-edit", iamv1.ActionDevOpsPipelineRead, iamv1.ActionDevOpsPipelineUpdate)
+	draft := line.Draft.Spec
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[1], Needs: []string{}}, {Task: tasks[0], Needs: []string{}},
+	}}
+	if serial {
+		graph.Nodes[1].Needs = []string{tasks[1].ID}
+	}
+	draft.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	draft.VerificationGraph = &graph
+	save := processMutation{command: devopsv1.UpdatePipelineDraftRequest{Draft: draft}, key: "save-graph", version: line.Metadata.ResourceVersion}
+	var saved devopsv1.Pipeline
+	if json.Unmarshal(u.call(http.MethodPut, path+"/draft", u.credential, save, 200), &saved) != nil ||
+		devopsv1.ValidatePipeline(saved) != nil || saved.Metadata.ResourceVersion != save.version+1 ||
+		saved.Draft.ContentDigest != devopsv1.PipelineDraftSpecDigest(draft) ||
+		saved.ActiveRevision == nil || *saved.ActiveRevision != *line.ActiveRevision {
+		t.Fatal("saving dependencies changed the active revision")
+	}
+	promote := processMutation{key: "activate-graph", version: saved.Metadata.ResourceVersion}
+	u.call(http.MethodPost, path+"/activate", u.credential, promote, 403)
+	permit := grant("graph-activate", iamv1.ActionDevOpsPipelineActivate)
+	u.call(http.MethodPost, path+"/activate", u.credential, processMutation{key: "stale-activation", version: save.version}, 412)
+	var activated devopsv1.PipelineActivation
+	for i := range 2 {
+		var got devopsv1.PipelineActivation
+		if json.Unmarshal(u.call(http.MethodPost, path+"/activate", u.credential, promote, 201), &got) != nil ||
+			devopsv1.ValidatePipelineActivation(got) != nil || got.Pipeline.Draft.ContentDigest != saved.Draft.ContentDigest ||
+			got.Pipeline.Metadata.ResourceVersion != promote.version+1 || got.Revision.Revision != original.Revision.Revision+1 ||
+			got.Revision.Spec.RepositoryBindingDigest != original.Revision.Spec.RepositoryBindingDigest ||
+			string(got.Revision.ActivatedBy.ID) != string(u.user.ID) || (i > 0 && !reflect.DeepEqual(got, activated)) {
+			t.Fatal("invalid graph activation or replay")
+		}
+		activated = got
+	}
+	revoke(permit, "graph-revoke-activation")
+	u.call(http.MethodPost, path+"/activate", u.credential, promote, 403)
+	for _, want := range []devopsv1.PipelineRevision{original.Revision, activated.Revision} {
+		var revision devopsv1.PipelineRevision
+		if json.Unmarshal(u.call(http.MethodGet, path+"/revisions/"+string(want.ID), u.credential, nil, 200), &revision) != nil ||
+			devopsv1.ValidatePipelineRevision(revision) != nil || revision.ID != want.ID || revision.ContentDigest != want.ContentDigest {
+			t.Fatal("missing immutable revision", want.Revision)
+		}
+	}
+	var current devopsv1.Pipeline
+	if json.Unmarshal(u.call(http.MethodGet, path, u.credential, nil, 200), &current) != nil || !reflect.DeepEqual(current, activated.Pipeline) {
+		t.Fatal("pipeline changed after replay or revocation")
+	}
+	revoke(edit, "graph-revoke-edit")
+	t.Logf("activated graph revision %d over HTTP, exact permissions revoked before admission", activated.Revision.Revision)
+	return activated
 }
 
 func waitSourceProcessConfigurationReady(

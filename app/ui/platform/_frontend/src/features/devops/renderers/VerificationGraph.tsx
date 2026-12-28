@@ -7,7 +7,7 @@ import { Alert, Badge, Button, Card, ContentPage, Dialog, FormField, NativeSelec
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
-  graphText, orders, parseGraph, previewGraph, readGraph, saveGraph, stages,
+  activateGraph, graphText, orders, parseGraph, previewGraph, readGraph, saveGraph, stages,
   type Context, type GraphTarget, type Order
 } from "../repositories/verificationGraph";
 import { useProjectRead } from "./useProjectRead";
@@ -18,7 +18,12 @@ type Props = {
   onBack(): void; onExpired(): void;
 };
 type Failure = "denied" | "missing" | "changed" | "uncertain";
-type Action = "save-graph" | "restore-fixed";
+const actions = {
+  "save-graph": { title: "saveTitle", label: "save" },
+  "restore-fixed": { title: "restoreTitle", label: "restore" },
+  "activate-graph": { title: "activateTitle", label: "activate" }
+} as const;
+type Action = keyof typeof actions;
 
 export default function VerificationGraph({ project, pipelines, onBack, ...props }: Props) {
   const t = useTranslations("VerificationGraph");
@@ -81,6 +86,7 @@ type EditorProps = Omit<Props, "project" | "pipelines" | "onBack"> & {
 function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, saving, busy }: EditorProps) {
   const t = useTranslations("VerificationGraph");
   const [target, update] = useState(initial);
+  const [activated, markActivated] = useState(false);
   const [text, setText] = useState(graphText(initial?.order ?? "parallel"));
   const order = parseGraph(text);
   const [failure, fail] = useState<Failure>();
@@ -98,6 +104,9 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
   const field = useId();
   const canSave = !!(order && plan?.data && target && target.order !== order && !salesClosed);
   const canRestore = !!(target?.order && !salesClosed);
+  const canActivate = !!target && !salesClosed && !activated &&
+    (target.order ? order === target.order : text === graphText("parallel") && !request);
+  const allowed = { "save-graph": canSave, "restore-fixed": canRestore, "activate-graph": canActivate };
   useEffect(() => () => {
     write.current?.abort();
     changed(false);
@@ -109,7 +118,7 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     changed(next !== graphText(target?.order ?? "parallel"));
   }
   async function save() {
-    if (!target || !action || write.current || locked || !(action === "save-graph" ? canSave : canRestore)) return;
+    if (!target || !action || write.current || locked || !allowed[action]) return;
     const controller = new AbortController();
     const { signal } = controller;
     write.current = controller;
@@ -122,9 +131,12 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       busy(false);
     }, 30000);
     try {
-      const next = await saveGraph(context, target, action === "save-graph" ? order : undefined, signal);
+      const next = action === "activate-graph"
+        ? await activateGraph(context, target, toolchain, signal)
+        : await saveGraph(context, target, action === "save-graph" ? order : undefined, signal);
       if (signal.aborted) return;
       update(next);
+      markActivated(action === "activate-graph");
       setText(graphText(next.order ?? "parallel"));
       if (!next.order) submit(undefined);
     } catch (error) {
@@ -145,8 +157,14 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       <strong>{t("draft")} v{target.metadata.resourceVersion}</strong>
       <Badge status="info">{t(target.order ?? "fixed")}</Badge>
       <span>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")}</span>
-      {target !== initial && <span role="status" data-graph-saved={target.metadata.resourceVersion}>{t("saved")}</span>}
+      {activated ? <span role="status" data-graph-activated={target.activeRevision?.revision}>{t("activated")}</span> :
+        target !== initial && <span role="status" data-graph-saved={target.metadata.resourceVersion}>{t("saved")}</span>}
+      {!salesClosed && !activated && <Button data-action="activate-graph" size="small" variant="secondary"
+        disabled={!canActivate || locked} aria-haspopup="dialog" onClick={() => confirm("activate-graph")}>
+        {t("activate")}
+      </Button>}
     </div> : <p className={styles.hint}>{t("try")}</p>}
+    {target && !target.order && <p className={styles.hint}>{t("fixedHint")}</p>}
     <div className={styles.line} role="group" aria-label={t("dependency")}>
       {orders.map(item => <Button key={item} variant="secondary" size="small" aria-pressed={order === item}
         data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
@@ -185,17 +203,29 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       </details>
     </div>}
     <p className={styles.hint}>{t("boundary")}</p>
-    {action && target && <Dialog open title={t(action === "save-graph" ? "saveTitle" : "restoreTitle")}
+    {action && target && <Dialog open title={t(actions[action].title)}
       closeLabel={t("cancel")} onClose={() => confirm(undefined)}
       footer={<>
         <Button variant="secondary" onClick={() => confirm(undefined)}>{t("cancel")}</Button>
-        <Button data-confirm={action} disabled={action === "save-graph" ? !canSave : !canRestore}
-          onClick={() => void save()}>{t(action === "save-graph" ? "save" : "restore")}</Button>
+        <Button data-confirm={action} disabled={!allowed[action] || locked}
+          onClick={() => void save()}>{t(actions[action].label)}</Button>
       </>}>
       <div className={styles.editor}>
         <strong><bdi>{target.metadata.id}</bdi> · v{target.metadata.resourceVersion}</strong>
-        <span>{t(target.order ?? "fixed")} → {t(action === "save-graph" && order ? order : "fixed")}</span>
-        <p>{t("confirmHint")}</p>
+        {action === "activate-graph" ? <>
+          <span>{t("binding")} · <bdi>{target.draft.spec.repositoryBindingId}</bdi></span>
+          <span>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")} → v{(target.activeRevision?.revision ?? 0) + 1}</span>
+          <span>{t(target.order ?? "fixed")} · <code>{stages(target.order ?? "testFirst").map(wave =>
+            wave.map(id => id + "@1").join(" + ")).join(" → ")}</code></span>
+          <details>
+            <summary>{t("image")}</summary>
+            <code>{toolchain}</code>
+          </details>
+          <p>{t("activateHint")}</p>
+        </> : <>
+          <span>{t(target.order ?? "fixed")} → {t(action === "save-graph" && order ? order : "fixed")}</span>
+          <p>{t("confirmHint")}</p>
+        </>}
       </div>
     </Dialog>}
   </div>;

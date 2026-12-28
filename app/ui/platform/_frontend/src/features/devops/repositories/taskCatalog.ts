@@ -18,6 +18,11 @@ export type CatalogTask = {
 });
 type Catalog = { scope: { tenantId: string }; projectId: string; items: CatalogTask[] };
 
+export function matchesSourceLimits(limits: typeof sourceLimits) {
+  return !!limits && Object.keys(limits).length === Object.keys(sourceLimits).length &&
+    Object.entries(sourceLimits).every(([key, value]) => limits[key as keyof typeof sourceLimits] === value);
+}
+
 function registered(task: CatalogTask, index: number) {
   if (!task || task.id !== taskIds[index] || task.provider !== "MATRIX" || task.version !== 1 ||
       task.network !== "NONE" || !Array.isArray(task.requiredActions)) return false;
@@ -27,8 +32,7 @@ function registered(task: CatalogTask, index: number) {
       task.output === (task.id === "GO_TEST" ? "TEST_RESULT" : "VET_RESULT") &&
       actions.length === 1 && actions[0] === "devops.pipeline.activate" &&
       typeof task.toolchainDigest === "string" && /^sha256:[a-f0-9]{64}$/.test(task.toolchainDigest) &&
-      task.limits && Object.keys(task.limits).length === Object.keys(sourceLimits).length &&
-      Object.entries(sourceLimits).every(([key, value]) => task.limits[key as keyof typeof sourceLimits] === value);
+      matchesSourceLimits(task.limits);
   }
   return task.input === "RELEASE_PLAN" && task.execution === "READ_ONLY" && task.output === "REQUIREMENT_BLOCKERS" &&
     actions.length === 2 && actions[0] === "devops.project.read" && actions[1] === "devops.requirement.read" &&

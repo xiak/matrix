@@ -786,8 +786,6 @@ func mapDomainError(err error) error {
 		return fmt.Errorf("%w: %v", ErrNoDesiredChange, err)
 	case errors.Is(err, domain.ErrImmutableConnectionIdentity), errors.Is(err, domain.ErrReferenceMismatch):
 		return fmt.Errorf("%w: %v", ErrPreconditionFailed, err)
-	case errors.Is(err, domain.ErrGraphUnsupported):
-		return ErrGraphUnsupported
 	case errors.Is(err, domain.ErrInvalidTime):
 		return fmt.Errorf("%w: %v", ErrRetryableTransaction, err)
 	default:
