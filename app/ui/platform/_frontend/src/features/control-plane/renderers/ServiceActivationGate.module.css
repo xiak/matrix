@@ -13,6 +13,9 @@
 .preview summary {
   cursor: pointer;
 }
+@media (max-width: 46.875em) {
+  .preview summary { min-height: var(--xiak-touch-target); padding-block: var(--xiak-spacing-tight); }
+}
 
 .preview summary:focus-visible {
   outline: none;

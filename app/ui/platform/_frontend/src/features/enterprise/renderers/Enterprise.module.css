@@ -88,7 +88,6 @@
   .company { align-items: flex-start; }
   .surface .toolbar { padding-block: var(--xiak-spacing-default); }
 }
-@media (pointer: coarse) { .commands { --xiak-control-height: 2.5rem; } }
 
 .result {
   display: grid;

@@ -116,6 +116,14 @@
 .iconOnly.small { width: var(--xiak-control-height-small); }
 .iconOnly.large { width: var(--xiak-control-height-large); }
 
+@media (max-width: 46.875em) {
+  .button:not(.iconOnly) {
+    padding-inline: var(--xiak-space-8);
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Loading replaces the action glyph without losing the accessible name. */
 .button[data-loading] { cursor: progress; }
 .button[data-loading="true"] > svg:not(:first-child) { display: none; }

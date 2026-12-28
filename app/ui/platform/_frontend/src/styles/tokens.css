@@ -248,6 +248,7 @@
   --xiak-header-spacing: 0.875rem;
   --xiak-header-utility-spacing: 0.625rem;
   --xiak-tab-height: 1.5rem;
+  --xiak-touch-target: 2.2rem;
   --xiak-control-height-small: 1.5rem;
   --xiak-control-padding-inline: var(--xiak-spacing-tight);
   --xiak-control-padding-block-small: 0.15rem;
@@ -481,10 +482,21 @@
     --xiak-rail-target-size: 2.75rem;
     --xiak-navigation-item-height: 2.75rem;
     --xiak-layout-header-height: 2.5rem;
-    --xiak-header-control-height: 2.2rem;
+    --xiak-header-control-height: var(--xiak-touch-target);
     --xiak-header-trigger-icon-size: 1.125rem;
     --xiak-header-trigger-chevron-size: var(--xiak-control-chevron-size);
     --xiak-content-header-height: 3.5rem;
     --xiak-content-header-height-compact: 3.5rem;
+  }
+}
+
+/* Keep controls in a compact row aligned, including on narrow mouse windows. */
+@media (max-width: 46.875em) {
+  :root {
+    --xiak-control-height-small: var(--xiak-touch-target);
+    --xiak-control-height: var(--xiak-touch-target);
+    --xiak-control-height-large: var(--xiak-touch-target);
+    --xiak-tab-height: var(--xiak-touch-target);
+    --xiak-choice-row-height: var(--xiak-touch-target);
   }
 }

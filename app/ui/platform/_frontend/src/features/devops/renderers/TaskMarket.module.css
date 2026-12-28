@@ -74,20 +74,25 @@
 .selection legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
 .selection .hint { margin-inline-start: var(--xiak-spacing-narrow); }
 .report {
-  border-top: var(--xiak-border-subtle);
-  padding-top: var(--xiak-spacing-default);
   scroll-margin-block: var(--xiak-spacing-default);
   outline: none;
 }
 .report [data-check-policy] { text-wrap: balance; }
+@media (max-width: 35em) {
+  /* Leave room to scroll the first check clear of the last input on short reports. */
+  dialog:has(.report .check) { height: 100%; }
+  .detail:has(.report .check) { display: flex; flex-direction: column; height: 100%; }
+  .detail:has(.report .check) > * { flex: none; }
+  .report:has(.check) {
+    min-height: calc(100% + var(--xiak-panel-padding));
+    padding-block-end: var(--xiak-panel-padding);
+  }
+}
 .check { padding: var(--xiak-spacing-tight); background: var(--xiak-color-bg-control); border-radius: var(--xiak-radius-small); }
 .check .line:first-child { justify-content: space-between; }
 @container (max-width: 31rem) {
   .window { grid-template-columns: minmax(0, 1fr); }
   .selection .hint { display: block; margin: 0; }
-}
-@media (pointer: coarse) {
-  .selection label { min-height: 2.75rem; }
 }
 @container (max-width: 41rem) {
   .task { padding: var(--xiak-spacing-default); gap: var(--xiak-spacing-tight); }
