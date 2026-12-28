@@ -2982,7 +2982,7 @@ it("shows the exact unpublished result in project changes and clears it on loss 
   fireEvent.click(await changesButton());
   await waitFor(() => expect(document.querySelector("[data-step=PUBLISH] [data-build-evidence=BUILT]")).toBeTruthy());
   expect(screen.getByLabelText(buildResult.manifestDigest)).toBeTruthy();
-  expect(document.querySelector("[data-action=supply-chain],[data-action=download-sbom]")).toBeNull();
+  expect(document.querySelector("[data-action=supply-chain],[data-action=download-sbom],[data-action=create-release]")).toBeNull();
   expect(read.mock.calls.some(([url]) => url.includes("/supply-chain"))).toBe(false);
   denied = true;
   reloadChanges();
@@ -3020,6 +3020,27 @@ async function openChain(read: (path: string) => Response | Promise<Response>) {
   await waitFor(() => expect(document.querySelector('[data-supply-chain="ready"]')).toBeTruthy());
   return calls;
 }
+
+it("transfers the selected run's verified artifact to a release draft and returns without writing", async () => {
+  const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(signedChange) : missing());
+  render(changes());
+  await changesButton();
+  expect(chainButton("software-releases")).toBeTruthy();
+  fireEvent.click(chainButton("project-changes")!);
+  await waitFor(() => expect(chainButton("create-release")).toBeTruthy());
+  const count = calls.mock.calls.length;
+  fireEvent.click(chainButton("create-release")!);
+  await waitFor(() => expect(chainButton("save-release")).toBeTruthy());
+  const origin = document.querySelector("[data-release-asset]")!;
+  expect(origin.getAttribute("data-release-asset")).toBe(artifact.id);
+  expect(origin.textContent).toContain(runId);
+  expect(origin.textContent).toContain(artifact.manifestDigest);
+  expect(calls).toHaveBeenCalledTimes(count);
+  fireEvent.click(chainButton("cancel-release")!);
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(calls.mock.calls.some(([url]) => url.includes("/releases") || url.includes("/deployments"))).toBe(false);
+});
 
 it("waits for a published receipt before enabling the selected change's supply chain", async () => {
   let published = false;

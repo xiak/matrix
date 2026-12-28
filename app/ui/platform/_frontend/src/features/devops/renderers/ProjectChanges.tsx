@@ -11,6 +11,7 @@ import {
   type DeliveryRoutes, type ProjectChange
 } from "../repositories/delivery";
 import type { Directory } from "../repositories/provisioning";
+import { releaseSource, type ReleaseSource } from "../repositories/softwareReleases";
 import { emptyFilters, projectChanges, type ChangeLocation, type Visit } from "./changeNavigation";
 import { moveSelection, Outcome, RunDetails } from "./DeliveryWorkbench";
 import styles from "./DeliveryWorkbench.module.css";
@@ -18,9 +19,10 @@ import styles from "./DeliveryWorkbench.module.css";
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
   location: ChangeLocation; visit: Visit; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
+  onCreateRelease?(source: ReleaseSource): void;
 };
 type Client = ReturnType<typeof deliveryClient>;
-export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired, onRelated }: Props) {
+export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired, onRelated, onCreateRelease }: Props) {
   const t = useTranslations("ProjectChanges");
   const labels = useTranslations("PipelineConsole");
   const locale = useLocale();
@@ -148,6 +150,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
                 onClick: () => { if (page.nextAfter) browse([...cursors, page.nextAfter]); } }} />
           </div>
           {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
+            onCreateRelease={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId) ? onCreateRelease : undefined}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
         </div>}
@@ -155,12 +158,13 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   </section>;
 }
 
-function Evidence({ row, location, visit, client, onExpired, onRelated, routes, credential }:
-  Pick<Props, "location" | "visit" | "onExpired" | "onRelated" | "routes" | "credential"> &
+function Evidence({ row, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential }:
+  Pick<Props, "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
   { row: ProjectChange; client: Client }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const chain = useTranslations("SupplyChain");
+  const releases = useTranslations("SoftwareReleases");
   const [open, setOpen] = useState(false);
   const [invalid, invalidate] = useState<"denied" | "changed" | "missing">();
   const { project, selection } = location;
@@ -168,12 +172,18 @@ function Evidence({ row, location, visit, client, onExpired, onRelated, routes, 
   const result = useProjectRead<ChangeEvidence>(request, onExpired);
   if (!result) return <div className={styles.wait} role="status"><Spinner />{t("loading")}</div>;
   if (!result.data) return <Alert status="warning">{result.error === "changed" ? changes("changed") : t(result.error)}</Alert>;
+  const asset = result.data.delivery?.artifact;
+  const source = asset && releaseSource(asset);
   return <>
     {invalid ? <Alert status="warning">{chain(invalid)}</Alert> :
       <RunDetails pending={false} readLog={client.log} onExpired={onExpired}
         review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
-          supplyChain: result.data.delivery?.artifact && <Button data-action="supply-chain" size="small"
-            variant="secondary" aria-haspopup="dialog" onClick={() => setOpen(true)}>{chain("title")}</Button>,
+          artifactActions: asset && <>
+            <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
+              onClick={() => setOpen(true)}>{chain("title")}</Button>
+            {source && onCreateRelease && <Button data-action="create-release" size="small" variant="secondary"
+              onClick={() => onCreateRelease(source)}>{releases("create")}</Button>}
+          </>,
           choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
           openPipeline: () => visit({ ...location, mode: "pipeline" }, true) }} />}
     {open && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}

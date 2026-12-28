@@ -142,10 +142,14 @@ function checkTarget(target?: Target) {
       ![target.applicationId, target.deploymentId, target.component].every((id) => valid(pipelineID, id)))) reject();
 }
 
+export function validRepository(repository: string) {
+  return valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, repository) && repository.length <= 128;
+}
+
 function validDestination(d: Destination, tenant: string, project: string, pipeline: string) {
   return d.scope.tenantId === tenant && d.projectId === project && d.pipelineId === pipeline &&
     valid(digest, d.revisionDigest) && (d.registryPin === undefined || valid(digest, d.registryPin)) &&
-    valid(/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/, d.repository) && d.repository.length <= 128;
+    validRepository(d.repository);
 }
 
 function validArtifact(artifact: Artifact, tenant: string, project: string, pipeline: string) {

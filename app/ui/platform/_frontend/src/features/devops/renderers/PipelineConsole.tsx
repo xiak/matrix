@@ -19,6 +19,7 @@ import styles from "./PipelineConsole.module.css";
 
 type Props = {
   entry?: ChangeSelection;
+  initialPipeline?: string; onPipeline?(pipelineId: string): void;
   view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
   hosting: boolean; canProvision: boolean; salesClosed: boolean; onCreated: (value: Timeline) => void;
 };
@@ -29,13 +30,14 @@ export default function PipelineConsole(props: Props) {
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry }: Props) {
+function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential, routes);
   const [creating, setCreating] = useState<"create" | "manage">();
-  const [query, setQuery] = useState(entry?.pipelineId ?? "");
+  const [query, choose] = useState(entry?.pipelineId ?? initialPipeline ?? "");
+  function setQuery(pipeline: string) { choose(pipeline); onPipeline?.(pipeline); }
   const [result, setResult] = useState<Timeline>();
   const [notice, setNotice] = useState<Notice>();
   const [expanded, setExpanded] = useState<boolean>();

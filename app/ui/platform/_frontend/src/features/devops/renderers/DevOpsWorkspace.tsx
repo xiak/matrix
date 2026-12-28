@@ -2,13 +2,14 @@
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Workflow } from "lucide-react";
+import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Tag, Workflow } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
 import { type ChangeReference, type DeliveryRoutes, installedRoutes } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
+import type { ReleaseSource } from "../repositories/softwareReleases";
 import PipelineConsole from "./PipelineConsole";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
@@ -17,6 +18,7 @@ const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
+const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
   sessionId?: string; subjectId?: string;
@@ -38,6 +40,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const requirements = useTranslations("Requirements");
+  const releases = useTranslations("SoftwareReleases");
+  const [distribution, setDistribution] = useState<{ project: string; source?: ReleaseSource }>();
+  const [picked, remember] = useState<{ project: string; pipelineId: string }>();
   const [planning, setPlanning] = useState<{ project: string; linked?: ChangeReference }>();
   const { location, visit } = useChangeNavigation(sessionId && JSON.stringify([tenant, sessionId, routes.devops]));
   const composer = useTranslations("ReleaseFlow");
@@ -122,6 +127,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   };
   const active = Boolean(directory?.projects.length);
   const selected = directory?.projects.find((p) => p.id === project);
+  const pipeline = picked?.project === project ? picked.pipelineId : location?.selection?.pipelineId;
+  if (distribution?.project === project && selected && directory && view !== "environments") {
+    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+      <SoftwareReleases key={project} routes={routes} tenant={tenant} project={selected} credential={credential}
+        pipelines={directory.pipelines.filter(p => p.projectId === project)} initialPipeline={pipeline}
+        source={distribution.source} salesClosed={salesClosed} onExpired={() => expire(credential)}
+        onPipeline={(pipelineId) => remember({ project, pipelineId })} onBack={() => setDistribution(undefined)} />
+    </Suspense>;
+  }
   if (planning?.project === project && selected && view !== "environments") {
     return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
       <ProjectRequirements key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
@@ -134,6 +148,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (!selected) return <><Button onClick={back}>{changes("back")}</Button><Alert status="warning">{t("denied")}</Alert></>;
     return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
       <ProjectChanges key={project} routes={routes} tenant={tenant} credential={credential} directory={directory}
+        onCreateRelease={salesClosed ? undefined : source => setDistribution({ project, source })}
         onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
         location={location} visit={visit} onBack={back} onExpired={() => expire(credential)} />
     </Suspense>;
@@ -190,6 +205,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <Button data-action="project-changes" size="small" variant="secondary" disabled={opening}
           onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
           <GitPullRequest aria-hidden />{changes("title")}</Button>
+        <Button data-action="software-releases" size="small" variant="secondary" disabled={opening || !!partial.pipelines}
+          onClick={() => setDistribution({ project })}><Tag aria-hidden />{releases("heading")}</Button>
         <Button data-action="compose" size="small" variant="secondary" disabled={opening || !!partial.pipelines}
           onClick={() => setReleasePage("compose")}><Workflow aria-hidden />{composer("title")}</Button>
         <Button ref={reviewTrigger} data-action="project-review" size="small" variant="secondary"
@@ -218,6 +235,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {partial.pipelines && <Alert status="warning">{t("pipeline")} · {t(partial.pipelines)}</Alert>}
       {active && !partial.connections && !directory.connections.length && <Alert status="warning">{t("noSlots")}</Alert>}
       {active && <PipelineConsole view={view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
+        initialPipeline={pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
         entry={location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
         directory={directory} canCreate={(linked ? connected : git && zot) && !salesClosed && !partial.pipelines} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}
         onCreated={(item) => {

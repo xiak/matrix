@@ -153,7 +153,7 @@ type ProjectReview = {
   choose?: (stage: Stage["key"]) => void;
   openPipeline?: () => void;
   related?: () => void;
-  supplyChain?: ReactNode;
+  artifactActions?: ReactNode;
 };
 type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
   | (Pick<Props, "timeline" | "entry" | "onRollback"> & { flow: ChangeFlow; item?: Delivery; review?: never })
@@ -274,17 +274,17 @@ export function RunDetails(props: DetailProps) {
   return <section ref={detail} className={styles.detail} data-flow-id={flow.runId} aria-label={t("runDetails")}
     data-review={review ? compact ? "compact" : "wide" : undefined}>
     <div className={styles.heading}>
-      <div className={review?.supplyChain ? styles.summary : styles.inline}>
+      <div className={review?.artifactActions ? styles.summary : styles.inline}>
         <strong>MR #{flow.changeNumber}</strong>
         {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
         <Outcome value={status} />
         <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>
         <time dateTime={flow.updatedAt}>{t("updated")} {date(flow.updatedAt)}</time>
       </div>
-      {(review?.related || review?.supplyChain) && <div className={styles.changeActions}>
+      {(review?.related || review?.artifactActions) && <div className={styles.changeActions}>
         {review.related && <Button data-action="related-requirements" size="small" variant="secondary"
           onClick={review.related}>{changes("related")}</Button>}
-        {review.supplyChain}
+        {review.artifactActions}
       </div>}
     </div>
     {flow.reason && <p className={styles.reason} role="status"
