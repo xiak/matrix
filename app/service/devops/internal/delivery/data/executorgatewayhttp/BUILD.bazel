@@ -21,8 +21,8 @@ matrix_go_library(
         "//app/service/devops/internal/delivery/data/executorspoolfile",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
-        "//app/service/internal/processconfig",
         "//app/service/devops/internal/delivery/runnerlog",
+        "//app/service/internal/processconfig",
     ],
 )
 
@@ -40,9 +40,9 @@ go_test(
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/data/executorspoolfile",
         "//app/service/devops/internal/delivery/data/runnerjournalfile",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
         "//app/service/devops/internal/delivery/runnerlog",
-        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/sourcearchive",
     ] + select({
         "@rules_go//go/platform:android": [

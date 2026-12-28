@@ -15,7 +15,9 @@ matrix_go_library(
         "//app/service/devops/internal/delivery/domain",
         "//app/service/internal/processconfig",
     ] + select({
-        "@rules_go//go/platform:windows": ["@org_golang_x_sys//windows"],
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
         "//conditions:default": [],
     }),
 )
