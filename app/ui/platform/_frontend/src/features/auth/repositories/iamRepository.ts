@@ -1,3 +1,4 @@
+import type { PasswordRequirements } from "../domain/passwordEntry";
 import type {
   AuthenticatorRecovery,
   AuthenticatorRecoveryConfirmation,
@@ -86,7 +87,13 @@ export type InspectAuthenticatorRecoveryCommand = {
   requestId: string;
 };
 
+export type PasswordRequirementsRequest =
+  | { purpose: "account-creation" | "user-creation" | "self"; credential: string }
+  | { purpose: "user-reset" | "root-recovery"; credential: string; targetId: string }
+  | { purpose: "challenge"; challengeId: string; challengeCredential: string };
+
 export interface IamRepository {
+  readPasswordRequirements?(request: PasswordRequirementsRequest, signal: AbortSignal): Promise<PasswordRequirements>;
   federation?: {
     start(accountId: string, providerId: string): Promise<string>;
     logout(credential: string): Promise<string | null>;

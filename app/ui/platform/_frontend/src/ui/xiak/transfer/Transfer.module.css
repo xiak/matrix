@@ -32,16 +32,19 @@
 .optionCopy > svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); flex: none; color: var(--xiak-color-text-muted); }
 .rowText { display: block; min-width: 0; }
 .optionTitle { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-medium); }
-.mobileAnnotation { display: none; }
 .description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: var(--xiak-font-size-caption); color: var(--xiak-color-text-muted); margin-top: var(--xiak-spacing-micro); line-height: var(--xiak-line-height-caption); overflow-wrap: anywhere; }
 .noResults { padding: var(--xiak-spacing-generous); text-align: center; color: var(--xiak-color-text-muted); }
 .footnote { margin: 0; padding: var(--xiak-spacing-tight) var(--xiak-spacing-default); line-height: 1.6; }
+@container xiak-transfer (max-width: 50rem) {
+  .toolbar, .footer, .limit, .footnote { padding-inline: var(--xiak-table-edge); }
+}
 @container xiak-transfer (max-width: 28.75rem) {
   .search { flex-basis: 100%; flex-wrap: wrap; }
   .search > :first-child { flex-basis: 12rem; }
   .actions { margin-inline-start: 0; }
   .available { --xiak-table-cell-padding-inline: var(--xiak-spacing-tight); }
-  .table .annotationCell { display: none; }
+}
+@container xiak-table (max-width: 35rem) {
   .optionTitle { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
   .mobileAnnotation { display: inline-block; margin-inline-start: var(--xiak-spacing-tight); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); font-weight: var(--xiak-font-weight-regular); }
 }

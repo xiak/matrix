@@ -6,7 +6,7 @@
   width: 100%;
   min-width: 0;
   min-height: var(--xiak-control-height);
-  border: var(--xiak-border-control);
+  border: var(--xiak-border-transparent);
   border-radius: var(--xiak-radius-control);
   padding: var(--xiak-spacing-narrow) var(--xiak-control-padding-inline);
   background: var(--xiak-color-bg-input);
@@ -16,19 +16,22 @@
   font-weight: var(--xiak-font-weight-regular);
   line-height: var(--xiak-line-height-control);
   outline: none;
-  transition: border-color var(--xiak-motion-fast) var(--xiak-ease-standard), box-shadow var(--xiak-motion-fast) var(--xiak-ease-standard);
+  transition: background-color var(--xiak-motion-fast) var(--xiak-ease-standard), border-color var(--xiak-motion-fast) var(--xiak-ease-standard), box-shadow var(--xiak-motion-fast) var(--xiak-ease-standard);
 }
 .control[data-size="small"] { min-height: var(--xiak-control-height-small); padding-block: var(--xiak-control-padding-block-small); }
-.control[data-size="large"] { min-height: var(--xiak-control-height-large); padding-block: var(--xiak-spacing-tight); font-size: var(--xiak-font-size-body); line-height: var(--xiak-line-height-body); }
+.control[data-size="large"] { min-height: var(--xiak-control-height-large); padding-block: var(--xiak-spacing-tight); font-size: var(--xiak-font-size-subtitle); line-height: var(--xiak-line-height-body); }
 .multiline { resize: vertical; }
 .control::placeholder { color: var(--xiak-color-text-placeholder); opacity: 1; }
-.control:hover:not(:disabled) { border-color: var(--xiak-color-border-control-hover); }
+.control:hover:not(:disabled, :focus-visible, [aria-expanded="true"]) { background-color: var(--xiak-color-bg-control-hover); }
 .control:is(:focus-visible, [aria-expanded="true"]):not(:disabled) { border-color: var(--xiak-color-border-focus); box-shadow: var(--xiak-shadow-focus); }
 .control[aria-invalid="true"]:not(:disabled) { border-color: var(--xiak-color-danger); }
 .control:disabled { border-color: var(--xiak-color-border-subtle); background: var(--xiak-color-bg-control-hover); color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 
 select.control:enabled { cursor: pointer; }
 .control:is(input, textarea)[readonly] { background-color: var(--xiak-color-bg-panel-hover); }
+@media (prefers-contrast: more), (forced-colors: active) {
+  .control { border-color: var(--xiak-color-border-control); }
+}
 @media (forced-colors: active) {
   .control:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .control[aria-invalid="true"] { border-style: dashed; }

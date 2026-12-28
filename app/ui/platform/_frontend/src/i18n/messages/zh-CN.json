@@ -18,7 +18,13 @@
     "filters": "筛选",
     "clearSearch": "清空搜索",
     "clearFilters": "清除筛选",
-    "removeFilter": "移除筛选：{label}"
+    "removeFilter": "移除筛选：{label}",
+    "rowDetails": "{name} 的详细信息",
+    "page": "第 {page} 页",
+    "previous": "上一页",
+    "next": "下一页",
+    "nameOrId": "名称或 ID",
+    "refresh": "刷新"
   },
   "Preferences": {
     "label": "显示偏好",
@@ -27,12 +33,14 @@
     "mixed": "混色",
     "light": "浅色",
     "system": "跟随系统",
-    "language": "语言"
+    "language": "语言",
+    "useDark": "切换到深色模式",
+    "useLight": "切换到浅色模式"
   },
   "SelfPassword": {
     "title": "登录密码",
     "identity": "当前登录本人：{name}",
-    "hint": "只修改本人密码；不是管理员重置、账户切换或身份恢复流程。",
+    "hint": "仅修改本人的登录密码，不会切换账号、恢复身份或重置其他用户的密码。",
     "edit": "修改本人密码",
     "currentPassword": "当前密码",
     "save": "更新密码",
@@ -48,7 +56,8 @@
     "viewUnconfirmed": "查看未确认的改密",
     "signInAgain": "退出并重新登录",
     "leaveTitle": "离开密码修改？",
-    "leaveHint": "未提交的密码会被清空。密码仅保留在当前表单内存中，不会保存为草稿。"
+    "leaveHint": "未提交的密码会被清空。密码仅保留在当前表单内存中，不会保存为草稿。",
+    "confirmHint": "请再次输入新密码，注意大小写。"
   },
   "DraftNavigation": {
     "stay": "继续编辑",
@@ -172,16 +181,16 @@
         "description": "服务健康、指标与告警管理",
         "keywords": "monitor metrics apm observability obs alert alarm 监控 指标 可观测 健康 告警"
       },
-    "iam": {
-      "name": "访问管理 IAM",
-      "description": "用户、角色、权限与账号设置",
-      "keywords": "iam ram identity access user role security 用户 账号 角色 权限 安全"
-    },
-    "audit": {
-      "name": "审计服务",
-      "description": "租户操作记录与哈希链完整性校验",
-      "keywords": "audit trail event integrity compliance 审计 事件 操作记录 完整性 合规"
-    },
+      "iam": {
+        "name": "访问管理 IAM",
+        "description": "用户、角色、权限与账号设置",
+        "keywords": "iam ram identity access user role security 用户 账号 角色 权限 安全"
+      },
+      "audit": {
+        "name": "审计服务",
+        "description": "租户操作记录与哈希链完整性校验",
+        "keywords": "audit trail event integrity compliance 审计 事件 操作记录 完整性 合规"
+      },
       "devops": {
         "name": "研发效能 DevOps",
         "description": "流水线、持续交付与发布环境",
@@ -225,8 +234,14 @@
     "navigationHint": "Dashboard · 平台概况"
   },
   "DeploymentPhase": {
-    "PENDING": "等待处理", "PLACING": "正在放置", "APPLYING": "正在应用", "READY": "已就绪",
-    "DEGRADED": "需关注", "FAILED": "失败", "STOPPING": "正在停止", "STOPPED": "已停止"
+    "PENDING": "等待处理",
+    "PLACING": "正在放置",
+    "APPLYING": "正在应用",
+    "READY": "已就绪",
+    "DEGRADED": "需关注",
+    "FAILED": "失败",
+    "STOPPING": "正在停止",
+    "STOPPED": "已停止"
   },
   "SupplyChain": {
     "title": "质量与供应链",
@@ -687,7 +702,9 @@
     "reload": "读取当前发行版",
     "invalid": "请检查发行标签、说明和制品。",
     "unavailable": "暂时无法核实发行信息，请稍后重试。",
-    "unknown": "提交结果尚未确认。请先核对当前版本，重试相同内容会沿用本次请求标识。"
+    "unknown": "提交结果尚未确认。请先核对当前版本，重试相同内容会沿用本次请求标识。",
+    "releaseState": "状态",
+    "lastUpdated": "更新时间"
   },
   "Requirements": {
     "integration": {
@@ -1094,7 +1111,10 @@
       "refresh": "刷新「{name}」授权状态",
       "BIND": "授权",
       "REVOKE": "撤销",
-      "confirm": { "BIND": "确认授权", "REVOKE": "确认撤销" },
+      "confirm": {
+        "BIND": "确认授权",
+        "REVOKE": "确认撤销"
+      },
       "impact": {
         "BIND": "授予 DevOps「{name}」权限？另一项授权不受影响。",
         "REVOKE": "撤销「{name}」权限？另一项授权不受影响。"
@@ -1478,7 +1498,12 @@
     "authorizeTarget": "允许将该制品交付至所选组件。",
     "noHosting": "尚未安装应用托管，可先发布到 Zot。",
     "noTargets": "没有可以关联的就绪部署，请检查服务状态、读取权限和已有绑定。",
-    "provision": "创建托管目标"
+    "provision": "创建托管目标",
+    "latestCheck": "最近检查",
+    "empty": "暂无记录",
+    "main": "主干构建",
+    "waiting": "等待匹配的合并与主干推送",
+    "latestArtifact": "最近确认的制品"
   },
   "Enterprise": {
     "company": "企业信息",
@@ -1487,7 +1512,7 @@
     "displayName": "企业名称",
     "id": "企业 ID",
     "accountLimit": "租户上限",
-    "companyHint": "企业可以拥有多个租户，各租户的资源与权限相互独立。",
+    "companyHint": "企业可开通多个租户，资源和权限按租户隔离。",
     "home": "首租户",
     "used": "租户用量",
     "since": "开通时间",
@@ -1518,9 +1543,7 @@
     "idHint": "创建后不可修改",
     "idRule": "以字母或数字开头，可含 . _ - 和冒号，最多 128 位。",
     "limitRule": "可设置 {used} 至 10000 个租户。",
-    "passwordRule": "15 至 128 个字符。首次登录时需修改密码。",
     "differentLogin": "请为两种身份设置不同的登录名。",
-    "differentPassword": "请使用不同于主账号的密码。",
     "nameRule": "请输入名称，最多 128 个 UTF-8 字节。",
     "tenantIdHint": "创建后不可更改，作为 IAM 子账号的登录后缀。",
     "adminHint": "选择 IAM 子账号，用「登录名@{id}」登录。",
@@ -1640,7 +1663,6 @@
     "zoomReset": "恢复默认比例",
     "maximize": "展开组织图",
     "restore": "恢复成员表",
-    "dark": "切换明暗主题",
     "resize": "调整成员列表高度",
     "undo": "撤销上次组织变更",
     "redo": "重做组织变更",
@@ -1681,7 +1703,12 @@
     "sectionDept": "部门",
     "orgTitle": "组织架构",
     "confirmHistory": "确认执行此组织变更？",
-    "filterReset": "清空筛选"
+    "filterReset": "清空筛选",
+    "passwordRejected": "初始密码未通过安全校验，请换用不同的密码。",
+    "details": "企业详情",
+    "requiredField": "请输入{name}",
+    "searchMember": "搜索成员",
+    "firstSignIn": "首次登录"
   },
   "ConsoleScope": {
     "enterpriseHome": "企业工作台",
@@ -1744,7 +1771,7 @@
     "readFailed": "账号列表暂时不可用",
     "noAccounts": "暂无企业账号",
     "recent": "近期操作",
-    "noActivity": "近期暂无账号或产品变更",
+    "noActivity": "本次读取未发现其他平台操作",
     "noAudit": "暂时没有可展示的记录",
     "recentInstances": "最近服务实例",
     "resources": "我的资源",
@@ -1768,7 +1795,26 @@
     "identityUnavailable": "暂时无法确认当前身份",
     "identityHint": "请重试，或退出后重新登录。",
     "platformLogHint": "仅显示当前平台的操作。企业内部的记录可在该账号的操作审计中查看。",
-    "scopeLabel": "所属范围"
+    "scopeLabel": "所属范围",
+    "enterprisesAndTenants": "企业与租户",
+    "operations": "平台运维",
+    "organizationAccess": "组织与权限",
+    "identityAccess": "身份与权限",
+    "accountSecurity": "安全管理",
+    "shortcuts": "快捷入口",
+    "retryMetric": "重新读取{label}",
+    "readRetry": "重新读取",
+    "auditUnavailable": "暂时无法读取操作记录",
+    "refreshStatus": "刷新平台状态",
+    "refreshInventory": "刷新产品清单",
+    "installedHelp": "业务产品安装后，会在这里显示版本和运行状态。",
+    "productRelease": "平台版本 {version}",
+    "statusUnavailable": "暂无检查数据",
+    "statusDenied": "当前身份无权查看平台状态",
+    "inventoryPending": "暂未获取产品数据",
+    "searchProducts": "搜索产品名称或 ID",
+    "productTotal": "共 {count} 个产品",
+    "returnProducts": "返回{name}"
   },
   "Platform": {
     "degraded": "DevOps 健康检查异常，提交变更前请核对服务状态。",
@@ -2010,7 +2056,6 @@
     "currentPassword": "当前初始密码",
     "newPassword": "新密码",
     "confirmPassword": "确认新密码",
-    "passwordPolicy": "新密码至少 15 个 Unicode 码点，最多 128 个码点及 512 UTF-8 字节。允许空格；账户规则与历史复用由 IAM 提交时核验。",
     "savePassword": "保存并进入控制台",
     "savingPassword": "正在更新密码…",
     "exitSession": "退出此会话",
@@ -2033,7 +2078,7 @@
       "recoveryOutcomeUnknown": "未收到可信结果，不能判断事务是否已提交",
       "recoveryNotFound": "未找到原恢复记录；这不等于恢复码未被消费",
       "invalidCurrentPassword": "当前密码不正确，或登录会话已经失效",
-      "passwordPolicy": "新密码须满足平台长度上限与下限；账户规则与历史复用由 IAM 提交时核验。",
+      "passwordPolicy": "此密码不符合安全策略或已使用过，请换一个密码。",
       "passwordConflict": "密码变更请求发生冲突，未确认成功。请退出后重新登录并检查。",
       "passwordUnavailable": "IAM 暂时无法更新密码，请稍后重试",
       "logoutUnavailable": "IAM 注销失败，会话仍保留在当前页面内存中",
@@ -2058,8 +2103,11 @@
     "reloadFailed": "浏览器未能执行刷新。当前内容仍保留；请处理未保存内容后使用浏览器刷新，不会自动重试。",
     "requestedHint": "本页面只请求一次刷新。若浏览器拦截了离开，请先处理未保存内容，再使用浏览器刷新；不会自动反复尝试。",
     "errorTitle": "页面暂时无法显示",
-    "errorHint": "发生了页面运行错误。可以显式重新尝试显示；这不会自动刷新整个页面或重交业务操作。",
-    "reset": "重新尝试显示"
+    "errorHint": "重试只会重新显示当前页面。",
+    "reset": "重试",
+    "notFoundTitle": "404 · 找不到此页面",
+    "notFoundHint": "请检查网址，或返回控制台从菜单中选择页面。",
+    "backHome": "返回控制台"
   },
   "AuthenticatorSetup": {
     "scan": "使用身份验证器扫码",
@@ -2101,14 +2149,38 @@
     "sessionBoundary": "此流程只演示交互，不调用 IAM、签发登录会话或授予控制台权限。真实首次绑定必须由 IAM 明确证明因子为 NEVER_BOUND；资料缺失或状态未知时停止。",
     "deadline": "本次挑战在 {time} 截止；地址验证、绑定与重试不延长期限。",
     "stages": {
-      "select": { "title": "首次强制 MFA 设置", "hint": "查看账号要求 MFA 时，新用户在登录前完成验证器绑定的两种路径。" },
-      "password": { "title": "先更新初始密码", "hint": "这是受限改密阶段，不会创建普通登录会话。" },
-      "restart": { "title": "用新密码重新验证", "hint": "改密后旧挑战结束；首次绑定必须从新的 ENROLLMENT 挑战开始。" },
-      "contact": { "title": "验证安全通知地址", "hint": "没有既有可信地址时，先证明地址归属；邮箱本身不是 MFA 因子。" },
-      "totp": { "title": "绑定身份验证器", "hint": "在原挑战期限内确认 TOTP，成功后才提交绑定。" },
-      "codes": { "title": "保存一次性恢复码", "hint": "真实恢复码只在首次确认成功时交付一次；离开后不能重新显示。" },
-      "done": { "title": "设置完成", "hint": "绑定不等于登录成功。请使用新的动态验证码重新登录。" },
-      "expired": { "title": "挑战已过期", "hint": "不能继续使用原验证码、联系地址证明或验证器材料。" }
+      "select": {
+        "title": "首次强制 MFA 设置",
+        "hint": "查看账号要求 MFA 时，新用户在登录前完成验证器绑定的两种路径。"
+      },
+      "password": {
+        "title": "先更新初始密码",
+        "hint": "这是受限改密阶段，不会创建普通登录会话。"
+      },
+      "restart": {
+        "title": "用新密码重新验证",
+        "hint": "改密后旧挑战结束；首次绑定必须从新的 ENROLLMENT 挑战开始。"
+      },
+      "contact": {
+        "title": "验证安全通知地址",
+        "hint": "没有既有可信地址时，先证明地址归属；邮箱本身不是 MFA 因子。"
+      },
+      "totp": {
+        "title": "绑定身份验证器",
+        "hint": "在原挑战期限内确认 TOTP，成功后才提交绑定。"
+      },
+      "codes": {
+        "title": "保存一次性恢复码",
+        "hint": "真实恢复码只在首次确认成功时交付一次；离开后不能重新显示。"
+      },
+      "done": {
+        "title": "设置完成",
+        "hint": "绑定不等于登录成功。请使用新的动态验证码重新登录。"
+      },
+      "expired": {
+        "title": "挑战已过期",
+        "hint": "不能继续使用原验证码、联系地址证明或验证器材料。"
+      }
     },
     "verifiedContactPath": "已有可信通知地址",
     "fullPath": "初始密码及通知地址尚未就绪",
@@ -2229,15 +2301,24 @@
       "boundary": "验证成功只确认本次操作的认证强度，不增加任何 IAM 权限。",
       "verify": "验证并继续",
       "verifying": "正在验证…",
-      "bind": { "title": "验证身份后绑定验证器" },
-      "replace": { "title": "验证身份后替换验证器" },
-      "remove": { "title": "验证身份后移除验证器" },
-      "regenerate": { "title": "验证身份后生成新恢复码" },
-      "securitySettings": { "title": "验证身份后更新账号安全规则" }
+      "bind": {
+        "title": "验证身份后绑定验证器"
+      },
+      "replace": {
+        "title": "验证身份后替换验证器"
+      },
+      "remove": {
+        "title": "验证身份后移除验证器"
+      },
+      "regenerate": {
+        "title": "验证身份后生成新恢复码"
+      },
+      "securitySettings": {
+        "title": "验证身份后更新账号安全规则"
+      }
     },
     "regenerateTitle": "保存新的恢复码",
-    "mockBoundary": "高保真 MOCK：用于确认登录、绑定与恢复体验，不启用真实 MFA、不保存秘密，也不向 IAM 后端写入。请勿输入真实密码或验证码。",
-    "personalEyebrow": "本人安全",
+    "mockBoundary": "此预览不会启用 MFA、保存密钥或写入 IAM。请勿输入真实密码或验证码。",
     "personalTitle": "身份验证方法",
     "personalHint": "管理当前登录用户自己的验证器和恢复材料，不管理其他用户。",
     "bound": "已绑定",
@@ -2267,7 +2348,6 @@
     "regenerate": "生成新恢复码",
     "reauthenticationRequired": "身份验证方法或账号安全要求的变更已经生效。真实系统必须结束受影响的旧登录会话；当前会话不会被悄悄升级或继续用于安全操作。请通过正常登录重新验证。此 MOCK 不会真实注销你。",
     "reauthenticationActionBlocked": "此身份验证变更已经生效；请正常重新登录后再执行其他安全操作。",
-    "accountEyebrow": "账号策略",
     "accountTitle": "多因素认证要求",
     "accountHint": "控制本账号日常 IAM 用户是否必须完成 MFA；不会删除用户主动绑定的验证器。",
     "accountControlTitle": "登录时的 MFA 要求",
@@ -2366,7 +2446,6 @@
     }
   },
   "PasskeyPreview": {
-    "eyebrow": "本人安全",
     "title": "通行密钥",
     "hint": "预览基于 WebAuthn 的无密码验证方法如何进入现有本人安全信息流；当前不代表平台已经支持注册或登录。",
     "concept": "设计预览",
@@ -2385,9 +2464,18 @@
     "stateGuide": {
       "title": "拟定状态口径",
       "hint": "页面只能解释 IAM 返回的明确状态，不能根据浏览器能力或本地设备自行升级。",
-      "notConfigured": { "label": "未配置", "description": "没有已验证的 Authenticator 事实，不能用于注册、登录或恢复。" },
-      "configuredUnavailable": { "label": "生产前置条件未满足", "description": "即使已有配置事实，可信域名、RP ID、origin、恢复与审计未闭合时仍不得启用。" },
-      "availableRestricted": { "label": "可用或受限", "description": "仅由 IAM 依据准确凭据、Session 与风险事实判定；页面不把异常降级成可用。" }
+      "notConfigured": {
+        "label": "未配置",
+        "description": "没有已验证的 Authenticator 事实，不能用于注册、登录或恢复。"
+      },
+      "configuredUnavailable": {
+        "label": "生产前置条件未满足",
+        "description": "即使已有配置事实，可信域名、RP ID、origin、恢复与审计未闭合时仍不得启用。"
+      },
+      "availableRestricted": {
+        "label": "可用或受限",
+        "description": "仅由 IAM 依据准确凭据、Session 与风险事实判定；页面不把异常降级成可用。"
+      }
     },
     "boundary": "此处只验证信息架构和浏览器仪式前后的体验。当前正式域名、可信 origin 与真实设备前置均未满足；不会调用浏览器 WebAuthn API，不会创建、上传或保存任何凭据，也不会改变当前登录方式。",
     "explore": "查看接入流程",
@@ -2425,7 +2513,6 @@
     "done": "完成预览"
   },
   "SessionIdlePreview": {
-    "eyebrow": "账号策略",
     "title": "会话空闲策略",
     "hint": "控制交互式控制台会话在没有明确前台操作时多久需要重新登录；不改变角色、应用或后台任务的会话边界。",
     "minutes": "{minutes} 分钟",
@@ -2463,7 +2550,6 @@
     "applyMock": "应用到 MOCK"
   },
   "SecurityNotificationPreview": {
-    "eyebrow": "本人安全",
     "title": "安全通知",
     "hint": "管理当前登录用户自己的安全事件接收地址；它不是登录名、MFA 因子或找回凭据。",
     "cardTitle": "安全通知地址",
@@ -2592,7 +2678,6 @@
   "OwnSessions": {
     "sessionHelp": "会话与设备的关系",
     "title": "登录会话",
-    "scopeTitle": "当前用户的有效登录凭证",
     "description": "查看当前用户仍有效的登录会话，并结束不再使用的其他会话。",
     "notDevices": "会话不是物理设备，也不代表在线状态；同一设备可以有多个会话，多个标签页也可能共享一个会话。",
     "idlePreview": {
@@ -2617,18 +2702,17 @@
         "outcome": "必须重新登录",
         "result": "绝对期限是硬上限，不会被主动操作或后台请求延长。"
       },
-      "boundary": "MOCK 仅说明预期规则，不显示虚构倒计时或已生效配置。登录会话的空闲到期与长期未使用子用户的管理是不同概念；账号级规则见用户设置，本区等待固定 IAM 来源后再接入真实会话事实与 touch 接口。"
+      "boundary": "此处仅演示空闲期限和绝对期限，不会延长真实会话。账号级规则见用户设置。"
     },
     "refresh": "刷新会话",
     "endOthers": "结束其他会话",
     "noOtherSessions": "没有其他有效会话",
     "resolveUncertainFirst": "请先确认上一项撤销操作的结果",
     "confirmOthersTitle": "保留当前会话，结束其余登录会话？",
-    "confirmOthersHint": "IAM 会原子结束当前用户的所有其他登录会话，包括后续分页中的会话。独立 API 密钥、已接受的后台任务和当前会话不受影响。",
+    "confirmOthersHint": "将一次性结束你的其他登录会话，包括后续分页中的会话。独立 API 密钥和已接受的后台任务不受影响。",
     "confirmOthers": "确认结束其他会话",
     "activeTitle": "有效会话",
-    "activeHint": "这里只列出当前用户仍可用于受保护请求的登录会话。",
-    "observedAt": "观察时间",
+    "observedAt": "更新于",
     "loading": "正在读取登录会话…",
     "table": "有效登录会话",
     "sessionId": "会话 ID",
@@ -2638,7 +2722,6 @@
     "actions": "操作",
     "current": "当前会话",
     "active": "有效",
-    "currentHint": "由当前页面持有",
     "end": "结束会话",
     "exitCurrent": "退出当前会话",
     "confirmTitle": "确认结束登录会话",
@@ -2673,7 +2756,10 @@
       "replayed": "已确认原撤销操作完成；没有创建第二次撤销。",
       "others-ended": "已结束 {count} 个其他登录会话，当前会话保留。",
       "others-replayed": "已确认原操作完成：共结束 {count} 个其他登录会话，没有创建第二次撤销。"
-    }
+    },
+    "exitShort": "退出",
+    "currentShort": "当前",
+    "endShort": "结束"
   },
   "ServiceNavigation": {
     "favorites": "收藏的服务",
@@ -2699,7 +2785,7 @@
       },
       "service-authorizations": {
         "label": "服务授权",
-        "hint": "平台模板、账号同意与资源绑定"
+        "hint": "账号同意与服务资源绑定"
       },
       "role-access": {
         "label": "角色切换体验",
@@ -2781,14 +2867,14 @@
         "label": "日志主题",
         "hint": "索引与保留策略"
       },
-    "collection": {
-      "label": "采集配置",
-      "hint": "来源与采集状态"
-    },
-    "audit": {
-      "label": "审计记录",
-      "hint": "租户操作事实与完整性证据"
-    },
+      "collection": {
+        "label": "采集配置",
+        "hint": "来源与采集状态"
+      },
+      "audit": {
+        "label": "审计记录",
+        "hint": "租户操作事实与完整性证据"
+      },
       "access": {
         "label": "概览",
         "hint": "身份与访问概况"
@@ -2837,10 +2923,6 @@
         "label": "角色",
         "hint": "信任关系与授权"
       },
-      "service-authorizations": {
-        "label": "服务授权",
-        "hint": "账号同意与服务资源绑定"
-      },
       "providers": {
         "label": "角色 SSO",
         "hint": "身份提供商"
@@ -2880,111 +2962,143 @@
     }
   },
   "ApplicationDeploymentManagement": {
-      "deploymentHelp": "部署状态与执行权限",
-      "title": "部署与版本",
-      "hint": "应用身份与运行部署相互独立；这里管理期望版本，并通过异步操作观察结果。",
-      "mockCandidate": "MOCK · 待联调",
+    "deploymentHelp": "部署状态与执行权限",
+    "title": "部署与版本",
+    "hint": "对照部署目标和实际运行状态，提交变更后可查看操作结果。",
+    "mockCandidate": "MOCK · 待联调",
+    "update": "更新部署",
+    "moreActions": "更多部署操作",
+    "rollback": "回滚版本",
+    "stop": "停止应用",
+    "operationPending": "当前部署已有执行中的操作，请先观察其结果",
+    "rollbackUnavailable": "没有可回滚的已接受运行版本",
+    "alreadyStopped": "应用已经处于停止期望状态",
+    "snapshotUnavailable": "部署快照不可用，无法安全显示或变更期望状态。",
+    "accepted": "请求已进入队列：{operation}。部署尚未完成，请通过操作状态继续观察。",
+    "recovered": "已用原请求标识取得原操作终态：{operation}。这是同一意图的结果，不是新的提交。",
+    "steps": {
+      "edit": "配置变更",
+      "review": "审阅并提交"
+    },
+    "outcome": {
+      "title": "最近一次模拟操作",
+      "states": {
+        "ACCEPTED": "已接受",
+        "SUCCEEDED": "已完成"
+      },
+      "operationId": "操作标识",
+      "action": "操作类型",
+      "response": "HTTP 结果",
+      "requestedBy": "发起身份与凭据",
+      "requestId": "请求标识",
+      "createdAt": "进入队列",
+      "userAttribution": "用户 {user} · AccessKey {key}",
+      "boundary": "202 / ACCEPTED 只表示期望状态与 Operation 已持久化，不表示工作负载已经更新。此 MOCK 不保存 Secret，也不发送产品请求。",
+      "recoveredBoundary": "200 / SUCCEEDED 是原请求意图的已存终态。界面以 Operation.state 和重新读取的 Deployment 为准，不依据 HTTP 200 自行推断执行结果。"
+    },
+    "deployment": "部署 ID",
+    "phase": "运行阶段",
+    "desiredState": "期望状态",
+    "generationLabel": "部署代次（期望 / 实际）",
+    "generationProgress": "{current} / {observed}",
+    "revision": "期望修订",
+    "placement": "放置策略",
+    "resourceVersion": "资源版本 ETag",
+    "currentOperation": "当前操作",
+    "none": "无",
+    "desired": {
+      "RUNNING": "运行",
+      "STOPPED": "停止"
+    },
+    "componentsTable": "部署组件状态",
+    "component": "组件",
+    "desiredReplicas": "期望副本",
+    "readyReplicas": "就绪副本",
+    "contractBoundary": "产品团队拥有 Deployment、不可变 generation 与实际执行。IAM 只判定 Action 是否允许；被允许不代表执行成功，资源状态仍以应用托管返回为准。",
+    "workflowLabel": "部署期望状态变更",
+    "editTitles": {
       "update": "更新部署",
-      "moreActions": "更多部署操作",
-      "rollback": "回滚版本",
-      "stop": "停止应用",
-      "operationPending": "当前部署已有执行中的操作，请先观察其结果",
-      "rollbackUnavailable": "没有可回滚的已接受运行版本",
-      "alreadyStopped": "应用已经处于停止期望状态",
-      "snapshotUnavailable": "部署快照不可用，无法安全显示或变更期望状态。",
-      "accepted": "请求已进入队列：{operation}。部署尚未完成，请通过操作状态继续观察。",
-      "recovered": "已用原请求标识取得原操作终态：{operation}。这是同一意图的结果，不是新的提交。",
-      "steps": { "edit": "配置变更", "review": "审阅并提交" },
-      "outcome": {
-        "title": "最近一次模拟操作",
-        "states": { "ACCEPTED": "已接受", "SUCCEEDED": "已完成" },
-        "operationId": "操作标识",
-        "action": "操作类型",
-        "response": "HTTP 结果",
-        "requestedBy": "发起身份与凭据",
-        "requestId": "请求标识",
-        "createdAt": "进入队列",
-        "userAttribution": "用户 {user} · AccessKey {key}",
-        "boundary": "202 / ACCEPTED 只表示期望状态与 Operation 已持久化，不表示工作负载已经更新。此 MOCK 不保存 Secret，也不发送产品请求。",
-        "recoveredBoundary": "200 / SUCCEEDED 是原请求意图的已存终态。界面以 Operation.state 和重新读取的 Deployment 为准，不依据 HTTP 200 自行推断执行结果。"
-      },
-      "deployment": "Deployment",
-      "phase": "运行阶段",
-      "desiredState": "期望状态",
-      "generationLabel": "期望 / 已观察 generation",
-      "generationProgress": "{current} / {observed}",
-      "revision": "期望 / 已观察修订",
-      "placement": "放置策略 / 决策",
-      "resourceVersion": "资源版本 ETag",
-      "currentOperation": "当前操作",
-      "none": "无",
-      "desired": { "RUNNING": "运行", "STOPPED": "停止" },
-      "componentsTable": "部署组件状态",
-      "component": "组件",
-      "desiredReplicas": "期望副本",
-      "readyReplicas": "就绪副本",
-      "contractBoundary": "产品团队拥有 Deployment、不可变 generation 与实际执行。IAM 只判定 Action 是否允许；被允许不代表执行成功，资源状态仍以应用托管返回为准。",
-      "workflowLabel": "部署期望状态变更",
-      "editTitles": { "update": "更新部署", "rollback": "选择回滚来源", "stop": "停止应用" },
-      "editHints": {
-        "update": "选择不可变应用修订和目标副本数；未显示的绑定与放置策略保持不变。",
-        "rollback": "只可选择早于当前版本且已接受的 RUNNING generation；回滚会复制快照并创建新 generation。",
-        "stop": "停止只改变期望状态，不夹带修订、放置策略或组件配置变更。"
-      },
-      "mockOnly": "仅 MOCK 会话",
-      "revisionHint": "选择由应用托管保存的不可变 ApplicationRevision。",
-      "replicasHint": "当前预览只调整 api 组件；真实接口会提交完整 DeploymentSpec。",
-      "replicasUnit": "个副本",
-      "rollbackSource": "已接受 generation",
-      "rollbackHint": "STOPPED 快照不会作为回滚来源。",
-      "generation": "generation {generation}",
-      "desiredStopped": "期望状态：STOPPED；其他期望字段保持不变",
-      "cancel": "取消",
-      "review": "审阅变更",
-      "reviewTitles": { "update": "审阅部署更新", "rollback": "审阅部署回滚", "stop": "审阅停止应用" },
-      "reviewHint": "核对目标、并发前提、IAM Action 与可安全重试的同一请求意图。",
-      "resource": "应用资源",
-      "action": "IAM Action",
-      "request": "产品请求",
-      "concurrency": "并发前提",
-      "requestId": "幂等请求标识",
-      "current": "当前期望",
-      "target": "目标期望",
-      "stopWarning": "停止会创建新的不可变 generation，并在执行完成后移除工作负载和释放容量。它不会删除应用、历史版本或审计记录。",
-      "rollbackWarning": "回滚不会改写历史；系统会从所选快照创建并执行新的 generation。确认前请核对配置和容量影响。",
-      "submitBoundary": "本次只更新当前浏览器会话中的 MOCK 快照。LIVE 会发送强 If-Match 与同一 Idempotency-Key，并返回 Operation；未知结果只能重试同一意图。",
-      "tryOtherOutcomes": "体验其他服务响应",
-      "scenarioLabel": "下一次模拟响应",
-      "scenarioHint": "用于验收恢复路径，不会调用后端或改变真实资源。",
-      "scenarios": {
-        "success": "202 · Operation 已接受",
-        "noChange": "409 · 期望状态未变化",
-        "idempotencyConflict": "409 · 请求意图冲突",
-        "versionConflict": "412 · 资源版本已变化",
-        "operationInProgress": "409 · 已有操作执行中",
-        "denied": "403 · 权限被拒绝",
-        "unavailable": "503 · IAM 暂时不可用",
-        "responseLost": "响应中断 · 结果未知"
-      },
-      "outcomes": {
-        "noChange": "CONFLICT · 目标期望与当前内容相同，没有创建新 generation 或 Operation。请返回修改。",
-        "idempotencyConflict": "IDEMPOTENCY_CONFLICT · 原请求标识已绑定到另一项内容。不要重试；请返回修改并作为新意图重新审阅。",
-        "versionConflict": "RESOURCE_VERSION_CONFLICT · 资源版本已变化，最新 ETag 为 {etag}。系统已返回配置步骤；请重新核对后生成新的请求意图。",
-        "operationInProgress": "CONFLICT · 当前 Deployment 已有执行中的 Operation。不要盲目重试；请先观察或刷新该操作。",
-        "denied": "PERMISSION_DENIED · IAM 拒绝当前身份执行这项 Action。没有创建 Operation；请检查授权来源。",
-        "unavailable": "IDENTITY_UNAVAILABLE · IAM 暂时无法完成判定。可使用原请求标识安全重试同一意图。",
-        "responseLost": "响应中断，结果未知。不要创建新意图；请使用原请求标识安全重试以取得原 Operation。"
-      },
-      "retry": { "unavailable": "重试同一意图", "responseLost": "安全重试同一意图" },
-      "submit": "模拟提交",
-      "back": "返回修改"
+      "rollback": "选择回滚来源",
+      "stop": "停止应用"
+    },
+    "editHints": {
+      "update": "选择不可变应用修订和目标副本数；未显示的绑定与放置策略保持不变。",
+      "rollback": "只可选择早于当前版本且已接受的 RUNNING generation；回滚会复制快照并创建新 generation。",
+      "stop": "停止只改变期望状态，不夹带修订、放置策略或组件配置变更。"
+    },
+    "mockOnly": "仅 MOCK 会话",
+    "revisionHint": "选择由应用托管保存的不可变 ApplicationRevision。",
+    "replicasHint": "当前预览只调整 api 组件；真实接口会提交完整 DeploymentSpec。",
+    "replicasUnit": "个副本",
+    "rollbackSource": "已接受 generation",
+    "rollbackHint": "STOPPED 快照不会作为回滚来源。",
+    "generation": "generation {generation}",
+    "desiredStopped": "停止运行，其他期望字段保持不变",
+    "cancel": "取消",
+    "review": "审阅变更",
+    "reviewTitles": {
+      "update": "审阅部署更新",
+      "rollback": "审阅部署回滚",
+      "stop": "审阅停止应用"
+    },
+    "reviewHint": "核对变更前后的配置、应用和请求信息。",
+    "resource": "应用资源",
+    "action": "IAM Action",
+    "request": "产品请求",
+    "concurrency": "并发前提",
+    "requestId": "幂等请求标识",
+    "current": "当前期望",
+    "target": "目标期望",
+    "stopWarning": "停止会创建新的不可变 generation，并在执行完成后移除工作负载和释放容量。它不会删除应用、历史版本或审计记录。",
+    "rollbackWarning": "回滚不会改写历史；系统会从所选快照创建并执行新的 generation。确认前请核对配置和容量影响。",
+    "submitBoundary": "本次只更新当前浏览器会话中的 MOCK 快照。LIVE 会发送强 If-Match 与同一 Idempotency-Key，并返回 Operation；未知结果只能重试同一意图。",
+    "tryOtherOutcomes": "体验其他服务响应",
+    "scenarioLabel": "下一次模拟响应",
+    "scenarioHint": "用于验收恢复路径，不会调用后端或改变真实资源。",
+    "scenarios": {
+      "success": "202 · Operation 已接受",
+      "noChange": "409 · 期望状态未变化",
+      "idempotencyConflict": "409 · 请求意图冲突",
+      "versionConflict": "412 · 资源版本已变化",
+      "operationInProgress": "409 · 已有操作执行中",
+      "denied": "403 · 权限被拒绝",
+      "unavailable": "503 · IAM 暂时不可用",
+      "responseLost": "响应中断 · 结果未知"
+    },
+    "outcomes": {
+      "noChange": "CONFLICT · 目标期望与当前内容相同，没有创建新 generation 或 Operation。请返回修改。",
+      "idempotencyConflict": "IDEMPOTENCY_CONFLICT · 原请求标识已绑定到另一项内容。不要重试；请返回修改并作为新意图重新审阅。",
+      "versionConflict": "RESOURCE_VERSION_CONFLICT · 资源版本已变化，最新 ETag 为 {etag}。系统已返回配置步骤；请重新核对后生成新的请求意图。",
+      "operationInProgress": "CONFLICT · 当前 Deployment 已有执行中的 Operation。不要盲目重试；请先观察或刷新该操作。",
+      "denied": "PERMISSION_DENIED · IAM 拒绝当前身份执行这项 Action。没有创建 Operation；请检查授权来源。",
+      "unavailable": "IDENTITY_UNAVAILABLE · IAM 暂时无法完成判定。可使用原请求标识安全重试同一意图。",
+      "responseLost": "响应中断，结果未知。不要创建新意图；请使用原请求标识安全重试以取得原 Operation。"
+    },
+    "retry": {
+      "unavailable": "重试同一意图",
+      "responseLost": "安全重试同一意图"
+    },
+    "submit": "模拟提交",
+    "back": "返回修改",
+    "observedRevision": "已观察修订",
+    "decision": "放置决策",
+    "phases": {
+      "PENDING": "等待处理",
+      "PLACING": "正在放置",
+      "APPLYING": "正在应用",
+      "READY": "已就绪",
+      "DEGRADED": "需关注",
+      "FAILED": "失败",
+      "STOPPING": "正在停止",
+      "STOPPED": "已停止"
+    }
   },
   "LogService": {
     "preview": "MOCK 示例数据 · 未接入真实日志采集",
     "unavailable": "日志服务尚未接入",
     "unavailableHint": "日志工作区目前仅用于 MOCK 体验，不会查询或写入真实日志。",
-    "overviewTitle": "让每一条日志都有迹可循",
-    "overviewHint": "从日志采集到问题定位，在一个工作区完成检索与管理。",
+    "overviewTitle": "日志检索与采集",
+    "overviewHint": "按服务、关键字或 Trace ID 检索日志，查看各主题的采集状态。",
     "openSearch": "开始检索",
     "viewTopics": "管理日志主题",
     "topicCount": "日志主题",
@@ -3025,13 +3139,15 @@
     "host": "主机文件",
     "region": "区域",
     "eventId": "事件 ID",
-    "trace": "Trace ID"
+    "trace": "Trace ID",
+    "noTopics": "当前区域暂无日志主题",
+    "noTopicsHint": "切换区域或查看全部区域的日志主题。",
+    "noEvents": "当前主题暂无日志"
   },
   "AccountMenu": {
     "open": "打开账号菜单，当前用户 {name}",
     "close": "关闭账号菜单，当前用户 {name}",
     "title": "账号菜单",
-    "account": "账号 · {name}",
     "signedIn": "当前登录身份",
     "tenant": "当前租户",
     "type": "账号类型",
@@ -3059,9 +3175,9 @@
   "RoleSelfService": {
     "sessionPermissionsHelp": "角色会话的权限范围",
     "title": "角色切换体验",
-    "mockBoundary": "独立 MOCK 成员场景：用于评审角色发现、承担与退出体验。不会改变顶部当前登录用户，不会签发真实凭据，也不读取管理员角色目录。",
+    "mockBoundary": "独立 MOCK 成员场景。不会改变登录身份或签发真实凭据。",
     "actorTitle": "成员自助场景",
-    "actorHint": "这个体验角色只有承担权限，没有角色列表、编辑或会话管理权限。",
+    "actorHint": "成员可以申请角色会话，无法管理角色或其他会话。",
     "scenarioActor": "体验成员",
     "sourceUser": "来源用户",
     "account": "所属账号",
@@ -3069,7 +3185,7 @@
     "none": "无",
     "assumeOnly": "仅可发现并承担满足全部条件的角色",
     "scenario": "体验路径",
-    "scenarioHint": "仅用于切换 MOCK 结果，验证真实契约下的恢复体验。",
+    "scenarioHint": "模拟授权成功、拒绝、冲突或结果未知。",
     "scenarios": {
       "success": "正常完成",
       "denied": "资格在审阅后变化",
@@ -3077,7 +3193,7 @@
       "uncertain": "签发结果未知"
     },
     "discoveryTitle": "可承担角色",
-    "discoveryHint": "只返回当前成员此刻有资格承担的角色；未授权角色不会出现在目录中。",
+    "discoveryHint": "仅显示当前成员有资格承担的角色。",
     "roleCount": "{count} 个角色",
     "eligible": "可承担",
     "maxDuration": "最长 {max} 分钟",
@@ -3086,16 +3202,16 @@
     "reviewRoleNamed": "审阅并承担 {name}",
     "discoveryBoundary": "可承担不等于拥有角色管理权限，也不保证角色会话对未来业务请求始终允许；每个请求仍需实时鉴权。",
     "purposes": {
-      "productionLogs": "临时审阅生产日志，不获得角色编辑或会话管理权限。",
-      "releaseObserver": "临时查看发布状态与结果，不获得发布操作权限。"
+      "productionLogs": "临时审阅生产日志，不可编辑角色或管理会话。",
+      "releaseObserver": "查看发布状态和结果，不可执行发布。"
     },
     "reviewTitle": "审阅角色会话",
-    "reviewHint": "确认来源身份、目标角色与有效期后，再创建一次新的体验意图。",
+    "reviewHint": "核对来源用户、目标角色和会话时长。",
     "role": "目标角色",
     "duration": "会话有效期",
     "durationHint": "不能超过角色允许的 {max} 分钟；到期只是生命周期终态之一。",
     "minutes": "{max} 分钟",
-    "unknownOutcome": "安全重试边界：真实请求会固定 requestId（{id}）。结果未知时必须查询原请求，不能直接再创建一次；若凭据丢失，应先撤销原意图再重新承担。",
+    "unknownOutcome": "请求编号 {id}。如果结果未知，请先查询原请求。凭据丢失时先撤销原会话，再重新申请。",
     "deniedTitle": "当前资格已经变化",
     "deniedHint": "服务只返回通用拒绝，不能据此猜测是信任、承担权限、Role 状态还是权限边界发生变化。请重新发现当前可承担角色。",
     "refreshEligibility": "刷新可承担角色",
@@ -3115,7 +3231,7 @@
     "assumePreview": "创建体验角色会话",
     "cancel": "取消",
     "activeTitle": "体验角色身份",
-    "activeHint": "这里展示自助入口完成后的信息层级；真实身份必须由角色凭据重新验证。",
+    "activeHint": "当前展示模拟会话，真实身份需要重新验证。",
     "previewRoleIdentity": "MOCK 角色身份",
     "expiredHint": "这个体验会话已经到期，不再表示当前可用的角色身份。",
     "expiredRoleIdentity": "已到期",
@@ -3136,7 +3252,7 @@
     "title": "角色会话",
     "liveBoundary": "LIVE 成员自助入口：角色目录只返回当前用户此刻可承担的角色。角色管理、信任策略和管理员会话列表是另一套权限边界。",
     "sourceTitle": "来源身份",
-    "sourceHint": "账号与用户由当前登录凭据确定，页面不会发送账号或用户选择器。",
+    "sourceHint": "账号与用户由当前登录凭据确定。",
     "member": "当前成员",
     "sourceUser": "来源用户",
     "account": "所属账号",
@@ -3145,10 +3261,10 @@
     "none": "无",
     "assumeOnly": "仅发现并承担满足全部条件的角色",
     "discoveryTitle": "可承担角色",
-    "discoveryHint": "未授权角色不会出现在目录中；空页仍可能带有下一页游标。",
+    "discoveryHint": "只显示当前用户可承担的角色。空页也可能有下一页。",
     "roleCount": "已发现 {count} 个角色",
     "eligible": "可承担",
-    "eligibleHint": "该角色已通过当前发现窗口的调用者承担权限、角色信任、角色状态与权限边界检查；这不表示角色已获得业务资源权限。",
+    "eligibleHint": "已通过角色状态、信任、承担权限和权限边界检查。这不表示角色已获得业务资源权限。",
     "maxDuration": "最长 {max} 分钟",
     "resourceVersion": "版本 {version}",
     "reviewRole": "审阅并承担",
@@ -3163,12 +3279,12 @@
     "discoveryUnavailableHint": "当前身份没有改变，也没有创建角色会话。可重试同一目录读取。",
     "retryDiscovery": "重试读取",
     "reviewTitle": "审阅角色会话",
-    "reviewHint": "确认来源身份、目标角色、版本与有效期，再创建一次冻结的承担意图。",
+    "reviewHint": "核对来源身份、目标角色、版本和会话时长。",
     "role": "目标角色",
     "duration": "会话有效期",
     "durationHint": "不能超过角色允许的 {max} 分钟。",
     "minutes": "{max} 分钟",
-    "intentBoundary": "提交后会冻结同一 requestId（{id}）。结果不确定时只能查询或精确重试该意图，不能自动换新 ID。",
+    "intentBoundary": "请求编号 {id}。结果未知时请查询原请求，或用原编号和相同参数重试。",
     "assignedOnSubmit": "提交时生成",
     "assume": "承担角色",
     "assuming": "正在承担…",
@@ -3393,17 +3509,14 @@
     }
   },
   "AccountAccess": {
-    "tenantHelp": "独立租户如何登录",
     "systemAccounts": "受保护的平台系统账号",
     "tenantDirectoryHelp": "租户的管理范围",
     "userDirectoryHelp": "用户列表与批量操作说明",
     "roleAccessTitle": "角色切换体验",
     "createUserTitle": "创建子用户",
-    "createTenantTitle": "开通独立租户",
     "closeCreate": "关闭创建窗口",
     "accountId": "租户 ID",
     "accountIdPlaceholder": "例如 team-alpha",
-    "accountIdHint": "创建后不可更改。IAM 子账号使用「用户名@租户ID」登录。",
     "accountName": "租户名称",
     "primaryLogin": "主账号登录名",
     "childLogin": "子用户名",
@@ -3417,8 +3530,7 @@
     "noGrant": "暂不授权（默认）",
     "initialRoleHint": "默认只可登录查看自身账号信息。选择角色后，权限对本租户的相应资源生效，不限于该用户创建的资源。",
     "initialPassword": "初始密码",
-    "passwordHint": "15–128 个字符，最多 512 个 UTF-8 字节，可含空格。首次登录时必须修改密码。",
-    "tenantNotice": "独立租户不归属企业。要为企业增加租户，请从企业详情开通。主账号首次登录时需要修改密码。",
+    "tenantNotice": "此租户不属于任何企业。如需为企业增开租户，请前往企业详情页。",
     "userNotice": "子用户使用本主账号的资源与配额，不拥有独立资源空间。请通过安全渠道交付初始密码。",
     "creating": "正在创建…",
     "confirmTenant": "确认开通",
@@ -3433,7 +3545,6 @@
     "settingsPersonalSecurityHint": "通知、验证器与通行密钥",
     "settingsAccountSecurity": "账号安全策略",
     "settingsAccountSecurityHint": "MFA、会话与密码规则",
-    "securityWorkspaceEyebrow": "安全与登录保护",
     "roles": {
       "ORGANIZATION_ADMIN": "租户管理员",
       "PAAS_DEVELOPER": "服务开发者",
@@ -3446,7 +3557,12 @@
     "noDirectPolicyAttachments": "无直接关联策略",
     "directPolicySourcesHint": "此处仅列直接关联策略；用户仍可能通过用户组继承权限，不能据此判断有效访问权限。",
     "directoryReadFailure": {
-      "titles": { "users": "用户目录暂时不可用", "accounts": "账号目录暂时不可用", "tenantPolicies": "租户策略目录暂时不可用", "platformPolicies": "平台策略目录暂时不可用" },
+      "titles": {
+        "users": "用户目录暂时不可用",
+        "accounts": "账号目录暂时不可用",
+        "tenantPolicies": "租户策略目录暂时不可用",
+        "platformPolicies": "平台策略目录暂时不可用"
+      },
       "hint": "读取失败不代表目录为空。失败区域不保留旧数据或旧能力；重试只读取这个目录，不会重新提交业务操作。",
       "retry": "重试读取目录",
       "loading": "正在读取目录…"
@@ -3620,7 +3736,7 @@
     "manage": "管理",
     "noUsers": "当前页没有子用户",
     "noUsersHint": "可创建子用户并按需授予权限。",
-    "userPageHint": "搜索、筛选和全选仅覆盖当前页的普通用户；账户所有者在上方独立显示。",
+    "userPageHint": "搜索和筛选覆盖已加载的普通用户。全选仅作用于当前页。",
     "firstPage": "首页",
     "nextPage": "下一页",
     "alias": "主账号别名",
@@ -3639,7 +3755,7 @@
     "aliasAdminHint": "请联系所属主账号的管理员设置或修改别名。",
     "tenantAccounts": "租户管理",
     "tenantAdminHint": "平台管理员可按权限开通租户",
-    "openTenant": "开通独立租户",
+    "openTenant": "开通租户",
     "tenantTable": "租户列表",
     "tenant": "租户",
     "noTenants": "当前页没有租户",
@@ -3648,41 +3764,40 @@
     "organizationGovernance": {
       "tab": "组织治理预览",
       "title": "组织目录与权限护栏",
-      "description": "在多个 Account 之上组织治理边界，但不替代账号内 IAM 授权。",
-      "deferred": "Deferred",
-      "boundary": "IAM-EXT-08 概念预览 · 当前没有组织树、成员 Account 关系、护栏附件或有效上限后端。本页不创建组织节点、不移动账号、不发布策略，也不生成请求号。",
+      "description": "为多个账号统一设置权限上限。各账号仍需独立管理 IAM 授权。",
+      "boundary": "本页不创建组织节点、不移动账号、不发布策略，也不会生成请求号。",
       "directoryState": "组织目录",
       "guardrailState": "护栏来源",
       "evaluationState": "有效上限",
-      "notConnected": "未接入后端",
-      "noAuthoritativeSource": "没有权威 OrganizationGuardrail",
+      "notConnected": "尚未接入",
+      "noAuthoritativeSource": "未接入护栏数据",
       "notEvaluated": "未计算",
-      "upperBound": "组织护栏只能收窄权限，不能产生 Allow。账号内 User／Group／Role 仍须通过自己的策略获得授权；任一路径上的显式 Deny 必须优先。",
-      "mustDefine": "启用前必须定义",
+      "upperBound": "组织护栏只能收窄权限，不能产生 Allow。用户、用户组和角色仍需账号内授权，显式拒绝优先。",
+      "mustDefine": "启用条件",
       "stages": {
         "directory": {
-          "title": "建立稳定的组织层级与成员关系",
-          "detail": "Organization、组织单元与 Account 成员关系必须有稳定 ID、所有者和版本；租户列表不能被解释成组织树。"
+          "title": "组织层级与成员关系",
+          "detail": "组织、部门和成员账号都需有稳定的标识、所有者和版本。租户列表不能被解释成组织树。"
         },
         "attach": {
-          "title": "把版本化护栏关联到准确节点",
-          "detail": "护栏附件必须绑定准确组织节点和不可变内容版本；普通 Account 管理员不能自行提升或绕过上级边界。"
+          "title": "关联护栏版本",
+          "detail": "护栏需关联到指定节点和固定版本。账号管理员不能绕过上级限制。"
         },
         "inherit": {
-          "title": "沿完整路径计算上限交集",
-          "detail": "有效上限来自根到 Account 的完整路径；所有上限求交集，显式 Deny 优先，缺少任一必要来源时失败关闭。"
+          "title": "计算权限上限",
+          "detail": "取根节点到账号整条路径的权限交集。任一必要来源缺失时拒绝访问。"
         },
         "authorize": {
-          "title": "再与账号内授权独立组合",
-          "detail": "护栏通过不等于获准。User、Group、Role 与 Session 仍须得到账号内 Allow，并同时满足权限边界和会话限制。"
+          "title": "校验账号内授权",
+          "detail": "护栏通过不等于获准。仍需检查账号内的允许策略、权限边界和会话限制。"
         },
         "move": {
-          "title": "账号移动必须处理并发与撤销",
-          "detail": "移动成员 Account 会改变完整继承路径；真实实现必须冻结准确版本并证明旧路径不能继续放行新的请求。"
+          "title": "移动账号与撤销权限",
+          "detail": "移动账号时核对版本，确保旧路径无法继续授予新请求权限。"
         },
         "exceptions": {
-          "title": "封闭 Root 与服务例外",
-          "detail": "Root、平台服务和紧急恢复是否适用或例外必须逐项定义、审计且默认拒绝，不能由前端名称或账号类型猜测。"
+          "title": "处理例外情况",
+          "detail": "主账号、平台服务和应急恢复的例外需逐项定义并审计。未明确时默认拒绝。"
         }
       }
     },
@@ -3691,28 +3806,58 @@
     "tenantActive": "正常",
     "tenantDisabled": "已停用",
     "tenantLifecycle": "账户生命周期",
-    "tenantLifecycleHint": "这里管理账户本身及其根身份恢复，不授予该账户的资源访问权限，也不改变资源所有权。",
+    "tenantLifecycleHint": "可在这里调整租户状态、恢复主账号凭据。操作不会授予资源访问权限，也不会改变资源归属。",
     "tenantLiveBoundary": "平台管理员可按权限开通、停用或恢复租户。租户主账号负责资源与 IAM 子账号。",
     "loadingTenants": "正在更新账户目录…",
     "tenantDetailLoading": "正在重新鉴权并读取目标账户…",
     "retryTenantRead": "重试读取",
     "lifecycleRecovery": {
       "title": "恢复原账号操作",
-      "summaryTitle": "带入原操作摘要", "root": "完成时根身份 ID",
+      "summaryTitle": "带入原操作摘要",
+      "root": "完成时根身份 ID",
       "cleanupUnavailable": "原响应已被确认，但本地摘要尚未移除。其他写入仍锁定；可重试关闭，不会再次发送命令。",
       "boundary": "这里只确认原命令的完成事实，不代表当前账户、凭据或权限状态。未知结果只允许只读查询，不能重新提交；密码不会保存或恢复。",
       "storageUnavailable": "无法读取或保存原操作摘要，已阻止新的账户写入。可带入此前保存的有效非敏感摘要；不会发送密码或重放命令。",
-      "operation": "原操作", "account": "账户 ID", "command": "原命令标识", "expectedVersion": "原预期版本",
-      "resultingVersion": "完成版本", "completedStatus": "完成时状态", "event": "关联事件", "occurredAt": "完成时间（UTC）",
-      "phase": { "submitting": "正在提交原操作", "unknown": "原操作结果未知", "confirmed": "已确认原操作完成", "rejected": "原写请求已被拒绝，本地摘要尚未移除" },
-      "operations": { "ACCOUNT_CREATE": "开通账户", "ACCOUNT_SET_STATUS": "变更账户状态", "ACCOUNT_ROOT_CREDENTIALS_RECOVER": "恢复根身份凭据" },
-      "status": { "ACTIVE": "正常", "DISABLED": "已停用" },
-      "export": "保存非敏感恢复摘要", "exportLabel": "账号操作只读恢复摘要",
+      "operation": "原操作",
+      "account": "账户 ID",
+      "command": "原命令标识",
+      "expectedVersion": "原预期版本",
+      "resultingVersion": "完成版本",
+      "completedStatus": "完成时状态",
+      "event": "关联事件",
+      "occurredAt": "完成时间（UTC）",
+      "phase": {
+        "submitting": "正在提交原操作",
+        "unknown": "原操作结果未知",
+        "confirmed": "已确认原操作完成",
+        "rejected": "原写请求已被拒绝，本地摘要尚未移除"
+      },
+      "operations": {
+        "ACCOUNT_CREATE": "开通账户",
+        "ACCOUNT_SET_STATUS": "变更账户状态",
+        "ACCOUNT_ROOT_CREDENTIALS_RECOVER": "恢复根身份凭据"
+      },
+      "status": {
+        "ACTIVE": "正常",
+        "DISABLED": "已停用"
+      },
+      "export": "保存非敏感恢复摘要",
+      "exportLabel": "账号操作只读恢复摘要",
       "summaryHint": "仅包含原主体、目标、命令和版本。可复制到另一浏览器，由同一主体重新登录后只读查询。",
-      "summary": "原账号操作非敏感摘要", "importHint": "带入保存的原摘要，只查询完成事实。目录不可读不影响尝试查询；最终仍由服务端重新校验当前权限。",
+      "summary": "原账号操作非敏感摘要",
+      "importHint": "带入保存的原摘要，只查询完成事实。目录不可读不影响尝试查询；最终仍由服务端重新校验当前权限。",
       "invalidSummary": "摘要无效、含不支持字段、属于另一主体，或与当前未确认操作冲突。未发起查询或写入。",
-      "inspect": "只读检查原账号操作", "checking": "正在只读检查原账号操作", "import": "带入摘要并只读检查", "acknowledge": "已知晓并关闭",
-      "errors": { "expired": "当前登录已失效。重新登录后可继续查询原摘要。", "forbidden": "当前主体无权读取原完成事实。原操作仍保持未知，不能据此重新提交。", "notFound": "未查到匹配的原完成事实。它不证明原操作未提交，也不允许新意图重发。", "unavailable": "当前无法确认原结果，或无法移除本地摘要。保留原标识，不会重复写入。", "invalid": "返回结果无法与原操作严格匹配，未接受为完成证明。" }
+      "inspect": "只读检查原账号操作",
+      "checking": "正在只读检查原账号操作",
+      "import": "带入摘要并只读检查",
+      "acknowledge": "已知晓并关闭",
+      "errors": {
+        "expired": "当前登录已失效。重新登录后可继续查询原摘要。",
+        "forbidden": "当前主体无权读取原完成事实。原操作仍保持未知，不能据此重新提交。",
+        "notFound": "未查到匹配的原完成事实。它不证明原操作未提交，也不允许新意图重发。",
+        "unavailable": "当前无法确认原结果，或无法移除本地摘要。保留原标识，不会重复写入。",
+        "invalid": "返回结果无法与原操作严格匹配，未接受为完成证明。"
+      }
     },
     "tenantMutationConflictTitle": "资源已变化，原请求未被确认",
     "tenantMutationConflictHint": "已重新读取账户 {account} 的当前状态。当前投影不能证明原请求成功；请重新检查后显式确认，系统才会使用新版本和新的 requestId。",
@@ -3762,7 +3907,8 @@
       "forbidden": "当前身份没有此操作权限，或目标账号受到保护。",
       "conflict": "名称已被占用或保留，或资源已变化。请刷新后检查输入。",
       "invalid": "请检查账号格式、别名和密码规则。",
-      "unavailable": "访问管理暂时不可用，未使用模拟数据。请刷新重试。"
+      "unavailable": "访问管理暂时不可用，未使用模拟数据。请刷新重试。",
+      "passwordRejected": "此密码不符合安全策略或已使用过，请换一个密码。"
     },
     "roleDescriptions": {
       "ORGANIZATION_ADMIN": "管理本租户的用户、授权、别名、PaaS 资源与审计记录；不能开通新租户或访问其他租户资源。",
@@ -3826,10 +3972,27 @@
       "identity": "用户信息",
       "permissions": "设置权限",
       "review": "确认信息"
-    }
+    },
+    "tenantReviewHint": "请核对独立租户与主账号信息，开通后租户 ID 不可更改。",
+    "userListScope": "搜索和筛选覆盖已加载的普通用户，不含上方的主账号。",
+    "searchTenants": "搜索租户名称或 ID",
+    "tenantSearchHint": "支持租户名称、租户 ID、主账号登录名和别名",
+    "noMatchingTenants": "没有匹配的租户",
+    "noMatchesInWindow": "当前范围没有匹配的租户",
+    "continueSearch": "继续搜索",
+    "tenantInformation": "租户信息",
+    "tenantOwner": "主账号",
+    "emptyTenants": "暂无租户",
+    "emptyTenantsReadOnly": "平台开通的租户会显示在这里。",
+    "discardTenantTitle": "放弃开通租户？",
+    "discardTenantHint": "离开将清除已填写的租户和主账号信息。",
+    "userSearchHint": "用户名或 ID"
   },
   "UserManagementCommand": {
-    "operations": { "USER_UPDATE": "修改显示名称", "USER_SET_STATUS": "变更用户状态" },
+    "operations": {
+      "USER_UPDATE": "修改显示名称",
+      "USER_SET_STATUS": "变更用户状态"
+    },
     "backToUser": "返回用户详情",
     "backToUsers": "返回用户列表",
     "review": "审阅更改",
@@ -4034,51 +4197,55 @@
     "statementFields": "{sid} 的授权范围",
     "statementValues": "{label}（{sid}）",
     "searchStatementValues": "搜索{label}（{sid}）",
-    "valueSearch": {"actions": "搜索服务或操作", "resourceScope": "搜索资源", "conditions": "搜索条件"},
+    "valueSearch": {
+      "actions": "搜索服务或操作",
+      "resourceScope": "搜索资源",
+      "conditions": "搜索条件"
+    },
     "actionCount": "{count} 项操作",
     "valueMatches": "匹配 {shown} / {total} 项",
     "noValueMatches": "没有匹配的条目",
     "detailSections": "策略详情",
     "versionsTab": "策略版本",
-      "versionDirectoryNotice": "这里仅列出当前可管理的不可变版本，最多 5 项；已退休的历史版本不占名额，也不在此目录中。版本操作仍由 IAM 最终鉴权。",
-      "publishVersion": "发布新版本",
-      "publishTitle": "编写新版本",
-      "reviewPublish": "审阅待发布版本",
-      "publishNoDefault": "发布只创建不可变版本，不会切换默认版本、关联身份或立即改变现有授权。之后须单独审阅并切换默认版本。",
-      "publishValidationNotice": "可视化编辑只引用当前权限能力目录，JSON 编辑保留完整声明；两者都不代表已获授权。动作、资源与条件由 IAM 在提交时最终校验，这里不提供在线权限预演。",
-      "publishEditorHint": "以当前默认声明为起点。修改后先审阅，再提交给 IAM 校验和发布。",
-      "editorModes": "策略版本编辑方式",
-      "visualMode": "可视化编辑",
-      "jsonMode": "JSON 编辑",
-      "visualLoading": "正在读取当前权限能力目录…",
-      "visualCatalogUnavailable": "当前没有可用的权限能力目录；请继续使用 JSON 编辑。",
-      "visualCatalogErrors": {
-        "forbidden": "当前身份无权读取权限能力目录；JSON 编辑仍可使用。",
-        "routeUnavailable": "权限能力目录接口不可用；未使用 MOCK 内容替代。",
-        "unavailable": "权限能力目录暂时不可用或返回无效内容；未使用 MOCK 内容替代。",
-        "expired": "当前会话已失效，无法读取权限能力目录。"
-      },
-      "visualErrors": {
-        "jsonInvalid": "当前 JSON 语法无效，请修正后再切换可视化。",
-        "shapeInvalid": "当前 JSON 包含可视化编辑器无法无损呈现的字段或结构；原文保持不变，请继续使用 JSON 编辑。",
-        "catalogMismatch": "当前声明包含动作族、多动作语句或目录无法无损表达的资源/条件；原文保持不变，请继续使用 JSON 编辑。"
-      },
-      "retryCatalog": "重试读取目录",
-      "returnToJson": "返回 JSON 编辑",
-      "visualDraftIncomplete": "可视化草稿还有未完成或目录不支持的字段。请检查声明 ID、资源 ID 和条件值后再审阅；IAM 仍会在提交时最终校验。",
-      "publishCancelTitle": "离开未发布的策略草稿？",
-      "publishCancelHint": "离开会丢弃本次尚未发布的草稿修改；IAM 策略和默认版本不会改变。",
-      "publishJsonInvalid": "JSON 语法无效，请修正后再审阅。",
-      "publishShapeInvalid": "仅支持包含 languageVersion、TENANT scope 和 statements 数组的策略文档；详细语义仍由 IAM 校验。",
-      "publishTooLarge": "策略 JSON 超过 64 KiB，请精简后再审阅。",
-      "statementCount": "声明数",
-      "proposedDocument": "待发布声明 JSON",
-      "reviewDraft": "审阅变更",
-      "editDraft": "返回编辑",
-      "confirmPublish": "确认发布新版本",
-      "publishSucceeded": "版本 {version} 已发布",
-      "publishSucceededDetail": "当前默认版本仍是 {version}。发布本身不会改变授权；如需启用新版本，请另行审阅默认版本切换。",
-      "pendingPublishIntent": "原请求：发布新版本 · 策略 {policy}",
+    "versionDirectoryNotice": "这里仅列出当前可管理的不可变版本，最多 5 项；已退休的历史版本不占名额，也不在此目录中。版本操作仍由 IAM 最终鉴权。",
+    "publishVersion": "发布新版本",
+    "publishTitle": "编写新版本",
+    "reviewPublish": "审阅待发布版本",
+    "publishNoDefault": "发布只创建不可变版本，不会切换默认版本、关联身份或立即改变现有授权。之后须单独审阅并切换默认版本。",
+    "publishValidationNotice": "可视化编辑只引用当前权限能力目录，JSON 编辑保留完整声明；两者都不代表已获授权。动作、资源与条件由 IAM 在提交时最终校验，这里不提供在线权限预演。",
+    "publishEditorHint": "以当前默认声明为起点。修改后先审阅，再提交给 IAM 校验和发布。",
+    "editorModes": "策略版本编辑方式",
+    "visualMode": "可视化编辑",
+    "jsonMode": "JSON 编辑",
+    "visualLoading": "正在读取当前权限能力目录…",
+    "visualCatalogUnavailable": "当前没有可用的权限能力目录；请继续使用 JSON 编辑。",
+    "visualCatalogErrors": {
+      "forbidden": "当前身份无权读取权限能力目录；JSON 编辑仍可使用。",
+      "routeUnavailable": "权限能力目录接口不可用；未使用 MOCK 内容替代。",
+      "unavailable": "权限能力目录暂时不可用或返回无效内容；未使用 MOCK 内容替代。",
+      "expired": "当前会话已失效，无法读取权限能力目录。"
+    },
+    "visualErrors": {
+      "jsonInvalid": "当前 JSON 语法无效，请修正后再切换可视化。",
+      "shapeInvalid": "当前 JSON 包含可视化编辑器无法无损呈现的字段或结构；原文保持不变，请继续使用 JSON 编辑。",
+      "catalogMismatch": "当前声明包含动作族、多动作语句或目录无法无损表达的资源/条件；原文保持不变，请继续使用 JSON 编辑。"
+    },
+    "retryCatalog": "重试读取目录",
+    "returnToJson": "返回 JSON 编辑",
+    "visualDraftIncomplete": "可视化草稿还有未完成或目录不支持的字段。请检查声明 ID、资源 ID 和条件值后再审阅；IAM 仍会在提交时最终校验。",
+    "publishCancelTitle": "离开未发布的策略草稿？",
+    "publishCancelHint": "离开会丢弃本次尚未发布的草稿修改；IAM 策略和默认版本不会改变。",
+    "publishJsonInvalid": "JSON 语法无效，请修正后再审阅。",
+    "publishShapeInvalid": "仅支持包含 languageVersion、TENANT scope 和 statements 数组的策略文档；详细语义仍由 IAM 校验。",
+    "publishTooLarge": "策略 JSON 超过 64 KiB，请精简后再审阅。",
+    "statementCount": "声明数",
+    "proposedDocument": "待发布声明 JSON",
+    "reviewDraft": "审阅变更",
+    "editDraft": "返回编辑",
+    "confirmPublish": "确认发布新版本",
+    "publishSucceeded": "版本 {version} 已发布",
+    "publishSucceededDetail": "当前默认版本仍是 {version}。发布本身不会改变授权；如需启用新版本，请另行审阅默认版本切换。",
+    "pendingPublishIntent": "原请求：发布新版本 · 策略 {policy}",
     "loadingVersions": "正在读取策略版本…",
     "loadingVersion": "正在读取精确版本…",
     "versionCount": "当前可管理版本：{count} / {limit}",
@@ -4089,54 +4256,54 @@
     "currentDefault": "当前默认",
     "versionInspection": "查看版本 {version}",
     "versionDocument": "版本 {version} 的声明",
-      "backToVersions": "返回版本目录",
-      "actions": "操作",
-      "versionActions": "版本 {version} 的操作",
-      "setDefault": "切换默认版本",
-      "retireVersion": "退休版本",
-      "reviewTitle": "审阅版本变更",
-      "reviewSetDefault": "将 {version} 设为默认版本",
-      "reviewRetire": "退休版本 {version}",
-      "revisionLabel": "资源修订 {revision}",
-      "targetVersion": "目标版本",
-      "compareDocuments": "对比当前与目标声明 JSON",
-      "currentDocument": "当前默认版本 {version}",
-      "targetDocument": "目标版本 {version}",
-      "setDefaultImpact": "默认版本切换会影响引用此策略的身份（包括用户、组及角色）。当前接口不提供完整关联主体目录；请核对声明与资源范围后再提交。",
-      "retireImpact": "仅可退休非默认版本。退休后它不再占用 5 个可管理版本名额，但历史记录仍保留；此操作不会切换当前默认版本。",
-      "authorizationNotice": "页面只按策略类型显示可用操作；是否有权执行，由 IAM 在提交时决定。",
-      "confirmSetDefault": "确认切换",
-      "confirmRetire": "确认退休",
-      "cancel": "取消",
-      "reviewStale": "版本目录已变化；请重新读取并审阅。",
-      "mutationBlocked": "仍有一项版本变更未决。请先处理原请求，再发起新操作。",
-      "mutationErrors": {
-        "forbidden": "当前身份无权执行此操作。",
-        "conflict": "策略资源版本已变化。正在重新读取版本目录；当前草稿已保留，请基于最新状态重新审阅。",
-        "notFound": "IAM 返回未找到策略、版本或接口；未收到成功确认。请重新读取目录。",
-        "invalid": "提交未通过校验；请核对当前版本与声明。",
-        "expired": "登录会话已失效；请重新登录后读取最新状态。"
-      },
-      "recoveryTitle": "版本变更结果未确认",
-      "mutationSubmitting": "正在提交原版本变更，请勿重复发起。",
-      "observationLoading": "正在读取当前策略与版本目录；此读取不会证明原请求的结果。",
-      "mutationUnknown": "网络或服务错误使原请求结果未知。不要生成新请求 ID 或直接再次提交另一项变更。",
-      "pendingIntent": "原请求：{kind} · 策略 {policy} · 版本 {version}",
-      "unknownExplanation": "可使用原 requestId、原资源版本和完整输入重试。即使重试返回冲突，也无法断言原请求成功或失败。",
-      "retryOriginal": "按原请求重试",
-      "rereadCurrent": "读取当前状态",
-      "inspectAffectedPolicy": "查看目标策略",
-      "observedCurrent": "当前读取：默认版本 {version} · 资源修订 {revision}",
-      "observedVersions": "当前可管理版本：{versions}",
-      "observationNotProof": "这些只是当前事实，不能证明原请求是否执行。结束旧意图后，任何新变更都必须基于最新目录重新审阅。",
-      "acknowledgeUnknown": "我理解原请求结果仍未知，并已核对当前状态；明确结束这个旧意图。",
-      "endOldIntent": "结束旧意图",
-      "observationErrors": {
-        "forbidden": "无权读取当前状态；不能解除未决锁定。",
-        "expired": "登录会话失效；不能用未授权读取确认当前状态。",
-        "unavailable": "当前状态读取失败或不一致，请稍后重试。"
-      },
-      "versionErrors": {
+    "backToVersions": "返回版本目录",
+    "actions": "操作",
+    "versionActions": "版本 {version} 的操作",
+    "setDefault": "切换默认版本",
+    "retireVersion": "退休版本",
+    "reviewTitle": "审阅版本变更",
+    "reviewSetDefault": "将 {version} 设为默认版本",
+    "reviewRetire": "退休版本 {version}",
+    "revisionLabel": "资源修订 {revision}",
+    "targetVersion": "目标版本",
+    "compareDocuments": "对比当前与目标声明 JSON",
+    "currentDocument": "当前默认版本 {version}",
+    "targetDocument": "目标版本 {version}",
+    "setDefaultImpact": "默认版本切换会影响引用此策略的身份（包括用户、组及角色）。当前接口不提供完整关联主体目录；请核对声明与资源范围后再提交。",
+    "retireImpact": "仅可退休非默认版本。退休后它不再占用 5 个可管理版本名额，但历史记录仍保留；此操作不会切换当前默认版本。",
+    "authorizationNotice": "页面只按策略类型显示可用操作；是否有权执行，由 IAM 在提交时决定。",
+    "confirmSetDefault": "确认切换",
+    "confirmRetire": "确认退休",
+    "cancel": "取消",
+    "reviewStale": "版本目录已变化；请重新读取并审阅。",
+    "mutationBlocked": "仍有一项版本变更未决。请先处理原请求，再发起新操作。",
+    "mutationErrors": {
+      "forbidden": "当前身份无权执行此操作。",
+      "conflict": "策略资源版本已变化。正在重新读取版本目录；当前草稿已保留，请基于最新状态重新审阅。",
+      "notFound": "IAM 返回未找到策略、版本或接口；未收到成功确认。请重新读取目录。",
+      "invalid": "提交未通过校验；请核对当前版本与声明。",
+      "expired": "登录会话已失效；请重新登录后读取最新状态。"
+    },
+    "recoveryTitle": "版本变更结果未确认",
+    "mutationSubmitting": "正在提交原版本变更，请勿重复发起。",
+    "observationLoading": "正在读取当前策略与版本目录；此读取不会证明原请求的结果。",
+    "mutationUnknown": "网络或服务错误使原请求结果未知。不要生成新请求 ID 或直接再次提交另一项变更。",
+    "pendingIntent": "原请求：{kind} · 策略 {policy} · 版本 {version}",
+    "unknownExplanation": "可使用原 requestId、原资源版本和完整输入重试。即使重试返回冲突，也无法断言原请求成功或失败。",
+    "retryOriginal": "按原请求重试",
+    "rereadCurrent": "读取当前状态",
+    "inspectAffectedPolicy": "查看目标策略",
+    "observedCurrent": "当前读取：默认版本 {version} · 资源修订 {revision}",
+    "observedVersions": "当前可管理版本：{versions}",
+    "observationNotProof": "这些只是当前事实，不能证明原请求是否执行。结束旧意图后，任何新变更都必须基于最新目录重新审阅。",
+    "acknowledgeUnknown": "我理解原请求结果仍未知，并已核对当前状态；明确结束这个旧意图。",
+    "endOldIntent": "结束旧意图",
+    "observationErrors": {
+      "forbidden": "无权读取当前状态；不能解除未决锁定。",
+      "expired": "登录会话失效；不能用未授权读取确认当前状态。",
+      "unavailable": "当前状态读取失败或不一致，请稍后重试。"
+    },
+    "versionErrors": {
       "forbidden": "当前身份无权读取这些版本；默认版本详情仍可单独查看。",
       "notFound": "IAM 未确认指定策略或版本可读取；它可能不存在，或当前身份无法确认。",
       "routeUnavailable": "版本读取接口不可用；未使用 MOCK 内容替代。",
@@ -4168,7 +4335,11 @@
     "conditions": "条件",
     "none": "无",
     "rawDocument": "查看原始声明 JSON",
-    "matches": { "EXACT": "精确", "PREFIX_IN_AUTHORITY": "权限域内前缀", "ANY_IN_AUTHORITY": "权限域内全部" },
+    "matches": {
+      "EXACT": "精确",
+      "PREFIX_IN_AUTHORITY": "权限域内前缀",
+      "ANY_IN_AUTHORITY": "权限域内全部"
+    },
     "page": "第 {page} / {pages} 页",
     "pageSize": "每页数量",
     "previous": "上一页",
@@ -4178,10 +4349,10 @@
     "scopeHelp": "自定义策略的适用范围",
     "title": "新建自定义策略",
     "previewTitle": "体验 IAM 策略声明",
-    "previewScopeNotice": "MOCK 体验 · 此页复用 LIVE 策略作者，但目录是示例数据。审阅与完成体验均不调用真实 IAM，不创建策略，也不授予权限。",
+    "previewScopeNotice": "当前使用示例目录。审阅与完成体验均不调用真实 IAM，不会创建策略或授予权限。",
     "previewNameHint": "仅在当前体验页使用，不会占用真实策略名称或生成策略 ID。",
     "previewDocumentHint": "示例目录仅供编辑体验；可视化选择和 JSON 内容不会保存，真实有效性须由 IAM 校验。",
-    "previewReviewNotice": "这是本地预览审阅。检查 Action、资源和条件后结束体验；不会提交、创建或授权。",
+    "previewReviewNotice": "请核对操作、资源和条件。完成体验后不会创建策略或授予权限。",
     "finishPreview": "完成体验",
     "previewDone": "本地策略声明审阅已完成。没有创建策略、关联身份或授予资源权限。",
     "scopeNotice": "策略归当前租户所有。创建时会生成首个默认版本，但不会自动关联用户、组或角色，也不授予任何身份权限。",
@@ -4224,7 +4395,9 @@
     "retryOriginal": "按原请求重试",
     "inspectDirectory": "查看策略目录",
     "acknowledgeUnknown": "我理解结果仍未知，已自行核对目录，并明确结束原创建意图。",
-    "endOldIntent": "结束旧意图"
+    "endOldIntent": "结束旧意图",
+    "editTitle": "编辑策略声明",
+    "previewCompleteTitle": "审阅已完成"
   },
   "PolicyVisualAuthoring": {
     "actionCatalogHelp": "如何选择可组合的操作",
@@ -4248,7 +4421,7 @@
     "newStatementProduct": "新声明的产品与资源类型",
     "addStatement": "添加声明",
     "chooseActionForNewStatement": "为新声明选择产品操作",
-    "newStatementHint": "先明确选择一个 Action。实例操作默认要求填写精确资源 ID；如需当前权限域内全部资源，须主动改选。",
+    "newStatementHint": "先选择一项操作。实例操作默认需要资源 ID。如需匹配当前权限域内的全部资源，请手动切换资源范围。",
     "cancelAdd": "取消添加",
     "removeStatement": "移除声明",
     "removeStatementConfirm": "从本次草稿移除声明 {sid}？尚未发布，原策略不会改变。",
@@ -4283,11 +4456,20 @@
     "maxActions": "每条声明最多选择 128 个操作。",
     "lastAction": "每条声明至少保留一个操作。",
     "noActions": "没有匹配的操作。",
-    "targets": { "INSTANCE": "实例", "COLLECTION": "集合", "COLLECTION_LIST": "集合列表", "COLLECTION_CREATE": "集合创建" },
+    "targets": {
+      "INSTANCE": "实例",
+      "COLLECTION": "集合",
+      "COLLECTION_LIST": "集合列表",
+      "COLLECTION_CREATE": "集合创建"
+    },
     "resources": "资源范围",
     "resourceHint": "资源类型 {kind}；“权限域内全部”只覆盖当前身份权威范围，集合列表授权不等于按实例过滤列表。",
     "resourceMatch": "资源选择器 {number}",
-    "matches": { "ANY_IN_AUTHORITY": "当前权限域内全部", "EXACT": "精确 ID", "PREFIX_IN_AUTHORITY": "当前权限域内 ID 前缀" },
+    "matches": {
+      "ANY_IN_AUTHORITY": "当前权限域内全部",
+      "EXACT": "精确 ID",
+      "PREFIX_IN_AUTHORITY": "当前权限域内 ID 前缀"
+    },
     "resourceId": "资源 ID 或前缀",
     "resourceIdHint": "精确 ID 必须明确；前缀是字面字符，不是 glob、路径或跨租户选择器。",
     "collectionIdHint": "集合操作的精确资源 ID 是字面值 collection；这不是实例列表过滤器。",
@@ -4314,8 +4496,22 @@
     "addCondition": "添加条件",
     "removeCondition": "移除条件",
     "noConditions": "所选操作没有共同支持的策略条件。",
-    "keys": { "accountId": "当前账号 ID", "principalId": "当前主体 ID", "currentTime": "IAM 当前时间", "sourceIp": "来源 IP", "environmentRequestTag": "可信请求标签 · environment", "environmentResourceTag": "可信资源标签 · environment" },
-    "operators": { "STRING_EQUALS": "等于任一值", "STRING_NOT_EQUALS": "不等于所有值", "DATE_GREATER_THAN_EQUALS": "不早于", "DATE_LESS_THAN": "早于", "IP_ADDRESS": "属于任一网段", "NOT_IP_ADDRESS": "不属于所有网段" },
+    "keys": {
+      "accountId": "当前账号 ID",
+      "principalId": "当前主体 ID",
+      "currentTime": "IAM 当前时间",
+      "sourceIp": "来源 IP",
+      "environmentRequestTag": "可信请求标签 · environment",
+      "environmentResourceTag": "可信资源标签 · environment"
+    },
+    "operators": {
+      "STRING_EQUALS": "等于任一值",
+      "STRING_NOT_EQUALS": "不等于所有值",
+      "DATE_GREATER_THAN_EQUALS": "不早于",
+      "DATE_LESS_THAN": "早于",
+      "IP_ADDRESS": "属于任一网段",
+      "NOT_IP_ADDRESS": "不属于所有网段"
+    },
     "page": "第 {page} / {pages} 页",
     "pageSize": "每页操作数",
     "previous": "上一页",
@@ -4325,7 +4521,7 @@
     "declarationMetadata": "声明信息",
     "title": "权限能力目录",
     "notice": "按产品查找编写策略可用的操作、资源和条件。实际权限由 IAM 按请求判定。",
-    "mockNotice": "这是隔离 MOCK 的权限能力目录示例，不来自 IAM 注册表，示例摘要不具备信任含义，也不会授予真实权限。",
+    "mockNotice": "隔离 MOCK 的权限能力目录示例。数据和摘要仅供查看，不会授予权限。",
     "mock": "MOCK",
     "loading": "正在读取权限能力目录…",
     "retry": "重新读取",
@@ -4379,11 +4575,28 @@
     "userCredentials": "用户凭证",
     "notApplicable": "不适用",
     "historicalDefault": "历史默认",
-    "subjects": { "USER": "用户", "SERVICE_ACCOUNT": "服务身份", "ROLE": "角色" },
-    "credentials": { "LOGIN_SESSION": "登录会话", "ACCESS_KEY": "访问密钥" },
-    "conditionSources": { "IAM_AUTHENTICATED_IDENTITY": "IAM 已认证身份", "IAM_TRANSACTION_TIME": "IAM 事务时间", "CALLING_SERVICE_NETWORK": "调用服务可信网络上下文", "CALLING_SERVICE_REQUEST_TAG": "调用服务可信请求标签", "CALLING_SERVICE_RESOURCE_TAG": "调用服务可信资源标签" },
-    "conditionValueTypes": { "STRING": "字符串", "TIME": "时间", "IP": "IP 网段" },
-    "platformScopeHint": "INSTALLATION 与 INSTALLATION_PROBE 仅作为平台范围元数据展示，不能在租户 CUSTOMER 策略编辑器中选择。",
+    "subjects": {
+      "USER": "用户",
+      "SERVICE_ACCOUNT": "服务身份",
+      "ROLE": "角色"
+    },
+    "credentials": {
+      "LOGIN_SESSION": "登录会话",
+      "ACCESS_KEY": "访问密钥"
+    },
+    "conditionSources": {
+      "IAM_AUTHENTICATED_IDENTITY": "IAM 已认证身份",
+      "IAM_TRANSACTION_TIME": "IAM 事务时间",
+      "CALLING_SERVICE_NETWORK": "调用服务可信网络上下文",
+      "CALLING_SERVICE_REQUEST_TAG": "调用服务可信请求标签",
+      "CALLING_SERVICE_RESOURCE_TAG": "调用服务可信资源标签"
+    },
+    "conditionValueTypes": {
+      "STRING": "字符串",
+      "TIME": "时间",
+      "IP": "IP 网段"
+    },
+    "platformScopeHint": "INSTALLATION 和 INSTALLATION_PROBE 仅供查看，租户自定义策略不可选用。",
     "searchActions": "搜索 Action",
     "searchActionsPlaceholder": "Action、资源、范围或条件键",
     "scopeFilter": "权限范围",
@@ -4430,17 +4643,13 @@
     "validationHelp": "校验结果的适用范围",
     "releaseHelp": "产品声明如何发布",
     "workspaceTitle": "产品权限接入",
-    "workspaceHint": "供产品研发与 IAM 平台提前核对权限声明、真实 PEP 鉴权责任和受信发布门禁；租户策略作者不在这里注册产品能力。",
-    "workspaceBoundary": "这是隔离 MOCK 的内部协作体验，不是租户功能，也没有连接草稿、校验、审批或发布 API；所有门禁状态都保持未执行或未验证。",
+    "workspaceBoundary": "隔离 MOCK 的内部协作体验。可核对产品声明和接入职责，未连接校验、审批或发布服务。",
     "workspaceUnavailable": "产品权限接入尚未连接",
     "workspaceUnavailableHint": "真实控制台没有已固定的产品声明草稿、在线校验或发布契约，也不会使用 MOCK 数据替代。",
     "back": "返回产品声明",
     "title": "产品接入审阅 · {product}",
-    "subtitle": "从产品权限声明到受信登记的内部工程流程原型",
-    "internal": "内部工程流程",
-    "boundary": "该流程仅用于提前验证产品研发与 IAM 团队的协作体验，不是租户自助发布入口；不会写入 IAM 注册表，也不会授予任何权限。",
+    "boundary": "仅供产品研发与 IAM 团队审阅，不是租户自助发布入口。不会写入注册表或授予权限。",
     "progress": "产品权限声明接入进度",
-    "stageLabel": "第 {current} / {total} 步",
     "steps": {
       "declaration": "产品声明",
       "validation": "IAM 契约校验",
@@ -4457,13 +4666,13 @@
     },
     "declaration": {
       "title": "确认产品拥有的权限声明",
-      "lead": "这里复用 AuthorizationProfile 契约形状，只读展示隔离 MOCK 声明；数据不是受信登记结果，也不在浏览器中重新计算摘要。",
+      "lead": "核对产品、版本和操作范围。样例中的摘要未经验证。",
       "owner": "责任人：产品研发团队",
       "ownerHint": "产品团队定义 Action、资源类型、资源表达方式与可信条件，并保证真实业务接口按同一声明执行鉴权。登记几个名称并不等于完成产品接入。"
     },
     "validation": {
       "title": "检查 IAM 契约与真实鉴权边界",
-      "lead": "以下是未来受控接入流程必须证明的审阅项。它们是 UX 检查清单，不代表当前浏览器已经调用在线校验服务。",
+      "lead": "逐项核对契约和产品侧鉴权责任。下方仅列出待核验项。",
       "pending": "待核验",
       "sections": {
         "label": "IAM 契约校验视图",
@@ -4472,13 +4681,32 @@
         "actions": "Action 声明"
       },
       "items": {
-        "namespace": { "title": "命名空间与版本所有权", "hint": "确认产品、callingService、Action 前缀和 revision 由对应产品团队维护，且同一修订不能覆盖不同内容摘要。" },
-        "resources": { "title": "Action 与资源模型一致", "hint": "逐项核对 resourceKind、授权目标形状、结果资源及 TENANT／平台范围边界。" },
-        "subjects": { "title": "主体类型与用户凭据载体", "hint": "逐 Action 核对 subjectTypes 与 userAuthenticationMethods；支持 USER 不代表同时支持登录会话和访问密钥，ROLE 也不能从 USER 能力隐式取得。" },
-        "conditions": { "title": "条件值只来自可信来源", "hint": "仅接受 IAM 已声明的身份与事务时间属性，不让产品或租户注入任意调用方属性。" },
-        "enforcement": { "title": "真实 PEP 鉴权证据", "hint": "产品 API 必须执行对应 Action 检查，并覆盖资源归属、列表过滤和批量操作，避免只登记目录却绕过鉴权。" }
+        "namespace": {
+          "title": "命名空间与版本所有权",
+          "hint": "确认产品、callingService、Action 前缀和 revision 由对应产品团队维护，且同一修订不能覆盖不同内容摘要。"
+        },
+        "resources": {
+          "title": "Action 与资源模型一致",
+          "hint": "逐项核对 resourceKind、授权目标形状、结果资源及 TENANT／平台范围边界。"
+        },
+        "subjects": {
+          "title": "主体类型与用户凭据载体",
+          "hint": "逐 Action 核对 subjectTypes 与 userAuthenticationMethods；支持 USER 不代表同时支持登录会话和访问密钥，ROLE 也不能从 USER 能力隐式取得。"
+        },
+        "conditions": {
+          "title": "条件值只来自可信来源",
+          "hint": "仅接受 IAM 已声明的身份与事务时间属性，不让产品或租户注入任意调用方属性。"
+        },
+        "enforcement": {
+          "title": "真实 PEP 鉴权证据",
+          "hint": "产品 API 必须执行对应 Action 检查，并覆盖资源归属、列表过滤和批量操作，避免只登记目录却绕过鉴权。"
+        }
       },
-      "snapshot": { "actions": "待审 Action", "resources": "资源类型", "conditions": "条件键" },
+      "snapshot": {
+        "actions": "待审 Action",
+        "resources": "资源类型",
+        "conditions": "条件键"
+      },
       "diagnostics": {
         "title": "接入诊断快照",
         "hint": "把声明身份、条件事实来源与运行时执行责任并列核对；这里只显示声明和责任边界，不制造在线校验或 PEP 通过状态。",
@@ -4506,8 +4734,16 @@
           "changed": "改变声明 {count}"
         },
         "table": "候选修订变更清单",
-        "columns": { "action": "声明标识", "review": "复核结论", "fields": "前后差异" },
-        "kinds": { "added": "新增声明", "removed": "移除声明", "changed": "声明变化" },
+        "columns": {
+          "action": "声明标识",
+          "review": "复核结论",
+          "fields": "前后差异"
+        },
+        "kinds": {
+          "added": "新增声明",
+          "removed": "移除声明",
+          "changed": "声明变化"
+        },
         "reviews": {
           "added": "新声明需逐项验证",
           "removed": "兼容影响需逐项验证",
@@ -4550,10 +4786,22 @@
         "permissionCeiling": "固定策略上限引用",
         "ceilingBoundary": "策略上限是模板的另一份不可变引用；AuthorizationProfile 只能证明 Action 和资源形状存在，不能证明该策略版本内容正确，更不能据此推断已授权。",
         "checks": {
-          "product": { "title": "产品命名空间一致", "hint": "模板 {template} 对应 Profile {profile}。" },
-          "servicePurpose": { "title": "受信服务用途一致", "hint": "模板用途 {template} 对应 Profile callingService {profile}。" },
-          "bindAction": { "title": "绑定 Action 可由当前用户发起", "hint": "{action} 必须声明为 {resource} 精确实例、租户范围且仅接受登录会话 USER。" },
-          "unbindAction": { "title": "解绑 Action 可由当前用户发起", "hint": "{action} 必须声明为 {resource} 精确实例、租户范围且仅接受登录会话 USER。" }
+          "product": {
+            "title": "产品命名空间一致",
+            "hint": "模板 {template} 对应 Profile {profile}。"
+          },
+          "servicePurpose": {
+            "title": "受信服务用途一致",
+            "hint": "模板用途 {template} 对应 Profile callingService {profile}。"
+          },
+          "bindAction": {
+            "title": "绑定 Action 可由当前用户发起",
+            "hint": "{action} 必须声明为 {resource} 精确实例、租户范围且仅接受登录会话 USER。"
+          },
+          "unbindAction": {
+            "title": "解绑 Action 可由当前用户发起",
+            "hint": "{action} 必须声明为 {resource} 精确实例、租户范围且仅接受登录会话 USER。"
+          }
         }
       },
       "reviewActionsTitle": "逐项核对权限声明",
@@ -4562,7 +4810,7 @@
     },
     "release": {
       "title": "审阅不可变发布引用与消费边界",
-      "lead": "受信发布必须以精确的 product、revision 与 contentDigest 标识内容；目录可见性和权限授予是两件不同的事。",
+      "lead": "核对产品、修订与内容摘要。目录可见性不代表已获取权限。",
       "package": {
         "title": "签名发布包移交",
         "hint": "真实后端使用一个规范化、签名的发布包原子携带产品权限声明及服务角色依赖；本页只有当前 Profile 示例，不能拼装、签名或提交发布物。",
@@ -4585,10 +4833,26 @@
         "title": "发布门禁状态",
         "hint": "每个门禁独立成立；前一步可见不代表后一步已经通过，也不能据此授予权限。",
         "items": {
-          "declaration": { "title": "产品声明输入", "state": "仅 MOCK 输入", "hint": "只读复用当前示例声明，未证明来源、审批或仓库状态。" },
-          "contract": { "title": "IAM 契约校验", "state": "未执行", "hint": "本页没有连接在线校验服务，也没有生成通过记录。" },
-          "runtime": { "title": "产品 PEP 证据", "state": "未验证", "hint": "尚未核对真实 API、列表、批量操作及资源归属路径的执行证据。" },
-          "registry": { "title": "受信目录发布", "state": "未接入", "hint": "没有草稿、审批、发布 API 或发布 Action，目录不会被本页改变。" }
+          "declaration": {
+            "title": "产品声明输入",
+            "state": "仅 MOCK 输入",
+            "hint": "只读复用当前示例声明，未证明来源、审批或仓库状态。"
+          },
+          "contract": {
+            "title": "IAM 契约校验",
+            "state": "未执行",
+            "hint": "本页没有连接在线校验服务，也没有生成通过记录。"
+          },
+          "runtime": {
+            "title": "产品 PEP 证据",
+            "state": "未验证",
+            "hint": "尚未核对真实 API、列表、批量操作及资源归属路径的执行证据。"
+          },
+          "registry": {
+            "title": "受信目录发布",
+            "state": "未接入",
+            "hint": "没有草稿、审批、发布 API 或发布 Action，目录不会被本页改变。"
+          }
         }
       },
       "boundaries": {
@@ -4609,29 +4873,39 @@
     "backToDirectory": "返回服务授权",
     "backToTemplate": "返回授权模板",
     "title": "服务授权",
-    "subtitle": "从 IAM 观察平台模板与账号授权边界的隔离 MOCK 体验",
-    "previewOnly": "未接入后端",
-    "boundary": "本页是隔离 MOCK，只读展示模板、账号关系与资源绑定的示意事实；不创建角色、不签发凭据、不写入 IAM。真实同意或撤销必须从对应云产品的具体资源入口发起。",
+    "boundary": "仅展示样例，不创建角色或签发凭据。真实同意或撤销必须从对应云产品的具体资源入口发起。",
     "directory": {
       "title": "可审阅的服务授权模板",
-      "hint": "模板由云产品与 IAM 平台受控发布；租户管理员从具体产品资源入口发起同意，在 IAM 中只读审阅，不能自行注册产品 Action。",
+      "hint": "模板规定服务用途、权限上限和可绑定的资源类型。使用前需单独授权。",
       "tableLabel": "服务授权模板",
-      "separation": "普通服务角色仍在角色列表中单独管理。这里预览的是独立的服务关联角色式客户同意流程，名称或产品相似也不能将两者合并。",
+      "separation": "普通服务角色仍在角色列表中单独管理。",
       "sectionsLabel": "服务授权目录视图",
       "authorizations": "当前账号授权",
       "templates": "平台模板",
       "responsibility": {
         "title": "服务授权职责边界",
-        "hint": "目录发布和客户授权不是同一个操作。每一层只处理自己拥有的事实，后一步不能修改或替代前一步。",
-        "product": { "title": "产品团队定义能力", "hint": "声明 Action、资源类型、条件和业务 API 的鉴权点；不能向客户账号授予权限。", "state": "定义" },
-        "iam": { "title": "IAM 平台校验并发布", "hint": "验证命名空间、服务主体、不可变修订与内容摘要，控制可信目录的发布边界。", "state": "校验 / 发布" },
-        "tenant": { "title": "租户管理员消费目录", "hint": "从具体产品资源发起同意、绑定或撤销；不能注册云平台 Action，也不能改写模板。", "state": "消费 / 同意" }
+        "hint": "从发布模板到资源授权，每一步都有独立的负责人。",
+        "product": {
+          "title": "产品团队定义能力",
+          "hint": "声明 Action、资源类型、条件和业务 API 的鉴权点；不能向客户账号授予权限。",
+          "state": "定义"
+        },
+        "iam": {
+          "title": "IAM 平台校验并发布",
+          "hint": "验证命名空间、服务主体、不可变修订与内容摘要，控制可信目录的发布边界。",
+          "state": "校验 / 发布"
+        },
+        "tenant": {
+          "title": "租户管理员消费目录",
+          "hint": "从具体产品资源发起同意、绑定或撤销；不能注册云平台 Action，也不能改写模板。",
+          "state": "消费 / 同意"
+        }
       }
     },
     "accountDirectory": {
       "title": "当前账号服务授权",
-      "hint": "只读查看本账号已经形成的服务关联角色关系及其精确业务资源绑定；授权和撤销仍回到对应云产品资源。",
-      "boundary": "这是授权后读取形状的隔离 MOCK。关系 ACTIVE 只说明账号同意仍可用；资源绑定和临时会话必须分别观察，不能由这一状态推断。",
+      "hint": "只读查看本账号已经形成的服务关联角色关系和资源绑定。",
+      "boundary": "账号授权有效不表示某个资源已绑定，也无法证明服务正在使用该资源。",
       "tableLabel": "当前账号服务授权",
       "open": "查看账号服务授权：{name}",
       "columns": {
@@ -4641,7 +4915,7 @@
         "state": "状态与更新时间"
       },
       "bindingCount": "{active} 个有效 / {total} 个全部",
-      "readOnly": "IAM 只承载账号授权关系的查询、审计与故障定位；普通角色编辑器不提供修改、撤销或解除绑定操作。"
+      "readOnly": "请前往对应的产品资源管理授权，普通角色编辑器无法更改绑定。"
     },
     "detail": {
       "title": "服务授权模板",
@@ -4659,7 +4933,11 @@
       "review": "审阅服务授权",
       "observeAuthorized": "查看授权后观察"
     },
-    "template": { "name": "托管服务安装访问", "purpose": "允许 PaaS 服务只读一个托管服务安装", "roleDescription": "允许已登记的 PaaS 服务按单一用途读取一个精确的托管服务安装。" },
+    "template": {
+      "name": "托管服务安装访问",
+      "purpose": "PaaS 仅读取指定的托管服务安装",
+      "roleDescription": "允许已登记的 PaaS 服务按单一用途读取一个精确的托管服务安装。"
+    },
     "fields": {
       "product": "云产品",
       "purpose": "业务用途",
@@ -4694,31 +4972,64 @@
       "bindingId": "绑定 ID",
       "updatedAt": "更新时间"
     },
-    "states": { "contractSample": "固定模板契约 · MOCK", "notAuthorized": "当前账号未授权", "notConfigured": "未配置", "authorized": "账号已授权 · 设计预览", "active": "ACTIVE" },
+    "states": {
+      "contractSample": "固定模板契约 · MOCK",
+      "notAuthorized": "当前账号未授权",
+      "notConfigured": "未配置",
+      "authorized": "账号已授权 · 设计预览",
+      "active": "ACTIVE"
+    },
     "observation": {
       "pageTitle": "账号服务授权观察",
       "eyebrow": "授权后只读场景 · MOCK",
       "title": "服务关联角色与业务资源授权",
-      "hint": "将发布模板、账号级服务关联角色关系和精确业务资源绑定分区展示，避免把角色存在误解为所有资源都已授权。",
+      "hint": "账号已关联服务角色。具体资源的授权范围请查看「资源绑定」。",
       "contractBoundary": "账号关系与资源绑定已有固定只读契约，但这个隔离 MOCK 不调用它，也不执行写入。以下 ID、状态和时间均为设计预览，不是后端返回的数据。",
       "durationMinutes": "{count} 分钟",
-      "details": { "sectionsLabel": "服务授权详情", "configuration": "授权配置", "bindings": "资源绑定 ({count})", "runtime": "运行边界" },
+      "details": {
+        "sectionsLabel": "服务授权详情",
+        "configuration": "授权配置",
+        "bindings": "资源绑定 ({count})",
+        "runtime": "运行边界"
+      },
       "validity": {
         "title": "当前授权状态",
-        "hint": "先给出租户可采取行动的配置结论，再展开模板、账号关系和精确资源绑定的技术事实。",
+        "hint": "按模板、账号、资源和运行时分别核对授权状态。",
         "configurationState": "配置关系有效 · MOCK",
         "runtimeState": "运行时未观测",
         "stages": {
-          "template": { "title": "平台模板已固定", "hint": "账号同意引用精确模板版本、内容摘要和权限上限；模板升版不会自动扩大既有同意。", "state": "引用一致" },
-          "account": { "title": "账号关系可用", "hint": "服务关联角色只归属于当前账号、登记服务主体和单一用途，不能作为普通租户角色编辑。", "state": "ACTIVE" },
-          "binding": { "title": "当前资源已绑定", "hint": "当前工作负载类型和精确资源 ID 有独立 ACTIVE 绑定；其他资源不会因此获得访问权。", "state": "ACTIVE" },
-          "runtime": { "title": "运行时使用未观测", "hint": "当前只有隔离 MOCK 的服务会话目录设计，没有可信 LIVE 会话或业务请求结果；配置有效不能证明已签发会话或访问成功。", "state": "无可信记录" }
+          "template": {
+            "title": "平台模板已固定",
+            "hint": "账号同意引用精确模板版本、内容摘要和权限上限；模板升版不会自动扩大既有同意。",
+            "state": "引用一致"
+          },
+          "account": {
+            "title": "账号关系可用",
+            "hint": "服务关联角色只归属于当前账号、登记服务主体和单一用途，不能作为普通租户角色编辑。",
+            "state": "ACTIVE"
+          },
+          "binding": {
+            "title": "当前资源已绑定",
+            "hint": "当前工作负载类型和精确资源 ID 有独立 ACTIVE 绑定；其他资源不会因此获得访问权。",
+            "state": "ACTIVE"
+          },
+          "runtime": {
+            "title": "运行时使用未观测",
+            "hint": "当前只有隔离 MOCK 的服务会话目录设计，没有可信 LIVE 会话或业务请求结果；配置有效不能证明已签发会话或访问成功。",
+            "state": "无可信记录"
+          }
         },
         "conclusion": "当前只能得出“配置关系有效”。一次实际请求仍须完成受信服务主体认证、短期会话签发、产品 PEP 鉴权和业务执行，任一步都可能独立失败。",
         "revocationBoundary": "精确绑定变为 REVOKED 后不得再为该资源签发新会话。IAM 已固定逐会话查询与撤销契约；下方仍是禁用提交的隔离 MOCK，只验证信息层级，不承诺实时下线或伪造撤销成功。"
       },
-      "template": { "eyebrow": "平台发布边界", "title": "不可变 ServiceRoleTemplate" },
-      "relation": { "eyebrow": "账号关系边界", "title": "ServiceLinkedRoleAccess" },
+      "template": {
+        "eyebrow": "平台发布边界",
+        "title": "不可变 ServiceRoleTemplate"
+      },
+      "relation": {
+        "eyebrow": "账号关系边界",
+        "title": "ServiceLinkedRoleAccess"
+      },
       "roleIsNotBinding": "服务关联角色为 ACTIVE 只说明账号与发布模板、注册服务主体的关系可用；它不证明任何业务资源已经绑定，也不能替代逐条 WorkloadRoleBinding。",
       "binding": {
         "title": "精确业务资源绑定",
@@ -4772,8 +5083,15 @@
         "revokeEffectNoProof": "列表刷新、过期时间或状态变化都不能证明本次未发送的撤销已成功。",
         "expiredHint": "固定 capability 表明 EXPIRED 会话不可撤销；它不提供撤销审阅，也不代表历史业务执行结果。",
         "revokedHint": "固定 capability 表明 REVOKED 会话不可再次撤销；撤销单个会话不会删除账号服务授权或资源绑定。",
-        "states": { "UNREVOKED": "UNREVOKED · 未撤销且未到期", "EXPIRED": "EXPIRED · 已到期", "REVOKED": "REVOKED · 已撤销" },
-        "capabilities": { "available": "可请求撤销", "unavailable": "不可撤销" },
+        "states": {
+          "UNREVOKED": "UNREVOKED · 未撤销且未到期",
+          "EXPIRED": "EXPIRED · 已到期",
+          "REVOKED": "REVOKED · 已撤销"
+        },
+        "capabilities": {
+          "available": "可请求撤销",
+          "unavailable": "不可撤销"
+        },
         "fields": {
           "id": "会话 ID",
           "account": "账号",
@@ -4791,10 +5109,26 @@
         "title": "一次服务请求的执行边界",
         "hint": "配置授权、签发短期身份、产品侧鉴权和业务执行是四个独立结果；前一步成立不能推导后一步成功。",
         "stages": {
-          "authenticate": { "title": "认证受信服务主体", "hint": "平台必须从服务端证明已登记的服务安装与主体，不能接受浏览器提供的 service、Account 或 purpose selector。", "state": "未验证请求" },
-          "issue": { "title": "签发短期服务会话", "hint": "IAM 仅在账号关系、精确 binding、模板快照与用途一致时签发 sourceType=SERVICE_ACCOUNT 的短期身份；控制台不展示凭据。", "state": "未签发" },
-          "enforce": { "title": "产品 PEP 重新鉴权", "hint": "产品接口仍须校验当前 Account、Action、精确资源、purpose 与会话有效期；RoleSession 不是通行证。", "state": "未评估" },
-          "execute": { "title": "执行并返回业务结果", "hint": "IAM 允许或授权操作回执不等于数据库读取等业务事务成功；最终结果由产品独立返回和审计。", "state": "未执行" }
+          "authenticate": {
+            "title": "认证受信服务主体",
+            "hint": "平台必须从服务端证明已登记的服务安装与主体，不能接受浏览器提供的 service、Account 或 purpose selector。",
+            "state": "未验证请求"
+          },
+          "issue": {
+            "title": "签发短期服务会话",
+            "hint": "IAM 仅在账号关系、精确 binding、模板快照与用途一致时签发 sourceType=SERVICE_ACCOUNT 的短期身份；控制台不展示凭据。",
+            "state": "未签发"
+          },
+          "enforce": {
+            "title": "产品 PEP 重新鉴权",
+            "hint": "产品接口仍须校验当前 Account、Action、精确资源、purpose 与会话有效期；RoleSession 不是通行证。",
+            "state": "未评估"
+          },
+          "execute": {
+            "title": "执行并返回业务结果",
+            "hint": "IAM 允许或授权操作回执不等于数据库读取等业务事务成功；最终结果由产品独立返回和审计。",
+            "state": "未执行"
+          }
         },
         "boundary": "MOCK · 这里只解释运行时信息流，不调用 AssumeRole 或产品 PEP。下方目录另行展示固定契约允许公开的非秘密会话元数据和禁用提交的撤销审阅；不展示临时凭据、内部端点或 proof／decision，也不把任何配置状态写成一次请求的许可。"
       },
@@ -4804,20 +5138,59 @@
     },
     "progress": "服务授权审阅进度",
     "stageLabel": "第 {current} / {total} 步",
-    "steps": { "identity": "服务身份与用途", "permissions": "权限快照", "consent": "同意与生命周期" },
+    "steps": {
+      "identity": "服务身份与用途",
+      "permissions": "权限快照",
+      "consent": "同意与生命周期"
+    },
     "review": {
       "title": "审阅服务授权",
-      "identity": { "title": "确认服务身份与单一用途", "lead": "正式授权对象应是经过登记的服务主体，为一个明确用途请求访问目标账号中的准确产品资源。本页主体和资源均为示意值，不是已受信服务或既有授权。", "requiredChecks": "同意前必须共同通过的授权检查", "requiredChecksHint": "三个 Action 分别保护真实产品资源、服务关联角色创建和目标角色传递，任一个通过都不能替代另外两个。", "passRoleBoundary": "PassRole／承担角色必须同时校验操作者、目标账号与角色、实际工作负载、service purpose 和发起授权的产品资源；当前 UX 示例没有工作负载证明，因此不表示服务已经可以承担该角色。" },
-      "permissions": { "title": "核对模板权限上限", "lead": "逐条核对模板固定的权限上限。账号范围内的资源上限不等于所有资源已绑定，最终访问仍受精确 WorkloadRoleBinding 与产品 PEP 约束。", "illustrative": "只读示例", "statement": "声明 {number}", "allow": "允许", "deny": "拒绝", "actionPatterns": "精确动作", "resources": "资源范围", "conditions": "请求条件", "noConditions": "无条件限制", "match": { "EXACT": "精确 ID", "PREFIX_IN_AUTHORITY": "当前权威范围内的前缀", "ANY_IN_AUTHORITY": "当前权威范围内全部" }, "snapshotBoundary": "这里沿用固定的 managedservice.installation-reader@v1 词汇，但内容摘要仍是 MOCK。权限上限、目标账号同意和精确工作负载绑定是三个独立事实；模板 ACTIVE 或目录可见都不授予租户权限。" },
+      "identity": {
+        "title": "确认服务身份与单一用途",
+        "lead": "正式授权对象应是经过登记的服务主体，为一个明确用途请求访问目标账号中的准确产品资源。本页主体和资源均为示意值，不是已受信服务或既有授权。",
+        "requiredChecks": "同意前必须共同通过的授权检查",
+        "requiredChecksHint": "三个 Action 分别保护真实产品资源、服务关联角色创建和目标角色传递，任一个通过都不能替代另外两个。",
+        "passRoleBoundary": "PassRole／承担角色必须同时校验操作者、目标账号与角色、实际工作负载、service purpose 和发起授权的产品资源；当前 UX 示例没有工作负载证明，因此不表示服务已经可以承担该角色。"
+      },
+      "permissions": {
+        "title": "核对模板权限上限",
+        "lead": "逐条核对模板固定的权限上限。账号范围内的资源上限不等于所有资源已绑定，最终访问仍受精确 WorkloadRoleBinding 与产品 PEP 约束。",
+        "illustrative": "只读示例",
+        "statement": "声明 {number}",
+        "allow": "允许",
+        "deny": "拒绝",
+        "actionPatterns": "精确动作",
+        "resources": "资源范围",
+        "conditions": "请求条件",
+        "noConditions": "无条件限制",
+        "match": {
+          "EXACT": "精确 ID",
+          "PREFIX_IN_AUTHORITY": "当前权威范围内的前缀",
+          "ANY_IN_AUTHORITY": "当前权威范围内全部"
+        },
+        "snapshotBoundary": "这里沿用固定的 managedservice.installation-reader@v1 词汇，但内容摘要仍是 MOCK。权限上限、目标账号同意和精确工作负载绑定是三个独立事实；模板 ACTIVE 或目录可见都不授予租户权限。"
+      },
       "consent": {
         "title": "确认客户同意与撤销边界",
         "lead": "只有客户从准确的托管服务安装资源入口明确同意后，平台才能创建面向该账号、产品资源和用途的服务关联角色；IAM 只读观察该结果，当前 MOCK 不执行此动作。",
         "previewLead": "客户应从准确的托管服务安装资源入口明确同意。这里将只在当前浏览器内存中演练账号关系与精确资源绑定的反馈，不调用后端或签发凭据。",
         "items": {
-          "explicit": { "title": "显式客户同意", "hint": "目录可见、产品安装和服务身份认证均不替代当前账号的授权。" },
-          "shortTerm": { "title": "仅使用短期会话", "hint": "服务未来通过承担专用角色获取受限临时凭据，不接收客户长期密钥。" },
-          "noExpansion": { "title": "模板升版不自动扩权", "hint": "新模板或新修订必须重新审阅；既有同意保持原权限快照。" },
-          "cleanup": { "title": "删除／清理前检查关联资源", "hint": "有 ACTIVE 资源绑定时不能把服务关联角色当作普通角色删除。解绑会阻止该资源的新会话；既有会话仍按独立生命周期观察和撤销。" }
+          "explicit": {
+            "title": "显式客户同意",
+            "hint": "目录可见、产品安装和服务身份认证均不替代当前账号的授权。"
+          },
+          "shortTerm": {
+            "title": "仅使用短期会话",
+            "hint": "服务未来通过承担专用角色获取受限临时凭据，不接收客户长期密钥。"
+          },
+          "noExpansion": {
+            "title": "模板升版不自动扩权",
+            "hint": "新模板或新修订必须重新审阅；既有同意保持原权限快照。"
+          },
+          "cleanup": {
+            "title": "删除／清理前检查关联资源",
+            "hint": "有 ACTIVE 资源绑定时不能把服务关联角色当作普通角色删除。解绑会阻止该资源的新会话；既有会话仍按独立生命周期观察和撤销。"
+          }
         },
         "unavailable": "IAM 角色目录没有真实产品资源上下文，因此这里只读审阅模板，不能提交授权。真实绑定／解绑必须从对应托管服务安装资源入口发起；浏览器不能调用 IAM 内部入口。",
         "previewAvailable": "点击“模拟授权服务”只更新当前隔离 MOCK 的内存状态，用于验收成功反馈、信息层级和返回路径；它不是 IAM 授权证据。"
@@ -4837,12 +5210,30 @@
         "invalidRequest": "400 / 415 · 请求契约错误"
       },
       "results": {
-        "unknown": { "title": "提交结果未知", "description": "没有收到可信响应，不能宣称成功，也不能创建新意图。原路径、请求体和请求标识已经冻结；只有原样重试才能安全核对同一次操作。" },
-        "stateChanged": { "title": "真实授权状态已变化", "description": "目标资源、binding 或关系可能已不存在或版本已变化。返回实例并重新读取真实状态；只有用户基于新状态再次确认，才能创建新的请求意图。" },
-        "requestMismatch": { "title": "同一请求标识对应了不同内容", "description": "这是客户端状态错误，不是可重试的业务冲突。停止提交并保留现场；不得用这个请求标识发送不同的路径或请求体。" },
-        "unauthenticated": { "title": "需要重新认证", "description": "当前 UX 验收阶段不启动登录验证。重新认证后仍须保留原路径、请求体和请求标识来核对原意图，不能因更换 bearer 而生成新命令。" },
-        "forbidden": { "title": "当前身份无权执行此操作", "description": "停止提交并返回实例。目录可见或能够查看授权状态，都不代表当前身份拥有绑定或解绑权限。" },
-        "invalidRequest": { "title": "请求不符合公开契约", "description": "客户端必须停止，而不是重试或降级发送。应修正路径、媒体类型或请求体后，由用户重新审阅并形成新的请求意图。" }
+        "unknown": {
+          "title": "提交结果未知",
+          "description": "没有收到可信响应，不能宣称成功，也不能创建新意图。原路径、请求体和请求标识已经冻结；只有原样重试才能安全核对同一次操作。"
+        },
+        "stateChanged": {
+          "title": "真实授权状态已变化",
+          "description": "目标资源、binding 或关系可能已不存在或版本已变化。返回实例并重新读取真实状态；只有用户基于新状态再次确认，才能创建新的请求意图。"
+        },
+        "requestMismatch": {
+          "title": "同一请求标识对应了不同内容",
+          "description": "这是客户端状态错误，不是可重试的业务冲突。停止提交并保留现场；不得用这个请求标识发送不同的路径或请求体。"
+        },
+        "unauthenticated": {
+          "title": "需要重新认证",
+          "description": "当前 UX 验收阶段不启动登录验证。重新认证后仍须保留原路径、请求体和请求标识来核对原意图，不能因更换 bearer 而生成新命令。"
+        },
+        "forbidden": {
+          "title": "当前身份无权执行此操作",
+          "description": "停止提交并返回实例。目录可见或能够查看授权状态，都不代表当前身份拥有绑定或解绑权限。"
+        },
+        "invalidRequest": {
+          "title": "请求不符合公开契约",
+          "description": "客户端必须停止，而不是重试或降级发送。应修正路径、媒体类型或请求体后，由用户重新审阅并形成新的请求意图。"
+        }
       },
       "requestId": "冻结的请求标识",
       "retrySame": "使用同一请求原样重试",
@@ -4857,9 +5248,18 @@
       "otherBindings": "其他已绑定实例",
       "otherBindingsCount": "当前 MOCK 已知 {count} 个",
       "items": {
-        "resourceOnly": { "title": "只影响当前实例", "hint": "确认后只把这个 SERVICE_INSTALLATION 标记为未绑定；其他业务资源不受影响。" },
-        "accountRelation": { "title": "保留账号服务关系", "hint": "账号级 ServiceLinkedRoleAccess 继续有效，以便其他已绑定资源和后续重新授权使用。" },
-        "sessions": { "title": "不承诺立即终止既有会话", "hint": "binding 解除后不得再为当前资源签发新会话；既有会话按各自生命周期和撤销能力处理，不能把解绑显示成所有会话已同步终止。" }
+        "resourceOnly": {
+          "title": "只影响当前实例",
+          "hint": "确认后只把这个 SERVICE_INSTALLATION 标记为未绑定；其他业务资源不受影响。"
+        },
+        "accountRelation": {
+          "title": "保留账号服务关系",
+          "hint": "账号级 ServiceLinkedRoleAccess 继续有效，以便其他已绑定资源和后续重新授权使用。"
+        },
+        "sessions": {
+          "title": "不承诺立即终止既有会话",
+          "hint": "binding 解除后不得再为当前资源签发新会话；既有会话按各自生命周期和撤销能力处理，不能把解绑显示成所有会话已同步终止。"
+        }
       },
       "previewBoundary": "这次确认只更新当前隔离 MOCK 的浏览器内存。它不调用 unbind API、不删除服务关联角色，也不改变真实资源权限。",
       "cancel": "保留实例授权",
@@ -4897,10 +5297,13 @@
     "linkedRoleHelp": "服务关联角色由谁管理",
     "bindingHelp": "绑定与服务会话的关系",
     "title": "服务授权",
-    "hint": "查看当前账号已同意的服务关联角色、资源绑定历史，以及平台可用于后续同意流程的模板。",
-    "boundary": "平台模板、账号同意与资源绑定是三个独立边界；模板可用不代表账号已授权，账号已授权也不代表所有资源已绑定。",
+    "hint": "查看本账号已授权的服务、绑定历史和可用的平台模板。",
+    "boundary": "模板可用不代表账号已授权。账号授权后，仍需单独确认具体资源的绑定状态。",
     "sectionsLabel": "服务授权视图",
-    "sections": { "authorizations": "当前账号授权", "templates": "平台模板" },
+    "sections": {
+      "authorizations": "当前账号授权",
+      "templates": "平台模板"
+    },
     "readOnly": "只读",
     "page": "第 {page} 页",
     "previous": "上一页",
@@ -4937,9 +5340,21 @@
       "binding": "绑定记录",
       "lifecycle": "生命周期"
     },
-    "states": { "ACTIVE": "有效", "DISABLED": "已停用" },
-    "bindingStates": { "ACTIVE": "有效", "REVOKED": "已撤销" },
-    "purposes": { "IAM": "访问管理", "PAAS": "PaaS 服务", "AUDIT": "审计服务", "INSTALLATION_VERIFIER": "安装验证服务", "DEVOPS": "DevOps 服务" },
+    "states": {
+      "ACTIVE": "有效",
+      "DISABLED": "已停用"
+    },
+    "bindingStates": {
+      "ACTIVE": "有效",
+      "REVOKED": "已撤销"
+    },
+    "purposes": {
+      "IAM": "访问管理",
+      "PAAS": "PaaS 服务",
+      "AUDIT": "审计服务",
+      "INSTALLATION_VERIFIER": "安装验证服务",
+      "DEVOPS": "DevOps 服务"
+    },
     "detail": {
       "loading": "正在读取服务授权详情",
       "boundary": "服务关联角色由服务授权流程管理，不属于普通客户角色编辑边界。",
@@ -4964,18 +5379,48 @@
     },
     "errors": {
       "relations": {
-        "forbidden": { "title": "无权查看当前账号服务授权", "description": "当前身份缺少服务关联角色读取权限。其他已授权的 IAM 页面不受影响。" },
-        "notFound": { "title": "无法确认指定服务授权", "description": "IAM 未确认指定服务关联角色可读取。它可能不存在，或当前身份无法确认；这不代表账号尚未开通服务。" },
-        "routeUnavailable": { "title": "当前无法读取服务授权", "description": "当前运行环境没有提供兼容的服务关联角色读取能力；这不代表账号尚未开通服务。" },
-        "unavailable": { "title": "暂时无法读取服务授权", "description": "IAM 没有返回可验证的关系或绑定数据，请稍后重试。" },
-        "expired": { "title": "会话已过期", "description": "请重新登录后再读取当前账号服务授权。" }
+        "forbidden": {
+          "title": "无权查看当前账号服务授权",
+          "description": "当前身份缺少服务关联角色读取权限。其他已授权的 IAM 页面不受影响。"
+        },
+        "notFound": {
+          "title": "无法确认指定服务授权",
+          "description": "IAM 未确认指定服务关联角色可读取。它可能不存在，或当前身份无法确认；这不代表账号尚未开通服务。"
+        },
+        "routeUnavailable": {
+          "title": "当前无法读取服务授权",
+          "description": "当前运行环境没有提供兼容的服务关联角色读取能力；这不代表账号尚未开通服务。"
+        },
+        "unavailable": {
+          "title": "暂时无法读取服务授权",
+          "description": "IAM 没有返回可验证的关系或绑定数据，请稍后重试。"
+        },
+        "expired": {
+          "title": "会话已过期",
+          "description": "请重新登录后再读取当前账号服务授权。"
+        }
       },
       "templates": {
-        "forbidden": { "title": "无权查看服务授权模板", "description": "当前身份缺少服务角色模板目录读取权限。当前账号授权仍可独立查看。" },
-        "notFound": { "title": "无法确认指定服务授权模板", "description": "IAM 未确认指定模板可读取。它可能不存在，或当前身份无法确认；当前账号授权仍可独立查看。" },
-        "routeUnavailable": { "title": "当前无法读取服务授权模板", "description": "当前运行环境没有提供兼容的只读模板目录；这不代表账号尚未开通服务。" },
-        "unavailable": { "title": "暂时无法读取模板目录", "description": "IAM 没有返回可验证的模板目录。请稍后重试。" },
-        "expired": { "title": "会话已过期", "description": "请重新登录后再读取服务授权模板。" }
+        "forbidden": {
+          "title": "无权查看服务授权模板",
+          "description": "当前身份缺少服务角色模板目录读取权限。当前账号授权仍可独立查看。"
+        },
+        "notFound": {
+          "title": "无法确认指定服务授权模板",
+          "description": "IAM 未确认指定模板可读取。它可能不存在，或当前身份无法确认；当前账号授权仍可独立查看。"
+        },
+        "routeUnavailable": {
+          "title": "当前无法读取服务授权模板",
+          "description": "当前运行环境没有提供兼容的只读模板目录；这不代表账号尚未开通服务。"
+        },
+        "unavailable": {
+          "title": "暂时无法读取模板目录",
+          "description": "IAM 没有返回可验证的模板目录。请稍后重试。"
+        },
+        "expired": {
+          "title": "会话已过期",
+          "description": "请重新登录后再读取服务授权模板。"
+        }
       }
     }
   },
@@ -5031,22 +5476,55 @@
       "templateDigest": "模板摘要",
       "templateState": "模板状态"
     },
-    "states": { "ACTIVE": "可用于未来同意", "RETIRED": "已停止新授权" },
-    "purposes": { "IAM": "访问管理", "PAAS": "PaaS 服务", "AUDIT": "审计服务", "INSTALLATION_VERIFIER": "安装验证服务", "DEVOPS": "DevOps 服务" },
+    "states": {
+      "ACTIVE": "可用于未来同意",
+      "RETIRED": "已停止新授权"
+    },
+    "purposes": {
+      "IAM": "访问管理",
+      "PAAS": "PaaS 服务",
+      "AUDIT": "审计服务",
+      "INSTALLATION_VERIFIER": "安装验证服务",
+      "DEVOPS": "DevOps 服务"
+    },
     "errors": {
-      "forbidden": { "title": "无权查看服务授权模板", "description": "当前身份缺少服务角色模板目录读取权限；不会回退到 MOCK 或推断目录内容。" },
-      "routeUnavailable": { "title": "服务授权模板接口尚未接入", "description": "当前环境尚未发布只读模板目录。隔离 MOCK 仍可在体验环境中独立查看。" },
-      "unavailable": { "title": "暂时无法读取模板目录", "description": "IAM 没有返回可验证的模板目录。请稍后重试。" },
-      "expired": { "title": "会话已过期", "description": "请重新登录后再读取服务授权模板。" }
+      "forbidden": {
+        "title": "无权查看服务授权模板",
+        "description": "当前身份缺少服务角色模板目录读取权限；不会回退到 MOCK 或推断目录内容。"
+      },
+      "routeUnavailable": {
+        "title": "服务授权模板接口尚未接入",
+        "description": "当前环境尚未发布只读模板目录。隔离 MOCK 仍可在体验环境中独立查看。"
+      },
+      "unavailable": {
+        "title": "暂时无法读取模板目录",
+        "description": "IAM 没有返回可验证的模板目录。请稍后重试。"
+      },
+      "expired": {
+        "title": "会话已过期",
+        "description": "请重新登录后再读取服务授权模板。"
+      }
     }
   },
   "ServiceAuthorizationChain": {
     "title": "服务授权链",
     "hint": "公有云服务授权分为四个独立阶段。后一个状态不能由前一个状态推断。",
-    "template": { "title": "平台模板", "hint": "由产品团队和 IAM 平台受控发布，只定义可供同意的权限上限。" },
-    "account": { "title": "账号同意", "hint": "必须由目标账号明确同意后，才能形成服务关联角色关系。" },
-    "binding": { "title": "资源绑定", "hint": "每个业务资源仍需独立绑定；账号同意不等于所有资源都已授权。" },
-    "runtime": { "title": "运行时使用", "hint": "短期会话签发、产品侧再次鉴权与业务执行必须单独观察；配置完成不等于请求成功。" }
+    "template": {
+      "title": "平台模板",
+      "hint": "由产品团队和 IAM 平台受控发布，只定义可供同意的权限上限。"
+    },
+    "account": {
+      "title": "账号同意",
+      "hint": "必须由目标账号明确同意后，才能形成服务关联角色关系。"
+    },
+    "binding": {
+      "title": "资源绑定",
+      "hint": "每个业务资源仍需独立绑定；账号同意不等于所有资源都已授权。"
+    },
+    "runtime": {
+      "title": "运行时使用",
+      "hint": "短期会话签发、产品侧再次鉴权与业务执行必须单独观察；配置完成不等于请求成功。"
+    }
   },
   "AuditService": {
     "events": {
@@ -5084,7 +5562,8 @@
         "seq": "位置",
         "when": "发生时间",
         "http": "HTTP 结果",
-        "id": "网关请求号"
+        "id": "网关请求号",
+        "noVisits": "暂无网关访问记录"
       },
       "name": "订阅名称",
       "nameHint": "以小写字母开头，最多 32 位小写字母、数字或连字符。",
@@ -5197,7 +5676,7 @@
       "activeCount": "已应用 {count} 项",
       "from": "开始时间",
       "to": "结束时间",
-      "action": "Action",
+      "action": "事件代码",
       "actorType": "操作者类型",
       "actorId": "操作者 ID",
       "actorHint": "留空表示不按操作者筛选",
@@ -5209,8 +5688,23 @@
       "roleSourceId": "角色来源 ID",
       "roleSourceHint": "发起角色会话的用户或服务账号 ID",
       "pageSize": "每页条数",
-      "allActions": "全部 Action",
-      "invalid": "请检查时间范围、操作者 ID 和分页参数。"
+      "search": "搜索事件代码",
+      "clear": "清除事件",
+      "clearAll": "清空筛选",
+      "noMatch": "未找到匹配的事件",
+      "close": "关闭查询条件",
+      "time": "时间范围",
+      "ranges": {
+        "all": "全部时间",
+        "hour": "近 1 小时",
+        "day": "近 24 小时",
+        "week": "近 7 天",
+        "custom": "自定义时间"
+      },
+      "invalidTime": "请确认开始时间不晚于结束时间。",
+      "invalidActor": "请检查操作者 ID 的格式和长度，最多 128 个字符。",
+      "invalidKey": "按密钥筛选时，请同时填写有效的操作者 ID 和 AccessKey ID。",
+      "invalidRole": "请同时填写操作者 ID、角色会话 ID 和角色来源 ID，并检查格式。"
     },
     "directory": {
       "heading": "租户审计轨迹",
@@ -5223,8 +5717,9 @@
       "empty": "没有匹配的审计记录",
       "emptyHint": "调整结构化筛选条件后重试；空结果不代表当前身份没有权限。",
       "resultGuide": "结果只描述这条事件：已接受不等于异步操作完成，允许不等于业务成功，拒绝不证明资源是否存在。",
-      "footer": "{authority}：{id} · 游标由服务端签名且绑定当前筛选条件",
-      "page": "第 {page} 页"
+      "page": "第 {page} 页",
+      "tenantScope": "当前租户：{id}",
+      "help": "查看范围与结果说明"
     },
     "columns": {
       "action": "事件",
@@ -5240,7 +5735,7 @@
     },
     "authority": {
       "TENANT": "当前租户",
-      "INSTALLATION": "平台安装实例"
+      "INSTALLATION": "当前平台"
     },
     "results": {
       "ACCEPTED": "已接受",
@@ -5276,7 +5771,10 @@
       "resultMeaningTitle": "本条结果如何理解",
       "pipelineOutcome": "流水线运行结果为{outcome}，原因代码为 {reason}。",
       "outcomes": {
-        "SUCCEEDED": "成功", "FAILED": "失败", "CANCELLED": "已取消", "MANUAL_INTERVENTION": "需要人工处理"
+        "SUCCEEDED": "成功",
+        "FAILED": "失败",
+        "CANCELLED": "已取消",
+        "MANUAL_INTERVENTION": "需要人工处理"
       },
       "resultMeaning": {
         "COMPLETED": "终端会话已正常结束。",
@@ -5352,7 +5850,6 @@
     "refreshingPage": "正在刷新当前页面…",
     "user": "用户",
     "unspecifiedTenant": "未指定租户",
-    "closeOverlay": "关闭全局浮层",
     "productNavigation": "产品导航",
     "dashboardHome": "控制台首页",
     "closeNavigation": "关闭导航",
@@ -5427,14 +5924,14 @@
         "title": "可观测平台",
         "description": "在统一上下文中关联服务健康、关键指标与当前告警。"
       },
-    "logs": {
-      "title": "日志概览",
-      "description": "采集、检索与管理日志数据。"
-    },
-    "audit": {
-      "title": "审计记录",
-      "description": "查询当前租户的不可变操作事实并校验审计链。"
-    },
+      "logs": {
+        "title": "日志概览",
+        "description": "采集、检索与管理日志数据。"
+      },
+      "audit": {
+        "title": "审计记录",
+        "description": "查询当前租户的不可变操作事实并校验审计链。"
+      },
       "access": {
         "title": "访问管理",
         "description": "管理当前租户的子账号、角色与主账号专属别名。"
@@ -5443,7 +5940,9 @@
         "title": "消息中心",
         "description": "统一查看告警通知、任务结果与平台公告。消息已读不代表告警已处理。"
       }
-    }
+    },
+    "collapseNavigation": "收起侧栏",
+    "expandNavigation": "展开侧栏"
   },
   "GlobalSearch": {
     "open": "打开全局搜索",
@@ -5494,6 +5993,39 @@
       "GROUP_LEFT": "移出用户组"
     },
     "resourceId": "资源 ID",
+    "detail": {
+      "title": "消息详情",
+      "previous": "上一条",
+      "next": "下一条",
+      "back": "返回列表",
+      "close": "关闭消息详情",
+      "messageId": "消息 ID",
+      "resource": "本页同一资源的消息",
+      "group": "本页同组消息",
+      "joined": "你的账号已加入以下用户组。",
+      "left": "你的账号已从以下用户组移出。",
+      "untilClose": "关闭详情后，已读消息将从未读列表移出。",
+      "failed": "已读状态同步失败。",
+      "body": {
+        "RESOURCE_WARNING": "监控检测到该资源出现异常。",
+        "RESOURCE_CRITICAL": "监控对该资源发出了严重告警。",
+        "RESOURCE_RECOVERED": "监控显示该资源在消息发出时已恢复正常。",
+        "DEPLOYMENT_SUCCEEDED": "本次部署已完成。",
+        "DEPLOYMENT_FAILED": "本次部署未能完成。",
+        "GROUP_JOINED": "你的账号已加入用户组 {id}。",
+        "GROUP_LEFT": "你的账号已从用户组 {id} 移出。",
+        "PLATFORM": "你收到了一条平台消息，当前版本暂不支持显示更多内容。"
+      },
+      "advice": {
+        "RESOURCE_WARNING": "查看当时的监控指标，确认异常是否持续或升级。",
+        "RESOURCE_CRITICAL": "请先确认服务当前是否可用，再对照告警时段的监控指标和日志排查。",
+        "RESOURCE_RECOVERED": "可以对照此前的告警，检查异常是否反复出现。",
+        "DEPLOYMENT_SUCCEEDED": "可以结合服务健康状态和请求错误率，检查发布后的运行情况。",
+        "DEPLOYMENT_FAILED": "建议先查看部署日志，定位失败步骤。重试前，请确认当前运行的版本。",
+        "GROUP_JOINED": "可在「我的权限」中核对当前可以访问的资源。",
+        "GROUP_LEFT": "其他用户组或直接授予的权限可能仍然生效。可在「我的权限」中核对。"
+      }
+    },
     "events": {
       "GROUP_JOINED": "已加入用户组",
       "GROUP_LEFT": "已移出用户组",
@@ -5590,7 +6122,7 @@
     "closePanel": "关闭通知",
     "personalOnly": "请退出角色会话后查看个人消息。",
     "groupId": "用户组 ID",
-    "markRead": "{title}，{id}，{time}，标为已读",
+    "unreadLabel": "{title}，{id}，{time}，未读，查看详情",
     "readLabel": "{title}，{id}，{time}，已读",
     "noMessages": "暂无消息",
     "noUnread": "暂无未读消息",
@@ -5649,7 +6181,11 @@
       "alert": "前往告警页面",
       "operation": "查看任务记录",
       "platform": "查看平台详情"
-    }
+    },
+    "markRead": "{title}，{id}，{time}，标为已读",
+    "platformMessage": "平台消息",
+    "joined": "已加入用户组",
+    "left": "已移出用户组"
   },
   "ConsoleMetrics": {
     "label": "关键指标",
@@ -5843,7 +6379,15 @@
     "review": "解绑",
     "resource": "实例标识",
     "version": "资源版本",
-    "bind": "绑定该输入"
+    "bind": "绑定该输入",
+    "noNodes": "此环境暂无服务与资源",
+    "nodes": "{environment} 的服务与资源",
+    "node": "服务与版本",
+    "source": "来源与归属",
+    "instance": "实例",
+    "deployment": "应用部署",
+    "before": "发布前",
+    "after": "发布目标"
   },
   "ManagedService": {
     "instanceInformation": "实例信息",
@@ -5853,7 +6397,7 @@
     "redisConnectionHint": "请使用 Redis 客户端连接上方端点，业务用户名为 matrix。向平台管理员领取本实例的密码；Matrix 登录密码不能用于 Redis。",
     "kibanaLoginHint": "在浏览器中打开上方端点，使用关联 Elasticsearch 的业务账号登录。请向平台管理员领取该实例的业务凭据；Matrix 登录账号不能用于 Kibana 登录。",
     "elasticsearchDependency": "关联 Elasticsearch",
-    "productMockBoundary": "这是隔离的 UX MOCK 产品工作区，不会创建真实资源。对应后端能力仍是待独立验收的候选，不能据此判断已发布、已具备高可用或可用于生产。",
+    "productMockBoundary": "仅供体验，不会创建真实资源。对应后端能力仍是待独立验收的候选，不代表已发布、具备高可用或可用于生产。",
     "managedCloudService": "托管云服务",
     "productData": "产品资源状态",
     "productDataLoadingHint": "正在读取这个产品的可用规格、配额和实例状态。",
@@ -5869,10 +6413,22 @@
     "gettingStarted": "开始使用",
     "gettingStartedHint": "先准备配额，再创建实例，最后取得连接材料并验证。",
     "steps": {
-      "quota": { "title": "配置配额", "hint": "选择平台允许的规格与实例数量。" },
-      "instance": { "title": "创建实例", "hint": "选择区域并提交安装任务，等待实例就绪。" },
-      "connect": { "title": "连接与验证", "hint": "取得连接地址和业务凭据后，用测试数据验证连接。" },
-      "authorize": { "title": "权限与审计", "hint": "用 IAM 策略控制访问并保留操作记录。" }
+      "quota": {
+        "title": "配置配额",
+        "hint": "选择平台允许的规格与实例数量。"
+      },
+      "instance": {
+        "title": "创建实例",
+        "hint": "选择区域并提交安装任务，等待实例就绪。"
+      },
+      "connect": {
+        "title": "连接与验证",
+        "hint": "取得连接地址和业务凭据后，用测试数据验证连接。"
+      },
+      "authorize": {
+        "title": "权限与审计",
+        "hint": "用 IAM 策略控制访问并保留操作记录。"
+      }
     },
     "instancesEmpty": "还没有服务实例",
     "instancesEmptyHint": "激活产品配额后，可以从服务实例页发起第一个托管服务安装。",
@@ -5900,7 +6456,6 @@
     "activatable": "可激活",
     "unavailable": "不可用",
     "engineVersion": "引擎版本",
-    "quotaShapes": "配额规格",
     "shapeCount": "{count} 种",
     "availableShapes": "可选规格",
     "noPayment": "配额激活不涉及付款",
@@ -6126,7 +6681,7 @@
     "regionsEmpty": "尚未配置区域",
     "regionsEmptyHint": "请先由平台安装器登记本机区域绑定。",
     "localProfile": "本机受管区域",
-    "lastInspection": "最近检查：",
+    "lastInspection": "最近检查",
     "regionSecurityHint": "浏览器只显示归一化能力；Docker socket、主机路径和机器凭据由安装器保管。",
     "installationPhases": {
       "PENDING": "排队中",
@@ -6149,7 +6704,9 @@
       "READY": "就绪",
       "STALE": "待复检",
       "UNAVAILABLE": "不可用"
-    }
+    },
+    "catalogActions": "操作",
+    "capacity": "资源容量"
   },
   "ServiceWorkflow": {
     "quotaHelp": "激活配额会创建什么",
@@ -6307,11 +6864,11 @@
     "applicationDirectory": {
       "title": "应用目录",
       "previewBadge": "隔离 MOCK",
-      "previewHint": "当前仅展示本地导航 fixture；它不是服务端列表或授权结果。打开应用后会单独模拟精确读取。",
-      "previewBoundary": "此表只用于提前验收真实目录的信息层级、主操作和小屏布局；行数据来自隔离 fixture，不代表当前身份已通过服务端授权。",
-      "previewEmptyHint": "隔离 fixture 中没有 Application；这不是服务端授权目录的空结果。",
-      "previewCursorBoundary": "本地 fixture 只有一个演示窗口，不生成或模拟安全游标；真实目录会对每个窗口重新鉴权。",
-      "liveHint": "应用托管返回当前身份可见的租户 Application",
+      "previewHint": "仅展示样例应用，列表内容不代表实际访问权限。",
+      "previewBoundary": "列表来自本地样例，打开应用时会单独模拟权限检查。这里不会请求真实服务或生成安全游标。",
+      "previewEmptyHint": "当前样例没有应用。请连接真实服务查看已获授权的应用。",
+      "previewCursorBoundary": "样例仅含一个窗口。真实目录会为每个窗口重新鉴权。",
+      "liveHint": "仅列出当前身份可查看的应用，打开详情时将再次验证权限。",
       "states": {
         "loading": "正在读取",
         "ready": "授权过滤",
@@ -6344,7 +6901,9 @@
       "window": "第 {page} 个授权窗口",
       "previous": "上一个授权窗口",
       "next": "下一个授权窗口",
-      "cursorBoundary": "安全游标只定位候选扫描窗口；它不包含总数、页大小或权限。空窗口仍可能有下一页。"
+      "cursorBoundary": "安全游标只定位候选扫描窗口；它不包含总数、页大小或权限。空窗口仍可能有下一页。",
+      "help": "目录与权限说明",
+      "previewWindow": "样例窗口 1 / 1"
     },
     "applicationRead": {
       "previewEyebrow": "应用精确读取 · MOCK",
@@ -6386,7 +6945,7 @@
       }
     },
     "resourceTags": "资源标签",
-    "resourceTagsHint": "由应用托管保存的资源元数据；IAM 只消费产品 Profile 明确声明的可信标签条件。",
+    "resourceTagsHint": "标签由应用托管保存。只有已声明的标签条件可用于 IAM 策略。",
     "resourceTagsTable": "应用资源标签",
     "tagKey": "标签键",
     "tagValue": "标签值",
@@ -6499,6 +7058,12 @@
         "failure": "未能离开当前标签草稿，请重试。",
         "retry": "重试离开"
       }
+    },
+    "failedRuns": "{count} 次运行失败",
+    "latestPipeline": "最近触发的流水线",
+    "alertStates": {
+      "FIRING": "触发中",
+      "ACKNOWLEDGED": "已确认"
     }
   },
   "GroupWorkspace": {
@@ -6514,10 +7079,9 @@
     },
     "hints": {
       "details": "通过用户组统一管理团队权限。",
-      "review": "核对用户组信息。创建后，在详情页分别配置成员和策略关系。"
+      "review": "本次只创建空用户组；不会添加成员或关联策略。"
     },
     "created": "用户组已创建",
-    "createdHint": "空用户组已就绪。进入详情后可配置成员或直接关联策略。",
     "mockHint": "MOCK · 不修改后端",
     "liveHint": "真实 IAM · 仅在当前账号创建空用户组",
     "viewGroup": "查看用户组",
@@ -6526,10 +7090,9 @@
     "nameHint": "1–64 个字符，使用便于识别且唯一的团队名称。",
     "invalidName": "请输入 1–64 个字符的有效用户组名称。",
     "duplicate": "用户组名称已存在。",
-    "reviewHint": "本次只创建空用户组；不会添加成员或关联策略。",
     "noPolicies": "尚未直接关联策略",
-    "createdScope": "仅在当前体验会话中创建了空用户组；成员与策略关系尚未配置。",
-    "liveCreatedScope": "已在当前账号创建空用户组；未隐式添加成员或关联策略。",
+    "createdScope": "当前体验会话已创建空用户组。进入详情后可添加成员、关联策略。",
+    "liveCreatedScope": "已在当前账号创建空用户组。进入详情后可添加成员、关联策略。",
     "cancelTitle": "放弃用户组草稿？",
     "cancelHint": "用户组尚未创建。离开将丢弃名称和描述。",
     "addMembers": "添加成员",
@@ -6587,7 +7150,8 @@
     "liveDeleteReceiptPolicies": "已撤销直接策略关联",
     "liveDeleteReceiptTime": "删除时间",
     "liveDeleteFinish": "完成并返回用户组列表",
-    "liveDeleteUnconfirmed": "未取得可确认的用户组删除回执，结果未确认。本窗口保留原请求 ID；关闭或刷新不会撤销服务器操作，重新读取或 404 不能证明原命令成功。"
+    "liveDeleteUnconfirmed": "未取得可确认的用户组删除回执，结果未确认。本窗口保留原请求 ID；关闭或刷新不会撤销服务器操作，重新读取或 404 不能证明原命令成功。",
+    "loadedOnly": "搜索和筛选仅作用于当前已载入记录。"
   },
   "RelationshipDirectory": {
     "searchPlaceholder": "搜索名称、ID、类型或状态",
@@ -7136,100 +7700,143 @@
     "serviceNoConsole": "服务角色只用于工作负载，不允许控制台登录。",
     "roleSecurity": "MOCK · 不签发真实 STS 凭证，不改变当前登录",
     "roleSsoJourney": {
-      "journeyTitle": "目标登录链路",
-      "journeyHint": "固定安全语义可以先确认；每一步都必须由未来的权威后端事实驱动，不能由浏览器样例推断。",
+      "journeyTitle": "角色登录流程",
+      "journeyHint": "外部身份通过验证后，还需同时满足角色信任和承担权限。",
       "states": {
-        "notReady": "等待后端契约",
+        "notReady": "尚未就绪",
         "notIssued": "未签发"
       },
       "steps": {
         "provider": {
           "title": "登记并验证企业身份提供商",
-          "detail": "未来的账号级 SAML/OIDC 配置必须由权威服务维护协议专属材料、版本、验证状态和停用语义；配置存在不等于登录成功。"
+          "detail": "账号需保存 SAML 或 OIDC 的信任材料和版本，并记录验证及停用状态。"
         },
         "assertion": {
           "title": "验证并解析外部断言",
-          "detail": "外部主体在签名、时效和重放校验完成前是不可信输入；它不会因此创建本地 IAM User、密码或长期凭据。"
+          "detail": "检查签名、有效期和重放风险。验证不会创建本地用户、密码或长期凭据。"
         },
         "mapping": {
           "title": "形成允许选择的候选角色",
-          "detail": "已验证身份只能从后端封闭映射集合得到候选角色；映射规则、唯一性和多角色选择契约尚未发布，调用者不能任意填写角色。"
+          "detail": "只能从服务端为该身份匹配的角色中选择。多个角色的选择和冲突处理规则尚未开放。"
         },
         "trust": {
-          "title": "独立检查 Role TrustPolicy",
-          "detail": "目标角色仍须独立验证其是否信任该身份提供商；映射不是授权，不会修改角色策略、权限边界或最终 Allow 结果。"
+          "title": "检查角色信任关系",
+          "detail": "目标角色仍须独立验证是否信任该身份提供商。目前只支持账号内用户，外部身份映射不会授予权限。"
         },
         "permission": {
           "title": "独立检查承担角色权限",
-          "detail": "Role Trust 只允许该身份成为候选主体；调用者还必须通过承担角色的权限检查。任一门未成立，STS 都不能签发 RoleSession。"
+          "detail": "调用者还须有权承担目标角色。信任或授权任一检查失败，都不能签发会话。"
         },
         "session": {
-          "title": "签发有界 STS RoleSession",
-          "detail": "只有身份映射、Role Trust 与承担权限都成立后才可能签发。真实会话必须保留原始身份链路并受时长、撤销和审计约束；本页不签发会话或凭据。"
+          "title": "签发短期角色会话",
+          "detail": "会话需保留原始身份记录，限制有效期，并支持撤销和审计。"
         }
       },
-      "readinessTitle": "开放配置前置条件",
-      "readinessHint": "以下契约和真实运行门禁全部通过后，才应出现新建、连接、测试或启停操作。",
+      "readinessTitle": "启用条件",
+      "readinessHint": "完成以下接入和验证后，才能配置、测试或启用角色 SSO。",
       "readiness": {
-        "protocol": { "title": "协议配置与验证生命周期", "detail": "固定 SAML/OIDC 专属字段、秘密材料归属、轮换、校验失败与停用后的失败关闭行为。" },
-        "mapping": { "title": "候选角色映射", "detail": "定义受限 claim 输入、唯一性、冲突处理与封闭的候选 Role 集合，映射本身不授予权限。" },
-        "trust": { "title": "外部 Role Trust 与承担权限", "detail": "发布可消费的外部信任主体契约，并与调用者承担角色权限、策略评估和权限边界分别校验。" },
-        "recovery": { "title": "停用、撤销与恢复", "detail": "明确 Provider 停用、映射删除、会话撤销、应急恢复和既有会话处理语义。" },
-        "audit": { "title": "会话与审计证据", "detail": "登录、映射、拒绝、承担和撤销必须产生可关联的权威证据，界面不能合成成功事实。" }
+        "protocol": {
+          "title": "协议配置与验证生命周期",
+          "detail": "明确各协议的配置、密钥管理和轮换规则。停用或验证失败时拒绝登录。"
+        },
+        "mapping": {
+          "title": "候选角色映射",
+          "detail": "限定可用的身份声明和候选角色，明确映射冲突的处理方式。"
+        },
+        "trust": {
+          "title": "外部信任与承担权限",
+          "detail": "分别验证外部主体、信任关系、承担权限、角色策略和权限边界。"
+        },
+        "recovery": {
+          "title": "停用、撤销与恢复",
+          "detail": "明确停用身份提供商或移除映射后，如何撤销现有会话及恢复访问。"
+        },
+        "audit": {
+          "title": "会话与审计证据",
+          "detail": "关联记录登录、映射、拒绝、承担角色和撤销操作。"
+        }
       }
     },
     "federationBoundary": {
       "title": "联合身份边界",
-      "hint": "身份提供商只负责协议信任；用户 SSO 与角色 SSO 是两条独立的身份和会话路径。",
-      "state": "规划中 · 后端未接入",
-      "boundary": "只读信息架构 · 当前没有可消费的 IdentityProvider、协议验证、外部身份映射或联合会话契约。角色 SSO 也不能复用当前只接受 USER 的 TrustPolicy wire。这里不会保存配置、连接企业 IdP、创建用户、授予权限或签发会话。",
-      "current": "当前区域",
-      "concept": "关联边界",
+      "hint": "身份提供商只负责协议信任。用户 SSO 和角色 SSO 分别建立不同类型的会话。",
+      "state": "规划中 · 尚未接入",
+      "boundary": "此页只展示登录流程。不会连接企业身份提供商、保存配置、创建用户、授予权限或签发会话。",
+      "current": "当前方式",
       "input": "可信输入",
       "result": "身份结果",
       "authorization": "权限来源",
       "modes": {
         "provider": {
           "title": "身份提供商",
-          "description": "Account 内的 SAML/OIDC 协议信任配置；配置存在或启用都不等于登录成功。",
-          "input": "Account、协议、Issuer 与版本化信任材料",
-          "result": "完成协议校验后的外部断言或 Token",
-          "authorization": "不授予资源权限，也不替代 User 或 Role"
+          "description": "在账号内验证 SAML 或 OIDC 身份。仅启用配置无法完成登录。",
+          "input": "账号、协议、签发方和带版本的信任材料",
+          "result": "已验证的外部断言或令牌",
+          "authorization": "只验证身份，不授予资源权限"
         },
         "user": {
           "title": "用户 SSO",
-          "description": "把已验证的外部身份映射到同 Account 中已经存在的 USER，再建立交互式登录 Session。",
-          "input": "已验证外部身份与唯一 USER 映射",
-          "result": "既有 USER 的新登录 Session",
-          "authorization": "USER 直接策略与用户组继承，并受权限边界约束；IdP claim 不携权"
+          "description": "将外部身份关联到本账号已有的用户。",
+          "input": "已验证的外部身份和唯一用户映射",
+          "result": "已有用户的新登录会话",
+          "authorization": "用户和用户组策略，受权限边界限制"
         },
         "role": {
           "title": "角色 SSO",
-          "description": "把已验证断言映射为候选 Role；未来外部信任映射和当前承担权限／PDP 都通过后才可签发短期会话。",
-          "input": "已验证断言、候选映射、未来外部 Trust 与承担检查",
-          "result": "有界、可审计的 RoleSession",
-          "authorization": "Role 策略与权限边界；映射本身不是授权"
+          "description": "根据外部身份选择候选角色，再检查信任关系和承担权限。",
+          "input": "已验证的断言、角色映射和授权结果",
+          "result": "有时限、可审计的角色会话",
+          "authorization": "角色策略和权限边界。映射本身不授权"
         }
       }
     },
     "userSsoConcept": {
-      "journeyTitle": "用户登录链路",
-      "journeyHint": "固定语义先显示；每一步只有在 IAM 返回权威事实后才能变成可用状态。",
+      "journeyTitle": "用户登录流程",
+      "journeyHint": "企业身份验证通过后，使用本账号中已有的 IAM 用户登录。",
       "journey": {
-        "provider": { "title": "账号级身份提供商", "state": "等待后端契约", "detail": "未来的 SAML 或 OIDC 配置必须归属当前账号；存在配置不等于外部身份已验证，也不等于可以签发 Session。" },
-        "mapping": { "title": "外部身份映射", "state": "等待后端契约", "detail": "未来的 opaque 外部身份只能映射到同账号中的一个既有 USER；不会自动创建用户，也不会把外部组变成 Matrix 用户组或策略。" },
-        "session": { "title": "登录 Session", "state": "未签发", "detail": "断言或 Token 通过协议、路由和映射校验后，才可为该 USER 建立新的登录 Session；旧 Session 不会被追溯升级。" },
-        "authorization": { "title": "用户权限", "state": "独立决定", "detail": "登录成功只确认身份。资源权限仍来自既有用户直接策略与用户组继承，不能由 IdP 声明直接授予。" }
+        "provider": {
+          "title": "账号级身份提供商",
+          "detail": "验证当前账号的 SAML 或 OIDC 配置。配置成功后仍需核验每次登录。"
+        },
+        "mapping": {
+          "title": "外部身份映射",
+          "detail": "外部身份只能匹配本账号的一个已有用户。不会自动创建用户、导入用户组或策略。"
+        },
+        "session": {
+          "title": "登录会话",
+          "state": "未签发",
+          "detail": "验证断言或令牌、登录入口和用户映射后，建立新会话。已有会话保持原权限。"
+        },
+        "authorization": {
+          "title": "用户权限",
+          "state": "独立决定",
+          "detail": "资源权限来自用户和用户组策略，身份提供商的声明不能直接授予权限。"
+        }
       },
-      "readinessTitle": "启用前置",
-      "readinessHint": "全部由后端契约和真实运行验收后，配置、测试连接与启停动作才可以开放。",
+      "readinessTitle": "启用条件",
+      "readinessHint": "以下条件全部满足并验证后，才能配置、测试或启用用户 SSO。",
       "notReady": "尚未就绪",
       "readiness": {
-        "installation": { "title": "安装级登录入口", "detail": "RP/Origin、回调地址、realm 解析及防枚举行为需固定，不能信任租户输入改变登录范围。" },
-        "trust": { "title": "协议验证生命周期", "detail": "Issuer、SAML/OIDC 专属配置、验证状态、停用和失败关闭必须由权威后端契约维护；页面不把 OIDC 回调泛化成 SAML 字段，也不合成可信结果。" },
-        "identity": { "title": "外部身份唯一映射", "detail": "需定义 IdentityProvider、ExternalIdentity 与既有 USER 的账号级唯一性、停用和断联语义。" },
-        "recovery": { "title": "应急与恢复路径", "detail": "启用前必须保留受控恢复；恢复不能绕过 MFA、复活停用用户或恢复已撤销权限。" },
-        "audit": { "title": "Session 与审计证据", "detail": "登录、映射、拒绝、断联和配置变更需产生可关联的权威审计，页面不合成成功事实。" }
+        "installation": {
+          "title": "安装级登录入口",
+          "detail": "固定登录来源、回调地址和租户识别规则，防止账号枚举及登录范围被篡改。"
+        },
+        "trust": {
+          "title": "协议验证生命周期",
+          "detail": "按协议验证签发方和信任材料。停用或验证失败时拒绝登录。"
+        },
+        "identity": {
+          "title": "外部身份唯一映射",
+          "detail": "确保账号内的映射唯一，并规定停用和解除关联后的处理方式。"
+        },
+        "recovery": {
+          "title": "应急与恢复路径",
+          "detail": "保留应急恢复入口，禁止绕过 MFA、重新启用已停用用户或恢复已撤销权限。"
+        },
+        "audit": {
+          "title": "会话与审计记录",
+          "detail": "关联记录登录、映射、拒绝、解除关联和配置变更。"
+        }
       }
     },
     "userSsoBackToEdit": "返回编辑",
@@ -7245,21 +7852,21 @@
     "keyAcknowledge": "我已确认这是模拟密钥，并已保存需要的演示信息",
     "keyCreated": "模拟密钥已创建",
     "keyPrimary": "请先创建子用户。主账号不提供日常 API 密钥创建入口。",
-    "keyBoundary": "访问密钥是用户的长期程序访问凭证，不授予额外权限，也不属于主账号、角色或登录会话。当前页面按用户加载密钥，不虚构全账号密钥目录。",
+    "keyBoundary": "访问密钥是用户的长期程序访问凭证，权限取决于该用户。密钥按用户读取，不能绑定到主账号、角色或登录会话。",
     "keyUserDirectory": "选择要管理的用户",
-    "keyUserDirectoryHint": "先从用户目录选择身份，再按 User 加载最多 2 把非秘密密钥；此页不会构造全账号密钥目录。",
+    "keyUserDirectoryHint": "选择用户，查看该用户的访问密钥信息。每位用户最多可有 2 把密钥。",
     "keyLoadedUsers": "已加载 {count} 位用户",
     "keySearchUsers": "搜索已加载用户",
     "keySearchUsersPlaceholder": "搜索用户名、显示名称或用户 ID",
     "keyUserResults": "显示 {shown} / 已加载 {loaded}",
-    "keyUserPageHintComplete": "当前用户快照完整；搜索和分页只在浏览器内处理，选择用户后才读取该用户的密钥。",
+    "keyUserPageHintComplete": "搜索和翻页仅使用已加载的用户。选中用户后才读取其密钥。",
     "keyUserPageHintPartial": "当前仅显示 IAM 返回的一个用户页；搜索只覆盖本页。下一页按后端游标读取，不推断账号用户总数。",
     "keyNoUsers": "没有可管理的子用户",
     "keyNoMatchingUsers": "没有匹配的用户",
     "keyNoMatchingUsersHint": "请调整搜索条件；搜索仅覆盖当前已加载的用户页。",
     "keyManageNamed": "管理 {name} 的访问密钥",
     "keyDirectory": "用户访问密钥",
-    "keyDirectoryHint": "只显示 {name} 的非秘密元数据；Secret 不会再次返回。",
+    "keyDirectoryHint": "查看 {name} 的密钥 ID 和状态等信息。Secret 只在创建时显示一次。",
     "keyQuota": "{count} / 2 把",
     "keyQuotaReached": "该用户已达到 2 把访问密钥上限。请先轮换并删除旧密钥。",
     "keyOwnerDisabled": "用户已禁用，不能创建或重新启用访问密钥；仍可查看、禁用和删除已有密钥。",
@@ -7429,10 +8036,22 @@
     "keyRotationTitle": "安全轮换访问密钥",
     "keyRotationHint": "两把密钥的上限用于无中断轮换，不是长期并行使用。",
     "keyRotation": {
-      "create": { "title": "创建第二把密钥", "hint": "保留旧密钥，安全保存一次性 Secret。" },
-      "migrate": { "title": "迁移工作负载", "hint": "在业务侧更新凭证；本页不代替部署。" },
-      "verify": { "title": "外部确认", "hint": "通过真实工作负载确认新密钥可用，不依赖虚构使用时间。" },
-      "retire": { "title": "禁用并删除旧密钥", "hint": "先禁用观察，确认工作负载不再依赖后再删除。" }
+      "create": {
+        "title": "创建第二把密钥",
+        "hint": "保留旧密钥，安全保存一次性 Secret。"
+      },
+      "migrate": {
+        "title": "迁移工作负载",
+        "hint": "在业务侧更新凭证；本页不代替部署。"
+      },
+      "verify": {
+        "title": "外部确认",
+        "hint": "通过真实工作负载确认新密钥可用，不依赖虚构使用时间。"
+      },
+      "retire": {
+        "title": "禁用并删除旧密钥",
+        "hint": "先禁用观察，确认工作负载不再依赖后再删除。"
+      }
     },
     "changeStateTitle": "{action} {name}",
     "securitySettings": "安全设置",
@@ -7531,8 +8150,8 @@
       "liveBoundary": "LIVE · NOT_CONNECTED · S4c-a 后端源码已固定，但当前页面尚未接入真实会话。页面不会提前建立未经验收的 LIVE 结论，也不会回退到 MOCK Finding。",
       "liveUnavailableTitle": "访问分析尚未接入",
       "liveUnavailableHint": "待 IAM 固定来源覆盖、规则、Finding 与分页 wire 后再连接；现有用户、密钥和角色接口不能组成可信的访问分析器。",
-      "previewBoundary": "MOCK · 本页按已固定 S4c-a/b 与 S4c-c 源码边界预演来源覆盖、Analyzer、Finding、人工复核及显式自动处置规则；本预览不继承 S4c-c 后端发布验收。配置存在不代表权限已生效、资源可达、入口曾被使用或后台处置已经运行；样例 Finding 不是后端扫描结果。",
-      "mockConfiguration": "MOCK 配置快照",
+      "previewBoundary": "以下为本地样例。配置存在不代表权限已生效、资源可访问或曾被使用，操作不会触发真实扫描或处置。",
+      "mockConfiguration": "配置快照",
       "account": "目标账号",
       "live": {
         "connectedBoundary": "本页读取当前账号的 Analyzer、来源覆盖和 Finding。Finding 是待复核证据，不是资源处置许可。",
@@ -7543,7 +8162,9 @@
         "retry": "重新加载",
         "loadFailedTitle": "无法读取访问分析",
         "loadFailedHint": "当前响应不是权威空目录。请检查访问权限或稍后重试。",
-        "tabs": { "coverage": "来源覆盖" },
+        "tabs": {
+          "coverage": "来源覆盖"
+        },
         "errors": {
           "expired": "当前登录会话已失效；页面已清除 Analyzer、Finding 与待处理命令投影。请重新登录后重新审阅。",
           "forbidden": "当前身份没有读取或管理访问分析的权限。其他 IAM 页面不受影响。",
@@ -7568,23 +8189,28 @@
         "listDeniedTitle": "未授权浏览分析器目录",
         "listDeniedHint": "当前身份不能列出账号内的分析器。若已知准确的分析器 ID，仍可在上方独立发起详情读取；需要浏览目录时请联系账号管理员授予 iam.access-analyzer.list。",
         "knownAnalyzerTitle": "按已知 ID 查看分析器",
-        "knownAnalyzerHint": "详情读取与目录权限彼此独立。输入准确 ID 只读取该对象，不会推测或枚举其他分析器。",
+        "knownAnalyzerHint": "输入分析器 ID 即可查询详情。查看列表需要单独授权。",
         "knownAnalyzerLabel": "分析器 ID",
         "openKnownAnalyzer": "查看分析器",
         "knownFindingTitle": "按已知 ID 查看 Finding",
-        "knownFindingHint": "精确 Finding 读取只使用 Analyzer ID 与 Finding ID，不依赖分析器目录、父详情或 Finding 列表权限，也不会据失败推断目标是否存在。",
-        "knownFindingAnalyzerHint": "输入该 Finding 所属的准确 Analyzer ID。",
-        "knownFindingIdHint": "输入 IAM 返回的准确 Finding ID。",
+        "knownFindingHint": "输入两个 ID 即可单独查询一条发现记录。查询失败时，无法判断记录是否存在。",
+        "knownFindingAnalyzerHint": "填写这条记录所属的分析器 ID。",
+        "knownFindingIdHint": "填写 IAM 返回的发现记录 ID。",
         "openKnownFinding": "查看 Finding",
         "createAnalyzer": "创建 90 天分析器",
         "coverageHint": "六类来源按固定顺序返回。只有完整覆盖才能支撑未使用结论；证据不足和未纳入必须显式展示。",
         "coverageComplete": "来源覆盖完整",
         "findingsTitle": "未使用访问 Finding",
-        "findingsHint": "目录由服务端按生命周期筛选并通过不透明游标分页；页面不推算总数。",
-        "filters": { "ALL": "全部状态", "ACTIVE": "待复核", "ARCHIVED": "已归档", "RESOLVED": "已解决" },
+        "findingsHint": "按状态筛选待复核、已归档或已解决的记录。",
+        "filters": {
+          "ALL": "全部状态",
+          "ACTIVE": "待复核",
+          "ARCHIVED": "已归档",
+          "RESOLVED": "已解决"
+        },
         "noFindingsTitle": "当前筛选没有 Finding",
         "noFindingsHint": "这只表示当前权威响应没有记录；若来源覆盖不足，不能解释为没有风险。",
-        "cursorBoundary": "分页游标由服务端绑定当前账号、会话、筛选条件和权限版本；浏览器不按资源 ID 猜测下一页。",
+        "cursorBoundary": "仅显示当前页。切换筛选条件后，从第一页开始。",
         "page": "第 {page} 页",
         "previous": "上一页",
         "next": "下一页",
@@ -7604,7 +8230,7 @@
         "automaticDispositionEvidence": "此结果只证明该 Finding 记录了自动处置完成；不能据此推断其他密钥、用户或角色已被处置，也不能跳过当前资源状态与审计复核。",
         "archive": "归档 Finding",
         "unarchive": "取消归档",
-        "ruleHint": "账号级 Analyzer 只配置未使用阈值和启停状态，使用资源版本进行并发控制。",
+        "ruleHint": "设置未使用天数，并选择是否启用分析器。保存时会核对规则版本。",
         "noAutomaticRemediation": "规则变化不会自动禁用、删除或撤销任何身份与权限；真实处置必须回到对应对象独立审阅。",
         "saveRule": "保存分析规则"
       },
@@ -7632,7 +8258,7 @@
       },
       "external": {
         "coverageTitle": "分析范围与证据覆盖",
-        "coverageHint": "先核对每个候选来源的覆盖状态、原因与观测区间，再解释配置入口；来源未就绪不等于对象从未使用。",
+        "coverageHint": "先核对观察范围。证据不足时，无法判断访问权限是否被使用过。",
         "coverageStates": {
           "COMPLETE": "覆盖完整",
           "INSUFFICIENT_COVERAGE": "证据不足",
@@ -7647,12 +8273,30 @@
         },
         "observedWindow": "候选观测区间",
         "coverage": {
-          "IAM_PASSWORD_SESSIONS": { "title": "密码登录会话", "hint": "候选区间存在，但当前采集与保留范围不足以形成未使用结论。" },
-          "IAM_ACCESS_KEY_AUTHORIZATIONS": { "title": "访问密钥授权观察", "hint": "Allow/Deny 观察尚未形成满足阈值的完整来源，而且不等于业务调用结果。" },
-          "IAM_ROLE_SESSIONS": { "title": "角色会话", "hint": "角色承担会话来源尚未达到完整分析水位。" },
-          "IAM_ROLE_AUTHORIZATIONS": { "title": "角色授权观察", "hint": "角色会话的授权观察仍不完整，不能推断角色未被使用。" },
-          "PAAS_RESULTS": { "title": "PaaS 业务结果", "hint": "候选片不纳入产品业务结果，也不伪造观测区间。" },
-          "EXTERNAL_FEDERATION": { "title": "外部联合身份活动", "hint": "外部 IdP 活动来源尚未实现，也不伪造观测区间。" }
+          "IAM_PASSWORD_SESSIONS": {
+            "title": "密码登录会话",
+            "hint": "候选区间存在，但当前采集与保留范围不足以形成未使用结论。"
+          },
+          "IAM_ACCESS_KEY_AUTHORIZATIONS": {
+            "title": "访问密钥授权观察",
+            "hint": "Allow/Deny 观察尚未形成满足阈值的完整来源，而且不等于业务调用结果。"
+          },
+          "IAM_ROLE_SESSIONS": {
+            "title": "角色会话",
+            "hint": "角色承担会话来源尚未达到完整分析水位。"
+          },
+          "IAM_ROLE_AUTHORIZATIONS": {
+            "title": "角色授权观察",
+            "hint": "角色会话的授权观察仍不完整，不能推断角色未被使用。"
+          },
+          "PAAS_RESULTS": {
+            "title": "PaaS 业务结果",
+            "hint": "候选片不纳入产品业务结果，也不伪造观测区间。"
+          },
+          "EXTERNAL_FEDERATION": {
+            "title": "外部联合身份活动",
+            "hint": "外部 IdP 活动来源尚未实现，也不伪造观测区间。"
+          }
         },
         "unavailableTitle": "暂无可核验的外部入口",
         "unavailableHint": "当前没有固定的外部身份或通用服务主体信任契约，因此不生成假对象。服务访问请到“服务授权”查看受信模板、账号关系与精确资源绑定；外部联合身份待 IAM 契约发布后接入。"
@@ -7689,19 +8333,23 @@
       "unused": {
         "scan": {
           "title": "扫描与证据新鲜度",
-          "hint": "合成失败场景用于验证局部加载与旧证据保留；不是后端扫描运行记录。",
-          "mockFailure": "MOCK · 最近尝试失败",
+          "hint": "对比最近一次扫描和上次成功记录的时间。",
+          "mockFailure": "最近扫描失败",
           "summary": "扫描与证据状态",
           "lastSucceeded": "上一份成功证据",
           "lastAttempted": "最近一次尝试",
           "currentAttempt": "当前尝试",
           "displayedEvidence": "当前展示",
-          "states": { "FAILED": "失败（合成）" },
-          "evidence": { "PREVIOUS_SNAPSHOT_STALE": "上一份证据 · 非最新" },
-          "failureBoundary": "新的扫描尝试失败时，页面保留上一份已成功证据并明确标记为非最新；不能闪成空列表，也不能把失败解释成没有风险或扫描成功。"
+          "states": {
+            "FAILED": "失败（合成）"
+          },
+          "evidence": {
+            "PREVIOUS_SNAPSHOT_STALE": "上一份证据 · 非最新"
+          },
+          "failureBoundary": "最近一次扫描失败，仍显示上次成功的结果。请勿据此判定当前没有风险。"
         },
         "sampleAnalyzer": "分析器样例",
-        "sampleAnalyzerHint": "合成的 90 天完整观测窗口，只用于检查 Finding 信息结构与人工复核流程；固定 S4c-a 的真实 Finding 列表当前必须为空。",
+        "sampleAnalyzerHint": "以下记录来自完整的 90 天样例窗口，可用于练习人工复核。",
         "mock": "MOCK 分析器",
         "mockSample": "MOCK 样例",
         "sampleSummary": "Finding 样例摘要",
@@ -7711,8 +8359,8 @@
         "sampleWindow": "样例仅分析在完整 {count} 天窗口开始前已经存在的身份与凭证；当前真实数据不满足该前提。",
         "findings": "未使用访问发现样例",
         "directoryHint": "这里只展示显式 MOCK 的证据形状和 S4c-b 生命周期信息架构。候选真实 Finding 当前为空；归档与取消归档只改变当前浏览器会话中的样例状态，不调用后端，也不处置对应对象。",
-        "lifecyclePreviewBoundary": "S4c-b UX 预演 · ACTIVE、ARCHIVED 与 RESOLVED 用于验证列表、筛选、详情与人工复核；只有归档和取消归档可在当前 MOCK 会话内切换，RESOLVED 仍只能由后继扫描确认。当前没有真实扫描、状态转换接口或后台处置。",
-        "scaleBoundary": "{count} 条样例由浏览器确定性生成，只用于验证筛选、本地分页与当前页 DOM 有界；不是服务端总数、游标、排序或容量验收。",
+        "lifecyclePreviewBoundary": "只有归档和取消归档可在当前 MOCK 会话内切换。已解决状态由后续扫描确认，样例操作不会影响真实账号。",
+        "scaleBoundary": "{count} 条样例由浏览器确定性生成，搜索和翻页都在本地完成。",
         "principal": "身份或凭证",
         "principalType": "对象类型",
         "findingType": "发现类型",
@@ -7730,10 +8378,22 @@
         "observedWindow": "证据观测窗口",
         "correlationBoundary": "Finding ID、分析器 ID 和观测窗口只用于关联这份合成 MOCK 的排障上下文；它们不是服务端查询标识、审计回执或处置凭证。",
         "reviewAnalyzer": "查看分析规则",
-        "lifecycle": { "ACTIVE": "待复核", "ARCHIVED": "已归档", "RESOLVED": "已解决" },
+        "lifecycle": {
+          "ACTIVE": "待复核",
+          "ARCHIVED": "已归档",
+          "RESOLVED": "已解决"
+        },
         "lifecycleEvidenceTitle": "状态证据时间线",
-        "lifecycleEvents": { "ACTIVE": "后端扫描形成待复核 Finding", "REOPENED": "人工取消归档并恢复待复核", "ARCHIVED": "人工完成复核并归档", "RESOLVED": "后继权威扫描确认条件消失" },
-        "lifecycleSources": { "SYNTHETIC_ANALYZER": "合成扫描证据", "SYNTHETIC_HUMAN_REVIEW": "合成人工复核证据" },
+        "lifecycleEvents": {
+          "ACTIVE": "后端扫描形成待复核 Finding",
+          "REOPENED": "人工取消归档并恢复待复核",
+          "ARCHIVED": "人工完成复核并归档",
+          "RESOLVED": "后继权威扫描确认条件消失"
+        },
+        "lifecycleSources": {
+          "SYNTHETIC_ANALYZER": "合成扫描证据",
+          "SYNTHETIC_HUMAN_REVIEW": "合成人工复核证据"
+        },
         "lifecycleEvidenceBoundary": "时间线只解释合成样例的状态来源，不是 Audit 事实、服务端回执或可用于重放的处置凭证。",
         "lifecycleBoundaries": {
           "ACTIVE": "待复核只表示合成样例中的闲置条件仍成立；它不是处置许可，也不会自动停用对象。",
@@ -7760,8 +8420,16 @@
           "archived": "已在当前浏览器会话中归档该 Finding；对象与权限均未改变。",
           "reopened": "已在当前浏览器会话中取消归档并恢复待复核；扫描证据与对象权限均未改变。"
         },
-        "subjects": { "user": "用户登录凭证", "accessKey": "访问密钥", "role": "角色" },
-        "types": { "unusedPassword": "未使用的控制台密码", "unusedAccessKey": "未使用的访问密钥", "unusedRole": "未使用的角色" },
+        "subjects": {
+          "user": "用户登录凭证",
+          "accessKey": "访问密钥",
+          "role": "角色"
+        },
+        "types": {
+          "unusedPassword": "未使用的控制台密码",
+          "unusedAccessKey": "未使用的访问密钥",
+          "unusedRole": "未使用的角色"
+        },
         "recommendations": {
           "unusedPassword": "核对用户是否仍需要控制台访问；若不需要，优先移除登录方式或停用用户，并保留资源归属和审计事实。",
           "unusedAccessKey": "先确认没有工作负载依赖，再停用旧密钥并观察；仅在业务验证完成后删除，不能把密钥未启用或创建较早当作未使用证明。",
@@ -7788,10 +8456,15 @@
         "windowInvalid": "请输入 1–365 的整数天数。",
         "days": "{count} 天",
         "status": "规则状态",
-        "statuses": { "ACTIVE": "已启用", "DISABLED": "已停用" },
+        "statuses": {
+          "ACTIVE": "已启用",
+          "DISABLED": "已停用"
+        },
         "sourceGate": "固定 S4c-a 中所有 IAM 活动来源仍为证据不足；启用 MOCK Analyzer 也不会生成真实 Finding、触发扫描或改变任何身份和权限。",
         "evidence": "证据前提",
-        "evidenceStates": { "SYNTHETIC_COMPLETE_WINDOW": "完整窗口（合成样例）" },
+        "evidenceStates": {
+          "SYNTHETIC_COMPLETE_WINDOW": "完整窗口（合成样例）"
+        },
         "noBackgroundWorker": "当前没有真实后台扫描、跨产品活动聚合或自动修复。下方发现仍是固定样例，不会因为本地规则变化而被即时重算。",
         "review": "下一步：审阅",
         "cancel": "取消",
@@ -7904,7 +8577,7 @@
       "title": "安全报告",
       "description": "审阅账号级 IAM 安全快照、证据覆盖和保留状态。",
       "create": "生成报告（MOCK）",
-      "mockBoundary": "MOCK · 当前后端只有按 reportId 创建、读取和下载，没有报告列表 API。下面的目录、筛选和状态均为本地合成样例，不代表服务器持有这些报告。",
+      "mockBoundary": "此目录仅展示本地样例。真实报告需要通过报告 ID 查询。",
       "liveBoundary": "LIVE · NOT_CONNECTED · 当前没有可调用的安全报告列表契约；页面不会请求不存在的接口，也不会回退到 MOCK 数据。",
       "liveUnavailableTitle": "安全报告目录尚未接入",
       "liveUnavailableHint": "后端固定列表与分页契约后再连接；现有按 ID 读取和下载能力不能推导出账号报告目录。",
@@ -7926,7 +8599,7 @@
       "coverageValue": "{count} / {total} 个来源完整纳入",
       "iamOnly": "仅 IAM 权威来源",
       "fixtureCount": "{count} 份本地样例",
-      "directoryBoundary": "目录用于验证大量报告下的搜索、筛选、状态和到期体验；它不是服务器列表、后台任务队列或跨产品安全态势。",
+      "directoryBoundary": "样例按生成时间保留 7 天。到期后仅可查看报告信息。",
       "statuses": {
         "available": "可读取",
         "expiringSoon": "即将到期",
@@ -7951,13 +8624,16 @@
       "scopeHint": "生成报告时，IAM 会同步封存当前账号的用户和访问密钥快照。",
       "limitsTitle": "固定容量边界",
       "knownReportTitle": "读取已知报告",
-      "knownReportHint": "服务没有目录接口。只有已经持有准确 reportId 时才能重新鉴权读取；这里不会从浏览器存储恢复或猜测报告。",
+      "knownReportHint": "输入已有报告的 ID。每次读取都会重新校验访问权限。",
       "reportId": "报告 ID",
-      "reportIdHint": "输入 IAM 返回的精确 reportId。",
+      "reportIdHint": "使用生成报告时返回的 ID。",
       "read": "读取报告",
       "createdTitle": "报告已由 IAM 封存",
       "createdHint": "生成成功只证明报告存在；详情读取和 CSV 下载仍分别重新鉴权。",
-      "outcomes": { "APPLIED": "已生成", "EQUAL_REPLAY": "等值重放" },
+      "outcomes": {
+        "APPLIED": "已生成",
+        "EQUAL_REPLAY": "等值重放"
+      },
       "loadingReport": "正在读取报告数据",
       "detailHint": "不可变 IAM 快照；UNKNOWN 与 NOT_INCLUDED 都不能解释为安全。",
       "readable": "可读取",
@@ -7970,11 +8646,15 @@
       "csvBytes": "CSV 字节数",
       "verifiedSnapshot": "IAM 已验证",
       "integrityTitle": "服务端完整性承诺",
-      "integrityVerified": "页面已严格校验报告结构、账号归属、容量、顺序和覆盖声明；下载时还会重新读取元数据并校验 CSV 精确字节与摘要。",
+      "integrityVerified": "已核对报告结构、账号、容量、顺序和证据范围。下载时还会核对 CSV 文件大小和摘要。",
       "documentDigest": "文档摘要",
       "csvDigest": "CSV 摘要",
       "errorTitle": "{operation}失败",
-      "operations": { "create": "生成报告", "read": "读取报告", "download": "下载报告" },
+      "operations": {
+        "create": "生成报告",
+        "read": "读取报告",
+        "download": "下载报告"
+      },
       "errors": {
         "expired": "当前登录会话已失效；页面已清除报告标识、生成结果和报告内容。请重新登录后重新授权读取。",
         "forbidden": "当前 Session 没有执行这一步的精确权限。已有 reportId 或生成成功都不能绕过重新鉴权。",
@@ -7986,7 +8666,7 @@
       }
     },
     "securityReportPreview": {
-      "mockBoundary": "MOCK · 本页只验证 AccountSecurityReport 的信息架构与操作顺序，不调用 LIVE API、不生成文件，也不代表当前身份已经获得报告权限。",
+      "mockBoundary": "此预览不会生成文件或调用真实服务，也不代表当前账号有权读取或下载报告。",
       "createTitle": "生成账号安全报告",
       "detailTitle": "账号安全报告",
       "generate": "生成报告",
@@ -8011,7 +8691,7 @@
       "retentionValue": "保留 {days} 天；每个账号最多 {reports} 份未过期报告",
       "permissions": "准确权限",
       "scopeTitle": "记录范围与容量",
-      "scopeHint": "每种资源保持稳定行类型；不把 AccessKey 展开成 Key1、Key2 列，也不跨库拼接其他产品数据。",
+      "scopeHint": "仅包含当前账号的 IAM 数据，每个用户和每把访问密钥各占一行。",
       "immutable": "同一时点快照",
       "limitsTitle": "报告容量",
       "users": "USER",
@@ -8046,7 +8726,7 @@
         "ACCESS_KEY_LIMIT": "当前范围包含的 AccessKey 超过 2000 个，无法生成完整报告。请先减少当前账号中的访问密钥数量；系统不会截断或抽样。",
         "ROW_LIMIT": "当前报告预计超过 3001 行，无法完整封存。请先减少账号中的用户或访问密钥；系统不会拆分或生成不完整报告。"
       },
-      "commitmentBoundary": "MOCK 不伪造文档摘要、CSV 摘要或精确字节数；这些完整性承诺只能来自 LIVE 服务端响应。",
+      "commitmentBoundary": "样例不提供文件大小、文档摘要和 CSV 摘要，这些信息仅在正式报告中提供。",
       "beforeGenerateTitle": "生成前边界",
       "beforeGenerateHint": "POST 只携带 requestId 和固定 formatVersion=2；API 版本由路由与媒体类型确定，不携带账号、用户、时间、产品或来源选择器。",
       "noRealtimeConclusion": "报告不是实时水位、当前许可、风险评分或自动停用依据；生成报告不会改变任何用户、密钥或策略。",
@@ -8057,15 +8737,42 @@
         "NOT_INCLUDED": "未纳入"
       },
       "coverageSources": {
-        "IAM_ACCOUNT": { "title": "账号安全设置", "hint": "封存当前账号标识和安全设置版本。" },
-        "IAM_USERS": { "title": "IAM 用户", "hint": "包含唯一 Root 与当前账号全部子用户的同一时点状态。" },
-        "IAM_LOGIN_SESSIONS": { "title": "密码登录 Session", "hint": "只记录仍由 IAM 保留并能证明的密码登录发行观测。" },
-        "IAM_ACCESS_KEYS": { "title": "访问密钥与授权观测", "hint": "包含非秘密密钥元数据、来源网络限制及最近不可变授权结果。" },
-        "IAM_ROLE_ACTIVITY": { "title": "Role / RoleSession 业务活动", "hint": "当前 IAM-only 报告不推断角色业务活动。" },
-        "PAAS_RESULTS": { "title": "PaaS 业务结果", "hint": "不跨数据库读取或推断 PaaS 操作结果。" },
-        "AUDIT_STATISTICS": { "title": "Audit 统计", "hint": "不把审计聚合伪装成 IAM 一致快照。" },
-        "NOTIFICATION_DELIVERY": { "title": "安全通知送达", "hint": "邮件或外部通知送达不属于本报告。" },
-        "EXTERNAL_RISK": { "title": "外部风险与暴露", "hint": "不生成跨产品风险分或外部暴露结论。" }
+        "IAM_ACCOUNT": {
+          "title": "账号安全设置",
+          "hint": "封存当前账号标识和安全设置版本。"
+        },
+        "IAM_USERS": {
+          "title": "IAM 用户",
+          "hint": "包含唯一 Root 与当前账号全部子用户的同一时点状态。"
+        },
+        "IAM_LOGIN_SESSIONS": {
+          "title": "密码登录 Session",
+          "hint": "只记录仍由 IAM 保留并能证明的密码登录发行观测。"
+        },
+        "IAM_ACCESS_KEYS": {
+          "title": "访问密钥与授权观测",
+          "hint": "包含非秘密密钥元数据、来源网络限制及最近不可变授权结果。"
+        },
+        "IAM_ROLE_ACTIVITY": {
+          "title": "Role / RoleSession 业务活动",
+          "hint": "当前 IAM-only 报告不推断角色业务活动。"
+        },
+        "PAAS_RESULTS": {
+          "title": "PaaS 业务结果",
+          "hint": "不跨数据库读取或推断 PaaS 操作结果。"
+        },
+        "AUDIT_STATISTICS": {
+          "title": "Audit 统计",
+          "hint": "不把审计聚合伪装成 IAM 一致快照。"
+        },
+        "NOTIFICATION_DELIVERY": {
+          "title": "安全通知送达",
+          "hint": "邮件或外部通知送达不属于本报告。"
+        },
+        "EXTERNAL_RISK": {
+          "title": "外部风险与暴露",
+          "hint": "不生成跨产品风险分或外部暴露结论。"
+        }
       },
       "userEvidenceTitle": "用户证据",
       "userEvidenceHint": "Root 与子用户来自同一不可变报告；未观测登录不等于从未登录。",
@@ -8089,9 +8796,21 @@
       "allowed": "Allow",
       "denied": "Deny",
       "sourceIp": "来源 IP",
-      "states": { "ACTIVE": "正常", "DISABLED": "已停用" },
-      "keyStates": { "ENABLED": "已启用", "DISABLED": "已停用" },
-      "mfaStates": { "NEVER_BOUND": "从未绑定", "BOUND": "已绑定", "RECOVERY_REQUIRED": "需要恢复", "REMOVED": "已移除", "UNKNOWN": "未知" },
+      "states": {
+        "ACTIVE": "正常",
+        "DISABLED": "已停用"
+      },
+      "keyStates": {
+        "ENABLED": "已启用",
+        "DISABLED": "已停用"
+      },
+      "mfaStates": {
+        "NEVER_BOUND": "从未绑定",
+        "BOUND": "已绑定",
+        "RECOVERY_REQUIRED": "需要恢复",
+        "REMOVED": "已移除",
+        "UNKNOWN": "未知"
+      },
       "observations": {
         "OBSERVED": "已观测",
         "NOT_OBSERVED_IN_RETAINED_IAM_STATE": "保留的 IAM 状态中未观测",
@@ -8099,10 +8818,26 @@
       },
       "failureTitle": "失败关闭语义",
       "failures": {
-        "overLimit": { "title": "资源或正文超限", "status": "整体拒绝", "hint": "不自动缩小范围、不截断数据，也不改用另一个 requestId 静默重试。" },
-        "retainedReportLimit": { "title": "未到期报告已达 {reports} 份", "status": "拒绝新建", "hint": "服务不会自动覆盖或删除最旧报告；需等待报告到期并由服务端清理后，再以新的生成意图重试。" },
-        "expired": { "title": "报告超过 7 天", "status": "不可读取", "hint": "详情与 CSV 都不可访问；清理正文不会制造新的完成事实。" },
-        "revoked": { "title": "读取或下载权限被撤回", "status": "重新鉴权", "hint": "已有 reportId 不能绕过 iam.security-report.read 或 iam.security-report.download。" }
+        "overLimit": {
+          "title": "资源或正文超限",
+          "status": "整体拒绝",
+          "hint": "不自动缩小范围、不截断数据，也不改用另一个 requestId 静默重试。"
+        },
+        "retainedReportLimit": {
+          "title": "未到期报告已达 {reports} 份",
+          "status": "拒绝新建",
+          "hint": "服务不会自动覆盖或删除最旧报告；需等待报告到期并由服务端清理后，再以新的生成意图重试。"
+        },
+        "expired": {
+          "title": "报告超过 7 天",
+          "status": "不可读取",
+          "hint": "详情与 CSV 都不可访问；清理正文不会制造新的完成事实。"
+        },
+        "revoked": {
+          "title": "读取或下载权限被撤回",
+          "status": "重新鉴权",
+          "hint": "已有 reportId 不能绕过 iam.security-report.read 或 iam.security-report.download。"
+        }
       }
     },
     "reviewSecurityCheck": "查看{name}",
@@ -8232,74 +8967,71 @@
     },
     "collaborationBoundaries": {
       "title": "跨账号与组织能力",
-      "description": "查看延期能力的安全边界与正式接入前提；这里不是可提交的配置中心。",
-      "deferred": "延期能力",
-      "boundary": "IAM-EXT-06／08／09 只读能力目录 · 当前账号仍是隔离的资源与身份边界。页面不创建邀请、外部信任、组织节点、护栏、资源共享或匿名访问，也不会生成请求号或成功状态。",
+      "deferred": "只读预览",
+      "boundary": "当前账号仍是隔离的资源与身份边界。",
       "sections": "跨账号与组织能力"
     },
     "crossAccountCollaboration": {
       "tab": "跨账号协作",
-      "title": "跨账号协作信任链路",
-      "description": "把另一个独立账号中的身份接入当前账号资源，但不转移资源所有权。",
-      "concept": "概念预览",
-      "boundary": "IAM-EXT-06 概念预览 · 当前没有跨账号邀请、外部主体确认、信任、角色承担或撤销后端。本页不发送邀请、不创建账号关系、不签发会话，也不生成请求号。",
-      "resourceOwner": "资源所有账号",
+      "title": "协作范围",
+      "description": "外部成员可按授权访问资源，资源所有权不变。",
+      "boundary": "本页不发送邀请、不创建账号关系、不签发会话，也不会生成请求号。",
+      "resourceOwner": "资源所属账号",
       "state": "接入状态",
-      "notConnected": "未接入后端",
-      "prerequisite": "真实验收前提",
-      "twoAccounts": "两个独立真实账号与可核对的外部主体",
-      "required": "必须闭合",
+      "notConnected": "尚未接入",
+      "prerequisite": "接入条件",
+      "twoAccounts": "两个独立账号和可核验的身份",
       "roleJourney": "角色承担协作链路",
-      "roleJourneyHint": "以下六步只描述 IAM-EXT-06 的短期角色会话模式，不代表所有产品都通过角色共享资源。",
+      "roleJourneyHint": "仅适用于角色会话。以下六步都需要双方账号支持。",
       "modes": {
-        "title": "先选择正确的跨账号模式",
-        "description": "角色承担与直接资源共享解决不同问题，不能共用一个开关或策略编辑入口。",
+        "title": "协作方式对比",
+        "description": "根据需要访问的资源和使用的身份选择协作方式。",
         "surface": "管理位置",
         "identity": "访问身份",
         "authorization": "生效条件",
         "role": {
-          "title": "承担目标账号 Role",
-          "status": "IAM-EXT-06",
-          "description": "适合进入目标账号执行一组受控操作；外部主体换取有界、可审计的短期角色会话。",
-          "surface": "IAM 的邀请、信任与 Role 管理",
-          "identity": "来源主体 → 目标 RoleSession",
-          "authorization": "目标 Role trust 与来源主体承担权限都必须允许"
+          "title": "承担目标账号角色",
+          "status": "短期会话",
+          "description": "适合进入目标账号执行一组受控操作。",
+          "surface": "IAM 的邀请、角色与信任设置",
+          "identity": "切换为目标账号的角色",
+          "authorization": "目标角色信任来源身份，且来源身份有权承担该角色"
         },
         "resource": {
           "title": "直接共享一个业务资源",
-          "status": "IAM-EXT-09 · Deferred",
-          "description": "适合不切换身份地访问明确资源；只有产品声明支持资源策略或 ACL 时才存在。",
+          "status": "保留身份",
+          "description": "适合只访问明确的业务资源，需产品支持资源策略或 ACL。",
           "surface": "对应产品的资源详情，不是 IAM 通用编辑器",
           "identity": "来源主体保持原账号身份",
-          "authorization": "来源身份策略与资源 owner 的共享许可共同满足，显式拒绝优先"
+          "authorization": "来源身份和资源所有者均允许，显式拒绝优先"
         },
-        "resourceBoundary": "当前没有任何产品发布可消费的资源策略或 ACL 契约，也没有匿名访问模型。控制台不得据此生成 Principal、公开访问开关或通用资源策略；后续必须由产品 owner 声明资源类型、支持动作、共享语义和 PEP，再由 IAM 校验两侧权限。"
+        "resourceBoundary": "暂不支持直接共享或匿名访问。接入后，产品需通过资源策略或 ACL 授权。"
       },
-      "revocationBoundary": "任一账号撤销协作后，都必须停止新的角色承担；已有短期会话的撤销或到期语义仍需由固定后端契约明确。本预览不假定删除一侧记录即可完成双边撤销。",
+      "revocationBoundary": "任一账号撤销协作后，都必须阻止新的角色会话。已有会话的终止时间仍待确认。",
       "steps": {
         "invite": {
           "title": "资源账号发起受限邀请",
-          "detail": "邀请只表达协作意图和目标外部账号，不授予资源权限；真实实现必须防止账号标识、外部 ID 或目标范围被替换。"
+          "detail": "限定目标账号、外部身份和资源范围。邀请本身不授予权限。"
         },
         "accept": {
           "title": "外部账号确认主体与意图",
-          "detail": "接受方必须在自己的账号上下文确认原始主体和邀请内容。单边创建本地记录不能冒充对方同意。"
+          "detail": "接受方需在自己的账号中核对身份和邀请内容，并明确同意。"
         },
         "trust": {
-          "title": "资源账号建立精确 Role 信任",
-          "detail": "信任必须绑定已确认的外部账号与主体；不能复用同账号 User 选择器，也不能允许任意账号、通配主体或错误外部 ID。"
+          "title": "核对角色信任关系",
+          "detail": "仅信任已确认的外部账号和主体，不允许通配身份或不匹配的外部 ID。"
         },
         "authorize": {
           "title": "两侧分别完成授权",
-          "detail": "资源账号的 Role trust 与外部主体的承担权限都必须满足；任一侧单独允许都不能得到访问。"
+          "detail": "目标角色必须信任外部身份，外部身份也必须有权承担该角色。仅一方允许无法获得访问权限。"
         },
         "session": {
           "title": "签发可审计的短期会话",
-          "detail": "会话必须保留来源账号、原始主体和目标 Role，资源仍归当前账号所有；协作者不会因此成为主账号或资源所有者。"
+          "detail": "会话需保留来源账号、原始身份和目标角色。资源所有权保持不变。"
         },
         "revoke": {
           "title": "任一侧都能撤销协作",
-          "detail": "撤销必须关闭新的承担并留下双边可核对的审计事实；旧会话如何终止不能由前端自行猜测。"
+          "detail": "撤销后阻止新的角色承担，并保留双方可核对的审计记录。"
         }
       }
     }
@@ -8309,7 +9041,10 @@
     "policyName": "策略名",
     "product": "所属产品",
     "permissionCategory": "权限级别",
-    "categories": { "global": "全局权限", "product": "云产品权限" },
+    "categories": {
+      "global": "全局权限",
+      "product": "云产品权限"
+    },
     "allCategories": "全部权限级别",
     "updatedAt": "上次修改时间",
     "searchPolicies": "搜索策略名称、描述或标签",
@@ -8438,10 +9173,22 @@
     "chooseMethod": "选择创建策略方式",
     "chooseMethodHint": "选择一个创建起点；随后会在同一内容区完成编辑、审阅与保存。",
     "methods": {
-      "visual": { "title": "按策略生成器创建", "description": "选择服务、操作、资源和条件，生成策略内容。" },
-      "json": { "title": "按策略语法创建", "description": "编写 JSON 策略，检查语法与授权范围。" },
-      "tags": { "title": "按标签授权", "description": "通过资源标签限定访问范围，再关联用户、用户组或角色。" },
-      "features": { "title": "按产品功能或项目权限创建", "description": "勾选产品功能生成策略。当前支持产品功能，项目权限暂未接入。" }
+      "visual": {
+        "title": "按策略生成器创建",
+        "description": "选择服务、操作、资源和条件，生成策略内容。"
+      },
+      "json": {
+        "title": "按策略语法创建",
+        "description": "编写 JSON 策略，检查语法与授权范围。"
+      },
+      "tags": {
+        "title": "按标签授权",
+        "description": "通过资源标签限定访问范围，再关联用户、用户组或角色。"
+      },
+      "features": {
+        "title": "按产品功能或项目权限创建",
+        "description": "勾选产品功能生成策略。当前支持产品功能，项目权限暂未接入。"
+      }
     },
     "featureMethod": "产品功能",
     "featureSearch": "搜索产品或功能",
@@ -8479,10 +9226,26 @@
       "title": "标签授权的信任边界",
       "hint": "本页只编写资源标签条件，不执行真实条件求值。授权事实必须来自受信产品链路，不能由浏览器或身份元数据自行声明。",
       "stages": {
-        "resourceFacts": { "title": "资源标签事实", "state": "产品提供", "hint": "资源所属产品持久化并向鉴权链路提供标签；只有声明支持标签条件的操作才能使用。" },
-        "policyConditions": { "title": "策略条件", "state": "本页编写", "hint": "每条声明中的资源标签必须全部匹配；选择条件不会给不支持标签的操作扩大权限。" },
-        "requestTagChanges": { "title": "请求标签变更", "state": "本体验未接入", "hint": "创建、修改或删除资源标签需要独立限制允许写入的键和值；此独立四方式 MOCK 不生成这些条件。目录驱动编辑器仅消费产品 Profile 声明的可信请求标签。" },
-        "metadataTags": { "title": "身份与策略标签", "state": "仅作管理", "hint": "策略、用户、用户组和角色的管理标签只用于组织与检索，不会成为当前授权事实。" }
+        "resourceFacts": {
+          "title": "资源标签事实",
+          "state": "产品提供",
+          "hint": "资源所属产品持久化并向鉴权链路提供标签；只有声明支持标签条件的操作才能使用。"
+        },
+        "policyConditions": {
+          "title": "策略条件",
+          "state": "本页编写",
+          "hint": "每条声明中的资源标签必须全部匹配；选择条件不会给不支持标签的操作扩大权限。"
+        },
+        "requestTagChanges": {
+          "title": "请求标签变更",
+          "state": "本体验未接入",
+          "hint": "创建、修改或删除资源标签需要独立限制允许写入的键和值；此独立四方式 MOCK 不生成这些条件。目录驱动编辑器仅消费产品 Profile 声明的可信请求标签。"
+        },
+        "metadataTags": {
+          "title": "身份与策略标签",
+          "state": "仅作管理",
+          "hint": "策略、用户、用户组和角色的管理标签只用于组织与检索，不会成为当前授权事实。"
+        }
       },
       "failClosed": "目标资源缺少标签、标签键未知或可信上下文缺失时，不视为匹配，也不能忽略条件后继续允许。",
       "mutationWarning": "修改资源标签可能改变之后的访问结果，应作为权限敏感操作单独授权并写入审计；本页暂不模拟标签变更。"
@@ -8586,7 +9349,12 @@
     "conditionCapabilitiesHint": "条件只有在全部所选操作都声明支持时才能启用；部分支持不会自动拆分或放宽声明。",
     "conditionCoverage": "{count} / {total} 个所选操作",
     "conditionCoverageEmpty": "尚未选择操作",
-    "conditionStates": { "available": "全部操作支持", "partial": "部分操作支持", "unavailable": "均不支持", "unselected": "等待选择" },
+    "conditionStates": {
+      "available": "全部操作支持",
+      "partial": "部分操作支持",
+      "unavailable": "均不支持",
+      "unselected": "等待选择"
+    },
     "missingFactsBoundary": "策略依赖的请求事实缺失时，本地检查表只标记缺失上下文，不产生授权结论；真实授权链路必须失败关闭，不能忽略条件后继续允许。",
     "useTags": "按资源标签限制",
     "resourceTags": "资源必须同时具有以下标签",
@@ -8706,9 +9474,8 @@
   "PersonalSecurity": {
     "personalSettingsHelp": "个人安全设置的适用范围",
     "contactPurposeHelp": "安全通知地址的用途",
-    "eyebrow": "本人安全",
     "title": "安全通知与身份验证器",
-    "hint": "管理当前登录用户自己的可信通知地址与首次 TOTP 绑定。",
+    "hint": "先验证安全通知邮箱，再绑定身份验证器。",
     "boundary": "这是 IAM 真实契约。通知邮箱只用于安全通知，不是登录、MFA 或账号找回因子；所有操作只作用于当前用户。",
     "unavailable": "当前 IAM 未提供本人安全管理能力。页面不会回退到模拟写入。",
     "retry": "重新加载",
@@ -8889,7 +9656,6 @@
       "BOUND": "已绑定",
       "RECOVERY_REQUIRED": "需要恢复",
       "method": "验证方式",
-      "state": "绑定状态",
       "id": "因子 ID",
       "verifyContactFirst": "首次绑定前必须先验证安全通知地址。",
       "firstOnly": "当前没有有效绑定的验证器。设置新验证器需要当前密码和可信安全通知地址。",
@@ -8904,62 +9670,62 @@
       },
       "inspect": "查询原绑定意图",
       "inspecting": "正在查询…",
-    "boundReadOnly": "验证器已绑定。因子管理和恢复码再生成使用独立的本人验证证明；实际资格由 IAM 校验。",
-    "recoveryCodes": {
-      "unavailable": "当前 IAM 尚未提供恢复码重新生成契约；不会回退到 MOCK 操作。",
-      "ready": "身份验证器已绑定。你可以通过一次用途限定的重新验证替换当前恢复码批次。",
-      "boundary": "仅当前 PASSWORD_TOTP 登录会话可继续。重新生成不会更换验证器、修改密码、提升权限或创建新会话。",
-      "start": "重新生成恢复码",
-      "starting": "正在创建安全验证…",
-      "requestId": "原操作请求 ID",
-      "stateLabel": "安全验证状态",
-      "expiresAt": "绝对有效期至",
-      "states": {
-        "STEP_UP_UNKNOWN": "创建结果未知",
-        "PENDING": "等待重新验证",
-        "VERIFICATION_UNKNOWN": "验证结果未知",
-        "PROVED": "已重新验证",
-        "REGENERATION_UNKNOWN": "重新生成结果未知",
-        "COMPLETED": "已完成",
-        "EXPIRED": "已过期"
+      "boundReadOnly": "验证器已绑定。因子管理和恢复码再生成使用独立的本人验证证明；实际资格由 IAM 校验。",
+      "recoveryCodes": {
+        "unavailable": "当前 IAM 尚未提供恢复码重新生成契约；不会回退到 MOCK 操作。",
+        "ready": "身份验证器已绑定。你可以通过一次用途限定的重新验证替换当前恢复码批次。",
+        "boundary": "仅当前 PASSWORD_TOTP 登录会话可继续。重新生成不会更换验证器、修改密码、提升权限或创建新会话。",
+        "start": "重新生成恢复码",
+        "starting": "正在创建安全验证…",
+        "requestId": "原操作请求 ID",
+        "stateLabel": "安全验证状态",
+        "expiresAt": "绝对有效期至",
+        "states": {
+          "STEP_UP_UNKNOWN": "创建结果未知",
+          "PENDING": "等待重新验证",
+          "VERIFICATION_UNKNOWN": "验证结果未知",
+          "PROVED": "已重新验证",
+          "REGENERATION_UNKNOWN": "重新生成结果未知",
+          "COMPLETED": "已完成",
+          "EXPIRED": "已过期"
+        },
+        "stepUpUnknown": "用途限定验证的创建结果未知。不要创建第二个意图；请查询原 requestId，或用完全相同的请求重试。",
+        "retryExact": "按原请求重试",
+        "inspectStepUp": "查询原安全验证",
+        "verifyBoundary": "重新输入当前密码和验证器的新鲜动态码。证明只绑定本次恢复码重新生成，120 秒期限不会因验证成功延长。",
+        "password": "当前密码",
+        "code": "6 位动态验证码",
+        "codeHint": "必须使用当前验证器尚未消费的新验证码，不能使用恢复码替代。",
+        "verify": "验证本次操作",
+        "verifying": "正在验证…",
+        "verificationUnknown": "密码与动态码已从页面清除。结果未知时只能读取原安全验证状态，不能自动重放秘密。",
+        "proved": "用途限定验证已通过。请在绝对期限内执行重新生成；本状态不是通用提权能力。",
+        "regenerate": "生成新的 10 条恢复码",
+        "regenerating": "正在重新生成…",
+        "regenerationUnknown": "重新生成结果未知。不要再次提交或创建第二个意图；请只查询原 requestId。",
+        "inspectRegeneration": "查询原重新生成结果",
+        "oneTime": "这 10 条新恢复码只在本次 APPLIED 响应中出现一次。旧批次已失效；关闭或刷新后无法重新取得这些码。",
+        "codes": "新恢复码",
+        "offline": "保存到安全的离线位置，不要放入公共文档、日志或聊天工具。",
+        "copy": "复制恢复码",
+        "copied": "已复制",
+        "saved": "我已安全保存全部新恢复码",
+        "finish": "完成并清除页面材料",
+        "completedWithoutCodes": "IAM 已确认原操作完成，但一次性恢复码材料已不在当前页面。系统不会再次展示它们；如需新码，必须明确创建新的安全验证意图。",
+        "completedAt": "完成时间",
+        "regenerationId": "重新生成记录 ID",
+        "newIntent": "结束此意图",
+        "expired": "用途限定验证已过期，不能继续执行。请结束此意图后重新开始。",
+        "errors": {
+          "startRejected": "无法创建用途限定验证。当前会话可能不是 PASSWORD_TOTP 登录，或因子版本已经变化。",
+          "startUnknown": "创建结果未知。页面保留了原 requestId，不能创建第二个意图。",
+          "inspect": "暂时无法读取原意图，请保留 requestId 后重试。",
+          "notFound": "IAM 当前未找到原请求，但这不能证明它从未提交。不要自动创建新意图。",
+          "verifyRejected": "密码或动态验证码未通过，或共享尝试预算已限制本次验证。秘密已从页面清除。",
+          "verifyUnknown": "验证提交结果未知。秘密已从页面清除；只能查询原状态，不能重放。",
+          "regenerateUnknown": "重新生成结果未知。只能查询原 requestId，不能再次提交。"
+        }
       },
-      "stepUpUnknown": "用途限定验证的创建结果未知。不要创建第二个意图；请查询原 requestId，或用完全相同的请求重试。",
-      "retryExact": "按原请求重试",
-      "inspectStepUp": "查询原安全验证",
-      "verifyBoundary": "重新输入当前密码和验证器的新鲜动态码。证明只绑定本次恢复码重新生成，120 秒期限不会因验证成功延长。",
-      "password": "当前密码",
-      "code": "6 位动态验证码",
-      "codeHint": "必须使用当前验证器尚未消费的新验证码，不能使用恢复码替代。",
-      "verify": "验证本次操作",
-      "verifying": "正在验证…",
-      "verificationUnknown": "密码与动态码已从页面清除。结果未知时只能读取原安全验证状态，不能自动重放秘密。",
-      "proved": "用途限定验证已通过。请在绝对期限内执行重新生成；本状态不是通用提权能力。",
-      "regenerate": "生成新的 10 条恢复码",
-      "regenerating": "正在重新生成…",
-      "regenerationUnknown": "重新生成结果未知。不要再次提交或创建第二个意图；请只查询原 requestId。",
-      "inspectRegeneration": "查询原重新生成结果",
-      "oneTime": "这 10 条新恢复码只在本次 APPLIED 响应中出现一次。旧批次已失效；关闭或刷新后无法重新取得这些码。",
-      "codes": "新恢复码",
-      "offline": "保存到安全的离线位置，不要放入公共文档、日志或聊天工具。",
-      "copy": "复制恢复码",
-      "copied": "已复制",
-      "saved": "我已安全保存全部新恢复码",
-      "finish": "完成并清除页面材料",
-      "completedWithoutCodes": "IAM 已确认原操作完成，但一次性恢复码材料已不在当前页面。系统不会再次展示它们；如需新码，必须明确创建新的安全验证意图。",
-      "completedAt": "完成时间",
-      "regenerationId": "重新生成记录 ID",
-      "newIntent": "结束此意图",
-      "expired": "用途限定验证已过期，不能继续执行。请结束此意图后重新开始。",
-      "errors": {
-        "startRejected": "无法创建用途限定验证。当前会话可能不是 PASSWORD_TOTP 登录，或因子版本已经变化。",
-        "startUnknown": "创建结果未知。页面保留了原 requestId，不能创建第二个意图。",
-        "inspect": "暂时无法读取原意图，请保留 requestId 后重试。",
-        "notFound": "IAM 当前未找到原请求，但这不能证明它从未提交。不要自动创建新意图。",
-        "verifyRejected": "密码或动态验证码未通过，或共享尝试预算已限制本次验证。秘密已从页面清除。",
-        "verifyUnknown": "验证提交结果未知。秘密已从页面清除；只能查询原状态，不能重放。",
-        "regenerateUnknown": "重新生成结果未知。只能查询原 requestId，不能再次提交。"
-      }
-    },
       "recoveryUnavailable": "IAM 已要求恢复，但恢复接口尚未冻结。请勿通过管理员按钮或 MOCK 绕过恢复边界。",
       "secretWarning": "设置密钥只在本次首次绑定响应中返回。请立即添加到本地验证器；页面不会持久化它。",
       "replay": "检测到同一请求的等值重放。为避免泄漏，IAM 不会再次返回设置密钥；可以取消后重新开始。",
@@ -8968,7 +9734,8 @@
       "confirmedElsewhere": "该绑定已在其他位置完成。当前会话可能已被撤销；请返回登录页，使用新验证器重新登录。",
       "code": "6 位动态验证码",
       "codeHint": "输入验证器当前显示的验证码。确认成功会撤销旧会话，并只展示一次恢复码。",
-      "confirm": "验证并完成绑定"
+      "confirm": "验证并完成绑定",
+      "otpFormat": "6 位动态码（TOTP）"
     },
     "recovery": {
       "title": "保存一次性恢复码",
@@ -9015,57 +9782,73 @@
     "liveHandoffTitle": "等待产品侧接入合同",
     "emptyTitle": "暂无合成诊断场景",
     "emptyHint": "当前隔离工作区没有可用的本地场景；这不表示真实 IAM 没有授权数据。",
-    "previewTitle": "隔离 MOCK · 当前访问诊断体验",
-    "previewBoundary": "本页只对预置合成身份、资源和请求上下文运行本地解释器。结果不是 Decision、permit、授权凭证或资源存在性证明，不能用于执行操作、审计定责或自动修复。",
+    "previewBoundary": "仅使用合成数据。结果不是 Decision、permit、授权凭证或资源存在性证明，不能用于执行操作、审计定责或自动修复。",
     "step": "第 {number} 步",
-    "requestTitle": "确认诊断证据",
+    "requestTitle": "确认诊断请求",
     "bindingTitle": "固定诊断请求绑定",
     "scenario": "合成场景",
-    "scenarioHint": "场景仅用于预演未来诊断信息架构；不能选择任意真实主体，也不会读取产品资源。",
     "scenarios": {
-      "path": { "label": "资源路径允许样例", "hint": "使用日志主题路径 fixture，观察匹配策略及其来源；不证明真实主题存在。" },
-      "duplicate": { "label": "直接与用户组重复来源", "hint": "展示同一允许策略经直接关联与用户组继承进入解释证据。" },
-      "tags": { "label": "资源标签条件样例", "hint": "使用预置资源标签 fixture，观察条件证据；浏览器不会读取真实标签。" },
-      "deny": { "label": "显式拒绝样例", "hint": "展示本地策略声明中的匹配 Deny 如何优先于 Allow；不是线上拒绝记录。" },
-      "boundary": { "label": "权限边界限制样例", "hint": "展示身份策略与权限边界的限制层；边界不会单独授予权限。" },
-      "ungranted": { "label": "没有匹配允许样例", "hint": "展示合成身份未找到允许来源时的默认拒绝解释；不代表真实用户状态。" }
+      "path": {
+        "label": "资源路径允许样例",
+        "hint": "查看日志主题路径匹配的策略及其来源。"
+      },
+      "duplicate": {
+        "label": "直接与用户组重复来源",
+        "hint": "查看同一条策略如何同时来自直接授权和用户组。"
+      },
+      "tags": {
+        "label": "资源标签条件样例",
+        "hint": "查看预置资源标签如何满足策略条件。"
+      },
+      "deny": {
+        "label": "显式拒绝样例",
+        "hint": "查看显式拒绝如何优先于允许。"
+      },
+      "boundary": {
+        "label": "权限边界限制样例",
+        "hint": "查看权限边界如何限制已有授权。"
+      },
+      "ungranted": {
+        "label": "没有匹配允许样例",
+        "hint": "查看缺少匹配的允许策略时如何默认拒绝。"
+      }
     },
-    "subject": "主体绑定",
-    "profileBinding": "产品 Profile",
-    "actionResourceBinding": "Action 与资源",
+    "subject": "访问主体",
+    "profileBinding": "产品与版本",
+    "actionResourceBinding": "操作与资源",
     "serviceAction": "产品与 Action",
     "resource": "资源证据",
     "requestContext": "请求上下文",
-    "networkContextPresent": "包含受信网络上下文 fixture",
-    "networkContextAbsent": "未提供网络上下文",
+    "networkContextPresent": "含预置网络上下文",
+    "networkContextAbsent": "无网络上下文",
     "resourceTagCount": "{count} 个资源标签",
     "requestTagCount": "{count} 个请求标签",
-    "syntheticIdentity": "合成身份 fixture",
+    "syntheticIdentity": "合成身份",
     "staticProfile": "静态 Profile · {version}",
     "syntheticResource": "合成资源 fixture",
     "syntheticContext": "预置合成上下文",
     "contextNotProvided": "该场景未提供网络或时间条件",
-    "contextBoundary": "不读取浏览器 IP、代理头或系统时间作为可信事实。",
+    "contextBoundary": "不采集浏览器 IP、代理头或系统时间作为证据。",
     "notObserved": "未观测真实请求",
     "run": "生成 MOCK 诊断",
-    "runHint": "只计算当前预置场景，不发送后端请求，也不会保存结果。",
+    "runHint": "仅在本地计算，不发送请求或保存结果。",
     "resultTitle": "诊断解释",
     "unavailableResult": "UNAVAILABLE",
     "unavailableResultTitle": "当前证据不能形成可信诊断",
     "unavailableResultHint": "真实服务在证据损坏、不完整或数据库不确定时必须失败关闭并返回不可用，不能把不确定状态伪装成 DENIED。",
-    "allowedSummary": "当前合成策略快照形成 ALLOWED 样例",
-    "deniedSummary": "当前合成策略快照形成 DENIED 样例",
-    "resultBoundary": "这是本地合成解释，不是授权凭证。即使显示 ALLOWED，产品服务仍必须携带真实上下文调用统一 PDP，并自行校验资源存在性和业务前置条件。",
+    "allowedSummary": "样例允许本次访问",
+    "deniedSummary": "样例拒绝本次访问",
+    "resultBoundary": "本地结果不是授权凭证。实际操作仍需产品服务向 PDP 鉴权，并校验资源和业务条件。",
     "resultFactsTitle": "诊断请求元数据",
-    "contractType": "合同类型",
+    "contractType": "响应类型",
     "responseBinding": "响应绑定",
-    "scope": "权威范围",
-    "evaluatedAt": "求值时间",
+    "scope": "诊断范围",
+    "evaluatedAt": "诊断时间",
     "requestId": "Request ID",
     "correlationId": "Correlation ID",
-    "syntheticReference": "合成引用，不是服务端回执",
+    "syntheticReference": "模拟引用",
     "reasonsTitle": "拒绝原因",
-    "reasonsHint": "只使用固定合同中的封闭 reason codes；顺序稳定，不表达内部短路顺序。",
+    "reasonsHint": "原因代码按固定顺序展示，与实际求值顺序无关。",
     "reasonDescriptions": {
       "EXPLICIT_DENY": "至少一个已匹配来源或上限层包含显式 Deny。",
       "NO_MATCHING_ALLOW": "没有已匹配的 Allow 来源。",
@@ -9079,64 +9862,91 @@
     },
     "noReasons": "ALLOWED 结果不携带拒绝原因。",
     "restrictionsTitle": "限制层",
-    "restrictionsHint": "这里只展示固定合同公开的上限层，不重复解释策略正文。",
-    "restrictionDescriptions": { "USER_BOUNDARY": "用户权限边界只限制可允许集合，不会单独授予权限。", "ROLE_BOUNDARY": "角色权限边界只限制角色会话可获得的权限。", "SESSION_POLICY": "会话策略只会进一步收窄临时会话权限。" },
+    "restrictionsHint": "仅展示本次诊断返回的权限上限。",
+    "restrictionDescriptions": {
+      "USER_BOUNDARY": "用户权限边界只限制可允许集合，不会单独授予权限。",
+      "ROLE_BOUNDARY": "角色权限边界只限制角色会话可获得的权限。",
+      "SESSION_POLICY": "会话策略只会进一步收窄临时会话权限。"
+    },
     "notEvaluatedTitle": "不在授权诊断范围",
-    "notEvaluatedHint": "PDP 诊断不证明资源存在，也不判断产品业务结果。",
+    "notEvaluatedHint": "诊断只检查授权，资源与业务条件由产品验证。",
     "resourceExistence": "资源存在性",
     "businessOutcome": "业务结果",
     "inspectSubject": "查看主体 {name}",
-    "resultProvenance": "结果仅来自当前浏览器内的隔离 MOCK 快照；切换场景或刷新数据后必须重新生成。",
+    "resultProvenance": "更换场景或刷新数据后需重新生成诊断。",
     "sourcesTitle": "匹配授权来源",
     "sourceKind": "来源类型",
     "effect": "效果",
     "policyVersion": "策略版本",
     "sourceReference": "关联引用",
-    "sources": { "DIRECT": "直接策略附件", "GROUP": "用户组继承", "ROLE": "Role 策略附件", "SERVICE_ROLE": "服务角色策略附件" },
+    "sources": {
+      "DIRECT": "直接策略附件",
+      "GROUP": "用户组继承",
+      "ROLE": "Role 策略附件",
+      "SERVICE_ROLE": "服务角色策略附件"
+    },
     "noSourcesTitle": "没有匹配的授权来源",
     "noSourcesHint": "固定诊断合同只投影匹配来源；未匹配语句、策略正文和条件实际值不会返回。",
-    "beforeRun": "选择一个预置场景后生成解释。固定输入立即显示，只有诊断结果区域会在操作后出现。"
+    "changeScenario": "更换场景"
   },
   "PolicyConfigurationReview": {
     "example": "查看本地配置场景",
     "chooseExample": "选择场景（可选）",
-    "exampleHint": "仅预填本地 fixture，不修改策略或成员关系，也不会产生授权结论。",
+    "exampleHint": "选择场景可预填下方字段，不会修改策略和成员关系。",
     "examples": {
-      "path": { "label": "资源路径字段", "hint": "预填 production/payment 资源 fixture，查看已关联策略文档和声明字段；不判断路径是否匹配。" },
-      "duplicate": { "label": "直接关联与组继承", "hint": "查看同一策略文档如何同时出现在直接关联和用户组继承配置中。" },
-      "tags": { "label": "资源标签字段", "hint": "预填带生产标签的资源 fixture，只展示标签和策略声明中的条件字段，不执行条件求值。" },
-      "deny": { "label": "包含 Deny 声明", "hint": "查看生产部署保护策略中的 Deny 配置声明；本页不判断它是否匹配或产生效果。" },
-      "boundary": { "label": "配置权限边界", "hint": "查看用户关联策略和权限边界文档是否进入本地配置清单，不计算两者交集。" },
-      "ungranted": { "label": "未关联策略文档", "hint": "该用户 fixture 已配置控制台访问但未关联策略；这不是后端拒绝或有效权限结论。" }
+      "path": {
+        "label": "资源路径字段",
+        "hint": "查看生产日志的策略声明，不判断路径是否匹配。"
+      },
+      "duplicate": {
+        "label": "直接关联与组继承",
+        "hint": "对照同一策略的直接关联和用户组继承配置。"
+      },
+      "tags": {
+        "label": "资源标签字段",
+        "hint": "查看资源标签和声明中的条件字段，不执行条件求值。"
+      },
+      "deny": {
+        "label": "包含 Deny 声明",
+        "hint": "查看生产部署策略中的 Deny 声明，不判断它是否生效。"
+      },
+      "boundary": {
+        "label": "配置权限边界",
+        "hint": "同时查看用户策略和权限边界，不计算两者交集。"
+      },
+      "ungranted": {
+        "label": "未关联策略文档",
+        "hint": "该用户已配置控制台访问，但未关联策略。"
+      }
     },
-    "disabledUser": "当前本地用户 fixture 标记为停用；本页不会据此判断真实登录、凭证或资源权限。",
-    "notEvaluated": "NOT_EVALUATED：未调用后端 PDP，未验证账号、凭证、真实会话、资源策略、产品 PEP 或业务执行；本页不能用于授权、审计或修复。",
-    "sessionScope": "所选 RoleSession 仅是本地 fixture。账号、调用来源、binding、到期、撤权和凭证状态均属于尚未验证的运行时证据。",
+    "disabledUser": "该样例用户已停用。你仍可查看其策略配置。",
+    "notEvaluated": "NOT_EVALUATED：未调用后端 PDP，未核验账号、凭证、会话、资源策略、产品 PEP 或业务执行。不能用于授权、审计或修复。",
+    "sessionScope": "此处仅显示样例会话。账号、来源、绑定、到期、撤权和凭证均未经验证。",
     "inspectUser": "查看用户 {name}",
     "inspectRole": "查看角色与会话",
-    "scope": "隔离 MOCK 仅列出本地身份 fixture 关联的策略文档、默认版本、声明和权限边界配置。页面不调用策略求值器，不读取真实资源，也不产生 Allow／Deny、有效权限或业务执行结论。",
-    "request": "本地检查输入",
-    "profileFixture": "Action 与资源类型来自版本化静态 Profile fixture：{version}。它不是当前后端目录或兼容性承诺。",
+    "scope": "只列出本地样例关联的策略、默认版本和权限边界。不会读取真实资源、执行策略求值或判断访问权限。",
+    "request": "检查对象",
+    "profileFixture": "操作和资源类型来自样例目录 {version}。",
     "contextTitle": "补充请求上下文（仅记录）",
-    "contextProvenance": "来源 IP 与时间均由操作者填写，只用于检查条件信息架构；本页不探测浏览器地址，不模拟网关或代理，也不会让这些值影响任何授权结果。",
+    "contextProvenance": "本页不探测浏览器地址，也不模拟网关或代理。输入仅供记录，不影响检查结果。",
     "user": "用户",
     "resource": "测试资源",
     "chooseResource": "选择测试资源",
     "action": "请求操作",
     "chooseAction": "选择操作",
     "sourceIp": "来源 IP",
-    "contextHint": "仅记录为本地 fixture 字段；可留空，不参与授权判断。",
+    "contextHint": "选填，支持 IPv4 或 IPv6。",
     "time": "请求时间（UTC）",
     "run": "生成本地检查表",
     "result": "本地策略配置检查表",
     "worksheetReady": "检查表已生成",
-    "worksheetReadyHint": "只展示当前 MOCK 文档和输入的配置关系；所有运行时授权仍为 NOT_EVALUATED。",
+    "worksheetReadyHint": "本地清单仅展示输入与配置的关系。",
     "worksheetNeedsAttention": "本地输入需要修正",
     "worksheetNeedsAttentionHint": "无法建立配置清单；未调用策略求值器，也没有生成授权结论。",
     "coverage": {
       "title": "检查范围",
-      "hint": "四个阶段只描述本地信息是否存在，不是授权决策路径。",
-      "input": "输入 fixture",
+      "hint": "按当前配置核对，运行时授权未求值。",
+      "input": "输入信息",
       "documents": "关联策略文档",
       "boundary": "权限边界配置",
       "runtime": "运行时授权",
@@ -9149,13 +9959,13 @@
         "notConfigured": "未配置",
         "skipped": "未检查"
       },
-      "inputHint": "主体、Action 与资源均来自当前隔离 MOCK fixture；没有读取线上对象。",
-      "documentsHint": "列出 {policies} 份关联策略文档中的 {statements} 条配置声明；未判断是否适用于输入。",
-      "noDocumentsHint": "当前 fixture 未关联策略文档；这不等于后端拒绝。",
-      "boundaryConfiguredHint": "清单包含已配置的权限边界文档；未计算它与其他策略的交集。",
-      "boundaryNotConfiguredHint": "当前 fixture 没有权限边界引用；这不是授权结论。",
-      "runtimeHint": "后端 PDP、凭证／会话、资源策略、产品 PEP 和业务执行均未验证。",
-      "skippedHint": "先修正本地输入，配置关系才可列出；运行时授权仍不会被评估。"
+      "inputHint": "身份、操作和资源均来自本地样例。",
+      "documentsHint": "{policies} 份策略文档，共 {statements} 条声明。未判断适用性。",
+      "noDocumentsHint": "未关联策略文档，不能据此判断访问权限。",
+      "boundaryConfiguredHint": "已列出边界文档，不计算与其他策略的交集。",
+      "boundaryNotConfiguredHint": "此样例未引用权限边界文档。",
+      "runtimeHint": "未验证凭证、资源策略或业务执行。",
+      "skippedHint": "修正输入后可查看配置。"
     },
     "evidence": "配置声明清单",
     "evidenceCount": "共 {count} 条配置声明；仅展示本地默认版本和关联来源。",
@@ -9163,23 +9973,33 @@
     "source": "配置来源",
     "configurationState": "文档状态",
     "statement": "声明字段",
-    "configurationStates": { "loaded": "已载入", "unavailable": "引用不可用" },
-    "effects": { "allow": "Allow 声明", "deny": "Deny 声明" },
+    "configurationStates": {
+      "loaded": "已载入",
+      "unavailable": "引用不可用"
+    },
+    "effects": {
+      "allow": "Allow 声明",
+      "deny": "Deny 声明"
+    },
     "conditionFields": "条件字段：{conditions}",
     "noConditionFields": "未配置条件字段",
-    "conditionNames": { "sourceIp": "来源 IP", "resourceTag": "资源标签", "notBefore": "生效时间下限", "notAfter": "生效时间上限" },
-    "beforeRun": "选择本地主体、Action 和资源 fixture 后生成配置检查表。不会调用后端或本地策略求值器。",
+    "conditionNames": {
+      "sourceIp": "来源 IP",
+      "resourceTag": "资源标签",
+      "notBefore": "生效时间下限",
+      "notAfter": "生效时间上限"
+    },
     "noUsers": "暂无可检查的本地主体",
-    "noUsersHint": "先创建一个体验用户或角色会话 fixture，再查看其策略配置。",
+    "noUsersHint": "先创建体验用户或角色会话。",
     "noStatements": "未找到关联策略声明",
-    "noStatementsHint": "当前 MOCK 授权来源没有可展示的声明；这不是后端拒绝或有效权限结论。",
+    "noStatementsHint": "该样例没有可展示的策略声明，不能据此判断真实权限。",
     "errors": {
-      "unknownIdentity": "找不到该用户 fixture。请重新选择当前租户的本地用户。",
-      "unknownResource": "资源 fixture 不存在或引用格式无效。",
-      "crossTenant": "资源 fixture 不属于当前租户；本地检查表不跨租户拼接配置。",
-      "unknownAction": "该 Action 不在当前版本化静态 Profile fixture 中。",
-      "actionResourceMismatch": "Action 与所选资源 fixture 的类型不一致。",
-      "unavailableSession": "找不到该 RoleSession fixture 或其角色 fixture。"
+      "unknownIdentity": "找不到该样例用户，请重新选择当前租户的用户。",
+      "unknownResource": "样例资源不存在或引用格式有误。",
+      "crossTenant": "资源属于其他租户，无法加入当前检查表。",
+      "unknownAction": "样例目录未收录此操作。",
+      "actionResourceMismatch": "操作与所选资源类型不匹配。",
+      "unavailableSession": "找不到该样例会话或对应角色。"
     },
     "sources": {
       "direct": "直接关联",
@@ -9188,10 +10008,11 @@
       "boundary": "权限边界引用"
     },
     "identityType": "身份类型",
-    "roleSession": "RoleSession fixture"
+    "roleSession": "角色会话",
+    "editInputs": "调整输入",
+    "sessionExampleHint": "预设场景仅适用于用户，请直接选择角色会话。"
   },
   "PasswordRulesPreview": {
-    "eyebrow": "账户安全",
     "title": "密码规则",
     "liveTitle": "新密码规则",
     "liveUnavailable": "当前 IAM 运行时尚未返回密码规则；这里不会使用 MOCK 样例填充真实状态。",
@@ -9238,7 +10059,11 @@
     "reviewEffect": "收紧只约束之后真实设置的新密码；不证明存量密码已合规，也不自动让所有用户改密。真实历史不足时不能补造旧密码证据。",
     "exceptionPreview": "查看提交异常的设计状态",
     "exceptionLabel": "模拟异常",
-    "exceptions": { "denied": "权限不足", "conflict": "配置版本已变化", "unknown": "提交结果未知" },
+    "exceptions": {
+      "denied": "权限不足",
+      "conflict": "配置版本已变化",
+      "unknown": "提交结果未知"
+    },
     "exceptionHints": {
       "denied": "明确拒绝时不展示成功，也不继续二次验证；需由有权限的管理员重新开始。",
       "conflict": "旧审阅和验证失效；重新读取当前完整配置后再编辑，不把草稿自动合并或覆盖。",
@@ -9248,7 +10073,12 @@
     "effectiveTitle": "新密码要求如何适用 · 场景模拟",
     "identityScenario": "身份与改密场景",
     "identityBoundary": "仅为示例身份；未读取真实用户、当前账户配置或本人实际要求。",
-    "identities": { "ordinary": "普通子用户", "forced": "首次登录强制改密", "challenge": "受限 PASSWORD_CHANGE", "protected": "受保护身份" },
+    "identities": {
+      "ordinary": "普通子用户",
+      "forced": "首次登录强制改密",
+      "challenge": "受限 PASSWORD_CHANGE",
+      "protected": "受保护身份"
+    },
     "effectiveSource": "演示规则来源",
     "fixedProductFloor": "平台固定产品底线",
     "sampleAccountRule": "拟定样例 · 非当前配置",
@@ -9320,7 +10150,6 @@
   "AccessKeyNetworkPreview": {
     "networkLayersHelp": "账号与密钥的网络规则如何组合",
     "emptyNetworkHelp": "空网络列表的含义",
-    "accountEyebrow": "程序访问边界",
     "accountTitle": "访问密钥来源网络",
     "accountHint": "账号层限制所有长期访问密钥；单把密钥只能进一步收紧，不能放宽账号规则。",
     "limited": "已限制来源",
@@ -9489,5 +10318,22 @@
       "invalid": "完成记录未通过严格契约校验；原结果仍保持未知。",
       "unavailable": "暂时没有可接受的完成记录；404、服务错误和网络错误都不能证明写入失败。"
     }
+  },
+  "NewPassword": {
+    "title": "密码要求",
+    "length": "使用 {min} 至 {max} 个字符",
+    "printable": "不含控制字符",
+    "lowercase": "至少包含一个小写字母",
+    "uppercase": "至少包含一个大写字母",
+    "digit": "至少包含一个数字",
+    "symbol": "至少包含一个标点或符号",
+    "different": "与主账号密码不同",
+    "met": "已满足",
+    "pending": "未满足",
+    "required": "请输入密码",
+    "initialHint": "{min} 至 {max} 个字符。首次登录时需修改密码。",
+    "hint": "{min} 至 {max} 个字符，可以使用空格。",
+    "loading": "正在读取账号规则…",
+    "unavailable": "暂时只能显示基础要求，提交时将校验完整规则。"
   }
 }

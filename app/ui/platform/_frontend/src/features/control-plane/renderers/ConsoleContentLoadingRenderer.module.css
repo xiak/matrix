@@ -3,41 +3,14 @@
 @layer features {
 .stack {
   display: grid;
-  gap: var(--xiak-spacing-default);
+  gap: var(--xiak-space-24);
 }
 
-.identity {
-  display: flex;
-  min-height: 8.25rem;
-  align-items: flex-end;
-  border: var(--xiak-border-width) var(--xiak-border-style) var(--xiak-color-border-accent);
-  border-radius: var(--xiak-radius-panel);
-  padding: var(--xiak-spacing-roomy);
-  background: var(--xiak-color-bg-panel);
-}
-
-.identity > div {
-  display: grid;
-  max-width: 42.5rem;
-  gap: var(--xiak-spacing-tight);
-}
-
-.identity p {
-  margin: 0;
-  color: var(--xiak-color-text-muted);
-  line-height: 1.65;
-}
+.plot { height: 11rem; }
 
 .dashboardPlaceholder {
   display: grid;
-  gap: var(--xiak-spacing-default);
-}
-
-.metricGrid {
-  container: matrix-metric-placeholder / inline-size;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--xiak-spacing-tight);
+  gap: var(--xiak-space-24);
 }
 
 .metricPlaceholder,
@@ -48,6 +21,7 @@
 
 .metricPlaceholder {
   min-height: 6rem;
+  padding: var(--xiak-space-16);
   gap: var(--xiak-spacing-narrow);
 }
 
@@ -71,17 +45,5 @@
 
 .readinessPlaceholder {
   min-height: 8.25rem;
-}
-
-@container matrix-metric-placeholder (max-width: 45rem) {
-  .metricGrid > * {
-    grid-column: span 2;
-  }
-}
-
-@container matrix-metric-placeholder (max-width: 22.5rem) {
-  .metricGrid > * {
-    grid-column: span 4;
-  }
 }
 }

@@ -2,6 +2,7 @@
 
 @layer xiak {
 .page {
+  --xiak-scroll-inset-inline: var(--xiak-space-24);
   container: matrix-content-frame / inline-size;
   display: flex;
   width: 100%;
@@ -13,6 +14,8 @@
 }
 
 .header {
+  /* Align the outer icon boxes with the body while keeping the full button hit area. */
+  --xiak-header-icon-margin: calc((var(--xiak-icon-size) - var(--xiak-control-height-small)) / 2);
   position: relative;
   display: flex;
   min-height: var(--xiak-content-header-height);
@@ -21,25 +24,48 @@
   justify-content: space-between;
   gap: var(--xiak-spacing-default);
   border-bottom: var(--xiak-border-subtle);
-  padding: 0 var(--xiak-spacing-comfortable);
+  padding: 0 var(--xiak-scroll-inset-inline);
+  /* Match the body gutter on systems that reserve space for scrollbars. */
+  overflow: hidden;
+  scrollbar-gutter: stable;
   background: var(--xiak-color-bg-header);
 }
 
 .headerContent { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--xiak-spacing-default); }
-.headerControls { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: var(--xiak-spacing-tight); }
-.headerControls:not(:has(> .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
-.headerActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--xiak-spacing-tight); min-width: 0; max-width: 100%; flex: none; }
+.headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-spacing-tight); }
+.headerControls:not(:has(> .refresh, > .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
+.headerActions {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xiak-spacing-tight);
+}
+.headerActions [data-button-variant="primary"] {
+  --xiak-color-button-primary: var(--xiak-color-accent-haze);
+  --xiak-color-button-primary-label: var(--xiak-color-accent-text);
+  --xiak-color-button-primary-hover: var(--xiak-color-accent-haze-hover);
+  --xiak-color-button-primary-pressed: var(--xiak-color-bg-item-selected);
+}
 .headerActions:empty, .headerActions[hidden] { display: none; }
-.headerProgress { position: absolute; inset: auto 0 0; height: var(--xiak-navigation-progress-height); border-radius: 0; pointer-events: none; }
+.headerActions:has(> .refresh) { flex: none; }
+/* A page refresh can belong to the heading or the trailing action slot. */
+.headerControls > :is(.refresh, .utilityCommand):last-child,
+.headerControls > .headerActions:last-child > .refresh:last-child {
+  margin-inline-end: var(--xiak-header-icon-margin);
+}
+.headerControls :is(.refresh, .utilityCommand):focus-visible { outline-offset: 0; }
 .commandBar { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: var(--xiak-spacing-tight); }
 .expandedCommands { display: contents; }
 .directCommand { min-width: 0; }
-.directCommand > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.directCommand > span, .headerActions > [data-button-variant] > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .commandBar [data-danger="true"]:not(:disabled) { color: var(--xiak-color-danger-text); }
 .commandBar > .overflowCommand { display: none; }
-.utilityCommand { flex: none; }
-.headerControls:has(> .headerActions:not([hidden], :empty)) > .utilityCommand { width: var(--xiak-control-height-small); padding-inline: 0; }
-.headerControls:has(> .headerActions:not([hidden], :empty)) > .utilityCommand > span { display: none; }
 .identity { display: flex; flex: 1; align-items: center; gap: var(--xiak-spacing-tight); min-width: 0; }
 .parentLink { flex: none; }
 .separator { flex: none; width: var(--xiak-font-size-small); height: var(--xiak-font-size-small); color: var(--xiak-color-text-subtle); }
@@ -47,8 +73,7 @@
 .standaloneHeading { container: matrix-content-frame / inline-size; display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: var(--xiak-spacing-default); }
 
 .body {
-  --xiak-scroll-inset: var(--xiak-spacing-comfortable);
-  --xiak-scroll-inset-inline: var(--xiak-spacing-comfortable);
+  --xiak-scroll-inset: var(--xiak-space-24);
   container-name: matrix-page-content;
   container-type: inline-size;
   min-width: 0;
@@ -56,11 +81,45 @@
   flex: 1;
   overflow: auto;
   scrollbar-gutter: stable;
-  padding: var(--xiak-scroll-inset) var(--xiak-scroll-inset-inline);
+  padding: var(--xiak-space-8) var(--xiak-scroll-inset-inline) var(--xiak-scroll-inset);
 }
+
+/* The full-page wizard measures this scrollport, including when a business
+   wrapper sits between the wizard and the content frame. */
+.body:has([data-page-wizard]) { container-type: size; --xiak-scroll-inset: 0rem; }
 
 .stage { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
 .content { min-width: 0; }
+.content:has(> [data-empty-page]) { display: flex; flex-direction: column; min-height: 100%; }
+
+.directory {
+  --xiak-table-cell-padding-inline: var(--xiak-space-16);
+  --xiak-table-cell-padding-block: var(--xiak-spacing-compact);
+  --xiak-table-row-height: 2.6rem;
+  --xiak-table-header-height: 1.9rem;
+  min-width: 0;
+  font-size: var(--xiak-font-size-small);
+}
+.directory:has(> .directoryToolbar) { container: xiak-directory / inline-size; }
+.directoryToolbar {
+  --xiak-control-height: max(1.8rem, var(--xiak-control-height-small));
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--xiak-space-8);
+  padding-bottom: var(--xiak-space-16);
+}
+.directorySearch { min-width: 0; width: min(100%, var(--xiak-directory-search-width, 16rem)); }
+@container xiak-directory (max-width: 50rem) {
+  .directoryToolbar { padding-inline: var(--xiak-table-edge); }
+}
+@container xiak-directory (max-width: 30rem) {
+  .directorySearch:only-child { width: 100%; }
+}
+@container xiak-directory (max-width: 22rem) {
+  .directorySearch { width: 100%; }
+}
 
 .informationBody {
   display: grid;
@@ -69,7 +128,6 @@
   align-content: start;
   gap: var(--xiak-spacing-default);
 }
-.informationHeader { min-height: var(--xiak-content-header-height); }
 .informationHeader h2 {
   display: flex;
   align-items: center;
@@ -82,9 +140,12 @@
 .informationHeader h2 svg { flex: none; width: var(--xiak-icon-size); height: var(--xiak-icon-size); color: var(--xiak-color-text-muted); }
 
 @media (max-width: 59.375em) {
+  /* Split the reserved scrollbar space across both edges. Keep the same
+     content width on narrow screens even when a short list doesn't scroll. */
+  .page { --xiak-scroll-inset-inline: calc(var(--xiak-space-16) - var(--xiak-scrollbar-size) / 2); }
+  .header, .body { scrollbar-gutter: stable both-edges; }
   .header {
     min-height: var(--xiak-content-header-height-compact);
-    padding-inline: var(--xiak-spacing-default);
     padding-block: 0;
     gap: var(--xiak-spacing-tight);
   }
@@ -92,26 +153,28 @@
   .headerContent { gap: var(--xiak-spacing-tight); }
 
   .body {
-    --xiak-scroll-inset: var(--xiak-spacing-comfortable);
-    --xiak-scroll-inset-inline: var(--xiak-spacing-default);
+    --xiak-scroll-inset: var(--xiak-space-16);
+    padding-block-start: var(--xiak-space-16);
   }
 }
 @container matrix-content-frame (max-width: 32rem) {
   .commandBar > .expandedCommands { display: none; }
   .commandBar > .overflowCommand { display: inline-flex; }
   .commandBar { gap: var(--xiak-spacing-narrow); }
-  .directCommand { max-width: 44cqi; }
+  /* Let the entire action group move to its own row before wrapping a label. */
+  .header { flex-wrap: wrap; row-gap: var(--xiak-spacing-narrow); padding-block: var(--xiak-spacing-narrow); }
+  .headerContent { flex-basis: auto; max-width: 100%; }
+  .headerControls { margin-inline-start: auto; }
   .headerControls:has(.headerActions:not([hidden]) .commandBar[data-fold-utility="true"]) > .utilityCommand { display: none; }
   .parentLink { width: var(--xiak-control-height-small); padding-inline: 0; }
   .parentLink > span, .separator { display: none; }
 }
 @container matrix-content-frame (max-width: 22rem) {
-  .header { flex-wrap: wrap; row-gap: var(--xiak-spacing-narrow); padding-block: var(--xiak-spacing-narrow); }
   .header, .headerContent, .headerControls { column-gap: var(--xiak-spacing-narrow); }
-  .headerContent { flex-basis: auto; max-width: 100%; }
-  .headerControls { margin-inline-start: auto; }
-  .directCommand { max-width: calc(100cqi - 5rem); }
-  .directCommand > span { white-space: normal; overflow-wrap: anywhere; }
+}
+@container matrix-content-frame (max-width: 18.5rem) {
+  .headerActions [data-button-variant="primary"]:has(> svg + span) { padding-inline: var(--xiak-spacing-compact); }
+  .headerActions [data-button-variant="primary"]:not([data-loading]):has(> span) > svg[aria-hidden="true"] { display: none; }
 }
 @media (max-width: 37.5em) {
   .parentLink { width: var(--xiak-control-height-small); padding-inline: 0; }

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useFormatter, useTranslations } from "next-intl";
-import { Clock3, LogOut, Repeat2, ShieldCheck, UserRound } from "lucide-react";
+import { LogOut, ShieldCheck, UserRound } from "lucide-react";
 import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, Select, Typography } from "@ui/xiak";
-import styles from "./RoleSelfServicePreview.module.css";
+import { RoleChoice, RoleExitConfirmation, useRoleNavigation } from "./RoleSelfService";
+import styles from "./RoleSelfService.module.css";
 
 type PreviewRole = Readonly<{
   id: string;
@@ -39,8 +40,6 @@ export function RoleSelfServicePreview() {
   const format = useFormatter();
   const durationId = useId();
   const scenarioId = useId();
-  const reviewHeading = useRef<HTMLHeadingElement>(null);
-  const activeHeading = useRef<HTMLHeadingElement>(null);
   const [selected, setSelected] = useState<PreviewRole | null>(null);
   const [duration, setDuration] = useState("30");
   const [scenario, setScenario] = useState<PreviewScenario>("success");
@@ -72,12 +71,15 @@ export function RoleSelfServicePreview() {
     };
   }, [activeSession]);
 
+  const { reviewHeading, activeHeading, commands, directoryHeading, reviewButton } = useRoleNavigation(
+    selected?.id, !!activeSession, !selected && !activeSession
+  );
+
   const selectRole = (role: PreviewRole) => {
     setSelected(role);
     setDuration(String(Math.min(30, role.maxMinutes)));
     setAttemptState("idle");
     setConfirmingExit(false);
-    window.setTimeout(() => reviewHeading.current?.focus(), 0);
   };
 
   const assume = () => {
@@ -91,7 +93,6 @@ export function RoleSelfServicePreview() {
     setSessionExpired(false);
     setActiveSession({ id: `MOCK-RS-${selected.id}`, role: selected, issuedAt, expiresAt, requestId });
     setConfirmingExit(false);
-    window.setTimeout(() => activeHeading.current?.focus(), 0);
   };
 
   const exit = () => {
@@ -126,84 +127,84 @@ export function RoleSelfServicePreview() {
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short"
   });
 
-  const headingActions = activeSession && !sessionExpired ? <ContentPage.Commands label={collection("pageActions")} secondary={[{
+  const headingActions = activeSession && !sessionExpired ? <ContentPage.Commands focusRef={commands} label={collection("pageActions")} secondary={[{
     id: "exit-role", label: t("exitRole"), icon: <LogOut aria-hidden="true" />, danger: true,
     onSelect: () => setConfirmingExit(true)
   }]} /> : undefined;
 
   return <section aria-label={t("title")} className={styles.root}>
     <ContentPage.Heading title={t("title")} scrollKey="role-self-service-preview" actions={headingActions} />
-    <Alert status="info"><Repeat2 aria-hidden="true" />{t("mockBoundary")}</Alert>
+    <div className={styles.previewControls}>
+      <div className={styles.previewNotice}><Badge status="info">MOCK</Badge><span>{t("mockBoundary")}</span></div>
+      {!activeSession && <div className={styles.scenarioControl}>
+        <label htmlFor={scenarioId}>{t("scenario")}</label>
+        <Select disabled={attemptLocked} aria-description={t("scenarioHint")} id={scenarioId} value={scenario} options={([
+          "success", "denied", "conflict", "uncertain"
+        ] as const).map((value) => ({ value, label: t(`scenarios.${value}`) }))} onValueChange={(value) => {
+          setScenario(value as PreviewScenario);
+          setAttemptState("idle");
+        }} />
+      </div>}
+    </div>
 
-    <Card>
+    {!selected && !activeSession ? <Card variant="plain">
       <Card.Header className={styles.actorHeader}>
         <div><Typography.Title as="h2" level={3}>{t("actorTitle")}</Typography.Title><Typography.Text tone="muted">{t("actorHint")}</Typography.Text></div>
         <Badge status="neutral">{t("scenarioActor")}</Badge>
       </Card.Header>
       <Card.Body>
-        <dl className={styles.actorFacts}>
+        <Card.Facts layout="summary" className={styles.actorFacts}>
           <div><dt>{t("sourceUser")}</dt><dd><strong>{sourceUser.displayName}</strong><span>{sourceUser.loginName} · {sourceUser.id}</span></dd></div>
           <div><dt>{t("account")}</dt><dd><strong>{account.name}</strong><span>{account.id}</span></dd></div>
           <div><dt>{t("managementAuthority")}</dt><dd><strong>{t("none")}</strong><span>{t("assumeOnly")}</span></dd></div>
-        </dl>
-        <div className={styles.scenarioControl}>
-          <FormField id={scenarioId} label={t("scenario")} hint={t("scenarioHint")}>
-            <Select disabled={attemptLocked} id={scenarioId} value={scenario} options={([
-              "success", "denied", "conflict", "uncertain"
-            ] as const).map((value) => ({ value, label: t(`scenarios.${value}`) }))} onValueChange={(value) => {
-              setScenario(value as PreviewScenario);
-              setAttemptState("idle");
-            }} />
-          </FormField>
-        </div>
+        </Card.Facts>
       </Card.Body>
-    </Card>
+    </Card> : null}
 
-    {activeSession ? <Card>
+    {activeSession ? <Card variant="plain">
       <Card.Header className={styles.sessionHeader}>
         <div><h2 className={styles.focusHeading} ref={activeHeading} tabIndex={-1}>{t("activeTitle")}</h2><Typography.Text tone="muted">{t(sessionExpired ? "expiredHint" : "activeHint")}</Typography.Text></div>
         <Badge status={sessionExpired ? "neutral" : "success"}>{t(sessionExpired ? "expiredRoleIdentity" : "previewRoleIdentity")}</Badge>
       </Card.Header>
       <Card.Body className={styles.sessionBody}>
         <div className={styles.roleIdentity}><span aria-hidden="true"><ShieldCheck /></span><div><strong>{activeSession.role.name}</strong><small>{activeSession.role.id}</small></div></div>
-        <dl className={styles.sessionFacts}>
+        <Card.Facts layout="summary" className={styles.sessionFacts}>
           <div><dt>{t("sessionId")}</dt><dd><code>{activeSession.id}</code></dd></div>
           <div><dt>{t("issuedAt")}</dt><dd><time dateTime={activeSession.issuedAt}>{formatTime(activeSession.issuedAt)}</time></dd></div>
           <div><dt>{t("expiresAt")}</dt><dd><time dateTime={activeSession.expiresAt}>{formatTime(activeSession.expiresAt)}</time></dd></div>
           <div><dt>{t("sourceUser")}</dt><dd>{sourceUser.loginName}</dd></div>
-        </dl>
+        </Card.Facts>
         <Alert status="warning">{t("noCredential")}</Alert>
         {sessionExpired ? <div className={styles.expiredSession}><Alert status="warning">{t("expiredSession")}</Alert><Button onClick={exit} variant="secondary">{t("returnToDiscovery")}</Button></div> : null}
-        {confirmingExit ? <Alert className={styles.confirmation} status="warning">
-          <div><strong>{t("confirmExitTitle")}</strong><span>{t("confirmExitHint")}</span></div>
-          <div><Button onClick={exit} size="small" variant="danger">{t("confirmExit")}</Button><Button onClick={() => setConfirmingExit(false)} size="small" variant="ghost">{t("cancel")}</Button></div>
-        </Alert> : null}
+        {confirmingExit ? <RoleExitConfirmation title={t("confirmExitTitle")} description={t("confirmExitHint")}
+          cancel={t("cancel")} confirm={t("confirmExit")}
+          onConfirm={exit}
+          onCancel={() => { setConfirmingExit(false); commands.current?.focus("exit-role"); }}
+        /> : null}
       </Card.Body>
     </Card> : !selected ? <div className={styles.discovery}>
-      <div className={styles.sectionHeading}><div><Typography.Title as="h2" level={3}>{t("discoveryTitle")}</Typography.Title><Typography.Text tone="muted">{t("discoveryHint")}</Typography.Text></div><Badge status="neutral">{t("roleCount", { count: roles.length })}</Badge></div>
-      <div className={styles.roleGrid}>{roles.map((role) => {
-        const presentedRole = { ...role, resourceVersion: role.resourceVersion + catalogRevision };
-        return <Card key={role.id}>
-          <Card.Header className={styles.roleHeader}><div><Typography.Title as="h3" level={3}>{presentedRole.name}</Typography.Title><code>{presentedRole.id}</code></div><Badge status="success">{t("eligible")}</Badge></Card.Header>
-          <Card.Body className={styles.roleBody}>
-            <p>{t(`purposes.${presentedRole.purpose}`)}</p>
-            <div className={styles.roleMeta}><span><Clock3 aria-hidden="true" />{t("maxDuration", { max: presentedRole.maxMinutes })}</span><span>{t("resourceVersion", { version: presentedRole.resourceVersion })}</span></div>
-            <Button aria-label={t("reviewRoleNamed", { name: presentedRole.name })} onClick={() => selectRole(presentedRole)} variant="secondary">{t("reviewRole")}</Button>
-          </Card.Body>
-        </Card>;
-      })}</div>
+      <div className={styles.sectionHeading}><div><h2 className={styles.focusHeading} tabIndex={-1} ref={directoryHeading}>{t("discoveryTitle")}</h2><Typography.Text tone="muted">{t("discoveryHint")}</Typography.Text></div><Badge status="neutral">{t("roleCount", { count: roles.length })}</Badge></div>
+      <ul className={styles.roleList}>
+        {roles.map((role) => {
+          const presented = { ...role, resourceVersion: role.resourceVersion + catalogRevision };
+          return <RoleChoice key={role.id} id={role.id} name={role.name} purpose={t(`purposes.${role.purpose}`)}
+            status={t("eligible")} maximum={t("maxDuration", { max: role.maxMinutes })}
+            version={t("resourceVersion", { version: presented.resourceVersion })} action={t("reviewRole")}
+            actionLabel={t("reviewRoleNamed", { name: role.name })} onReview={() => selectRole(presented)} buttonRef={reviewButton(role.id)} />;
+        })}
+      </ul>
       <HelpDisclosure label={t("sessionPermissionsHelp")}>{t("discoveryBoundary")}</HelpDisclosure>
     </div> : null}
 
-    {selected && !activeSession ? <Card>
+    {selected && !activeSession ? <Card variant="plain">
       <Card.Header><div><h2 className={styles.focusHeading} ref={reviewHeading} tabIndex={-1}>{t("reviewTitle")}</h2><Typography.Text tone="muted">{t("reviewHint")}</Typography.Text></div></Card.Header>
       <Card.Body className={styles.reviewBody}>
-        <dl className={styles.reviewFacts}>
+        <Card.Facts layout="summary" className={styles.reviewFacts}>
           <div><dt>{t("role")}</dt><dd><strong>{selected.name}</strong><span>{selected.id} · {t("resourceVersion", { version: selected.resourceVersion })}</span></dd></div>
           <div><dt>{t("account")}</dt><dd><strong>{account.name}</strong><span>{account.id}</span></dd></div>
           <div><dt>{t("sourceUser")}</dt><dd><strong>{sourceUser.displayName}</strong><span>{sourceUser.id}</span></dd></div>
-        </dl>
-        <FormField id={durationId} label={t("duration")} hint={t("durationHint", { max: selected.maxMinutes })}><Select disabled={attemptState !== "idle"} id={durationId} value={duration} options={[15, 30, 60].filter((minutes) => minutes <= selected.maxMinutes).map((minutes) => ({ value: String(minutes), label: t("minutes", { max: minutes }) }))} onValueChange={setDuration} /></FormField>
+        </Card.Facts>
+        <FormField id={durationId} label={t("duration")} hint={t("durationHint", { max: selected.maxMinutes })}><Select aria-describedby={`${durationId}-hint`} disabled={attemptState !== "idle"} id={durationId} value={duration} options={[15, 30, 60].filter((minutes) => minutes <= selected.maxMinutes).map((minutes) => ({ value: String(minutes), label: t("minutes", { max: minutes }) }))} onValueChange={setDuration} /></FormField>
         <Alert status="warning">{t("unknownOutcome", { id: requestId })}</Alert>
 
         {attemptState === "denied" ? <Alert className={styles.attempt} status="danger">

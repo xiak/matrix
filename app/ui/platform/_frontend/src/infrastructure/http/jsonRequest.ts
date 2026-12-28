@@ -56,6 +56,27 @@ export async function requestJSONResponse<T>(
   return { body: body as T, headers: response.headers, status: response.status };
 }
 
+// Only an invalidation signal crosses this boundary. Never publish credentials,
+// request bodies, paths, responses or command results to presentation code.
+const invalidations = new Set<() => void>();
+
+export function subscribePlatformInvalidation(clear: () => void) {
+  invalidations.add(clear);
+  return () => { invalidations.delete(clear); };
+}
+
+function invalidatesReads(path: string, method: string, status: number) {
+  if (status === 401) return true;
+  // The overview also probes audit access. Its owner discards that directory
+  // on denial. A failed probe says nothing about, for example, group access.
+  if (status === 403) return !/^\/api\/audit\/v1\/(?:platform\/)?records:query$/.test(path);
+  if (method === "GET" || method === "HEAD") return false;
+  // These are reads carried over POST. In particular, never expire a directory
+  // just because the inbox renewed its long poll.
+  if (method === "POST" && /:(?:query|watch|touch)$/.test(path.split("?")[0]!)) return false;
+  return status >= 200 && status < 300 || status >= 500;
+}
+
 // A browser reference is public, bound to the HttpOnly cookie by the server.
 // Keep the existing repository/provider owner guards without retaining a
 // reusable bearer in JavaScript or sending a cookie reference as a bearer.
@@ -71,7 +92,16 @@ export function requestPlatform(path: string, init?: RequestInit): Promise<Respo
     headers.Authorization = `MatrixSession ${reference}`;
     headers["Matrix-Browser-Transport"] = "cookie";
   }
-  return fetch(path, { ...init, credentials: "same-origin", headers });
+  const method = init?.method?.toUpperCase() ?? "GET";
+  const notify = (status: number) => {
+    if (invalidations.size && invalidatesReads(path, method, status)) invalidations.forEach(clear => clear());
+  };
+  return fetch(path, { ...init, credentials: init?.credentials === "omit" ? "omit" : "same-origin", headers })
+    .then(response => { notify(response.status); return response; }, error => {
+      // A lost response is not proof the command was rolled back.
+      notify(503);
+      throw error;
+    });
 }
 
 export async function requestJSON<T>(

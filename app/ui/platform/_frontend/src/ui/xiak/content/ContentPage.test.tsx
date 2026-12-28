@@ -2,11 +2,64 @@ import { createContext, Profiler, useContext, useRef, useState } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ContentPage, type PageCommandsHandle } from "./ContentPage";
+import { ContentPage, useContentPageRecheck, type PageCommandsHandle } from "./ContentPage";
 
 afterEach(cleanup);
 
 describe("ContentPage context heading", () => {
+  it("keeps one permission refresh active until the last dependent list settles or unmounts", () => {
+    function List({ reading }: { reading: boolean }) {
+      useContentPageRecheck(reading);
+      return <button>Manage group</button>;
+    }
+    const page = (checking: boolean, groups: boolean | null) => <ContentPage rechecking={checking}>
+      <ContentPage.Header title="Groups" trailing={<ContentPage.Refresh label="Recheck" onClick={vi.fn()} />} />
+      <ContentPage.Body transitionKey="groups">{groups !== null && <List reading={groups} />}</ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(true, false));
+    const refresh = screen.getByRole("button", { name: "Recheck" });
+    const action = screen.getByText("Manage group");
+    expect(refresh).toHaveProperty("disabled", true);
+    view.rerender(page(false, true));
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+    expect(action.closest("[inert]")).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    view.rerender(page(false, false));
+    expect(refresh).toHaveProperty("disabled", false);
+    expect(action.closest("[inert]")).toBeNull();
+    view.rerender(page(false, true));
+    view.rerender(page(false, null));
+    expect(refresh).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  it("uses only the existing refresh icon for retained content", () => {
+    const retry = vi.fn();
+    function Directory({ refreshing }: { refreshing: boolean }) {
+      return <ContentPage.Heading title="Users" refresh={{ label: "Refresh", refreshing, onClick: retry }} />;
+    }
+    const page = (refreshing: boolean) => <ContentPage>
+      <ContentPage.Header title="Users" />
+      <ContentPage.Body><Directory refreshing={refreshing} /></ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(false));
+    const button = screen.getByRole("button", { name: "Refresh" });
+    const glyph = button.querySelector("svg");
+    fireEvent.click(button);
+    view.rerender(page(true));
+    expect(screen.getByRole("button", { name: "Refresh" })).toBe(button);
+    expect(Array.from(button.querySelectorAll("svg"))).toEqual([glyph]);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    fireEvent.click(button);
+    expect(retry).toHaveBeenCalledOnce();
+    view.rerender(page(false));
+    expect(button).toHaveProperty("disabled", false);
+    expect(button.querySelector("svg")).toBe(glyph);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
   it("moves focus to the stable page title when an accepted navigation announces its destination", () => {
     const view = render(<ContentPage><ContentPage.Header title="Users" navigationFocusKey="/console/access/users/" /><ContentPage.Body><button>Old page action</button></ContentPage.Body></ContentPage>);
     expect(screen.getByRole("heading", { level: 1, name: "Users" })).toBe(document.activeElement);
@@ -190,6 +243,85 @@ describe("ContentPage context heading", () => {
     await user.click(menu.getByRole("menuitem", { name: "Recheck permissions" }));
     expect(refresh).toHaveBeenCalledOnce();
     await user.click(screen.getByRole("button", { name: "Create role" }));
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a committed list visible but inert until its title changes and restores the same controls on cancellation", () => {
+    const create = vi.fn();
+    const page = (pending: boolean, title = "Users") => <ContentPage pending={pending}>
+      <ContentPage.Header title={title} />
+      <ContentPage.Body transitionKey="users" pending={pending}>
+        <ContentPage.Heading title="Users" actions={<ContentPage.Commands label="Page actions"
+          primary={{ id: "create", label: "Create user", onSelect: create }} />} />
+      </ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(false));
+    const button = screen.getByRole("button", { name: "Create user" });
+    view.rerender(page(true));
+    expect(button.isConnected).toBe(true);
+    expect(button.closest("[hidden]")).toBeNull();
+    expect(button.closest("[inert]")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create user" })).toBeNull();
+    view.rerender(page(true, "Groups"));
+    expect(button.closest("[hidden]")).toBeTruthy();
+    view.rerender(page(false));
+    expect(screen.getByRole("button", { name: "Create user" })).toBe(button);
+    expect(button.closest("[inert]")).toBeNull();
+    fireEvent.click(button);
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("keeps refresh mounted across list and permission reads, binds only the current action, and shows the complete label", () => {
+    const first = vi.fn(), second = vi.fn(), create = vi.fn();
+    const label = "Create another independent tenant";
+    const page = (title: string, loading: boolean, permitted: boolean, retry: () => void) => <ContentPage>
+      <ContentPage.Header title={title} />
+      <ContentPage.Body transitionKey={title}>
+        <ContentPage.Heading title={title} refresh={{ label: "Refresh", loading, onClick: retry }}
+          actions={permitted && <ContentPage.Commands label="Page actions" preparingPrimary={loading ? { label } : undefined}
+            primary={loading ? undefined : { id: "create", label, onSelect: create }} />} />
+      </ContentPage.Body>
+    </ContentPage>;
+    const view = render(page("Companies", false, false, first));
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    fireEvent.click(refresh);
+    view.rerender(page("Tenants", true, true, second));
+    expect(screen.getByRole("button", { name: "Refresh" })).toBe(refresh);
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
+    expect(screen.getByText(label).closest("button")).toHaveProperty("disabled", true);
+    fireEvent.click(refresh);
+    expect(second).not.toHaveBeenCalled();
+    view.rerender(page("Tenants", false, true, second));
+    expect(screen.getByRole("button", { name: "Refresh" })).toBe(refresh);
+    fireEvent.click(refresh);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(create).toHaveBeenCalledOnce();
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledOnce();
+    view.rerender(page("Tenants", true, false, second));
+    expect(screen.queryByText(label)).toBeNull();
+  });
+
+  it("keeps the primary in place during a refresh without accepting clicks or replacing its label with a spinner", () => {
+    const create = vi.fn();
+    const list = (busy: boolean) => <ContentPage>
+      <ContentPage.Header title="Tenants" />
+      <ContentPage.Body><ContentPage.Heading title="Tenants"
+        actions={<ContentPage.Commands label="Page actions" primaryBusy={busy}
+          primary={{ id: "open", label: "Create tenant", onSelect: create }} />} /></ContentPage.Body>
+    </ContentPage>;
+    const view = render(list(false));
+    const action = screen.getByRole("button", { name: "Create tenant" });
+    view.rerender(list(true));
+    expect(screen.getByRole("button", { name: "Create tenant", busy: true })).toBe(action);
+    expect(action).toHaveProperty("disabled", true);
+    expect(action.textContent).toBe("Create tenant");
+    fireEvent.click(action);
+    expect(create).not.toHaveBeenCalled();
+    view.rerender(list(false));
+    expect(screen.getByRole("button", { name: "Create tenant" })).toBe(action);
+    fireEvent.click(action);
     expect(create).toHaveBeenCalledOnce();
   });
 

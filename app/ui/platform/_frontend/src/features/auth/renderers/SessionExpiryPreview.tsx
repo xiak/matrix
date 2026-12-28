@@ -13,7 +13,7 @@ export function SessionExpiryPreview() {
   const name = useId();
   const [scenario, setScenario] = useState<Scenario>("explicit");
 
-  return <Card className={styles.root}>
+  return <Card variant="plain" className={styles.root}>
     <Card.Header className={styles.heading}>
       <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title><Typography.Text tone="muted">{t("hint")}</Typography.Text></div>
       <Badge status="neutral">MOCK</Badge>

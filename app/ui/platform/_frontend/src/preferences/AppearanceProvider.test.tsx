@@ -18,6 +18,24 @@ beforeEach(() => {
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); document.documentElement.removeAttribute("data-theme"); });
 
 describe("application appearance preferences", () => {
+  it("shares header shortcuts with account preferences without remounting a draft", async () => {
+    const user = userEvent.setup();
+    render(<AppearanceProvider>
+      <AppearanceControls variant="header" />
+      <AppearanceControls variant="panel" />
+      <input aria-label="draft" />
+    </AppearanceProvider>);
+    await user.type(screen.getByLabelText("draft"), "unsaved");
+    await user.click(screen.getByRole("button", { name: "切换到浅色模式" }));
+    expect((screen.getByRole("radio", { name: "浅色" }) as HTMLInputElement).checked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "语言" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "English" }));
+    await user.click(screen.getByRole("button", { name: "Switch to dark mode" }));
+    expect((screen.getByRole("radio", { name: "Dark" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: "English" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("draft") as HTMLInputElement).value).toBe("unsaved");
+  });
+
   it("changes the whole app from the account panel without remounting drafts", async () => {
     const user = userEvent.setup();
     render(<AppearanceProvider><AppearanceControls variant="panel" /><input aria-label="draft" defaultValue="" /></AppearanceProvider>);

@@ -4,6 +4,15 @@
 .root { position: relative; min-width: 0; width: 100%; }
 .root > svg { position: absolute; inset-inline-start: var(--xiak-control-padding-inline); top: 50%; width: var(--xiak-icon-size); height: var(--xiak-icon-size); transform: translateY(-50%); color: var(--xiak-color-text-muted); pointer-events: none; }
 .input { padding-inline-start: calc(var(--xiak-control-padding-inline) * 2 + var(--xiak-icon-size)); }
+.input:placeholder-shown { text-overflow: ellipsis; }
+.root .input:not(:disabled, :focus, [aria-invalid="true"]) {
+  border-color: transparent;
+  background: var(--xiak-color-bg-panel-hover);
+}
+.root .input:not(:disabled, :focus, [aria-invalid="true"]):hover { border-color: var(--xiak-color-border-control); }
+@media (forced-colors: active) {
+  .root .input:not(:disabled, :focus, [aria-invalid="true"]) { border-color: CanvasText; }
+}
 .root[data-clearable] .input { padding-inline-end: calc(var(--xiak-control-height-small) + var(--xiak-spacing-tight)); }
 .root[data-clearable] .input::-webkit-search-cancel-button { display: none; }
 .clear { position: absolute; inset-inline-end: var(--xiak-spacing-narrow); top: 50%; transform: translateY(-50%); }

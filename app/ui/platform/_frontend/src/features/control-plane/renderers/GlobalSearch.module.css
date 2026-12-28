@@ -49,17 +49,9 @@
 .panel {
   position: absolute;
   top: calc(100% + var(--xiak-spacing-default));
-  z-index: var(--xiak-z-popover);
   width: max(100%, 30rem);
   max-width: calc(100vw - 2rem);
   max-height: calc(100dvh - var(--xiak-layout-header-height) - var(--xiak-spacing-roomy));
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 0.0625rem solid var(--xiak-color-header-border);
-  border-radius: var(--xiak-radius-control);
-  background: var(--xiak-color-header-panel);
-  color: var(--xiak-color-header-text);
-  box-shadow: var(--xiak-shadow-header-panel);
 }
 .heading,
 .footer { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-default); padding: var(--xiak-spacing-default) var(--xiak-spacing-comfortable); }

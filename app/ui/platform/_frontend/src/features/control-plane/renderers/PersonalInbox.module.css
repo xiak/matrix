@@ -159,8 +159,8 @@
   font-size: var(--xiak-font-size-small);
   font-weight: var(--xiak-font-weight-medium);
 }
-.subject[aria-disabled="true"] { cursor: default; }
-.subject[aria-disabled="false"]:hover { color: var(--xiak-color-accent-text-hover); }
+.table .subject:hover, .table tr[data-selected] .subject { color: var(--xiak-color-accent-text-hover); text-decoration: none; }
+.table tr[data-selected] { background: var(--xiak-color-accent-haze); }
 .subject bdi, [data-read="true"] .subject { color: var(--xiak-color-text-muted); font-weight: var(--xiak-font-weight-regular); }
 .subject bdi { min-width: 0; max-width: 100%; font-size: 0.65rem; line-height: var(--xiak-line-height-caption); overflow-wrap: anywhere; }
 [data-read="false"] .subject::before {
@@ -240,6 +240,27 @@
 @container matrix-content-frame (max-width: 23rem) {
   .settings { width: var(--xiak-control-height-small); padding-inline: 0; }
   .settings span { display: none; }
+}
+.reading { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.reading[data-reading] { grid-template-columns: minmax(0, 1fr) clamp(14.5rem, 57%, 21rem); }
+@container matrix-inbox-list (width > 24rem) {
+  .reading[data-reading] .table th { height: max(var(--xiak-table-header-height), calc(var(--xiak-control-height-small) + var(--xiak-border-width))); }
+  .reading[data-reading]::after { content: ""; grid-area: 1 / 2; align-self: stretch; border-inline-start: var(--xiak-border-subtle); pointer-events: none; }
+  .reading[data-reading] > aside { grid-area: 1 / 2; }
+}
+.reading[data-reading] .table :is(th, td):last-child { display: none; }
+@container matrix-inbox-list (max-width: 48rem) {
+  .reading[data-reading] .table :is(th, td):nth-child(3) { display: none; }
+}
+@container matrix-inbox-list (max-width: 42rem) {
+  .reading[data-reading] .table :is(th, td):nth-child(2) { display: none; }
+}
+@container matrix-inbox-list (max-width: 24rem) {
+  .reading[data-reading] { grid-template-columns: minmax(0, 1fr); }
+  .reading[data-reading] > [role="region"] { display: none; }
+}
+@container matrix-inbox (max-width: 24rem) {
+  .directory:has(.reading[data-reading]) :is(.toolbar, .footer) { display: none; }
 }
 @media (pointer: coarse) {
   .choice, .item[data-child] .choice { min-height: var(--xiak-control-height); }

@@ -15,7 +15,7 @@ import {
 } from "../repositories/previewServiceAuthorizationContract";
 import { WorkspaceTime } from "./AccessWorkspaceUi";
 import { ServiceAuthorizationChain } from "./ServiceAuthorizationChain";
-import { ServiceAuthorizationResponsibility } from "./AuthorizationOwnershipFlow";
+import { AuthorizationOwnershipFlow, ServiceAuthorizationResponsibility } from "./AuthorizationOwnershipFlow";
 import styles from "./ServiceAuthorizationPreview.module.css";
 
 type PreviewView = "directory" | "detail" | "review" | "account-access";
@@ -140,15 +140,15 @@ function TemplateDirectory({ triggerRef, onOpen }: {
   const t = useTranslations("ServiceAuthorizationPreview");
   return <div className={styles.stack}>
     <div className={styles.sectionHeading}><div><h3>{t("directory.title")}</h3><p>{t("directory.hint")}</p></div><Badge status="warning">{t("states.contractSample")}</Badge></div>
-    <Table aria-label={t("directory.tableLabel")} mobileLayout="stack">
-      <thead><tr><th scope="col">{t("fields.product")}</th><th scope="col">{t("fields.servicePurpose")}</th><th scope="col">{t("fields.permissionCeiling")}</th><th scope="col">{t("fields.supportedWorkload")}</th><th scope="col">{t("fields.templateState")}</th></tr></thead>
-      <tbody><tr>
+    <Table compact={["main", "detail", "detail", "detail", "status"]} aria-label={t("directory.tableLabel")} mobileLayout="stack">
+      <thead><Table.Row header><th scope="col">{t("fields.product")}</th><th scope="col">{t("fields.servicePurpose")}</th><th scope="col">{t("fields.permissionCeiling")}</th><th scope="col">{t("fields.supportedWorkload")}</th><th scope="col">{t("fields.templateState")}</th></Table.Row></thead>
+      <tbody><Table.Row>
         <td data-label={t("fields.product")}><Table.PrimaryAction ref={triggerRef} onClick={onOpen}>{t("template.name")}</Table.PrimaryAction><small><code>{previewTemplate.id}</code></small></td>
         <td data-label={t("fields.servicePurpose")}><code>{previewTemplate.servicePurpose}</code><small>{t("template.purpose")}</small></td>
         <td data-label={t("fields.permissionCeiling")}><code>{previewTemplate.policyId}</code><small>{previewTemplate.policyVersionId}</small></td>
         <td data-label={t("fields.supportedWorkload")}><code>{previewTemplate.workload.resourceKind}</code><small>{previewTemplate.workload.bindAction}</small></td>
         <td data-label={t("fields.templateState")}><Badge status="warning">{t("states.contractSample")}</Badge></td>
-      </tr></tbody>
+      </Table.Row></tbody>
     </Table>
     <p className={styles.note}>{t("directory.separation")}</p>
   </div>;
@@ -163,19 +163,20 @@ function AccountAuthorizationDirectory({ accountId, triggerRef, onOpen }: {
   return <div className={styles.stack}>
     <div className={styles.sectionHeading}>
       <div><h3>{t("accountDirectory.title")}</h3><p>{t("accountDirectory.hint")}</p></div>
-      <div className={styles.stateBadges}><Badge status="success">{t("states.authorized")}</Badge><Badge status="warning">MOCK</Badge></div>
     </div>
-    <Alert status="info">{t("accountDirectory.boundary")}</Alert>
-    <Table aria-label={t("accountDirectory.tableLabel")} mobileLayout="stack">
-      <thead><tr><th scope="col">{t("accountDirectory.columns.authorization")}</th><th scope="col">{t("accountDirectory.columns.role")}</th><th scope="col">{t("accountDirectory.columns.resource")}</th><th scope="col">{t("accountDirectory.columns.state")}</th></tr></thead>
-      <tbody><tr>
-        <td data-label={t("accountDirectory.columns.authorization")}><Table.PrimaryAction aria-label={t("accountDirectory.open", { name: t("template.name") })} ref={triggerRef} onClick={onOpen}>{t("template.name")}</Table.PrimaryAction><small>{t("template.purpose")}</small><small><code>{previewTemplate.product} · {previewTemplate.servicePurpose}</code></small></td>
+    <Table compact={["main", "detail", "detail", "status"]} className={styles.accountTable} aria-label={t("accountDirectory.tableLabel")} mobileLayout="stack">
+      <thead><Table.Row header><th scope="col">{t("accountDirectory.columns.authorization")}</th><th scope="col">{t("accountDirectory.columns.role")}</th><th scope="col">{t("accountDirectory.columns.resource")}</th><th scope="col">{t("accountDirectory.columns.state")}</th></Table.Row></thead>
+      <tbody><Table.Row>
+        <td data-label={t("accountDirectory.columns.authorization")}><Table.PrimaryAction aria-label={t("accountDirectory.open", { name: t("template.name") })} ref={triggerRef} onClick={onOpen}>{t("template.name")}</Table.PrimaryAction><small data-row-extra>{t("template.purpose")}</small><small data-row-extra><code>{previewTemplate.product} · {previewTemplate.servicePurpose}</code></small></td>
         <td data-label={t("accountDirectory.columns.role")}><code>{previewTemplate.roleName}</code><small>{t("fields.targetAccount")} · <code>{accountId}</code></small></td>
         <td data-label={t("accountDirectory.columns.resource")}><strong>{t("accountDirectory.bindingCount", { active: previewAccountAccess.activeBindingCount, total: previewAccountAccess.bindingCount })}</strong><small><code>{previewWorkload.kind}: {previewWorkload.id}</code></small></td>
         <td data-label={t("accountDirectory.columns.state")}><Badge status="success">{previewAccountAccess.roleStatus}</Badge><small><WorkspaceTime value={previewAccountAccess.updatedAt} /></small></td>
-      </tr></tbody>
+      </Table.Row></tbody>
     </Table>
-    <p className={styles.note}>{t("accountDirectory.readOnly")}</p>
+    <HelpDisclosure label={t("serviceAccessHelp")}>
+      <p>{t("accountDirectory.boundary")}</p>
+      <p>{t("accountDirectory.readOnly")}</p>
+    </HelpDisclosure>
   </div>;
 }
 
@@ -204,7 +205,7 @@ function TemplateDetail({ reviewRef, observationRef, onReview, onObserve }: {
     </Card.Facts></>,
     footer: <HelpDisclosure label={t("serviceAccessHelp")}>{t("detail.modelBoundary")}</HelpDisclosure>
   }}>
-    <Card><Card.Header className={styles.sectionHeading}><div><h3>{t("template.name")}</h3><p>{t("detail.hint")}</p></div>
+    <Card variant="plain"><Card.Header className={styles.sectionHeading}><div><h3>{t("template.name")}</h3><p>{t("detail.hint")}</p></div>
       <div className={styles.actions}><Button ref={reviewRef} onClick={onReview}>{t("detail.review")}</Button><Button ref={observationRef} variant="secondary" onClick={onObserve}>{t("detail.observeAuthorized")}</Button></div>
     </Card.Header><Card.Body className={styles.stack}>
     <ServiceAuthorizationChain
@@ -214,8 +215,8 @@ function TemplateDetail({ reviewRef, observationRef, onReview, onObserve }: {
       runtime={{ label: t("observation.validity.runtimeState") }}
     />
     <div className={styles.detailGrid}>
-      <Card><Card.Header className={styles.cardHeading}><KeyRound aria-hidden="true" /><div><span>{t("detail.trustLabel")}</span><h4>{t("detail.trustTitle")}</h4></div></Card.Header><Card.Body className={styles.cardBody}><p>{t("detail.trustHint")}</p><code>{previewTemplate.product} · {previewTemplate.servicePurpose}</code></Card.Body></Card>
-      <Card><Card.Header className={styles.cardHeading}><ShieldCheck aria-hidden="true" /><div><span>{t("detail.permissionLabel")}</span><h4>{previewTemplate.snapshotName} · v{previewTemplate.revision}</h4></div></Card.Header><Card.Body className={styles.cardBody}><p>{t("detail.permissionHint")}</p><Alert status="info">{t("detail.snapshotBoundary")}</Alert></Card.Body></Card>
+      <Card variant="plain"><Card.Header className={styles.cardHeading}><KeyRound aria-hidden="true" /><div><span>{t("detail.trustLabel")}</span><h4>{t("detail.trustTitle")}</h4></div></Card.Header><Card.Body className={styles.cardBody}><p>{t("detail.trustHint")}</p><code>{previewTemplate.product} · {previewTemplate.servicePurpose}</code></Card.Body></Card>
+      <Card variant="plain"><Card.Header className={styles.cardHeading}><ShieldCheck aria-hidden="true" /><div><span>{t("detail.permissionLabel")}</span><h4>{previewTemplate.snapshotName} · v{previewTemplate.revision}</h4></div></Card.Header><Card.Body className={styles.cardBody}><p>{t("detail.permissionHint")}</p><Alert status="info">{t("detail.snapshotBoundary")}</Alert></Card.Body></Card>
     </div>
     <div className={styles.snapshot}><div><strong>{t("detail.snapshotTitle")}</strong><span>{t("detail.snapshotCount", { count: previewSnapshot.statements.length })}</span></div><ul>{previewSnapshot.statements.flatMap((statement) => statement.actions).map((action) => <li key={action}><code>{action}</code></li>)}</ul></div>
     </Card.Body></Card>
@@ -224,22 +225,14 @@ function TemplateDetail({ reviewRef, observationRef, onReview, onObserve }: {
 
 function ServiceRoleRuntimeTrace() {
   const t = useTranslations("ServiceAuthorizationPreview");
-  const titleId = useId();
-
-  return <section aria-labelledby={titleId} className={styles.runtimeTrace}>
-    <div className={styles.runtimeTraceHeading}>
-      <div><h4 id={titleId}>{t("observation.runtime.title")}</h4><p>{t("observation.runtime.hint")}</p></div>
-      <Badge status="warning">MOCK</Badge>
-    </div>
-    <ol className={styles.runtimeStages}>
-      {runtimeStageIds.map((stage, index) => <li key={stage}>
-        <span className={styles.runtimeIndex} aria-hidden="true">{index + 1}</span>
-        <div><strong>{t(`observation.runtime.stages.${stage}.title`)}</strong><small>{t(`observation.runtime.stages.${stage}.hint`)}</small></div>
-        <Badge status="neutral">{t(`observation.runtime.stages.${stage}.state`)}</Badge>
-      </li>)}
-    </ol>
+  return <AuthorizationOwnershipFlow heading="h4" title={t("observation.runtime.title")} hint={t("observation.runtime.hint")}
+    summary={<Badge status="warning">MOCK</Badge>}
+    steps={runtimeStageIds.map((stage) => ({
+      id: stage, title: t(`observation.runtime.stages.${stage}.title`),
+      hint: t(`observation.runtime.stages.${stage}.hint`), badge: t(`observation.runtime.stages.${stage}.state`)
+    }))}>
     <Alert status="warning">{t("observation.runtime.boundary")}</Alert>
-  </section>;
+  </AuthorizationOwnershipFlow>;
 }
 
 function ServiceRoleSessionDirectoryPreview({ accountId }: { accountId: string }) {
@@ -267,12 +260,12 @@ function ServiceRoleSessionDirectoryPreview({ accountId }: { accountId: string }
   }, [lifecycle, query, sessions]);
 
   useLayoutEffect(() => {
-    if (reviewing) reviewHeading.current?.focus({ preventScroll: true });
-    else if (selected) detailHeading.current?.focus({ preventScroll: true });
+    if (reviewing) reviewHeading.current?.focus();
+    else if (selected) detailHeading.current?.focus();
     else if (returnToSession.current) {
       const id = returnToSession.current;
       returnToSession.current = null;
-      sessionTriggers.current.get(id)?.focus({ preventScroll: true });
+      sessionTriggers.current.get(id)?.focus();
     }
   }, [reviewing, selected]);
 
@@ -332,42 +325,34 @@ function ServiceRoleSessionDirectoryPreview({ accountId }: { accountId: string }
       labels={toolbarLabels}
       status={t("observation.session.filteredCount", { count: visibleSessions.length, total: sessions.length })}
     />
-    {visibleSessions.length ? <><Table aria-label={t("observation.session.tableLabel")} className={styles.sessionDirectoryTable} mobileLayout="stack">
-      <thead><tr><th scope="col">{t("observation.session.fields.id")}</th><th scope="col">{t("observation.session.fields.sourceIdentity")}</th><th scope="col">{t("observation.session.fields.role")}</th><th scope="col">{t("observation.session.fields.lifecycle")}</th></tr></thead>
-      <tbody>{visibleSessions.map((session) => <tr key={session.id}>
+    <Table compact={["main", "status", "detail", "detail"]} aria-label={t("observation.session.tableLabel")} className={styles.sessionDirectoryTable} mobileLayout="stack">
+      <thead><Table.Row header><th scope="col">{t("observation.session.fields.id")}</th><th scope="col">{t("observation.session.fields.sourceIdentity")}</th><th scope="col">{t("observation.session.fields.role")}</th><th scope="col">{t("observation.session.fields.lifecycle")}</th></Table.Row></thead>
+      <tbody>{visibleSessions.map((session) => <Table.Row key={session.id}>
         <td data-label={t("observation.session.fields.id")}><Table.PrimaryAction className={styles.directoryIdentifier} title={session.id} ref={(node) => { if (node) sessionTriggers.current.set(session.id, node); else sessionTriggers.current.delete(session.id); }} onClick={() => { setReviewing(false); setSelectedId(session.id); }}>{session.id}</Table.PrimaryAction></td>
         <td data-label={t("observation.session.fields.sourceIdentity")}><Badge status="info">{session.source.type}</Badge><code>{session.source.principalId}</code><small><code>{session.source.installationId}</code> · {session.source.purpose}</small></td>
         <td data-label={t("observation.session.fields.role")}><strong>{t("template.name")}</strong><small className={styles.directoryIdentifier} title={session.roleName}><code>{session.roleName}</code></small></td>
         <td data-label={t("observation.session.fields.lifecycle")}><WorkspaceTime value={session.expiresAt} /><small><Badge status={session.lifecycle === "EXPIRED" ? "neutral" : "info"}>{t(`observation.session.states.${session.lifecycle}`)}</Badge></small></td>
-      </tr>)}</tbody>
+      </Table.Row>)}</tbody>
     </Table>
-    <p className={styles.note}>{t("observation.session.footer")}</p></>
-      : <EmptyState title={t("observation.session.emptyTitle")} description={t("observation.session.emptyHint")} action={<Button variant="secondary" onClick={() => { setQuery(""); setLifecycle("ALL"); }}>{toolbarLabels.resetQuery}</Button>} />}
+    {visibleSessions.length > 0 && <p className={styles.note}>{t("observation.session.footer")}</p>}
+      {!visibleSessions.length && <EmptyState title={t("observation.session.emptyTitle")} description={t("observation.session.emptyHint")} action={<Button variant="secondary" onClick={() => { setQuery(""); setLifecycle("ALL"); }}>{toolbarLabels.resetQuery}</Button>} />}
   </section>;
 }
 
 function ServiceAuthorizationValiditySummary() {
   const t = useTranslations("ServiceAuthorizationPreview");
-  const titleId = useId();
-
-  return <section aria-labelledby={titleId} className={styles.validitySummary}>
-    <div className={styles.runtimeTraceHeading}>
-      <div><h4 id={titleId}>{t("observation.validity.title")}</h4><p>{t("observation.validity.hint")}</p></div>
-      <div className={styles.stateBadges}>
-        <Badge status="success">{t("observation.validity.configurationState")}</Badge>
-        <Badge status="neutral">{t("observation.validity.runtimeState")}</Badge>
-      </div>
-    </div>
-    <ol className={styles.runtimeStages}>
-      {authorizationValidityStageIds.map((stage, index) => <li key={stage}>
-        <span className={styles.runtimeIndex} aria-hidden="true">{index + 1}</span>
-        <div><strong>{t(`observation.validity.stages.${stage}.title`)}</strong><small>{t(`observation.validity.stages.${stage}.hint`)}</small></div>
-        <Badge status={stage === "runtime" ? "neutral" : "success"}>{t(`observation.validity.stages.${stage}.state`)}</Badge>
-      </li>)}
-    </ol>
+  return <AuthorizationOwnershipFlow heading="h4" title={t("observation.validity.title")} hint={t("observation.validity.hint")}
+    summary={<div className={styles.stateBadges}>
+      <Badge status="success">{t("observation.validity.configurationState")}</Badge>
+      <Badge status="neutral">{t("observation.validity.runtimeState")}</Badge>
+    </div>}
+    steps={authorizationValidityStageIds.map((stage) => ({
+      id: stage, title: t(`observation.validity.stages.${stage}.title`), hint: t(`observation.validity.stages.${stage}.hint`),
+      badge: t(`observation.validity.stages.${stage}.state`), status: stage === "runtime" ? "neutral" : "success"
+    }))}>
     <Alert status="info">{t("observation.validity.conclusion")}</Alert>
     <Alert status="warning">{t("observation.validity.revocationBoundary")}</Alert>
-  </section>;
+  </AuthorizationOwnershipFlow>;
 }
 
 function ServiceLinkedRoleObservation({ accountId }: { accountId: string }) {
@@ -376,7 +361,7 @@ function ServiceLinkedRoleObservation({ accountId }: { accountId: string }) {
   const [detailSection, setDetailSection] = useState("configuration");
   return <ContentPage.Detail information={{
     title: t("observation.relation.title"),
-    content: <><Badge status="success">{previewAccountAccess.roleStatus}</Badge>
+    content: <><div className={styles.stateBadges}><Badge status="success">{previewAccountAccess.roleStatus}</Badge></div>
       <Card.Facts>
         <div><dt>{t("fields.targetAccount")}</dt><dd><Table.Identifier value={accountId} /></dd></div>
         <div><dt>{t("fields.roleId")}</dt><dd><Table.Identifier value={previewAccountAccess.roleId} /></dd></div>
@@ -394,18 +379,18 @@ function ServiceLinkedRoleObservation({ accountId }: { accountId: string }) {
       </Card.Facts></>,
     footer: <HelpDisclosure label={t("serviceAccessHelp")}>{t("observation.contractBoundary")}</HelpDisclosure>
   }}>
-    <Card><Card.Header className={styles.sectionHeading}>
+    <Card variant="plain"><Card.Header className={styles.sectionHeading}>
       <div><h3>{t("observation.title")}</h3><p>{t("observation.hint")}</p></div>
       <div className={styles.stateBadges}><Badge status="success">{t("states.authorized")}</Badge><Badge status="warning">MOCK</Badge></div>
     </Card.Header>
     <Tabs.Root value={detailSection} onValueChange={setDetailSection}>
-      <Tabs.Bar><Tabs.List variant="underline" aria-label={t("observation.details.sectionsLabel")}>
+      <Tabs.List variant="underline" className={styles.detailTabs} aria-label={t("observation.details.sectionsLabel")}>
         <Tabs.Trigger value="configuration">{t("observation.details.configuration")}</Tabs.Trigger>
         <Tabs.Trigger value="bindings">{t("observation.details.bindings", { count: 1 })}</Tabs.Trigger>
         <Tabs.Trigger value="runtime">{t("observation.details.runtime")}</Tabs.Trigger>
-      </Tabs.List></Tabs.Bar>
-      <Tabs.Content inset="panel" className={styles.stack} value="configuration">
-          <Card>
+      </Tabs.List>
+      <Tabs.Content className={styles.stack} value="configuration">
+          <Card variant="plain">
             <Card.Header className={styles.observationHeading}><div><span>{t("observation.template.eyebrow")}</span><h4>{t("observation.template.title")}</h4></div><Badge status="success">{t("states.active")}</Badge></Card.Header>
             <Card.Body className={styles.cardBody}><Card.Facts>
               <div><dt>{t("fields.templateId")}</dt><dd><code>{previewTemplate.id}</code></dd></div>
@@ -420,12 +405,12 @@ function ServiceLinkedRoleObservation({ accountId }: { accountId: string }) {
           </Card>
         <Alert status="warning">{t("observation.roleIsNotBinding")}</Alert>
       </Tabs.Content>
-      <Tabs.Content inset="panel" className={styles.stack} value="bindings">
+      <Tabs.Content className={styles.stack} value="bindings">
         <section className={styles.bindingSection} aria-labelledby="service-authorization-binding-title">
           <div className={styles.sectionHeading}><div><h3 id="service-authorization-binding-title">{t("observation.binding.title")}</h3><p>{t("observation.binding.hint")}</p></div><Badge status="neutral">1</Badge></div>
-          <Table aria-label={t("observation.binding.tableLabel")} mobileLayout="stack">
-            <thead><tr><th scope="col">{t("fields.workload")}</th><th scope="col">{t("fields.bindingState")}</th><th scope="col">{t("fields.bindingId")}</th><th scope="col">{t("fields.resourceVersion")}</th><th scope="col">{t("fields.updatedAt")}</th></tr></thead>
-            <tbody><tr>
+          <Table compact={["main", "status", "detail", "detail", "detail"]} aria-label={t("observation.binding.tableLabel")} mobileLayout="stack">
+            <thead><Table.Row header><th scope="col">{t("fields.workload")}</th><th scope="col">{t("fields.bindingState")}</th><th scope="col">{t("fields.bindingId")}</th><th scope="col">{t("fields.resourceVersion")}</th><th scope="col">{t("fields.updatedAt")}</th></Table.Row></thead>
+            <tbody><Table.Row>
               <td data-label={t("fields.workload")}><strong>{previewWorkload.kind}</strong><small><code>{previewWorkload.id}</code></small></td>
               <td data-label={t("fields.bindingState")}><Badge status="success">{previewAccountAccess.bindingStatus}</Badge></td>
               <td data-label={t("fields.bindingId")}><code>{previewAccountAccess.bindingId}</code>
@@ -436,13 +421,13 @@ function ServiceLinkedRoleObservation({ accountId }: { accountId: string }) {
               </td>
               <td data-label={t("fields.resourceVersion")}>{previewAccountAccess.bindingResourceVersion}</td>
               <td data-label={t("fields.updatedAt")}><WorkspaceTime value={previewAccountAccess.updatedAt} /><small>{t("observation.binding.createdAt")} <WorkspaceTime value={previewAccountAccess.createdAt} /></small></td>
-            </tr></tbody>
+            </Table.Row></tbody>
           </Table>
           <p className={styles.note}>{t("observation.binding.snapshotNote")}</p>
         </section>
       </Tabs.Content>
-      <Tabs.Content inset="panel" className={styles.stack} value="runtime">
-        <Card>
+      <Tabs.Content className={styles.stack} value="runtime">
+        <Card variant="plain">
           <Card.Header className={styles.observationHeading}>
             <div><span>{t("observation.session.eyebrow")}</span><h4>{t("observation.session.title")}</h4></div>
             <Badge status="neutral">{t("observation.session.notIssued")}</Badge>
@@ -534,8 +519,8 @@ export function ServiceAuthorizationConsentReview({ accountId, targetResourceId,
   }, [stage]);
 
   return <div className={styles.stack}>
-    <div className={styles.steps}><Steps label={t("progress")} items={steps} current={stage} onChange={onStageChange} /></div>
-    <Card className={styles.reviewCard}>
+    <Steps label={t("progress")} items={steps} current={stage} onChange={onStageChange} />
+    <Card variant="plain" className={styles.reviewCard}>
       <Card.Header className={styles.cardHeading}>{stage === 0 ? <KeyRound aria-hidden="true" /> : stage === 1 ? <ShieldCheck aria-hidden="true" /> : <Boxes aria-hidden="true" />}<div><span>{t("stageLabel", { current: stage + 1, total: stageIds.length })}</span><h3 ref={stageHeading} tabIndex={-1}>{t(`review.${currentStage}.title`)}</h3></div></Card.Header>
       <Card.Body className={styles.cardBody}>
         <p className={styles.lead}>{t(stage === 2 && onPreviewAuthorize ? "review.consent.previewLead" : `review.${currentStage}.lead`)}</p>
@@ -571,7 +556,7 @@ export function ServiceAuthorizationUnbindReview({ accountId, targetResourceId, 
   const t = useTranslations("ServiceAuthorizationPreview");
 
   return <div className={styles.stack}>
-    <Card className={styles.reviewCard}>
+    <Card variant="plain" className={styles.reviewCard}>
       <Card.Header className={styles.cardHeading}><Unlink aria-hidden="true" /><div><span>{t("unbind.eyebrow")}</span><h3>{t("unbind.title")}</h3></div></Card.Header>
       <Card.Body className={styles.cardBody}>
         <p className={styles.lead}>{t("unbind.lead")}</p>
@@ -607,10 +592,17 @@ export function ServiceAuthorizationPreview({ workspace }: {
   useLayoutEffect(() => {
     const previous = previousView.current;
     previousView.current = view;
-    if (previous === "review" && view === "detail") reviewTrigger.current?.focus({ preventScroll: true });
-    else if (previous === "account-access" && view === "detail") observationTrigger.current?.focus({ preventScroll: true });
-    else if (previous === "account-access" && view === "directory") accountAccessTrigger.current?.focus({ preventScroll: true });
-    else if (previous === "detail" && view === "directory") templateTrigger.current?.focus({ preventScroll: true });
+    const target = previous === "review" && view === "detail" ? reviewTrigger.current
+      : previous === "account-access" && view === "detail" ? observationTrigger.current
+        : previous === "account-access" && view === "directory" ? accountAccessTrigger.current
+          : previous === "detail" && view === "directory" ? templateTrigger.current : null;
+    if (target) {
+      target.focus({ preventScroll: true });
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement === target) target.scrollIntoView?.({ block: "nearest" });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     // Forward navigation is a page-level state change. The shared H1 owns
     // focus through ContentPage.Heading; reverse navigation restores the
     // control that opened the nested view.
@@ -627,17 +619,16 @@ export function ServiceAuthorizationPreview({ workspace }: {
     <ContentPage.Heading key={view} title={title} scrollKey={`service-authorization:${view}`} back={view === "directory" ? undefined : { label: backLabel, onClick: back }} focus={focusHeading} />
     {view === "detail" ? <TemplateDetail reviewRef={reviewTrigger} observationRef={observationTrigger} onReview={() => { setStage(0); setNavigation({ view: "review", focusHeading: true }); }} onObserve={() => { setAccountAccessOrigin("detail"); setNavigation({ view: "account-access", focusHeading: true }); }} /> : null}
     {view === "account-access" ? <ServiceLinkedRoleObservation accountId={workspace.accountId} /> : null}
-    {view === "directory" || view === "review" ? <Card aria-label={title}>
+    {view === "directory" || view === "review" ? <Card variant="plain" aria-label={title}>
       <Card.Body className={styles.root}>
-        <div className={styles.summary}><p>{t("subtitle")}</p><div className={styles.badges}><Badge status="warning">MOCK</Badge><Badge>{t("previewOnly")}</Badge></div></div>
-        <Alert status="warning">{t("boundary")}</Alert>
-        <ServiceAuthorizationResponsibility />
+        <div className={styles.notice}><Badge status="info">MOCK</Badge><span>{t("boundary")}</span></div>
         {view === "directory" ? <Tabs.Root value={directorySection} onValueChange={(value) => setDirectorySection(value as DirectorySection)}>
-          <Tabs.List aria-label={t("directory.sectionsLabel")}><Tabs.Trigger value="authorizations">{t("directory.authorizations")}</Tabs.Trigger><Tabs.Trigger value="templates">{t("directory.templates")}</Tabs.Trigger></Tabs.List>
+          <Tabs.List variant="underline" className={styles.directoryTabs} aria-label={t("directory.sectionsLabel")}><Tabs.Trigger value="authorizations">{t("directory.authorizations")}</Tabs.Trigger><Tabs.Trigger value="templates">{t("directory.templates")}</Tabs.Trigger></Tabs.List>
           <Tabs.Content className={styles.stack} value="authorizations"><AccountAuthorizationDirectory accountId={workspace.accountId} triggerRef={accountAccessTrigger} onOpen={() => { setAccountAccessOrigin("directory"); setNavigation({ view: "account-access", focusHeading: true }); }} /></Tabs.Content>
           <Tabs.Content className={styles.stack} value="templates"><TemplateDirectory triggerRef={templateTrigger} onOpen={() => setNavigation({ view: "detail", focusHeading: true })} /></Tabs.Content>
         </Tabs.Root> : null}
         {view === "review" ? <ServiceAuthorizationConsentReview accountId={workspace.accountId} targetResourceId={previewWorkload.id} stage={stage} onStageChange={setStage} onClose={() => setNavigation({ view: "detail", focusHeading: false })} /> : null}
+        <ServiceAuthorizationResponsibility />
       </Card.Body>
     </Card> : null}
   </>;

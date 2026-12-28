@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, EmptyState, FormField, Input, LoadingNotice, RadioGroup, Select, Skeleton, Table, TablePagination, TableSkeleton, Tabs, Typography } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, EmptyState, FormField, Input, LoadingNotice, RadioGroup, Select, Table, TablePagination, useCursorPagination, type CursorPosition, useTableHistory, TableSkeleton, Tabs, Typography } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { AccessAnalysisClient } from "../application/AccountAccessProvider";
 import type { AccountAccessView, IamAction } from "../domain/accounts";
@@ -80,64 +80,81 @@ function AccessFindingDirectoryTable({ findings, loading = false, onOpen }: {
   const t = useTranslations("IamWorkspace.accessAnalysis");
   return <>
     {loading ? <LoadingNotice label={t("live.loadingFindings")} /> : null}
-    <Table aria-busy={loading} aria-label={t("live.findingsTitle")} mobileLayout="stack">
-      <thead><tr><th scope="col">{t("unused.principal")}</th><th scope="col">{t("unused.findingType")}</th><th scope="col">{t("unused.status")}</th><th scope="col">{t("live.observedAt")}</th></tr></thead>
-      <tbody>{loading ? Array.from({ length: 6 }, (_, index) => <tr aria-hidden="true" key={index}>
-        <td><Skeleton className={styles.findingSkeletonPrimary} /><Skeleton className={styles.findingSkeletonSecondary} /></td>
-        <td><Skeleton className={styles.findingSkeletonCell} /></td>
-        <td><Skeleton className={styles.findingSkeletonStatus} /></td>
-        <td><Skeleton className={styles.findingSkeletonCell} /></td>
-      </tr>) : findings?.map((finding) => <tr key={finding.id}>
+    <Table compact={["main", "summary", "status", "detail"]} empty={!loading && !findings?.length && <EmptyState title={t("live.noFindingsTitle")} description={t("live.noFindingsHint")} />}
+      aria-busy={loading} aria-label={t("live.findingsTitle")} mobileLayout="stack">
+      <Table.Head labels={[t("unused.principal"), t("unused.findingType"), t("unused.status"), t("live.observedAt")]} />
+      <tbody>{loading ? <Table.LoadingRows columns={["identity", "text", "status", "date"]} labels={[t("unused.principal"), t("unused.findingType"), t("unused.status"), t("live.observedAt")]} rows={6} /> : findings?.map((finding) => <Table.Row key={finding.id}>
         <td data-label={t("unused.principal")}><Table.PrimaryAction onClick={() => onOpen?.(finding)}>{finding.target.id}</Table.PrimaryAction><small>{finding.id}</small></td>
         <td data-label={t("unused.findingType")}>{t(`unused.types.${findingTypeKey(finding.type)}`)}</td>
         <td data-label={t("unused.status")}><Badge status={findingBadge[finding.status]}>{t(`unused.lifecycle.${finding.status}`)}</Badge></td>
         <td data-label={t("live.observedAt")}><WorkspaceTime value={finding.observedAt} /></td>
-      </tr>)}</tbody>
+      </Table.Row>)}</tbody>
     </Table>
   </>;
 }
 
 function AccessFindingDirectoryLoadingCard() {
+  const collection = useTranslations("Collection");
+  const pagination = useCursorPagination({ index: 0, first() {} }).paginate([]);
   const t = useTranslations("IamWorkspace.accessAnalysis");
-  return <Card aria-busy="true">
-    <Card.Header><div><Typography.Title as="h2" level={3}>{t("live.findingsTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.findingsHint")}</Typography.Text></div><FormField id="live-access-finding-status" label={t("unused.status")}><Select id="live-access-finding-status" disabled value="ACTIVE" onValueChange={() => undefined} options={(['ALL', 'ACTIVE', 'ARCHIVED', 'RESOLVED'] as const).map((value) => ({ value, label: t(`live.filters.${value}`) }))} /></FormField></Card.Header>
+  return <Card variant="plain" className={styles.reportSection} aria-busy="true">
+    <Card.Header description={t("live.findingsHint")} actions={<FormField id="live-access-finding-status" label={t("unused.status")}><Select id="live-access-finding-status" disabled value="ACTIVE" onValueChange={() => undefined} options={(['ALL', 'ACTIVE', 'ARCHIVED', 'RESOLVED'] as const).map((value) => ({ value, label: t(`live.filters.${value}`) }))} /></FormField>}><Typography.Title as="h2" level={3}>{t("live.findingsTitle")}</Typography.Title></Card.Header>
     <AccessFindingDirectoryTable loading />
-    <Table.Footer note={t("live.cursorBoundary")}><TablePagination mode="cursor" disabled summary={t("live.page", { page: 1 })}
-      previous={{ label: t("live.previous"), disabled: true, onClick() {} }} next={{ label: t("live.next"), disabled: true, onClick() {} }} /></Table.Footer>
+    <Table.Footer note={t("live.cursorBoundary")}><TablePagination {...pagination.controls} disabled
+      labels={{ summary: t("live.page", { page: 1 }), pageSize: collection("pageSize"), previous: t("live.previous"), next: t("live.next") }} /></Table.Footer>
   </Card>;
+}
+
+function validLookupId(id: string) {
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id.trim());
+}
+
+function KnownAccessLookups({ canList, analyzer, finding }: {
+  canList: boolean;
+  analyzer?: { id: string; setId(value: string): void; pending: boolean; open(): void };
+  finding?: { analyzerId: string; setAnalyzerId(value: string): void; id: string; setId(value: string): void; pending: boolean; open(): void };
+}) {
+  const t = useTranslations("IamWorkspace.accessAnalysis");
+  const canOpenAnalyzer = analyzer && !analyzer.pending && validLookupId(analyzer.id);
+  const canOpenFinding = finding && !finding.pending && validLookupId(finding.analyzerId) && validLookupId(finding.id);
+  return <>
+    {!canList && <Card variant="plain" className={styles.reportSection}>
+      <Card.Header description={t("live.knownAnalyzerHint")}><Typography.Title as="h2" level={3}>{t("live.knownAnalyzerTitle")}</Typography.Title></Card.Header>
+      <form className={styles.reportLookup} onSubmit={(event) => { event.preventDefault(); if (canOpenAnalyzer) analyzer.open(); }}>
+        <FormField id="known-access-analyzer-id" label={t("live.knownAnalyzerLabel")}>
+          <Input id="known-access-analyzer-id" autoComplete="off" maxLength={128} disabled={!analyzer} value={analyzer?.id ?? ""} onChange={(event) => analyzer?.setId(event.target.value)} />
+        </FormField>
+        <Button disabled={!canOpenAnalyzer} type="submit" variant="secondary">{t("live.openKnownAnalyzer")}</Button>
+      </form>
+    </Card>}
+    <Card variant="plain" className={styles.reportSection}>
+      <Card.Header description={t("live.knownFindingHint")}><Typography.Title as="h2" level={3}>{t("live.knownFindingTitle")}</Typography.Title></Card.Header>
+      <form className={styles.reportLookup} data-paired onSubmit={(event) => { event.preventDefault(); if (canOpenFinding) finding.open(); }}>
+        <FormField id="known-access-finding-analyzer-id" label={t("unused.analyzerId")} hint={t("live.knownFindingAnalyzerHint")}>
+          <Input id="known-access-finding-analyzer-id" autoComplete="off" maxLength={128} disabled={!finding} value={finding?.analyzerId ?? ""} onChange={(event) => finding?.setAnalyzerId(event.target.value)} />
+        </FormField>
+        <FormField id="known-access-finding-id" label={t("unused.findingId")} hint={t("live.knownFindingIdHint")}>
+          <Input id="known-access-finding-id" autoComplete="off" maxLength={128} disabled={!finding} value={finding?.id ?? ""} onChange={(event) => finding?.setId(event.target.value)} />
+        </FormField>
+        <Button disabled={!canOpenFinding} type="submit" variant="secondary">{t("live.openKnownFinding")}</Button>
+      </form>
+    </Card>
+  </>;
 }
 
 export function AccessAnalysisClientLoading({ canList }: { canList: boolean }) {
   const t = useTranslations("IamWorkspace.accessAnalysis");
-  return <div aria-busy="true" className={styles.detailWorkspace}>
+  return <div aria-busy="true" className={styles.reportSections}>
     <ContentPage.Heading title={t("title")} scrollKey="access-analysis-live:loading" />
     <HelpDisclosure label={t("findingsHelp")}>{t("live.connectedBoundary")}</HelpDisclosure>
-    {!canList ? <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{t("live.knownAnalyzerTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.knownAnalyzerHint")}</Typography.Text></div></Card.Header>
-      <Card.Body><FormField id="known-access-analyzer-id" label={t("live.knownAnalyzerLabel")} hint={t("live.knownAnalyzerHint")}>
-        <Input id="known-access-analyzer-id" autoComplete="off" disabled maxLength={128} />
-      </FormField></Card.Body>
-      <Card.Footer><Button disabled>{t("live.openKnownAnalyzer")}</Button></Card.Footer>
-    </Card> : null}
-    <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{t("live.knownFindingTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.knownFindingHint")}</Typography.Text></div></Card.Header>
-      <Card.Body><div className={styles.settingsGrid}>
-        <FormField id="known-access-finding-analyzer-id" label={t("unused.analyzerId")} hint={t("live.knownFindingAnalyzerHint")}>
-          <Input id="known-access-finding-analyzer-id" autoComplete="off" disabled maxLength={128} />
-        </FormField>
-        <FormField id="known-access-finding-id" label={t("unused.findingId")} hint={t("live.knownFindingIdHint")}>
-          <Input id="known-access-finding-id" autoComplete="off" disabled maxLength={128} />
-        </FormField>
-      </div></Card.Body>
-      <Card.Footer><Button disabled>{t("live.openKnownFinding")}</Button></Card.Footer>
-    </Card>
+    <KnownAccessLookups canList={canList} />
     <Tabs.Root value="unused">
-      <Tabs.List aria-label={t("sections")} className={styles.accessAnalysisTabs}>
+      <Tabs.List variant="underline" aria-label={t("sections")} className={styles.accessAnalysisTabs}>
         <Tabs.Trigger disabled value="coverage">{t("live.tabs.coverage")}</Tabs.Trigger>
         <Tabs.Trigger disabled value="unused">{t("tabs.unused")}</Tabs.Trigger>
         <Tabs.Trigger disabled value="rule">{t("tabs.rule")}</Tabs.Trigger>
       </Tabs.List>
-      <Tabs.Content className={styles.stack} value="unused"><AccessFindingDirectoryLoadingCard /></Tabs.Content>
+      <Tabs.Content className={styles.reportSections} value="unused"><AccessFindingDirectoryLoadingCard /></Tabs.Content>
     </Tabs.Root>
   </div>;
 }
@@ -184,6 +201,8 @@ export function LiveAccessAnalysis(props: LiveAccessAnalysisProps) {
     onBegin={begin} onResolved={resolve} onUnknown={markUnknown} />;
 }
 
+const findingSlot = Symbol("access analysis findings");
+
 function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedIntent, client, currentIntent, onBegin, onNavigate, onResolved, onUnknown }: LiveAccessAnalysisGenerationProps) {
   const t = useTranslations("IamWorkspace.accessAnalysis");
   const mounted = useRef(true);
@@ -194,9 +213,11 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
   const [knownAnalyzerId, setKnownAnalyzerId] = useState("");
   const [knownFindingAnalyzerId, setKnownFindingAnalyzerId] = useState("");
   const [knownFindingId, setKnownFindingId] = useState("");
-  const [filter, setFilter] = useState<AccessFindingStatusFilter>("ACTIVE");
-  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
-  const [pageIndex, setPageIndex] = useState(0);
+  const history = useTableHistory<CursorPosition & { filter: AccessFindingStatusFilter; analyzer: string;
+    cursors: Array<string | undefined>; index: number }>(findingSlot, client.canList, client.accountId);
+  const [filter, setFilter] = useState<AccessFindingStatusFilter>(history.position?.filter ?? "ACTIVE");
+  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>(history.position?.cursors ?? [undefined]);
+  const [pageIndex, setPageIndex] = useState(history.position?.index ?? 0);
   const [findings, setFindings] = useState<AccessFindingDirectory | null>(null);
   const [findingsLoading, setFindingsLoading] = useState(false);
   const [selectedReference, setSelectedReference] = useState<FindingSelection | null>(null);
@@ -231,6 +252,28 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
   const canSetDisposition = analyzerCan("iam.access-analyzer.set-disposition");
   const presentedFindings = canListFindings ? findings : null;
   const presentedFindingsLoading = canListFindings && findingsLoading;
+  const pageSizeLabel = useTranslations("Collection")("pageSize");
+  function visit(index: number) {
+    setFindingsLoading(true);
+    setError(null);
+    setPageIndex(index);
+  }
+  const pager = useCursorPagination({
+    initial: history.position, index: pageIndex, first: () => visit(0), previous: () => visit(pageIndex - 1),
+    next: presentedFindings?.nextAfter ? () => {
+      setCursorStack((current) => [...current.slice(0, pageIndex + 1), presentedFindings.nextAfter ?? undefined]);
+      visit(pageIndex + 1);
+    } : undefined
+  });
+  const pagination = pager.paginate(presentedFindings?.items ?? []);
+  useLayoutEffect(() => {
+    if (error || !client.canList || (analyzer && !canListFindings)) history.forget();
+    else if (analyzer && presentedFindings && !presentedFindingsLoading && !exactAuthorityPending) {
+      history.remember({ analyzer: analyzer.id, filter, cursors: cursorStack, index: pageIndex, offsets: pager.offsets, pageSize: pager.pageSize });
+    }
+  }, [analyzer, canListFindings, client.canList, cursorStack, error, exactAuthorityPending, filter, history, pageIndex, pager.offsets,
+    pager.pageSize, presentedFindings, presentedFindingsLoading]);
+
   const findingsReadFailure: Failure = canListFindings ? error ?? "unavailable" : "forbidden";
 
   useEffect(() => {
@@ -264,7 +307,12 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
         if (signal.aborted) return;
         setReadProblem(null);
         setAnalyzers(directory.items);
-        analyzerId ??= directory.items[0]?.id ?? null;
+        analyzerId ??= directory.items.find(item => item.id === history.position?.analyzer)?.id ?? directory.items[0]?.id ?? null;
+        if (history.position && history.position.analyzer !== analyzerId) {
+          setCursorStack([undefined]);
+          setPageIndex(0);
+          history.forget();
+        }
       } else {
         setAnalyzers([]);
       }
@@ -282,7 +330,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
       setError(failureCode(failure));
     }).finally(() => { if (!signal.aborted) setAnalyzersLoading(false); });
     return () => request.abort();
-  }, [client, reloadRevision]);
+  }, [client, history, reloadRevision]);
 
   useEffect(() => {
     if (!analyzer || !canListFindings) return;
@@ -325,7 +373,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
     setError(null);
     setReadProblem(null);
     setFilter(value as AccessFindingStatusFilter);
-    setCursorStack([undefined]);
+    pager.reset(); setCursorStack([undefined]);
     setPageIndex(0);
     setSelectedReference(null);
     setSelected(null);
@@ -366,7 +414,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
       setAnalyzerAccess(latest);
       setAnalyzerAuthorityClient(client);
       setAnalyzers([latest.analyzer]);
-      setCursorStack([undefined]); setPageIndex(0); setFindings(null);
+      pager.reset(); setCursorStack([undefined]); setPageIndex(0); setFindings(null);
       setFindingsLoading(findActionCapability(latest.capabilities, "iam.access-finding.list", "ACCESS_ANALYZER", latest.analyzer.id)?.available === true);
       return;
     }
@@ -439,7 +487,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
         setAnalyzerAccess(latest); setAnalyzerAuthorityClient(client); setAnalyzers([latest.analyzer]);
         setReadProblem(null); setError(null);
         if (intent.operation === "update") {
-          setCursorStack([undefined]); setPageIndex(0); setFindings(null);
+          pager.reset(); setCursorStack([undefined]); setPageIndex(0); setFindings(null);
         }
         setFindingsLoading(findActionCapability(latest.capabilities, "iam.access-finding.list", "ACCESS_ANALYZER", latest.analyzer.id)?.available === true);
       } else {
@@ -483,7 +531,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
 
   const openKnownAnalyzer = async () => {
     const analyzerId = knownAnalyzerId.trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(analyzerId)) return;
+    if (!validLookupId(analyzerId)) return;
     setAnalyzersLoading(true); setError(null); setReadProblem(null); setFindings(null);
     try {
       const access = await client.readAnalyzer(analyzerId, pageReads.current?.signal);
@@ -500,7 +548,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
   const openKnownFinding = () => {
     const analyzerId = knownFindingAnalyzerId.trim();
     const findingId = knownFindingId.trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(analyzerId) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(findingId)) return;
+    if (!validLookupId(analyzerId) || !validLookupId(findingId)) return;
     setSelectedReference({ analyzerId, findingId, targetId: findingId });
     setSelected(null); setFindingAuthorityClient(null); setSelectedLoading(true); setDetailError(null); setDetailProblem(null); setNotice(null);
   };
@@ -538,7 +586,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
       ? <Alert status="warning">{t("live.foreignMutation", { id: blockedIntent.requestId })}</Alert>
       : null;
 
-  if (selectedReference) return <WorkspaceDetail title={t("live.findingTitle", { id: selectedFinding?.target.id ?? selectedReference.targetId })} information={{ title: t("findingInformation"), content: <Card.Facts>
+  if (selectedReference) return <WorkspaceDetail variant="plain" title={t("live.findingTitle", { id: selectedFinding?.target.id ?? selectedReference.targetId })} information={{ title: t("findingInformation"), content: <Card.Facts>
           <div><dt>{t("unused.findingId")}</dt><dd><Table.Identifier value={selectedReference.findingId} /></dd></div>
           <div><dt>{t("unused.analyzerId")}</dt><dd><Table.Identifier value={selectedReference.analyzerId} /></dd></div>
           {selectedFinding && <>
@@ -557,11 +605,11 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
     }}>{t("live.retry")}</Button> : null}</div></Alert> : null}
     {notice ? <Alert status="success">{t(`live.notices.${notice}`)}</Alert> : null}
 
-    {selectedLoading ? <Card><TableSkeleton header={false} label={t("live.loadingFindingDetail")} rows={5} /></Card> : null}
-    {!selectedLoading && selectedFinding ? <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{selectedFinding.target.id}</Typography.Title><Typography.Text tone="muted">{selectedFinding.id}</Typography.Text></div><Badge status={findingBadge[selectedFinding.status]}>{t(`unused.lifecycle.${selectedFinding.status}`)}</Badge></Card.Header>
+    {selectedLoading ? <Card variant="plain" className={styles.reportSection}><Card.Loading label={t("live.loadingFindingDetail")} rows={5} /></Card> : null}
+    {!selectedLoading && selectedFinding ? <Card variant="plain" className={styles.reportSection}>
+      <Card.Header description={selectedFinding.id} actions={<Badge status={findingBadge[selectedFinding.status]}>{t(`unused.lifecycle.${selectedFinding.status}`)}</Badge>}><Typography.Title as="h2" level={3}>{selectedFinding.target.id}</Typography.Title></Card.Header>
       <Card.Body className={styles.detail}>
-        <dl className={styles.facts}>
+        <Card.Facts layout="columns">
           <div><dt>{t("unused.findingType")}</dt><dd>{t(`unused.types.${findingTypeKey(selectedFinding.type)}`)}</dd></div>
           <div><dt>{t("unused.status")}</dt><dd>{t(`unused.lifecycle.${selectedFinding.status}`)}</dd></div>
           <div><dt>{t("live.windowStartedAt")}</dt><dd><WorkspaceTime value={selectedFinding.windowStartedAt} /></dd></div>
@@ -569,7 +617,7 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
           <div><dt>{t("live.lastActivityAt")}</dt><dd>{selectedFinding.lastActivityAt ? <WorkspaceTime value={selectedFinding.lastActivityAt} /> : t("live.noActivity")}</dd></div>
           {selectedFinding.resolvedAt ? <div><dt>{t("live.resolvedAt")}</dt><dd><WorkspaceTime value={selectedFinding.resolvedAt} /></dd></div> : null}
           {selectedFinding.resolutionReason ? <div><dt>{t("live.resolutionReason")}</dt><dd>{t(`live.resolutionReasons.${selectedFinding.resolutionReason}`)}</dd></div> : null}
-        </dl>
+        </Card.Facts>
         <AccessFindingRecoveryBoundary evidence={selectedFinding} source="live" />
         <Alert status="warning">{selectedFinding.resolutionReason === "AUTOMATIC_DISPOSITION" ? t("live.automaticDispositionEvidence") : t("unused.noAutomaticAction")}</Alert>
       </Card.Body>
@@ -580,74 +628,58 @@ function LiveAccessAnalysisGeneration({ authorizationPending = false, blockedInt
     </Card> : null}
   </WorkspaceDetail>;
 
-  return <div className={styles.detailWorkspace}>
+  return <div className={styles.reportSections}>
     <ContentPage.Heading title={t("title")} scrollKey={`access-analysis-live:${client.accountId}`} />
     <HelpDisclosure label={t("findingsHelp")}>{t("live.connectedBoundary")}</HelpDisclosure>
-    {!client.canList ? <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{t("live.knownAnalyzerTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.knownAnalyzerHint")}</Typography.Text></div></Card.Header>
-      <Card.Body><FormField id="known-access-analyzer-id" label={t("live.knownAnalyzerLabel")} hint={t("live.knownAnalyzerHint")}>
-        <Input id="known-access-analyzer-id" autoComplete="off" maxLength={128} value={knownAnalyzerId} onChange={(event) => setKnownAnalyzerId(event.target.value)} />
-      </FormField></Card.Body>
-      <Card.Footer><Button disabled={analyzersLoading || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(knownAnalyzerId.trim())} onClick={() => void openKnownAnalyzer()}>{t("live.openKnownAnalyzer")}</Button></Card.Footer>
-    </Card> : null}
-    <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{t("live.knownFindingTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.knownFindingHint")}</Typography.Text></div></Card.Header>
-      <Card.Body><div className={styles.settingsGrid}>
-        <FormField id="known-access-finding-analyzer-id" label={t("unused.analyzerId")} hint={t("live.knownFindingAnalyzerHint")}>
-          <Input id="known-access-finding-analyzer-id" autoComplete="off" maxLength={128} value={knownFindingAnalyzerId} onChange={(event) => setKnownFindingAnalyzerId(event.target.value)} />
-        </FormField>
-        <FormField id="known-access-finding-id" label={t("unused.findingId")} hint={t("live.knownFindingIdHint")}>
-          <Input id="known-access-finding-id" autoComplete="off" maxLength={128} value={knownFindingId} onChange={(event) => setKnownFindingId(event.target.value)} />
-        </FormField>
-      </div></Card.Body>
-      <Card.Footer><Button disabled={authorizationPending || selectedLoading ||
-        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(knownFindingAnalyzerId.trim()) ||
-        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(knownFindingId.trim())} onClick={openKnownFinding}>{t("live.openKnownFinding")}</Button></Card.Footer>
-    </Card>
+    <KnownAccessLookups canList={client.canList} analyzer={{
+      id: knownAnalyzerId, setId: setKnownAnalyzerId, pending: analyzersLoading, open: openKnownAnalyzer
+    }} finding={{
+      analyzerId: knownFindingAnalyzerId, setAnalyzerId: setKnownFindingAnalyzerId, id: knownFindingId,
+      setId: setKnownFindingId, pending: authorizationPending || selectedLoading, open: openKnownFinding
+    }} />
     {mutationBoundary}
     {error && analyzers !== null && presentedFindings !== null ? <Alert status="danger"><strong>{t(`live.errors.${error}`)}</strong></Alert> : null}
     {notice ? <Alert status="success">{t(`live.notices.${notice}`)}</Alert> : null}
     <Tabs.Root value={section} onValueChange={(value) => setSection(value as typeof section)}>
-      <Tabs.List aria-label={t("sections")} className={styles.accessAnalysisTabs}>
+      <Tabs.List variant="underline" aria-label={t("sections")} className={styles.accessAnalysisTabs}>
         <Tabs.Trigger value="coverage">{t("live.tabs.coverage")}</Tabs.Trigger>
         <Tabs.Trigger value="unused">{t("tabs.unused")}</Tabs.Trigger>
         <Tabs.Trigger value="rule">{t("tabs.rule")}</Tabs.Trigger>
       </Tabs.List>
       <AccountReadBoundary
         status={analyzersLoading ? "loading" : analyzers === null ? readStatus(error) : !analyzer ? "empty" : "ready"}
-        loading={<Tabs.Content value={section}>{section === "unused" ? <AccessFindingDirectoryLoadingCard /> : <Card><TableSkeleton header label={t("live.loading")} rows={4} /></Card>}</Tabs.Content>}
+        loading={<Tabs.Content value={section}>{section === "unused" ? <AccessFindingDirectoryLoadingCard /> : <Card variant="plain" className={styles.reportSection}><TableSkeleton header label={t("live.loading")} rows={4} /></Card>}</Tabs.Content>}
         empty={{ title: t(client.canList ? "live.noAnalyzerTitle" : "live.listDeniedTitle"), description: t(client.canList ? "live.noAnalyzerHint" : "live.listDeniedHint"), action: client.canCreate ? <Button disabled={writeBlocked} onClick={() => void createAnalyzer()}>{t("live.createAnalyzer")}</Button> : undefined }}
         failure={{ title: t("live.loadFailedTitle"), description: t(`live.errors.${error ?? "unavailable"}`) }}
         onRetry={knownAnalyzerId.trim() ? () => void openKnownAnalyzer() : client.canList ? reload : undefined} problem={readProblem}>
       {analyzer ? <>
-        <Tabs.Content className={styles.stack} value="coverage">
+        <Tabs.Content className={styles.reportSections} value="coverage">
           <AccountReadBoundary status={presentedFindingsLoading ? "loading" : presentedFindings ? "ready" : readStatus(findingsReadFailure)}
-            loading={<Card><TableSkeleton header label={t("live.loadingCoverage")} rows={6} /></Card>}
+            loading={<Card variant="plain" className={styles.reportSection}><TableSkeleton header label={t("live.loadingCoverage")} rows={6} /></Card>}
             failure={{ title: t("live.loadFailedTitle"), description: t(`live.errors.${findingsReadFailure}`) }} onRetry={reload} problem={readProblem}>
-          {presentedFindings ? <Card>
-            <Card.Header><div><Typography.Title as="h2" level={3}>{t("external.coverageTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.coverageHint")}</Typography.Text></div><Badge status="info"><WorkspaceTime value={presentedFindings.observedAt} /></Badge></Card.Header>
-            <Card.Body className={styles.securityReportBody}><dl className={styles.activityEvidence}>{presentedFindings.coverage.map((entry) => <div key={entry.source}><dt>{t(`external.coverage.${entry.source}.title`)}</dt><dd><Badge status={coverageBadge[entry.state]}>{t(`external.coverageStates.${entry.state}`)}</Badge><span>{entry.reason ? t(`external.coverageReasons.${entry.reason}`) : t("live.coverageComplete")}</span>{entry.observedFrom && entry.observedThrough ? <small><WorkspaceTime value={entry.observedFrom} /> – <WorkspaceTime value={entry.observedThrough} /></small> : null}</dd></div>)}</dl></Card.Body>
+          {presentedFindings ? <Card variant="plain" className={styles.reportSection}>
+            <Card.Header description={t("live.coverageHint")} actions={<Badge status="info"><WorkspaceTime value={presentedFindings.observedAt} /></Badge>}><Typography.Title as="h2" level={3}>{t("external.coverageTitle")}</Typography.Title></Card.Header>
+            <Card.Body className={styles.securityReportBody}><dl className={styles.coverageRows} aria-label={t("external.coverageTitle")}>{presentedFindings.coverage.map((entry) => <div key={entry.source}><dt>{t(`external.coverage.${entry.source}.title`)}</dt><dd><Badge status={coverageBadge[entry.state]}>{t(`external.coverageStates.${entry.state}`)}</Badge><div><span>{entry.reason ? t(`external.coverageReasons.${entry.reason}`) : t("live.coverageComplete")}</span>{entry.reason && <code>{entry.reason}</code>}</div>{entry.observedFrom && entry.observedThrough ? <small><WorkspaceTime value={entry.observedFrom} /> – <WorkspaceTime value={entry.observedThrough} /></small> : null}</dd></div>)}</dl></Card.Body>
           </Card> : null}
           </AccountReadBoundary>
           {presentedFindings ? <AccessRecoveryGapBoundary coverage={presentedFindings.coverage} /> : null}
         </Tabs.Content>
-        <Tabs.Content className={styles.stack} value="unused">
-          <Card>
-            <Card.Header><div><Typography.Title as="h2" level={3}>{t("live.findingsTitle")}</Typography.Title><Typography.Text tone="muted">{t("live.findingsHint")}</Typography.Text></div><FormField id="live-access-finding-status" label={t("unused.status")}><Select id="live-access-finding-status" disabled={presentedFindingsLoading} value={filter} onValueChange={changeFilter} options={(['ALL', 'ACTIVE', 'ARCHIVED', 'RESOLVED'] as const).map((value) => ({ value, label: t(`live.filters.${value}`) }))} /></FormField></Card.Header>
+        <Tabs.Content className={styles.reportSections} value="unused">
+          <Card variant="plain" className={styles.reportSection}>
+            <Card.Header description={t("live.findingsHint")} actions={<FormField id="live-access-finding-status" label={t("unused.status")}><Select id="live-access-finding-status" disabled={presentedFindingsLoading} value={filter} onValueChange={changeFilter} options={(['ALL', 'ACTIVE', 'ARCHIVED', 'RESOLVED'] as const).map((value) => ({ value, label: t(`live.filters.${value}`) }))} /></FormField>}><Typography.Title as="h2" level={3}>{t("live.findingsTitle")}</Typography.Title></Card.Header>
             <AccountReadBoundary status={presentedFindingsLoading ? "loading" : presentedFindings ? "ready" : readStatus(findingsReadFailure)}
               loading={<AccessFindingDirectoryTable loading />}
               failure={{ title: t("live.loadFailedTitle"), description: t(`live.errors.${findingsReadFailure}`) }} onRetry={reload} problem={readProblem}>
-            {presentedFindings ? presentedFindings.items.length ? <AccessFindingDirectoryTable findings={presentedFindings.items} onOpen={(finding) => {
+            {presentedFindings ? <AccessFindingDirectoryTable findings={pagination.rows} onOpen={(finding) => {
               setSelectedReference({ analyzerId: finding.analyzerId, findingId: finding.id, targetId: finding.target.id });
               setSelected(null); setSelectedLoading(true); setDetailError(null); setNotice(null);
-            }} /> : <EmptyState title={t("live.noFindingsTitle")} description={t("live.noFindingsHint")} /> : null}
+            }} /> : null}
             </AccountReadBoundary>
-            <Table.Footer note={t("live.cursorBoundary")}><TablePagination mode="cursor" disabled={presentedFindingsLoading} summary={t("live.page", { page: pageIndex + 1 })}
-              previous={{ label: t("live.previous"), disabled: pageIndex === 0, onClick: () => { setFindingsLoading(true); setError(null); setPageIndex((current) => Math.max(0, current - 1)); } }}
-              next={{ label: t("live.next"), disabled: !presentedFindings?.nextAfter, onClick: () => { if (!presentedFindings?.nextAfter) return; setFindingsLoading(true); setError(null); setCursorStack((current) => [...current.slice(0, pageIndex + 1), presentedFindings.nextAfter ?? undefined]); setPageIndex((current) => current + 1); } }} /></Table.Footer>
+            <Table.Footer note={t("live.cursorBoundary")}><TablePagination {...pagination.controls} disabled={presentedFindingsLoading || !presentedFindings}
+              labels={{ summary: t("live.page", { page: pagination.page }), pageSize: pageSizeLabel, previous: t("live.previous"), next: t("live.next") }} /></Table.Footer>
           </Card>
         </Tabs.Content>
-        <Tabs.Content className={styles.stack} value="rule">
+        <Tabs.Content className={styles.reportSections} value="rule">
           <LiveAnalyzerRule analyzer={analyzer} busy={writeBlocked || !canUpdateAnalyzer} onSave={updateAnalyzer} />
           <LiveDispositionRule analyzer={analyzer} busy={writeBlocked || !canSetDisposition} onSave={setDisposition} />
         </Tabs.Content>
@@ -669,14 +701,14 @@ function LiveAnalyzerRule({ analyzer, busy, onSave }: {
   const value = Number(days);
   const invalid = !/^\d+$/.test(days) || !Number.isInteger(value) || value < 1 || value > 365;
   const unchanged = value === analyzer.unusedAccessAgeDays && status === analyzer.status;
-  return <Card>
-    <Card.Header><div><Typography.Title as="h2" level={3}>{t("rule.title")}</Typography.Title><Typography.Text tone="muted">{t("live.ruleHint")}</Typography.Text></div><Badge status={analyzer.status === "ACTIVE" ? "success" : "neutral"}>{t(`rule.statuses.${analyzer.status}`)}</Badge></Card.Header>
+  return <Card variant="plain" className={styles.reportSection}>
+    <Card.Header description={t("live.ruleHint")} actions={<Badge status={analyzer.status === "ACTIVE" ? "success" : "neutral"}>{t(`rule.statuses.${analyzer.status}`)}</Badge>}><Typography.Title as="h2" level={3}>{t("rule.title")}</Typography.Title></Card.Header>
     <Card.Body className={styles.detail}>
-      <dl className={styles.facts}>
+      <Card.Facts layout="columns">
         <div><dt>{t("rule.account")}</dt><dd><code>{analyzer.accountId}</code></dd></div>
         <div><dt>{t("rule.analyzerId")}</dt><dd><code>{analyzer.id}</code></dd></div>
         <div><dt>{t("rule.resourceVersion")}</dt><dd>{analyzer.resourceVersion}</dd></div>
-      </dl>
+      </Card.Facts>
       <FormField id={`${id}-days`} label={t("rule.window")} hint={t("rule.windowHint")} error={invalid ? t("rule.windowInvalid") : undefined}><Input id={`${id}-days`} disabled={busy} type="number" min={1} max={365} step={1} value={days} onChange={(event) => setDays(event.target.value)} /></FormField>
       <RadioGroup disabled={busy} label={t("rule.status")} value={status} onValueChange={(next) => setStatus(next as AccessAnalyzer["status"])} options={(['ACTIVE', 'DISABLED'] as const).map((next) => ({ value: next, label: t(`rule.statuses.${next}`) }))} />
       <Alert status="warning">{t("live.noAutomaticRemediation")}</Alert>
@@ -708,8 +740,8 @@ function LiveDispositionRule({ analyzer, busy, onSave }: {
     await onSave(nextDisposition);
   };
 
-  if (step === "edit") return <Card>
-    <Card.Header><div><Typography.Title as="h2" level={3}>{t("editTitle")}</Typography.Title><Typography.Text tone="muted">{t("configurationHint")}</Typography.Text></div><Badge status="info">{t("live")}</Badge></Card.Header>
+  if (step === "edit") return <Card variant="plain" className={styles.reportSection}>
+    <Card.Header description={t("configurationHint")} actions={<Badge status="info">{t("live")}</Badge>}><Typography.Title as="h2" level={3}>{t("editTitle")}</Typography.Title></Card.Header>
     <Card.Body className={styles.detail}>
       <Alert status="info">{t("liveWorkflowBoundary")}</Alert>
       <RadioGroup disabled={busy} label={t("mode")} value={mode} onValueChange={(value) => setMode(value as AccessDispositionRule["mode"])} options={(["REVIEW_ONLY", "DISABLE_UNUSED_ACCESS_KEYS"] as const).map((value) => ({ value, label: t(`modes.${value}`) }))} />
@@ -720,10 +752,10 @@ function LiveDispositionRule({ analyzer, busy, onSave }: {
     <Card.Footer><div className={styles.actions}><Button disabled={busy || invalidDelay || unchanged} onClick={() => setStep("review")}>{t("review")}</Button><Button variant="secondary" disabled={busy} onClick={() => setStep("summary")}>{t("cancel")}</Button></div></Card.Footer>
   </Card>;
 
-  if (step === "review") return <Card>
-    <Card.Header><div><Typography.Title as="h2" level={3}>{t("reviewTitle")}</Typography.Title><Typography.Text tone="muted">{t("reviewHint")}</Typography.Text></div><Badge status="warning">{t("liveWriteReview")}</Badge></Card.Header>
+  if (step === "review") return <Card variant="plain" className={styles.reportSection}>
+    <Card.Header description={t("reviewHint")} actions={<Badge status="warning">{t("liveWriteReview")}</Badge>}><Typography.Title as="h2" level={3}>{t("reviewTitle")}</Typography.Title></Card.Header>
     <Card.Body className={styles.detail}>
-      <dl className={styles.facts}>
+      <Card.Facts layout="columns">
         <div><dt>{t("account")}</dt><dd><code>{analyzer.accountId}</code></dd></div>
         <div><dt>{t("analyzerId")}</dt><dd><code>{analyzer.id}</code></dd></div>
         <div><dt>{t("nextResourceVersion")}</dt><dd>{analyzer.resourceVersion + 1}</dd></div>
@@ -732,23 +764,23 @@ function LiveDispositionRule({ analyzer, busy, onSave }: {
         <div><dt>{t("effect")}</dt><dd className={styles.dispositionFact}>{automatic ? <><code>DISABLE_ACCESS_KEY</code><small>{t("disableMeaning")}</small></> : t("noWriteEffect")}</dd></div>
         <div><dt>{t("delay")}</dt><dd>{automatic ? t("days", { count: delayDays }) : t("notApplicable")}</dd></div>
         <div><dt>{t("permission")}</dt><dd><code>iam.access-analyzer.set-disposition</code></dd></div>
-      </dl>
+      </Card.Facts>
       <Alert status="warning">{t("reviewBoundary")}</Alert>
       <Alert status="info">{t("safeguardsBoundary")}</Alert>
     </Card.Body>
     <Card.Footer><div className={styles.actions}><Button disabled={busy} onClick={() => void save()}>{t("applyLive")}</Button><Button variant="secondary" disabled={busy} onClick={() => setStep("edit")}>{t("backToEdit")}</Button></div></Card.Footer>
   </Card>;
 
-  return <Card>
-    <Card.Header><div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title><Typography.Text tone="muted">{t("liveHint")}</Typography.Text></div><Badge status={analyzer.disposition.mode === "REVIEW_ONLY" ? "neutral" : "warning"}>{t(`modes.${analyzer.disposition.mode}`)}</Badge></Card.Header>
+  return <Card variant="plain" className={styles.reportSection}>
+    <Card.Header description={t("liveHint")} actions={<Badge status={analyzer.disposition.mode === "REVIEW_ONLY" ? "neutral" : "warning"}>{t(`modes.${analyzer.disposition.mode}`)}</Badge>}><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title></Card.Header>
     <Card.Body className={styles.detail}>
-      <dl className={styles.facts}>
+      <Card.Facts layout="columns">
         <div><dt>{t("mode")}</dt><dd><code>{analyzer.disposition.mode}</code></dd></div>
         <div><dt>{t("eligibleFinding")}</dt><dd><code>UNUSED_ACCESS_KEY</code></dd></div>
         <div><dt>{t("effect")}</dt><dd>{analyzer.disposition.mode === "DISABLE_UNUSED_ACCESS_KEYS" ? <code>DISABLE_ACCESS_KEY</code> : t("noWriteEffect")}</dd></div>
         <div><dt>{t("delay")}</dt><dd>{analyzer.disposition.mode === "DISABLE_UNUSED_ACCESS_KEYS" ? t("days", { count: analyzer.disposition.findingDelayDays }) : t("notApplicable")}</dd></div>
         <div><dt>{t("permission")}</dt><dd><code>iam.access-analyzer.set-disposition</code></dd></div>
-      </dl>
+      </Card.Facts>
       <Alert status="warning">{t("summaryBoundary")}</Alert>
     </Card.Body>
     <Card.Footer><Button variant="secondary" disabled={busy} onClick={() => setStep("edit")}>{t("editLive")}</Button></Card.Footer>

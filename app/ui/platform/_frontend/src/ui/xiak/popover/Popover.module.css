@@ -1,0 +1,29 @@
+@layer base, xiak, features;
+
+@layer xiak {
+.surface {
+  z-index: var(--xiak-z-popover);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-control);
+  background: var(--xiak-color-bg-popover);
+  color: var(--xiak-color-text-base);
+  box-shadow: var(--xiak-shadow-elevated);
+}
+
+/* A tap outside a command menu must not also activate the row underneath.
+   Keep the global header above this transparent target for direct switching. */
+.touchDismiss { display: none; }
+@media (max-width: 60rem), (pointer: coarse) {
+  .touchDismiss { display: block; position: fixed; inset: 0; z-index: var(--xiak-z-overlay); }
+}
+
+/* No exit animation. Remove hit targets before the next press. */
+@media (prefers-reduced-motion: no-preference) {
+  .surface { animation: appear var(--xiak-motion-fast) var(--xiak-ease-enter); }
+}
+@keyframes appear {
+  from { opacity: 0.82; transform: translateY(calc(-1 * var(--xiak-motion-offset))); }
+}
+}

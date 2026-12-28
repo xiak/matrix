@@ -172,7 +172,7 @@ function InlineFlow({ flow, owner, accountNetwork, keyValue, onChange, onClose, 
     if (await access.executeWorkspace({ kind: "delete-key", id: keyValue.id, resourceVersion: keyValue.resourceVersion, requestId: flow.requestId })) onClose();
   };
 
-  return <Card>
+  return <Card variant="plain">
     <Card.Header className={styles.flowHeader}><div><h2 className={styles.focusHeading} ref={heading} tabIndex={-1}>{title}</h2><Typography.Text tone="muted">{t("keyInlineWorkflow")}</Typography.Text></div><Badge status="neutral">MOCK</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
       {flow.kind === "create" ? <>
@@ -249,7 +249,7 @@ function InlineFlow({ flow, owner, accountNetwork, keyValue, onChange, onClose, 
 
 export function RotationGuide() {
   const t = useTranslations("IamWorkspace");
-  return <Card>
+  return <Card variant="plain" className={styles.rotation}>
     <Card.Header><div className={styles.cardHeading}><RotateCw aria-hidden="true" /><div><Typography.Title as="h2" level={3}>{t("keyRotationTitle")}</Typography.Title><Typography.Text tone="muted">{t("keyRotationHint")}</Typography.Text></div></div></Card.Header>
     <Card.Body><ol className={styles.rotationSteps}>{(["create", "migrate", "verify", "retire"] as const).map((step, index) => <li key={step}><span>{index + 1}</span><div><strong>{t(`keyRotation.${step}.title`)}</strong><small>{t(`keyRotation.${step}.hint`)}</small></div></li>)}</ol></Card.Body>
   </Card>;
@@ -281,14 +281,14 @@ function ProgrammaticRequestBoundaryPreview({ actions }: { actions: readonly str
       <section className={styles.requestBoundary} key={entry.key}>
         <header><div><strong>{t(`keyRequestPreviewKinds.${entry.kind}.scope`, { count: entry.actions.length })}</strong><small>{t("keyRequestPreviewSource", { source: entry.fixedSource })}</small></div><Badge status="neutral">{entry.product} · r{entry.profileRevision}</Badge></header>
         <div className={styles.requestActions}>{entry.actions.map((action) => <code key={action}>{action}</code>)}</div>
-        <Table aria-label={t("keyRequestPreviewTable")} className={styles.requestOutcomeTable} mobileLayout="stack">
-          <thead><tr><th scope="col">HTTP</th><th scope="col">{t("keyRequestPreviewCode")}</th><th scope="col">{t("keyRequestPreviewMeaning")}</th><th scope="col">Nonce</th></tr></thead>
-          <tbody>{entry.outcomes.map((outcome) => <tr key={`${entry.product}:${entry.profileRevision}:${outcome.http}`}>
+        <Table compact={["value", "summary", "main", "detail"]} aria-label={t("keyRequestPreviewTable")} className={styles.requestOutcomeTable} mobileLayout="stack">
+          <thead><Table.Row header><th scope="col">HTTP</th><th scope="col">{t("keyRequestPreviewCode")}</th><th scope="col">{t("keyRequestPreviewMeaning")}</th><th scope="col">Nonce</th></Table.Row></thead>
+          <tbody>{entry.outcomes.map((outcome) => <Table.Row key={`${entry.product}:${entry.profileRevision}:${outcome.http}`}>
             <td data-label="HTTP"><code>{outcome.http}</code></td>
             <td data-label={t("keyRequestPreviewCode")}><code>{outcome.code}</code></td>
             <td data-label={t("keyRequestPreviewMeaning")}>{t(`keyRequestPreviewOutcomes.${outcome.meaning}`)}</td>
             <td data-label="Nonce">{t(`keyRequestPreviewNonce.${outcome.nonce}`)}</td>
-          </tr>)}</tbody>
+          </Table.Row>)}</tbody>
         </Table>
         <p className={styles.note}>{t(`keyRequestPreviewKinds.${entry.kind}.successBoundary`)}</p>
       </section>
@@ -364,12 +364,12 @@ export function ProgrammaticAccessGuide({ owner, client, onInspectPermissions }:
       {status === "ready" && accepted.length === 0 ? <Alert status="warning">{t("keyProgrammaticNone")}</Alert> : null}
       {status === "ready" && accepted.length > 0 ? <>
         <Alert status="warning">{t("keyProgrammaticNotGrant")}</Alert>
-        <Table aria-label={t("keyProgrammaticTitle")} mobileLayout="stack" className={styles.programmaticTable}>
-          <thead><tr><th scope="col">{t("keyProgrammaticProduct")}</th><th scope="col">Action</th></tr></thead>
-          <tbody>{visible.map((entry) => <tr key={`${entry.product}:${entry.revision}:${entry.action}`}>
+        <Table compact={["main", "value"]} aria-label={t("keyProgrammaticTitle")} mobileLayout="stack" className={styles.programmaticTable}>
+          <thead><Table.Row header><th scope="col">{t("keyProgrammaticProduct")}</th><th scope="col">Action</th></Table.Row></thead>
+          <tbody>{visible.map((entry) => <Table.Row key={`${entry.product}:${entry.revision}:${entry.action}`}>
             <td data-label={t("keyProgrammaticProduct")}><strong>{entry.product}</strong><small>{t("keyProgrammaticRevision", { revision: entry.revision })}</small></td>
             <td data-label="Action"><code>{entry.action}</code></td>
-          </tr>)}</tbody>
+          </Table.Row>)}</tbody>
         </Table>
         <Table.Footer note={t("keyProgrammaticCount", { count: accepted.length })}><TablePagination page={currentPage} pages={pages} pageSize={pageSize}
           onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
@@ -429,7 +429,6 @@ export function AccessCredentials({ workspace, scene, embedded = false, onInspec
 
   if (!owner) return <section className={styles.root}>
     <ContentPage.Heading title={t("keys")} scrollKey="access-key-user-directory" />
-    <HelpDisclosure label={t("accessKeyHelp")}>{t("keyBoundary")}</HelpDisclosure>
     <AccessKeyOwnerDirectory scene={scene} busy={access.busy} loading={access.loading} onOpen={openOwner} onReadPage={access.usersPage} />
     <RotationGuide />
   </section>;
@@ -467,9 +466,10 @@ export function AccessCredentials({ workspace, scene, embedded = false, onInspec
     <HelpDisclosure label={t("keyProductsHelp")}>{t("keyProductBoundary")}</HelpDisclosure>
     {ownerDisabledReason && !activeFlow ? <Alert status="warning">{ownerDisabledReason}</Alert> : null}
     {activeFlow ? <InlineFlow flow={activeFlow} owner={owner} accountNetwork={workspace.settings.accessKeyNetwork} keyValue={flowKey} onChange={setFlow} onClose={closeFlow} onOpenKey={openKey} /> : <>
-      <Card>
+      <Card variant="plain">
         <Card.Header className={styles.directoryHeader}><div><Typography.Title as="h2" level={3}>{t("keyDirectory")}</Typography.Title><Typography.Text tone="muted">{t("keyDirectoryHint", { name: owner.loginName })}</Typography.Text></div><Badge status={ownerKeys.length >= 2 ? "warning" : "neutral"}>{t("keyQuota", { count: ownerKeys.length })}</Badge></Card.Header>
-        <Card.Body className={styles.tableBody}>{ownerKeys.length ? <Table aria-label={t("keys")} mobileLayout="stack"><thead><tr><th scope="col">{t("keyId")}</th><th scope="col">{t("keyCredentialState")}</th><th scope="col">{t("keyManagementState")}</th><th scope="col">{t("created")}</th><th scope="col">{network("securitySignals")}</th></tr></thead><tbody>{ownerKeys.map((key) => <tr key={key.id}><td data-label={t("keyId")}><Table.PrimaryAction onClick={() => setSelectedId(key.id)}>{key.id}</Table.PrimaryAction></td><td data-label={t("keyCredentialState")}><AccessKeyCredentialStateBadge value={key.credentialState} /></td><td data-label={t("keyManagementState")}><Badge status={key.credentialState === "RECOVERY_FENCED" ? "neutral" : key.status === "ENABLED" ? "success" : "neutral"}>{t(key.status === "ENABLED" ? "enabled" : "disabled")}</Badge></td><td data-label={t("created")}><WorkspaceTime value={key.createdAt} /></td><td data-label={network("securitySignals")}><AccessKeySecuritySignals account={{ status: "ready", value: workspace.settings.accessKeyNetwork }} keyValue={key} usage={key.usage} /></td></tr>)}</tbody></Table> : <div className={styles.emptyKeys}><KeyRound aria-hidden="true" /><strong>{t("keyEmpty")}</strong><span>{t("keyEmptyHint")}</span></div>}</Card.Body>
+        <Card.Body className={styles.tableBody}><Table compact={["main", "status", "detail", "detail", "detail"]} empty={!ownerKeys.length && <div className={styles.emptyKeys}><KeyRound aria-hidden="true" /><strong>{t("keyEmpty")}</strong><span>{t("keyEmptyHint")}</span></div>}
+          aria-label={t("keys")} mobileLayout="stack"><thead><Table.Row header><th scope="col">{t("keyId")}</th><th scope="col">{t("keyCredentialState")}</th><th scope="col">{t("keyManagementState")}</th><th scope="col">{t("created")}</th><th scope="col">{network("securitySignals")}</th></Table.Row></thead><tbody>{ownerKeys.map((key) => <Table.Row key={key.id}><td data-label={t("keyId")}><Table.PrimaryAction onClick={() => setSelectedId(key.id)}>{key.id}</Table.PrimaryAction></td><td data-label={t("keyCredentialState")}><AccessKeyCredentialStateBadge value={key.credentialState} /></td><td data-label={t("keyManagementState")}><Badge status={key.credentialState === "RECOVERY_FENCED" ? "neutral" : key.status === "ENABLED" ? "success" : "neutral"}>{t(key.status === "ENABLED" ? "enabled" : "disabled")}</Badge></td><td data-label={t("created")}><WorkspaceTime value={key.createdAt} /></td><td data-label={network("securitySignals")}><AccessKeySecuritySignals account={{ status: "ready", value: workspace.settings.accessKeyNetwork }} keyValue={key} usage={key.usage} /></td></Table.Row>)}</tbody></Table></Card.Body>
       </Card>
       <ProgrammaticAccessGuide client={access.authorizationProfiles} owner={owner} onInspectPermissions={onInspectPermissions} />
       <RotationGuide />

@@ -2,17 +2,17 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { useTheme } from "next-themes";
 import {
-  Building2, ChevronDown, ChevronRight, Boxes, Folder, FolderTree, ListTree, Maximize2, Minimize2, Minus, Moon, Network, Plus,
-  Scan, Search, Sun, Table2, UnfoldVertical, UserRoundMinus, UsersRound, Workflow
+  Building2, ChevronDown, ChevronRight, Boxes, Folder, FolderTree, ListTree, Maximize2, Minimize2, Minus, Network, Plus,
+  Scan, Search, Table2, UnfoldVertical, UserRoundMinus, UsersRound, Workflow
 } from "lucide-react";
-import { Button, SearchInput } from "@ui/xiak";
+import { Button, SearchInput, TreeSkeleton, ChartSkeleton } from "@ui/xiak";
 import { matchingDepartments, type departmentTree, type Member } from "../domain/enterprise";
 import styles from "./Organization.module.css";
 
 type Tree = ReturnType<typeof departmentTree>;
 type Props = {
+  loading?: boolean;
   company: string;
   tree: Tree;
   members: Member[];
@@ -214,9 +214,8 @@ function Chart({ plan, selected, counts, folded, select, toggle, expanded, toggl
     </div>
   </>;
 }
-export function OrganizationChart({ company, tree, members, counts, selected, onSelect, children, expanded, toggleTable, tableOnly, onTableOnly, outline, setOutline }: Props) {
+export function OrganizationChart({ loading = false, company, tree, members, counts, selected, onSelect, children, expanded, toggleTable, tableOnly, onTableOnly, outline, setOutline }: Props) {
   const t = useTranslations("Enterprise");
-  const { theme, setTheme } = useTheme();
   const [filter, setFilter] = useState("");
   const [folds, setFolds] = useState(new Set<string>());
   const [searchFolds, setSearchFolds] = useState(new Set<string>());
@@ -278,7 +277,7 @@ export function OrganizationChart({ company, tree, members, counts, selected, on
           onClick={() => show(key)}><Icon /></Button>)}
       <hr />
       <Button iconOnly variant="ghost" aria-label={t("findDept")} title={t("findDept")} onClick={focusSearch}><Search /></Button>
-      <Button iconOnly variant="ghost" aria-label={allLabel} title={allLabel} onClick={() => {
+      <Button iconOnly variant="ghost" aria-label={allLabel} title={allLabel} disabled={loading} onClick={() => {
         onTableOnly(false);
         if (collapsed.size) updateFolds(new Set());
         else {
@@ -287,9 +286,6 @@ export function OrganizationChart({ company, tree, members, counts, selected, on
           if (selected && plan.nodes.get(selected)?.parent) onSelect();
         }
       }}><UnfoldVertical /></Button>
-      <Button iconOnly variant="ghost" aria-label={t("dark")} title={t("dark")} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-        {theme === "dark" ? <Sun /> : <Moon />}
-      </Button>
     </nav>
     <div className={styles.split} ref={split} data-expanded={expanded} data-table={tableOnly}>
       <nav className={styles.board} id="console-product-navigation" aria-label={t("departments")} data-outline={outline} hidden={tableOnly}>
@@ -297,7 +293,7 @@ export function OrganizationChart({ company, tree, members, counts, selected, on
           <SearchInput aria-label={t("findDept")} placeholder={t("searchDept")} value={filter} ref={search}
             onChange={event => changeFilter(event.target.value)}
             onKeyDown={event => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing || !filter.trim()) return;
+              if (loading || event.key !== "Enter" || event.nativeEvent.isComposing || !filter.trim()) return;
               const term = filter.trim().toLowerCase();
               const match = Array.from(plan.nodes.values()).find(n => n.id && (n.id.toLowerCase().includes(term) || n.name.toLowerCase().includes(term)));
               if (match) {
@@ -313,7 +309,9 @@ export function OrganizationChart({ company, tree, members, counts, selected, on
             clearAction={filter ? { label: t("clearDept"), onClear: () => changeFilter("") } : undefined} />
           {!filter && <kbd>/</kbd>}
         </div>
-        {plan.noMatch ? <p role="status" className={styles.blank}>{t("noDeptMatch")}</p> : outline ?
+        {loading ? <div className={styles.pendingView}>
+          {outline ? <TreeSkeleton /> : <ChartSkeleton hierarchy />}
+        </div> : plan.noMatch ? <p role="status" className={styles.blank}>{t("noDeptMatch")}</p> : outline ?
           <div className={styles.outline}>
             {Array.from(plan.nodes.values()).map(node => {
               const expanded = !collapsed.has(node.id);

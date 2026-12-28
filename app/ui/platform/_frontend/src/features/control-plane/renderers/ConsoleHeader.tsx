@@ -4,7 +4,6 @@ import { ConsoleBrand, ConsoleHeaderBar } from "./ConsoleHeaderBar";
 import { memo, useMemo } from "react";
 import { useTranslations } from "next-intl";
 import { consoleRouteHref } from "../domain/selection";
-import { Progress } from "@ui/xiak";
 import type { ServiceDefinitionDirectory } from "../domain/serviceActivation";
 import type { ConsoleScene } from "../scenes/consoleScene";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
@@ -33,11 +32,6 @@ export type ConsoleHeaderProps = Readonly<{
   roleSessionActive?: boolean;
 }>;
 
-function HeaderProgress({ directoryPending }: { directoryPending: boolean }) {
-  const directory = useTranslations("ServiceDirectory");
-  return directoryPending ? <Progress className={styles.headerProgress} aria-label={directory("live.loading")} /> : null;
-}
-
 function HeaderNavigation({ open, onOpenChange, preview, readServiceDefinitions }: {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -47,13 +41,10 @@ function HeaderNavigation({ open, onOpenChange, preview, readServiceDefinitions 
   const { state } = useInstalledServices(open && !preview, "products");
   const devops = Array.isArray(state) && state.some((service) => service.id === "devops");
   const directory = useLiveServiceDefinitionDirectory(open && !preview, readServiceDefinitions);
-  return <>
-    <div className={styles.navigation}>
-      <ConsoleBrand inactive={open} />
-      <ProductLauncher onOpenChange={onOpenChange} open={open} live={preview ? undefined : { ...directory, devops }} />
-    </div>
-    <HeaderProgress directoryPending={directory.status === "checking"} />
-  </>;
+  return <div className={styles.navigation}>
+    <ConsoleBrand inactive={open} />
+    <ProductLauncher onOpenChange={onOpenChange} open={open} live={preview ? undefined : { ...directory, devops }} />
+  </div>;
 }
 
 export const ConsoleHeader = memo(function ConsoleHeader({ scene, readServiceDefinitions, scope, identity, onLogout, revoking, roleAccessHref, roleSessionActive }: ConsoleHeaderProps) {
@@ -69,18 +60,18 @@ export const ConsoleHeader = memo(function ConsoleHeader({ scene, readServiceDef
     ...(["messages", "resources", "operations"] as const).map((section) => ({ id: `page-${section}`, label: navigation(`items.${section}.label`), description: navigation(`items.${section}.hint`), href: consoleRouteHref({ section }), category: "page" as const, icon: "foundation" as const })),
     ...scene.search.map((item) => ({ ...item, description: `${resourceKinds(item.resourceKind)} · ${item.description}`, keywords: [...(item.keywords ?? []), resourceKinds(item.resourceKind)] }))
   ], [services, navigation, resourceKinds, scene.search]);
-  const catalogOpen = activePanel === "products";
+  const catalogOpen = activePanel === "catalog";
   const openPanel = (panel: HeaderPanel) => (open: boolean) => {
-    if (catalogOpen && panel !== "products") return;
+    if (catalogOpen && panel !== "catalog") return;
     onPanelChange(open ? panel : null);
   };
 
   return <ConsoleHeaderBar inactive={catalogOpen}
-    navigation={<HeaderNavigation onOpenChange={openPanel("products")} open={catalogOpen} preview={scene.preview} readServiceDefinitions={readServiceDefinitions} />}
+    navigation={<HeaderNavigation onOpenChange={openPanel("catalog")} open={catalogOpen} preview={scene.preview} readServiceDefinitions={readServiceDefinitions} />}
     utilities={<>{scene.preview && scene.scope ? <RegionSwitcher {...scope} onOpenChange={openPanel("region")} open={activePanel === "region"} scope={scene.scope} /> : null}
         {scene.preview ? <span className={styles.previewChip} title={t("previewHint")}><span aria-hidden="true" />MOCK<span className={styles.previewLabel}>{t("preview")}</span></span> : null}</>}
+    notifications={scene.preview ? <PreviewNotificationCenter activeOperationCount={scene.activeOperationCount} messages={scene.messages} onOpenChange={openPanel("notifications")} open={activePanel === "notifications"} /> : undefined}
     tools={<>
-          {scene.preview ? <PreviewNotificationCenter activeOperationCount={scene.activeOperationCount} messages={scene.messages} onOpenChange={openPanel("notifications")} open={activePanel === "notifications"} /> : null}
           <AccountMenu administration={administration.filter((item) => item.id !== "iam")} accessHref={roleSessionActive ? null : "/console/access/"} identity={identity} onLogout={onLogout} onOpenChange={openPanel("account")} open={activePanel === "account"} revoking={revoking} roleAccessHref={roleAccessHref} roleSessionActive={roleSessionActive} />
     </>}>
     {scene.preview ? <GlobalSearch inactive={catalogOpen} onChoose={(id) => { const service = services.find((item) => `service-${item.id}` === id); if (service) visitService(service.id); }} onOpenChange={openPanel("search")} open={activePanel === "search"} results={searchResults} /> : null}

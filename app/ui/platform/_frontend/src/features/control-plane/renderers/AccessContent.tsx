@@ -5,7 +5,7 @@ import { AccountAccessRenderer } from "@/features/auth/renderers/AccountAccessRe
 import { accountSettingsSection, type AccountAccessView } from "@/features/auth/domain/accounts";
 import type { AccountUserDetailTab } from "@/features/auth/renderers/AccountUserWorkspace";
 
-export function AccessContent({ pendingHref, view }: { pendingHref?: string | null; view: AccountAccessView }) {
+export function AccessContent({ pendingHref, view, prepareCreate }: { pendingHref?: string | null; view: AccountAccessView; prepareCreate?: boolean }) {
   const { navigate } = useConsoleNavigation();
   const currentParams = useSearchParams();
   const params = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams : currentParams;
@@ -16,7 +16,7 @@ export function AccessContent({ pendingHref, view }: { pendingHref?: string | nu
   const settingsSection = view === "settings" ? accountSettingsSection(params.get("section")) : undefined;
   const createAccount = view === "tenants" && params.get("action") === "create";
   const viewKey = view === "policies" ? view : [view, entityId, policyMethod, createAccount].join(":");
-  return <AccountAccessRenderer affiliation={id => <TenantAffiliation id={id} />} key={viewKey} view={view} createAccount={createAccount} entityId={entityId} policyMethod={policyMethod} settingsSection={settingsSection} userTab={userTab} onSettingsSectionChange={(section) => navigate(`/console/access/settings/?section=${section}`)} onNavigate={(next, id, method, nextUserTab) => {
+  return <AccountAccessRenderer affiliation={id => <TenantAffiliation id={id} />} key={viewKey} view={view} prepareCreate={prepareCreate && !entityId && !createAccount} createAccount={createAccount} entityId={entityId} policyMethod={policyMethod} settingsSection={settingsSection} userTab={userTab} onSettingsSectionChange={(section) => navigate(`/console/access/settings/?section=${section}`)} onNavigate={(next, id, method, nextUserTab) => {
     const query = new URLSearchParams();
     if (id) query.set("id", id);
     if (next === "create-policy" && method) query.set("method", method);

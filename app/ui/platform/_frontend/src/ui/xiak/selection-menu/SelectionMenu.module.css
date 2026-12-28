@@ -8,7 +8,7 @@
 .trigger:active:not(:disabled) { background: var(--xiak-color-bg-control-pressed); }
 .trigger:disabled { color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 .trigger:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.125rem; }
-.popup { z-index: var(--xiak-z-popover); min-width: 11.5rem; max-width: calc(100vw - 1.5rem); max-height: var(--radix-dropdown-menu-content-available-height); overflow-y: auto; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-control); padding: var(--xiak-spacing-narrow); background: var(--xiak-color-bg-panel); box-shadow: var(--xiak-shadow-elevated); }
+.popup { min-width: 11.5rem; max-width: calc(100vw - 1.5rem); max-height: var(--radix-dropdown-menu-content-available-height); padding: var(--xiak-spacing-narrow); }
 .label { padding: var(--xiak-spacing-tight) var(--xiak-spacing-default); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); }
 .item { position: relative; display: flex; min-height: var(--xiak-control-height-small); align-items: center; gap: var(--xiak-spacing-tight); border-radius: var(--xiak-radius-control); padding: var(--xiak-spacing-narrow) calc(var(--xiak-icon-size) + var(--xiak-control-padding-inline) * 2) var(--xiak-spacing-narrow) var(--xiak-control-padding-inline); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); color: var(--xiak-color-text-base); cursor: pointer; outline: none; user-select: none; }
 .item:is([data-highlighted], :focus):not([data-disabled]) { background: var(--xiak-color-bg-item-hover); color: var(--xiak-color-text-strong); }
@@ -33,16 +33,8 @@
 .item:is([data-state="checked"], [aria-selected="true"]):is([data-highlighted], :focus):not([data-disabled]) {
   background-color: var(--xiak-color-accent-haze-hover);
 }
-.popup {
-  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
-  overscroll-behavior: contain;
-}
-/* Radix keeps a menu and its outside-pointer handler mounted for exit
-   animations. Close immediately so Esc then click can reopen in one frame. */
 @media (prefers-reduced-motion: no-preference) {
-  .popup[data-state="open"] { animation: expand var(--xiak-motion-fast) var(--xiak-ease-enter); }
   .check > svg { animation: select var(--xiak-motion-fast) var(--xiak-ease-select); }
 }
-@keyframes expand { from { opacity: 0.82; transform: scale(0.985); } }
 @keyframes select { from { transform: scale(0.82); } }
 }

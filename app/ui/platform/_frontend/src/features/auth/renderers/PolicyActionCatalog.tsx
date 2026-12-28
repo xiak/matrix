@@ -58,7 +58,7 @@ export function PolicyActionCatalog({ actions, selected, service, onChange }: {
       <Badge status="info">{t("catalogCount", { count: actions.length })}</Badge>
     </header>
     <div className={styles.frame}>
-      <Table aria-label={tableLabel} className={styles.table}>
+      <Table mobileLayout="grid" aria-label={tableLabel} className={styles.table}>
         <thead><tr>
           <TableSelectionCell
             header
@@ -68,9 +68,9 @@ export function PolicyActionCatalog({ actions, selected, service, onChange }: {
             onChange={selectVisible}
           />
           <th scope="col">{t("actionColumn")}</th>
-          <th scope="col" data-catalog-secondary>{t("levelColumn")}</th>
-          <th scope="col" data-catalog-secondary>{t("resourceCapabilityColumn")}</th>
-          <th scope="col" data-catalog-secondary>{t("conditionsColumn")}</th>
+          <th scope="col" data-fold-at="compact">{t("levelColumn")}</th>
+          <th scope="col" data-fold-at="compact">{t("resourceCapabilityColumn")}</th>
+          <th scope="col" data-fold-at="compact">{t("conditionsColumn")}</th>
           <th scope="col" data-catalog-control>{t("definitionColumn")}</th>
         </tr></thead>
         <tbody>
@@ -91,14 +91,14 @@ export function PolicyActionCatalog({ actions, selected, service, onChange }: {
                   <strong>{t(`actionNames.${action.id}`)}</strong>
                   <code>{action.id}</code>
                   <small>{t(`actionDescriptions.${action.id}`)}</small>
-                  <span className={styles.mobileFacts}>
+                  <Table.Compact><span className={styles.mobileFacts}>
                     <Badge status={levelStatus[action.level]}>{t(`levels.${action.level}`)}</Badge>
                     <span>{action.granularity === "operation" ? t("operationScopeShort") : t("resourceScopeShort", { type: t(`types.${action.resourceType}`) })}</span>
-                  </span>
+                  </span></Table.Compact>
                 </td>
-                <td data-catalog-secondary><Badge status={levelStatus[action.level]}>{t(`levels.${action.level}`)}</Badge></td>
-                <td data-catalog-secondary>{action.granularity === "operation" ? p("operationGranularity") : p("resourceGranularity", { type: t(`types.${action.resourceType}`) })}</td>
-                <td data-catalog-secondary>{t("conditionCount", { count: action.conditions.length })}</td>
+                <td data-fold-at="compact"><Badge status={levelStatus[action.level]}>{t(`levels.${action.level}`)}</Badge></td>
+                <td data-fold-at="compact">{action.granularity === "operation" ? p("operationGranularity") : p("resourceGranularity", { type: t(`types.${action.resourceType}`) })}</td>
+                <td data-fold-at="compact">{t("conditionCount", { count: action.conditions.length })}</td>
                 <td data-catalog-control>
                   <Button
                     aria-controls={panelId}

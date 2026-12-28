@@ -1,9 +1,9 @@
 "use client";
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, FileCode2, LockKeyhole, ShieldCheck } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { Alert, HelpDisclosure, Badge, Button, Card, Steps, Table, TablePagination, Tabs } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, Steps, Table, TablePagination, Tabs, Wizard } from "@ui/xiak";
 import {
   authorizationResourceShapeKind,
   type AuthorizationProfileAction,
@@ -171,19 +171,19 @@ function ProfileChangeImpactReview({ current, candidate }: {
       <Badge status="warning">{t("synthetic")}</Badge>
     </div>
     <HelpDisclosure label={t("changesHelp")}>{t("boundary")}</HelpDisclosure>
-    <dl className={styles.changeReferences}>
+    <Card.Facts layout="summary" className={styles.changeReferences}>
       <div><dt>{t("current")}</dt><dd><code>{current.profile.product}@{current.profile.revision}</code><small><code>{current.contentDigest}</code></small></dd></div>
       <div><dt>{t("candidate")}</dt><dd><code>{candidate.profile.product}@{candidate.profile.revision}</code><small><code>{candidate.contentDigest}</code></small></dd></div>
-    </dl>
+    </Card.Facts>
     <div className={styles.changeSummary} aria-label={t("summaryLabel")}>
       <Badge status="warning">{t("summary.added", { count: comparison.added })}</Badge>
       <Badge status="info">{t("summary.removed", { count: comparison.removed })}</Badge>
       <Badge status="neutral">{t("summary.changed", { count: comparison.changed })}</Badge>
     </div>
     {comparison.changes.length ? <>
-      <Table aria-label={t("table")} mobileLayout="stack" className={styles.changeTable}>
-        <thead><tr><th scope="col">{t("columns.action")}</th><th scope="col">{t("columns.review")}</th><th scope="col">{t("columns.fields")}</th></tr></thead>
-        <tbody>{visible.map((change) => <tr key={change.id}>
+      <Table compact={["main", "value", "detail"]} aria-label={t("table")} mobileLayout="stack" className={styles.changeTable}>
+        <thead><Table.Row header><th scope="col">{t("columns.action")}</th><th scope="col">{t("columns.review")}</th><th scope="col">{t("columns.fields")}</th></Table.Row></thead>
+        <tbody>{visible.map((change) => <Table.Row key={change.id}>
           <td data-label={t("columns.action")}><Badge status={change.kind === "removed" ? "info" : "warning"}>{t(`kinds.${change.kind}`)}</Badge><code>{change.action}</code></td>
           <td data-label={t("columns.review")}><strong>{t(`reviews.${change.kind}`)}</strong><small>{t("reviewBoundary")}</small></td>
           <td data-label={t("columns.fields")}><ul className={styles.changeDetails}>{change.fields.map((field) => <li key={field}>
@@ -192,7 +192,7 @@ function ProfileChangeImpactReview({ current, candidate }: {
             <span aria-hidden="true">→</span>
             <code>{field === "callingService" ? change.afterCallingService : fieldValue(change.after, field, t("omitted"))}</code>
           </li>)}</ul></td>
-        </tr>)}</tbody>
+        </Table.Row>)}</tbody>
       </Table>
       <Table.Footer note={t("footer")}><TablePagination page={currentPage} pages={pages} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} labels={{ summary: catalog("page", { page: currentPage, pages }), pageSize: catalog("pageSize"), previous: catalog("previous"), next: catalog("next") }} /></Table.Footer>
     </> : <div className={styles.noChanges}><strong>{t("noChanges")}</strong><p>{t("noChangesHint")}</p></div>}
@@ -215,11 +215,11 @@ function ServiceTemplateCompatibilityReview({ entry }: { entry: AuthorizationPro
       <Badge status={review.compatible ? "success" : "warning"}>{t(review.compatible ? "compatible" : "mismatch")}</Badge>
     </div>
     <HelpDisclosure label={t("templateHelp")}>{t("boundary")}</HelpDisclosure>
-    <dl className={styles.templateReferences}>
+    <Card.Facts layout="summary" className={styles.templateReferences}>
       <div><dt>{t("profileReference")}</dt><dd><code>{entry.profile.product}@{entry.profile.revision}</code><small><code>{entry.contentDigest}</code></small></dd></div>
       <div><dt>{t("templateReference")}</dt><dd><code>{template.id}@v{template.version}</code><small><code>{template.contentDigest}</code></small></dd></div>
       <div><dt>{t("permissionCeiling")}</dt><dd><code>{template.spec.policyVersion.policyId}</code><small><code>{template.spec.policyVersion.versionId}</code></small></dd></div>
-    </dl>
+    </Card.Facts>
     <ul className={styles.templateChecks}>{review.checks.map((check, index) => <li key={`${check.id}:${check.action ?? index}`}>
       <span aria-hidden="true">{index + 1}</span>
       <div><strong>{t(`checks.${check.id}.title`)}</strong><p>{checkHint(check)}</p></div>
@@ -264,21 +264,18 @@ export function AuthorizationProfilePublishingPreview({ entry, candidate: suppli
   return <section aria-labelledby="authorization-profile-publishing-title" className={styles.root}>
     <div className={styles.heading}>
       <Button variant="ghost" size="small" onClick={onClose}><ArrowLeft aria-hidden="true" />{t("back")}</Button>
-      <div className={styles.headingCopy}>
-        <h2 id="authorization-profile-publishing-title" ref={heading} tabIndex={-1}>{t("title", { product: profile.product })}</h2>
-        <p>{t("subtitle")}</p>
-      </div>
-      <div className={styles.badges}><Badge status="warning">MOCK</Badge><Badge>{t("internal")}</Badge></div>
+      <h2 id="authorization-profile-publishing-title" ref={heading} tabIndex={-1}>{t("title", { product: profile.product })}</h2>
+      <Badge status="warning">MOCK</Badge>
     </div>
+    <p className={styles.boundary}>{t("boundary")}</p>
+    <Steps compactProgress label={t("progress")} items={steps} current={stage} onChange={setStage} />
 
-    <Alert status="warning">{t("boundary")}</Alert>
-    <div className={styles.steps}><Steps label={t("progress")} items={steps} current={stage} onChange={setStage} /></div>
-
-    {stage === 0 ? <Card className={styles.stageCard}>
-      <Card.Header className={styles.stageHeader}><span className={styles.stageIcon}><FileCode2 aria-hidden="true" /></span><div><span>{t("stageLabel", { current: 1, total: 3 })}</span><h3 ref={stageHeading} tabIndex={-1}>{t("declaration.title")}</h3></div></Card.Header>
-      <Card.Body className={styles.stageBody}>
-        <p className={styles.lead}>{t("declaration.lead")}</p>
-        <dl className={styles.facts}>
+    {stage === 0 ? <Card variant="plain">
+      <Card.Header description={t("declaration.lead")}>
+        <h3 ref={stageHeading} tabIndex={-1}>{t("declaration.title")}</h3>
+      </Card.Header>
+      <Card.Body stacked>
+        <Card.Facts layout="summary" className={styles.facts}>
           <div><dt>{t("fields.product")}</dt><dd><code>{profile.product}</code></dd></div>
           <div><dt>{t("fields.callingService")}</dt><dd><code>{profile.callingService}</code></dd></div>
           <div><dt>{t("fields.revision")}</dt><dd>{profile.revision}</dd></div>
@@ -286,22 +283,23 @@ export function AuthorizationProfilePublishingPreview({ entry, candidate: suppli
           <div><dt>{t("fields.scopes")}</dt><dd>{scopes.join(" · ")}</dd></div>
           <div><dt>{t("fields.resources")}</dt><dd>{resources.join(" · ") || "—"}</dd></div>
           <div className={styles.fullFact}><dt>{t("fields.digest")}</dt><dd><code>{entry.contentDigest}</code></dd></div>
-        </dl>
+        </Card.Facts>
         <div className={styles.responsibility}><strong>{t("declaration.owner")}</strong><p>{t("declaration.ownerHint")}</p></div>
       </Card.Body>
     </Card> : null}
 
-    {stage === 1 ? <Card className={styles.stageCard}>
-      <Card.Header className={styles.stageHeader}><span className={styles.stageIcon}><ShieldCheck aria-hidden="true" /></span><div><span>{t("stageLabel", { current: 2, total: 3 })}</span><h3 ref={stageHeading} tabIndex={-1}>{t("validation.title")}</h3></div></Card.Header>
-      <Card.Body className={styles.stageBody}>
-        <p className={styles.lead}>{t("validation.lead")}</p>
+    {stage === 1 ? <Card variant="plain">
+      <Card.Header description={t("validation.lead")}>
+        <h3 ref={stageHeading} tabIndex={-1}>{t("validation.title")}</h3>
+      </Card.Header>
+      <Card.Body stacked>
         <div className={styles.snapshot}>
           <div><span>{t("validation.snapshot.actions")}</span><strong>{profile.actions.length}</strong></div>
           <div><span>{t("validation.snapshot.resources")}</span><strong>{resources.length}</strong></div>
           <div><span>{t("validation.snapshot.conditions")}</span><strong>{conditions.length}</strong></div>
         </div>
         <Tabs.Root value={validationSection} onValueChange={(value) => setValidationSection(value as ValidationSection)}>
-          <Tabs.List aria-label={t("validation.sections.label")}>
+          <Tabs.List variant="underline" className={styles.viewTabs} aria-label={t("validation.sections.label")}>
             {validationSectionIds.map((section) => <Tabs.Trigger key={section} value={section}>{t(`validation.sections.${section}`)}</Tabs.Trigger>)}
           </Tabs.List>
           <Tabs.Content className={styles.validationPanel} value="checks">
@@ -311,12 +309,12 @@ export function AuthorizationProfilePublishingPreview({ entry, candidate: suppli
               </ul>
               <section className={styles.diagnostics} aria-labelledby="authorization-profile-diagnostics-title">
                 <div className={styles.diagnosticsHeading}><h4 id="authorization-profile-diagnostics-title">{t("validation.diagnostics.title")}</h4><p>{t("validation.diagnostics.hint")}</p></div>
-                <dl className={styles.diagnosticGrid}>
+                <Card.Facts layout="columns" className={styles.diagnosticGrid}>
                   <div><dt>{t("validation.diagnostics.profileReference")}</dt><dd><code>{profile.product}@{profile.revision}</code><small><code>{entry.contentDigest}</code></small></dd></div>
                   <div><dt>{t("validation.diagnostics.conditionSources")}</dt><dd>{conditionFacts.length ? conditionFacts.map((condition) => <span key={`${condition.key}:${condition.source}:${condition.valueType}`}><code>{condition.key}</code><small>{catalog(`conditionSources.${condition.source}`)} · {catalog(`conditionValueTypes.${condition.valueType}`)}</small></span>) : t("validation.diagnostics.noConditionSources")}</dd></div>
                   <div><dt>{t("validation.diagnostics.pepOwner")}</dt><dd><code>{profile.callingService}</code><small>{t("validation.diagnostics.pepOwnerHint")}</small></dd></div>
                   <div><dt>{t("validation.diagnostics.runtimeEvidence")}</dt><dd><Badge status="warning">{t("validation.diagnostics.notVerified")}</Badge><small>{t("validation.diagnostics.runtimeEvidenceHint")}</small></dd></div>
-                </dl>
+                </Card.Facts>
               </section>
               {profile.product === previewManagedServiceRoleTemplate.spec.product ? <ServiceTemplateCompatibilityReview entry={entry} /> : null}
             </> : null}
@@ -336,10 +334,11 @@ export function AuthorizationProfilePublishingPreview({ entry, candidate: suppli
       </Card.Body>
     </Card> : null}
 
-    {stage === 2 ? <Card className={styles.stageCard}>
-      <Card.Header className={styles.stageHeader}><span className={styles.stageIcon}><LockKeyhole aria-hidden="true" /></span><div><span>{t("stageLabel", { current: 3, total: 3 })}</span><h3 ref={stageHeading} tabIndex={-1}>{t("release.title")}</h3></div></Card.Header>
-      <Card.Body className={styles.stageBody}>
-        <p className={styles.lead}>{t("release.lead")}</p>
+    {stage === 2 ? <Card variant="plain">
+      <Card.Header description={t("release.lead")}>
+        <h3 ref={stageHeading} tabIndex={-1}>{t("release.title")}</h3>
+      </Card.Header>
+      <Card.Body stacked>
         <div className={styles.releaseReference}>
           <div><span>{t("fields.product")}</span><strong><code>{profile.product}</code></strong></div>
           <div><span>{t("fields.revision")}</span><strong>{profile.revision}</strong></div>
@@ -350,13 +349,13 @@ export function AuthorizationProfilePublishingPreview({ entry, candidate: suppli
             <div><h4 id="authorization-profile-release-package-title">{t("release.package.title")}</h4><p>{t("release.package.hint")}</p></div>
             <Badge status="neutral">{t("release.package.readOnly")}</Badge>
           </div>
-          <dl className={styles.releasePackageGrid}>
+          <Card.Facts layout="columns" className={styles.releasePackageGrid}>
             <div><dt>{t("release.package.kind")}</dt><dd><code>ProductAuthorizationReleaseCatalog</code><small>{t("release.package.kindHint")}</small></dd></div>
             <div><dt>{t("release.package.currentProfile")}</dt><dd><code>{profile.product}@{profile.revision}</code><Badge status="info">{t("release.package.sample")}</Badge><small>{t("release.package.currentProfileHint")}</small></dd></div>
             <div><dt>{t("release.package.history")}</dt><dd><Badge status="neutral">{t("release.package.notLoaded")}</Badge><small>{t("release.package.historyHint")}</small></dd></div>
             <div><dt>{t("release.package.policies")}</dt><dd><Badge status="neutral">{t("release.package.notLoaded")}</Badge><small>{t("release.package.policiesHint")}</small></dd></div>
             <div><dt>{t("release.package.templates")}</dt><dd><Badge status="neutral">{t("release.package.notLoaded")}</Badge><small>{t("release.package.templatesHint")}</small></dd></div>
-          </dl>
+          </Card.Facts>
           <HelpDisclosure label={t("releaseHelp")}>{t("release.package.pipeline")}</HelpDisclosure>
         </section>
         <ul className={styles.boundaries}>
@@ -370,23 +369,22 @@ export function AuthorizationProfilePublishingPreview({ entry, candidate: suppli
             <h4 id="authorization-profile-release-gates-title">{t("release.gates.title")}</h4>
             <p>{t("release.gates.hint")}</p>
           </div>
-          <dl className={styles.releaseGateGrid}>
+          <Card.Facts layout="columns" className={styles.releaseGateGrid}>
             {(["declaration", "contract", "runtime", "registry"] as const).map((gate) => <div key={gate}>
               <dt>{t(`release.gates.items.${gate}.title`)}</dt>
               <dd><Badge status={gate === "declaration" ? "info" : gate === "registry" ? "neutral" : "warning"}>{t(`release.gates.items.${gate}.state`)}</Badge><small>{t(`release.gates.items.${gate}.hint`)}</small></dd>
             </div>)}
-          </dl>
+          </Card.Facts>
         </section>
         <Alert status="warning">{t("release.unavailable")}</Alert>
       </Card.Body>
     </Card> : null}
 
-    <div className={styles.actions}>
-      {stage > 0 ? <Button variant="secondary" onClick={() => setStage((current) => current - 1)}>{t("previous")}</Button> : <span />}
-      <div>
-        {stage < stageIds.length - 1 ? <Button onClick={() => setStage((current) => current + 1)}>{t("next")}</Button> :
-          <Button onClick={onClose}>{t("finish")}</Button>}
-      </div>
-    </div>
+    <Wizard.Footer>
+      {stage > 0 && <Button variant="secondary" onClick={() => setStage((current) => current - 1)}>{t("previous")}</Button>}
+      {stage < stageIds.length - 1
+        ? <Button onClick={() => setStage((current) => current + 1)}>{t("next")}</Button>
+        : <Button onClick={onClose}>{t("finish")}</Button>}
+    </Wizard.Footer>
   </section>;
 }

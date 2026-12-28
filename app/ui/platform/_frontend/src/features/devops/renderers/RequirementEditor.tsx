@@ -73,10 +73,9 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
             </li>;
           })}
         </ul>}
-      <TablePagination mode="cursor" summary={labels("page", { page: pages.length + 1 })}
-        previous={{ label: labels("previous"), disabled: !after, onClick: () => browse(pages.slice(0, -1)) }}
-        next={{ label: labels("next"), disabled: !page?.nextAfter,
-          onClick: () => { if (page?.nextAfter) browse([...pages, page.nextAfter]); } }} />
+      <TablePagination mode="cursor" labels={{ summary: labels("page", { page: pages.length + 1 }), previous: labels("previous"), next: labels("next") }}
+        previous={after ? () => browse(pages.slice(0, -1)) : undefined}
+        next={page?.nextAfter ? () => browse([...pages, page.nextAfter!]) : undefined} />
     </div>
   </Dialog>;
 }

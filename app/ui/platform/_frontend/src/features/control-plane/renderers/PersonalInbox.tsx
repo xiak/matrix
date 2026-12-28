@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCheck, ChevronRight, Inbox, RefreshCw, Settings2 } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
 import {
@@ -12,9 +12,11 @@ import {
 } from "@/features/auth/domain/notifications";
 import { usePersonalInbox } from "../application/PersonalNotifications";
 import { replaceDirectoryQuery } from "../routes/ConsoleNavigation";
+import { NotificationDetails } from "./NotificationDetails";
 import { SubscriptionSettings } from "./SubscriptionSettings";
 import styles from "./PersonalInbox.module.css";
 
+const emptyFilter: NotificationFilter = {};
 type Selection = NotificationCategory | NotificationEvent;
 
 function selectCategory(value: string) {
@@ -89,8 +91,8 @@ function CategoriesMenu({ groups, selected }: { groups: Categories; selected?: S
   </nav>;
 }
 
-const MessageRow = memo(function MessageRow({ item, index, disabled, mark }: {
-  item: PersonalNotification; index: number; disabled: boolean; mark(id: string, index: number): void;
+const MessageRow = memo(function MessageRow({ item, index, selected, read, open }: {
+  item: PersonalNotification; index: number; selected: boolean; read: boolean; open(index: number): void;
 }) {
   const t = useTranslations("Notifications");
   const format = useFormatter();
@@ -103,14 +105,14 @@ const MessageRow = memo(function MessageRow({ item, index, disabled, mark }: {
   const timestamp = new Date(item.createdAt);
   const date = format.dateTime(timestamp, { year: "numeric", month: "2-digit", day: "2-digit" });
   const time = format.dateTime(timestamp, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-  const label = t(item.readAt ? "readLabel" : "markRead", {
+  const label = t(read ? "readLabel" : "unreadLabel", {
     title, id: level ? t(`severities.${level}`) + " " + object : object ?? category, time: date + " " + time
   });
-  return <tr data-notification-id={item.id} data-level={level} data-read={Boolean(item.readAt)}>
+  return <tr data-notification-id={item.id} data-level={level} data-read={read} data-selected={selected || undefined}>
     <td>
       <div className={styles.identity}>
-        <Table.PrimaryAction className={styles.subject} aria-label={label} aria-disabled={!!item.readAt || disabled}
-          onClick={() => { if (!item.readAt && !disabled) mark(item.id, index); }}>
+        <Table.PrimaryAction className={styles.subject} aria-label={label} aria-expanded={selected}
+          onClick={() => open(index)}>
           <span>{title}</span>
           {object && object.length <= 20 && <bdi>{object}</bdi>}
         </Table.PrimaryAction>
@@ -127,10 +129,11 @@ function InboxDirectory() {
   const feed = usePersonalInbox();
   const t = useTranslations("Notifications");
   const collection = useTranslations("Collection");
-  const filter: NotificationFilter = feed?.filter ?? {};
+  const filter = feed?.filter ?? emptyFilter;
   const selected = filter.type ?? filter.category;
   const groups = useCategories(feed?.count, feed?.unreadByType);
-  const list = feed?.list;
+  const reader = feed?.reader;
+  const list = reader?.snapshot ?? feed?.list;
   const loading = !list && !feed?.failed;
   const [draft, setDraft] = useState(filter.q ?? "");
   const [entry, setEntry] = useState(feed?.entry);
@@ -147,24 +150,34 @@ function InboxDirectory() {
     return () => window.clearTimeout(timer);
   }, [search, pending, composing, draft]);
   const scoped = !!(selected || filter.q || filter.status);
-  const matches = list?.filteredUnreadCount ?? 0;
+  const matches = Math.max(0, (list?.filteredUnreadCount ?? 0) - (reader?.acknowledged.size ?? 0));
   const disabled = !!feed?.writing || pending || composing;
   const markLabel = !scoped ? t("markAllRead") : matches ? t("directory.mark", { count: matches }) : t("directory.markNone");
   const table = useRef<HTMLDivElement>(null);
-  const focused = useRef<number | null>(null);
-  const mark = useCallback((id: string, index: number) => {
-    if (filter.status === "UNREAD") focused.current = index;
-    feed?.markRead(id);
-  }, [feed, filter.status]);
-  useEffect(() => {
-    const index = focused.current;
-    if (index === null || feed?.writing || !list) return;
-    const rows = table.current?.querySelectorAll<HTMLButtonElement>("tbody button");
-    if (document.activeElement === document.body && rows) {
-      (rows[index] ?? rows[rows.length - 1] ?? table.current)?.focus({ preventScroll: true });
-    }
-    focused.current = null;
-  }, [list, feed?.writing]);
+  const origin = useRef<{ scroll: number; index: number; id: string; filter: NotificationFilter } | null>(null);
+  const open = useCallback((index: number) => {
+    if (reader) { reader.select(index); return; }
+    const item = list?.items[index];
+    if (!feed || !item || pending || composing) return;
+    const page = table.current?.closest<HTMLElement>("[data-page-scroll]");
+    origin.current = { scroll: page?.scrollTop ?? 0, index, id: item.id, filter };
+    feed.openMessage(index);
+  }, [composing, feed, filter, list, pending, reader]);
+  const reading = !!reader;
+  useLayoutEffect(() => {
+    const saved = origin.current;
+    if (!saved || !table.current) return;
+    const viewport = table.current.closest<HTMLElement>("[data-page-scroll]");
+    if (reading) return;
+    if (saved.filter !== filter) { origin.current = null; return; }
+    if (!list) return;
+    if (viewport) viewport.scrollTop = saved.scroll;
+    if (feed?.writing) return;
+    origin.current = null;
+    const rows = table.current.querySelectorAll<HTMLButtonElement>("tbody button[aria-expanded]");
+    const index = list.items.findIndex(item => item.id === saved.id);
+    (rows[index < 0 ? Math.min(saved.index, rows.length - 1) : index] ?? table.current).focus({ preventScroll: true });
+  }, [reading, feed?.writing, filter, list]);
   const reset = () => {
     setDraft("");
     search?.("");
@@ -195,26 +208,30 @@ function InboxDirectory() {
           onChange={event => setDraft([...event.currentTarget.value.replace(/\p{Cc}/gu, "")].slice(0, 128).join(""))}
           clearAction={draft ? { label: t("clearSearch"), onClear: () => { setDraft(""); search?.(""); } } : undefined} />
         <Button className={styles.mark} size="small" variant="ghost" disabled={!matches || disabled} aria-label={markLabel}
-          title={scoped && matches ? t("directory.markHint", { count: matches }) : markLabel} onClick={() => feed?.markRead()}>
+          title={scoped && matches ? t("directory.markHint", { count: matches }) : markLabel} onClick={() => feed?.markAllRead()}>
           <CheckCheck aria-hidden="true" /><span>{markLabel}</span>
         </Button>
       </div>
-      {feed?.writeFailed && <div className={styles.error} role="alert">{t("writeFailed")}</div>}
-      <Table viewportRef={table} className={styles.table} aria-label={t("messageList")} aria-busy={loading}>
-        <Table.Head labels={[t("directory.subject"), t("categoryLabel"), t("directory.level"), t("directory.received")]} />
-        <tbody>{list?.items.map((item, index) =>
-          <MessageRow item={item} key={item.id} index={index} disabled={disabled} mark={mark} />
-        )}</tbody>
-      </Table>
+      {!reader && feed?.writeFailed && <div className={styles.error} role="alert">{t("writeFailed")}</div>}
+      <div className={styles.reading} data-reading={reading || undefined}>
+        <Table viewportRef={table} className={styles.table} aria-label={t("messageList")} aria-busy={loading}>
+          <Table.Head labels={[t("directory.subject"), t("categoryLabel"), t("directory.level"), t("directory.received")]} />
+          <tbody>{list?.items.map((item, index) =>
+            <MessageRow item={item} key={item.id} index={index} selected={reader?.index === index}
+              read={!!item.readAt || !!reader?.acknowledged.has(item.id)} open={open} />
+          )}</tbody>
+        </Table>
+        {reader && <NotificationDetails reader={reader} />}
+      </div>
       {empty}
     </div>
-    <Table.Footer className={styles.footer}>
+    <Table.Footer className={styles.footer}
+      note={reader && filter.status === "UNREAD" && reader.acknowledged.size ? t("detail.untilClose") : undefined}>
       <TablePagination mode="cursor" disabled={!list || disabled}
-        sizing={{ label: collection("pageSize"), pageSize: feed?.pageSize ?? defaultTablePageSize,
-          onPageSizeChange: size => feed?.onPageSizeChange(size) }}
-        previous={{ label: t("previous"), disabled: !feed?.previous, onClick: () => feed?.previous?.() }}
-        next={{ label: t("next"), disabled: !feed?.next, onClick: () => feed?.next?.() }}
-        summary={list ? t("directory.summary", { page: feed?.page ?? 1, total: list.totalCount }) : ""} />
+        pageSize={feed?.pageSize ?? defaultTablePageSize} onPageSizeChange={size => feed?.onPageSizeChange(size)}
+        previous={feed?.previous} next={feed?.next}
+        labels={{ pageSize: collection("pageSize"), previous: t("previous"), next: t("next"),
+          summary: list ? t("directory.summary", { page: feed?.page ?? 1, total: list.totalCount }) : "" }} />
     </Table.Footer>
   </div>;
 }

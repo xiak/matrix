@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Card, FormField, TextArea, Typography } from "@ui/xiak";
+import { RotateCcw } from "lucide-react";
+import { Alert, Button, FormField, HelpDisclosure, TextArea, Typography } from "@ui/xiak";
 import type { AccountLifecycleClient } from "../application/AccountAccessProvider";
 import styles from "./AccountAccessRenderer.module.css";
 
@@ -50,10 +51,10 @@ export function AccountLifecycleRecoveryNotice({ client }: { client: AccountLife
           </> : null}
         </dl>
         {pending.error ? <p role="status">{t(pending.phase === "confirmed" || pending.phase === "rejected" ? "cleanupUnavailable" : `errors.${pending.error}`)}</p> : null}
-        <details><summary>{t("export")}</summary>
+        <HelpDisclosure label={t("export")}>
           <p>{t("summaryHint")}</p>
           <TextArea aria-label={t("exportLabel")} readOnly rows={5} value={JSON.stringify(pending.intent, null, 2)} />
-        </details>
+        </HelpDisclosure>
         <div className={styles.actions}>
           {pending.phase === "unknown" ? <Button disabled={pending.checking} onClick={() => void client.inspect()} variant="secondary">
             {t(pending.checking ? "checking" : "inspect")}
@@ -62,16 +63,16 @@ export function AccountLifecycleRecoveryNotice({ client }: { client: AccountLife
         </div>
       </div>
     </Alert> : null}
-    <details><summary ref={importRef}>{t("title")}</summary>
-      <Card><Card.Header><Typography.Title as="h3" level={3}>{t("summaryTitle")}</Typography.Title></Card.Header><Card.Body className={styles.form}>
+    <HelpDisclosure label={t("title")} icon={<RotateCcw aria-hidden="true" />} summaryRef={importRef}>
+      <div className={styles.form}>
+        <Typography.Title as="h3" level={3}>{t("summaryTitle")}</Typography.Title>
         <p>{t("importHint")}</p>
         <FormField id={inputId} label={t("summary")}>
           <TextArea disabled={locked} id={inputId} maxLength={16_384} onChange={(event) => { setSummary(event.target.value); setInvalid(false); }} rows={5} spellCheck={false} value={summary} />
         </FormField>
         {invalid ? <Alert status="danger">{t("invalidSummary")}</Alert> : null}
-      </Card.Body><Card.Footer>
-        <Button disabled={locked || !summary.trim()} onClick={() => void restore()} variant="secondary">{t("import")}</Button>
-      </Card.Footer></Card>
-    </details>
+        <div className={styles.actions}><Button disabled={locked || !summary.trim()} onClick={() => void restore()} variant="secondary">{t("import")}</Button></div>
+      </div>
+    </HelpDisclosure>
   </div>;
 }

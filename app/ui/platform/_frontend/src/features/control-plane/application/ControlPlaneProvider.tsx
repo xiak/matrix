@@ -78,7 +78,7 @@ type MutationKind = "quota" | "installation" | null;
 type ControlPlaneContextValue = {
   scene: ConsoleScene | null;
   projectScene(selection: ControlPlaneRouteSelection): ConsoleScene | null;
-  prepare(selection: ControlPlaneRouteSelection): Promise<void>;
+  prepare(selection: ControlPlaneRouteSelection, phase?: "pending" | "committed"): Promise<void>;
   loading: boolean;
   error: ControlPlaneReadFailure | null;
   mutation: MutationKind;
@@ -243,6 +243,8 @@ export function ControlPlaneProvider({
   const managedServiceCommandSlowTimer = useRef<number | null>(null);
   const inFlight = useRef(new Map<ControlPlaneResourceKind, { owner: string; promise: Promise<void> }>());
   const prepareRevision = useRef(0);
+  const lastDestination = useRef<string | null>(null);
+  const visitedDestinations = useRef(new Set<string>());
   const listPollingOwner = useRef<ControlPlaneRequestOwner | null>(null);
   const managedServiceCommandOwner = useMemo<ManagedServiceCommandOwner | null>(() => {
     if (roleSession.mode === "ROLE" && roleSession.identity) {
@@ -427,7 +429,7 @@ export function ControlPlaneProvider({
 
   const readResources = useCallback(async (
     resources: readonly ControlPlaneResourceKind[],
-    force: boolean,
+    force: boolean | "revalidate",
     mayCommit?: () => boolean
   ) => {
     if (!credential || resources.length === 0) return;
@@ -444,7 +446,7 @@ export function ControlPlaneProvider({
     const missing: ControlPlaneResourceKind[] = [];
     for (const resource of resources) {
       if (!force && current.loaded.has(resource)) continue;
-      const pending = !force ? inFlight.current.get(resource) : undefined;
+      const pending = force !== true ? inFlight.current.get(resource) : undefined;
       if (pending?.owner === credential) waits.add(pending.promise);
       else missing.push(resource);
     }
@@ -453,6 +455,18 @@ export function ControlPlaneProvider({
       const request = repository.load(credential, missing)
         .catch((failure) => {
           expireUnauthorizedCredential(failure, owner);
+          const prior = cacheRef.current;
+          if (prior?.owner === credential && ownsRequest(owner) &&
+              (force === "revalidate" || failure instanceof HttpProblem && [401, 403].includes(failure.status))) {
+            const rejected = missing.filter(kind => inFlight.current.get(kind)?.promise === request && prior.loaded.has(kind));
+            if (rejected.length) {
+              const remaining = new Set(prior.loaded);
+              rejected.forEach(kind => remaining.delete(kind));
+              const next = { owner: credential, snapshot: mergeResources(prior.snapshot, emptySnapshot, rejected), loaded: remaining };
+              cacheRef.current = next;
+              setCache(next);
+            }
+          }
           throw failure;
         })
         .then((loaded) => {
@@ -495,13 +509,18 @@ export function ControlPlaneProvider({
     }
   }, [credential, expireUnauthorizedCredential, managedServiceCommandOwnerKey, repository, sessionRevision, sourceCredential]);
 
-  const prepare = useCallback(async (target: ControlPlaneRouteSelection) => {
+  const prepare = useCallback(async (target: ControlPlaneRouteSelection, phase: "pending" | "committed" = "committed") => {
     // Route chrome and preview-owned content render synchronously. Only the
     // target's server-owned data regions participate in this asynchronous read.
     await Promise.resolve();
     const revision = ++prepareRevision.current;
     const resources = requiredResourcesFor(target, Boolean(experience), productAccess);
     const enrichments = enrichmentResourcesFor(target, productAccess);
+    // Pending navigation and its committed route are the same visit. Only a
+    // new destination revalidates; a manual reload may still supersede it.
+    const destination = JSON.stringify([target.section, target.view, target.product]);
+    const returning = phase === "committed" && destination !== lastDestination.current && visitedDestinations.current.has(destination);
+    if (phase === "committed") lastDestination.current = destination;
     if (!credential || (resources.length === 0 && enrichments.length === 0)) {
       if (revision === prepareRevision.current) {
         setError(null);
@@ -509,6 +528,9 @@ export function ControlPlaneProvider({
       }
       return;
     }
+    // A sibling can already have fetched the exact snapshot as an enrichment.
+    // Use it on the first visit. Revalidate on a return to this destination.
+    if (phase === "committed") visitedDestinations.current.add(destination);
     const current = cacheRef.current;
     if (current?.owner === credential && resources.every((resource) => current.loaded.has(resource))) {
       if (revision === prepareRevision.current) {
@@ -516,6 +538,15 @@ export function ControlPlaneProvider({
         setLoading(false);
       }
       readEnrichments(enrichments, false);
+      if (returning) {
+        try {
+          await readResources(resources, "revalidate");
+        } catch (failure) {
+          if (lastDestination.current === destination && resources.some(kind => !cacheRef.current?.loaded.has(kind))) {
+            setError(loadFailure(failure));
+          }
+        }
+      }
       return;
     }
     setLoading(true);
@@ -560,6 +591,8 @@ export function ControlPlaneProvider({
   useEffect(() => {
     if (credential && cacheRef.current?.owner === credential) return;
     prepareRevision.current += 1;
+    lastDestination.current = null;
+    visitedDestinations.current.clear();
     cacheRef.current = null;
     inFlight.current.clear();
     setCache(null);

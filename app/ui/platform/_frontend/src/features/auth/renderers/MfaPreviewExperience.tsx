@@ -4,7 +4,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } f
 import { useFormatter, useTranslations } from "next-intl";
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   KeyRound,
   Mail,
@@ -21,6 +20,7 @@ import {
   FormField,
   Input,
   PasswordInput,
+  Steps,
   Typography
 } from "@ui/xiak";
 import { nextPreviewTotpCode, previewTotpCode, type AccessWorkspace, type PersonalMfaPreviewState } from "../domain/accessWorkspace";
@@ -45,15 +45,6 @@ function DemoQr() {
   return <div aria-label="MOCK QR" className={styles.qr} role="img">
     {pattern.slice(0, 13 * 13).split("").map((cell, index) => <span data-filled={cell === "1" ? "true" : undefined} key={index} />)}
   </div>;
-}
-
-function FlowSteps({ current }: { current: number }) {
-  const t = useTranslations("MfaPreview");
-  return <ol aria-label={t("progress")} className={styles.steps}>
-    {enrollmentSteps.map((key, index) => <li aria-current={index === current ? "step" : undefined} data-active={index <= current ? "true" : undefined} key={key}>
-      <span>{index < current ? <Check aria-hidden="true" /> : index + 1}</span><small>{t(`steps.${key}`)}</small>
-    </li>)}
-  </ol>;
 }
 
 function RecoveryCodes({ onDone, codes }: { onDone(): void; codes: string[] }) {
@@ -130,21 +121,22 @@ function EnrollmentWizard({ reason, onCancel, onAbandon, onConfirmed, onUnknown,
       setBusy(false);
     }
   }
-  if (reason === "replace" && busy) return <Card className={styles.flowCard}>
+  if (reason === "replace" && busy) return <Card variant="plain" className={styles.flowCard}>
     <Card.Header><h2 className={styles.flowTitle} ref={heading} tabIndex={-1}>{t("replacementCheckingTitle")}</h2><Badge status="info">MOCK</Badge></Card.Header>
     <Card.Body><Alert>{t("replacementCheckingHint")}</Alert></Card.Body>
   </Card>;
-  if (stopped) return <Card className={styles.flowCard}>
+  if (stopped) return <Card variant="plain" className={styles.flowCard}>
     <Card.Header><h2 className={styles.flowTitle} ref={heading} tabIndex={-1}>{t("replacementStoppedTitle")}</h2><Badge status="warning">MOCK</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
       <Alert status="warning">{t(confirmationUnknown ? "replacementOutcomeUnknown" : "replacementNoLongerValid")}</Alert>
       <div className={styles.flowActions}><Button onClick={onAbandon} variant="secondary">{t("returnToSecurity")}</Button></div>
     </Card.Body>
   </Card>;
-  return <Card className={styles.flowCard}>
+  return <Card variant="plain" className={styles.flowCard}>
     <Card.Header><div><h2 className={styles.flowTitle} ref={heading} tabIndex={-1}>{t(`enrollment.${reason}.title`)}</h2><Typography.Text tone="muted">{t(`enrollment.${reason}.hint`)}</Typography.Text></div><Badge status="info">MOCK</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
-      <FlowSteps current={step} />
+      <Steps label={t("progress")} current={step}
+        items={enrollmentSteps.map(id => ({ id, label: t(`steps.${id}`) }))} />
       {reason === "replace" && replacement?.active && step < 3 ? <p className={styles.boundary}>{t("replacementDeadline")}: {format.dateTime(new Date(replacement.expiresAt), { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" })}</p> : null}
       {step === 0 ? <>
         <div className={styles.flowLead}><Smartphone aria-hidden="true" /><div><strong>{t("installTitle")}</strong><p>{t("installHint")}</p></div></div>
@@ -280,13 +272,13 @@ export function MfaSecurityPreview({ workspace }: { workspace: AccessWorkspace }
     const result = await access.executeWorkspace({ kind: "confirm-personal-mfa" });
     return result?.recoveryCodes?.length === 10 ? result.recoveryCodes : false;
   }} onFinish={() => { setEnrollment(null); setReplacementRequestId(null); setFeedback(enrollment === "replace" ? "replaced" : "bound"); if (credential) session.expire(credential); }} />;
-  if (regeneratedCodes) return <Card className={styles.flowCard}><Card.Header><Typography.Title as="h2" level={3}>{t("regenerateTitle")}</Typography.Title><Badge status="warning">MOCK</Badge></Card.Header><Card.Body><RecoveryCodes codes={regeneratedCodes} onDone={() => { restoreFocus.current = true; setRegeneratedCodes(null); setFeedback("regenerated"); }} /></Card.Body></Card>;
+  if (regeneratedCodes) return <Card variant="plain" className={styles.flowCard}><Card.Header><Typography.Title as="h2" level={3}>{t("regenerateTitle")}</Typography.Title><Badge status="warning">MOCK</Badge></Card.Header><Card.Body><RecoveryCodes codes={regeneratedCodes} onDone={() => { restoreFocus.current = true; setRegeneratedCodes(null); setFeedback("regenerated"); }} /></Card.Body></Card>;
   if (stepUp) return <SecurityStepUpPreview action={stepUp} demonstrationCode={previewTotpCode(workspace.personalMfa)} onCancel={() => { restoreFocus.current = true; setStepUp(null); }} onVerified={verified} />;
 
   return <>
     {feedback ? <Alert status="success">{t(`feedback.${feedback}`)}</Alert> : null}
     {reauthenticationRequired ? <Alert status="warning">{t(workspace.pendingAccountRuleChange?.status === "UNKNOWN" ? "accountOutcomeUnknownReauthenticationRequired" : "reauthenticationRequired")}</Alert> : null}
-    {pendingReplacement ? <Card className={styles.flowCard}><Card.Header><Typography.Title as="h2" level={3}>{t("replacementPendingTitle")}</Typography.Title><Badge status="warning">MOCK</Badge></Card.Header><Card.Body className={styles.form}><Alert status="warning">{t(replacementOutcomeUnknown ? "replacementPendingUnknown" : "replacementPendingHint")}</Alert>{pendingInspectError ? <Alert status="danger">{t("replacementInspectFailed")}</Alert> : null}<dl className={styles.facts}><div><dt>{t("replacementRequest")}</dt><dd><code>{pendingReplacement.requestId}</code></dd></div><div><dt>{t("replacementDeadline")}</dt><dd>{format.dateTime(new Date(pendingReplacement.expiresAt), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" })}</dd></div></dl><div className={styles.flowActions}>{replacementOutcomeUnknown ? <Button disabled={pendingInspectBusy} onClick={() => { setPendingInspectBusy(true); setPendingInspectError(false); void access.executeWorkspace({ kind: "inspect-personal-mfa-replacement", requestId: pendingReplacement.requestId }).then((result) => { if (!result) setPendingInspectError(true); else setUnresolvedReplacementRequestId(null); }).catch(() => setPendingInspectError(true)).finally(() => setPendingInspectBusy(false)); }} variant="secondary">{pendingInspectBusy ? t("replacementInspecting") : t("replacementInspectMock")}</Button> : <Button onClick={() => void access.executeWorkspace({ kind: "cancel-personal-mfa-replacement", requestId: pendingReplacement.requestId })} variant="secondary">{t("cancelReplacement")}</Button>}</div></Card.Body></Card> : null}
+    {pendingReplacement ? <Card variant="plain" className={styles.flowCard}><Card.Header><Typography.Title as="h2" level={3}>{t("replacementPendingTitle")}</Typography.Title><Badge status="warning">MOCK</Badge></Card.Header><Card.Body className={styles.form}><Alert status="warning">{t(replacementOutcomeUnknown ? "replacementPendingUnknown" : "replacementPendingHint")}</Alert>{pendingInspectError ? <Alert status="danger">{t("replacementInspectFailed")}</Alert> : null}<dl className={styles.facts}><div><dt>{t("replacementRequest")}</dt><dd><code>{pendingReplacement.requestId}</code></dd></div><div><dt>{t("replacementDeadline")}</dt><dd>{format.dateTime(new Date(pendingReplacement.expiresAt), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" })}</dd></div></dl><div className={styles.flowActions}>{replacementOutcomeUnknown ? <Button disabled={pendingInspectBusy} onClick={() => { setPendingInspectBusy(true); setPendingInspectError(false); void access.executeWorkspace({ kind: "inspect-personal-mfa-replacement", requestId: pendingReplacement.requestId }).then((result) => { if (!result) setPendingInspectError(true); else setUnresolvedReplacementRequestId(null); }).catch(() => setPendingInspectError(true)).finally(() => setPendingInspectBusy(false)); }} variant="secondary">{pendingInspectBusy ? t("replacementInspecting") : t("replacementInspectMock")}</Button> : <Button onClick={() => void access.executeWorkspace({ kind: "cancel-personal-mfa-replacement", requestId: pendingReplacement.requestId })} variant="secondary">{t("cancelReplacement")}</Button>}</div></Card.Body></Card> : null}
     <SecurityNotificationAddressPreview
       onBeginReplacement={async (mockVerificationId, targetAddress) => Boolean(await access.executeWorkspace({ kind: "begin-personal-notification-replacement", mockVerificationId, targetAddress }))}
       onConfirmReplacement={async (mockVerificationId, responseMode) => Boolean(await access.executeWorkspace({ kind: "confirm-personal-notification-replacement", mockVerificationId, responseMode }))}
@@ -303,13 +295,13 @@ export function MfaSecurityPreview({ workspace }: { workspace: AccessWorkspace }
       verifiedAddress={workspace.personalNotificationAddress}
     />
     <section aria-labelledby="personal-security" className={styles.section}>
-      <div className={styles.sectionHeading}><div><p>{t("personalEyebrow")}</p><h2 id="personal-security" ref={personalHeading} tabIndex={-1}>{t("personalTitle")}</h2><span>{t("personalHint")}</span></div><Badge status={reauthenticationRequired ? "warning" : factorState === "bound" ? "success" : required ? "warning" : "neutral"}>{t(reauthenticationRequired ? "reauthenticate" : factorState === "bound" ? "bound" : required ? "bindingRequired" : "notBound")}</Badge></div>
+      <div className={styles.sectionHeading}><div><h2 id="personal-security" ref={personalHeading} tabIndex={-1}>{t("personalTitle")}</h2><span>{t("personalHint")}</span></div><Badge status={reauthenticationRequired ? "warning" : factorState === "bound" ? "success" : required ? "warning" : "neutral"}>{t(reauthenticationRequired ? "reauthenticate" : factorState === "bound" ? "bound" : required ? "bindingRequired" : "notBound")}</Badge></div>
       <div className={styles.securityCards}>
-        <Card><Card.Header><div className={styles.cardTitle}><span><Smartphone aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("authenticatorTitle")}</Typography.Title><Typography.Text tone="muted">{t("authenticatorHint")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.cardBody}>
+        <Card variant="plain"><Card.Header><div className={styles.cardTitle}><span><Smartphone aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("authenticatorTitle")}</Typography.Title><Typography.Text tone="muted">{t("authenticatorHint")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.cardBody}>
           <dl className={styles.facts}><div><dt>{t("method")}</dt><dd>{t("totp")}</dd></div><div><dt>{t("state")}</dt><dd>{t(factorState === "bound" ? "bound" : "notBound")}</dd></div><div><dt>{t("scope")}</dt><dd>{t("currentUserOnly")}</dd></div></dl>
           <div className={styles.actions}>{factorState === "bound" ? <><Button ref={replaceTrigger} disabled={reauthenticationRequired || Boolean(pendingReplacement)} onClick={() => begin("replace")} title={reauthenticationRequired ? blockedActionHint : undefined} variant="secondary">{t("replace")}</Button><Button ref={removeTrigger} disabled={required || reauthenticationRequired || Boolean(pendingReplacement)} onClick={() => begin("remove")} title={reauthenticationRequired ? blockedActionHint : required ? t("removeBlocked") : undefined} variant="ghost">{t("remove")}</Button></> : <Button ref={bindTrigger} disabled={!workspace.personalNotificationAddress || reauthenticationRequired} onClick={() => begin("bind")} title={reauthenticationRequired ? blockedActionHint : !workspace.personalNotificationAddress ? t("bindRequiresVerifiedAddress") : undefined}>{t("bind")}</Button>}</div>
         </Card.Body></Card>
-        <Card><Card.Header><div className={styles.cardTitle}><span><KeyRound aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("recoveryTitle")}</Typography.Title><Typography.Text tone="muted">{t("recoverySummary")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.cardBody}>
+        <Card variant="plain"><Card.Header><div className={styles.cardTitle}><span><KeyRound aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("recoveryTitle")}</Typography.Title><Typography.Text tone="muted">{t("recoverySummary")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.cardBody}>
           <dl className={styles.facts}><div><dt>{t("state")}</dt><dd>{t(factorState === "bound" ? "recoveryBatchReady" : "notAvailable")}</dd></div><div><dt>{t("display")}</dt><dd>{t("oneTimeOnly")}</dd></div><div><dt>{t("use")}</dt><dd>{t("restrictedRebind")}</dd></div></dl>
           <div className={styles.actions}><Button ref={regenerateTrigger} disabled={factorState !== "bound" || reauthenticationRequired || Boolean(pendingReplacement)} onClick={() => begin("regenerate")} title={reauthenticationRequired ? blockedActionHint : undefined} variant="secondary"><RefreshCw aria-hidden="true" />{t("regenerate")}</Button></div>
         </Card.Body></Card>

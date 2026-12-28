@@ -412,6 +412,8 @@ describe("LIVE personal factor management", () => {
     await login();
     await screen.findByRole("button", { name: "重新设置新验证器" });
     expect(screen.queryByText("从未绑定")).toBeNull();
+    expect(screen.queryByRole("button", { name: "更换身份验证器" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "移除身份验证器" })).toBeNull();
     fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "in-memory-password" } });
     await begin("重新设置新验证器");
     expect(security.startTOTPEnrollment).toHaveBeenCalledWith("private-credential-1", expect.objectContaining({ expectedFactorRevision: 3 }));

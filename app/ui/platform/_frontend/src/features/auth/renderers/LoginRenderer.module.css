@@ -1,3 +1,14 @@
+.sessionBoundary {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: var(--xiak-space-24);
+  background: var(--xiak-color-bg-panel);
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+}
+.sessionRetry { display: grid; justify-items: center; gap: var(--xiak-space-16); }
+
 .page {
   display: flex;
   min-height: 100dvh;
@@ -18,15 +29,15 @@
 .capabilities { margin-top: 2rem; border-top: var(--xiak-border-subtle); padding-top: 1.5rem; display: flex; flex-wrap: wrap; gap: 1rem 1.5rem; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .capabilities span { display: flex; align-items: center; gap: var(--xiak-spacing-tight); }
 .capabilities svg { width: 1rem; height: 1rem; color: var(--xiak-color-brand); }
-.loginCard { min-width: 0; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-panel); box-shadow: var(--xiak-shadow-elevated); padding: clamp(1.5rem, 3vw, 2.5rem); background: var(--xiak-color-bg-panel); }
+.loginCard { min-width: 0; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-panel); padding: clamp(1.5rem, 3vw, 2.5rem); background: var(--xiak-color-bg-panel); }
 .signInNotice { margin-bottom: var(--xiak-spacing-roomy); }
 .signInNotice code { overflow-wrap: anywhere; }
-.cardHeading { display: grid; gap: var(--xiak-spacing-default); margin-bottom: var(--xiak-spacing-roomy); }
+.cardHeading { display: grid; gap: var(--xiak-space-8); margin-bottom: var(--xiak-space-24); }
 .cardHeading h1 { margin: 0; color: var(--xiak-color-text-strong); font-size: 1.5rem; font-weight: var(--xiak-font-weight-semibold); line-height: 1.4; }
 .cardHeading > p { color: var(--xiak-color-text-muted); line-height: 1.7; }
 .loginHeading { margin-bottom: 0; }
 .loginHeading > p, .loginError { grid-area: 2 / 1; }
-.loginHeading > p { padding-bottom: var(--xiak-spacing-roomy); }
+.loginHeading > p { padding-bottom: var(--xiak-spacing-roomy); text-wrap: balance; }
 .loginHeading > [aria-hidden="true"] { visibility: hidden; }
 .loginError {
   gap: var(--xiak-spacing-compact);
@@ -63,11 +74,7 @@
 .formatBody {
   display: grid;
   gap: var(--xiak-spacing-narrow);
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-control);
   padding: var(--xiak-spacing-default);
-  background: var(--xiak-color-bg-panel);
-  box-shadow: var(--xiak-shadow-elevated);
   color: var(--xiak-color-text-strong);
   font-size: var(--xiak-font-size-control);
   line-height: var(--xiak-line-height-control);
@@ -76,7 +83,7 @@
 .formatBody code span:first-child { color: var(--xiak-color-accent-text); }
 .formatBody code span:last-child { color: var(--xiak-color-status-success); }
 .formatBody p:last-child { color: var(--xiak-color-text-muted); }
-.form { display: grid; gap: 1.25rem; }
+.form { display: grid; gap: var(--xiak-space-24); }
 .challengeIcon { display: grid; width: 2.5rem; height: 2.5rem; place-items: center; border: 0.0625rem solid var(--xiak-color-border-accent); border-radius: var(--xiak-radius-small); background: var(--xiak-color-accent-haze); color: var(--xiak-color-accent-text); }
 .challengeIcon svg { width: 1.25rem; height: 1.25rem; }
 .challengeIdentity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.125rem 0.75rem; margin-bottom: 1.25rem; border-bottom: var(--xiak-border-subtle); padding-bottom: 1rem; }
@@ -128,8 +135,8 @@
   .signInMethods [role="tab"] { flex: 1 0 auto; padding-inline: var(--xiak-spacing-narrow); }
   .header { padding-inline: 1rem; }
   .mobileBrand { width: 8.25rem; min-width: 0; flex-shrink: 1; }
-  .main { padding: 1.25rem 1rem; }
-  .loginCard { padding: 1.5rem 1.25rem; }
+  .main { padding: var(--xiak-space-24) var(--xiak-space-16); }
+  .loginCard { padding: var(--xiak-space-24); }
   .cardHeading h1 { font-size: 1.375rem; }
   .recoverySecret { grid-template-columns: 1fr; }
   .recoverySecret > div { grid-column: auto; }

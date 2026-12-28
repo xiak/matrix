@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Dialog, Button, Input } from "../index";
+import { Button, Dialog, Drawer, Input, Select } from "../index";
 
 afterEach(cleanup);
 function Harness({ busy = false }: { busy?: boolean }) {
@@ -12,6 +12,67 @@ function Harness({ busy = false }: { busy?: boolean }) {
       <Input aria-label="Name" />
     </Dialog></>;
 }
+it("keeps a panel draft across drawer changes, traps focus and restores only the branches it disabled", async () => {
+  const user = userEvent.setup();
+  const dismiss = vi.fn();
+  const page = (active: boolean) => <>
+    <Button>Properties</Button><aside inert>Unavailable</aside>
+    <section><Button>Underlying row</Button>
+      <Drawer active={active} label="Panel" onDismiss={dismiss}>
+        <form><Input aria-label="Draft" /><Button>Reset</Button></form>
+      </Drawer>
+    </section>
+  </>;
+  const { rerender } = render(page(false));
+  const trigger = screen.getByRole("button", { name: "Properties" });
+  const row = screen.getByRole("button", { name: "Underlying row" });
+  const draft = screen.getByRole("textbox");
+  await user.type(draft, "Unsubmitted");
+  trigger.focus();
+  rerender(page(true));
+  const panel = screen.getByRole("dialog", { name: "Panel" });
+  expect(trigger.closest("[inert]")).not.toBeNull();
+  expect(row.closest("[inert]")).not.toBeNull();
+  expect(document.activeElement).toBe(draft);
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reset" }));
+  await user.tab();
+  expect(document.activeElement).toBe(draft);
+  fireEvent.keyDown(draft, { key: "Escape", isComposing: true });
+  fireEvent.click(draft);
+  expect(dismiss).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  expect(dismiss).toHaveBeenCalledOnce();
+  fireEvent.click(panel);
+  expect(dismiss).toHaveBeenCalledTimes(2);
+  rerender(page(false));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(row.closest("[inert]")).toBeNull();
+  expect(screen.getByText("Unavailable").hasAttribute("inert")).toBe(true);
+  expect((draft as HTMLInputElement).value).toBe("Unsubmitted");
+});
+
+it("keeps a portalled choice inside the drawer and dismisses the innermost surface first", async () => {
+  const user = userEvent.setup();
+  const dismiss = vi.fn();
+  const change = vi.fn();
+  render(<Drawer active label="Configuration" onDismiss={dismiss}>
+    <Select aria-label="Region" value="a" onValueChange={change}
+      options={[{ value: "a", label: "Region A" }, { value: "b", label: "Region B" }]} />
+  </Drawer>);
+  const trigger = screen.getByRole("combobox");
+  await user.click(trigger);
+  expect(screen.getByRole("dialog").contains(screen.getByRole("listbox"))).toBe(true);
+  await user.keyboard("{ArrowDown}{Escape}");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(change).not.toHaveBeenCalled();
+  expect(dismiss).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  expect(dismiss).toHaveBeenCalledOnce();
+});
+
 describe("shared dialog", () => {
   it("does not mount closed or not-yet-loaded content", async () => {
     const content = vi.fn();

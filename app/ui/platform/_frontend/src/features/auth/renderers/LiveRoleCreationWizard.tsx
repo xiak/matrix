@@ -172,14 +172,14 @@ export function LiveRoleCreationWizard({ client, scene, onBack, onDone }: {
     <Wizard label={w("createRole")} steps={steps.map((key) => ({ id: key, label: t(`liveSteps.${key}`) }))} currentStep={step}
       onStepChange={(next) => { if (!uncertain) { setValidationError(null); setLiveError(null); setStep(next); } }} completed={created} busy={busy}
       formRef={form} onSubmit={submit} title={created ? t("created") : t(`liveSteps.${currentStep}`)}
-      description={created ? undefined : t(`liveHints.${currentStep}`)} progressLabel={created ? undefined : u("stepCount", { current: step + 1, total: 3 })}
+      description={created ? name.trim() : t(`liveHints.${currentStep}`)} progressLabel={created ? undefined : u("stepCount", { current: step + 1, total: 3 })}
       hint={<><ShieldCheck aria-hidden="true" />{t("liveCreateHint")}</>}
       actions={created ? <Button onClick={() => onDone(createdId!)}>{t("viewRole")}</Button> : <>
         <Button variant="ghost" disabled={busy} onClick={cancel}>{w("cancel")}</Button>
         {step && !uncertain ? <Button variant="secondary" disabled={busy} onClick={() => { setStep(step - 1); setValidationError(null); }}>{a("previousStep")}</Button> : null}
         <Button type="submit" disabled={busy || !client.canCreate}>{busy ? t("saving") : uncertain ? t("retryOriginalRequest") : step < 2 ? t("next") : w("createRole")}</Button>
       </>}>
-      {created ? <Alert status="success">{t(createdHint)}</Alert> : <fieldset className={styles.stack} disabled={Boolean(uncertain)}>
+      {created ? t(createdHint) : <fieldset className={styles.stack} disabled={Boolean(uncertain)}>
         {validationError && validationError !== "invalidName" ? <Alert status="danger" tabIndex={-1}>{t(`liveErrors.${validationError}`)}</Alert> : null}
         {uncertain ? <Alert status="warning" tabIndex={-1}>{t("createOutcomeUnknown")} <code>{uncertain.requestId}</code></Alert> : null}
         {!client.canCreate ? <Alert status="warning">{client.createRestrictionReason ?? a("errors.forbidden")}</Alert> : null}

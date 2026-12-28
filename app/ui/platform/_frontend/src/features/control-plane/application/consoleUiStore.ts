@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { ServiceId } from "../scenes/serviceDirectory";
 
-export type HeaderPanel = "products" | "search" | "region" | "notifications" | "account";
+export type HeaderPanel = "catalog" | "products" | "search" | "region" | "notifications" | "account";
 
 type ConsoleUiState = {
   headerPanel: HeaderPanel | null;
@@ -35,9 +35,10 @@ export const useConsoleUiStore = create<ConsoleUiState>((set) => ({
   })),
   visitService: (id) => set((state) => ({ recentServices: [id, ...state.recentServices.filter((item) => item !== id)].slice(0, 6) })),
   resetSessionUi: () => set({ headerPanel: null, sidebarOverlayOpen: false, workspaceOpen: false, favoriteServices: [], recentServices: [], readMessageIds: [] }),
-  openSidebar: () => set({ sidebarOverlayOpen: true, workspaceOpen: false }),
+  openSidebar: () => set({ headerPanel: null, sidebarOverlayOpen: true, workspaceOpen: false }),
   closeSidebar: () => set({ sidebarOverlayOpen: false }),
   toggleWorkspace: () => set((state) => ({
+    headerPanel: null,
     workspaceOpen: !state.workspaceOpen,
     sidebarOverlayOpen: false
   })),

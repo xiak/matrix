@@ -144,10 +144,9 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
                 </Button>
               </li>)}
             </ol>
-            <TablePagination mode="cursor" summary={t("page", { page: cursors.length + 1 })}
-              previous={{ label: t("previous"), disabled: !after, onClick: () => browse(cursors.slice(0, -1)) }}
-              next={{ label: t("next"), disabled: !page.nextAfter,
-                onClick: () => { if (page.nextAfter) browse([...cursors, page.nextAfter]); } }} />
+            <TablePagination mode="cursor" labels={{ summary: t("page", { page: cursors.length + 1 }), previous: t("previous"), next: t("next") }}
+              previous={after ? () => browse(cursors.slice(0, -1)) : undefined}
+              next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>
           {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
             onCreateRelease={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId) ? onCreateRelease : undefined}

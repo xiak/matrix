@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, HelpDisclosure, Badge, Button, EmptyState, FormField, Input, TableSkeleton, TextArea } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, EmptyState, FormField, Input, Card, TextArea, useTableHistory } from "@ui/xiak";
 import { accountError, type GroupAccessClient } from "../application/AccountAccessProvider";
 import { useGroupMembershipMutation, type GroupMembershipMutationClient } from "../application/groupMembershipMutation";
 import type {
@@ -17,7 +17,8 @@ import type {
 } from "../domain/accounts";
 import type { AccountAccessScene } from "../scenes/accountAccessScene";
 import { findActionCapability } from "../scenes/accountAccessScene";
-import { WorkspaceDelete, WorkspaceDetail, WorkspaceInlineForm, WorkspaceSelection, WorkspaceTime } from "./AccessWorkspaceUi";
+import { useAccumulatedDirectory } from "./AccountReadBoundary";
+import { useCollectionView, WorkspaceDelete, WorkspaceDetail, WorkspaceInlineForm, WorkspaceSelection, WorkspaceTime } from "./AccessWorkspaceUi";
 import {
   GroupDetail,
   GroupDirectory,
@@ -551,7 +552,7 @@ function LiveGroupWorkspace({ client, entityId, scene, onOpen, onDeleted }: {
     <GroupDeletionReceipt receipt={deleted} />
   </WorkspaceDetail>;
   if (phase === "loading") return <WorkspaceDetail title={stableTitle} onBack={() => onOpen("groups")}>
-    <TableSkeleton label={t("loadingGroup")} rows={4} header={false} />
+    <Card.Loading label={t("loadingGroup")} rows={4} />
   </WorkspaceDetail>;
   if (phase === "error" || !access || !record) return <WorkspaceDetail title={stableTitle} onBack={() => onOpen("groups")}>
     {membershipCommand.receipt ? <MembershipReceipt receipt={membershipCommand.receipt} /> : null}
@@ -633,76 +634,47 @@ function AccountLiveGroupsWorkspace({ client, entityId, scene, onCreate, onOpen 
   </>;
 }
 
-function LiveGroupDirectory({ client, onCreate, onOpen }: { client: GroupAccessClient; onCreate(): void; onOpen: OpenGroupEntity }) {
+const groupDirectory = Symbol("account groups");
+const groupKey = (entry: GroupAccess) => entry.group.id;
+
+export function useGroupVisit(active: boolean) {
+  return useTableHistory<{ query: string; page: number; pageSize: number; windows: number }, {
+    rows: Omit<GroupDirectoryRecord, "canRead">[]; more: boolean;
+  }>(groupDirectory, active);
+}
+
+export function LiveGroupDirectory({ client, onCreate, onOpen }: { client?: GroupAccessClient | null; onCreate(): void; onOpen: OpenGroupEntity }) {
   const t = useTranslations("GroupWorkspace");
-  const a = useTranslations("AccountAccess");
-  const [groups, setGroups] = useState<GroupAccess[]>([]);
-  const [nextAfter, setNextAfter] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
-  const [error, setError] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const directoryRequestVersion = useRef(0);
-
-  useEffect(() => {
-    const version = ++directoryRequestVersion.current;
-    client.list().then((page) => {
-      if (version !== directoryRequestVersion.current) return;
-      setGroups(page.items);
-      setNextAfter(page.nextAfter);
-      setPhase("ready");
-    }, (failure: unknown) => {
-      if (version !== directoryRequestVersion.current) return;
-      setError(a(`errors.${accountError(failure)}`));
-      setPhase("error");
-    });
-    return () => { directoryRequestVersion.current += 1; };
-  }, [a, client]);
-
-  const directory: GroupDirectoryRecord[] = groups.map((entry) => ({
-    id: entry.group.id,
-    name: entry.group.name,
-    description: entry.group.description,
-    createdAt: entry.group.createdAt,
-    canRead: groupCapability(entry, "iam.group.read")?.available === true,
-    directPolicyCount: entry.policyAttachments.length
-  }));
+  const history = useGroupVisit(true);
+  const view = useCollectionView("all", history.position);
+  const { query, page, pageSize } = view;
+  const { result, checking, error, retry, more, moreError, loadMore } = useAccumulatedDirectory(client, groupKey, history.position?.windows);
+  const rows = useMemo(() => result?.items.map(({ group, policyAttachments }) => ({
+    id: group.id, name: group.name, description: group.description, createdAt: group.createdAt,
+    directPolicyCount: policyAttachments.length
+  })), [result]);
+  useLayoutEffect(() => {
+    if (error || moreError) history.forget();
+    else if (rows && result && !checking) {
+      history.remember({ query, page, pageSize, windows: result.windows }, { rows, more: !!result.nextAfter });
+    }
+  }, [checking, error, history, moreError, page, pageSize, query, result, rows]);
+  const saved = !result && !error ? history.display : undefined;
+  const blocked = checking || !result;
+  const groups = rows?.map((row, index) => ({
+    ...row, canRead: groupCapability(result!.items[index]!, "iam.group.read")?.available === true
+  })) ?? saved?.rows ?? [];
+  const hasMore = result ? !!result.nextAfter : saved?.more;
   return <>
-    {phase === "ready" && error ? <Alert status="warning">{error}</Alert> : null}
-    <GroupDirectory
-      groups={directory}
-      loading={phase === "loading"}
-      unavailable={phase === "error" ? { description: error ?? undefined, retry: { onInvoke: () => {
-        const version = ++directoryRequestVersion.current;
-        setPhase("loading");
-        setError(null);
-        client.list().then((page) => {
-          if (version !== directoryRequestVersion.current) return;
-          setGroups(page.items);
-          setNextAfter(page.nextAfter);
-          setPhase("ready");
-        }, (failure: unknown) => {
-          if (version !== directoryRequestVersion.current) return;
-          setError(a(`errors.${accountError(failure)}`));
-          setPhase("error");
-        });
-      } } } : undefined}
+    {moreError ? <Alert status="warning">{moreError}</Alert> : null}
+    <GroupDirectory groups={groups} view={view} restoring={blocked}
+      loading={!result && !saved && !error}
+      unavailable={error ? { description: error, retry: { onInvoke: retry } } : undefined}
       status={t("loadedGroups", { count: groups.length })}
-      footerNote={t("loadedSearchScope")}
-      create={{ disabled: !client.canCreate, reason: client.createRestrictionReason ?? undefined, onInvoke: onCreate }}
-      loadMore={nextAfter ? { disabled: loadingMore, onInvoke: async () => {
-        if (!nextAfter || loadingMore) return;
-        setLoadingMore(true);
-        setError(null);
-        try {
-          const page = await client.list(nextAfter);
-          const known = new Set(groups.map((entry) => entry.group.id));
-          if (page.items.some((entry) => known.has(entry.group.id))) throw new Error("DUPLICATE_GROUP_PAGE");
-          setGroups((current) => [...current, ...page.items]);
-          setNextAfter(page.nextAfter);
-        } catch (failure) { setError(a(`errors.${accountError(failure)}`)); }
-        finally { setLoadingMore(false); }
-      } } : undefined}
-      onOpen={(groupId) => onOpen("groups", groupId)}
+      footerNote={t(hasMore ? "loadedSearchScope" : "loadedOnly")}
+      create={{ disabled: !client?.canCreate, reason: client?.createRestrictionReason ?? undefined, onInvoke: onCreate }}
+      loadMore={hasMore ? { disabled: more || blocked, onInvoke: loadMore } : undefined}
+      onOpen={(groupId) => { if (!blocked) onOpen("groups", groupId); }}
     />
   </>;
 }

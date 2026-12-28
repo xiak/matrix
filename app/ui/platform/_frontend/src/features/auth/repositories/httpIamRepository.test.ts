@@ -4082,3 +4082,51 @@ describe("IAM HTTP own-session boundary", () => {
     }
   });
 });
+
+describe("password input requirements", () => {
+  const reader = httpIamRepository.readPasswordRequirements!;
+  const signal = new AbortController().signal;
+  const rules = { minimumLength: 18, maximumLength: 128, maximumUTF8Bytes: 512, requireLowercase: true,
+    requireUppercase: true, requireDigit: false, requireSymbol: false };
+  const wire = { apiVersion, kind: "PasswordInputRequirements", ...rules };
+  const personal = { apiVersion, kind: "PasswordRequirements", maximumLength: 128, maximumUTF8Bytes: 512,
+    password: { minimumLength: 18, requireLowercase: true, requireUppercase: true, requireDigit: false, requireSymbol: false,
+      historyCount: 2, maxAgeDays: 90, expiryMode: "CHANGE_PASSWORD" }, settingsVersion: 4, source: "ACCOUNT" };
+
+  it("reads the authorized target only, without sending any candidate or login name", async () => {
+    const fetcher = vi.fn(async () => Response.json(wire));
+    vi.stubGlobal("fetch", fetcher);
+    const credential = "mxb1.s." + "6".repeat(64);
+    for (const purpose of ["account-creation", "user-creation", "user-reset", "root-recovery"] as const) {
+      const request = purpose === "user-reset" || purpose === "root-recovery"
+        ? { purpose, credential, targetId: "east:2" } : { purpose, credential };
+      expect(await reader(request, signal)).toEqual(rules);
+      const suffix = "targetId" in request ? "/east%3A2" : "";
+      expect(fetcher).toHaveBeenLastCalledWith("/api/iam/v1/password-requirements/" + purpose + suffix,
+        { credentials: "same-origin", signal, cache: "no-store", headers: { Accept: "application/json",
+          Authorization: "MatrixSession " + credential, "Matrix-Browser-Transport": "cookie" } });
+    }
+    await expect(reader({ purpose: "user-reset", credential, targetId: "../other" }, signal)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("projects only input constraints and never attaches a session to the challenge read", async () => {
+    const fetcher = vi.fn(async () => Response.json(personal));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await reader({ purpose: "self", credential: "session" }, signal)).toEqual(rules);
+    expect(fetcher).toHaveBeenCalledWith("/api/iam/v1/auth/password-requirements",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer session" }) }));
+    expect(await reader({ purpose: "challenge", challengeId: "step-1", challengeCredential: "challenge-only" }, signal)).toEqual(rules);
+    expect(fetcher).toHaveBeenLastCalledWith("/api/iam/v1/auth/challenges/step-1/password-requirements",
+      { signal, method: "POST", cache: "no-store", credentials: "omit", body: JSON.stringify({ challengeCredential: "challenge-only" }),
+        headers: { Accept: "application/json", "Content-Type": "application/json" } });
+  });
+
+  it("rejects malformed bounds, extra fields and ambiguous requirements", async () => {
+    for (const bad of [{ maximumUTF8Bytes: 0 }, { minimumLength: 14 }, { maximumLength: 1024 }, { requireDigit: 1 },
+      { requireSymbol: undefined }, { kind: "PasswordRequirements" }, { historyCount: 0 }]) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...wire, ...bad })));
+      await expect(reader({ purpose: "account-creation", credential: "session" }, signal)).rejects.toThrow("INVALID_IAM_RESPONSE");
+    }
+  });
+});

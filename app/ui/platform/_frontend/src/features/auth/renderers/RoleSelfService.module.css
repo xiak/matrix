@@ -1,0 +1,151 @@
+.root {
+  container: role-self-service / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  gap: var(--xiak-space-24);
+  overflow-wrap: anywhere;
+}
+.previewControls, .previewNotice, .roleMeta, .roleMeta span, .help, .reviewActions, .confirmation > div > div:last-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: var(--xiak-space-8);
+}
+.previewControls { gap: var(--xiak-space-16); }
+.previewNotice { flex: 1 1 21rem; flex-wrap: nowrap; align-items: flex-start; }
+.previewNotice > :first-child { flex: none; }
+.previewNotice, .roleMeta, .eligibility, .confirmation span {
+  margin: 0;
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-control);
+  line-height: var(--xiak-line-height-control);
+}
+.scenarioControl {
+  display: grid;
+  grid-template-columns: fit-content(36%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--xiak-space-8);
+  width: min(100%, 16.5rem);
+  min-width: 0;
+  font-size: var(--xiak-font-size-control);
+}
+.actorHeader, .sessionHeader, .sectionHeading {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--xiak-space-8);
+}
+.actorHeader > div, .sessionHeader > div, .sectionHeading > div {
+  display: grid;
+  min-width: 0;
+  gap: var(--xiak-spacing-narrow);
+}
+.actorFacts, .reviewFacts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sessionFacts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.actorFacts dd, .sessionFacts dd, .reviewFacts dd {
+  display: grid;
+  min-width: 0;
+  gap: var(--xiak-spacing-narrow);
+  font-size: var(--xiak-font-size-small);
+  line-height: var(--xiak-line-height-control);
+}
+.actorFacts dd span, .reviewFacts dd span, .sessionFacts dd span, .roleIdentity small, .choiceName code {
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-control);
+}
+.discovery, .reviewBody, .sessionBody, .expiredSession {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-16);
+  min-width: 0;
+}
+.roleList { display: grid; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.roleList li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.45fr) minmax(0, 0.65fr);
+  gap: var(--xiak-space-16);
+  align-items: center;
+  padding-block: var(--xiak-space-16);
+  border-block-end: var(--xiak-border-subtle);
+}
+.roleList li:has(p) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 0.45fr) minmax(0, 0.65fr); }
+.roleList li:first-child { border-block-start: var(--xiak-border-subtle); }
+.roleList li > button, .attempt button, .confirmation button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--xiak-control-height-small);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.roleList li > button { justify-self: end; min-height: var(--xiak-control-height); }
+.roleList li > span { justify-self: start; }
+.choiceName { display: grid; gap: var(--xiak-spacing-narrow); min-width: 0; }
+.choiceName h3 { margin: 0; font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-strong); }
+.roleList p { margin: 0; color: var(--xiak-color-text-base); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); }
+.roleMeta { gap: var(--xiak-spacing-narrow) var(--xiak-space-16); }
+.roleMeta svg { flex: none; width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
+.reviewBody > div:has(> label) { width: min(100%, 22.5rem); }
+.help > details[open] { flex-basis: 100%; }
+.discovery > button, .expiredSession > button { justify-self: start; }
+.roleIdentity { display: flex; min-width: 0; align-items: center; gap: var(--xiak-space-16); }
+.roleIdentity > span {
+  flex: none;
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border-radius: var(--xiak-radius-control);
+  background: var(--xiak-color-accent-haze);
+  color: var(--xiak-color-accent-text);
+}
+.roleIdentity svg { width: 1.125rem; height: 1.125rem; }
+.roleIdentity > div, .confirmation > div > div:first-child, .attempt > div > div {
+  display: grid;
+  min-width: 0;
+  gap: var(--xiak-spacing-narrow);
+}
+.confirmation > div, .attempt > div {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--xiak-space-16);
+}
+.confirmation > div > div:first-child, .attempt > div > div:first-child { flex: 1 1 17rem; }
+.attempt code { color: inherit; font-size: var(--xiak-font-size-caption); overflow-wrap: anywhere; }
+.focusHeading { margin: 0; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-subtitle); line-height: var(--xiak-line-height-compact); }
+.focusHeading:focus { outline: none; }
+@container role-self-service (max-width: 45rem) {
+  .sessionFacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .roleList li, .roleList li:has(p) { grid-template-columns: minmax(0, 1fr) minmax(0, 32%); gap: var(--xiak-space-8); }
+  .roleList li > span { grid-area: 1 / 2; justify-self: end; }
+  .roleList p { grid-column: 1 / -1; }
+  .roleList li > button { grid-column: 2; }
+}
+@container role-self-service (max-width: 33rem) {
+  .actorFacts, .sessionFacts, .reviewFacts { grid-template-columns: minmax(0, 1fr); }
+  .actorFacts > div, .sessionFacts > div, .reviewFacts > div {
+    display: grid;
+    grid-template-columns: minmax(0, 31%) minmax(0, 1fr);
+    gap: var(--xiak-space-8);
+    align-items: baseline;
+  }
+  .actorFacts dd, .sessionFacts dd, .reviewFacts dd { margin: 0; }
+  .confirmation > div, .attempt > div { align-items: flex-start; gap: var(--xiak-space-8); }
+  .scenarioControl { width: 100%; }
+  .actorHeader > div, .sessionHeader > div, .sectionHeading > div { flex: 1 1 9rem; }
+  .root .previewControls, .root .discovery { gap: var(--xiak-space-8); }
+}
+@container role-self-service (max-width: 19rem) {
+  .roleList li, .roleList li:has(p) { grid-template-columns: minmax(0, 1fr) auto; }
+  .roleList li > span { max-width: 5.25rem; }
+  .roleList .roleMeta { grid-column: 1 / -1; }
+  .roleList li > button { grid-column: 1 / -1; justify-self: start; }
+}

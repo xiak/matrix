@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
-import { Checkbox, ActionMenu, Alert, Badge, Button, Card, ContentPage, EmptyState, FormField, Input, LoadingNotice, Table, TablePagination, TableSkeleton, TableToolbar, Tabs, type PageCommandsHandle } from "@ui/xiak";
+import { Checkbox, ActionMenu, Alert, Badge, Button, Card, ContentPage, EmptyState, FormField, Input, LoadingNotice, Table, TablePagination, TableToolbar, Tabs, useTableHistory, defaultTablePageSize, type PageCommandsHandle } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useAccountAccess, type AccountPolicyReadClient, type AccountPolicyReadLoad, type AccountPolicyVersionDirectoryLoad, type AccountPolicyVersionReadLoad, type PolicyVersionMutationClient, type PolicyVersionMutationResult } from "../application/AccountAccessProvider";
 import type { PolicyMutationClient } from "../application/policyMutation";
@@ -219,13 +219,13 @@ function PolicyCompilationProvenance({ version }: { version: AccountPolicyVersio
       {compilation ? <Badge>{t("compilationContractVersion", { version: compilation.compilationVersion })}</Badge> : <Badge>{t("legacyCompilation")}</Badge>}
     </div>
     <p className={styles.note}>{t(compilation ? "compilationProvenanceHint" : "legacyCompilationHint")}</p>
-    {compilation ? <Table aria-label={t("compilationProfilesTable")} mobileLayout="stack" className={styles.policyCompilationTable}>
-      <thead><tr><th scope="col">{t("product")}</th><th scope="col">{t("revision")}</th><th scope="col">{t("profileDigest")}</th></tr></thead>
-      <tbody>{compilation.profiles.map((profile) => <tr key={`${profile.product}:${profile.revision}:${profile.contentDigest}`}>
+    {compilation ? <Table compact={["main", "value", "detail"]} aria-label={t("compilationProfilesTable")} mobileLayout="stack" className={styles.policyCompilationTable}>
+      <thead><Table.Row header><th scope="col">{t("product")}</th><th scope="col">{t("revision")}</th><th scope="col">{t("profileDigest")}</th></Table.Row></thead>
+      <tbody>{compilation.profiles.map((profile) => <Table.Row key={`${profile.product}:${profile.revision}:${profile.contentDigest}`}>
         <td data-label={t("product")}><code>{profile.product}</code></td>
         <td data-label={t("revision")}><code>{profile.revision}</code></td>
         <td data-label={t("profileDigest")}><code>{profile.contentDigest}</code></td>
-      </tr>)}</tbody>
+      </Table.Row>)}</tbody>
     </Table> : null}
   </section>;
 }
@@ -350,10 +350,10 @@ function PolicyVersionPublisher({ policy, defaultVersion, mutation, authorizatio
         <section className={styles.policyRawDocument}><h4>{t("proposedDocument")}</h4><pre tabIndex={0}>{JSON.stringify(review.document, null, 2)}</pre></section>
       </div>}
     </> : null}
-    <div hidden={Boolean(review)}><AccountPolicyDocumentAuthor text={text} onChange={setText} error={Boolean(error)} onClearError={() => setError(null)}
+    <div hidden={Boolean(review)}><AccountPolicyDocumentAuthor text={text} onChange={setText} error={review ? null : error} onClearError={() => setError(null)}
       mode={editorMode} onModeChange={setEditorMode} onVisualReadyChange={setVisualReady} onVisualDirectoryChange={setVisualDirectory}
       label={t("proposedDocument")} hint={t("publishEditorHint")} /></div>
-    {error ? <Alert status="danger">{error}</Alert> : null}
+    {review && error ? <Alert status="danger">{error}</Alert> : null}
     {mutation.blockedByMetadata ? <Alert status="warning">{t("metadata.blocked")}</Alert> : null}
     <div className={styles.actions}>
       {review ? <><Button disabled={busy || !authorizationReady || mutation.blockedByMetadata || mutation.blockedByAuthority || Boolean(error)} onClick={() => void publish()}>{t("confirmPublish")}</Button>
@@ -488,7 +488,7 @@ function AccountPolicyVersions({ policy, capabilities, authorizedCapabilities, l
   if (selectedId) return <div className={styles.catalogNotice}>
     <div><Button variant="secondary" onClick={() => setSelectedId(null)}>{t("backToVersions")}</Button></div>
     <h2 ref={title} tabIndex={-1} className={styles.stepTitle}>{t("versionInspection", { version: selectedId })}</h2>
-    {selected.status === "loading" ? <TableSkeleton label={t("loadingVersion")} rows={3} header={false} /> :
+    {selected.status === "loading" ? <Card.Loading label={t("loadingVersion")} rows={3} /> :
       selected.status !== "ready" ? <div className={styles.catalogNotice}><Alert status={selected.status === "forbidden" ? "warning" : "danger"}>{t(`versionErrors.${selected.status}`)}</Alert>
         {selected.status !== "expired" && selected.status !== "notFound" ? <div><Button variant="secondary" onClick={() => { setSelected({ status: "loading" }); setSelectedRevision((value) => value + 1); }}>{t("retry")}</Button></div> : null}</div> :
       <PolicyVersionDocument key={selectedId} version={selected.detail.version} title={t("versionDocument", { version: selectedId })} />}
@@ -505,9 +505,9 @@ function AccountPolicyVersions({ policy, capabilities, authorizedCapabilities, l
           {mutation?.canPublish && canPublish ? <Button ref={publishButton} variant="secondary" disabled={versionLimitReached || !writesAuthorized || !publishAuthorized || Boolean(mutation.pending) || mutation.blockedByMetadata || mutation.blockedByAuthority} onClick={() => { setPublished(null); setMutationError(null); setPublisherOpen(true); }}>{t("publishVersion")}</Button> : null}
         </div> : null}
         {state.status === "ready" && versionLimitReached ? <Alert status="warning">{t("versionLimitReached", { limit: policyVersionLimit })}</Alert> : null}
-        <Table aria-label={t("versionTable")} aria-busy={state.status === "loading" || undefined} mobileLayout="stack" className={styles.policyVersionTable}>
-          <thead><tr><th scope="col">{t("versionId")}</th><th scope="col">{t("defaultVersion")}</th><th scope="col">{t("versionContract")}</th><th scope="col">{t("digest")}</th></tr></thead>
-          <tbody>{state.status === "loading" ? <Table.LoadingRows columns={4} rows={3} /> : state.directory.items.map((item) => <tr key={item.versionId}>
+        <Table compact={["main", "status", "detail", "detail"]} aria-label={t("versionTable")} aria-busy={state.status === "loading" || undefined} mobileLayout="stack" className={styles.policyVersionTable}>
+          <Table.Head labels={[t("versionId"), t("defaultVersion"), t("versionContract"), t("digest")]} />
+          <tbody>{state.status === "loading" ? <Table.LoadingRows columns={["text", "status", "text", "text"]} labels={[t("versionId"), t("defaultVersion"), t("versionContract"), t("digest")]} rows={3} /> : state.directory.items.map((item) => <Table.Row key={item.versionId}>
             <td data-label={t("versionId")}><div className={styles.rowActionCell}>{canReadVersion
               ? <Table.PrimaryAction data-version-id={item.versionId} onClick={() => { opener.current = item.versionId; setSelected({ status: "loading" }); setSelectedId(item.versionId); }}>{item.versionId}</Table.PrimaryAction>
               : <code>{item.versionId}</code>}{mutation && item.versionId !== state.directory.policy.defaultVersionId && (canSetDefault || canRetireVersion) ? <ActionMenu iconOnly label={t("versionActions", { version: item.versionId })} actions={[
@@ -517,7 +517,7 @@ function AccountPolicyVersions({ policy, capabilities, authorizedCapabilities, l
             <td data-label={t("defaultVersion")}>{item.versionId === state.directory.policy.defaultVersionId ? <Badge status="success">{t("currentDefault")}</Badge> : "—"}</td>
             <td data-label={t("versionContract")}>{t("contractVersion", { version: item.contractVersion })}</td>
             <td data-label={t("digest")}><code>{item.contentDigest}</code></td>
-          </tr>)}</tbody>
+          </Table.Row>)}</tbody>
         </Table>
       </> : null}
   </div>;
@@ -580,7 +580,7 @@ function AccountPolicyDetailView({ policyId, policy, client, mutation, metadataM
       : metadataMutation?.pending || mutation?.pending ? t("metadata.blocked") : undefined;
   const documentFeedback = policy?.scope === "INSTALLATION" ? <Alert status="info">{t("platformDetailUnavailable")}</Alert> :
     !client ? <Alert status="danger">{t("errors.unavailable")}</Alert> :
-    state.status === "loading" ? <TableSkeleton label={t("loadingDetail")} rows={3} header={false} /> :
+    state.status === "loading" ? <Card.Loading label={t("loadingDetail")} rows={3} /> :
     state.status !== "ready" ? <div className={styles.catalogNotice}><Alert status={state.status === "forbidden" ? "warning" : "danger"}>{t(`errors.${state.status}`)}</Alert>
       {state.status !== "expired" && state.status !== "notFound" ? <div><Button variant="secondary" onClick={() => setRevision((value) => value + 1)}>{t("retry")}</Button></div> : null}</div> : null;
   const metadataActions = metadataMutation ? { secondary: [
@@ -631,10 +631,24 @@ function AccountPolicyDetailView({ policyId, policy, client, mutation, metadataM
   </WorkspaceDetail>;
 }
 
-export function AccountPolicyDirectory({ scene, entityId, onOpen, onCreate }: { scene: AccountAccessScene; entityId?: string; onOpen(id?: string): void; onCreate(): void }) {
+const policyDirectory = Symbol("iam-policies");
+type PolicyPosition = { query: string; management: string; scope: string; status: string; page: number; pageSize: number };
+type PolicyLabels = Pick<AccountAccessScene, "tenantPoliciesAvailable" | "platformPoliciesAvailable"> & {
+  policies: Pick<AccountPolicy, "id" | "displayName" | "management" | "scope" | "status" | "updatedAt">[];
+};
+
+export function usePolicyVisit(active: boolean) {
+  return useTableHistory<PolicyPosition, PolicyLabels>(policyDirectory, active);
+}
+
+export function AccountPolicyDirectory({ scene, visit, prepareCreate, entityId, onOpen, onCreate }: {
+  scene?: AccountAccessScene; visit?: ReturnType<typeof usePolicyVisit>; prepareCreate?: boolean;
+  entityId?: string; onOpen(id?: string): void; onCreate(): void;
+}) {
   const t = useTranslations("AccountPolicyDirectory");
   const collection = useTranslations("Collection");
   const toolbarLabels = useTableToolbarLabels();
+  const search = useRef<HTMLInputElement>(null);
   const access = useAccountAccess();
   const client = access.policyRead;
   const mutation = access.policyVersionMutation;
@@ -648,17 +662,20 @@ export function AccountPolicyDirectory({ scene, entityId, onOpen, onCreate }: { 
     void access.refreshPolicyDirectory();
     if (kind === "retire") setRetiredPolicyId(entityId ?? null);
   };
-  const selected = entityId ? scene.policies.find((policy) => policy.id === entityId) : null;
-  const [query, setQuery] = useState("");
-  const [management, setManagement] = useState("all");
-  const [scope, setScope] = useState("all");
-  const [status, setStatus] = useState("all");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const selected = entityId ? scene?.policies.find((policy) => policy.id === entityId) : null;
+  const position = visit?.position;
+  const source = scene ?? visit?.display;
+  const policies = source?.policies ?? [];
+  const [query, setQuery] = useState(position?.query ?? "");
+  const [management, setManagement] = useState(position?.management ?? "all");
+  const [scope, setScope] = useState(position?.scope ?? "all");
+  const [status, setStatus] = useState(position?.status ?? "all");
+  const [page, setPage] = useState(position?.page ?? 1);
+  const [pageSize, setPageSize] = useState(position?.pageSize ?? defaultTablePageSize);
   const [section, setSection] = useState("policies");
   const [catalogMounted, setCatalogMounted] = useState(false);
   const words = query.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const filtered = scene.policies.filter((policy) => {
+  const filtered = policies.filter((policy) => {
     const text = `${policy.displayName} ${policy.id}`.normalize("NFKC").toLowerCase();
     return words.every((word) => text.includes(word)) &&
       (management === "all" || policy.management === management) &&
@@ -669,49 +686,64 @@ export function AccountPolicyDirectory({ scene, entityId, onOpen, onCreate }: { 
   const currentPage = Math.min(page, pages);
   const rows = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const change = (update: () => void) => { update(); setPage(1); };
-  const reset = () => { setQuery(""); setManagement("all"); setScope("all"); setStatus("all"); setPage(1); };
-  const partial = !scene.tenantPoliciesAvailable || !scene.platformPoliciesAvailable;
-  const failedDirectory = scene.directoryFailures?.tenantPolicies ? "tenantPolicies" : scene.directoryFailures?.platformPolicies ? "platformPolicies" : null;
+  const reset = () => { setQuery(""); setManagement("all"); setScope("all"); setStatus("all"); setPage(1); search.current?.focus(); };
+  const partial = !source?.tenantPoliciesAvailable || !source.platformPoliciesAvailable;
+  const failedDirectory = scene?.directoryFailures?.tenantPolicies ? "tenantPolicies" : scene?.directoryFailures?.platformPolicies ? "platformPolicies" : null;
+  const labels = useMemo(() => {
+    if (!visit || !scene || entityId || failedDirectory || !scene.canViewPolicies) return;
+    return {
+      tenantPoliciesAvailable: scene.tenantPoliciesAvailable, platformPoliciesAvailable: scene.platformPoliciesAvailable,
+      policies: scene.policies.map(({ id, displayName, management, scope, status, updatedAt }) =>
+        ({ id, displayName, management, scope, status, updatedAt }))
+    };
+  }, [entityId, failedDirectory, scene, visit]);
+  useLayoutEffect(() => {
+    if (labels && !access.loading) visit?.remember({ query, management, scope, status, page: currentPage, pageSize }, labels);
+  }, [access.loading, currentPage, labels, management, pageSize, query, scope, status, visit]);
 
   const recovery = mutation?.pending ? <PolicyVersionRecovery key={mutation.pending.requestId} mutation={mutation} onApplied={onApplied} onInspect={(id) => onOpen(id)} /> : null;
   const createRecovery = access.policyCreate?.pending ? <PolicyCreateRecovery key={access.policyCreate.pending.requestId} client={access.policyCreate}
     pending={access.policyCreate.pending} onDone={(id) => onOpen(id)} onInspect={() => onOpen()} /> : null;
   const metadataRecovery = metadataMutation ? <PolicyMetadataRecovery key={metadataMutation.pending?.requestId ?? "none"} mutation={metadataMutation} onApplied={onMetadataApplied} onInspect={(id) => { onApplied(); onOpen(id); }} /> : null;
-  if (entityId) return <>{metadataRecovery}{recovery}{createRecovery}
+  if (entityId && scene) return <>{metadataRecovery}{recovery}{createRecovery}
     <AccountPolicyDetailView key={`${client?.accountId ?? scene.accountId}:${client?.sessionRevision ?? "none"}:${entityId}`}
       policyId={entityId} policy={selected ?? undefined} client={client} mutation={mutation} metadataMutation={metadataMutation}
       authorityPending={access.authorityPending} refreshRevision={refreshRevision} onMetadataApplied={onMetadataApplied} onVersionConflict={onApplied} onBack={() => onOpen()} /></>;
 
-  return <>{metadataRecovery}{recovery}{createRecovery}<Card>
-    <ContentPage.Heading title={t("title")} scrollKey="policy-directory" actions={section === "policies" && access.policyCreate ?
+  return <>{metadataRecovery}{recovery}{createRecovery}<Card variant="plain">
+    <ContentPage.Heading title={t("title")} scrollKey="policy-directory" actions={!scene && prepareCreate ?
+      <ContentPage.Commands label={collection("pageActions")} preparingPrimary={{ label: t("createPolicy"), icon: <Plus aria-hidden="true" /> }} /> :
+      scene && section === "policies" && access.policyCreate ?
       <ContentPage.Commands label={collection("pageActions")} primary={{ id: "create", label: t("createPolicy"), icon: <Plus aria-hidden="true" />,
         disabled: Boolean(access.policyCreate.pending), onSelect: onCreate }} /> : undefined} />
     <Tabs.Root value={section} onValueChange={(next) => { setSection(next); if (next === "profiles") setCatalogMounted(true); }}>
       <Tabs.List aria-label={t("sections")} variant="underline">
         <Tabs.Trigger value="policies">{t("policiesTab")}</Tabs.Trigger>
-        <Tabs.Trigger value="profiles">{t("profilesTab")}</Tabs.Trigger>
+        <Tabs.Trigger value="profiles" disabled={!scene}>{t("profilesTab")}</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="policies" className={styles.policyListPanel}>
-        {partial ? <Alert status="warning">{t(scene.tenantPoliciesAvailable ? "platformUnavailable" : "tenantUnavailable")}</Alert> : null}
+        {partial ? <Alert status="warning">{t(source?.tenantPoliciesAvailable ? "platformUnavailable" : "tenantUnavailable")}</Alert> : null}
         <TableToolbar labels={toolbarLabels}
-          search={{ label: t("search"), placeholder: t("searchPlaceholder"), value: query, onChange: (value) => change(() => setQuery(value)) }}
+          searchRef={search} search={{ label: t("search"), placeholder: collection("nameOrId"), description: t("searchPlaceholder"), value: query, onChange: (value) => change(() => setQuery(value)) }}
           status={failedDirectory ? undefined : t("resultCount", { count: filtered.length })}
           filters={[
             { id: "management", label: t("management"), value: management, onChange: (value) => change(() => setManagement(value)), options: [{ value: "all", label: t("all") }, { value: "SYSTEM", label: t("system") }, { value: "CUSTOMER", label: t("customer") }] },
             { id: "scope", label: t("scope"), value: scope, onChange: (value) => change(() => setScope(value)), options: [{ value: "all", label: t("all") }, { value: "TENANT", label: t("tenant") }, { value: "INSTALLATION", label: t("installation") }] },
             { id: "status", label: t("status"), value: status, onChange: (value) => change(() => setStatus(value)), options: [{ value: "all", label: t("all") }, { value: "ACTIVE", label: t("active") }, { value: "RETIRED", label: t("retired") }] }
           ]} />
-        {failedDirectory ? <AccountDirectoryReadFailure kind={failedDirectory} /> : rows.length ? <Table aria-label={t("table")} className={styles.policyMetadataTable} mobileLayout="grid">
-          <thead><tr><th scope="col">{t("policy")}</th><th scope="col">{t("management")}</th><th scope="col">{t("scope")}</th><th scope="col">{t("status")}</th><th scope="col">{t("updated")}</th></tr></thead>
-          <tbody>{rows.map((policy) => <tr key={policy.id}>
+        <Table compact={["main", "detail", "summary", "status", "detail"]} empty={failedDirectory ? <AccountDirectoryReadFailure kind={failedDirectory} /> :
+          !rows.length && <EmptyState title={t(policies.length ? "noResults" : "empty")} description={t(policies.length ? "noResultsHint" : "emptyHint")} action={policies.length ? <Button variant="secondary" onClick={reset}>{toolbarLabels.resetQuery}</Button> : undefined} />}
+          aria-label={t("table")} aria-busy={!scene || undefined} className={styles.policyMetadataTable} mobileLayout="grid">
+          <thead><Table.Row header><th scope="col">{t("policy")}</th><th scope="col">{t("management")}</th><th scope="col">{t("scope")}</th><th scope="col">{t("status")}</th><th scope="col">{t("updated")}</th></Table.Row></thead>
+          <tbody inert={!scene || undefined}>{!failedDirectory && rows.map((policy) => <Table.Row key={policy.id} detailLabel={collection("rowDetails", { name: policy.displayName })}>
             <td data-label={t("policy")}><Table.PrimaryAction onClick={() => onOpen(policy.id)} title={policy.id}>{policy.displayName}</Table.PrimaryAction></td>
             <td data-label={t("management")}>{t(policy.management === "SYSTEM" ? "system" : "customer")}</td>
             <td data-label={t("scope")}>{t(policy.scope === "TENANT" ? "tenant" : "installation")}</td>
             <td data-label={t("status")}><Badge status={policy.status === "ACTIVE" ? "success" : "neutral"}>{t(policy.status === "ACTIVE" ? "active" : "retired")}</Badge></td>
             <td data-label={t("updated")}><WorkspaceTime compact value={policy.updatedAt} /></td>
-          </tr>)}</tbody>
-        </Table> : <EmptyState title={t(scene.policies.length ? "noResults" : "empty")} description={t(scene.policies.length ? "noResultsHint" : "emptyHint")} action={scene.policies.length ? <Button variant="secondary" onClick={reset}>{toolbarLabels.resetQuery}</Button> : undefined} />}
-        {!failedDirectory && scene.policies.length > 10 ? <Table.Footer><TablePagination page={currentPage} pages={pages} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} labels={{ summary: t("page", { page: currentPage, pages }), pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /></Table.Footer> : null}
+          </Table.Row>)}</tbody>
+        </Table>
+        {!failedDirectory ? <Table.Footer><TablePagination page={currentPage} pages={pages} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} labels={{ summary: filtered.length ? t("page", { page: currentPage, pages }) : "", pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /></Table.Footer> : null}
       </Tabs.Content>
       <Tabs.Content forceMount={catalogMounted || undefined} value="profiles">{catalogMounted ? <AccountAuthorizationProfileCatalog /> : null}</Tabs.Content>
     </Tabs.Root>

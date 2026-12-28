@@ -221,16 +221,25 @@ function SessionPersonalSecuritySettings({ client }: { client: PersonalSecurityC
 
   return <section aria-labelledby="live-personal-security" className={styles.securityRoot}>
     <div className={styles.sectionHeading}>
-      <div><p>{t("eyebrow")}</p><h2 id="live-personal-security" tabIndex={-1}>{t("title")}</h2><span>{t("hint")}</span></div>
-      <Badge status="success">LIVE</Badge>
+      <div>
+        <div className={styles.headingLine}>
+          <h2 id="live-personal-security" tabIndex={-1}>{t("title")}</h2>
+          <Badge status="success">LIVE</Badge>
+        </div>
+        <span>{t("hint")}</span>
+      </div>
+      <HelpDisclosure label={t("personalSettingsHelp")}>{t("boundary")}</HelpDisclosure>
     </div>
-    <HelpDisclosure label={t("personalSettingsHelp")}>{t("boundary")}</HelpDisclosure>
     <SelfPasswordSettings />
     {error ? <Alert status="danger">{t(`errors.${error}`)} {error === "load" ? <Button onClick={() => { setLoadState("loading"); setError(null); void load(); }} size="small" variant="ghost"><RefreshCcw aria-hidden="true" />{t("retry")}</Button> : null}</Alert> : null}
     {!client ? <Alert status="warning">{t("unavailable")}</Alert> : null}
     <div className={styles.securityCards}>
-      <Card>
-        <Card.Header><div className={styles.cardTitle}><span><Mail aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("contact.title")}</Typography.Title><Typography.Text tone="muted">{t("contact.hint")}</Typography.Text></div></div>{loadState === "ready" ? <Badge status={verified ? "success" : verification ? "warning" : "neutral"}>{t(verified ? "contact.verified" : verification ? "contact.pending" : "contact.none")}</Badge> : null}</Card.Header>
+      <Card variant="plain">
+        <Card.Header description={t("contact.hint")}>
+          <Mail className={styles.icon} aria-hidden="true" />
+          <Typography.Title as="h3" level={3}>{t("contact.title")}</Typography.Title>
+          {loadState === "ready" ? <Badge status={verified ? "success" : verification ? "warning" : "neutral"}>{t(verified ? "contact.verified" : verification ? "contact.pending" : "contact.none")}</Badge> : null}
+        </Card.Header>
         <Card.Body className={styles.cardBody}>
           {loadState === "loading" ? <><Skeleton /><Skeleton /></> : null}
           {loadState === "ready" && contact?.state === "VERIFIED" ? <>
@@ -255,12 +264,20 @@ function SessionPersonalSecuritySettings({ client }: { client: PersonalSecurityC
           </form> : null}
         </Card.Body>
       </Card>
-      <Card>
-        <Card.Header><div className={styles.cardTitle}><span><Smartphone aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("factor.title")}</Typography.Title><Typography.Text tone="muted">{t("factor.hint")}</Typography.Text></div></div>{loadState === "ready" && factor ? <Badge status={factor.enrollmentState === "BOUND" ? "success" : factor.enrollmentState === "RECOVERY_REQUIRED" ? "warning" : "neutral"}>{t(`factor.${factor.enrollmentState}`)}</Badge> : null}</Card.Header>
+      <Card variant="plain">
+        <Card.Header description={t("factor.hint")}>
+          <Smartphone className={styles.icon} aria-hidden="true" />
+          <Typography.Title as="h3" level={3}>{t("factor.title")}</Typography.Title>
+          {loadState === "ready" && factor ? <Badge status={factor.enrollmentState === "BOUND" ? "success" : factor.enrollmentState === "RECOVERY_REQUIRED" ? "warning" : "neutral"}>{t(`factor.${factor.enrollmentState}`)}</Badge> : null}
+        </Card.Header>
         <Card.Body className={styles.cardBody}>
           {loadState === "loading" ? <><Skeleton /><Skeleton /></> : null}
           {loadState === "ready" && factor && client && !enrollment ? <>
-            <dl className={styles.facts}><div><dt>{t("factor.method")}</dt><dd>TOTP · 6</dd></div><div><dt>{t("factor.state")}</dt><dd>{t(`factor.${factor.enrollmentState}`)}</dd></div><div><dt>{t("revision")}</dt><dd>v{factor.factorRevision}</dd></div>{factor.factorId ? <div><dt>{t("factor.id")}</dt><dd><code>{factor.factorId}</code></dd></div> : null}</dl>
+            <Card.Facts layout="columns" className={styles.factorFacts}>
+              <div><dt>{t("factor.method")}</dt><dd>{t("factor.otpFormat")}</dd></div>
+              <div><dt>{t("revision")}</dt><dd>v{factor.factorRevision}</dd></div>
+              {factor.factorId && <div><dt>{t("factor.id")}</dt><dd><code>{factor.factorId}</code></dd></div>}
+            </Card.Facts>
             {factor.enrollmentState === "REMOVED" ? <Alert status="info">{t("factor.removedHint")}</Alert> : null}
             {initialEligible && !verified ? <Alert status="warning">{t("factor.verifyContactFirst")}</Alert> : null}
             {initialEligible && verified && client.totpEnrollmentIntent ? <div className={styles.form}>

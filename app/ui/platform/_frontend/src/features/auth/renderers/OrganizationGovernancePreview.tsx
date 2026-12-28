@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Card, Typography } from "@ui/xiak";
+import { Alert, Badge, Card } from "@ui/xiak";
 import styles from "./AccountAccessRenderer.module.css";
 
 type GovernanceStage = "directory" | "attach" | "inherit" | "authorize" | "move" | "exceptions";
@@ -16,36 +16,29 @@ export function OrganizationGovernancePreview() {
   const titleId = useId();
   const stages: GovernanceStage[] = ["directory", "attach", "inherit", "authorize", "move", "exceptions"];
 
-  return <section aria-labelledby={titleId}>
-    <Card>
-      <Card.Header className={styles.securityCheckHeading}>
-        <div className={styles.stack}>
-          <Typography.Title as="h2" id={titleId} level={3}>{t("title")}</Typography.Title>
-          <Typography.Text tone="muted">{t("description")}</Typography.Text>
-        </div>
-        <Badge status="neutral">{t("deferred")}</Badge>
+  return <section aria-labelledby={titleId} className={styles.identitySections}>
+    <Card variant="plain">
+      <Card.Header description={t("description")}>
+        <h2 id={titleId} className={styles.stepTitle}>{t("title")}</h2>
       </Card.Header>
-      <Card.Body className={styles.stack}>
-        <Alert status="info">{t("boundary")}</Alert>
-        <dl className={styles.facts}>
+      <Card.Body stacked>
+        <Card.Facts layout="summary" className={styles.identityFacts}>
           <div><dt>{t("directoryState")}</dt><dd><Badge status="warning">{t("notConnected")}</Badge></dd></div>
           <div><dt>{t("guardrailState")}</dt><dd>{t("noAuthoritativeSource")}</dd></div>
           <div><dt>{t("evaluationState")}</dt><dd>{t("notEvaluated")}</dd></div>
-        </dl>
+        </Card.Facts>
+        <p className={styles.identityNote}>{t("boundary")}</p>
         <Alert status="warning">{t("upperBound")}</Alert>
-        <ol className={styles.securityChecks}>
-          {stages.map((stage, index) => <li key={stage}>
-            <Badge status="neutral">{index + 1}</Badge>
-            <div className={styles.securityCheckCopy}>
-              <div className={styles.securityCheckHeading}>
-                <strong>{t(`stages.${stage}.title`)}</strong>
-                <Badge status="neutral">{t("mustDefine")}</Badge>
-              </div>
-              <p>{t(`stages.${stage}.detail`)}</p>
-            </div>
-          </li>)}
-        </ol>
       </Card.Body>
+    </Card>
+    <Card variant="plain">
+      <Card.Header><h3 className={styles.stepTitle}>{t("mustDefine")}</h3></Card.Header>
+      <ol className={styles.identitySteps}>
+        {stages.map((stage) => <li key={stage}>
+          <strong>{t(`stages.${stage}.title`)}</strong>
+          <p>{t(`stages.${stage}.detail`)}</p>
+        </li>)}
+      </ol>
     </Card>
   </section>;
 }

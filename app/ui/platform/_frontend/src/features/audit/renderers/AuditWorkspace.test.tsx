@@ -10,10 +10,10 @@ import { AuditWorkspace } from "./AuditWorkspace";
 const evidenceDigest = `sha256:${"a".repeat(64)}`;
 const hash = (character: string) => `sha256:${character.repeat(64)}`;
 
-function evidencePage(fields: Record<string, unknown>) {
-  return { apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage", tenantId: "organization-test", records: [{
+function evidencePage(fields: Record<string, unknown>, scope: { tenantId: string } | { installationId: string } = { tenantId: "organization-test" }) {
+  return { apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage", ...scope, records: [{
     apiVersion: AUDIT_API_VERSION, kind: "AuditRecord", source: "IAM", sequence: 42,
-    event: { apiVersion: AUDIT_API_VERSION, kind: "AuditEvent", eventId: "event-attachment", tenantId: "organization-test",
+    event: { apiVersion: AUDIT_API_VERSION, kind: "AuditEvent", eventId: "event-attachment", ...scope,
       actor: { type: "USER", id: "principal-auditor" }, action: "iam.policy-attachment.created", target: { kind: "POLICY_ATTACHMENT", id: "attachment-example" },
       result: "SUCCEEDED", requestDigest: hash("1"), requestId: "request-attachment", correlationId: "correlation-attachment",
       occurredAt: "2026-10-09T01:02:03.000000Z", ...fields },
@@ -21,12 +21,12 @@ function evidencePage(fields: Record<string, unknown>) {
   }] };
 }
 
-function LiveAudit() {
+function LiveAudit({ platform }: { platform: boolean }) {
   const session = useSession();
-  return session.phase === "authenticated" ? <AuditWorkspace tenantId={session.current?.session.organizationId} /> : <button onClick={() => void session.login("auditor", "synthetic-audit-password")}>start fixture session</button>;
+  return session.phase === "authenticated" ? <AuditWorkspace platform={platform} tenantId={session.current?.session.organizationId} /> : <button onClick={() => void session.login("auditor", "synthetic-audit-password")}>start fixture session</button>;
 }
 
-async function renderLiveEvidence(fields: Record<string, unknown>, pages: unknown[] = [evidencePage(fields)]) {
+async function renderLiveEvidence(fields: Record<string, unknown>, pages: unknown[] = [evidencePage(fields)], platform = false) {
   const repository: IamRepository = {
     async login() { return { outcome: "AUTHENTICATED", credential: "synthetic-audit-session", mustChangePassword: false,
       session: { id: "session-audit-fixture", organizationId: "organization-test", principalId: "principal-auditor", status: "ACTIVE",
@@ -37,7 +37,7 @@ async function renderLiveEvidence(fields: Record<string, unknown>, pages: unknow
   for (const page of pages) fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(page), { status: 200, headers: { "Content-Type": "application/json" } }));
   vi.stubGlobal("fetch", fetchMock);
   const user = userEvent.setup();
-  render(<LocaleProvider><SessionProvider repository={repository}><LiveAudit /></SessionProvider></LocaleProvider>);
+  render(<LocaleProvider><SessionProvider repository={repository}><LiveAudit platform={platform} /></SessionProvider></LocaleProvider>);
   await user.click(screen.getByRole("button", { name: "start fixture session" }));
   return { user, fetchMock };
 }
@@ -49,6 +49,18 @@ afterEach(() => {
 });
 
 describe("AuditWorkspace", () => {
+  it("identifies platform audit scope without printing the installation identifier in the directory or detail", async () => {
+    const installationId = "mxi-0123456789abcdef0123456789abcdef";
+    const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}, { installationId })], true);
+    const record = await screen.findByRole("button", { name: "iam.policy-attachment.created" });
+    expect(fetchMock.mock.calls[0]![0]).toContain("/platform/records:query");
+    expect(document.body.textContent).not.toContain(installationId);
+    await user.click(record);
+    expect(screen.getByText("当前平台")).toBeTruthy();
+    expect(document.body.textContent).not.toContain(installationId);
+    expect(screen.getByText("request-attachment")).toBeTruthy();
+  });
+
   it.each([true, false])("renders live facts with optional authority evidence present=%s", async present => {
     const { user, fetchMock } = await renderLiveEvidence(present ? { authorityEvidenceDigest: evidenceDigest } : {});
     const table = await screen.findByRole("table", { name: "审计记录" });
@@ -75,7 +87,9 @@ describe("AuditWorkspace", () => {
     await renderLiveEvidence(fields);
     expect(await screen.findByText("本页有 1 条记录未通过数据校验，已隐藏。")).toBeTruthy();
     expect(screen.queryByText("没有匹配的审计记录")).toBeNull();
-    expect(screen.queryByRole("table", { name: "审计记录" })).toBeNull();
+    const table = screen.getByRole("table", { name: "审计记录" });
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(4);
+    expect(within(table).queryByRole("cell")).toBeNull();
     expect(screen.queryByText("授权证据摘要")).toBeNull();
     expect(screen.queryByText("synthetic-hidden-evidence")).toBeNull();
     expect(screen.queryByText("sha256:short")).toBeNull();
@@ -105,6 +119,99 @@ describe("AuditWorkspace", () => {
     await screen.findByRole("table");
     expect(JSON.parse(fetchMock.mock.calls[2]![1].body).cursor).toBe(nextCursor);
     expect(screen.queryByText(/未通过数据校验/)).toBeNull();
+  });
+
+  it("requests the selected audit size from the first page without carrying the old cursor or counting it as a filter", async () => {
+    const page = evidencePage({});
+    const nextCursor = "v1." + "a".repeat(18) + "." + "b".repeat(43);
+    const { user, fetchMock } = await renderLiveEvidence({}, [{ ...page, nextCursor }, page, page, page]);
+    await user.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", false));
+    const size = screen.getByRole("combobox", { name: "每页条数" });
+    expect(size.textContent).toBe("10");
+    await user.click(size);
+    await user.click(screen.getByRole("option", { name: "20" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toMatchObject({ pageSize: 10, cursor: nextCursor });
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ pageSize: 20 });
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "查询条件" }));
+    await user.click(screen.getByRole("button", { name: "重置" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toEqual({ pageSize: 20 });
+  });
+
+  it("suggests exact events locally and starts a new first page only on commit or clear", async () => {
+    const page = evidencePage({});
+    const action = page.records[0]!.event.action;
+    const nextCursor = "v1." + "a".repeat(18) + "." + "b".repeat(43);
+    const { user, fetchMock } = await renderLiveEvidence({}, [{ ...page, nextCursor }, page, page, page]);
+    await user.click(await screen.findByRole("button", { name: "下一页" }));
+    await screen.findByText("第 2 页 · 1 条记录");
+    const table = screen.getByRole("table");
+    const search = screen.getByRole("combobox", { name: "事件代码" });
+    await user.type(search, "unknown-event{Enter}");
+    expect(screen.getByText("未找到匹配的事件")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await user.type(search, "attachment.cre");
+    expect(screen.getByRole("option", { name: action })).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await user.keyboard("{Enter}");
+    await screen.findByText("第 1 页 · 1 条记录");
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ pageSize: 10, action });
+    expect(screen.getByRole("table")).toBe(table);
+    await user.click(screen.getByRole("button", { name: "清除事件" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toEqual({ pageSize: 10 });
+  });
+
+  it("keeps a fixed time bound through pagination and discards unsubmitted edits", async () => {
+    const page = evidencePage({});
+    const nextCursor = "v1." + "a".repeat(18) + "." + "b".repeat(43);
+    const { user, fetchMock } = await renderLiveEvidence({}, [page, { ...page, nextCursor }, page, page]);
+    await screen.findByText("第 1 页 · 1 条记录");
+    const start = Date.now();
+    await user.click(screen.getByRole("button", { name: "时间范围" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "近 24 小时" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "下一页" })).toHaveProperty("disabled", false));
+    const { from } = JSON.parse(fetchMock.mock.calls[1]![1].body);
+    expect(Date.parse(from)).toBeGreaterThanOrEqual(start - 86_400_000);
+    expect(Date.parse(from)).toBeLessThanOrEqual(Date.now() - 86_400_000);
+    const button = screen.getByRole("button", { name: /查询条件.*已应用 1 项/ });
+    await user.click(button);
+    const panel = within(screen.getByRole("dialog", { name: "查询条件" }));
+    await user.type(panel.getByLabelText("操作者 ID"), "unsaved{Escape}");
+    expect(document.activeElement).toBe(button);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("第 2 页 · 1 条记录");
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ pageSize: 10, from, cursor: nextCursor });
+    await user.click(screen.getByRole("button", { name: "清空筛选" }));
+    await screen.findByText("第 1 页 · 1 条记录");
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toEqual({ pageSize: 10 });
+  });
+
+  it("keeps the previous window and page number together while a later page loads", async () => {
+    const first = evidencePage({});
+    const { user, fetchMock } = await renderLiveEvidence({}, [
+      { ...first, nextCursor: `v1.${"a".repeat(18)}.${"b".repeat(43)}` }
+    ]);
+    let finish!: (value: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+    const table = await screen.findByRole("table");
+    const summary = screen.getByText("第 1 页 · 1 条记录");
+    const next = screen.getByRole("button", { name: "下一页" });
+    await user.click(next);
+    expect(await screen.findByText("正在更新当前结果…")).toBeTruthy();
+    expect(screen.getByText("第 1 页 · 1 条记录")).toBe(summary);
+    expect(next.getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(within(table).getByRole("button", { name: first.records[0]!.event.action }).hasAttribute("disabled")).toBe(true);
+    finish(new Response(JSON.stringify({ ...first, records: [{ ...first.records[0]!, sequence: 39 }] })));
+    expect(await screen.findByText("第 2 页 · 1 条记录")).toBeTruthy();
+    expect(screen.getByRole("table")).toBe(table);
+    expect(within(table).getByText(/#39/)).toBeTruthy();
   });
 
   it("keeps valid rows visible when the continuation is unusable", async () => {
@@ -147,8 +254,11 @@ describe("AuditWorkspace", () => {
     render(<LocaleProvider><AuditWorkspace preview /></LocaleProvider>);
     const table = await screen.findByRole("table", { name: "审计记录" });
     const opener = within(table).getByRole("button", { name: "audit.records.read" });
+    expect(within(opener).getByText("principal-auditor")).toBeTruthy();
+    expect(opener.querySelector("time")?.dateTime).toBeTruthy();
 
     await user.click(opener);
+    expect(screen.getByText("principal-auditor")).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: /审计记录 #114/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "请求与授权证据", selected: true })).toBeTruthy();
     await user.click(screen.getByRole("tab", { name: "哈希链证据" }));
@@ -285,7 +395,7 @@ describe("AuditWorkspace", () => {
     await user.click(screen.getByLabelText("操作者 ID"));
     await user.paste("role-deployer");
     await user.click(screen.getByRole("button", { name: "查询" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("请检查时间范围、操作者 ID 和分页参数");
+    expect((await screen.findByRole("alert")).textContent).toContain("请同时填写操作者 ID、角色会话 ID 和角色来源 ID");
 
     await user.click(screen.getByLabelText("角色会话 ID"));
     await user.paste(" role-session-preview ");
@@ -293,7 +403,9 @@ describe("AuditWorkspace", () => {
     await user.paste(" principal-developer ");
     await user.click(screen.getByRole("button", { name: "查询" }));
     await waitFor(() => expect(screen.getByText("第 1 页 · 1 条记录")).toBeTruthy());
-    expect(screen.getByText("role-deployer")).toBeTruthy();
+    const matches = within(screen.getByRole("table", { name: "审计记录" }));
+    expect(matches.getByRole("cell", { name: /^role-deployer/ })).toBeTruthy();
+    expect(within(matches.getByRole("button", { name: "paas.deployment.created" })).getByText("role-deployer")).toBeTruthy();
     expect(screen.queryByLabelText("角色会话 ID")).toBeNull();
     const filterTrigger = screen.getByRole("button", { name: /查询条件.*已应用 1 项/ });
     expect(filterTrigger.getAttribute("aria-expanded")).toBe("false");
@@ -305,6 +417,21 @@ describe("EventTimeline", () => {
   const fact = { action: "devops.pipeline-run.completed", requestId: "trace", result: "SUCCEEDED", resourceId: "orders-build",
     occurredAt: "2026-12-01T12:00:00Z", outcome: "CANCELLED", reason: "CANCELLED" };
   const window = { tenantId: "organization-test", kind: "AuditTimelinePage", entries: [fact] };
+
+  it("uses the shared footer to change timeline size and restart opaque cursors", async () => {
+    const nextCursor = "t1." + "a".repeat(48);
+    const { user, fetchMock } = await renderLiveEvidence({}, [evidencePage({}), { ...window, nextCursor }, window, window]);
+    await user.click(await screen.findByRole("button", { name: "操作时间线" }));
+    await screen.findByText(fact.resourceId);
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", false));
+    await user.click(screen.getByRole("combobox", { name: "每页条数" }));
+    await user.click(screen.getByRole("option", { name: "50" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({ pageSize: 10 });
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({ pageSize: 10, cursor: nextCursor });
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toEqual({ pageSize: 50 });
+  });
 
   it("keeps a verified file prefix separate from a source gap and clears it on scope changes", async () => {
     const site = { name: "orders", tenantId: window.tenantId, state: "ACTIVE", revision: 3, epoch: 1, source: "a".repeat(32),

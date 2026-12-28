@@ -36,7 +36,7 @@ export function ProvisionResult({ result, tenantId, administrator }: {
   useEffect(() => { title.current?.focus(); }, []);
   const tenant = result.accounts.find(item => item.id === tenantId)!;
   const enterprise = result.enterprise;
-  return <Card className={styles.surface}>
+  return <Card variant="plain" className={styles.surface}>
     <div className={styles.result}>
       <SuccessIllustration />
       <div className={styles.resultContent}>

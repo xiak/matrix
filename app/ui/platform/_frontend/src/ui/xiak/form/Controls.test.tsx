@@ -2,10 +2,81 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ActionMenu, Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect, RadioGroup, SearchInput, Select, Table, TablePagination, TableActions, TableSelectionCell, TagEditor, TextArea } from "../index";
+import { ActionMenu, Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect, RadioGroup, SearchInput, Select, Table, TablePagination, useCursorPagination, TableActions, TableSelectionCell, TagEditor, TextArea, TableHistoryProvider, useTableHistory } from "../index";
 
 afterEach(cleanup);
 describe("shared themed controls", () => {
+  it("isolates resource scopes and rejects late publication after an invalidating command", () => {
+    const slot = Symbol("pipelines");
+    const scope = {};
+    let invalidate!: () => void;
+    let finish!: () => void;
+    const subscribe = (clear: () => void) => { invalidate = clear; return () => {}; };
+    function Directory({ project }: { project: string }) {
+      const visit = useTableHistory<number, string>(slot, true, project);
+      return <button onClick={() => {
+        visit.remember(3, "verified");
+        finish = () => visit.remember(4, "late");
+      }}>{visit.position ?? 1} · {visit.display ?? "cold"}</button>;
+    }
+    const app = (project?: string) => <TableHistoryProvider scope={scope} subscribe={subscribe}>
+      {project && <Directory project={project} />}</TableHistoryProvider>;
+    const ui = render(app("east"));
+    fireEvent.click(screen.getByText("1 · cold"));
+    ui.rerender(app("west"));
+    expect(screen.getByText("1 · cold")).toBeTruthy();
+    ui.rerender(app("east"));
+    expect(screen.getByText("3 · verified")).toBeTruthy();
+    ui.rerender(app());
+    invalidate();
+    finish();
+    ui.rerender(app("east"));
+    expect(screen.getByText("1 · cold")).toBeTruthy();
+  });
+
+  it("expires old table values independently of position and discards both when the verified scope changes", () => {
+    const directory = Symbol("directory");
+    function List() {
+      const visit = useTableHistory<number, string>(directory);
+      return <button onClick={() => visit.remember(4, "West")}>{visit.position ?? 1} · {visit.display ?? "Loading"}</button>;
+    }
+    const scope = {};
+    const page = (visible: boolean, owner = scope) =>
+      <TableHistoryProvider scope={owner}>{visible && <List />}</TableHistoryProvider>;
+    vi.useFakeTimers();
+    try {
+      const view = render(page(true));
+      fireEvent.click(screen.getByText("1 · Loading"));
+      view.rerender(page(false));
+      vi.advanceTimersByTime(5_000);
+      view.rerender(page(true));
+      expect(screen.getByText("4 · West")).toBeTruthy();
+      view.rerender(page(false));
+      vi.advanceTimersByTime(120_000);
+      view.rerender(page(true));
+      fireEvent.click(screen.getByText("4 · Loading"));
+      view.rerender(page(true, {}));
+      expect(screen.getByText("1 · Loading")).toBeTruthy();
+      view.rerender(page(true));
+      expect(screen.getByText("1 · Loading")).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("names field groups and keeps help and errors associated with the right control", () => {
+    render(<form><FormField.Group legend="Tenant">
+      <FormField id="tenant" label="Name"><Input id="tenant" /></FormField>
+    </FormField.Group><FormField.Group legend="Owner">
+      <FormField id="owner" label="Name" hint="Enter a name" error="Required" replaceHintOnError>
+        <Input id="owner" aria-describedby="owner-error" />
+      </FormField>
+    </FormField.Group></form>);
+    const tenant = within(screen.getByRole("group", { name: "Tenant" }));
+    const owner = within(screen.getByRole("group", { name: "Owner" }));
+    expect(tenant.getByRole("textbox", { name: "Name" })).not.toBe(owner.getByRole("textbox", { name: "Name" }));
+    expect(owner.getByRole("textbox", { description: "Required" })).toBe(owner.getByLabelText("Name"));
+    expect(tenant.queryByRole("alert")).toBeNull();
+  });
+
   it("locks only the submitting action, retains its name and releases it on retry", async () => {
     const user = userEvent.setup(), save = vi.fn();
     const { rerender } = render(<Button loading onClick={save}>Save</Button>);
@@ -78,6 +149,57 @@ describe("shared themed controls", () => {
     await user.click(checkbox.parentElement!);
     expect(select).toHaveBeenCalledWith(true);
   });
+  it("expands the chosen record without invoking its action, selecting it or losing focus on Escape", async () => {
+    const user = userEvent.setup(), select = vi.fn(), open = vi.fn();
+    render(<Table aria-label="Accounts" compact={["main", "summary", "status", "detail", "detail"]}>
+      <thead><Table.Row header>
+        <TableSelectionCell header label="Select page" checked={false} onChange={select} />
+        <th>Name</th><th>Region</th><th>State</th><th>Owner</th><th>Created</th>
+      </Table.Row></thead>
+      <tbody>{["alpha", "beta"].map(name => <Table.Row key={name} detailLabel={`Details for ${name}`} onClick={open}>
+        <TableSelectionCell label={name} checked={name === "beta"} onChange={select} />
+        <td><Table.PrimaryAction onClick={open}>{name}</Table.PrimaryAction></td>
+        <><td>West</td><td>Active</td></>
+        <td data-label="Owner"><a href={`/users/${name}`}>{name} owner</a></td>
+        <td data-label="Created">Today</td>
+      </Table.Row>)}</tbody>
+    </Table>);
+    const toggle = screen.getByRole("button", { name: "Details for beta" });
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Details for alpha" }).getAttribute("aria-expanded")).toBe("false");
+    const fields = toggle.getAttribute("aria-controls")!.split(" ").map(id => document.getElementById(id)?.textContent);
+    expect(fields).toEqual(["beta owner", "Today"]);
+    screen.getByRole("link", { name: "beta owner" }).focus();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect((screen.getByRole("checkbox", { name: "beta" }) as HTMLInputElement).checked).toBe(true);
+    expect(select).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+  it("keeps the header and selection gutter while loading, without interactive placeholder rows", () => {
+    render(<Table aria-label="Accounts" compact={["main", "detail", "status"]}>
+      <thead><Table.Row header>
+        <TableSelectionCell header label="Select page" disabled checked={false} onChange={vi.fn()} />
+        <th>Name</th><th>Owner</th><th>State</th>
+      </Table.Row></thead>
+      <tbody><Table.LoadingRows columns={["selection", "identity", "text", "status"]} rows={2} /></tbody>
+    </Table>);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(4);
+    expect(screen.queryByRole("button", { hidden: true })).toBeNull();
+    const table = screen.getByRole("table") as HTMLTableElement;
+    const columnRoles = (row: HTMLTableRowElement) => Array.from(row.cells, cell => cell.dataset.track);
+    for (const row of Array.from(table.tBodies[0]!.rows)) {
+      expect(columnRoles(row)).toEqual(columnRoles(table.tHead!.rows[0]!));
+      expect(row.getAttribute("aria-hidden")).toBe("true");
+    }
+  });
+  it("preserves a long policy identifier for assistive technology and copying", () => {
+    const name = "MatrixAdministratorAccess";
+    render(<Table.PrimaryAction>{name}</Table.PrimaryAction>);
+    expect(screen.getByRole("button", { name }).textContent).toBe(name);
+  });
   it("keeps primary row navigation semantic for buttons and links", async () => {
     const user = userEvent.setup(), open = vi.fn();
     render(<><Table.PrimaryAction onClick={open}>admin</Table.PrimaryAction><Table.PrimaryAction asChild><a href="/policies/reader">Reader</a></Table.PrimaryAction></>);
@@ -102,17 +224,86 @@ describe("shared themed controls", () => {
     await user.click(screen.getByRole("option", { name: "20" }));
     expect(size).toHaveBeenCalledWith(20);
   });
+  it("keeps the summary and marks just the requested pagination control as busy", () => {
+    const next = vi.fn();
+    const footer = (pendingStep?: "next" | "size") => <TablePagination mode="cursor" pageSize={10}
+      labels={{ summary: "Page 3", pageSize: "Size", previous: "Previous", next: "Next" }}
+      onPageSizeChange={vi.fn()} previous={vi.fn()} next={next} pendingStep={pendingStep} />;
+    const view = render(footer());
+    const step = screen.getByRole("button", { name: "Next" });
+    const size = screen.getByRole("combobox", { name: "Size" });
+    const summary = screen.getByText("Page 3");
+    fireEvent.click(step);
+    view.rerender(footer("next"));
+    expect(step.getAttribute("aria-busy")).toBe("true");
+    expect(size.hasAttribute("aria-busy")).toBe(false);
+    expect(screen.getByText("Page 3")).toBe(summary);
+    fireEvent.click(step);
+    expect(next).toHaveBeenCalledOnce();
+    view.rerender(footer("size"));
+    expect(size.getAttribute("aria-busy")).toBe("true");
+    expect(step.hasAttribute("aria-busy")).toBe(false);
+    view.rerender(footer());
+    expect(step).toHaveProperty("disabled", false);
+    expect(size.hasAttribute("aria-busy")).toBe(false);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
   it("uses the same footer contract for opaque cursor directories without inventing totals", async () => {
-    const user = userEvent.setup(), first = vi.fn(), next = vi.fn();
-    render(<Table.Footer note="Server cursor"><TablePagination mode="cursor" summary="Page 3" previous={{ label: "First page", disabled: false, onClick: first }} next={{ label: "Next page", disabled: false, onClick: next }} /></Table.Footer>);
+    const user = userEvent.setup(), first = vi.fn(), next = vi.fn(), resize = vi.fn();
+    render(<Table.Footer note="Server cursor"><TablePagination mode="cursor" pageSize={10} onPageSizeChange={resize}
+      labels={{ summary: "Page 3", pageSize: "Page size", previous: "First page", next: "Next page" }}
+      previous={first} next={next} /></Table.Footer>);
     const footer = screen.getByText("Server cursor").parentElement!;
     expect(within(footer).getByRole("status").textContent).toBe("Page 3");
-    expect(within(footer).queryByRole("combobox")).toBeNull();
+    await user.click(within(footer).getByRole("combobox", { name: "Page size" }));
+    await user.click(screen.getByRole("option", { name: "20" }));
+    expect(resize).toHaveBeenCalledWith(20);
     expect(within(footer).getByText("Server cursor")).toBeTruthy();
     await user.click(within(footer).getByRole("button", { name: "First page" }));
     await user.click(within(footer).getByRole("button", { name: "Next page" }));
     expect(first).toHaveBeenCalledOnce();
     expect(next).toHaveBeenCalledOnce();
+  });
+  it("splits authorized windows without dropping a partial page and restarts on resize", async () => {
+    const user = userEvent.setup(), read = vi.fn();
+    function Directory() {
+      const [index, setIndex] = useState(0);
+      function visit(nextIndex: number) { read(nextIndex); setIndex(nextIndex); }
+      const windows = [Array.from({ length: 23 }, (_, i) => i + 1), [], [24]];
+      const pagination = useCursorPagination({
+        index, first: () => visit(0), previous: () => visit(index - 1),
+        next: index < 2 ? () => visit(index + 1) : undefined
+      }).paginate(windows[index]!);
+      return <><div data-testid="items">{pagination.rows.join(",")}</div>
+        <TablePagination {...pagination.controls} labels={{ summary: "Page " + pagination.page,
+          pageSize: "Page size", previous: "Previous", next: "Next" }} /></>;
+    }
+    render(<Directory />);
+    const click = (name: string) => user.click(screen.getByRole("button", { name }));
+    const rows = () => screen.getByTestId("items").textContent;
+    expect(rows()).toBe("1,2,3,4,5,6,7,8,9,10");
+    await click("Next");
+    expect(rows()).toBe("11,12,13,14,15,16,17,18,19,20");
+    await click("Next");
+    expect(rows()).toBe("21,22,23");
+    expect(read).not.toHaveBeenCalled();
+    await click("Next");
+    expect(rows()).toBe("");
+    await click("Next");
+    expect(rows()).toBe("24");
+    expect(screen.getByRole("status").textContent).toBe("Page 5");
+    expect(screen.getByRole("button", { name: "Next" })).toHaveProperty("disabled", true);
+    await click("Previous");
+    await click("Previous");
+    expect(rows()).toBe("21,22,23");
+    expect(screen.getByRole("status").textContent).toBe("Page 3");
+    await click("Next");
+    await user.click(screen.getByRole("combobox", { name: "Page size" }));
+    await user.click(screen.getByRole("option", { name: "20" }));
+    expect(rows()?.split(",")).toHaveLength(20);
+    expect(screen.getByRole("status").textContent).toBe("Page 1");
+    expect(read.mock.calls).toEqual([[1], [2], [1], [0], [1], [0]]);
   });
   it("returns focus to a stable table command after its menu opens a dialog", async () => {
     const user = userEvent.setup();
@@ -426,7 +617,59 @@ describe("shared themed controls", () => {
     expect(screen.getByRole("alert").textContent).toContain("Could not save");
     expect(screen.getByRole("status").textContent).toContain("Saved");
   });
-  it("keeps stacked mobile tables native and gives every compact value its column label", () => {
+  it("binds folded fields to the same header, placeholder and record tracks on refresh", () => {
+    const directory = (loading: boolean) => {
+      const columns = Table.columns({
+        name: { label: "Job", shape: "identity" },
+        owner: { label: "Owner", shape: "text", foldAt: "narrow" },
+        date: { label: "Created", shape: "date", foldAt: "compact" },
+        status: { label: "State", shape: "status" }
+      });
+      return <Table aria-label="Jobs" mobileLayout="grid">{columns.head}
+        <tbody>{loading ? columns.loadingRows(2) : <tr>
+          <td {...columns.cell("name")}>Deploy<Table.Compact at="narrow"><small>Team A</small></Table.Compact></td>
+          <td {...columns.cell("owner")}>Team A</td>
+          <td {...columns.cell("date")}>Today</td>
+          <td {...columns.cell("status")}>Ready</td>
+        </tr>}</tbody>
+      </Table>;
+    };
+    const page = render(directory(true));
+    const table = screen.getByRole("table", { name: "Jobs" }) as HTMLTableElement;
+    const header = table.tHead;
+    const visibleAt = (row: HTMLTableRowElement, folded: string[]) =>
+      [...row.cells].filter(cell => !folded.includes(cell.dataset.foldAt ?? "")).map(cell => cell.dataset.label ?? cell.textContent);
+    for (const loading of [true, false, true]) {
+      page.rerender(directory(loading));
+      expect(table.tHead).toBe(header);
+      expect(table.rows.length).toBe(loading ? 3 : 2);
+      for (const row of table.rows) {
+        expect(visibleAt(row, [])).toEqual(["Job", "Owner", "Created", "State"]);
+        expect(visibleAt(row, ["compact"])).toEqual(["Job", "Owner", "State"]);
+        expect(visibleAt(row, ["compact", "narrow"])).toEqual(["Job", "State"]);
+      }
+    }
+  });
+  it.each(["stack", "grid"] as const)("shares one column header between placeholders and records in %s tables", layout => {
+    const directory = (pending: boolean) => <Table aria-label="Jobs" mobileLayout={layout} aria-busy={pending}>
+      <Table.Head labels={["Job", "State"]} />
+      <tbody>{pending ? <Table.LoadingRows rows={3} columns={["identity", "status"]} /> :
+        ["A", "B", "C"].map(job => <tr key={job}><td>{job}</td><td>Ready</td></tr>)}</tbody>
+    </Table>;
+    const page = render(directory(true));
+    const table = screen.getByRole("table", { name: "Jobs" }) as HTMLTableElement;
+    const header = table.tHead;
+    expect(within(table).getAllByRole("columnheader").map(node => node.textContent)).toEqual(["Job", "State"]);
+    expect(within(table).queryByRole("cell")).toBeNull();
+    expect([...table.rows].map(row => row.cells.length)).toEqual([2, 2, 2, 2]);
+    page.rerender(directory(false));
+    expect(screen.getByRole("table", { name: "Jobs" })).toBe(table);
+    expect(table.tHead).toBe(header);
+    expect(within(table).getAllByRole("row")).toHaveLength(4);
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(2);
+    expect([...table.rows].map(row => row.cells.length)).toEqual([2, 2, 2, 2]);
+  });
+  it("keeps compact column metadata paired with the native header", () => {
     render(<Table aria-label="Policy sources" mobileLayout="stack"><thead><tr><th scope="col">Policy</th><th scope="col">Source</th></tr></thead><tbody><tr><td data-label="Policy">Read logs</td><td data-label="Source">Release group</td></tr></tbody></Table>);
     const table = screen.getByRole("table", { name: "Policy sources" });
     expect(table.getAttribute("data-mobile-layout")).toBe("stack");

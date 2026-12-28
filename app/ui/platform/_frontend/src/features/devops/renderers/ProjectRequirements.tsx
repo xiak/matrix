@@ -113,7 +113,7 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
         <Table aria-label={t("title")} className={styles.table} aria-busy={!result}>
         <Table.Head labels={[t("requirement"), t("release"), t("plannedAt"), t("state"), t("updatedAt")]} />
         <tbody>
-          {!result && <Table.LoadingRows columns={5} />}
+          {!result && <Table.LoadingRows columns={["identity", "text", "date", "status", "date"]} labels={[t("requirement"), t("release"), t("plannedAt"), t("state"), t("updatedAt")]} />}
           {items?.map((row) => <tr key={row.id} data-requirement-id={row.id}>
             <td><Table.PrimaryAction data-action="open-requirement" onClick={() => open({ id: row.id, latest: row.version })}>
               {row.title}</Table.PrimaryAction><small>{row.id} · v{row.version}</small>
@@ -124,9 +124,9 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
         </tbody>
       </Table>}
       {items?.length === 0 && <EmptyState compact icon={<FileText />} title={t(view.release ? "noRelease" : linked ? "noRelated" : "empty")} />}
-      <TablePagination mode="cursor" summary={labels("page", { page: pages.length + 1 })}
-        previous={{ label: labels("previous"), disabled: !after || !result, onClick: () => turn(pages.slice(0, -1)) }}
-        next={{ label: labels("next"), disabled: !next, onClick: () => { if (next) turn([...pages, next]); } }} />
+      <TablePagination mode="cursor" labels={{ summary: labels("page", { page: pages.length + 1 }), previous: labels("previous"), next: labels("next") }}
+        previous={after && result ? () => turn(pages.slice(0, -1)) : undefined}
+        next={next ? () => turn([...pages, next!]) : undefined} />
     </div>
   </>;
 }

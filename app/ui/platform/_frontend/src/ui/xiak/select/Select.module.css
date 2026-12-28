@@ -9,6 +9,8 @@
 .icon { width: var(--xiak-control-chevron-size); height: var(--xiak-control-chevron-size); flex: none; color: var(--xiak-color-text-muted); transition: transform var(--xiak-motion-fast) var(--xiak-ease-standard); }
 .trigger[data-state="open"] .icon { transform: rotate(180deg); }
 .trigger:disabled .icon { color: var(--xiak-color-text-disabled); }
+.busyIcon { flex: none; color: var(--xiak-color-text-muted); }
+.busyIcon svg { width: var(--xiak-control-chevron-size); height: var(--xiak-control-chevron-size); }
 .popup[role="listbox"] { min-width: var(--radix-popper-anchor-width); max-width: min(26.25rem, var(--radix-popper-available-width)); max-height: min(20rem, var(--radix-popper-available-height)); overscroll-behavior: contain; transform-origin: var(--radix-popper-transform-origin); }
 /* Keep every option available for keyboard search and assistive technology.
    Defer offscreen layout and let wrapped labels take their natural height. */

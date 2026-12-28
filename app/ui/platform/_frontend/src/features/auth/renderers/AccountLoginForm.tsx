@@ -2,10 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import * as Popper from "@radix-ui/react-popper";
-import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { ArrowRight, CircleHelp } from "lucide-react";
-import { Button, FormField, Alert, Input, PasswordInput, Tabs } from "@ui/xiak";
+import { Button, FormField, Alert, Input, PasswordInput, Tabs, popoverSurface, usePopover } from "@ui/xiak";
 import { useSession } from "../application/SessionProvider";
 import { validProviderId } from "../domain/accounts";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
@@ -16,21 +15,7 @@ function LoginNameHelp() {
   const t = useTranslations("Auth");
   const container = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<"hover" | "focus" | "pinned" | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    function dismiss(event: PointerEvent) {
-      if (!container.current?.contains(event.target as Node)) setOpen(null);
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(null);
-    }
-    document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+  usePopover(!!open, container, () => setOpen(null));
 
   return <div ref={container} className={styles.formatHelp}
     onPointerEnter={(event) => { if (event.pointerType === "mouse") setOpen((state) => state ?? "hover"); }}
@@ -46,7 +31,7 @@ function LoginNameHelp() {
       </Popper.Anchor>
       <Popper.Content side="top" align="end" collisionPadding={10} className={styles.formatPopover}
         id="login-name-hint" role="tooltip" hidden={!open} onMouseDown={(event) => event.preventDefault()}>
-        <div className={styles.formatBody}>
+        <div className={styles.formatBody + " " + popoverSurface}>
           <code><span>developer</span>@<span>acme</span></code>
           <p>{t("childUserHelp", { user: "developer" })}</p>
           <p>{t("childAccountHelp", { account: "acme" })}</p>
@@ -57,8 +42,7 @@ function LoginNameHelp() {
   </div>;
 }
 
-export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: string; onPreviewEnrollment?: () => void }) {
-  const router = useRouter();
+export function AccountLoginForm({ returnTo = "/console/", onPreviewEnrollment }: { returnTo?: string; onPreviewEnrollment?: () => void }) {
   const session = useSession();
   const t = useTranslations("Auth");
   const [callback, setCallback] = useState(() => {
@@ -115,21 +99,19 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
       return;
     }
     setSubmission("login");
-    const outcome = await session.login(loginName.trim(), password);
+    await session.login(loginName.trim(), password);
     setFormError(null);
     setPassword("");
     setSubmission(null);
-    if (outcome === "authenticated") router.replace(returnTo, { scroll: false });
   }
 
   async function enterPreview() {
     if (busy) return;
     setPassword("");
     setSubmission("preview");
-    const outcome = await session.login("preview-admin", "experience-only");
+    await session.login("preview-admin", "experience-only");
     setFormError(null);
     setSubmission(null);
-    if (outcome === "authenticated") router.replace(returnTo, { scroll: false });
   }
 
   async function enterMfaPreview() {
@@ -137,10 +119,9 @@ export function AccountLoginForm({ returnTo, onPreviewEnrollment }: { returnTo: 
     preparePreviewPersonalMfaDemo();
     setPassword("");
     setSubmission("mfa");
-    const outcome = await session.login("preview-admin", "experience-only");
+    await session.login("preview-admin", "experience-only");
     setFormError(null);
     setSubmission(null);
-    if (outcome === "authenticated") router.replace(returnTo, { scroll: false });
   }
 
   return <>

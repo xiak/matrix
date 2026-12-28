@@ -1,30 +1,148 @@
 @layer base, xiak, features;
 
 @layer xiak {
-.wizard { min-width: 0; container: xiak-wizard / inline-size; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-panel); background: var(--xiak-color-bg-panel); }
-.stepsBar { padding: var(--xiak-spacing-comfortable) var(--xiak-spacing-roomy); border-bottom: var(--xiak-border-subtle); }
-.body { min-width: 0; min-height: 22.5rem; border: 0; margin: 0; padding: var(--xiak-spacing-roomy); }
-.heading { display: flex; justify-content: space-between; gap: var(--xiak-spacing-comfortable); margin-bottom: var(--xiak-spacing-roomy); }
-.heading h2 { margin: 0; font-size: var(--xiak-font-size-page-context); font-weight: var(--xiak-font-weight-semibold); color: var(--xiak-color-text-strong); }
-.heading h2:focus { outline: none; }
-.heading p { margin-top: var(--xiak-spacing-narrow); color: var(--xiak-color-text-muted); line-height: var(--xiak-line-height-body); }
-.heading > span { white-space: nowrap; color: var(--xiak-color-text-subtle); font-size: var(--xiak-font-size-small); padding-top: var(--xiak-spacing-tight); }
-.heading[data-completed] { justify-content: center; text-align: center; }
-/* Reach the scrollport edge, not its padded content edge. Otherwise fields
-   can reappear in the gutter below the opaque action bar while it is stuck. */
-.footer { position: sticky; bottom: calc(-1 * var(--xiak-scroll-inset, 0rem)); z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-roomy); padding: var(--xiak-spacing-comfortable) var(--xiak-spacing-roomy); background: var(--xiak-color-bg-panel); border-top: var(--xiak-border-subtle); border-radius: 0 0 var(--xiak-radius-panel) var(--xiak-radius-panel); }
+.wizard {
+  container: xiak-wizard / inline-size;
+  width: 100%;
+  min-width: 0;
+  max-width: 56rem;
+  margin-inline: auto;
+}
+.stepsBar {
+  padding-block-start: var(--xiak-space-8);
+  /* Restore the content inset even after a tall step scrolls the progress out of view. */
+  scroll-margin-block-start: var(--xiak-space-16);
+}
+.body {
+  --xiak-border-control: var(--xiak-border-subtle);
+  min-width: 0;
+  margin: 0;
+  padding: var(--xiak-space-24) 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.heading { display: grid; gap: var(--xiak-spacing-narrow); margin-block-end: var(--xiak-space-24); }
+.heading :is(h2, h4) { margin: 0; font-size: var(--xiak-font-size-section-title); font-weight: var(--xiak-font-weight-semibold); color: var(--xiak-color-text-strong); }
+.heading :is(h2, h4):focus { outline: none; }
+.heading p { line-height: var(--xiak-line-height-navigation); }
+.heading p, .result { margin: 0; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+/* The full step list already shows this title. Keep the heading as a focus
+   target, and show it when the list collapses to a progress indicator. */
+@container xiak-wizard (width > 40rem) {
+  .heading[data-repeated] :is(h2, h4) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .heading[data-repeated]:not(:has(p)) { margin-bottom: 0; }
+}
+/* Keep the same bottom edge across short and scrolling steps without
+   constraining the height of a long form or an in-place review. */
+@container matrix-page-content (height > 0px) {
+  .wizard[data-page-wizard] { display: flex; flex-direction: column; min-height: 100cqb; }
+  .wizard[data-page-wizard] > form { display: flex; flex-direction: column; flex: 1 0 auto; }
+  .wizard[data-page-wizard] .footer { margin-block-start: auto; }
+}
+/* Keep the stepper and fields on one axis. The summary never narrows a
+   compact form and the action bar stays anchored across step changes. */
+.aside { display: none; }
+.wizard:has(> form[data-split]) { max-width: 50rem; }
+@container xiak-wizard (width > 42rem) {
+  .wizard[data-page-wizard] > form[data-split] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(13rem, 29%);
+    grid-template-rows: auto 1fr auto;
+    column-gap: var(--xiak-spacing-roomy);
+    align-items: start;
+  }
+  .aside {
+    display: block;
+    min-width: 0;
+    grid-column: 2;
+    grid-row: 1 / 3;
+    margin-block-start: var(--xiak-space-8);
+    padding-inline-start: var(--xiak-spacing-roomy);
+    border-inline-start: var(--xiak-border-subtle);
+    overflow-wrap: anywhere;
+  }
+  form[data-split] > .footer { grid-column: 1 / -1; }
+}
+.preview h3 { margin: 0; min-height: var(--xiak-control-height); display: flex; align-items: center; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-semibold); }
+.previewItem { display: flex; gap: var(--xiak-spacing-tight); margin-top: var(--xiak-space-16); align-items: flex-start; overflow-wrap: anywhere; font-size: var(--xiak-font-size-control); }
+.previewItem strong { font-weight: var(--xiak-font-weight-medium); }
+.previewItem small { display: block; margin-top: var(--xiak-spacing-micro); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); }
+.previewItem svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); color: var(--xiak-color-text-subtle); flex: none; margin-top: var(--xiak-spacing-micro); }
+.previewItem[data-current] svg { color: var(--xiak-color-accent-text); }
+.preview p { margin: var(--xiak-space-16) 0 0; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); line-height: var(--xiak-line-height-navigation); }
+
+.review { display: grid; margin: 0; min-width: 0; gap: var(--xiak-spacing-default); }
+.review > div { display: grid; grid-template-columns: minmax(7rem, 23%) minmax(0, 1fr); gap: var(--xiak-spacing-tight); }
+.review dt { color: var(--xiak-color-text-subtle); }
+.review dd { margin: 0; overflow-wrap: anywhere; }
+@container xiak-wizard (max-width: 27rem) {
+  .review > div { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-spacing-narrow); }
+}
+
+/* An in-place review shares the page scrollport with other sections. */
+.wizard[data-embedded] { max-width: none; }
+.wizard[data-embedded] .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--xiak-space-16); }
+.wizard[data-embedded] .heading { margin: 0; }
+.wizard[data-embedded] .footer { position: static; padding-block-end: 0; }
+.wizard[data-embedded] .actions { flex-wrap: wrap; }
+.wizard[data-embedded] .actions > button { max-width: 100%; white-space: normal; }
+
+.wizard[data-completed] { max-width: 34rem; padding-block: var(--xiak-space-24); }
+.wizard[data-completed] .body { padding-block-end: 0; }
+.wizard[data-completed] .heading { text-align: center; justify-items: center; margin-bottom: var(--xiak-space-8); }
+.wizard[data-completed] h2 { font-size: var(--xiak-font-size-title); }
+.mark {
+  display: grid;
+  place-items: center;
+  margin-bottom: var(--xiak-space-8);
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: var(--xiak-radius-pill);
+  background: var(--xiak-color-status-success-bg);
+  color: var(--xiak-color-status-success);
+}
+.mark svg { width: 1.4rem; height: 1.4rem; stroke-width: 2.5; }
+.result { text-align: center; }
+.wizard[data-completed] .footer { position: static; border: 0; padding-block-start: var(--xiak-space-24); }
+.wizard[data-completed] .actions { margin-inline: auto; justify-content: center; }
+/* The scrollport has a bottom inset. Cover it while the actions stick. */
+form:has(> .footer) :is(input, textarea, select, [role="combobox"]),
+.body :is(button, summary, a[href]) {
+  scroll-margin-block-end: calc(var(--xiak-control-height) + 2 * var(--xiak-space-24));
+}
+.footer {
+  container: xiak-actions / inline-size;
+  position: sticky;
+  bottom: calc(-1 * var(--xiak-scroll-inset, 0rem));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--xiak-space-24);
+  padding-block: var(--xiak-space-16);
+  background: var(--xiak-color-bg-panel);
+  border-top: var(--xiak-border-subtle);
+}
 .hint { display: flex; align-items: center; gap: var(--xiak-spacing-tight); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .hint svg { flex: none; width: 1rem; height: 1rem; }
-.actions { display: flex; justify-content: flex-end; gap: var(--xiak-spacing-default); flex-wrap: wrap; margin-left: auto; }
-.actions > button:last-child { min-width: 8rem; }
-@container xiak-wizard (max-width: 53.75rem) {
-  .hint { display: none; }
+.actions { display: flex; align-items: stretch; justify-content: flex-end; gap: var(--xiak-space-8); margin-inline-start: auto; }
+.actions > button { overflow-wrap: anywhere; }
+.actions > button:last-child { min-width: 5.6rem; }
+@container xiak-actions (min-width: 40rem) {
+  .wizard[data-page-wizard] .actions > button:last-child { min-width: clamp(6rem, 16cqi, 9.5rem); }
 }
-@container xiak-wizard (max-width: 35rem) {
-  .heading > span { display: none; }
-  .stepsBar, .body { padding: var(--xiak-spacing-comfortable); }
-  .footer { padding: var(--xiak-spacing-comfortable); }
-  .actions { gap: var(--xiak-spacing-tight); }
-  .actions > button:last-child { min-width: 6rem; }
+@container xiak-wizard (max-width: 40rem) {
+  .stepsBar { padding-block-start: 0; }
+  .body { padding-block: var(--xiak-space-16) var(--xiak-space-24); }
+  .heading { margin-block-end: var(--xiak-space-16); }
+  .heading p { text-wrap: balance; }
+}
+@container xiak-actions (max-width: 33.4rem) {
+  .hint { display: none; }
+  .actions > button:last-child { min-width: 4.5rem; }
+}
+@container xiak-actions (max-width: 19rem) {
+  .actions > button { padding-inline: var(--xiak-spacing-tight); }
+  .actions > button:last-child { min-width: min(4.5rem, 32cqi); }
 }
 }

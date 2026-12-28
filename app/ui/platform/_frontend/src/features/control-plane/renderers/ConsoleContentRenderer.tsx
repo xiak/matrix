@@ -8,10 +8,8 @@ import {
   ArrowRight,
   ArrowLeft,
   CheckCircle2,
-  Cpu,
   Database,
   HardDrive,
-  MapPin,
   PackageCheck,
   Server,
   ShieldCheck,
@@ -21,7 +19,7 @@ import {
   Alert,
   HelpDisclosure,
   Table,
-  TableSkeleton,
+  Statistic,
   EmptyState,
   Badge,
   Button,
@@ -53,7 +51,7 @@ import type {
   ManagedServiceAuthorizationLoad
 } from "../domain/serviceAuthorization";
 import type { InstallationReadLoad, InstallationTerminationIntent, ServiceInstallation, ServiceOffering } from "../domain/resources";
-import { managedProductIcons } from "./ServiceDirectory";
+import { managedProductIcons } from "./ProductMenu";
 import { isManagedServiceProductId, managedServiceProduct, managedServiceProducts } from "../domain/managedServiceProduct";
 import { consoleRouteHref } from "../domain/selection";
 
@@ -93,30 +91,26 @@ function OfferingIcon({ serviceId }: { serviceId: ServiceOffering["service"]["id
 
 const installationFailureCodes = ["INSTALLATION_PROFILE_INVALID", "PROVIDER_PROVISIONING_FAILED", "PROVIDER_CLEANUP_FAILED", "PROVIDER_TERMINATION_FAILED"] as const;
 
-function InstallationRows({ items, onOpen, triggerRefs }: {
+function InstallationRows({ items, onOpen, triggerRefs, filtered }: {
+  filtered?: boolean;
   items: InstallationScene[];
   onOpen?(item: InstallationScene): void;
   triggerRefs?: MutableRefObject<Map<string, HTMLButtonElement>>;
 }) {
   const t = useTranslations("ManagedService");
   const format = useConsoleFormat();
-  if (items.length === 0) {
-    return (
-      <EmptyState
-        description={t("instancesEmptyHint")}
-        title={t("instancesEmpty")}
-      />
-    );
-  }
+  const collection = useTranslations("Collection");
   return (
-    <Table aria-label={t("instancesTable")} mobileLayout="grid">
-        <thead>
-          <tr><th scope="col">{t("instance")}</th><th scope="col">{t("status")}</th><th scope="col">{t("observed")}</th><th scope="col">{t("region")}</th><th scope="col">{t("endpoint")}</th></tr>
+    <Table compact={["main", "status", "detail", "summary", "detail"]} aria-label={t("instancesTable")} mobileLayout="grid"
+      empty={!items.length && (filtered ? collection("noMatchingItems") :
+        <EmptyState title={t("instancesEmpty")} description={t("instancesEmptyHint")} />)}>
+      <thead>
+          <Table.Row header><th scope="col">{t("instance")}</th><th scope="col">{t("status")}</th><th scope="col">{t("observed")}</th><th scope="col">{t("region")}</th><th scope="col">{t("endpoint")}</th></Table.Row>
         </thead>
         <tbody>
           {items.map((item) => {
             const failure = installationFailureCodes.find(code => code === item.safeFailureCode);
-            return <tr key={item.id}>
+            return <Table.Row key={item.id}>
               <td>{onOpen ? <Table.PrimaryAction ref={(node) => {
                 if (node) triggerRefs?.current.set(item.id, node);
                 else triggerRefs?.current.delete(item.id);
@@ -124,10 +118,10 @@ function InstallationRows({ items, onOpen, triggerRefs }: {
               <td data-label={t("status")}><Badge status={item.status}>{t(`installationPhases.${item.phase}`)}</Badge>
                 {item.safeFailureCode ? <small>{failure ? t(`installationFailures.${failure}`) : item.safeFailureCode}</small> : null}
               </td>
-              <td data-label={t("observed")} data-mobile-span="full">{format.timestamp(item.observedAt)}</td>
+              <td data-label={t("observed")}>{format.timestamp(item.observedAt)}</td>
               <td data-label={t("region")}>{item.regionName}</td>
-              <td data-label={t("endpoint")} data-mobile-span="full"><Typography.Code>{item.endpoint ?? t("unassigned")}</Typography.Code></td>
-            </tr>;
+              <td data-label={t("endpoint")}><Typography.Code>{item.endpoint ?? t("unassigned")}</Typography.Code></td>
+            </Table.Row>;
           })}
         </tbody>
       </Table>
@@ -141,7 +135,7 @@ function OverviewContent({ scene }: { scene: Extract<ConsoleContentScene, { kind
       <ConsoleMetrics metrics={scene.metrics} />
       <ContentLayout>
         <ContentLayout.Main>
-          <Card>
+          <Card variant="plain">
             <Card.Header>
               <div>
                 <Typography.Title as="h2" level={3}>{t("recentInstances")}</Typography.Title>
@@ -156,7 +150,7 @@ function OverviewContent({ scene }: { scene: Extract<ConsoleContentScene, { kind
         </ContentLayout.Main>
 
         <ContentLayout.Aside>
-          <Card className={styles.featureCard}>
+          <Card variant="plain">
             <Card.Header>
               <div className={styles.productIdentity}>
                 <div className={styles.databaseIcon}>{scene.offering ? <OfferingIcon serviceId={scene.offering.serviceId} /> : <Database aria-hidden="true" />}</div>
@@ -186,76 +180,83 @@ function OverviewContent({ scene }: { scene: Extract<ConsoleContentScene, { kind
   );
 }
 
-function CatalogContent({ scene, preview }: {
+function CatalogContent({ scene, preview, filtered }: {
+  filtered: boolean;
   scene: Extract<ConsoleContentScene, { kind: "catalog" }>;
   preview: boolean;
 }) {
   const t = useTranslations("ManagedService");
-  return (
-    <div className={styles.catalogPage}>
-      {preview ? <Alert status="warning">{t("catalogVisibilityMockBoundary", { count: scene.offerings.length })}</Alert>
-        : <HelpDisclosure label={t("catalogVisibilityHelp")}>{t("catalogVisibilityBoundary", { count: scene.offerings.length })}</HelpDisclosure>}
-      {scene.offerings.length === 0 ? <EmptyState title={t("catalogEmpty")} description={t("catalogEmptyHint")} /> : <div className={styles.catalogGrid}>
-        {scene.offerings.map((offering) => (
-          <Card className={styles.productCard} key={offering.id}>
-            <Card.Header className={styles.productCardHeader}>
+  const navigation = useTranslations("ServiceNavigation");
+  const collection = useTranslations("Collection");
+  return <div className={styles.catalogPage}>
+    {preview ? <Typography.Text tone="muted">{t("catalogVisibilityMockBoundary", { count: scene.offerings.length })}</Typography.Text>
+      : <HelpDisclosure label={t("catalogVisibilityHelp")}>{t("catalogVisibilityBoundary", { count: scene.offerings.length })}</HelpDisclosure>}
+    <Table compact={["main", "detail", "summary", "detail", "action"]} aria-label={navigation("items.catalog.label")} className={styles.catalog} mobileLayout="grid"
+      empty={!scene.offerings.length && (filtered ? collection("noMatchingItems") :
+        <EmptyState title={t("catalogEmpty")} description={t("catalogEmptyHint")} />)}>
+        <thead><Table.Row header>
+          <th scope="col">{t("product")}</th>
+          <th scope="col">{t("engineVersion")}</th>
+          <th scope="col">{t("status")}</th>
+          <th scope="col">{t("availableShapes")}</th>
+          <th scope="col">{t("catalogActions")}</th>
+        </Table.Row></thead>
+        <tbody>{scene.offerings.map(offering => (
+          <Table.Row key={offering.id}>
+            <td>
               <div className={styles.productIdentity}>
                 <div className={styles.databaseIcon}><OfferingIcon serviceId={offering.serviceId} /></div>
-                <div className={styles.productHeading}>
-                  <Typography.Eyebrow>{offering.engine}</Typography.Eyebrow>
+                <div>
                   <Typography.Title as="h2" level={3}>{offering.name}</Typography.Title>
+                  <small data-fold-at="compact">{offering.description}</small>
                 </div>
               </div>
-              <Badge status={offering.available ? "success" : "neutral"}>
-                {offering.available ? t("activatable") : t("unavailable")}
-              </Badge>
-            </Card.Header>
-            <Card.Body className={styles.productCardBody}>
-              <p className={styles.productDescription}>{offering.description}</p>
-              <Card.Facts>
-                <div><dt>{t("engineVersion")}</dt><dd>{offering.version}</dd></div>
-                <div><dt>{t("quotaShapes")}</dt><dd>{t("shapeCount", { count: offering.shapeCount })}</dd></div>
-                <div><dt>{t("availableShapes")}</dt><dd>{offering.shapeSummary}</dd></div>
-              </Card.Facts>
-            </Card.Body>
-            <Card.Footer className={styles.productCardFooter}>
-              {isManagedServiceProductId(offering.serviceId) ? <>
-                <Link className={styles.textLink} aria-label={t("viewSpecifications") + " · " + offering.name} href={consoleRouteHref({ section: "catalog", product: offering.serviceId, view: "specifications" })}>{t("viewSpecifications")}</Link>
-                <Button asChild><Link aria-label={t("openServiceNamed", { name: offering.name })} href={consoleRouteHref({ section: "catalog", product: offering.serviceId })}>
+            </td>
+            <td data-label={t("engineVersion")}>{offering.version}<small>{offering.engine}</small><Table.Compact><small>{offering.description}</small></Table.Compact></td>
+            <td data-label={t("status")}><Badge className={styles.offeringStatus} status={offering.available ? "success" : "neutral"}>
+              {offering.available ? t("activatable") : t("unavailable")}
+            </Badge></td>
+            <td data-label={t("availableShapes")}>
+              {t("shapeCount", { count: offering.shapeCount })}<small>{offering.shapeSummary}</small>
+            </td>
+            <td data-label={t("catalogActions")}>
+              {isManagedServiceProductId(offering.serviceId) ? <div className={styles.catalogActions}>
+                <Link aria-label={t("viewSpecifications") + " · " + offering.name} href={consoleRouteHref({ section: "catalog", product: offering.serviceId, view: "specifications" })}>{t("viewSpecifications")}</Link>
+                <Link aria-label={t("openServiceNamed", { name: offering.name })} href={consoleRouteHref({ section: "catalog", product: offering.serviceId })}>
                   {t("openService")} <ArrowRight aria-hidden="true" />
-                </Link></Button>
-              </> : <Typography.Text tone="subtle">{t("servicePageUnsupported")}</Typography.Text>}
-            </Card.Footer>
-          </Card>
-        ))}
-      </div>}
-    </div>
-  );
+                </Link>
+              </div> : <Typography.Text tone="subtle">{t("servicePageUnsupported")}</Typography.Text>}
+            </td>
+          </Table.Row>
+        ))}</tbody>
+    </Table>
+  </div>;
 }
 
 function ProductSpecifications({ scene, preview }: { scene: Extract<ConsoleContentScene, { kind: "product-specifications" }>; preview: boolean }) {
   const t = useTranslations("ManagedService");
   const format = useConsoleFormat();
-  return <div className={styles.cardList}>
+  return <div className={styles.specifications}>
     {preview ? <Typography.Text tone="muted">{t("catalogVisibilityMockBoundary", { count: scene.offerings.length })}</Typography.Text> : null}
     {!scene.offerings.length ? <EmptyState title={t("specificationsEmpty")} /> : scene.offerings.map((offering) => (
-      <Card key={offering.id}>
+      <Card key={offering.id} variant="plain">
         <Card.Header>
           <Typography.Title as="h2" level={3}>{offering.displayName}</Typography.Title>
           <Typography.Text tone="muted">{t("engineVersion")} · {offering.engineVersion}</Typography.Text>
         </Card.Header>
-        {offering.quotaShapes.length ? <Table aria-label={t("specificationsFor", { name: offering.displayName })} mobileLayout="grid">
+        <Table empty={!offering.quotaShapes.length && <EmptyState title={t("specificationsEmpty")} />}
+          className={styles.shapes} aria-label={t("specificationsFor", { name: offering.displayName })} mobileLayout="grid">
           <thead><tr>
             <th scope="col">{t("specificationName")}</th><th scope="col">CPU</th>
             <th scope="col">{t("memory")}</th><th scope="col">{t("storage")}</th>
           </tr></thead>
           <tbody>{offering.quotaShapes.map((shape) => <tr key={shape.id}>
-            <td data-label={t("specificationName")} data-mobile-span="full"><strong>{shape.displayName}</strong></td>
+            <td data-label={t("specificationName")}><strong>{shape.displayName}</strong></td>
             <td data-label="CPU">{format.number(shape.cpuMillicores / 1000)} vCPU</td>
             <td data-label={t("memory")}>{shape.memoryMiB % 1024 === 0 ? `${format.number(shape.memoryMiB / 1024)} GiB` : `${format.number(shape.memoryMiB)} MiB`}</td>
             <td data-label={t("storage")}>{format.number(shape.storageGiB)} GiB</td>
           </tr>)}</tbody>
-        </Table> : <EmptyState title={t("specificationsEmpty")} />}
+        </Table>
       </Card>
     ))}
   </div>;
@@ -273,45 +274,42 @@ function ManagedProductContent({ preview, scene }: {
 
   return (
     <div className={styles.productOverview}>
-      {preview ? <Alert status="warning">{t("productMockBoundary")}</Alert> : null}
-      <Card className={styles.productOverviewCard}>
-        <Card.Header className={styles.productOverviewHeader}>
+      <Card variant="plain">
+        <Card.Header>
           <div className={styles.productIdentity}>
             <div className={styles.databaseIcon}>{scene.offering ? <OfferingIcon serviceId={scene.offering.serviceId} /> : <Database aria-hidden="true" />}</div>
-            <div className={styles.productHeading}>
-              <Typography.Eyebrow>{t("managedCloudService")}</Typography.Eyebrow>
-              <Typography.Title as="h2" level={2}>{productName}</Typography.Title>
-            </div>
+            <Typography.Title as="h2" level={2}>{productName}</Typography.Title>
+            <Badge status={scene.offering?.available ? "success" : "neutral"}>
+              {scene.offering?.available ? t(preview ? "previewCandidate" : "activatable") : t("unavailable")}
+            </Badge>
           </div>
-          <Badge status={scene.offering?.available ? "success" : "neutral"}>
-            {scene.offering?.available ? t(preview ? "previewCandidate" : "activatable") : t("unavailable")}
-          </Badge>
+          <div className={styles.productActions}>
+            <Button asChild variant="secondary"><Link href={quotaHref}>{t("configureQuota")}</Link></Button>
+            <Button asChild><Link href={instanceHref}>{t("openInstances")} <ArrowRight aria-hidden="true" /></Link></Button>
+          </div>
         </Card.Header>
         <Card.Body className={styles.productOverviewBody}>
+          {preview ? <Typography.Text tone="muted">{t("productMockBoundary")}</Typography.Text> : null}
           <p className={styles.productDescription}>{scene.offering?.description ?? t("offeringUnavailable")}</p>
           <dl className={styles.productOverviewFacts}>
             <div><dt>{t("offeringId")}</dt><dd><Typography.Code>{scene.offering?.id ?? "—"}</Typography.Code></dd></div>
             <div><dt>{t("engineVersion")}</dt><dd>{scene.offering?.version ?? "—"}</dd></div>
+          </dl>
+          <Statistic.Group label={t("productData")}>
             {([
               ["activatedQuota", scene.purchasedQuota, quotaHref],
               ["availableQuota", scene.availableQuota, quotaHref + "?scope=available"],
               ["instances", scene.instanceCount, instanceHref],
               ["readyInstances", scene.readyInstanceCount, instanceHref + "?scope=ready"]
-            ] as const).map(([label, count, href]) => <div key={label}><dt>{t(label)}</dt><dd>
-              <Link className={styles.textLink} href={href} aria-label={t(label) + " · " + count}>{count}<ArrowRight aria-hidden="true" /></Link>
-            </dd></div>)}
-          </dl>
+            ] as const).map(([label, count, href]) => (
+              <Statistic key={label} label={t(label)} value={count} link={<Link href={href} aria-label={t(label) + " · " + count} />} />
+            ))}
+          </Statistic.Group>
+          <Typography.Text tone="muted">{t("productOwnershipHint")}</Typography.Text>
         </Card.Body>
-        <Card.Footer className={styles.productOverviewFooter}>
-          <Typography.Text tone="subtle">{t("productOwnershipHint")}</Typography.Text>
-          <div>
-            <Button asChild variant="secondary"><Link href={quotaHref}>{t("configureQuota")}</Link></Button>
-            <Button asChild><Link href={instanceHref}>{t("openInstances")} <ArrowRight aria-hidden="true" /></Link></Button>
-          </div>
-        </Card.Footer>
       </Card>
 
-      <Card>
+      <Card variant="plain">
         <Card.Header>
           <div>
             <Typography.Title as="h2" level={3}>{t("gettingStarted")}</Typography.Title>
@@ -345,29 +343,27 @@ function QuotaContent({ scene }: { scene: Extract<ConsoleContentScene, { kind: "
     );
   }
   return (
-    <div className={styles.cardList}>
-      {scene.entitlements.map((item) => {
-        const status: SceneStatus = item.available > 0 ? "success" : "warning";
-        return (
-          <Card key={item.id}>
-            <Card.Body className={styles.quotaRow}>
-              <div className={styles.quotaIdentity}>
-                <Database aria-hidden="true" />
-                <div><strong>{item.offeringName}</strong><span>{item.shapeName} · {format.resources(item.resources)}</span></div>
-              </div>
-              <div className={styles.quotaNumbers}>
-                <div><small>{t("activated")}</small><strong>{format.number(item.purchased)}</strong></div>
-                <div><small>{t("inUse")}</small><strong>{format.number(item.inUse)}</strong></div>
-                <div><small>{t("available")}</small><strong>{format.number(item.available)}</strong></div>
-              </div>
-              <div className={styles.quotaStatus}>
-                <Badge status={status}>{item.available > 0 ? t("installable") : t("exhausted")}</Badge>
-                <small>{format.timestamp(item.activatedAt)}</small>
-              </div>
-            </Card.Body>
-          </Card>
-        );
-      })}
+    <div className={styles.quotaList}>
+      {scene.entitlements.map((item) => (
+        <article key={item.id} className={styles.quotaRow}>
+          <div className={styles.quotaIdentity}>
+            <div className={styles.databaseIcon}><Database aria-hidden="true" /></div>
+            <div>
+              <Typography.Title as="h2" level={3}>{item.offeringName}</Typography.Title>
+              <span>{item.shapeName} · {format.resources(item.resources)}</span>
+            </div>
+          </div>
+          <dl className={styles.quotaNumbers}>
+            <div><dt>{t("activated")}</dt><dd>{format.number(item.purchased)}</dd></div>
+            <div><dt>{t("inUse")}</dt><dd>{format.number(item.inUse)}</dd></div>
+            <div><dt>{t("available")}</dt><dd>{format.number(item.available)}</dd></div>
+          </dl>
+          <div className={styles.quotaStatus}>
+            <Badge status={item.available > 0 ? "success" : "warning"}>{item.available > 0 ? t("installable") : t("exhausted")}</Badge>
+            <small>{format.timestamp(item.activatedAt)}</small>
+          </div>
+        </article>
+      ))}
     </div>
   );
 }
@@ -421,7 +417,7 @@ function LiveServiceAuthorizationCard({ accountId, installationId, authorization
       <Badge status={authorized ? "success" : result.status === "ready" ? "info" : "neutral"}>{stateLabel}</Badge>
     </Card.Header>
     <Card.Body className={styles.authorizationBody} aria-busy={result.status === "loading"}>
-      {result.status === "loading" ? <TableSkeleton header={false} label={t("authorizationLoading")} rows={2} /> : null}
+      {result.status === "loading" ? <Card.Loading label={t("authorizationLoading")} rows={2} /> : null}
       {result.status === "userRequired" ? <Alert status="info">{t("authorizationErrors.userRequired")}</Alert> : null}
       {result.status === "expired" || result.status === "forbidden" || result.status === "unavailable" ? <>
         <Alert status={result.status === "forbidden" ? "warning" : "danger"}>{t(`authorizationErrors.${result.status}`)}</Alert>
@@ -750,7 +746,7 @@ function InstallationContent({ scene, preview, accountId }: {
       </div>
 
 
-      {detailLoad.status === "idle" || detailLoad.status === "loading" ? <TableSkeleton header={false} label={t("instanceDetailLoading")} rows={3} /> : detailError ? <EmptyState
+      {detailLoad.status === "idle" || detailLoad.status === "loading" ? <Card.Loading label={t("instanceDetailLoading")} rows={3} /> : detailError ? <EmptyState
         title={t("instanceDetailUnavailable")}
         description={t(`instanceDetailErrors.${detailError}`)}
         icon={<Database />}
@@ -817,50 +813,47 @@ function InstallationContent({ scene, preview, accountId }: {
   }
 
   return (<>
-    <Card>
+    <Card variant="plain">
       <Card.Header>
         <div>
           <Typography.Title as="h2" level={3}>{t("organizationInstances")}</Typography.Title>
-          <Typography.Text tone="muted">{t(preview ? "installationStateHint" : "installationProgressHint")}</Typography.Text>
+          <Typography.Text tone="muted">{t(preview ? "instanceVisibilityMockBoundary" : "installationProgressHint")}</Typography.Text>
         </div>
         <Badge status="info">{t("instanceCount", { count: listed.length })}</Badge>
       </Card.Header>
-      {preview || !online || error?.kind === "unavailable" ? <Card.Body><Alert status="warning">
-        {t(preview ? "instanceVisibilityMockBoundary" : online ? "installationRefreshDelayed" : "installationOffline")}
+      {!preview && (!online || error?.kind === "unavailable") ? <Card.Body className={styles.instanceNotice}><Alert status="warning">
+        {t(online ? "installationRefreshDelayed" : "installationOffline")}
       </Alert></Card.Body> : null}
-      <DirectoryScope label={scopeLabel} empty={listed.length === 0}>
-        {listed.length || !awaitingCreation ? <InstallationRows items={listed} onOpen={accountId ? openInstallation : undefined} triggerRefs={rowTriggers} /> : null}
+      <DirectoryScope label={scopeLabel}>
+        {listed.length || !awaitingCreation || scopeLabel ? <InstallationRows items={listed} filtered={!!scopeLabel} onOpen={accountId ? openInstallation : undefined} triggerRefs={rowTriggers} /> : null}
       </DirectoryScope>
     </Card>
     {!preview && accountId && <ApplicationCenter account={accountId} />}
   </>);
 }
 
-function RegionContent({ scene }: { scene: Extract<ConsoleContentScene, { kind: "regions" }> }) {
+function RegionContent({ scene, filtered }: { filtered: boolean; scene: Extract<ConsoleContentScene, { kind: "regions" }> }) {
   const t = useTranslations("ManagedService");
+  const navigation = useTranslations("ServiceNavigation");
   const format = useConsoleFormat();
-  if (scene.regions.length === 0) {
-    return <EmptyState title={t("regionsEmpty")} description={t("regionsEmptyHint")} />;
-  }
+  const collection = useTranslations("Collection");
   return (
-    <div className={styles.regionGrid}>
-      {scene.regions.map((region) => (
-        <Card key={region.id}>
-          <Card.Body className={styles.regionCard}>
-            <div className={styles.regionIcon}><MapPin aria-hidden="true" /></div>
-            <div className={styles.regionHeading}>
-              <div><Typography.Title as="h2" level={3}>{region.name}</Typography.Title><span>{t("localProfile")}</span></div>
-              <Badge status={region.status}>{t(`regionStates.${region.state}`)}</Badge>
-            </div>
-            <div className={styles.regionFacts}>
-              <span><Cpu aria-hidden="true" /> {format.resources(region.capacity)}</span>
-              <span><Server aria-hidden="true" /> {t("lastInspection")} {format.timestamp(region.inspectedAt)}</span>
-            </div>
-            <p>{t("regionSecurityHint")}</p>
-          </Card.Body>
-        </Card>
-      ))}
-    </div>
+    <Card variant="plain">
+      <Table compact={["main", "status", "detail", "detail"]} aria-label={navigation("items.regions.label")} mobileLayout="grid"
+        empty={!scene.regions.length && (filtered ? collection("noMatchingItems") :
+          <EmptyState title={t("regionsEmpty")} description={t("regionsEmptyHint")} />)}>
+      <thead><Table.Row header><th scope="col">{t("region")}</th><th scope="col">{t("status")}</th><th scope="col">{t("capacity")}</th><th scope="col">{t("lastInspection")}</th></Table.Row></thead>
+        <tbody>{scene.regions.map((region) => (
+          <Table.Row key={region.id}>
+            <td><strong>{region.name}</strong><small>{t("localProfile")}</small></td>
+            <td data-label={t("status")}><Badge status={region.status}>{t(`regionStates.${region.state}`)}</Badge></td>
+            <td data-label={t("capacity")}>{format.resources(region.capacity)}</td>
+            <td data-label={t("lastInspection")}>{format.timestamp(region.inspectedAt)}</td>
+          </Table.Row>
+        ))}</tbody>
+      </Table>
+      <Card.Footer><Typography.Text tone="muted">{t("regionSecurityHint")}</Typography.Text></Card.Footer>
+    </Card>
   );
 }
 
@@ -904,8 +897,8 @@ export function ConsoleContentRenderer({
   if (scene.kind === "catalog") {
     const available = filter === "available";
     const offerings = available ? scene.offerings.filter((item) => item.available) : scene.offerings;
-    return <DirectoryScope label={available ? metric("offerings.label") : undefined} empty={!offerings.length}>
-      <CatalogContent scene={{ ...scene, offerings }} preview={preview} /></DirectoryScope>;
+    return <DirectoryScope label={available ? metric("offerings.label") : undefined}>
+      <CatalogContent filtered={available} scene={{ ...scene, offerings }} preview={preview} /></DirectoryScope>;
   }
   if (scene.kind === "quotas") {
     const available = filter === "available";
@@ -916,6 +909,6 @@ export function ConsoleContentRenderer({
   if (scene.kind === "installations") return <InstallationContent scene={scene} preview={preview} accountId={accountId} />;
   const ready = filter === "ready";
   const regions = ready ? scene.regions.filter((item) => item.state === "READY") : scene.regions;
-  return <DirectoryScope label={ready ? metric("regions.label") : undefined} empty={!regions.length}>
-    <RegionContent scene={{ ...scene, regions }} /></DirectoryScope>;
+  return <DirectoryScope label={ready ? metric("regions.label") : undefined}>
+    <RegionContent filtered={ready} scene={{ ...scene, regions }} /></DirectoryScope>;
 }

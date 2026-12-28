@@ -1,57 +1,81 @@
 .root {
   display: grid;
   min-width: 0;
-  gap: var(--xiak-spacing-comfortable);
+  gap: var(--xiak-space-16);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .intro {
   display: grid;
-  gap: var(--xiak-spacing-default);
+  gap: var(--xiak-space-8);
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--xiak-font-size-control);
 }
 
 .intro > div:first-child,
-.cardHeader > div,
-.uncertain > div,
-.bulkConfirmation > div:first-child,
-.status,
-.observed,
-.footerNotes {
+.uncertain > div > div,
+.bulkConfirmation > div > div:first-child {
   display: grid;
   min-width: 0;
   gap: var(--xiak-spacing-narrow);
 }
 
-.intro h2,
-.cardHeader h2 {
-  margin: 0;
-}
+.intro h2 { margin: 0; }
 
-.cardHeader {
-  align-items: center;
-  gap: var(--xiak-spacing-default);
-}
-
-.observed {
-  justify-items: end;
+.footerNotes {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--xiak-spacing-narrow) var(--xiak-space-16);
   color: var(--xiak-color-text-muted);
-  font-size: var(--xiak-font-size-small);
+  font-size: var(--xiak-font-size-control);
 }
-
-.observed time {
-  color: var(--xiak-color-text-strong);
-}
+.footerNotes time { font-variant-numeric: tabular-nums; }
 
 .table {
   table-layout: fixed;
 }
 
-.table th:first-child { width: 22%; }
-.table th:last-child { width: 23%; }
-.status { justify-items: start; }
+.table time { font-variant-numeric: tabular-nums; }
+.sessionId { display: flex; align-items: center; gap: var(--xiak-spacing-narrow); min-width: 0; }
+/* Keep the distinguishing suffix visible. The isolated ID itself reads LTR. */
+.sessionId > span { white-space: nowrap; direction: rtl; text-overflow: ellipsis; overflow: hidden; }
+.sessionId svg { flex: none; width: .7rem; height: .7rem; }
+[aria-expanded="true"] > .sessionId svg { transform: rotate(180deg); }
+.details {
+  display: grid;
+  gap: var(--xiak-space-8) var(--xiak-space-16);
+  margin: 0;
+  padding-block: var(--xiak-space-8);
+}
+.details dt { color: var(--xiak-color-text-muted); }
+.details dd { margin: 0; }
+.details code { user-select: all; }
 
-.status span:last-child:not(:first-child),
+@container xiak-table (width > 35rem) {
+  .table th:first-child { width: 22%; }
+  .table th:last-child { width: 23%; }
+  .details { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
+}
+
+@container xiak-table (35rem < width <= 56rem) {
+  .table:lang(en) th:nth-last-child(2) { width: 8.4rem; }
+}
+
+@container xiak-table (max-width: 35rem) {
+  .table { --status-width: 3.5rem; --action-width: 3.25rem; }
+  .table:lang(en) { --status-width: 4.65rem; --action-width: 4.25rem; }
+  /* A full-row detail spans all five native tracks. Reserve the remaining
+     space for the ID, including while two of those tracks are folded. */
+  .table th:first-child { width: calc(100cqi - var(--status-width) - var(--action-width)); }
+  .table th:nth-last-child(2) { width: var(--status-width); }
+  .table th:last-child { width: var(--action-width); }
+  .table :is(th, td):last-child:not([colspan]) { text-align: center; }
+  .table td:last-child:not([colspan]) button { min-width: 2.2rem; padding-inline: .1rem; }
+  .details > div { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: var(--xiak-space-8); }
+}
+
 .confirmation > span,
-.footerNotes,
 .uncertain span {
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
@@ -70,15 +94,15 @@
   gap: var(--xiak-spacing-tight);
 }
 
-.uncertain {
+.uncertain > div, .bulkConfirmation > div {
+  display: grid;
+  flex: 1;
   align-items: center;
+  justify-items: start;
+  gap: var(--xiak-space-16);
 }
 
-.bulkConfirmation {
-  align-items: center;
-}
-
-.bulkConfirmation > div:last-child {
+.bulkConfirmation > div > div:last-child {
   display: flex;
   flex-wrap: wrap;
   gap: var(--xiak-spacing-tight);
@@ -90,27 +114,7 @@
   line-height: 1.6;
 }
 
-@media (min-width: 54.6875em) {
-  .intro {
-    grid-template-columns: minmax(0, 1fr) minmax(18.75rem, 0.9fr);
-    align-items: start;
-  }
-
-  .uncertain {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .bulkConfirmation {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-}
-
-@media (max-width: 46.875em) {
-  .cardHeader {
-    align-items: flex-start;
-  }
-
-  .observed {
-    justify-items: start;
-  }
+@container matrix-page-content (min-width: 46rem) {
+  .intro, .uncertain > div, .bulkConfirmation > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .intro > details { max-width: 24rem; }
 }

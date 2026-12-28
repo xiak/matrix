@@ -2,8 +2,8 @@
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Layers3, Plus, RefreshCw, Server, Tag, Workflow } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
+import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, Tag, Workflow } from "lucide-react";
+import { NativeSelect, ContentPage, Card, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
@@ -21,6 +21,7 @@ const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
+  back?: { label: string; parentLabel: string; onClick(): void };
   sessionId?: string; subjectId?: string;
   view?: View; changeView?: (view: View) => void;
   routes?: DeliveryRoutes; tenant: string; credential: string; version: string; salesClosed: boolean;
@@ -36,7 +37,7 @@ export default function DevOpsWorkspace(props: WorkspaceProps) {
   return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.subjectId, props.routes?.devops])} {...props} />;
 }
 
-function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId, subjectId }: WorkspaceProps) {
+function Workspace({ view = "overview", changeView, back, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId, subjectId }: WorkspaceProps) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const requirements = useTranslations("Requirements");
@@ -129,7 +130,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const selected = directory?.projects.find((p) => p.id === project);
   const pipeline = picked?.project === project ? picked.pipelineId : location?.selection?.pipelineId;
   if (distribution?.project === project && selected && directory && view !== "environments") {
-    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+    return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <SoftwareReleases key={project} routes={routes} tenant={tenant} project={selected} credential={credential}
         pipelines={directory.pipelines.filter(p => p.projectId === project)} initialPipeline={pipeline}
         source={distribution.source} salesClosed={salesClosed} onExpired={() => expire(credential)}
@@ -137,7 +138,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     </Suspense>;
   }
   if (planning?.project === project && selected && view !== "environments") {
-    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+    return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectRequirements key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
         subjectId={subjectId} salesClosed={salesClosed} linked={planning.linked}
         onBack={() => setPlanning(undefined)} onExpired={() => expire(credential)} />
@@ -146,7 +147,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   if (location && directory && view !== "environments" && (!selected || location.mode === "changes")) {
     const back = () => { if (selected) setProject(selected.id); visit(undefined, true); };
     if (!selected) return <><Button onClick={back}>{changes("back")}</Button><Alert status="warning">{t("denied")}</Alert></>;
-    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+    return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectChanges key={project} routes={routes} tenant={tenant} credential={credential} directory={directory}
         onCreateRelease={salesClosed ? undefined : source => setDistribution({ project, source })}
         onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
@@ -154,7 +155,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     </Suspense>;
   }
   if (releasePage && directory && selected && view !== "environments") {
-    return <Suspense fallback={<p role="status">{t("loadingWorkspace")}</p>}>
+    return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       {releasePage === "review" ?
         <ProjectReview key={project} project={selected} routes={routes} credential={credential} salesClosed={salesClosed}
           onExpired={expire} onBack={() => { restoreReviewFocus.current = true; setReleasePage(undefined); }}
@@ -168,20 +169,29 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const connected = Boolean(directory?.connections.length);
   const linked = routes.devops !== installedRoutes.devops;
   const products = [[GitBranch, "Gitea", git, linked], [Boxes, "Zot", zot, linked], [Server, t("hosting"), hosting, false]] as const;
-  const resources = <div className={styles.resources}>
+  const resources = <Card.Facts layout="summary" className={styles.resources}>
       {products.map(([Icon, name, present, connection]) => {
         const available = connection ? connected : present;
-        return <div key={name} className={styles.line}>
-          <Icon aria-hidden /><strong>{name}</strong><Badge status={available ? "success" : "neutral"}>
-            {t(connection ? connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge>
+        return <div key={name}>
+          <dt><Icon aria-hidden />{name}</dt>
+          <dd><Badge status={available ? "success" : "neutral"}>
+            {t(connection ? connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge></dd>
         </div>;
       })}
-    </div>;
+    </Card.Facts>;
   return <div className={styles.workspace}>
-    <div className={styles.masthead}>
-      <div className={styles.line}><Layers3 aria-hidden /><Typography.Title as="h2" level={2}>DevOps</Typography.Title>
-        <Badge status="neutral">{version}</Badge></div>
-      {directory && active && view !== "environments" && <div className={styles.project}>
+    <ContentPage.Heading title={changeView ? "DevOps" : t(`views.${view}`)} back={back} actions={<div className={styles.productActions}>
+      <span title={version}>{version}</span>
+      <Button variant="ghost" iconOnly aria-label={t("reloadResources")} title={t("reloadResources")}
+        disabled={opening || (!directory && !problem)} onClick={refresh}><RefreshCw aria-hidden /></Button>
+    </div>} />
+    {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
+      {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
+        key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
+        onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}
+    </nav>}
+    {directory && active && view !== "environments" && <div className={styles.masthead}>
+      <div className={styles.project}>
         <FormField label={t("project")}><NativeSelect className={styles.select} name="project" value={project}
           disabled={opening} onChange={(event) => { if (location) visit(undefined); setProject(event.currentTarget.value); }}>
           {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
@@ -192,13 +202,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
             title={t("addProject")} onClick={() => setAdding(!adding)}>
             <Plus aria-hidden /><span>{t("addProject")}</span></Button>}
         </div>
-      </div>}
-      {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
-        {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
-          key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
-          onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}
-      </nav>}
-      {selected && view !== "environments" && <div className={styles.projectActions}>
+      </div>
+      {selected && <div className={styles.projectActions}>
         <Button data-action="requirements" size="small" variant="secondary"
           disabled={opening} onClick={() => setPlanning({ project })}>
           <FileText aria-hidden />{requirements("title")}</Button>
@@ -213,14 +218,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           disabled={opening} onClick={() => setReleasePage("review")}>
           <ClipboardCheck aria-hidden />{composer("review.title")}</Button>
       </div>}
-      <Button variant="ghost" disabled={opening || (!directory && !problem)} onClick={refresh} aria-label={t("reloadResources")} title={t("reloadResources")}>
-        <RefreshCw aria-hidden /><span>{t("reloadResources")}</span>
-      </Button>
-    </div>
+    </div>}
     {!active && resources}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
-    {!problem && !directory && <p role="status">{t("loadingWorkspace")}</p>}
+    {!problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
     {directory && <>
       {(!active || (adding && view !== "environments")) && !salesClosed && <form className={styles.activation} onSubmit={(e) => { e.preventDefault(); void open(); }}>
         <Typography.Title as="h3" level={3}>{t(active ? "addProject" : "activateProduct")}</Typography.Title>

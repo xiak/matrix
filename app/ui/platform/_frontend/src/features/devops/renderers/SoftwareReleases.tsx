@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft, ChevronRight, GitCommitHorizontal, Package, Pencil, Plus, RefreshCw, Tag } from "lucide-react";
+import { GitCommitHorizontal, Package, Pencil, Plus, RefreshCw, Tag } from "lucide-react";
 import {
   Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
-  TablePagination, TextArea, UserReference
+  ContentPage, Table, TablePagination, TextArea, UserReference, useCursorPagination, useTableHistory, type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { limits, validText } from "../domain/requirement";
@@ -18,6 +18,9 @@ import {
 import { SupplyChainDialog } from "./SupplyChain";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./SoftwareReleases.module.css";
+
+const releaseDirectory = Symbol("release-directory");
+type Position = { pipeline: string; pages: string[]; cursor: CursorPosition };
 
 type Props = {
   tenant: string; project: ResourceChoice; pipelines: ResourceChoice[]; credential: string; routes: DeliveryRoutes;
@@ -44,12 +47,15 @@ export default function SoftwareReleases(props: Props) {
   const t = useTranslations("SoftwareReleases");
   const { tenant, project, credential, routes, onExpired, onBack, salesClosed } = props;
   const choices = props.pipelines.filter(p => p.projectId === project.id);
-  const initial = props.source?.pipelineId ?? props.initialPipeline;
+  const history = useTableHistory<Position>(releaseDirectory, true, JSON.stringify([routes.devops, tenant, project.id]));
+  const initial = props.source?.pipelineId ?? props.initialPipeline ?? history.position?.pipeline;
   const [chosen, choose] = useState(() => choices.find(p => p.id === initial)?.id ?? choices[0]?.id);
   const pipeline = choices.find(p => p.id === chosen);
   const [selection, select] = useState<Selection | undefined>(() => props.source && props.source.pipelineId === pipeline?.id &&
     !salesClosed ? { asset: props.source } : undefined);
-  const [pages, browse] = useState<string[]>([]);
+  const position = history.position?.pipeline === chosen ? history.position : undefined;
+  const [pages, browse] = useState<string[]>(() => position?.pages ?? []);
+  const [cursor, resume] = useState(position?.cursor);
   const [revision, refresh] = useState(0);
   const [denied, deny] = useState(false);
   const [picking, pick] = useState(false);
@@ -62,36 +68,37 @@ export default function SoftwareReleases(props: Props) {
   useLayoutEffect(reveal, [reveal, selection, denied]);
   const client = useMemo(() => softwareReleasesClient(tenant, project.id, chosen ?? "", credential, routes),
     [tenant, project.id, chosen, credential, routes]);
-  function reset() { pick(false); browse([]); select(undefined); }
+  function reset() { history.forget(); resume(undefined); pick(false); browse([]); select(undefined); }
   const context = { client, onExpired, onDenied: () => { reset(); deny(true); } };
   const list = !selection || denied;
   return <section ref={top} className={styles.workspace} data-software-releases={project.id} aria-label={t("heading")} tabIndex={-1}>
-    <header className={styles.bar}>
-      <div className={styles.line}>
-        <Button data-action="back" size="small" variant="ghost" disabled={busy}
-          onClick={() => list ? onBack() : select(undefined)}>
-          <ArrowLeft aria-hidden />{t(!list ? "heading" : props.source ? "changes" : "back")}</Button>
-        <h2>{t(list ? "heading" : "details")}</h2>
-        <span className={styles.muted}>{project.name}</span>
-      </div>
-      {pipeline && (list ? <div className={styles.line}>
-        <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
-          onChange={(event) => {
-            const id = event.currentTarget.value;
-            reset(); deny(false); choose(id); props.onPipeline(id);
-          }}>
-          {choices.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === p.name ? "" : " · " + p.id}</option>)}
-        </NativeSelect>
-        <Button data-action="refresh-releases" iconOnly variant="ghost" aria-label={t("refresh")} title={t("refresh")}
-          onClick={() => { deny(false); refresh(revision + 1); }}><RefreshCw aria-hidden /></Button>
-        {!denied && !salesClosed && <Button data-action="new-release" aria-haspopup="dialog" onClick={() => pick(true)}>
+    <ContentPage.Heading title={t(list ? "heading" : "details")} scrollKey={list ? "release-directory" : "release-record"}
+      back={{ action: "back", label: t(!list ? "heading" : props.source ? "changes" : "back"),
+        parentLabel: !list ? t("heading") : props.source ? t("changes") : "DevOps", disabled: busy,
+        onClick: () => list ? onBack() : select(undefined) }}
+      actions={pipeline && list && <>
+        {!denied && !salesClosed && <Button data-action="new-release" size="small" variant="secondary" aria-haspopup="dialog" onClick={() => pick(true)}>
           <Plus aria-hidden />{t("create")}</Button>}
-      </div> : <span className={styles.muted}>{t("pipeline")} · {pipeline.id}</span>)}
-    </header>
+        <Button data-action="refresh-releases" iconOnly size="small" variant="ghost" aria-label={t("refresh")} title={t("refresh")}
+          onClick={() => { deny(false); refresh(revision + 1); }}><RefreshCw aria-hidden /></Button>
+      </>} />
+    {pipeline && !list && <div className={styles.line}><strong>{project.name}</strong>
+      <span className={styles.muted}>{t("pipeline")} · {pipeline.id}</span></div>}
+    {list && <div className={styles.toolbar}>
+      {pipeline && <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
+        onChange={(event) => {
+          const id = event.currentTarget.value;
+          reset(); deny(false); choose(id); props.onPipeline(id);
+        }}>
+        {choices.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === p.name ? "" : " · " + p.id}</option>)}
+      </NativeSelect>}
+      <span className={styles.muted}>{project.name}</span>
+    </div>}
     {!pipeline ? <EmptyState compact icon={<Tag />} title={t("noPipeline")} /> :
       denied ? <Alert status="warning">{t("denied")}</Alert> : !selection ? <>
         <Directory key={pipeline.id} {...context} pages={pages} browse={browse} revision={revision}
-          open={summary => select({ tag: summary.tag, summary })} />
+          initial={cursor} remember={value => history.remember({ pipeline: pipeline.id, pages, cursor: value })}
+          open={(summary, value) => { resume(value); select({ tag: summary.tag, summary }); }} />
         {picking && !salesClosed && <AssetPicker {...context} close={() => pick(false)}
           choose={asset => { pick(false); select({ asset }); }} />}
       </> :
@@ -102,38 +109,48 @@ export default function SoftwareReleases(props: Props) {
   </section>;
 }
 
-function Directory({ client, onExpired, onDenied, pages, browse, revision, open }: Context & {
-  pages: string[]; browse(pages: string[]): void; revision: number; open(item: ReleaseSummary): void;
+function Directory({ client, onExpired, onDenied, pages, browse, revision, initial, remember, open }: Context & {
+  pages: string[]; browse(pages: string[]): void; revision: number; initial?: CursorPosition;
+  remember(cursor: CursorPosition): void; open(item: ReleaseSummary, cursor: CursorPosition): void;
 }) {
   const t = useTranslations("SoftwareReleases");
-  const pager = useTranslations("ProjectChanges");
+  const pager = useTranslations("Collection");
   const after = pages.at(-1);
   const read = useMemo(() => (signal: AbortSignal) => client.list(after, signal), [client, after]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
   const page = result?.data;
-  return <>
-    <p className={styles.muted}>{t("scope")}</p>
-    {!result ? <RegionSpinner label={t("loading")} /> : result.error ? <Alert status="warning">{t(result.error)}</Alert> :
-      !page?.items.length ? <EmptyState compact icon={<Package />} title={t("empty")} description={t("emptyHint")} /> :
-      <ol className={styles.list}>
-        {page.items.map(item => <li key={item.tag} data-release-tag={item.tag} data-release-state={item.state}>
-          <Button data-action="open-release" variant="ghost" className={styles.row} onClick={() => open(item)}>
-            <span className={styles.tag}><Tag aria-hidden /><bdi>{item.tag}</bdi></span>
-            <span className={styles.summary}>
-              <strong>{item.title}</strong>
-              <span className={styles.muted}>{t(item.state === "PUBLISHED" ? "published" : "updated")} <Timestamp value={item.updatedAt} /></span>
-            </span>
-            <Labels item={item} /><ChevronRight aria-hidden />
-          </Button>
-        </li>)}
-      </ol>}
-    {(page || after) && <TablePagination mode="cursor" summary={pager("page", { page: pages.length + 1 })}
-      previous={{ label: pager("previous"), disabled: !after || !result, onClick: () => browse(pages.slice(0, -1)) }}
-      next={{ label: pager("next"), disabled: !page?.nextAfter,
-        onClick: () => { if (page?.nextAfter) browse([...pages, page.nextAfter]); } }} />}
-  </>;
+  const { paginate, pageSize, offsets } = useCursorPagination({
+    index: pages.length, initial, first: () => browse([]),
+    previous: after ? () => browse(pages.slice(0, -1)) : undefined,
+    next: page?.nextAfter ? () => browse([...pages, page.nextAfter!]) : undefined
+  });
+  const visible = paginate(page?.items ?? []);
+  useLayoutEffect(() => { if (page) remember({ pageSize, offsets }); }, [page, remember, pageSize, offsets]);
+  const labels = [t("heading"), t("releaseState"), t("lastUpdated")];
+  return <ContentPage.Directory>
+    <Table compact={["main", "status", "detail"]} mobileLayout="grid" data-directory aria-label={t("heading")}
+      className={styles.releases} aria-busy={!result || undefined}
+      empty={result?.error ? <Alert status="warning">{t(result.error)}</Alert> :
+        page && !page.items.length && <EmptyState compact icon={<Package />} title={t("empty")} description={t("emptyHint")} />}>
+      <Table.Head labels={labels} />
+      <tbody>{!result ? <Table.LoadingRows rows={6} labels={labels} columns={["identity", "status", "date"]} /> :
+        visible.rows.map(item => <Table.Row key={item.tag} data-release-tag={item.tag} data-release-state={item.state}>
+          <td data-label={labels[0]}>
+            <Table.PrimaryAction data-action="open-release" onClick={() => open(item, { pageSize, offsets })}>{item.title}</Table.PrimaryAction>
+            <div className={styles.muted}><bdi>{item.tag}</bdi></div>
+          </td>
+          <td data-label={labels[1]}><Labels item={item} /></td>
+          <td data-label={labels[2]}><Timestamp value={item.updatedAt} /></td>
+        </Table.Row>)}</tbody>
+    </Table>
+    {(!result?.error || after) && <Table.Footer note={t("scope")}>
+      <TablePagination {...visible.controls} loading={!result} pageSizes={[10, 20]}
+        labels={{ summary: pager("page", { page: visible.page }), pageSize: pager("pageSize"),
+          previous: pager("previous"), next: pager("next") }} />
+    </Table.Footer>}
+  </ContentPage.Directory>;
 }
 
 function AssetPicker({ client, onExpired, onDenied, close, choose }: Context & {

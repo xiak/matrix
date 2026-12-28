@@ -1,29 +1,31 @@
 "use client";
 
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowLeft, ArrowRight, CheckCircle2, ShieldCheck } from "lucide-react";
 import { Alert, Button, FormField, Input, PasswordInput } from "@ui/xiak";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
 import { useSession } from "../application/SessionProvider";
 import { previewTotpCode } from "../domain/accessWorkspace";
-import { withinNewPasswordProductBounds } from "../domain/passwordEntry";
+import { checkNewPassword } from "../domain/passwordEntry";
+import { usePasswordRequirements } from "../application/usePasswordRequirements";
+import { NewPasswordField } from "./NewPasswordField";
 import { previewPersonalMfaSnapshot } from "../repositories/previewIamRepository";
 import styles from "./LoginRenderer.module.css";
 
-export function AuthenticationChallengeForm({ returnTo }: { returnTo: string }) {
-  const router = useRouter();
+export function AuthenticationChallengeForm() {
   const session = useSession();
   const t = useTranslations("Auth");
   const locale = useLocale();
   const inputId = useId();
   const [code, setCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const policy = usePasswordRequirements(session.phase === "challenge-password-required" || session.phase === "changing-challenge-password" ? "challenge" : null);
   const [confirmedPassword, setConfirmedPassword] = useState("");
   const [mismatch, setMismatch] = useState(false);
   const [invalidProductBounds, setInvalidProductBounds] = useState(false);
   const challenge = session.challenge;
+  const newInput = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusStage = session.phase === "reauthentication-required" ? "complete" : session.phase === "challenge-password-outcome-unknown" ? "unknown" : session.phase === "challenge-password-required" || session.phase === "changing-challenge-password" ? "password" : challenge ? "code" : "none";
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [focusStage, challenge?.challenge.id]);
@@ -62,15 +64,14 @@ export function AuthenticationChallengeForm({ returnTo }: { returnTo: string }) 
   async function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || code.length !== 6) return;
-    const outcome = await session.verifyAuthenticationChallenge(code);
+    await session.verifyAuthenticationChallenge(code);
     setCode("");
-    if (outcome === "authenticated") router.replace(returnTo, { scroll: false });
   }
 
   async function savePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    if (!withinNewPasswordProductBounds(newPassword)) { setInvalidProductBounds(true); return; }
+    if (!checkNewPassword(newPassword, policy.rules).valid) { setInvalidProductBounds(true); newInput.current?.focus(); return; }
     if (newPassword !== confirmedPassword) {
       setMismatch(true);
       return;
@@ -93,18 +94,15 @@ export function AuthenticationChallengeForm({ returnTo }: { returnTo: string }) 
     </div>
     <Alert status="warning">{t(changingPassword ? "challengePasswordBoundary" : "challengeBoundary")}</Alert>
     {changingPassword ? <form aria-busy={busy} className={styles.form} onSubmit={savePassword}>
-      <FormField id={`${inputId}-new`} label={t("newPassword")} hint={t("passwordPolicy")}>
-        <PasswordInput autoComplete="new-password" capsLockLabel={t("capsLock")} disabled={busy} hideLabel={t("hidePassword")}
-          id={`${inputId}-new`} onChange={(event) => { setNewPassword(event.target.value); setMismatch(false); setInvalidProductBounds(false); }}
-          required showLabel={t("showPassword")} value={newPassword} />
-      </FormField>
+      <NewPasswordField id={`${inputId}-new`} label={t("newPassword")} policy={policy} inputRef={newInput}
+        name="newPassword" disabled={busy} value={newPassword} attempted={invalidProductBounds}
+        onChange={value => { setNewPassword(value); setMismatch(false); setInvalidProductBounds(false); }} />
       <FormField id={`${inputId}-confirm`} label={t("confirmPassword")}>
         <PasswordInput autoComplete="new-password" capsLockLabel={t("capsLock")} disabled={busy} hideLabel={t("hidePassword")}
           id={`${inputId}-confirm`} onChange={(event) => { setConfirmedPassword(event.target.value); setMismatch(false); }}
           required showLabel={t("showPassword")} value={confirmedPassword} />
       </FormField>
       {mismatch ? <Alert status="danger">{t("errors.passwordMismatch")}</Alert> : null}
-      {invalidProductBounds ? <Alert status="danger">{t("errors.passwordPolicy")}</Alert> : null}
       {session.error ? <Alert status="danger">{t(`errors.${session.error}`)}</Alert> : null}
       <Button block disabled={busy || !newPassword || !confirmedPassword} size="large" type="submit" loading={busy}>
         {t(busy ? "changingChallengePassword" : "changeChallengePassword")}

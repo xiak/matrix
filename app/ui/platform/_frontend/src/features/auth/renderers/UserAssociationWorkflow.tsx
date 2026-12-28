@@ -125,7 +125,7 @@ export function UserAssociationWorkflow({ user, workspace, kind, onBack }: {
         ? <Button type="button" onClick={onBack}>{p("finishAssociations")}<ArrowRight aria-hidden="true" /></Button>
         : <><Button type="button" variant="ghost" disabled={busy} onClick={leave}>{t("cancel")}</Button>{step > 0 ? <Button type="button" variant="secondary" disabled={busy} onClick={() => changeStep(0)}>{a("previousStep")}</Button> : null}<Button type="submit" disabled={busy || !changed}>{busy ? a("saving") : step === 0 ? p("review") : p("confirmAssociations")}</Button></>}
     >
-      {complete ? <Alert status="success">{savedHint}</Alert> : <div className={styles.stack}>
+      {complete ? savedHint : <div className={styles.stack}>
         <dl className={styles.facts}>
           <div><dt>{t("userAssociationTarget")}</dt><dd><UserReference userId={user.id} username={user.loginName} label={t("userAssociationTarget")} /></dd></div>
           <div><dt>{t("userAssociationAccount")}</dt><dd>{workspace.accountId}</dd></div>

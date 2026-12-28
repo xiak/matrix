@@ -123,8 +123,13 @@ describe("live access analysis", () => {
     view(value);
     expect(await screen.findByRole("heading", { name: "按已知 ID 查看分析器" })).toBeTruthy();
     expect(value.listAnalyzers).not.toHaveBeenCalled();
-    await user.type(screen.getByLabelText("分析器 ID", { selector: "input#known-access-analyzer-id" }), analyzer.id);
-    await user.click(screen.getByRole("button", { name: "查看分析器" }));
+    const analyzerInput = screen.getByLabelText("分析器 ID", { selector: "input#known-access-analyzer-id" });
+    await user.type(analyzerInput, "invalid/id{Enter}");
+    expect(readAnalyzer).not.toHaveBeenCalled();
+    await user.clear(analyzerInput);
+    await user.type(analyzerInput, analyzer.id);
+    expect(screen.getByRole("button", { name: "查看分析器" })).toBeTruthy();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(readAnalyzer).toHaveBeenCalledWith(analyzer.id, expect.any(AbortSignal)));
     expect(await screen.findByRole("button", { name: "user-alex" })).toBeTruthy();
     expect(value.listFindings).toHaveBeenCalledWith(analyzer.id, "ACTIVE", undefined, expect.any(AbortSignal));
@@ -157,7 +162,8 @@ describe("live access analysis", () => {
 
     await user.type(screen.getByLabelText("分析器 ID", { selector: "input#known-access-finding-analyzer-id" }), analyzer.id);
     await user.type(screen.getByLabelText("Finding ID"), finding.id);
-    await user.click(screen.getByRole("button", { name: "查看 Finding" }));
+    await user.keyboard("{Enter}");
+    expect(readFinding).toHaveBeenCalledTimes(1);
 
     await waitFor(() => expect(readFinding).toHaveBeenCalledWith(analyzer.id, finding.id, expect.any(AbortSignal)));
     expect(await screen.findByRole("heading", { name: "复核 Finding · user-alex" })).toBeTruthy();

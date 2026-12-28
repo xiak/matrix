@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, ReactNode, Ref } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { classNames } from "../utils";
 import styles from "./Alert.module.css";
@@ -11,9 +11,11 @@ export function Alert({ status = "info", children, className, ...props }: HTMLAt
   </div>;
 }
 
-export function HelpDisclosure({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+export function HelpDisclosure({ label, children, className, icon, summaryRef }: {
+  label: string; children: ReactNode; className?: string; icon?: ReactNode; summaryRef?: Ref<HTMLElement>;
+}) {
   return <details className={classNames(styles.help, className)}>
-    <summary><Info aria-hidden="true" /><span>{label}</span><ChevronDown aria-hidden="true" /></summary>
+    <summary ref={summaryRef}>{icon ?? <Info aria-hidden="true" />}{label}<ChevronDown aria-hidden="true" /></summary>
     <div className={styles.helpBody}>{children}</div>
   </details>;
 }

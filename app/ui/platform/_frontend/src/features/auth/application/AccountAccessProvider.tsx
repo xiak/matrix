@@ -69,6 +69,7 @@ import type { SecurityStepUp } from "../domain/personalSecurity";
 import { sameSecuritySettingsIntent, userDeletionResultMatches } from "../domain/accounts";
 
 type AccountError = "expired" | "forbidden" | "conflict" | "invalid" | "unavailable";
+type PasswordMutationError = AccountError | "passwordRejected";
 type WorkspaceExecutionError = AccessWorkspaceError["code"] | AccountError;
 
 function workspaceCommandHasConfirmedCompletion(command: AccessWorkspaceCommand): boolean {
@@ -380,7 +381,7 @@ export type AccountLifecycleMutationResult =
   | { status: "conflict" }
   | { status: "unknown" }
   | { status: "blocked" }
-  | { status: "rejected"; reason: AccountError };
+  | { status: "rejected"; reason: PasswordMutationError };
 
 export type AccountLifecycleClient = {
   identity: object;
@@ -816,7 +817,7 @@ type AccountAccess = {
   authorityPending: boolean;
   loading: boolean;
   busy: boolean;
-  error: AccountError | null;
+  error: PasswordMutationError | null;
   success: "completed" | null;
   reload(): void;
   usersPage(after: string): void;
@@ -854,6 +855,11 @@ export function accountError(error: unknown): AccountError {
     if (error.status === 422 || error.status === 400) return "invalid";
   }
   return "unavailable";
+}
+
+function passwordMutationError(error: unknown): PasswordMutationError {
+  return error instanceof HttpProblem && error.status === 422 && error.code === "iam.password.rejected"
+    ? "passwordRejected" : accountError(error);
 }
 
 function userDeletionRejection(error: unknown): UserDeletionRejected["reason"] | null {
@@ -914,13 +920,16 @@ function accountCommandAvailable(scene: AccountAccessScene, command: AccountComm
   return policy.scope === "INSTALLATION" ? user.canAttachPlatformPolicy : user.canAttachTenantPolicy;
 }
 
-export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false, directoryScope, takeInitialIdentity }: {
+export function AccountAccessProvider({ children, repository = httpAccountRepository, active = true, usersFirst = false, directoryScope, takeInitialIdentity, verifiedIdentity, initialAccountAfter, initialUserAfter }: {
   children: ReactNode;
   repository?: AccountRepository;
   active?: boolean;
   usersFirst?: boolean;
   directoryScope?: "platform" | "account";
+  initialAccountAfter?: string;
+  initialUserAfter?: string;
   takeInitialIdentity?(credential: string): AccountIdentity | undefined;
+  verifiedIdentity?: AccountIdentity;
 }) {
   const credential = useSessionCredential();
   const session = useSession();
@@ -934,7 +943,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
   const [workspaceError, setWorkspaceError] = useState<AccountAccess["workspaceError"]>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<AccountError | null>(null);
+  const [error, setError] = useState<PasswordMutationError | null>(null);
   const [success, setSuccess] = useState<"completed" | null>(null);
   const [revision, setRevision] = useState(0);
   const authorityRefreshPending = useRef(true);
@@ -950,6 +959,21 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
   // View context survives list/detail navigation, not account/session changes.
   // Keeping it outside React state avoids rerendering the shell on each keystroke.
   const viewSession = useMemo(() => ({ credential, tenantId, principalId, sessionRevision }), [credential, tenantId, principalId, sessionRevision]);
+  // A successful shell recheck supplies one fresh identity for the same
+  // mounted directory. Never reuse it for a later retry or another session.
+  const previousCheck = useRef({ viewSession, verifiedIdentity });
+  const renewed = useRef<{ session: typeof viewSession; identity: AccountIdentity } | null>(null);
+  useLayoutEffect(() => {
+    const previous = previousCheck.current;
+    previousCheck.current = { viewSession, verifiedIdentity };
+    if (!active || previous.viewSession !== viewSession) {
+      renewed.current = null;
+      return;
+    }
+    if (!verifiedIdentity || previous.verifiedIdentity === verifiedIdentity) return;
+    renewed.current = { session: viewSession, identity: verifiedIdentity };
+    requestAuthorityRefresh();
+  }, [active, requestAuthorityRefresh, verifiedIdentity, viewSession]);
   // A route change may reveal an in-flight page, but must never restart the
   // authority request or discard a directory the session already owns.
   const preferUsers = useRef(usersFirst);
@@ -1412,20 +1436,27 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
     directoryRequest.current.tenantPolicies += 1;
     directoryRequest.current.platformPolicies += 1;
     async function read() {
-      const initial = revision === 0 ? takeInitialIdentity?.(credential!) : undefined;
+      // A discarded mount must not consume the one-use identity or start a directory read.
+      await Promise.resolve();
+      if (!mounted || currentViewSession.current !== viewSession) return;
+      const check = renewed.current?.session === viewSession ? renewed.current : null;
+      const initial = check?.identity ?? (revision === 0 ? takeInitialIdentity?.(credential!) : undefined);
+      renewed.current = null;
       const identity = initial ?? await repository.currentIdentity(credential!);
+      if (!mounted || currentViewSession.current !== viewSession) return;
       if (identity.account.id !== tenantId || identity.user.id !== principalId) throw new Error("INVALID_IAM_IDENTITY");
       const currentCapability = (action: Parameters<typeof findActionCapability>[1], id = identity.account.id) =>
         findActionCapability(identity.capabilities, action, "ACCOUNT", id)?.available === true;
       const absent = { value: null, failed: false };
       const isolate = !repository.workspace;
+      const userAfter = isolate && !revision ? initialUserAfter : undefined;
       const [userRead, accountRead, tenantRead, platformRead] = await Promise.all([
         directoryScope !== "platform" && currentCapability("iam.user.list") ? observeDirectory(async () => {
-          const page = await repository.listUsers(credential!);
+          const page = userAfter ? await repository.listUsers(credential!, userAfter) : await repository.listUsers(credential!);
           if (page.items.some((entry) => entry.user.accountId !== tenantId || entry.user.id === identity.account.rootIdentity.principalId)) throw new Error("INVALID_IAM_TENANT");
           // Keep reads parallel. Only project a second scene if another directory
           // still blocks the next paint. Never expose it to command clients.
-          if (isolate && mounted && preferUsers.current && !verifiedIdentitySession.current) {
+          if (isolate && !userAfter && mounted && preferUsers.current && !verifiedIdentitySession.current) {
             reveal = requestAnimationFrame(() => {
               if (!mounted || currentViewSession.current !== viewSession || !preferUsers.current) return;
               let directory: AccountAccessScene;
@@ -1436,7 +1467,8 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
           }
           return page;
         }, isolate) : absent,
-        directoryScope !== "account" && currentCapability("iam.account.read", "collection") ? observeDirectory(() => repository.listAccounts(credential!), isolate) : absent,
+        directoryScope !== "account" && currentCapability("iam.account.read", "collection") ? observeDirectory(() =>
+          initialAccountAfter && !revision ? repository.listAccounts(credential!, initialAccountAfter) : repository.listAccounts(credential!), isolate) : absent,
         directoryScope !== "platform" && currentCapability("iam.policy.list") ? observeDirectory(async () => {
           const directory = await repository.listPolicies(credential!, false);
           if (directory.accountId !== tenantId || directory.scope !== "TENANT") throw new Error("INVALID_IAM_TENANT");
@@ -1470,9 +1502,11 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
         extension = { ...extension, pendingAccountRuleChange: extension.pendingAccountRuleChange ?? localLock };
       }
       if (extension && (extension.accountId !== tenantId || extension.mode !== "preview")) throw new Error("INVALID_IAM_TENANT");
-      return { scene: buildAccountAccessScene(identity, users, accounts, tenantPolicies, platformPolicies, failures), extension };
+      const directory = buildAccountAccessScene(identity, users, accounts, tenantPolicies, platformPolicies, failures);
+      // Even a final window is not the entire directory when it starts after a cursor.
+      return { scene: userAfter ? { ...directory, directoryComplete: false } : directory, extension };
     }
-    read().then((loaded) => { if (mounted && currentViewSession.current === viewSession) {
+    read().then((loaded) => { if (loaded && mounted && currentViewSession.current === viewSession) {
       verifiedIdentitySession.current = viewSession;
       setAuthorityRefreshRequested(false);
       setVerifiedIdentityOwner({ session: viewSession, repository });
@@ -1515,7 +1549,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
       mounted = false;
       if (reveal !== undefined) cancelAnimationFrame(reveal);
     };
-  }, [accessKeyOwner, active, credential, directoryScope, expireSession, markAccessKeyStorage, principalId, repository, revision, sessionRevision, takeInitialIdentity, tenantId, viewSession]);
+  }, [accessKeyOwner, active, credential, directoryScope, expireSession, initialAccountAfter, initialUserAfter, markAccessKeyStorage, principalId, repository, revision, sessionRevision, takeInitialIdentity, tenantId, viewSession]);
 
   const loadUser = useCallback(async (userId: string): Promise<AccountUserScene> => {
     if (!active || !credential || !scene || !userId || userId === scene.accountOwner.id ||
@@ -1643,7 +1677,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
           verifiedIdentitySession.current = null;
           setScene(null); setWorkspace(null); setWorkspaceError(null); setSuccess(null); setError("expired");
         }
-        return failure.status === 409 ? { status: "conflict" } : { status: "rejected", reason: accountError(failure) };
+        return failure.status === 409 ? { status: "conflict" } : { status: "rejected", reason: passwordMutationError(failure) };
       }
       commitLifecycleObservation({ ...submission, pending: { ...submission.pending!, phase: "unknown" } });
       return { status: "unknown" };
@@ -3328,7 +3362,7 @@ export function AccountAccessProvider({ children, repository = httpAccountReposi
       } catch (failure) {
         if (currentViewSession.current !== viewSession || currentExactUsers.current !== exactUsers) return "rejected";
         if (failure instanceof HttpProblem && [400, 401, 403, 409, 422].includes(failure.status)) {
-          setError(accountError(failure));
+          setError(passwordMutationError(failure));
           return "rejected";
         }
         const stored = { session: viewSession, intent: {

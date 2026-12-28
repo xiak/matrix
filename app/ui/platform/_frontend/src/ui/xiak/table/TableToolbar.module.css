@@ -1,43 +1,101 @@
 @layer base, xiak, features;
 
 @layer xiak {
-.root { min-width: 0; padding: var(--xiak-spacing-default) var(--xiak-table-cell-padding-inline); border-bottom: var(--xiak-border-subtle); }
-.root[data-expanded="true"] { padding-bottom: 0; }
+.root { container: xiak-toolbar / inline-size; min-width: 0; padding-block: var(--xiak-space-16); }
+.root:first-child { padding-top: var(--xiak-toolbar-inset, var(--xiak-space-16)); }
 .bar, .actions, .tools, .conditions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: var(--xiak-spacing-tight); }
-.bar { gap: var(--xiak-spacing-default); }
+.bar { gap: var(--xiak-space-8) var(--xiak-space-16); }
 .actions { flex: none; }
-.search { flex: 1 1 13.75rem; min-width: 0; max-width: 20rem; }
-.status { margin-inline-start: auto; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.search { flex: 1 1 13.75rem; min-width: 0; max-width: 16rem; }
+.outcome { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; margin-inline-start: auto; gap: var(--xiak-space-8) var(--xiak-space-16); }
+.status > [aria-hidden] { width: 4.5rem; }
+.status { min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .tools { max-width: 100%; }
 .helpTrigger { flex: none; margin-inline-start: auto; }
-.status ~ .helpTrigger, .tools + .helpTrigger { margin-inline-start: 0; }
+.outcome + .helpTrigger { margin-inline-start: 0; }
 .helpText { margin: var(--xiak-spacing-default) 0 0; border-top: var(--xiak-border-subtle); padding-block-start: var(--xiak-spacing-default); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); line-height: var(--xiak-line-height-body); }
-.root[data-expanded="true"] .helpText { margin: 0; padding-block: var(--xiak-spacing-default); }
 .count { font-variant-numeric: tabular-nums; color: var(--xiak-color-accent-text); }
 .filterTrigger[aria-expanded="true"], .helpTrigger[aria-expanded="true"] { background: var(--xiak-color-accent-haze); color: var(--xiak-color-accent-text); }
-.filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--xiak-spacing-default); margin: var(--xiak-spacing-default) calc(-1 * var(--xiak-table-cell-padding-inline)) 0; border-top: var(--xiak-border-subtle); padding: var(--xiak-spacing-comfortable) var(--xiak-table-cell-padding-inline); background: var(--xiak-color-bg-canvas); }
-.filterFields { display: flex; flex-wrap: wrap; min-width: 0; gap: var(--xiak-spacing-default); }
-.field { display: grid; width: min(100%, 16.25rem); min-width: 13.75rem; gap: var(--xiak-spacing-narrow); }
+.filters {
+  --xiak-border-control: var(--xiak-border-subtle);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--xiak-space-16) var(--xiak-space-24);
+  margin-block-start: var(--xiak-space-16);
+}
+.field { display: grid; align-content: end; min-width: 0; gap: var(--xiak-spacing-narrow); }
+.field:only-child { max-width: 24rem; }
 .field > span { color: var(--xiak-color-text-base); font-size: var(--xiak-font-size-small); font-weight: var(--xiak-font-weight-medium); }
-.filterActions { display: flex; align-items: center; justify-content: flex-end; min-width: 0; min-height: var(--xiak-control-height); }
-.conditions { margin-top: var(--xiak-spacing-tight); }
-.root[data-expanded="true"] .conditions { margin: 0 calc(-1 * var(--xiak-table-cell-padding-inline)); padding: 0 var(--xiak-table-cell-padding-inline) var(--xiak-spacing-default); background: var(--xiak-color-bg-canvas); }
+.conditions { margin-top: var(--xiak-space-8); gap: var(--xiak-space-8); }
+/* Measure the same full width as the rows, including in a plain card. */
+.root > * { margin-inline: var(--xiak-toolbar-inset, var(--xiak-table-cell-padding-inline)); }
+@container xiak-toolbar (max-width: 50rem) {
+  .root > * { margin-inline: var(--xiak-table-edge); }
+  .root > .bar:has(.helpTrigger) { margin-inline-end: 0; }
+  .bar .helpTrigger {
+    width: max(2rem, var(--xiak-control-height-small));
+    justify-content: flex-end;
+    padding-inline-end: calc(var(--xiak-table-edge) - .1rem);
+  }
+}
 .chip { max-width: 100%; }
-.chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@container matrix-page-content (max-width: 31.25rem) {
-  .search { flex-basis: calc(100% - 7.5rem); max-width: none; }
-  .actions { flex-basis: 100%; }
-  .status { margin-inline-start: 0; }
-  .root[data-with-help] .search { flex-basis: min(7rem, 35%); }
-  .root[data-with-help] .status { order: 1; flex-basis: 100%; }
+.chip > span { min-width: 0; overflow-wrap: anywhere; white-space: normal; text-align: start; }
+@container xiak-toolbar (max-width: 52rem) {
   .helpTrigger { width: var(--xiak-control-height); min-height: var(--xiak-control-height); padding: 0; }
   .helpTrigger > span { display: none; }
-  .filters { grid-template-columns: minmax(0, 1fr); padding-block: var(--xiak-spacing-default); }
-  .filterFields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--xiak-spacing-default); }
-  .field { width: 100%; min-width: 0; }
 }
-@container matrix-page-content (max-width: 17.5rem) {
-  .root[data-with-help] .filterTrigger { min-width: var(--xiak-control-height); padding-inline: var(--xiak-spacing-narrow); }
-  .root[data-with-help] .filterTrigger > span:first-of-type { position: absolute; width: 0.0625rem; height: 0.0625rem; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@container xiak-toolbar (max-width: 34rem) {
+  .bar { column-gap: var(--xiak-space-8); }
+  .search { flex-basis: min(8rem, 45%); max-width: none; }
+  .bar:not(:has(.filterTrigger, .helpTrigger)) .search { flex-basis: min(9rem, 100%); }
+  .bar:not(:has(.filterTrigger, .helpTrigger)) .outcome { margin-inline-start: 0; }
+  .actions { flex-basis: 100%; }
+  .bar:has(.filterTrigger, .helpTrigger) .outcome { order: 1; flex: 1 1 100%; margin-inline-start: 0; }
+  .bar:has(.helpTrigger) :is(.actions, .outcome) { padding-inline-end: var(--xiak-table-edge); }
+  .tools { margin-inline-start: auto; }
+  .field:only-child { max-width: none; }
+}
+@container xiak-toolbar (max-width: 22rem) {
+  /* Keep a full touch target while aligning the visible icon with the
+     last column. A filter count must not resize the search field. */
+  .root > .bar:has(.filterTrigger) { margin-inline-end: 0; }
+  .bar:has(.filterTrigger) :is(.actions, .outcome) { padding-inline-end: var(--xiak-table-edge); }
+  .bar > :is(.filterTrigger, .helpTrigger) {
+    position: relative;
+    flex: none;
+    width: max(2rem, var(--xiak-control-height-small));
+    padding: 0;
+    border-width: 0;
+  }
+  .root .bar :is(.filterTrigger, .helpTrigger)[aria-expanded]:enabled { background: transparent; }
+  .bar > .helpTrigger, .bar > .filterTrigger:not(:has(~ .helpTrigger)) {
+    justify-content: flex-end;
+    padding-inline-end: calc(var(--xiak-table-edge) - var(--xiak-space-8));
+  }
+  .bar :is(.filterTrigger, .helpTrigger) > svg {
+    box-sizing: border-box;
+    width: 1.6rem;
+    height: 1.6rem;
+    padding: .35rem;
+    border-radius: var(--xiak-radius-control);
+  }
+  @media (hover: hover) {
+    .bar :is(.filterTrigger, .helpTrigger):hover > svg { background: var(--xiak-color-bg-item-hover); }
+  }
+  .bar :is(.filterTrigger, .helpTrigger)[aria-expanded="true"] > svg { background: var(--xiak-color-accent-haze); }
+  .bar :is(.filterTrigger, .helpTrigger):focus-visible { outline: none; }
+  .bar :is(.filterTrigger, .helpTrigger):focus-visible > svg { outline: .1rem solid var(--xiak-color-button-focus); outline-offset: .05rem; }
+  .filterTrigger .count {
+    position: absolute;
+    inset-block-start: calc(50% - 1.1rem);
+    inset-inline-end: .05rem;
+    min-width: var(--xiak-space-16);
+    line-height: var(--xiak-space-16);
+    font-size: .6rem;
+    border-radius: var(--xiak-radius-pill);
+    color: var(--xiak-color-button-primary-label);
+    background: var(--xiak-color-button-primary);
+  }
+  .filterTrigger > span:first-of-type { position: absolute; width: 0.0625rem; height: 0.0625rem; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 }

@@ -1,45 +1,53 @@
-.content,
-.environment {
-  display: grid;
-  gap: var(--xiak-spacing-default);
-  min-width: 0;
+.center, .environment {
+  border-block-start: var(--xiak-border-subtle);
+  padding-block-start: var(--xiak-space-24);
   overflow-wrap: anywhere;
 }
 
-.content summary {
-  cursor: pointer;
-  color: var(--xiak-color-accent-text);
-  padding-block: var(--xiak-spacing-tight);
+.center { font-size: var(--xiak-font-size-small); }
+.center code { white-space: normal; font-size: inherit; }
+.content, .environment, .step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-16);
+  min-width: 0;
 }
 
-.row {
+.lookup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  max-width: 64rem;
+  gap: var(--xiak-space-16);
+  align-items: end;
+}
+
+.row, .binding {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
+  gap: var(--xiak-space-8) var(--xiak-spacing-default);
+}
+.binding {
+  justify-content: space-between;
+  gap: var(--xiak-space-16);
+}
+.binding > .lookup { flex: 1 1 34rem; }
+.step {
   gap: var(--xiak-spacing-default);
+  padding: var(--xiak-space-16);
+  background: var(--xiak-color-bg-panel-hover);
+  border-radius: var(--xiak-radius-panel);
 }
-
-.node {
-  display: grid;
-  gap: var(--xiak-spacing-tight);
-  border-top: 1px solid var(--xiak-color-border-global);
-  padding-top: var(--xiak-spacing-narrow);
-  font-size: var(--xiak-font-size-small);
+.step dd code {
+  display: block;
+  margin-block-start: var(--xiak-spacing-narrow);
+  font-size: var(--xiak-font-size-control);
+  color: var(--xiak-color-text-muted);
 }
+.batches { margin: 0; padding-inline-start: var(--xiak-space-24); }
 
-.environment {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-}
-
-.environment > .row {
-  grid-column: 1 / -1;
-}
-
-.rollout {
-  grid-column: 1 / -1;
-  display: grid;
-  gap: var(--xiak-spacing-narrow);
-  min-width: 0;
+@container xiak-card (max-width: 38rem) {
+  .lookup { grid-template-columns: minmax(0, 1fr); }
 }
 
 .impact, .impact section, .unit {

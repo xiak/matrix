@@ -27,6 +27,9 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html data-theme="dark" lang="zh-CN" suppressHydrationWarning>
+      <head>
+        <link rel="preload" href="/fonts/InterVariable.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+      </head>
       <body>
         <ApplicationProviders>{children}</ApplicationProviders>
       </body>

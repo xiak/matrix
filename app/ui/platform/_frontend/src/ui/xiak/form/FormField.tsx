@@ -11,7 +11,7 @@ type FormFieldProps = {
   children: ReactNode;
 };
 
-export function FormField({ id, label, labelAction, hint, error, replaceHintOnError, children }: FormFieldProps) {
+function Field({ id, label, labelAction, hint, error, replaceHintOnError, children }: FormFieldProps) {
   const caption = <span>{label}<span className={styles.required} aria-hidden="true" /></span>;
   const fieldLabel = <label htmlFor={id}>{caption}</label>;
   const feedback = <>
@@ -27,3 +27,11 @@ export function FormField({ id, label, labelAction, hint, error, replaceHintOnEr
     {replaceHintOnError && hint ? <div className={styles.feedback}>{feedback}</div> : feedback}
   </div>;
 }
+
+function Group({ legend, children }: { legend?: string; children: ReactNode }) {
+  const fields = <div className={styles.grid}>{children}</div>;
+  return legend ? <fieldset className={styles.group}><legend>{legend}</legend>{fields}</fieldset> :
+    <div className={styles.group}>{fields}</div>;
+}
+
+export const FormField = Object.assign(Field, { Group });

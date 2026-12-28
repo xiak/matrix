@@ -4,6 +4,7 @@ import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref, type
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, Ellipsis } from "lucide-react";
 import { Button, type ButtonProps } from "../button/Button";
+import { menuPlacement, popoverSurface, touchDismiss } from "../popover/Popover";
 import styles from "../selection-menu/SelectionMenu.module.css";
 
 export type ActionMenuItem = { id: string; label: string; disabled?: boolean; disabledReason?: string; danger?: boolean; separatorBefore?: boolean; controls?: string; expanded?: boolean; onSelect(): void };
@@ -14,8 +15,14 @@ export function ActionMenu({ label, disabled, hint, summary, actions, triggerRef
   triggerRef?: Ref<HTMLButtonElement>; fallbackFocusRef?: RefObject<HTMLElement | null>; iconOnly?: boolean; className?: string;
 }) {
   const chosen = useRef(false);
+  const pressedOutside = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<ReturnType<typeof menuPlacement>>();
+  const open = Boolean(placement);
+  function setOpen(next: boolean) {
+    pressedOutside.current = false;
+    setPlacement(next ? menuPlacement(trigger.current) : undefined);
+  }
   useImperativeHandle(triggerRef, () => trigger.current!);
   useEffect(() => {
     const anchor = trigger.current;
@@ -35,7 +42,14 @@ export function ActionMenu({ label, disabled, hint, summary, actions, triggerRef
     <Menu.Trigger asChild><Button ref={trigger} className={className} size={size ?? (iconOnly ? "default" : "small")} iconOnly={iconOnly} variant="secondary" disabled={disabled} aria-label={iconOnly ? label : undefined} title={disabled ? hint : iconOnly ? label : undefined}>
       {iconOnly ? <Ellipsis aria-hidden="true" /> : <>{label}<ChevronDown aria-hidden="true" className={styles.chevron} /></>}
     </Button></Menu.Trigger>
-    <Menu.Portal><Menu.Content aria-label={label} align="end" collisionPadding={15} sideOffset={7.5} className={styles.popup} onCloseAutoFocus={(event) => {
+    <Menu.Portal container={placement?.container}>
+      {/* Keep the hit target mounted through touchend and the synthesized click. */}
+      <div aria-hidden="true" className={touchDismiss}
+        onPointerDown={event => { event.stopPropagation(); pressedOutside.current = true; }}
+        onPointerCancel={() => { pressedOutside.current = false; }}
+        onClick={event => { event.stopPropagation(); if (pressedOutside.current) setOpen(false); }} />
+    </Menu.Portal>
+    <Menu.Portal container={placement?.container}><Menu.Content data-surface={placement?.surface} aria-label={label} align="end" collisionPadding={15} sideOffset={7.5} className={styles.popup + " " + popoverSurface} onCloseAutoFocus={(event) => {
       const target = visibleTrigger();
       if (chosen.current) event.preventDefault();
       else if (target !== trigger.current) {

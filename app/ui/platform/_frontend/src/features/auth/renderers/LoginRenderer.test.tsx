@@ -100,13 +100,21 @@ describe("self-service password change", () => {
   });
 
   it("validates bounds and confirmation locally and focuses the field without sending a command", async () => {
-    const { iam, user } = await openSelf(); enterSelfPasswords();
+    const { iam, user } = await openSelf();
+    expect(screen.getByLabelText("当前密码", { exact: true })).toBe(document.activeElement);
+    enterSelfPasswords();
     fireEvent.change(screen.getByLabelText("新密码", { exact: true }), { target: { value: "short" } });
     await user.click(screen.getByRole("button", { name: "更新密码" }));
     expect(screen.getByLabelText("新密码", { exact: true })).toBe(document.activeElement); expect(iam.changePassword).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("新密码", { exact: true }), { target: { value: "Another-Test-Password-73!" } });
     await user.click(screen.getByRole("button", { name: "更新密码" }));
-    expect(screen.getByLabelText("确认新密码")).toBe(document.activeElement); expect(screen.getByRole("alert").textContent).toContain("不一致");
+    const confirmation = screen.getByLabelText("确认新密码");
+    expect(confirmation).toBe(document.activeElement);
+    const issue = screen.getByRole("alert");
+    expect(issue.textContent).toContain("不一致");
+    expect(confirmation.getAttribute("aria-describedby")).toBe(issue.id);
+    fireEvent.change(confirmation, { target: { value: "Another-Test-Password-73!" } });
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(iam.changePassword).not.toHaveBeenCalled();
   });
 
@@ -170,6 +178,58 @@ describe("self-service password change", () => {
     await act(async () => resolve());
     expect(screen.queryByRole("status", { name: "改密结果" })).toBeNull(); expect(screen.queryByLabelText("新密码", { exact: true })).toBeNull();
     expect(screen.getByRole("button", { name: owner === "Session" ? "修改本人密码" : "查看未确认的改密" })).toBeTruthy(); expect(navigation.replace).not.toHaveBeenCalled();
+  });
+});
+
+describe("browser session restoration", () => {
+  const restored = { session, credential: "memory-only-token", loginName: "alex", mustChangePassword: false };
+  function expectNoSignIn() {
+    expect(screen.queryByRole("region", { name: "登录 Matrix 控制台" })).toBeNull();
+    expect(screen.queryByText("私有云 · 统一控制平台")).toBeNull();
+    expect(screen.queryByRole("button", { name: "登录控制台" })).toBeNull();
+  }
+
+  it("keeps the sign-in shell out of the first paint and sends a restored session to the console", async () => {
+    const iam = repository();
+    iam.restoreSession = vi.fn().mockResolvedValue(restored);
+    render(<LocaleProvider><SessionProvider repository={iam}><LoginRenderer /></SessionProvider></LocaleProvider>, { reactStrictMode: true });
+    expect(screen.getByRole("status").textContent).toContain("正在确认登录状态");
+    expectNoSignIn();
+    await waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith("/console/", { scroll: false }));
+    expectNoSignIn();
+    expect(iam.restoreSession).toHaveBeenCalledTimes(1);
+    expect(iam.login).not.toHaveBeenCalled();
+  });
+
+  it("only shows the sign-in form once the browser session is known to be absent", async () => {
+    const iam = repository();
+    iam.restoreSession = vi.fn().mockResolvedValue(null);
+    open(iam);
+    expectNoSignIn();
+    expect(await screen.findByRole("button", { name: "登录控制台" })).toBeTruthy();
+    expect(navigation.replace).not.toHaveBeenCalled();
+  });
+
+  it("offers a connection retry without implying sign-out or losing the requested page", async () => {
+    const iam = repository();
+    iam.restoreSession = vi.fn().mockRejectedValueOnce(new HttpProblem(503, "iam.unavailable")).mockResolvedValueOnce(restored);
+    const { user } = open(iam, "/console/?view=enterprises");
+    expect((await screen.findByRole("alert")).textContent).toContain("暂时无法确认登录状态");
+    expectNoSignIn();
+    expect(navigation.replace).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "重新连接" }));
+    await waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith("/console/?view=enterprises", { scroll: false }));
+    expectNoSignIn();
+    expect(iam.login).not.toHaveBeenCalled();
+  });
+
+  it("preserves mandatory password change instead of routing a restricted session into the console", async () => {
+    const iam = repository();
+    iam.restoreSession = vi.fn().mockResolvedValue({ ...restored, mustChangePassword: true });
+    open(iam);
+    expect(await screen.findByRole("heading", { name: "设置你的正式密码" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "登录控制台" })).toBeNull();
+    expect(navigation.replace).not.toHaveBeenCalled();
   });
 });
 
@@ -246,11 +306,20 @@ describe("branded sign-in flows", () => {
 
   it("keeps the preview a separate explicit action and does not persist credentials", async () => {
     const { user, iam } = open();
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(iam.login).mockImplementationOnce(async () => {
+      await pending;
+      return { outcome: "AUTHENTICATED", credential: "memory-only-token", mustChangePassword: false, session };
+    });
     await user.type(screen.getByLabelText("密码", { exact: true }), "Unsubmitted-secret-49!");
     await user.click(screen.getByRole("button", { name: "一键进入体验控制台" }));
     expect(iam.login).toHaveBeenCalledWith({ loginName: "preview-admin", password: "experience-only" });
-    expect(navigation.replace).toHaveBeenCalledWith("/console/resources/", { scroll: false });
     expect((screen.getByLabelText("密码", { exact: true }) as HTMLInputElement).value).toBe("");
+    expect(navigation.replace).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(navigation.replace).toHaveBeenCalledExactlyOnceWith("/console/resources/", { scroll: false });
+    expect(screen.queryByLabelText("密码", { exact: true })).toBeNull();
     expect(localStorage.length + sessionStorage.length).toBe(0);
     expect(document.body.textContent).not.toContain("memory-only-token");
   });

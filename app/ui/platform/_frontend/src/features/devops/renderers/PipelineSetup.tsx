@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
+import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Steps, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -25,6 +25,12 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
     authorizeRepository: false, hosting: "none", applicationId: "", deploymentId: "", component: "web" });
   const [targets, setTargets] = useState<Location[]>([]);
   const [slot, setSlot] = useState<Slot>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const step = slot ? "build" : catalog ? "pool" : pool.length ? "repositories" : "connection";
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView?.({ block: "nearest" });
+  }, [step]);
   const [draft, setDraft] = useState({ project, binding: "", pipeline: "", entry: ".", deploy: false });
   const [policy, setPolicy] = useState<PoolPolicy>({ id: "", parallelism: 1, paused: false, version: 0 });
   const [stage, setStage] = useState<Stage | "discover" | "savingPool">();
@@ -141,14 +147,11 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
   return <form className={styles.setup} onSubmit={(event) => { event.preventDefault(); void submit(selection.hosting === "new" && catalog ? "provision" : undefined); }}
     aria-label={t(manage ? "manage" : "create")} aria-busy={busy}>
     <div className={styles.header}>
-      <Typography.Title as="h3" level={3}><GitBranch aria-hidden />{t(manage ? "manage" : "create")}</Typography.Title>
+      <h2 tabIndex={-1} ref={heading}><GitBranch aria-hidden />{t(manage ? "manage" : "create")}</h2>
       <Button type="button" variant="ghost" onClick={onClose}>{t("closeSetup")}</Button>
     </div>
-    {!manage && <ol className={styles.steps}>
-      <li aria-current={slot ? undefined : "step"}>{t("pickSource")}</li>
-      <li aria-current={slot && !busy ? "step" : undefined}>{t("buildTarget")}</li>
-      <li aria-current={slot && busy ? "step" : undefined}>{t("activate")}</li>
-    </ol>}
+    {!manage && <Steps label={t("create")} current={slot ? busy ? 2 : 1 : 0}
+      items={(["pickSource", "buildTarget", "activate"] as const).map((id) => ({ id, label: t(id) }))} />}
     {catalog ? <>
       <fieldset className={styles.choices} disabled={busy}>
         <legend>{t("sharedPool")}</legend>
@@ -187,26 +190,26 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
             <strong>{t("recycle")}</strong>
             {[30, 120, 600].map((seconds) =>
               <Button key={seconds} type="button" disabled={verifyResume} aria-pressed={policy.recycleSeconds === seconds}
-                variant={policy.recycleSeconds === seconds ? "primary" : "ghost"}
+                variant="ghost"
                 onClick={() => setPolicy({ ...policy, recycleSeconds: seconds })}>{t("idle", { seconds })}</Button>)}
           </div>}
           {selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("minNodes")}>
             <strong>{t("minNodes")}</strong>
-            {managed && <Button type="button" disabled={verifyResume} aria-pressed={!policy.minNodes} variant={!policy.minNodes ? "primary" : "ghost"}
+            {managed && <Button type="button" disabled={verifyResume} aria-pressed={!policy.minNodes} variant="ghost"
               onClick={() => setPolicy({ ...policy, minNodes: undefined })}>{t("scaleZero")}</Button>}
             {Array.from({ length: policy.parallelism }, (_, i) => i + 1).map((count) =>
               <Button key={count} type="button" disabled={verifyResume} aria-pressed={policy.minNodes === count}
-                variant={policy.minNodes === count ? "primary" : "ghost"}
+                variant="ghost"
                 onClick={() => setPolicy({ ...policy, minNodes: count })}>{t("warm", { count })}</Button>)}
           </div>}
         </>}
-        <div className={styles.actions} role="group" aria-label={t("budget")}>
+        {maxNodes > 0 && <div className={styles.actions} role="group" aria-label={t("budget")}>
           <strong>{t("budget")}</strong>
           {Array.from({ length: maxNodes }, (_, i) => i + 1).map((limit) => <Button key={limit} type="button" disabled={verifyResume} aria-pressed={policy.parallelism === limit}
-            variant={policy.parallelism === limit ? "primary" : "ghost"}
+            variant="ghost"
             onClick={() => setPolicy({ ...policy, parallelism: limit, ...(policy.minNodes ? { minNodes: Math.min(policy.minNodes, limit) } : {}) })}>{t("workers", { count: limit })}</Button>)}
-        </div>
-        {verifyResume && !salesClosed ? <Typography.Text tone="muted" data-verify-resume>{t("verifyResume")}</Typography.Text>
+        </div>}
+        {verifyResume ? <Typography.Text tone="muted" data-verify-resume>{t("verifyResume")}</Typography.Text>
           : <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>}
         <div className={styles.actions}>
           <Button type="button" variant="ghost" data-action="toggle-pool-pause" aria-pressed={policy.paused}
@@ -286,10 +289,10 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
         <div><strong>{t("destination")}</strong><p>Zot · {profile.repository}</p>
           <code title={profile.registryPin}>{profile.registryPin.slice(0, 23)}…</code></div>
       </div>
-      <div className={styles.actions}>
-        <Button type="button" disabled={busy} variant={draft.deploy ? "ghost" : "primary"} aria-pressed={!draft.deploy}
+      <div className={styles.actions} role="group" aria-label={t("target")}>
+        <Button type="button" disabled={busy} variant="ghost" aria-pressed={!draft.deploy}
           onClick={() => setDraft({ ...draft, deploy: false })}>{t("publishOnly")}</Button>
-        <Button type="button" disabled={busy || !host} variant={draft.deploy ? "primary" : "ghost"} aria-pressed={draft.deploy}
+        <Button type="button" disabled={busy || !host} variant="ghost" aria-pressed={draft.deploy}
           onClick={() => setDraft({ ...draft, deploy: true })}>{t("autoDeploy")}</Button>
       </div>
       {draft.deploy && host ? <dl className={styles.properties}>
@@ -343,11 +346,11 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
         <strong>{b.repositoryPath}</strong><code>{b.trustedDefaultBranch}</code>
       </Radio>)}
     </fieldset>
-    <div className={styles.actions}>
+    <div className={styles.actions} role="group" aria-label={t("target")}>
       <strong>{t("target")}</strong>
       {(["none","existing","new"] as const).map((mode) => <Button key={mode} type="button"
         disabled={busy || (mode !== "none" && (!hosting || !options.hosting)) || (mode === "new" && (!canProvision || !options.starter))}
-        variant={mode === value.hosting ? "primary" : "ghost"} aria-pressed={mode === value.hosting}
+        variant="ghost" aria-pressed={mode === value.hosting}
         onClick={() => mode === "existing" ? loadTargets() :
           patch({ hosting: mode, selectedTarget: undefined, applicationId: "", deploymentId: "", component: "web" })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
     </div>

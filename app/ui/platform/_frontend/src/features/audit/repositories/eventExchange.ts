@@ -32,9 +32,9 @@ function body(credential: string, payload: unknown) {
   return { method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" }, body: JSON.stringify(payload) };
 }
 
-export async function timeline(credential: string, tenantId: string, cursor?: string) {
-  const page = await requestJSON<Timeline>("/api/audit/v1/timeline:query", body(credential, { pageSize: 20, cursor }));
-  if (page?.tenantId !== tenantId || page.kind !== "AuditTimelinePage" || !Array.isArray(page.entries) || page.entries.length > 20 ||
+export async function timeline(credential: string, tenantId: string, pageSize: number, cursor?: string) {
+  const page = await requestJSON<Timeline>("/api/audit/v1/timeline:query", body(credential, { pageSize, cursor }));
+  if (page?.tenantId !== tenantId || page.kind !== "AuditTimelinePage" || !Array.isArray(page.entries) || page.entries.length > pageSize ||
     (page.nextCursor !== undefined && !/^t1\.[\w-]{48}$/.test(page.nextCursor)) ||
     page.entries.some((e) => !e || !Number.isFinite(Date.parse(e.occurredAt)) || !e.requestId || !(
       (e.action === "iam.authorization.decided" && e.result === "DENIED" && e.decisionId && !e.resourceId) ||

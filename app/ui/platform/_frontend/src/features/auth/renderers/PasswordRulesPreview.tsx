@@ -57,10 +57,10 @@ export function PasswordRulesPreview({ accountId }: { accountId: string }) {
 
   return <section aria-labelledby="password-rules-preview" className={styles.section}>
     <div className={styles.sectionHeading}>
-      <div><p>{t("eyebrow")}</p><h2 id="password-rules-preview">{t("title")}</h2><span>{t("hint")}</span></div>
+      <div><h2 id="password-rules-preview">{t("title")}</h2><span>{t("hint")}</span></div>
       <Badge status="warning">{t("badge")}</Badge>
     </div>
-    <Card>
+    <Card variant="plain">
       <Card.Header><div className={styles.cardTitle}><span><KeyRound aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("summaryTitle")}</Typography.Title><Typography.Text tone="muted">{t("summaryHint")}</Typography.Text></div></div></Card.Header>
       <Card.Body className={styles.policyForm}>
         <Alert>{t("previewBoundary")}</Alert>
@@ -109,7 +109,7 @@ export function PasswordRulesPreview({ accountId }: { accountId: string }) {
         </div> : null}
       </Card.Body>
     </Card>
-    <Card>
+    <Card variant="plain">
       <Card.Header><Typography.Title as="h3" level={3}>{t("effectiveTitle")}</Typography.Title></Card.Header>
       <Card.Body className={styles.policyForm}>
         <FormField id={`${id}-identity`} label={t("identityScenario")} hint={t("identityBoundary")}><Select id={`${id}-identity`} value={identity} options={(["ordinary", "forced", "challenge", "protected"] as const).map((value) => ({ value, label: t(`identities.${value}`) }))} onValueChange={(value) => setIdentity(value as IdentityScenario)} /></FormField>
@@ -129,7 +129,7 @@ export function PasswordRulesPreview({ accountId }: { accountId: string }) {
         </details>
       </Card.Body>
     </Card>
-    <Card>
+    <Card variant="plain">
       <Card.Header><Typography.Title as="h3" level={3}>{t("ageTitle")}</Typography.Title></Card.Header>
       <Card.Body className={styles.policyForm}>
         <Alert>{t("agePreviewBoundary")}</Alert>

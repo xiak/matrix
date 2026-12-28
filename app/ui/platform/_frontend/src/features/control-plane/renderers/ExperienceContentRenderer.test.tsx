@@ -80,6 +80,23 @@ describe("ExperienceContentRenderer operation center", () => {
     expect(screen.getByText("386 ms")).toBeTruthy();
     expect(screen.getByText("1.84%")).toBeTruthy();
     expect(screen.getByRole("img", { name: "支付服务 health trend" })).toBeTruthy();
+    expect(screen.getAllByText("Firing")).toHaveLength(2);
+    const acknowledged = screen.getByText("计算节点磁盘使用率超过 80%").closest("article")!;
+    expect(within(acknowledged).getByText("Acknowledged")).toBeTruthy();
+  });
+
+  it("clears a failed resource search without presenting the region as empty", async () => {
+    const scene = buildConsoleScene("resources", { offerings: [], regions: [], entitlements: [], installations: [] }, previewExperienceSnapshot).content;
+    if (scene.kind !== "resources") throw new Error("Expected resources scene");
+    const user = userEvent.setup();
+    render(<LocaleProvider><ExperienceContentRenderer scene={scene} /></LocaleProvider>);
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "missing-id");
+    expect(screen.getByText("没有符合当前条件的记录")).toBeTruthy();
+    expect(screen.queryByText("当前范围没有资源")).toBeNull();
+    await user.click(screen.getByText("清空搜索"));
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByRole("table", { name: "统一资源列表" })).toBeTruthy();
   });
 
   it("derives environment summaries from the returned runs instead of claiming an absent environment", () => {
@@ -90,7 +107,9 @@ describe("ExperienceContentRenderer operation center", () => {
     const environments = screen.getByRole("region", { name: "Delivery environments" });
     expect(within(environments).getAllByText("2 recent runs")).toHaveLength(2);
     expect(within(environments).getByText("Deploying")).toBeTruthy();
-    expect(within(environments).getByText("Needs attention")).toBeTruthy();
+    const attention = within(environments).getByText("Needs attention").closest("tr")!;
+    expect(within(attention).getByText("1 failed run")).toBeTruthy();
+    expect(within(attention).getByText("matrix-main")).toBeTruthy();
     expect(screen.queryByText("预发环境")).toBeNull();
   });
 

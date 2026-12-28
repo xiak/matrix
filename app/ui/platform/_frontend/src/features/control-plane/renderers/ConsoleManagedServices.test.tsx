@@ -44,11 +44,11 @@ describe("ConsoleManagedServices", () => {
     await renderConsole({ section: "catalog", experience: previewExperienceSnapshot });
 
     expect(await screen.findByText(/当前已加载 1 项体验数据/)).toBeTruthy();
-    const heading = screen.getByRole("heading", { name: "PostgreSQL 18" });
-    const productCard = heading.closest("article");
-    expect(productCard?.querySelector("header")).toBeTruthy();
-    expect(productCard?.querySelector("footer")).toBeTruthy();
-    expect(within(productCard as HTMLElement).getByRole("link", { name: "进入 PostgreSQL 18 服务" }).getAttribute("href")).toBe("/console/products/postgresql/");
+    const catalog = screen.getByRole("table", { name: "产品目录" });
+    const postgres = within(catalog).getByRole("row", { name: /PostgreSQL 18/ });
+    expect(within(postgres).getByRole("heading", { name: "PostgreSQL 18" })).toBeTruthy();
+    expect(within(postgres).getByRole("link", { name: "查看规格 · PostgreSQL 18" }).getAttribute("href")).toBe("/console/products/postgresql/specifications/");
+    expect(within(postgres).getByRole("link", { name: "进入 PostgreSQL 18 服务" }).getAttribute("href")).toBe("/console/products/postgresql/");
     expect(screen.queryByRole("button", { name: /批量授权/ })).toBeNull();
   });
 
@@ -126,6 +126,9 @@ describe("ConsoleManagedServices", () => {
     await user.click(screen.getByRole("checkbox", { name: /我已阅读开通说明/ }));
     await user.click(enable);
     expect(await screen.findByRole("link", { name: /进入实例/ })).toBeTruthy();
+    const metrics = within(screen.getByRole("region", { name: "产品资源状态" }));
+    expect(metrics.getByRole("link", { name: /^可用配额 ·/ }).getAttribute("href")).toBe(`/console/products/${product}/quotas/?scope=available`);
+    expect(metrics.getByRole("link", { name: /^就绪实例 ·/ }).getAttribute("href")).toBe(`/console/products/${product}/instances/?scope=ready`);
     expect(repository.load).toHaveBeenCalledTimes(1);
     expect(repository.activateQuota).not.toHaveBeenCalled();
     expect(repository.createInstallation).not.toHaveBeenCalled();
@@ -246,14 +249,14 @@ describe("ConsoleManagedServices", () => {
     expect(screen.queryByRole("button", { name: "安装服务" })).toBeNull();
   });
 
-  it.each(managedServiceProducts.map(({ id }) => id))("routes a catalog card using the backend %s service reference rather than its offering or engine name", async (serviceId) => {
+  it.each(managedServiceProducts.map(({ id }) => id))("routes each catalog row using the backend %s service reference", async (serviceId) => {
     await renderConsole({ section: "catalog", load: vi.fn().mockResolvedValue({ ...snapshot, offerings: [{
       ...snapshot.offerings[0]!, service: { ...snapshot.offerings[0]!.service, id: serviceId }
     }] }) });
     expect((await screen.findByRole("link", { name: "进入 PostgreSQL 18 服务" })).getAttribute("href")).toBe(`/console/products/${serviceId}/`);
   });
 
-  it("reaches the LIVE first-use gate from a catalog card before admitting product data", async () => {
+  it("reaches the LIVE first-use gate from the catalog before admitting product data", async () => {
     const listServiceDefinitions = vi.fn().mockResolvedValue(liveServiceDirectory(true));
     const getServiceActivation = vi.fn().mockRejectedValue(new HttpProblem(404, "NOT_FOUND"));
     const activateService = vi.fn().mockResolvedValue(liveServiceActivation);

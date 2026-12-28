@@ -122,10 +122,10 @@ export function AccountSecuritySettingsPreview({ onOpenPersonalSecurity, workspa
   };
 
   return <section aria-labelledby="account-policy" className={styles.section} ref={section}>
-    <div className={styles.sectionHeading}><div><p>{t("accountEyebrow")}</p><h2 id="account-policy" ref={heading} tabIndex={-1}>{t("accountTitle")}</h2><span>{t("accountHint")}</span></div><div className={styles.headingBadges}><Badge status={workspace.settings.loginProtection ? "success" : "neutral"}>{t(workspace.settings.loginProtection ? "required" : "optional")}</Badge><Badge status="warning">MOCK</Badge></div></div>
+    <div className={styles.sectionHeading}><div><h2 id="account-policy" ref={heading} tabIndex={-1}>{t("accountTitle")}</h2><span>{t("accountHint")}</span></div><div className={styles.headingBadges}><Badge status={workspace.settings.loginProtection ? "success" : "neutral"}>{t(workspace.settings.loginProtection ? "required" : "optional")}</Badge><Badge status="warning">MOCK</Badge></div></div>
     {feedback ? <Alert status={feedback === "rejected" ? "warning" : "success"}>{t(feedback === "rejected" ? "feedback.policyRejected" : `feedback.policy${feedback === "enabled" ? "Enabled" : "Disabled"}`)}</Alert> : null}
     {stage === "verify" ? <SecurityStepUpPreview action="securitySettings" onCancel={() => { focus.current = "flow"; setStage("review"); }} onVerified={save} /> : null}
-    {stage === "review" ? <Card className={styles.flowCard}>
+    {stage === "review" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("accountReviewTitle")}</h3><Typography.Text tone="muted">{t("accountReviewHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <dl className={styles.facts}>
@@ -144,7 +144,7 @@ export function AccountSecuritySettingsPreview({ onOpenPersonalSecurity, workspa
         <div className={styles.flowActions}><Button onClick={backToEdit} variant="ghost">{t("back")}</Button><Button onClick={() => setStage("verify")}>{t("verifyAccountChange")}</Button></div>
       </Card.Body>
     </Card> : null}
-    {stage === "conflict" ? <Card className={styles.flowCard}>
+    {stage === "conflict" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("accountConflictTitle")}</h3><Typography.Text tone="muted">{t("accountConflictHint")}</Typography.Text></div><Badge status="warning">{t("staleReview")}</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <dl className={styles.facts}>
@@ -157,7 +157,7 @@ export function AccountSecuritySettingsPreview({ onOpenPersonalSecurity, workspa
         <div className={styles.flowActions}><Button disabled={access.loading} onClick={() => { access.clearWorkspaceError(); setFeedback(null); setRequired(workspace.settings.loginProtection); focus.current = "heading"; setStage("summary"); access.reload(); }}>{t(access.loading ? "reloadingRule" : "reloadCurrentRule")}</Button></div>
       </Card.Body>
     </Card> : null}
-    {stage === "denied" ? <Card className={styles.flowCard}>
+    {stage === "denied" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("accountDeniedTitle")}</h3><Typography.Text tone="muted">{t("accountDeniedHint")}</Typography.Text></div><Badge status="danger">{t("updateDenied")}</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <dl className={styles.facts}>
@@ -169,7 +169,7 @@ export function AccountSecuritySettingsPreview({ onOpenPersonalSecurity, workspa
         <div className={styles.flowActions}><Button onClick={() => { setFeedback(null); setRequired(workspace.settings.loginProtection); setRequestId(`mock-account-rule-${crypto.randomUUID()}`); focus.current = "heading"; setStage("summary"); }}>{t("backToCurrentRule")}</Button></div>
       </Card.Body>
     </Card> : null}
-    {stage === "unknown" ? <Card className={styles.flowCard}>
+    {stage === "unknown" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("accountUnknownTitle")}</h3><Typography.Text tone="muted">{t("accountUnknownHint")}</Typography.Text></div><Badge status="warning">{t("outcomeUnknown")}</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <dl className={styles.facts}>
@@ -185,7 +185,7 @@ export function AccountSecuritySettingsPreview({ onOpenPersonalSecurity, workspa
           <div className={styles.flowActions}><Button disabled={access.busy} onClick={() => void inspect()}>{t(access.busy ? "inspectingOriginalIntent" : "inspectOriginalIntent")}</Button></div></> : <Alert>{t("accountInspectionUnavailable")}</Alert>}
       </Card.Body>
     </Card> : null}
-    {stage === "summary" || stage === "edit" ? <Card><Card.Header><div className={styles.cardTitle}><span><ShieldCheck aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("accountControlTitle")}</Typography.Title><Typography.Text tone="muted">{t("accountControlHint")}</Typography.Text></div></div></Card.Header><Card.Body>
+    {stage === "summary" || stage === "edit" ? <Card variant="plain"><Card.Header><div className={styles.cardTitle}><span><ShieldCheck aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("accountControlTitle")}</Typography.Title><Typography.Text tone="muted">{t("accountControlHint")}</Typography.Text></div></div></Card.Header><Card.Body>
       {stage === "summary" ? <div className={styles.policyForm}>
         <dl className={styles.facts}>
           <div><dt>{t("currentRule")}</dt><dd>{t(workspace.settings.loginProtection ? "required" : "optional")}</dd></div>

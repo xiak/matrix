@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { Mail } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Card, FormField, Input, PasswordInput, Select, Typography } from "@ui/xiak";
+import { Alert, Badge, Button, Card, FormField, Input, PasswordInput, Select, Steps, Typography } from "@ui/xiak";
 import { validPreviewNotificationAddress, type PendingNotificationAddressReplacement } from "../domain/accessWorkspace";
 import styles from "./MfaPreviewExperience.module.css";
 
@@ -15,24 +15,6 @@ const replacementSteps = ["target", "proof", "verify", "complete"] as const;
 
 type ContactStage = "summary" | "address" | "verify" | "replacement";
 type FocusTarget = "trigger" | "summary" | null;
-
-function ContactProgress({ current }: { current: number }) {
-  const t = useTranslations("SecurityNotificationPreview");
-  return <ol aria-label={t("progress")} className={styles.contactSteps}>
-    {contactSteps.map((step, index) => <li aria-current={current === index ? "step" : undefined} data-active={index <= current ? "true" : undefined} key={step}>
-      <span>{index + 1}</span><small>{t(`steps.${step}`)}</small>
-    </li>)}
-  </ol>;
-}
-
-function ReplacementProgress({ current }: { current: number }) {
-  const t = useTranslations("SecurityNotificationPreview.replacement");
-  return <ol aria-label={t("progress")} className={styles.steps}>
-    {replacementSteps.map((step, index) => <li aria-current={current === index ? "step" : undefined} data-active={index <= current ? "true" : undefined} key={step}>
-      <span>{index + 1}</span><small>{t(`progressSteps.${step}`)}</small>
-    </li>)}
-  </ol>;
-}
 
 export function SecurityNotificationAddressPreview({ verifiedAddress: controlledVerifiedAddress, onOpenReplacement, onVerified,
   replacementAvailable = true, replacementIntent = null, replacementTotpCode = demonstrationReplacementTotp,
@@ -145,10 +127,11 @@ export function SecurityNotificationAddressPreview({ verifiedAddress: controlled
     close();
   }} />;
 
-  if (stage === "address") return <Card className={styles.flowCard}>
+  if (stage === "address") return <Card variant="plain" className={styles.flowCard}>
     <Card.Header><div><h2 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("flowTitle")}</h2><Typography.Text tone="muted">{t("flowHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
-      <ContactProgress current={0} />
+      <Steps label={t("progress")} current={0}
+        items={contactSteps.map(id => ({ id, label: t(`steps.${id}`) }))} />
       <Alert status="warning">{t("mockBoundary")}</Alert>
       <form className={styles.form} onSubmit={prepare}>
         <FormField id={addressId} label={t("emailLabel")} hint={t("emailHint")}><Input autoComplete="email" id={addressId} onChange={(event) => { setAddress(event.target.value); setError(null); }} required value={address} /></FormField>
@@ -161,10 +144,11 @@ export function SecurityNotificationAddressPreview({ verifiedAddress: controlled
     </Card.Body>
   </Card>;
 
-  if (stage === "verify" && pendingAddress) return <Card className={styles.flowCard}>
+  if (stage === "verify" && pendingAddress) return <Card variant="plain" className={styles.flowCard}>
     <Card.Header><div><h2 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("verifyTitle")}</h2><Typography.Text tone="muted">{t("verifyHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
-      <ContactProgress current={1} />
+      <Steps label={t("progress")} current={1}
+        items={contactSteps.map(id => ({ id, label: t(`steps.${id}`) }))} />
       <dl className={styles.facts}>
         <div><dt>{t("address")}</dt><dd>{pendingAddress}</dd></div>
         <div><dt>{t("verificationState")}</dt><dd><Badge status="warning">{t("verificationPending")}</Badge></dd></div>
@@ -185,10 +169,10 @@ export function SecurityNotificationAddressPreview({ verifiedAddress: controlled
 
   const state = verifiedAddress ? "VERIFIED" : "NONE";
   return <section aria-labelledby="security-notification-address" className={styles.section}>
-    <div className={styles.sectionHeading}><div><p>{t("eyebrow")}</p><h2 id="security-notification-address" ref={summaryHeading} tabIndex={-1}>{t("title")}</h2><span>{t("hint")}</span></div><Badge status={verifiedAddress ? "success" : pendingAddress ? "warning" : "neutral"}>{t(pendingAddress ? "verificationInProgress" : `states.${state}`)}</Badge></div>
+    <div className={styles.sectionHeading}><div><h2 id="security-notification-address" ref={summaryHeading} tabIndex={-1}>{t("title")}</h2><span>{t("hint")}</span></div><Badge status={verifiedAddress ? "success" : pendingAddress ? "warning" : "neutral"}>{t(pendingAddress ? "verificationInProgress" : `states.${state}`)}</Badge></div>
     {completed ? <Alert status="success">{t("completed")}</Alert> : null}
     {replacementCompleted ? <Alert status="success">{t("replacement.completed")}</Alert> : null}
-    <Card><Card.Header><div className={styles.cardTitle}><span><Mail aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("cardTitle")}</Typography.Title><Typography.Text tone="muted">{t("cardHint")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.cardBody}>
+    <Card variant="plain"><Card.Header><div className={styles.cardTitle}><span><Mail aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("cardTitle")}</Typography.Title><Typography.Text tone="muted">{t("cardHint")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.cardBody}>
       <dl className={styles.facts}>
         <div><dt>{t("address")}</dt><dd>{verifiedAddress ?? pendingAddress ?? t("notConfigured")}</dd></div>
         <div><dt>{t("state")}</dt><dd>{t(`states.${state}`)}</dd></div>
@@ -284,10 +268,11 @@ function NotificationAddressReplacementPreview({ address, demonstrationTotp, hea
     finally { busyRef.current = false; setBusy(false); }
   };
 
-  return <Card className={styles.flowCard}>
+  return <Card variant="plain" className={styles.flowCard}>
     <Card.Header><div><h2 className={styles.flowTitle} ref={headingRef} tabIndex={-1}>{t("replacement.title")}</h2><Typography.Text tone="muted">{t("replacement.hint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
-      <ReplacementProgress current={stepIndex} />
+      <Steps label={t("replacement.progress")} current={stepIndex}
+        items={replacementSteps.map(id => ({ id, label: t(`replacement.progressSteps.${id}`) }))} />
       <dl className={styles.facts}>
         <div><dt>{t("replacement.currentAddress")}</dt><dd>{stage === "complete" ? targetAddress : originalAddress}</dd></div>
         <div><dt>{t("replacement.currentState")}</dt><dd>{t("states.VERIFIED")}</dd></div>

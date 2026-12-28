@@ -10,7 +10,6 @@ import {
   useState,
   type ComponentProps,
   type ComponentType,
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent
 } from "react";
 import { ConsoleLink as Link, DirectoryQueryProvider, replaceDirectoryQuery } from "../routes/ConsoleNavigation";
@@ -34,7 +33,7 @@ import {
   PackageSearch,
   PackagePlus,
   PanelRightClose,
-  RefreshCcw,
+  RefreshCw,
   ScrollText,
   ServerCog,
   Settings2,
@@ -47,14 +46,13 @@ import { useSession } from "@/features/auth/application/SessionProvider";
 import { useEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfService";
 import { AccountAccessProvider, useAccountAccess, useAccountCapabilities } from "@/features/auth/application/AccountAccessProvider";
-import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
+import { LoginRenderer, SessionRestoreRetry } from "@/features/auth/renderers/LoginRenderer";
 import type { AccountRepository } from "@/features/auth/repositories/iamRepository";
 import {
   Alert,
   Button,
   ContentPage,
   Layout,
-  PageSkeleton,
   ReadBoundary,
   useLeaveConfirmation,
   type PageCommand
@@ -79,9 +77,10 @@ import { ConsoleContentRenderer } from "./ConsoleContentRenderer";
 import { ManagedProductActivation } from "./ManagedProductActivation";
 import { ConsoleWorkspaceRenderer } from "./ConsoleWorkspaceRenderer";
 import { ManagedServiceCommandNotice, ManagedServicePageActions } from "./ManagedServiceCommandNotice";
-import { ConsoleFrame, ShellFrame, loopOverlayFocus, type FrameLink } from "./ConsoleFrame";
+import { ConsoleFrame, PendingConsoleFrame, type FrameLink } from "./ConsoleFrame";
 import styles from "./ConsoleShellRenderer.module.css";
-import { managedProductIcons, useServiceDirectory } from "./ServiceDirectory";
+import { managedProductIcons } from "./ProductMenu";
+import { useServiceDirectory } from "./ServiceDirectory";
 import type { WorkspaceId } from "../scenes/serviceDirectory";
 import { parseControlPlanePathname } from "../routes/parseControlPlaneRoute";
 import { ConsoleNavigationProvider, useConsoleNavigation } from "../routes/ConsoleNavigation";
@@ -196,7 +195,6 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
   const content = pendingContent ?? scene?.content;
   const contentTransitionPending = Boolean(pendingSelection && !pendingContent);
   const contentTransitionKey = pendingSelection ? consoleRouteHref(pendingSelection) : navigation.currentHref;
-  const workspacePanel = useRef<HTMLElement>(null);
   const workspaceTrigger = useRef<{ focus(): void }>(null);
   const workspaceCloseButton = useRef<HTMLButtonElement>(null);
   const workspaceFocusRequested = useRef(false);
@@ -265,7 +263,7 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
   // destination owns preparation, including favorites, search and direct links.
   useEffect(() => {
     if (scoped || !pendingSelection || pendingSelection.section === "access") return;
-    void prepareControlPlane(pendingSelection);
+    void prepareControlPlane(pendingSelection, "pending");
   }, [pendingSelection, prepareControlPlane, scoped]);
 
   useEffect(() => {
@@ -292,7 +290,8 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
   const roleBlocked = roleSession.mode === "BLOCKED";
   const workspaceVisible = !roleBlocked && Boolean(productReady && scene?.workspace && workspaceOpen && !navigation.pendingHref);
   const workspaceMounted = !roleBlocked && Boolean(productReady && scene?.workspace && (workspaceVisible || activatedWorkspaceKey === workspaceKey));
-  const workspaceAction = !roleBlocked && productReady && scene?.workspace && !navigation.pendingHref ? workspaceActions[scene.workspace.kind] : null;
+  const commandWorkspace = !roleBlocked && productReady ? (pendingSelection ? pendingScene : scene)?.workspace : null;
+  const workspaceAction = commandWorkspace ? workspaceActions[commandWorkspace.kind] : null;
   const WorkspaceActionIcon = workspaceAction?.icon;
   const ProductContextIcon = contextIcons[frame.productId];
   const contextName = (id: keyof typeof contextIcons) => id === "console" ? t("consoleName")
@@ -326,21 +325,25 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
   const accessTitles = { "create-user": accountText("createUserTitle"), "create-group": iamWorkspaceText("createGroup"), "create-policy": iamWorkspaceText("createPolicy"), "policy-language": iamWorkspaceText("policyLanguagePreview"), "create-role": iamWorkspaceText("createRole"), "service-authorizations": roleWorkspaceText("serviceAuthorization"), "role-access": accountText("roleAccessTitle"), "authorization-profiles": profilePublishingText("workspaceTitle"), tenants: accountText("tenantAccounts") };
   const accessView = frame.section === "access" ? pendingSelection?.view ?? navigation.selection.view : undefined;
   const pageTitle = accessView && accessView in accessTitles ? accessTitles[accessView as keyof typeof accessTitles] : selectedPage ? navigationText(`items.${selectedPage.messageKey}.label`) : frame.section === "overview" ? dashboard("title") : t(`pages.${frame.section}.title`);
-  const workspaceCommand: PageCommand | undefined = workspaceAction && WorkspaceActionIcon ? {
-    id: "workspace", label: t(`workspaceActions.${scene!.workspace!.kind}.${workspaceVisible ? "expanded" : "collapsed"}`),
+  const workspacePresentation: Pick<PageCommand, "label" | "icon" | "variant"> | undefined = commandWorkspace && workspaceAction && WorkspaceActionIcon ? {
+    label: t(`workspaceActions.${commandWorkspace.kind}.${workspaceVisible ? "expanded" : "collapsed"}`),
     icon: workspaceVisible ? <PanelRightClose aria-hidden="true" /> : <WorkspaceActionIcon aria-hidden="true" />,
-    disabled: Boolean(pendingSelection), controls: "console-workspace", expanded: workspaceVisible,
-    onSelect: toggleWorkspaceWithFocus, variant: workspaceVisible || !workspaceAction.primary ? "secondary" : "primary"
+    variant: workspaceVisible || !workspaceAction.primary ? "secondary" : "primary"
   } : undefined;
-  const managedServicePage = !roleBlocked && productReady && !pendingSelection && selection.view !== "specifications" && ["catalog", "quotas", "installations"].includes(frame.section);
+  const workspaceCommand: PageCommand | undefined = !pendingSelection && workspacePresentation ? {
+    ...workspacePresentation, id: "workspace", controls: "console-workspace", expanded: workspaceVisible,
+    onSelect: toggleWorkspaceWithFocus
+  } : undefined;
+  const managedServicePage = !roleBlocked && productReady && selection.view !== "specifications" && ["catalog", "quotas", "installations"].includes(frame.section);
   const recheckPermissions = frame.section === "access" && !frame.preview && roleSession.mode === "USER" && accessView !== "sessions" && accessView !== "role-access" ? {
     id: "refresh-iam-permissions",
     label: accountText(accountAccess.loading ? "refreshingPermissions" : "refreshPermissions"),
-    icon: <RefreshCcw aria-hidden="true" />,
+    icon: <RefreshCw aria-hidden="true" />,
     disabled: Boolean(pendingSelection) || accountAccess.loading,
     onSelect: accountAccess.reload
   } : undefined;
   const headerCommands = recheckPermissions ? undefined
+    : pendingSelection ? <ContentPage.Commands label={collection("pageActions")} preparingPrimary={workspacePresentation} />
     : managedServicePage ? <ManagedServicePageActions key={`${dataOwnerKey}:${navigation.currentHref}`} focusRef={workspaceTrigger} primary={workspaceCommand} />
     : workspaceAction ? <ContentPage.Commands label={collection("pageActions")} focusRef={workspaceTrigger} primary={workspaceCommand} /> : undefined;
   const loadingLabel = pendingSelection || !scene ? t("openingPage", { name: pageTitle }) : t("refreshingPage");
@@ -378,18 +381,6 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     toggleWorkspace();
   }
 
-  function handleWorkspaceKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeWorkspaceAndRestoreFocus();
-      return;
-    }
-    if (workspacePanel.current && getComputedStyle(workspacePanel.current).position === "fixed") {
-      loopOverlayFocus(event, workspacePanel.current);
-    }
-  }
-
   const rail: FrameLink[] = frame.preview
     ? favorites.flatMap((id) => services.filter((service) => service.id === id)).map((service) => ({
       ...service, icon: contextIcons[service.id], selected: service.id === frame.productId,
@@ -400,10 +391,10 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     ...item, icon: navigationIcons[item.icon], group: item.group && iamWorkspaceText(item.group),
     label: navigationText(`items.${item.messageKey}.label`), hint: navigationText(`items.${item.messageKey}.hint`)
   }));
+  const links = scoped ? [...items, ...scoped.rail.filter(link => !items.some(item => item.href === link.href))] : items;
   return <ConsoleFrame home={scoped?.home ?? "/console/"} atHome={frame.section === "overview"} preview={frame.preview}
-    rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={items} pageTitle={pageTitle}
+    rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={links} pageTitle={pageTitle}
     utility={recheckPermissions} actions={headerCommands} transitionKey={contentTransitionKey}
-    progress={pendingSelection || controlPlane.loading && frame.section !== "access" ? loadingLabel : undefined}
     workspaceVisible={workspaceVisible} onDismissWorkspace={closeWorkspaceAndRestoreFocus}
     header={scoped?.header ?? <Header
             identity={headerIdentity}
@@ -415,9 +406,8 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
             readServiceDefinitions={controlPlane.readServiceDefinitions}
             scope={headerScope}
           />}
-    workspace={<>
-            <button aria-hidden="true" aria-label={t("closeWorkspace")} className={styles.workspaceBackdrop} onClick={closeWorkspaceAndRestoreFocus} tabIndex={-1} type="button" />
-            <Layout.Workspace inert={!workspaceVisible} aria-hidden={!workspaceVisible} className={styles.workspacePane} data-size={workspaceSize} data-visible={workspaceVisible ? "true" : "false"} id="console-workspace" onKeyDown={handleWorkspaceKeyDown} ref={workspacePanel}>
+    workspace={
+            <Layout.Workspace inert={!workspaceVisible} aria-hidden={!workspaceVisible} className={styles.workspacePane} data-size={workspaceSize} data-visible={workspaceVisible ? "true" : "false"} id="console-workspace">
               <div
                 aria-label={t("resizeWorkspace")}
                 aria-orientation="vertical"
@@ -440,7 +430,7 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
               <Button aria-label={t("closeWorkspace")} className={styles.workspaceCloseButton} onClick={closeWorkspaceAndRestoreFocus} ref={workspaceCloseButton} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
               {workspaceMounted && scene?.workspace ? <ConsoleWorkspaceRenderer key={dataOwnerKey} scene={scene.workspace} showCommandRecovery={workspaceVisible} /> : null}
             </Layout.Workspace>
-    </>}>
+    }>
                   {contentTransitionPending && pendingSelection ? <div className={styles.pageCanvas}><ConsoleContentLoadingRenderer experience={Boolean(experience)} label={loadingLabel} selection={pendingSelection} /></div> : <div aria-busy={controlPlane.loading && frame.section !== "access"} className={styles.pageCanvas}>
                     {session.error ? <Alert className={styles.feedback} status="danger">{authErrors(session.error)}</Alert> : null}
                     {managedServicePage && !workspaceVisible ? <ManagedServiceCommandNotice installations={content?.kind === "installations" ? content.installations : undefined} offeringId={navigation.selection.product && managedServiceProduct(navigation.selection.product).offeringId} /> : null}
@@ -451,8 +441,16 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
   </ConsoleFrame>;
 }
 
-function ConsoleSignIn({ returnTo }: { returnTo: string }) {
-  const query = useSearchParams().toString();
+function ConsoleSignIn({ returnTo, selection }: { returnTo: string; selection: ControlPlaneRouteSelection }) {
+  const params = useSearchParams();
+  const session = useSession();
+  const t = useTranslations("Auth");
+  if (session.phase === "restoring" || session.phase === "restoration-failed") {
+    return <PendingConsoleFrame preview selection={selection} query={params} label={t("restoringSession")}>
+      {session.phase === "restoration-failed" && <SessionRestoreRetry />}
+    </PendingConsoleFrame>;
+  }
+  const query = params.toString();
   return <LoginRenderer returnTo={returnTo + (query ? "?" + query : "")} />;
 }
 
@@ -505,7 +503,7 @@ export function ConsoleShellRenderer(props: ConsoleShellProps) {
   const session = useSession();
   const t = useTranslations("Auth");
   const returnTo = consoleRouteHref(props.selection);
-  if (!session.current || (session.phase !== "authenticated" && session.phase !== "revoking")) return <Suspense fallback={<ShellFrame><PageSkeleton label={t("welcome")} layout="access" /></ShellFrame>}><ConsoleSignIn returnTo={returnTo} /></Suspense>;
+  if (!session.current || (session.phase !== "authenticated" && session.phase !== "revoking")) return <Suspense fallback={<PendingConsoleFrame preview selection={props.selection} label={t("restoringSession")} />}><ConsoleSignIn selection={props.selection} returnTo={returnTo} /></Suspense>;
   return (
     <ConsoleNavigationProvider currentHref={returnTo} selection={props.selection} parsePathname={parseControlPlanePathname}>
       <ConsoleProviders {...props} />

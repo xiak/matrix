@@ -4,5 +4,43 @@
 .brand { display: block; flex: none; background: currentColor; }
 .lockup { width: var(--xiak-layout-brand-width); aspect-ratio: 6; mask: url("/brand/matrix-header-cyan.svg") center / contain no-repeat; }
 .signature { width: 30rem; max-width: 100%; aspect-ratio: 1020 / 172; mask: url("/brand/matrix-horizontal-cyan.svg") center / contain no-repeat; }
-.symbol { width: 1.5rem; aspect-ratio: 4 / 3; mask: url("/brand/matrix-symbol-cyan.svg") center / contain no-repeat; }
+.symbol, .loading { aspect-ratio: 4 / 3; mask: url("/brand/matrix-symbol-cyan.svg") center / contain no-repeat; }
+.symbol { width: 1.5rem; }
+.loading { width: clamp(2.4rem, 1.2rem + 2.5vw, 4.8rem); }
+@media (prefers-reduced-motion: no-preference) {
+  /* Rasterize the M once. The two soft highlights move behind the fixed mask
+     on the compositor, even when the main thread is hydrating the page. */
+  .loading {
+    position: relative;
+    overflow: hidden;
+    background: color-mix(in srgb, currentColor 23%, transparent);
+  }
+  .loading::before, .loading::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle closest-side, currentColor 22%, transparent 57%);
+    animation: trace var(--xiak-motion-brand) linear var(--xiak-motion-loading-delay) infinite both;
+  }
+  .loading::before {
+    background: radial-gradient(circle closest-side, color-mix(in srgb, currentColor 44%, transparent) 27%, transparent 68%);
+    animation-delay: calc(var(--xiak-motion-loading-delay) + var(--xiak-motion-fast));
+  }
+  /* The 32 × 24 symbol has four nearly equal legs. Cross the middle at
+     constant horizontal speed and soften the two sharp changes of direction. */
+  @keyframes trace {
+    0% { transform: translate(-37.5%, 33.33%); opacity: 0; }
+    6%, 88% { opacity: 1; }
+    22% { transform: translate(-37.5%, -27.78%); }
+    24% { transform: translate(-36.72%, -31.25%); }
+    26% { transform: translate(-34.24%, -29.71%); }
+    44% { transform: translate(-4.89%, 2.9%); }
+    47% { transform: translate(0, 7.29%); }
+    50% { transform: translate(4.89%, 2.9%); }
+    68% { transform: translate(34.24%, -29.71%); }
+    70% { transform: translate(36.72%, -31.25%); }
+    72% { transform: translate(37.5%, -27.78%); }
+    94%, 100% { transform: translate(37.5%, 33.33%); opacity: 0; }
+  }
+}
 }

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { isChunkLoadFailure, reloadDocumentOnce } from "@/infrastructure/runtime/applicationLoadRecovery";
+import NotFound from "./not-found";
 import { ApplicationLoadRecovery, ApplicationRouteError } from "./ApplicationLoadRecovery";
 
 function chunk(message = "Failed to load chunk /_next/static/chunks/0lu8sn3n2-2vc.js from module 64893") {
@@ -134,12 +135,23 @@ describe("owned console asset recovery", () => {
     expect((screen.getByLabelText("Parent draft") as HTMLInputElement).value).toBe("synthetic-parent-draft");
     expect(reload).not.toHaveBeenCalled(); expect(reset).not.toHaveBeenCalled();
   });
+  it.each([
+    ["zh-CN", "404 · 找不到此页面", "返回控制台"],
+    ["en", "404 · Page not found", "Back to console"]
+  ])("provides a localized way home from an unknown route in %s", (locale, title, back) => {
+    localStorage.setItem("matrix.locale", locale);
+    render(<LocaleProvider><NotFound /></LocaleProvider>);
+    expect(screen.getByRole("heading", { name: title, level: 1 })).toBeTruthy();
+    expect(screen.getByRole("link", { name: back }).getAttribute("href")).toMatch(/^\/console\/?$/);
+  });
   it("uses only an explicit render reset for an ordinary route runtime error", () => {
     const reload = vi.fn(); const reset = vi.fn();
     render(<LocaleProvider><ApplicationLoadRecovery reloadDocument={reload}><ApplicationRouteError error={new Error("synthetic-sensitive-runtime-error")} reset={reset} /></ApplicationLoadRecovery></LocaleProvider>);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText("synthetic-sensitive-runtime-error")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "重新尝试显示" }));
+    expect(screen.getByRole("heading", { name: "页面暂时无法显示", level: 1 })).toBeTruthy();
+    expect(screen.getByText(/请保留原请求 ID/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(reset).toHaveBeenCalledTimes(1); expect(reload).not.toHaveBeenCalled();
   });
   it("keeps a rejected reload explicit and never attempts another after a browser refusal", () => {

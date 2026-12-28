@@ -1,6 +1,6 @@
-import { forwardRef, type ButtonHTMLAttributes, type KeyboardEventHandler, type ReactNode } from "react";
+import { forwardRef, useRef, type ButtonHTMLAttributes, type KeyboardEventHandler, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import { Button } from "@ui/xiak";
+import { Button, popoverSurface, usePopover } from "@ui/xiak";
 import styles from "./HeaderPopover.module.css";
 
 type HeaderPopoverTriggerProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "type" | "aria-controls" | "aria-expanded" | "aria-haspopup"> & Readonly<{
@@ -31,29 +31,42 @@ export const HeaderPopoverTrigger = forwardRef<HTMLButtonElement, HeaderPopoverT
       variant="ghost"
     >
       <span aria-hidden="true" className={styles.triggerIcon}>{icon}</span>
-      <span className={styles.triggerLabel}>{label}</span>
+      <span data-header-label="" suppressHydrationWarning className={styles.triggerLabel}>{label}</span>
       {compactLabel ? <span className={styles.triggerCompactLabel}>{compactLabel}</span> : null}
       <ChevronDown aria-hidden="true" className={styles.triggerChevron} />
     </Button>
   );
 });
 
+export function useHeaderPopover(open: boolean, onOpenChange: (next: boolean) => void) {
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  function closeAndRestoreFocus() {
+    onOpenChange(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  usePopover(open, root, reason => {
+    if (reason === "escape") closeAndRestoreFocus();
+    else onOpenChange(false);
+  });
+  return { root, trigger, closeAndRestoreFocus };
+}
+
 type HeaderPopoverProps = Readonly<{
   align: "start" | "end";
   children: ReactNode;
   id: string;
   label: string;
-  modal?: boolean;
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
   size: "compact" | "medium" | "wide" | "catalog";
 }>;
 
-export function HeaderPopover({ align, children, id, label, modal, onKeyDown, size }: HeaderPopoverProps) {
+export function HeaderPopover({ align, children, id, label, onKeyDown, size }: HeaderPopoverProps) {
   return (
     <section
       aria-label={label}
-      aria-modal={modal || undefined}
-      className={`${styles.panel} ${styles.enter}`}
+      aria-modal={size === "catalog" || undefined}
+      className={`${styles.panel} ${popoverSurface}`}
       data-surface="shell"
       data-align={align}
       data-size={size}

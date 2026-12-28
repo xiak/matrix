@@ -33,14 +33,13 @@ export function PasskeyConceptPreview() {
   return <section aria-labelledby="passkey-concept" className={styles.section}>
     <div className={styles.sectionHeading}>
       <div>
-        <p>{t("eyebrow")}</p>
         <h2 id="passkey-concept" ref={sectionHeading} tabIndex={-1}>{t("title")}</h2>
         <span>{t("hint")}</span>
       </div>
       <div className={styles.headingBadges}><Badge status="neutral">{t("concept")}</Badge><Badge status="warning">MOCK</Badge></div>
     </div>
 
-    {stage === "summary" ? <Card>
+    {stage === "summary" ? <Card variant="plain">
       <Card.Header><div className={styles.cardTitle}><span><Fingerprint aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("cardTitle")}</Typography.Title><Typography.Text tone="muted">{t("cardHint")}</Typography.Text></div></div></Card.Header>
       <Card.Body className={styles.cardBody}>
         <dl className={styles.facts}>
@@ -59,7 +58,7 @@ export function PasskeyConceptPreview() {
       </Card.Body>
     </Card> : null}
 
-    {stage === "flow" ? <Card className={styles.flowCard}>
+    {stage === "flow" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("flowTitle")}</h3><Typography.Text tone="muted">{t("flowHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <ol className={styles.ageFlow}>
@@ -73,7 +72,7 @@ export function PasskeyConceptPreview() {
       </Card.Body>
     </Card> : null}
 
-    {stage === "review" ? <Card className={styles.flowCard}>
+    {stage === "review" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={flowHeading} tabIndex={-1}>{t("reviewTitle")}</h3><Typography.Text tone="muted">{t("reviewHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <dl className={styles.facts}>

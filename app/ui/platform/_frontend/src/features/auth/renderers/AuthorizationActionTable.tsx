@@ -42,7 +42,7 @@ function ActionDetails({ action }: { action: AuthorizationProfileAction }) {
     </div>
     {conditions.length > 0 && <div className={styles.conditions}>
       <h3>{t("conditions")}</h3>
-      <Table aria-label={t("conditions")} className={styles.conditionTable}>
+      <Table mobileLayout="grid" aria-label={t("conditions")} className={styles.conditionTable}>
         <thead><tr>
           <th scope="col">{t("conditionKey")}</th><th scope="col">{t("conditionSource")}</th><th scope="col">{t("conditionType")}</th>
         </tr></thead>
@@ -69,9 +69,9 @@ export function AuthorizationActionTable({ actions, label, initialAction }: {
   return <Table aria-label={label} mobileLayout="grid" className={styles.table}>
     <thead><tr>
       <th scope="col" className={styles.actionColumn}>{t("action")}</th>
-      <th scope="col" className={styles.resourceColumn}>{t("resource")}</th>
-      <th scope="col">{t("scope")}</th>
-      <th scope="col">{t("subjectFilter")}</th>
+      <th scope="col" data-fold-at="compact" className={styles.resourceColumn}>{t("resource")}</th>
+      <th scope="col" data-fold-at="compact">{t("scope")}</th>
+      <th scope="col" data-fold-at="compact">{t("subjectFilter")}</th>
       <th scope="col" className={styles.count}>{t("conditions")}</th>
     </tr></thead>
     <tbody>{actions.map((action) => {
@@ -84,10 +84,12 @@ export function AuthorizationActionTable({ actions, label, initialAction }: {
             aria-expanded={open} aria-controls={open ? detailId : undefined}
             onClick={() => setExpanded(open ? null : action.action)}>
             <ChevronRight aria-hidden="true" /><code>{action.action}</code>
-          </Table.PrimaryAction></td>
-          <td className={styles.resource} data-label={t("resource")}><code>{action.resourceKind}</code></td>
-          <td className={styles.scope} data-label={t("scope")}>{t(`scopes.${action.scope}`)}</td>
-          <td className={styles.subject}>{admittedAuthorizationSubjects(action).map((subject) => t(`subjects.${subject}`)).join(" · ")}</td>
+          </Table.PrimaryAction>
+            <Table.Compact><small>{action.resourceKind} · {t(`scopes.${action.scope}`)}</small></Table.Compact>
+          </td>
+          <td data-fold-at="compact" className={styles.resource} data-label={t("resource")}><code>{action.resourceKind}</code></td>
+          <td data-fold-at="compact" className={styles.scope} data-label={t("scope")}>{t(`scopes.${action.scope}`)}</td>
+          <td data-fold-at="compact" className={styles.subject}>{admittedAuthorizationSubjects(action).map((subject) => t(`subjects.${subject}`)).join(" · ")}</td>
           <td className={styles.count}>{action.conditions?.length || t("none")}</td>
         </tr>
         {open && <tr className={styles.inspection}><td colSpan={5}>

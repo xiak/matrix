@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ContentPage } from "@ui/xiak";
 import { LocaleProvider, localeStorageKey } from "@/i18n/LocaleProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type {
@@ -279,7 +280,7 @@ describe("AccountServiceAuthorizations", () => {
       sessions={{ accountId: relations.accountId, sessionRevision: 4, listSessions }} /></LocaleProvider>);
     await user.click(await screen.findByRole("button", { name: deploymentRelation.role.name }));
     expect(await screen.findByText("freight-live")).toBeTruthy();
-    expect(screen.getByText("DEPLOYMENT")).toBeTruthy();
+    expect(screen.getByText("DEPLOYMENT", { selector: 'section[aria-labelledby="service-role-workloads"] td *' })).toBeTruthy();
     const title = english ? "Role sessions" : "角色会话";
     const trigger = screen.getByRole("button", { name: title, expanded: false });
     expect(listSessions).not.toHaveBeenCalled();
@@ -289,7 +290,8 @@ describe("AccountServiceAuthorizations", () => {
     expect(listSessions).toHaveBeenCalledExactlyOnceWith(deploymentRelation.role.id, sessionFilter, undefined);
     expect(within(table).getByText("rs1.observed")).toBeTruthy();
     expect(within(table).getByText(english ? "Expired" : "已到期")).toBeTruthy();
-    expect(within(table).queryByRole("button")).toBeNull();
+    // Compact rows expose a disclosure, never an operation on the linked role session.
+    expect([...table.querySelectorAll("button")].filter(button => !button.hasAttribute("aria-controls"))).toHaveLength(0);
     const region = screen.getByRole("group", { name: title });
     await user.click(within(region).getByRole("button", { name: english ? "Refresh" : "刷新" }));
     expect(await within(region).findByText(english ? "This identity cannot read role sessions" : "当前身份不能读取角色会话")).toBeTruthy();
@@ -561,6 +563,46 @@ describe("AccountServiceAuthorizations", () => {
     table = screen.getByRole("table", { name: "服务授权模板目录" });
     expect(within(table).getByRole("button", { name: "managedservice.template-10" })).toBeTruthy();
     expect(within(table).queryByRole("button", { name: "managedservice.template-0" })).toBeNull();
+  });
+
+  it("restores a filtered page and its trigger through the shared header without reloading templates", async () => {
+    const client: ServiceRoleTemplateClient = { sessionRevision: 1, load: vi.fn().mockResolvedValue({ status: "ready", directory: pagedTemplateSnapshot() }) };
+    const user = userEvent.setup();
+    render(<LocaleProvider><ContentPage>
+      <ContentPage.Header title="服务授权" navigationFocusKey="/console/access/service-authorizations/" />
+      <ContentPage.Body><AccountServiceAuthorizations relations={null} templates={client} /></ContentPage.Body>
+    </ContentPage></LocaleProvider>);
+    await screen.findByRole("button", { name: "managedservice.template-0" });
+    await user.type(screen.getByRole("searchbox"), "template-1");
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    const name = "managedservice.template-19";
+    await user.click(screen.getByRole("button", { name }));
+    expect(screen.getByRole("heading", { level: 1, name: `服务授权模板 · ${name}` })).toBe(document.activeElement);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(screen.getByDisplayValue("template-1")).toBeTruthy();
+    expect(screen.getByText("第 2 / 2 页")).toBeTruthy();
+    expect(screen.getByRole("button", { name })).toBe(document.activeElement);
+    expect(client.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the cursor window when leaving a binding history", async () => {
+    const client: ServiceLinkedRoleClient = {
+      accountId: relation.role.accountId, sessionRevision: 1,
+      list: vi.fn().mockResolvedValueOnce({ status: "ready", directory: { ...directory, items: [], nextAfter: "cursor" } })
+        .mockResolvedValueOnce({ status: "ready", directory }),
+      read: vi.fn().mockResolvedValue({ status: "ready", access })
+    };
+    const user = userEvent.setup();
+    render(<LocaleProvider><AccountServiceAuthorizations relations={client} templates={null} /></LocaleProvider>);
+    await screen.findByText("当前账号暂无服务授权");
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    await user.click(await screen.findByRole("button", { name: relation.role.name }));
+    await screen.findByRole("table", { name: "服务授权资源绑定历史" });
+    await user.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(screen.getByRole("button", { name: relation.role.name })).toBe(document.activeElement);
+    expect(screen.getByText("第 2 页")).toBeTruthy();
+    expect(client.list).toHaveBeenCalledTimes(2);
   });
 
   it("returns template search from a later snapshot page to the first filtered page", async () => {

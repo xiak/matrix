@@ -11,6 +11,8 @@
   border-end-start-radius: var(--xiak-radius-panel);
   border-end-end-radius: var(--xiak-radius-panel);
 }
+/* Keep feedback centered in the viewport even when columns scroll horizontally. */
+.empty { position: sticky; inset-inline-start: 0; min-width: 0; }
 .viewport:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
 .table { width: 100%; min-width: var(--xiak-table-min-width); border-collapse: separate; border-spacing: 0; text-align: start; font-size: var(--xiak-font-size-small); }
 .table th, .table td {
@@ -26,21 +28,41 @@
 }
 .table:where([data-mobile-layout="stack"], [data-mobile-layout="grid"]),
 .table:where([data-mobile-layout="stack"], [data-mobile-layout="grid"]) :is(th, td) { min-width: 0; }
-.table th { height: var(--xiak-table-header-height); background: var(--xiak-color-bg-panel-hover); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); font-weight: var(--xiak-font-weight-medium); white-space: normal; }
+.table th { height: var(--xiak-table-header-height); background: var(--xiak-color-table-header); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); font-weight: var(--xiak-font-weight-medium); white-space: normal; }
 .table thead th { position: sticky; top: 0; z-index: 1; }
 @media (hover: hover) {
   .table tbody tr:hover { background: var(--xiak-color-bg-panel-hover); }
 }
 .table tbody tr:focus-within { background: var(--xiak-color-bg-panel-hover); }
-.table tbody:where(:last-of-type) tr:last-child td { border-bottom: 0; }
+.table tbody tr:last-child td { border-bottom: 0; }
 .table td strong { display: block; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .table td small { display: block; margin-top: var(--xiak-spacing-micro); color: var(--xiak-color-text-subtle); font-size: var(--xiak-font-size-caption); line-height: var(--xiak-line-height-caption); }
 .table td code { white-space: nowrap; }
 .loadingRow { pointer-events: none; }
-.loadingCell, .loadingCaption { min-height: 0.75rem; border-radius: var(--xiak-radius-small); }
-.loadingCell { width: min(80%, 8rem); }
-.loadingPrimary { width: min(100%, 12rem); }
-.loadingCaption { width: min(60%, 8rem); min-height: 0.625rem; margin-top: var(--xiak-spacing-micro); }
+.loadingCell {
+  display: grid;
+  align-content: center;
+  min-height: var(--xiak-line-height-control);
+  width: min(78%, 7rem);
+  gap: var(--xiak-spacing-narrow);
+}
+.loadingCell:has(> span + span) {
+  min-height: calc(var(--xiak-line-height-control) + var(--xiak-line-height-caption) + var(--xiak-spacing-micro));
+  width: min(90%, 9rem);
+}
+.loadingRow:nth-child(3n + 2) .loadingCell > :first-child { width: 76%; }
+.loadingRow:nth-child(3n) .loadingCell > :first-child { width: 88%; }
+.loadingCell .loadingExtra { width: 76%; }
+.loadingCell:has(.loadingExtra) {
+  min-height: calc(var(--xiak-line-height-control) + var(--xiak-line-height-caption) + var(--xiak-spacing-micro) + var(--folded-line-height, 0px));
+}
+.loadingAvatar { display: flex; align-items: center; gap: var(--xiak-spacing-tight); width: min(95%, 8rem); }
+.loadingAvatar > :first-child { width: 1.25rem; }
+.loadingAvatar > :last-child { flex: 1; }
+.loadingDate { width: min(92%, 7.4rem); }
+.loadingAction { width: min(90%, 3.4rem); }
+.loadingSelection { margin-inline: auto; width: var(--xiak-choice-size); }
+.table tbody tr.loadingRow:hover { background: transparent; }
 .table:where([data-mobile-layout="stack"], [data-mobile-layout="grid"]) td code { white-space: normal; }
 .table td .shortIdentifier, .identifier > code { font-size: var(--xiak-font-size-caption); white-space: normal; overflow-wrap: anywhere; }
 .identifier summary {
@@ -77,140 +99,313 @@
   border-radius: var(--xiak-radius-small);
   padding: var(--xiak-spacing-micro) 0;
   background: transparent;
-  color: var(--xiak-color-accent-text);
+  color: var(--xiak-link-color);
   font: inherit;
   font-weight: var(--xiak-font-weight-semibold);
   text-align: start;
-  text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.primaryAction:hover:not(:disabled) { color: var(--xiak-color-accent-text-hover); text-decoration: underline; }
-.primaryAction { transition: color var(--xiak-motion-fast); text-underline-offset: 0.15em; }
 .identifier summary::before { transition: transform var(--xiak-motion-panel) var(--xiak-ease-standard); }
+.table .stackedAction {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  align-content: center;
+  gap: var(--xiak-spacing-micro);
+  padding-block: 0;
+}
+.table .stackedAction small { margin: 0; color: var(--xiak-color-text-muted); font-weight: var(--xiak-font-weight-regular); }
+.actionName { min-width: 0; text-wrap: balance; }
 .primaryAction:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.125rem; }
-.primaryAction:disabled { color: var(--xiak-color-text-disabled); cursor: not-allowed; text-decoration: none; }
+.primaryAction:is(:disabled, [aria-disabled="true"]) { color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 .table .selectionCell { width: var(--xiak-table-selection-width); min-width: 0; padding-inline: var(--xiak-spacing-narrow); text-align: center; }
 .table th.selectionCell { padding-block: var(--xiak-spacing-narrow); }
 .selectionCell > label { display: flex; justify-content: center; min-height: var(--xiak-control-height-small); gap: 0; }
 .selectionCell > label > span:empty { display: none; }
 .mobileSelectionLabel { display: none; }
+.table [data-show-at] { display: none; }
+.disclosure { display: none; }
+.detailValue { display: contents; }
 .table tr[data-selected="true"] { background: var(--xiak-color-accent-haze); }
 .table tr[data-selected="true"]:hover, .table tr[data-selected="true"]:focus-within { background: var(--xiak-color-accent-haze-hover); }
 .table [data-numeric] { text-align: end; font-variant-numeric: tabular-nums; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--xiak-spacing-tight); min-width: 0; }
+.pageSummary > [aria-hidden] { width: 4.5rem; }
 .selectionSummary { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); overflow-wrap: anywhere; }
 .footer {
+  --xiak-color-bg-skeleton: var(--xiak-color-bg-skeleton-active);
+  container: xiak-table / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   gap: var(--xiak-spacing-narrow);
-  padding: var(--xiak-spacing-tight) var(--xiak-panel-padding);
+  padding-block: var(--xiak-spacing-tight);
   border-top: var(--xiak-border-subtle);
   background: var(--xiak-color-bg-panel);
 }
+.footerMain, .footerNote { padding-inline: var(--xiak-panel-padding); }
 .footerMain { display: flex; width: 100%; min-width: 0; align-items: center; gap: var(--xiak-spacing-tight); }
 .footerNote { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
 .pagination { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-default); font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
-.paginationControls { display: flex; align-items: center; gap: var(--xiak-spacing-tight); }
-.pageSize { width: 4.75rem; }
+.paginationControls { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--xiak-spacing-tight); margin-inline-start: auto; max-width: 100%; }
+.pageSize { flex: none; width: 4.75rem; }
+.pageSize[data-wide] { min-width: 4.75rem; }
+.paginationControls .pageStep:enabled {
+  --step-surface: var(--xiak-color-button-secondary);
+  background: var(--step-surface);
+  color: var(--xiak-color-text-strong);
+}
+.paginationControls .pageStep:enabled > svg { stroke-width: 2.25; }
+.paginationControls .pageStep:disabled {
+  color: var(--xiak-color-text-disabled);
+  background: transparent;
+}
+.paginationControls .pageStep:disabled > svg { opacity: 0.62; }
+.paginationControls .pageStep[aria-busy="true"] { color: var(--xiak-color-text-muted); cursor: progress; }
+.paginationControls .pageStep[aria-busy="true"] svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
+@media (hover: hover) {
+  .paginationControls .pageStep:enabled:hover {
+    --step-surface: var(--xiak-color-accent-haze);
+    color: var(--xiak-color-accent-text);
+  }
+}
+.paginationControls .pageStep:enabled:active {
+  --step-surface: var(--xiak-color-button-primary);
+  color: var(--xiak-color-button-primary-label);
+}
+@media (forced-colors: active) {
+  .paginationControls .pageStep:enabled { border-color: ButtonText; }
+  .paginationControls .pageStep:disabled { color: GrayText; }
+  .paginationControls .pageStep:disabled > svg { opacity: 1; }
+}
 .pageSummary { font-variant-numeric: tabular-nums; }
 @media (max-width: 59.375em) { .actions { display: contents; } }
 @media (pointer: coarse) { .selectionCell > label { min-height: var(--xiak-control-height); } .paginationControls button { min-height: var(--xiak-control-height); min-width: var(--xiak-control-height); } }
 @container xiak-table (35rem < width <= 50rem) {
   .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) { --xiak-table-cell-padding-inline: var(--xiak-spacing-tight); }
+  .table.adaptive { --xiak-table-cell-padding-inline: var(--xiak-space-8); }
+  .adaptive:lang(en) > thead > tr > th { overflow-wrap: normal; }
+  .adaptive > thead > tr > [data-track="status"] { min-width: 4.75rem; }
+  .adaptive:lang(en) > thead > tr > [data-track="status"] { min-width: 6.25rem; }
+}
+/* A directory always has one real header. Adapt to the table's own
+   scrollport, including inside a drawer or a split view. Wide records
+   can pan within this region without pushing the page off screen. */
+@container xiak-table (max-width: 50rem) {
+  .footerMain, .footerNote { padding-inline: var(--xiak-table-edge); }
+  .table .selectionCell { padding-inline-start: var(--xiak-table-edge); }
+  .table .selectionCell > label { justify-content: flex-start; }
+  .table .loadingSelection { margin-inline: 0 auto; }
+  /* In compact grid rows, a middle field can be last in DOM order.
+     Let the visual tracks below take precedence over these native edges. */
+  .table > :is(thead, tbody) > tr > :is(td, th):where(:first-child:not(.selectionCell, [colspan])) {
+    padding-inline-start: var(--xiak-table-edge);
+  }
+  .table > :is(thead, tbody) > tr > :is(td, th):where(:last-child:not(.selectionCell, [colspan])) {
+    padding-inline-end: var(--xiak-table-edge);
+  }
 }
 @container xiak-table (max-width: 35rem) {
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]),
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) tbody {
-    display: block;
+  .table:is([data-mobile-layout="grid"], [data-mobile-layout="stack"]) {
+    --xiak-table-cell-padding-inline: clamp(0.25rem, 1.75cqi, var(--xiak-space-8));
+    table-layout: fixed;
+    width: max(100%, var(--xiak-table-compact-width, 0px));
+  }
+  /* In fixed layout the header sets the track widths once, before data
+     arrives. The browser distributes extra space or scrolls the table. */
+  .table[data-mobile-layout="grid"] { --column-space: clamp(3.75rem, 24cqi, 4.25rem); }
+  .table[data-mobile-layout="stack"] { --column-space: 5.75rem; }
+  .table:is([data-mobile-layout="grid"], [data-mobile-layout="stack"]):has(> thead > tr > :nth-child(5)) {
+    --column-space: 6rem;
+  }
+  /* Folded directories keep an elastic primary column. Track estimates for
+     horizontally scrollable grids must not consume this space. */
+  .table:is([data-mobile-layout="grid"], [data-mobile-layout="stack"]):has(> thead > tr > [data-fold-at]) {
+    --column-space: auto;
+  }
+  .table [data-fold-at="compact"] { display: none; }
+  .table [data-show-at="compact"] { display: contents; }
+  .loadingCell:has(> [data-show-at="compact"]) { --folded-line-height: var(--xiak-line-height-caption); }
+  .table:is([data-mobile-layout="grid"], [data-mobile-layout="stack"]) > thead > tr > th:where(:not(.selectionCell)) {
+    width: var(--xiak-table-column-width, var(--column-space));
+  }
+  .table:is([data-mobile-layout="grid"], [data-mobile-layout="stack"]) :is(th, td) {
+    word-break: normal;
+    overflow-wrap: anywhere;
+  }
+  .table:is([data-mobile-layout="grid"], [data-mobile-layout="stack"]) th { text-wrap: balance; }
+  .table .loadingCell { width: min(90%, 7rem); }
+}
+@container xiak-table (max-width: 20rem) {
+  .table [data-fold-at="narrow"] { display: none; }
+  .table [data-show-at="narrow"] { display: contents; }
+  .loadingCell:has(> [data-show-at="narrow"]) { --folded-line-height: var(--xiak-line-height-caption); }
+}
+
+/* One semantic table, one header. Each row reflows its original cells without
+   rebuilding controls or measuring the window. A comparison table without a
+   compact schema keeps the native scroll boundary above. */
+@container xiak-table (max-width: 35rem) {
+  .table.adaptive {
+    --xiak-table-column-width: auto;
+    --xiak-table-compact-width: 0px;
+    --check: 0px;
+    --side: 0px;
+    --toggle: 0px;
+    --hit: var(--xiak-control-height-small);
+    --cell-gap: clamp(.2rem, 1.25cqi, var(--xiak-space-8));
     width: 100%;
     min-width: 0;
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead {
-    position: absolute;
-    width: 0.0625rem;
-    height: 0.0625rem;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead:has(.selectionCell) {
-    position: static;
+    table-layout: fixed;
     display: block;
-    width: 100%;
-    height: auto;
-    overflow: visible;
-    clip-path: none;
   }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead:has(.selectionCell) tr {
-    display: flex;
-    align-items: center;
-    padding-inline: var(--xiak-spacing-default);
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead:has(.selectionCell) th.selectionCell {
-    display: block;
-    width: auto;
-    height: auto;
-    border-bottom: 0;
-    padding: 0;
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead:has(.selectionCell) th:not(.selectionCell) {
-    position: absolute;
-    width: 0.0625rem;
-    height: 0.0625rem;
-    overflow: hidden;
-    clip-path: inset(50%);
-    padding: 0;
-    border: 0;
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead .selectionCell > label {
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--xiak-spacing-tight);
-    min-height: var(--xiak-control-height);
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) thead .mobileSelectionLabel { display: inline; }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) tr {
+  .adaptive > :is(thead, tbody) { display: block; }
+  .adaptive > thead { position: sticky; top: 0; z-index: 1; }
+  .adaptive > tbody > tr:has(> [colspan]:only-child),
+  .adaptive > tbody > tr > [colspan]:only-child { display: block; width: 100%; height: auto; }
+  .adaptiveRow[data-select] { --check: max(var(--hit), var(--xiak-choice-size) + 2 * var(--xiak-table-edge)); }
+  .adaptiveRow[data-disclosure] { --toggle: max(var(--hit), var(--xiak-space-24) + var(--xiak-table-edge)); }
+  .adaptiveRow[data-side="status"] { --side: clamp(var(--xiak-table-status-min, 4.5rem), 26cqi, 6.25rem); }
+  .adaptiveRow[data-side="status"]:lang(en) { --side: clamp(5.55rem, 30cqi, 7rem); }
+  .adaptiveRow[data-side="value"] { --side: clamp(4.5rem, 33cqi, 10rem); }
+  .adaptiveRow[data-side="action"] { --side: clamp(4.5rem, 31cqi, 8rem); }
+  .adaptive .adaptiveRow {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    padding-block: var(--xiak-spacing-tight);
+    grid-template-columns: var(--check) minmax(0, 1fr) var(--side) var(--toggle);
+    position: relative;
+    align-items: center;
     border-bottom: var(--xiak-border-subtle);
   }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) tbody:where(:last-of-type) tr:last-child {
-    border-bottom: 0;
-  }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) td {
-    display: block;
-    width: 100%;
+  .adaptive tbody .adaptiveRow:last-child { border-bottom: 0; }
+  .adaptive thead .adaptiveRow { background: var(--xiak-color-table-header); min-height: var(--xiak-table-header-height); }
+  .adaptive tbody .adaptiveRow { min-height: var(--hit); }
+  .adaptive .adaptiveRow > :is(td, th) {
+    width: auto;
     min-width: 0;
-    height: auto;
+    max-width: none;
+    position: static;
     border: 0;
-    padding: var(--xiak-table-cell-padding-block) var(--xiak-table-cell-padding-inline);
-    vertical-align: top;
+    height: auto;
+    background: transparent;
+    white-space: normal;
+    padding: var(--xiak-space-8) var(--cell-gap);
+    overflow-wrap: anywhere;
   }
-
-  .table:is([data-mobile-layout="stack"], [data-mobile-layout="grid"]) td[data-label]::before {
-    content: attr(data-label);
-    display: block;
-    margin-bottom: var(--xiak-spacing-micro);
+  .adaptive .adaptiveRow:not([data-select]) > :is([data-track="main"], [data-track="summary"]),
+  .adaptive .adaptiveRow[data-expanded] > td[data-track="detail"] { padding-inline-start: var(--xiak-table-edge); }
+  .adaptive .adaptiveRow:not([data-disclosure]) > :is([data-track="status"], [data-track="value"], [data-track="action"]),
+  .adaptive .adaptiveRow:not([data-disclosure], [data-side]) > :is([data-track="main"], [data-track="summary"]) {
+    padding-inline-end: var(--xiak-table-edge);
+  }
+  .adaptive .adaptiveRow > td code { white-space: normal; overflow-wrap: anywhere; }
+  .adaptive .adaptiveRow > .selectionCell { grid-column: 1; grid-row: 1 / 3; padding: 0; }
+  .adaptive .adaptiveRow > .selectionCell > label {
+    min-height: var(--hit);
+    align-items: center;
+    padding-inline-start: var(--xiak-table-edge);
+  }
+  .adaptive .selectionCell .loadingSelection { margin-inline: var(--xiak-table-edge) 0; }
+  .adaptiveRow > [data-track="main"] { grid-column: 2; grid-row: 1; }
+  .adaptiveRow > :is([data-track="status"],[data-track="value"],[data-track="action"]) {
+    grid-column: 3;
+    grid-row: 1 / 3;
+  }
+  .adaptive .adaptiveRow:has(> td[data-track="summary"]) > td[data-track="main"] { padding-block-end: 0; }
+  .adaptive .adaptiveRow > td[data-track="summary"] {
+    grid-column: 2;
+    grid-row: 2;
+    padding-block-start: var(--xiak-spacing-micro);
     color: var(--xiak-color-text-muted);
     font-size: var(--xiak-font-size-caption);
     line-height: var(--xiak-line-height-caption);
-    font-weight: var(--xiak-font-weight-medium);
   }
-
-  .table[data-mobile-layout="grid"] tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .table[data-mobile-layout="grid"] tbody td:first-child,
-  .table[data-mobile-layout="grid"] tbody td[data-mobile-span="full"] { grid-column: 1 / -1; }
+  .adaptiveRow[data-disclosure]:not([data-expanded]) > [data-track="main"] [data-row-extra],
+  .adaptive .adaptiveRow > th[data-track="summary"],
+  .adaptive .adaptiveRow > [data-track="detail"] { display: none; }
+  .adaptive .adaptiveRow[data-expanded] > td[data-track="detail"] {
+    display: grid;
+    grid-template-columns: clamp(6em, 30%, 10rem) minmax(0, 1fr);
+    grid-column: 1 / -1;
+    align-items: start;
+    gap: var(--xiak-space-8);
+    padding-block: var(--xiak-spacing-narrow);
+    padding-inline-end: var(--xiak-table-edge);
+    background: var(--xiak-color-bg-panel-hover);
+  }
+  .adaptive .adaptiveRow > td[data-track="detail"]::before {
+    content: attr(data-label);
+    color: var(--xiak-color-text-muted);
+    font-size: var(--xiak-font-size-caption);
+  }
+  .adaptive .detailValue { display: block; min-width: 0; }
+  .adaptive .detailValue code { white-space: normal; }
+  .adaptiveRow .disclosure {
+    display: inline-grid;
+    place-items: center end;
+    grid-column: 4;
+    grid-row: 1 / 3;
+    position: absolute;
+    inset-inline-end: 0;
+    inset-block: 0;
+    margin-block: auto;
+    width: var(--toggle);
+    height: var(--hit);
+    padding: 0;
+    /* The chevron stroke is inset by 6px within its 24px highlight.
+       Align the stroke with the text gutter independently of the hit area. */
+    padding-inline-end: calc(var(--xiak-table-edge) - .3rem);
+    border: none;
+    border-radius: var(--xiak-radius-control);
+    background: transparent;
+    color: var(--xiak-color-text-muted);
+    cursor: pointer;
+  }
+  .adaptiveRow:has(> td [data-row-extra]) .disclosure { inset-block: var(--xiak-space-8) auto; }
+  .disclosure svg {
+    box-sizing: border-box;
+    width: var(--xiak-space-24);
+    height: var(--xiak-space-24);
+    padding: .1rem;
+    border-radius: var(--xiak-radius-control);
+  }
+  .disclosure[aria-expanded=true] svg { transform: rotate(180deg); }
+  .disclosure:focus-visible { outline: none; }
+  .disclosure:focus-visible svg { outline: .1rem solid var(--xiak-color-border-focus); outline-offset: .1rem; }
+  .disclosure:is(:hover, [aria-expanded=true]) svg { color: var(--xiak-color-accent-text); background: var(--xiak-color-accent-haze); }
 }
-@container xiak-card (max-width: 30rem) { .footer { padding-inline: var(--xiak-spacing-comfortable); } }
+/* The footer and the scrollport measure the same width, including for
+   directories without a Card. Keep the last arrow on the row's ink edge. */
+@container xiak-table (max-width: 50rem) {
+  .footerMain:has(> .pagination .pageStep:last-child) { padding-inline-end: 0; }
+  .paginationControls .pageStep {
+    min-width: var(--xiak-control-height-small);
+    min-height: var(--xiak-control-height-small);
+    border-width: 0;
+    justify-content: flex-end;
+    padding-inline-end: calc(var(--xiak-table-edge) - .45rem);
+  }
+  .paginationControls .pageStep:enabled { background: transparent; }
+  .paginationControls .pageStep > svg {
+    box-sizing: border-box;
+    width: var(--xiak-space-24);
+    height: var(--xiak-space-24);
+    padding: .15rem;
+    background: var(--step-surface, transparent);
+    border-radius: var(--xiak-radius-control);
+  }
+  .paginationControls .pageStep:focus-visible { outline: none; }
+  .paginationControls .pageStep:focus-visible > svg { outline: .1rem solid var(--xiak-color-button-focus); outline-offset: .05rem; }
+}
+@container xiak-table (max-width: 30rem) {
+  .pagination, .paginationControls { gap: var(--xiak-space-8); }
+  .pageSize { width: 3.75rem; }
+}
+@container xiak-table (max-width: 20rem) {
+  /* When the controls wrap, the size selector starts on the same line
+     as the summary above and both arrows stay together at the end. */
+  .pagination:has(.pageStep:last-child) .pageSummary,
+  .paginationControls:has(.pageStep:last-child) { flex-grow: 1; }
+  .paginationControls:has(.pageStep:last-child) .pageSize { margin-inline-end: auto; }
+}
 }

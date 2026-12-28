@@ -1,6 +1,26 @@
 @layer base, xiak, features;
 
 @layer xiak {
+.drawer { display: contents; }
+.drawer[data-drawer-side] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--xiak-z-drawer);
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  background: var(--xiak-color-bg-overlay);
+  overscroll-behavior: contain;
+}
+.drawer[data-drawer-side="start"] { justify-content: flex-start; }
+.drawer[data-drawer-side] > :first-child { box-shadow: var(--xiak-shadow-elevated); }
+body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .drawer[data-drawer-side] > :first-child { animation: revealEnd var(--xiak-motion-panel) var(--xiak-ease-enter); }
+  .drawer[data-drawer-side="start"] > :first-child { animation-name: revealStart; }
+}
+@keyframes revealEnd { from { transform: translateX(100%); } }
+@keyframes revealStart { from { transform: translateX(-100%); } }
 .dialog { width: min(var(--xiak-dialog-width), calc(100vw - var(--xiak-spacing-roomy) * 2)); max-width: none; max-height: calc(100dvh - var(--xiak-spacing-roomy) * 2); margin: auto; overflow: hidden; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-panel); padding: 0; background: var(--xiak-color-bg-panel); color: var(--xiak-color-text-base); box-shadow: var(--xiak-shadow-elevated); }
 .dialog[open] { display: flex; flex-direction: column; }
 .dialog[data-size="wide"] { width: min(var(--xiak-dialog-width-wide), calc(100vw - var(--xiak-spacing-roomy) * 2)); }
@@ -9,7 +29,7 @@
 .header h2 { margin: 0; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-subtitle); font-weight: var(--xiak-font-weight-semibold); outline: none; }
 .body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--xiak-panel-padding); }
 .loading { display: grid; gap: var(--xiak-spacing-default); color: var(--xiak-color-text-muted); }
-.loading > div { height: var(--xiak-control-height); }
+.loading > :last-child { width: 63%; }
 .footer { display: flex; flex: none; justify-content: flex-end; flex-wrap: wrap; gap: var(--xiak-spacing-tight); border-top: var(--xiak-border-subtle); padding: var(--xiak-spacing-comfortable) var(--xiak-panel-padding); background: var(--xiak-color-bg-panel-hover); }
 @media (max-width: 46.875em) {
   .dialog, .dialog[data-size="wide"] { width: calc(100vw - var(--xiak-spacing-tight) * 2); max-height: calc(100dvh - var(--xiak-spacing-tight) * 2); }
@@ -28,6 +48,8 @@
       overlay var(--xiak-motion-exit) allow-discrete;
   }
   .dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: var(--xiak-motion-panel); }
+  /* Exchange masks in the same frame when a dialog covers an open drawer. */
+  body:has(.drawer[data-drawer-side]) .dialog::backdrop { transition: none; }
   @starting-style {
     .dialog[open]::backdrop { opacity: 0; }
   }
@@ -35,4 +57,27 @@
 @keyframes showDialog {
   from { opacity: 0; transform: translateY(var(--xiak-motion-offset)) scale(0.985); }
 }
+}
+
+.dialog[data-placement="end"] {
+  width: min(22rem, 100%);
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  border-width: 0;
+  border-inline-start: var(--xiak-border-subtle);
+  border-radius: 0;
+}
+.dialog[data-placement="end"] .header {
+  gap: var(--xiak-spacing-narrow);
+  padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight) var(--xiak-spacing-narrow) var(--xiak-spacing-comfortable);
+}
+.dialog[data-placement="end"] .header h2 { flex: 1; font-size: var(--xiak-font-size-body); }
+.dialog[data-placement="end"] .body { padding: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .dialog[open][data-placement="end"] { animation-name: enterFromEnd; }
+}
+@keyframes enterFromEnd {
+  from { opacity: 0; transform: translateX(var(--xiak-spacing-comfortable)); }
 }

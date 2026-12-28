@@ -124,7 +124,11 @@ describe("LiveRoleSelfService", () => {
     expect(screen.getByRole("heading", { name: "角色会话" })).toBeTruthy();
     expect(screen.getByText("账号与用户由当前登录凭据确定", { exact: false })).toBeTruthy();
     await user.click(await screen.findByRole("button", { name: "审阅并承担 ReviewerRole" }));
-    expect(screen.getByRole("heading", { name: "审阅角色会话" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "审阅角色会话" })).toBe(document.activeElement);
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    const review = screen.getByRole("button", { name: "审阅并承担 ReviewerRole" });
+    expect(review).toBe(document.activeElement);
+    await user.click(review);
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: "承担角色" }));
     expect(await screen.findByRole("heading", { name: "当前角色身份" })).toBeTruthy();

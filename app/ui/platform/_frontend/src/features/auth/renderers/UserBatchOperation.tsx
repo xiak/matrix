@@ -21,13 +21,13 @@ function BatchTargets({ users }: { users: DirectoryUser[] }) {
   const t = useTranslations("UserBatch");
   const account = useTranslations("AccountAccess");
   return (
-    <Table aria-label={t("targets")} mobileLayout="stack">
-      <thead><tr><th>{account("user")}</th><th>{account("userType")}</th></tr></thead>
+    <Table compact={["main", "value"]} aria-label={t("targets")} mobileLayout="stack">
+      <thead><Table.Row header><th>{account("user")}</th><th>{account("userType")}</th></Table.Row></thead>
       <tbody>{users.map((user) => (
-        <tr key={user.id}>
+        <Table.Row key={user.id}>
           <td data-label={account("user")}>{user.loginName}<small>{user.name}</small></td>
           <td data-label={account("userType")}>{account("child")}</td>
-        </tr>
+        </Table.Row>
       ))}</tbody>
     </Table>
   );

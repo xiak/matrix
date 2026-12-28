@@ -53,7 +53,7 @@ it("requires confirmation and releases only the selected binding with its observ
   expect(api.mock.calls.some(([path]) => path.endsWith("/termination"))).toBe(false);
 });
 
-it("separates review from release and discards approval after a selection changes", async () => {
+it("separates review from release and discards approval after edits and refreshes", async () => {
   const artifact = "sha256:" + "a".repeat(64);
   const unit = { ...design.nodes[0], hosting: { application: "shop", deployment: "orders-deploy" } };
   const changes = [{ unit: "orders", revision: "rev-2", version: "v2", artifact }];
@@ -78,6 +78,33 @@ it("separates review from release and discards approval after a selection change
   expect(screen.getByRole("button", { name: approve })).not.toBeNull();
   fireEvent.change(version, { target: { value: "v3" } });
   expect(screen.queryByRole("button", { name: approve })).toBeNull();
+  expect(api).toHaveBeenCalledTimes(2);
+
+  fireEvent.change(version, { target: { value: "v2" } });
+  fireEvent.click(screen.getByRole("button", { name: /检查发布影响|Review release impact/ }));
+  await screen.findByRole("button", { name: approve });
+  fireEvent.click(screen.getByRole("button", { name: /查看与刷新|Load or refresh/ }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: approve })).toBeNull());
+  expect((screen.getByLabelText(/接口版本|Interface version/) as HTMLInputElement).value).toBe("v2");
+  expect(api.mock.calls.some(([path]) => path.endsWith("/rollouts"))).toBe(false);
+});
+
+it("requires renewed confirmation before restoring a refreshed rollout", async () => {
+  const unit = { ...design.nodes[0], hosting: { application: "shop", deployment: "orders-deploy" } };
+  const rollout = { id: "deploy-1", version: 2, state: "FAILED", steps: [], regression: ["orders"] };
+  const api = vi.fn(async () => Response.json({
+    ...data, environments: [{ design: { ...design, nodes: [unit] }, live, bindings: [], rollout }]
+  }));
+  vi.stubGlobal("fetch", api);
+  render(page("a"));
+  load();
+  const recover = /回滚到发布前代际|Restore previous generations/;
+  const approve = /确认逆序恢复|Confirm reverse rollback/;
+  fireEvent.click(await screen.findByRole("button", { name: recover }));
+  expect(screen.getByRole("button", { name: approve })).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /查看与刷新|Load or refresh/ }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: approve })).toBeNull());
+  expect(screen.getByRole("button", { name: recover })).not.toBeNull();
   expect(api).toHaveBeenCalledTimes(2);
 });
 

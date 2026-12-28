@@ -52,7 +52,6 @@
 .tools button:nth-child(2), .tools button:nth-child(6) { color: var(--xiak-color-status-success); }
 .tools button:nth-child(3) { color: color-mix(in srgb, var(--accent) 74%,var(--xiak-color-status-danger)); }
 .tools button[aria-pressed=true] { background: var(--xiak-color-bg-item-selected); color: var(--accent); }
-.tools button:last-child { margin-top: auto; color: var(--soft); }
 .tools hr { width: 20px; border: none; border-top: var(--edge); margin: 3px 0; }
 .tools svg { width: 18px; height: 18px; }
 .split { min-width: 0; display: grid; grid-template-rows: minmax(0,1fr) max(min(178px,44%),var(--members,36%)); }
@@ -120,11 +119,17 @@
 .fit { left: 16px; bottom: 16px; }
 .zoom button, .fit button { height: 30px; min-width: 30px; padding-inline: 6px; font-size: 12px; }
 .zoom button svg, .fit button svg { width: 14px; height: 14px; }
+.pendingView {
+  position: absolute;
+  inset: 60px 16px 16px;
+  overflow: hidden;
+  --xiak-color-bg-skeleton: var(--xiak-color-bg-skeleton-active);
+}
 .outline { position: absolute; inset: 60px 0 0; padding: 4px 16px 16px; overflow: auto; }
 .outline > div { display: flex; align-items: center; margin-bottom: 2px; padding-right: 12px; border-radius: 6px; }
 .outline > div:hover { background: var(--fill); }
 .outline > div[data-selected=true] { color: var(--accent); background: var(--xiak-color-bg-item-selected); }
-.outline button[data-department], .outline button:last-child, .section > button, .barToggle, .table button {
+.outline button[data-department], .outline button:last-child, .section > button, .barToggle, .table button:where(:not([aria-expanded])) {
   background: transparent; border: 0; font: inherit; color: inherit; text-align: start; padding: 0; min-width: 0;
 }
 .outline button:last-child { display: flex; align-items: center; gap: 10px; flex: 1; height: 40px; font-size: 14px; }
@@ -171,17 +176,23 @@
   --xiak-table-cell-padding-block: 0px; --xiak-border-subtle: 1px solid color-mix(in srgb,var(--ink) 6%,transparent);
   table-layout: fixed; border: var(--xiak-border-subtle); border-radius: 5px 5px 0 0;
 }
-.table th { color: var(--soft); font-size: 12px; font-weight: 550; background: var(--fill); }
-.table th:first-child { width: 23%; }
-.table th:last-child:not(:first-child) { width: 15%; }
-.table :is(td,th) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.table :is(td,th) + :is(td,th) { border-left: var(--xiak-border-subtle); }
+.table th { color: var(--soft); font-size: 12px; font-weight: 550; }
+@container xiak-table (width > 35rem) {
+  .table th:first-child { width: 23%; }
+  .table th:last-child:not(:first-child) { width: 15%; }
+  .table :is(td,th) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .table :is(td,th) + :is(td,th) { border-left: var(--xiak-border-subtle); }
+}
 .table tbody tr { cursor: pointer; }
 .table tbody tr[aria-selected=true] { background: var(--xiak-color-bg-item-selected); }
 .table tbody tr[aria-selected=true] td:first-child { box-shadow: inset 2px 0 var(--xiak-color-accent-primary); }
-.table button { display: block; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.table button:where(:not([aria-expanded])) { display: block; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .table button:hover { color: var(--accent); }
-.table .person { display: flex; color: var(--ink); font-weight: 500; gap: 10px; }
+.table .person { display: flex; align-items: center; color: var(--ink); font-weight: 500; gap: 10px; }
+@container xiak-table (max-width: 35rem) {
+  .table .person { white-space: normal; overflow-wrap: anywhere; }
+  .table .avatar { flex: none; }
+}
 .avatar { width: 25px; height: 25px; font-size: 11px; border-radius: 50%; font-weight: 550; }
 .table[data-compact=true] { --xiak-table-row-height: 34px; }
 .table[data-compact=true] .avatar { width: 21px; height: 21px; }
@@ -222,8 +233,7 @@
 .footer > span { flex: 1; color: var(--soft); font-size: 12px; }
 .footer > span[data-invalid=true] { color: var(--xiak-color-status-danger); }
 .drawer { height: 44px; margin-inline: 16px; border-bottom: var(--edge); flex: none; justify-content: space-between; }
-.shade { position: absolute; inset: 0; z-index: 2; background: var(--xiak-color-bg-overlay); border: 0; }
-.studio[data-drawer=true] .properties { position: absolute; inset: 0 0 0 auto; z-index: 3; width: min(320px,94%); box-shadow: var(--xiak-shadow-elevated); }
+.studio[data-drawer=true] .properties { width: min(320px, 94vw); }
 .toast, .problem {
   position: fixed; z-index: 60; top: 62px; left: 50%; transform: translateX(-50%); max-width: 92vw; padding: 5px 8px 5px 14px;
   border-radius: 6px; background: var(--xiak-color-bg-panel); box-shadow: var(--xiak-shadow-panel);
@@ -249,20 +259,18 @@
   .actions :is(a,button):has(>span) { font-size: 12px; padding-inline: 7px; height: 30px; }
   .actions button[aria-controls] { margin: 0; }
   .bar, .filters { gap: 6px; }
-  .filters > div { min-width: 110px; }
-  .filters select { font-size: 12px; width: 82px; }
-  .filters label { padding-left: 6px; }
-  .filters label:last-child select { width: 96px; }
-  .filters label:last-child { flex: none; }
-  .filters label:first-of-type select { width: 61px; }
+  .filters {
+    --xiak-control-padding-inline: var(--xiak-spacing-narrow);
+    padding-inline: calc(var(--inset) + var(--xiak-table-edge) + 1px);
+  }
+  .filters > div { min-width: 0; max-width: none; }
+  .filters select { font-size: 12px; width: 100%; }
+  .filters label { flex: 1 0 64px; padding-left: 6px; }
+  .filters label:nth-of-type(2) { flex-basis: 94px; }
   .search { width: 156px; left: 12px; top: 12px; }
   .fit { bottom: 12px; left: 12px; }
   .zoom { bottom: 12px; right: 12px; }
   .table { font-size: 12px; table-layout: auto; }
-  .table :is(th,td) { max-width: 140px; }
-  .table th:first-child { min-width: 112px; }
-  .table th:last-child { min-width: 68px; }
-  .table th:not(:first-child,:last-child) { min-width: 92px; }
   .toast { top: 6px; width: max-content; }
 }
 @media (max-height:850px) {
@@ -289,4 +297,11 @@
   .actions button[aria-controls] { width: 26px; }
   .filters select { padding-right: 21px; }
   .filters label svg { right: 5px; }
+}
+
+/* Keep the editor title and actions on one row with longer translations. */
+@media (max-width: 460px) {
+  .actions:lang(en) :is(button,a):has(>span) { width: 32px; padding-inline: 0; }
+  .actions:lang(en) :is(button,a) > svg:has(+ span) { display: block; }
+  .actions:lang(en) :is(button,a) > span { display: none; }
 }

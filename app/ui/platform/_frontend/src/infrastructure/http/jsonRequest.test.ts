@@ -1,9 +1,40 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HttpProblem, requestJSON, requestPlatform } from "./jsonRequest";
+import { HttpProblem, requestJSON, requestPlatform, subscribePlatformInvalidation } from "./jsonRequest";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("requestJSON", () => {
+  it("invalidates on a command, an uncertain delivery or a denied read, without treating background reads as writes", async () => {
+    const clear = vi.fn();
+    const stop = subscribePlatformInvalidation(clear);
+    const fetcher = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const post = { method: "POST" };
+      await requestPlatform("/api/iam/v1/users");
+      await requestPlatform("/api/audit/v1/records:query", post);
+      await requestPlatform("/api/iam/v1/auth/notifications:watch", post);
+      await requestPlatform("/api/iam/v1/auth/sessions/current:touch", post);
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await requestPlatform("/api/audit/v1/records:query", post);
+      expect(clear).not.toHaveBeenCalled();
+      await requestPlatform("/api/iam/v1/groups", post);
+      expect(clear).toHaveBeenCalledTimes(1);
+      expect(clear.mock.calls[0]).toEqual([]);
+      fetcher.mockRejectedValueOnce(new Error("offline"));
+      await expect(requestPlatform("/api/iam/v1/groups/team", { method: "DELETE" })).rejects.toThrow("offline");
+      expect(clear).toHaveBeenCalledTimes(2);
+      for (const status of [401, 403]) {
+        fetcher.mockResolvedValueOnce(new Response(null, { status }));
+        await requestPlatform("/api/iam/v1/groups");
+      }
+      expect(clear).toHaveBeenCalledTimes(4);
+      stop();
+      await requestPlatform("/api/iam/v1/groups", post);
+      expect(clear).toHaveBeenCalledTimes(4);
+    } finally { stop(); vi.unstubAllGlobals(); }
+  });
+
   it.each(["s", "r"])("binds a browser %s reference to same-origin cookies without a bearer", async (kind) => {
     const reference = `mxb1.${kind}.${"a".repeat(64)}`;
     const fetcher = vi.fn().mockResolvedValue(new Response("{}"));

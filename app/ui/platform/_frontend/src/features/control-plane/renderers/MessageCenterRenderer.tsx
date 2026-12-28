@@ -15,7 +15,7 @@ export function MessageCenterRenderer({ scene }: { scene: Extract<ConsoleContent
   const [visit, setVisit] = useState(0);
   const unread = scene.messages.filter((message) => !readIds.includes(message.id)).length;
   if (!scene.preview) return <EmptyState icon={<Bell />} title={t("unavailable")} description={t("unavailableHint")} />;
-  return <Card>
+  return <Card variant="plain">
     <ContentPage.Heading title={t("title")} actions={<Button asChild size="small" variant="ghost"><ConsoleLink href="/console/messages/?read=unread" onAccepted={() => setVisit((current) => current + 1)}>{t("count", { count: unread })}</ConsoleLink></Button>} />
     <MessageInbox key={visit} messages={scene.messages} />
   </Card>;

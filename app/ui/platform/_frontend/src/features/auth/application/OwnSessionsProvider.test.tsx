@@ -91,6 +91,26 @@ afterEach(() => {
 });
 
 describe("OwnSessionsProvider", () => {
+  it("keeps the shell mounted on first restore and discards its state on another login", async () => {
+    const source = repository();
+    source.restoreSession = async () => ({
+      credential: "restored-browser-session", loginName: "alex@acme", mustChangePassword: false,
+      session: { id: "session-caller-1", organizationId: "account-acme", principalId: "user-alex", status: "ACTIVE",
+        issuedAt: "2026-09-17T10:00:00Z", expiresAt: "2099-09-17T10:00:00Z" }
+    });
+    const page = render(<SessionProvider repository={source}><Probe /></SessionProvider>, { reactStrictMode: true });
+    const shell = page.getByLabelText("phase");
+    expect(shell.textContent).toBe("restoring");
+    await waitFor(() => expect(shell.textContent).toBe("authenticated"));
+    expect(page.getByLabelText("phase")).toBe(shell);
+    fireEvent.click(page.getByText("load"));
+    await waitFor(() => expect(page.getByLabelText("count").textContent).toBe("2"));
+    fireEvent.click(page.getByText("login"));
+    await waitFor(() => expect(page.getByLabelText("phase")).not.toBe(shell));
+    expect(page.getByLabelText("count").textContent).toBe("0");
+  });
+
+
   it("retains and reuses the exact command after an unknown outcome", async () => {
     const requests: string[] = [];
     const revoke = vi.fn(async (_credential: string, targetSessionId: string, requestId: string) => {

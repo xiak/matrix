@@ -53,6 +53,25 @@ describe("TableToolbar collection search", () => {
     expect(screen.getByRole("status").textContent).toBe("all/all/");
   });
 
+  it("closes filters from the clear action while retaining the selected condition and keyword", async () => {
+    const user = userEvent.setup();
+    render(<Collection />);
+    const filter = screen.getByRole("button", { name: "Filters" });
+    expect(filter.hasAttribute("aria-controls")).toBe(false);
+    await user.type(screen.getByRole("searchbox"), "lin");
+    await user.click(filter);
+    expect(filter.getAttribute("aria-controls")).toBe(screen.getByRole("group", { name: "Filters" }).id);
+    await user.click(screen.getByRole("combobox", { name: "State" }));
+    await user.click(screen.getByRole("option", { name: "Active" }));
+    screen.getByRole("button", { name: "Clear filters" }).focus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: "Filters" })).toBeNull();
+    expect(document.activeElement).toBe(filter);
+    expect(filter.hasAttribute("aria-controls")).toBe(false);
+    expect(screen.getByRole("status").textContent).toBe("active/all/lin");
+    expect(screen.getByRole("button", { name: "Remove State: Active" })).toBeTruthy();
+  });
+
   it("uses Escape for the nested select first, then closes filters and restores trigger focus", async () => {
     const user = userEvent.setup();
     render(<Collection />);

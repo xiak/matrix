@@ -1,8 +1,9 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { CircleAlert } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Card, Checkbox, Dialog, Typography } from "@ui/xiak";
+import { Alert, Button, Checkbox, Dialog, EmptyState } from "@ui/xiak";
 import { isChunkLoadFailure, reloadDocumentOnce } from "@/infrastructure/runtime/applicationLoadRecovery";
 import styles from "./ApplicationLoadRecovery.module.css";
 
@@ -70,10 +71,7 @@ export function ApplicationRouteError({ error, reset }: { error: Error; reset():
   const chunk = isChunkLoadFailure(error, typeof window === "undefined" ? "https://matrix.invalid" : window.location.origin);
   useEffect(() => { if (chunk) report?.(error); }, [chunk, error, report]);
   if (chunk && report) return null;
-  return <main className={styles.fallback}>
-    <Card><Card.Header><Typography.Title as="h1">{t("errorTitle")}</Typography.Title></Card.Header>
-      <Card.Body><p>{t("errorHint")}</p><p>{t("unknown")}</p></Card.Body>
-      <Card.Footer><Button onClick={reset} variant="secondary">{t("reset")}</Button></Card.Footer>
-    </Card>
-  </main>;
+  return <EmptyState page="document" icon={<CircleAlert aria-hidden="true" />} title={t("errorTitle")}
+    description={<>{t("errorHint")}<span className={styles.caution}>{t("unknown")}</span></>}
+    action={<Button onClick={reset}>{t("reset")}</Button>} />;
 }

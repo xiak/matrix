@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { KeyRound, RefreshCcw, ShieldCheck } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, FormField, HelpDisclosure, Input, LoadingNotice, PasswordInput, Select, Typography } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, FormField, HelpDisclosure, Input, PasswordInput, Select, Typography } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { AccountSecuritySettingsReviewRejected, type AccountSecuritySettingsClient, type AccountSecuritySettingsLoad } from "../application/AccountAccessProvider";
 import { usePersonalSecurity } from "../application/PersonalSecurityProvider";
@@ -259,7 +259,7 @@ function AccountSecuritySettingsWorkspace({ client }: { client: AccountSecurityS
         {flowErrorMessage ? <Alert status="danger">{flowErrorMessage}</Alert> : null}
         <dl className={accessStyles.networkFacts}>
           <div><dt>{network("live.requestId")}</dt><dd><code>{mutation.requestId}</code></dd></div>
-          <div><dt>{network("live.stateLabel")}</dt><dd>{busy ? <LoadingNotice label={security("working")} /> : network(`live.states.${mutation.state}`)}</dd></div>
+          <div><dt>{network("live.stateLabel")}</dt><dd role="status">{busy ? security("working") : network(`live.states.${mutation.state}`)}</dd></div>
           {expiresAt ? <div><dt>{network("live.expiresAt")}</dt><dd><time dateTime={expiresAt}>{format.dateTime(new Date(expiresAt), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time></dd></div> : null}
         </dl>
         <Alert>{security("intentOnly")}</Alert>
@@ -303,22 +303,27 @@ function AccountSecuritySettingsWorkspace({ client }: { client: AccountSecurityS
 
   return <section ref={workspace} aria-labelledby="live-account-security" className={styles.section}>
     <div className={styles.sectionHeading}>
-      <div><p>{t("accountEyebrow")}</p><h2 id="live-account-security" tabIndex={-1}>{t("liveAccountTitle")}</h2><span>{t("liveAccountHint")}</span></div>
-      <Badge status="success">LIVE</Badge>
+      <div>
+        <div className={styles.headingLine}>
+          <h2 id="live-account-security" tabIndex={-1}>{t("liveAccountTitle")}</h2>
+          <Badge status="success">LIVE</Badge>
+        </div>
+        <span>{t("liveAccountHint")}</span>
+      </div>
     </div>
-    <Card>
+    <Card variant="plain">
       <Card.Header><div className={styles.cardTitle}><span><ShieldCheck aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{security("controlTitle")}</Typography.Title><Typography.Text tone="muted">{security("fullReplacement")}</Typography.Text></div></div></Card.Header>
       <Card.Body className={styles.policyForm} aria-busy={result.status === "loading" || refreshing}>
         {!client ? <Alert status="warning">{t("accountReadUnavailable")}</Alert> : null}
-        {client && result.status === "loading" ? <LoadingNotice label={t("accountReadLoading")} /> : null}
+        {client && result.status === "loading" ? <Card.Loading label={t("accountReadLoading")} rows={3} /> : null}
         {refreshing ? <Typography.Text role="status" tone="muted">{t("accountReadRefreshing")}</Typography.Text> : null}
         {currentSettings ? <>
-          <dl className={styles.facts}>
+          <Card.Facts layout="summary">
             <div><dt>{t("accountScope")}</dt><dd>{t("accountScopeValue")}</dd></div>
             <div><dt>{t("accountTarget")}</dt><dd><code>{currentSettings.accountId}</code></dd></div>
             <div><dt>{t("accountReadVersion")}</dt><dd>{currentSettings.resourceVersion}</dd></div>
             <div><dt>{t("accountReadUpdated")}</dt><dd><time dateTime={currentSettings.updatedAt}>{format.dateTime(new Date(currentSettings.updatedAt), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</time></dd></div>
-          </dl>
+          </Card.Facts>
           {stage === "summary" && !mutation ? <>
             <AccountSecurityRulesValues value={currentSettings} />
             <HelpDisclosure label={t("accountRulesHelp")}>

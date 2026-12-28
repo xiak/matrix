@@ -3,12 +3,12 @@ import type { ElasticsearchReference } from "./resources";
 // One UI registration supplies static routes, discovery and product presentation.
 export const managedServiceProducts = [
   { id: "postgresql", offeringId: "postgresql-18", category: "databases", group: "relational", icon: "paas", glyph: "database" },
-  { id: "mysql", offeringId: "mysql-8.4", category: "databases", group: "relational", icon: "paas", glyph: "database" },
+  { id: "mysql", offeringId: "mysql-8.4", category: "databases", group: "relational", icon: "paas", glyph: "table" },
   { id: "elasticsearch", offeringId: "elasticsearch-8.19", category: "analytics", group: "searchAnalytics", icon: "observability", glyph: "search" },
   { id: "rabbitmq", offeringId: "rabbitmq-4.1", category: "middleware", group: "messageQueue", icon: "paas", glyph: "messages" },
   { id: "logstash", offeringId: "logstash-8.19", category: "analytics", group: "logData", icon: "observability", glyph: "logs" },
-  { id: "kibana", offeringId: "kibana-8.19", connectionHint: "kibanaLoginHint", category: "analytics", group: "searchAnalytics", icon: "observability", glyph: "search" },
-  { id: "redis", offeringId: "redis-8.2", connectionHint: "redisConnectionHint", category: "databases", group: "cache", icon: "paas", glyph: "database" },
+  { id: "kibana", offeringId: "kibana-8.19", connectionHint: "kibanaLoginHint", category: "analytics", group: "searchAnalytics", icon: "observability", glyph: "chart" },
+  { id: "redis", offeringId: "redis-8.2", connectionHint: "redisConnectionHint", category: "databases", group: "cache", icon: "paas", glyph: "cache" },
   { id: "keycloak", offeringId: "keycloak-26.8", connectionHint: "keycloakLoginHint", category: "security", group: "identity", icon: "security", glyph: "identity" }
 ] as const;
 

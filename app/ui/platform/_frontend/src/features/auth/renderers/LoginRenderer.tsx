@@ -1,9 +1,10 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { ChartNoAxesCombined, Fingerprint, History, GitBranch, Layers3, Users, ShieldCheck } from "lucide-react";
-import { Alert, App, Brand, Button } from "@ui/xiak";
+import { Alert, App, Brand, Button, FullPageLoader } from "@ui/xiak";
 import { AppearanceControls } from "@/preferences/AppearanceControls";
 import { uxPreviewEnabled } from "@/infrastructure/runtime/uxPreviewMode";
 import { useSession } from "../application/SessionProvider";
@@ -16,12 +17,22 @@ import { PreviewMandatoryEnrollment } from "./PreviewMandatoryEnrollment";
 import { FirstEnrollmentForm } from "./FirstEnrollmentForm";
 import styles from "./LoginRenderer.module.css";
 
+export function SessionRestoreRetry() {
+  const session = useSession();
+  const t = useTranslations("Auth");
+  return <div className={styles.sessionRetry}>
+    <Alert status="warning" role="alert">{t("restoreSessionUnavailable")}</Alert>
+    <Button onClick={() => void session.restoreSession()}>{t("retrySessionRestore")}</Button>
+  </div>;
+}
+
 export function LoginRenderer({ returnTo = "/console/" }: { returnTo?: string }) {
   const [previewEnrollmentOpen, setPreviewEnrollmentOpen] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
+  const redirectedRevision = useRef<number | null>(null);
   const session = useSession();
+  const router = useRouter();
   const t = useTranslations("Auth");
-  const firstLogin = Boolean(session.current && session.phase !== "authenticated");
   const challenged = session.phase === "challenge-required" || session.phase === "verifying-challenge"
     || session.phase === "challenge-password-required" || session.phase === "changing-challenge-password"
     || session.phase === "challenge-password-outcome-unknown"
@@ -33,6 +44,19 @@ export function LoginRenderer({ returnTo = "/console/" }: { returnTo?: string })
     // not inherit the scrolled position of the shorter sign-in card.
     if (previewEnrollmentOpen || challengeId) pageRef.current?.parentElement?.scrollTo?.(0, 0);
   }, [challengeId, previewEnrollmentOpen]);
+  // Protected routes replace this boundary in place. Only the standalone
+  // sign-in page stays mounted after a successful login or cookie restore.
+  useEffect(() => {
+    if (session.phase !== "authenticated" || redirectedRevision.current === session.sessionRevision) return;
+    redirectedRevision.current = session.sessionRevision;
+    router.replace(returnTo, { scroll: false });
+  }, [session.phase, session.sessionRevision, router, returnTo]);
+
+  if (session.phase === "restoring" || session.phase === "authenticated") {
+    return <FullPageLoader label={t("restoringSession")} />;
+  }
+  if (session.phase === "restoration-failed") return <main className={styles.sessionBoundary}><SessionRestoreRetry /></main>;
+
   return <App.Frame><App.Background /><App.Layers><App.Layer>
     <div className={styles.page} ref={pageRef}>
       <header className={styles.header}>
@@ -61,18 +85,13 @@ export function LoginRenderer({ returnTo = "/console/" }: { returnTo?: string })
           {session.signInNotice?.kind === "SECURITY_SETTINGS_UPDATED" ? <div className={styles.signInNotice}>
             <Alert status="info" role="status"><strong>{t("securitySettingsSignInTitle")}</strong><p>{t("securitySettingsSignInHint")}</p><p>{t("originalRequestId")} <code>{session.signInNotice.requestId}</code></p></Alert>
           </div> : null}
-          {session.phase === "restoring" ? <p role="status">{t("restoringSession")}</p>
-            : session.phase === "restoration-failed" ? <>
-              <Alert status="warning">{t("restoreSessionUnavailable")}</Alert>
-              <Button onClick={() => void session.restoreSession()}>{t("retrySessionRestore")}</Button>
-            </>
-            : uxPreviewEnabled && previewEnrollmentOpen && session.phase === "anonymous"
+          {uxPreviewEnabled && previewEnrollmentOpen && session.phase === "anonymous"
             ? <PreviewMandatoryEnrollment onClose={() => setPreviewEnrollmentOpen(false)} />
             : session.phase === "recovery-codes-required" ? <EnrollmentRecoveryCodes />
             : recovering ? <AuthenticatorRecoveryForm />
             : session.phase === "enrollment-required" ? <FirstEnrollmentForm />
-            : challenged ? <AuthenticationChallengeForm returnTo={returnTo} />
-            : firstLogin ? <PasswordChangeForm returnTo={returnTo} />
+            : challenged ? <AuthenticationChallengeForm />
+            : session.current ? <PasswordChangeForm />
               : <AccountLoginForm returnTo={returnTo} onPreviewEnrollment={() => setPreviewEnrollmentOpen(true)} />}
           {uxPreviewEnabled ? <p className={styles.securityNote}><ShieldCheck aria-hidden="true" /><span>{t("previewSecurity")}</span></p> : null}
         </section>

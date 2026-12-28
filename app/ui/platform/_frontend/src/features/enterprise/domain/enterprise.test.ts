@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { departmentTree, matchingDepartments, subtree, validId, validLimit, validLogin, validName, validPassword } from "./enterprise";
+import { departmentTree, matchingDepartments, subtree, validId, validLimit, validLogin, validName } from "./enterprise";
 
 describe("enterprise directory invariants", () => {
   const engineering = { id: "dev", parentId: null, displayName: "研发" };
@@ -45,8 +45,5 @@ describe("enterprise directory invariants", () => {
     expect(validLogin("emma")).toBe(true);
     expect(validLogin("emma@acme")).toBe(false);
     expect(validName("企".repeat(43))).toBe(false);
-    expect(validPassword("🔑".repeat(14))).toBe(false);
-    expect(validPassword("🔑".repeat(15))).toBe(true);
-    expect(validPassword("a".repeat(16) + "\n")).toBe(false);
   });
 });

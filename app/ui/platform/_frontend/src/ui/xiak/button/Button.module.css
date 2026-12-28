@@ -10,7 +10,7 @@
   border: var(--xiak-border-transparent);
   border-radius: var(--xiak-radius-control);
   font: inherit;
-  font-weight: var(--xiak-font-weight-regular);
+  font-weight: var(--xiak-font-weight-semibold);
   line-height: var(--xiak-line-height-control);
   text-align: center;
   cursor: pointer;
@@ -23,14 +23,16 @@
 }
 
 .button:focus-visible {
-  outline: 0.125rem solid var(--xiak-color-border-focus);
+  outline: 0.125rem solid var(--xiak-color-button-focus);
   outline-offset: 0.125rem;
 }
 
-.button:disabled:not([data-loading]) {
-  border-color: var(--xiak-color-border-subtle);
-  background: var(--xiak-color-bg-control-hover);
-  color: var(--xiak-color-text-disabled);
+/* A page can present an authorized operation while it binds its handler.
+   Keep the glyph and colors stable without making the control interactive. */
+.button[data-preparing] { cursor: default; }
+.button:disabled:not([data-loading], [data-preparing]) {
+  background: var(--xiak-color-button-disabled);
+  color: var(--xiak-color-button-disabled-label);
   cursor: not-allowed;
 }
 
@@ -60,39 +62,35 @@
 }
 
 .primary {
-  border-color: var(--xiak-color-accent-primary);
-  background: var(--xiak-color-accent-primary);
-  color: var(--xiak-color-text-on-accent);
+  background: var(--xiak-color-button-primary);
+  color: var(--xiak-color-button-primary-label);
 }
-
-.primary:hover:not(:disabled) {
-  border-color: var(--xiak-color-accent-hover);
-  background: var(--xiak-color-accent-hover);
-}
-.primary:active:not(:disabled) {
-  border-color: var(--xiak-color-accent-pressed);
-  background: var(--xiak-color-accent-pressed);
-}
+.primary:hover:not(:disabled) { background: var(--xiak-color-button-primary-hover); }
+.primary:active:not(:disabled) { background: var(--xiak-color-button-primary-pressed); }
 
 .secondary {
-  border-color: var(--xiak-color-border-subtle);
-  background: var(--xiak-color-bg-control);
-  color: var(--xiak-color-text-base);
+  background: var(--xiak-color-button-secondary);
+  color: var(--xiak-color-button-secondary-label);
 }
-
 .secondary:hover:not(:disabled) {
-  background: var(--xiak-color-bg-control-hover);
+  background: var(--xiak-color-button-secondary-hover);
   color: var(--xiak-color-text-strong);
 }
 
 .ghost {
   background: transparent;
-  color: var(--xiak-color-text-muted);
+  color: var(--xiak-color-button-ghost);
 }
 .ghost:hover:not(:disabled) { background: var(--xiak-color-bg-item-hover); color: var(--xiak-color-text-strong); }
+.ghost[aria-pressed="true"]:not(:disabled) {
+  background: var(--xiak-color-bg-item-selected);
+  color: var(--xiak-color-accent-text);
+  border-color: currentColor;
+}
+.ghost[aria-pressed="true"]:hover:not(:disabled) { color: var(--xiak-color-text-strong); }
 .ghost:disabled:not([data-loading]) { border-color: transparent; background: transparent; }
 .secondary:active:not(:disabled), .ghost:active:not(:disabled) {
-  background: var(--xiak-color-bg-control-pressed);
+  background: var(--xiak-color-button-secondary-pressed);
   color: var(--xiak-color-text-strong);
 }
 
@@ -120,8 +118,19 @@
 
 /* Loading replaces the action glyph without losing the accessible name. */
 .button[data-loading] { cursor: progress; }
-.button[data-loading] > svg:not(:first-child) { display: none; }
-.button[data-loading].ghost { background: var(--xiak-color-bg-item-hover); }
+.button[data-loading="true"] > svg:not(:first-child) { display: none; }
+.button[data-loading="true"].ghost { background: var(--xiak-color-bg-item-hover); }
+/* A refresh keeps its own glyph, hit target and resting background. */
+@media (prefers-reduced-motion: no-preference) {
+  .button[data-loading="rotate"] > svg:first-child {
+    transform-origin: center;
+    animation: rotateIcon var(--xiak-motion-spin) linear infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .button[data-loading="rotate"] { color: var(--xiak-color-accent-text); }
+}
+@keyframes rotateIcon { to { transform: rotate(1turn); } }
 .button[aria-expanded="true"]:is(.ghost, .secondary):enabled {
   background: var(--xiak-color-accent-haze);
   color: var(--xiak-color-accent-text);

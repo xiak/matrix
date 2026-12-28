@@ -28,6 +28,7 @@ describe("LogServiceRenderer", () => {
     await user.type(screen.getByRole("searchbox"), " missing");
     expect(screen.getByText("没有匹配的日志")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "重置查询" }));
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
     expect(screen.getByRole("status").textContent).toBe("6 条日志");
   });
 
@@ -44,6 +45,15 @@ describe("LogServiceRenderer", () => {
     expect(screen.getByRole("table", { name: "采集配置" }).getAttribute("data-mobile-layout")).toBe("stack");
     expect(screen.getByText("/var/log/syslog")).toBeTruthy();
     expect(screen.getByText("已暂停")).toBeTruthy();
+  });
+
+  it("distinguishes an empty region from a text query with no results", () => {
+    render(<LocaleProvider><LogServiceRenderer regionId="unlisted-region" scene={{ kind: "logs", view: "search", data }} /></LocaleProvider>);
+    expect(screen.getByText("当前区域暂无日志主题")).toBeTruthy();
+    expect(screen.getByRole("searchbox")).toBeTruthy();
+    expect(screen.getByText("时间（UTC）")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重置查询" })).toBeNull();
+    expect(screen.queryByText("日志服务尚未接入")).toBeNull();
   });
 
   it("never presents preview log data as a connected live service", () => {

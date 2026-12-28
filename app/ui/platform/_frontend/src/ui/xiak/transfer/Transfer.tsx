@@ -109,7 +109,7 @@ export function Transfer({ options, selected, onSelect, onClear, labels, filter,
             <TableSelectionCell header label={allChecked ? labels.clearPage : labels.selectPage} checked={someChecked ? "mixed" : allChecked}
               aria-describedby={exceedsLimit ? id + "-limit" : undefined} disabled={!selectable.length || exceedsLimit} onChange={selectPage} />
             <th scope="col">{review ? labels.selectedName : labels.option ?? labels.available}</th>
-            {annotation ? <th scope="col" className={styles.annotationCell}>{annotation}</th> : null}
+            {annotation ? <th scope="col" data-fold-at="compact" className={styles.annotationCell}>{annotation}</th> : null}
           </tr></thead>
           <tbody>{visible.map((item, index) => {
             const checked = selectedIds.has(item.id);
@@ -122,11 +122,11 @@ export function Transfer({ options, selected, onSelect, onClear, labels, filter,
               }} />
               <td><label className={styles.optionCopy} htmlFor={inputId} data-disabled={disabled || undefined}>
                 {item.icon}<span className={styles.rowText}>
-                  <span className={styles.optionTitle} title={item.label}>{item.label}{annotation ? <span className={styles.mobileAnnotation}>{item.annotation ?? "—"}</span> : item.annotation}</span>
+                  <span className={styles.optionTitle} title={item.label}>{item.label}{annotation ? <Table.Compact><span className={styles.mobileAnnotation}>{item.annotation ?? "—"}</span></Table.Compact> : item.annotation}</span>
                   {item.description ? <span className={styles.description} title={item.description}>{item.description}</span> : null}
                 </span>
               </label></td>
-              {annotation ? <td className={styles.annotationCell}>{item.annotation ?? "—"}</td> : null}
+              {annotation ? <td data-fold-at="compact" className={styles.annotationCell}>{item.annotation ?? "—"}</td> : null}
             </tr>;
           })}{!matches.length ? <tr><td className={styles.noResults} colSpan={annotation ? 3 : 2}><span role="status">
             {items.length ? labels.noResults : review ? labels.empty : labels.noOptions ?? labels.noResults}

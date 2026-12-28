@@ -1,14 +1,18 @@
 "use client";
 
-import { Fragment, Suspense, useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, Suspense, memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useMessages, useTranslations, type Messages } from "next-intl";
 import { ChevronRight, LayoutDashboard, Menu, Settings2, Star, X, type LucideIcon } from "lucide-react";
-import { App, Button, ContentPage, Layout, Progress, Sider } from "@ui/xiak";
-import { accountSettingsSection, accountSettingsSections, defaultAccountSettingsSection, type AccountSettingsSection } from "@/features/auth/domain/accounts";
+import { App, Button, ContentLoader, ContentPage, Drawer, Layout, Sider, Skeleton } from "@ui/xiak";
+import { accountAccessViews, accountSettingsSection, accountSettingsSections, defaultAccountSettingsSection, type AccountSettingsSection } from "@/features/auth/domain/accounts";
+import { accountAccessTitle } from "@/features/auth/renderers/AccountAccessRenderer";
+import { localeMessages, localeStorageKey } from "@/i18n/LocaleProvider";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import type { ControlPlaneRouteSelection } from "../domain/selection";
-import { ConsoleLink as Link, useConsoleNavigation } from "../routes/ConsoleNavigation";
+import { ConsoleLink as Link, ConsoleNavigationProvider, useConsoleNavigation } from "../routes/ConsoleNavigation";
+import { parseControlPlanePathname } from "../routes/parseControlPlaneRoute";
+import { ConsoleHeaderHost, PendingConsoleHeader, usePersistentHeader } from "./ConsoleHeaderBar";
 import styles from "./ConsoleShellRenderer.module.css";
 
 export type FrameLink = {
@@ -33,18 +37,15 @@ export function ShellFrame({ children }: { children: React.ReactNode }) {
   );
 }
 
-// Header state must not invalidate the service page, its forms or sidebars.
-// Only these overlay boundaries subscribe to the header's open/closed state.
-function HeaderBackdrop() {
-  const t = useTranslations("Console");
-  const panel = useConsoleUiStore((state) => state.headerPanel);
-  const setPanel = useConsoleUiStore((state) => state.setHeaderPanel);
-  if (!panel || panel === "products") return null;
-  return <button tabIndex={-1} aria-label={t("closeOverlay")} className={styles.globalBackdrop} onClick={() => setPanel(null)} type="button" />;
+export function PersistentConsoleFrame({ children }: { children: ReactNode }) {
+  return <ShellFrame><App><App.Base className={styles.host}>
+    <ConsoleHeaderHost>{children}</ConsoleHeaderHost>
+  </App.Base></App></ShellFrame>;
 }
 
+// Only the full-page catalog owns the workspace. Compact menus are non-modal.
 function ServiceLayout({ children }: { children: React.ReactNode }) {
-  const catalogOpen = useConsoleUiStore((state) => state.headerPanel === "products");
+  const catalogOpen = useConsoleUiStore((state) => state.headerPanel === "catalog");
   return <Layout inert={catalogOpen}>{children}</Layout>;
 }
 
@@ -54,14 +55,14 @@ const settingsSectionMessages = {
   "account-security": "settingsAccountSecurity"
 } as const satisfies Record<AccountSettingsSection, "settingsSignIn" | "settingsPersonalSecurity" | "settingsAccountSecurity">;
 
-function SettingsNavigationFallback({ item, onAccepted }: { item: FrameLink; onAccepted(): void }) {
+function SettingsNavigationFallback({ item, onAccepted, compact }: { item: FrameLink; onAccepted(): void; compact: boolean }) {
   const navigationText = useTranslations("ServiceNavigation");
-  return <Link aria-current={item.selected ? "page" : undefined} aria-description={navigationText("items.settings.hint")} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={`/console/access/settings/?section=${defaultAccountSettingsSection}`} onAccepted={onAccepted} title={navigationText("items.settings.hint")}>
+  return <Link aria-current={item.selected ? "page" : undefined} aria-description={navigationText("items.settings.hint")} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={`/console/access/settings/?section=${defaultAccountSettingsSection}`} onAccepted={onAccepted} title={compact ? undefined : navigationText("items.settings.hint")}>
     <span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{navigationText("items.settings.label")}</span>
   </Link>;
 }
 
-function SettingsNavigationBranch({ item, onAccepted, pendingHref }: { item: FrameLink; onAccepted(): void; pendingHref: string | null }) {
+function SettingsNavigationBranch({ item, onAccepted, pendingHref, compact }: { item: FrameLink; onAccepted(): void; pendingHref: string | null; compact: boolean }) {
   const query = useSearchParams();
   const navigationText = useTranslations("ServiceNavigation");
   const accountText = useTranslations("AccountAccess");
@@ -70,18 +71,32 @@ function SettingsNavigationBranch({ item, onAccepted, pendingHref }: { item: Fra
     ? pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams.get("section") : query.get("section")
     : null;
   const selectedSection = accountSettingsSection(requested);
+  const label = navigationText("items.settings.label");
+  const icon = <><span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{label}</span></>;
+  const links = (item.settings ?? accountSettingsSections).map(section => {
+    const active = item.selected && selectedSection === section;
+    const text = accountText(settingsSectionMessages[section]);
+    return <Link aria-current={active ? "page" : undefined} className={styles.settingsChild} data-selected={active ? "true" : undefined}
+      href={`/console/access/settings/?section=${section}`} key={section} onAccepted={onAccepted} title={text}>{text}</Link>;
+  });
+  const buttonClass = styles.contextItem + " " + styles.contextItemButton;
+  if (compact) return <Sider.Flyout label={label} trigger={
+    <button className={buttonClass} data-selected={item.selected || undefined} type="button">{icon}</button>
+  }>{links}</Sider.Flyout>;
   return <div className={styles.settingsBranch} data-active={item.selected ? "true" : undefined}>
-    <button aria-controls="iam-settings-navigation" aria-expanded={expanded} className={`${styles.contextItem} ${styles.contextItemButton}`} data-branch-active={item.selected ? "true" : undefined} onClick={() => setExpanded((current) => !current)} title={navigationText("items.settings.hint")} type="button">
-      <span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{navigationText("items.settings.label")}</span><ChevronRight aria-hidden="true" className={styles.settingsChevron} />
+    <button aria-controls="iam-settings-navigation" aria-expanded={expanded} className={buttonClass} data-branch-active={item.selected ? "true" : undefined} onClick={() => setExpanded(current => !current)} title={navigationText("items.settings.hint")} type="button">
+      {icon}<ChevronRight aria-hidden="true" className={styles.settingsChevron} />
     </button>
-    {expanded ? <nav aria-label={accountText("settingsNavigation")} className={styles.settingsChildren} id="iam-settings-navigation">
-      {(item.settings ?? accountSettingsSections).map((section) => {
-        const active = item.selected && selectedSection === section;
-        const label = accountText(settingsSectionMessages[section]);
-        return <Link aria-current={active ? "page" : undefined} className={styles.settingsChild} data-selected={active ? "true" : undefined} href={`/console/access/settings/?section=${section}`} key={section} onAccepted={onAccepted} title={label}>{label}</Link>;
-      })}
-    </nav> : null}
+    {expanded ? <nav aria-label={accountText("settingsNavigation")} className={styles.settingsChildren} id="iam-settings-navigation">{links}</nav> : null}
   </div>;
+}
+
+const workflowParents = { "create-user": "users", "create-group": "groups", "create-policy": "policies", "policy-language": "policies", "create-role": "roles" } as const;
+
+function accessParent({ section, view }: ControlPlaneRouteSelection, detail: boolean) {
+  if (section !== "access" || !view) return null;
+  if (view in workflowParents) return workflowParents[view as keyof typeof workflowParents];
+  return detail && ["users", "groups", "policies", "roles", "tenants"].includes(view) ? view : null;
 }
 
 // Route-level identity is known before feature data or heading contributions
@@ -91,44 +106,151 @@ function ConsolePageHeader({ selection, pendingHref, title, ...props }: Omit<Com
   const { navigate } = useConsoleNavigation();
   const navigationText = useTranslations("ServiceNavigation");
   const w = useTranslations("IamWorkspace");
-  const workflowParents = { "create-user": "users", "create-group": "groups", "create-policy": "policies", "policy-language": "policies", "create-role": "roles" } as const;
-  const view = selection.view;
-  const id = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams.get("id") : query.get("id");
-  const parent = selection.section !== "access" || !view ? null : view in workflowParents ? workflowParents[view as keyof typeof workflowParents] : id && ["users", "groups", "policies", "roles"].includes(view) ? view : null;
+  const scope = useTranslations("ConsoleScope");
+  const params = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams : query;
+  const parent = accessParent(selection, Boolean(params.get("id")) || selection.view === "tenants" && params.get("action") === "create");
+  if (selection.section === "overview" && params.get("view") === "organization" && !params.get("service")) {
+    return <ContentPage.Header {...props} title={title} back={{ label: scope("enterpriseHome"), disabled: Boolean(pendingHref), onClick: () => navigate("/console/") }} />;
+  }
   return <ContentPage.Header {...props} title={title} back={parent ? { label: w("back"), parentLabel: navigationText(`items.${parent}.label`), disabled: Boolean(pendingHref), onClick: () => navigate(`/console/access/${parent}/`) } : undefined} />;
 }
 
+const collapsePreference = "matrix.navigation.collapsed";
 
-const focusableControlSelector = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  '[tabindex="0"]:not([role="separator"])'
-].join(",");
-
-export function loopOverlayFocus(
-  event: ReactKeyboardEvent<HTMLElement>,
-  container: HTMLElement | null
-) {
-  if (event.key !== "Tab" || !container) return;
-  const controls = Array.from(
-    container.querySelectorAll<HTMLElement>(focusableControlSelector)
-  ).filter((control) => control.getAttribute("aria-hidden") !== "true");
-  const first = controls[0];
-  const last = controls[controls.length - 1];
-  if (!first || !last) return;
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first.focus();
-  }
+function readCollapsePreference() {
+  try { return sessionStorage.getItem(collapsePreference) === "1"; } catch { return false; }
 }
 
-export type RenderConsolePage = (content: ReactNode, railOnly?: boolean) => ReactNode;
+// The static export has one /console/index.html for all query views. Resolve
+// its layout before the first paint, without waiting for a Next.js bundle.
+// Only known public labels are populated. No identity or permissions
+// are persisted, and query values are never copied into the document.
+const prepareStaticFrame = `(()=>{
+  const s=document.currentScript, f=s?.closest("[data-prerender]");
+  if(!f)return;
+  const q=new URLSearchParams(location.search);
+  let english=false;
+  try{english=localStorage.getItem("${localeStorageKey}")==="en"}catch{}
+  const d=JSON.parse(english?s.dataset.en:s.dataset.zh);
+  if(english){
+    document.documentElement.lang="en";
+    const h=f.closest("[data-popover-root]")||f;
+    const label=h.querySelector("[data-header-label]"), lang=h.querySelector("[data-header-language]");
+    if(label)label.textContent=d.products;
+    const notifications=h.querySelector("[data-notification-label]");
+    if(notifications)notifications.textContent=d.notifications;
+    if(lang)lang.textContent="English";
+  }
+  const view=d.overview&&!q.get("service")?q.get("view"):null;
+  const org=view==="organization", company=view==="enterprises", detail=!!q.get("id");
+  const create=q.get("action")==="create", add=company&&detail&&q.get("action")==="add";
+  if(org){f.removeAttribute("data-single");f.dataset.railOnly="true"}
+  if(org||company)f.dataset.continuous="true";
+  if(org||company&&(detail||create)||!d.overview&&(detail||d.createTenant&&create))f.dataset.showBack="true";
+  const title=org?d.organization:company?(add?d.add:detail?d.details:create?d.open:d.companies)
+    :view==="status"?d.status:view==="grants"?d.grants:d.createTenant&&create?d.createTenant:d.title;
+  const heading=f.querySelector("h1"), parent=f.querySelector("[data-page-parent]");
+  if(heading&&title){heading.textContent=title;heading.title=title}
+  if(parent&&d.parent)parent.textContent=add?d.details:d.parent;
+  try{if(f.hasAttribute("data-single")&&sessionStorage.getItem("${collapsePreference}")==="1")f.dataset.collapsed="true"}catch{}
+})()`;
+
+type PendingFrameProps = {
+  selection: ControlPlaneRouteSelection;
+  query?: Pick<URLSearchParams, "get">;
+  label: string;
+  preview?: boolean;
+  header?: ReactNode;
+  children?: ReactNode;
+};
+
+function routeLabels(selection: ControlPlaneRouteSelection, messages: Messages, preview?: boolean) {
+  const { section, view, product } = selection;
+  const { ConsoleScope: scope, Enterprise: enterprise, ServiceNavigation: navigation } = messages;
+  const products = messages.ServiceDirectory.title;
+  if (section === "overview" && !preview) return {
+    products, overview: true, title: "", parent: enterprise.list,
+    organization: scope.organization, companies: scope.companies, status: scope.statusPage, grants: scope.grants,
+    open: enterprise.open, details: enterprise.details, add: enterprise.addTenant
+  };
+  if (section === "access") {
+    const parent = accessParent(selection, true);
+    return {
+      products, title: accountAccessTitle(accountAccessViews.find(id => id === view) ?? "overview", messages),
+      parent: parent && navigation.items[parent].label,
+      createTenant: view === "tenants" ? messages.AccountAccess.openTenant : undefined
+    };
+  }
+  const productKey = section === "installations" ? "product-instances" : section === "quotas" ? "product-quotas"
+    : view === "specifications" ? "specifications" : "product-overview";
+  // Audit scope and home depend on the verified actor.
+  return { products, title: section === "audit" || section === "overview" ? "" : navigation.items[product ? productKey : view ?? section].label };
+}
+
+export function PendingConsoleFrame({ selection, query, label, preview, header, children }: PendingFrameProps) {
+  const messages = useMessages();
+  const persistent = usePersistentHeader();
+  const labels = routeLabels(selection, messages, preview);
+  const requested = labels.overview && !query?.get("service") ? query?.get("view") : null;
+  const organization = requested === "organization";
+  const companies = requested === "enterprises";
+  const detail = Boolean(query?.get("id"));
+  const create = query?.get("action") === "create";
+  const add = companies && detail && query?.get("action") === "add";
+  const title = organization ? labels.organization : companies ? (add ? labels.add : detail ? labels.details : create ? labels.open : labels.companies)
+    : requested === "status" ? labels.status : requested === "grants" ? labels.grants
+    : labels.createTenant && create ? labels.createTenant : labels.title;
+  const workflow = accessParent(selection, false);
+  const optionalBack = !query && Boolean(labels.parent && !workflow);
+  const showBack = !query || workflow || (labels.overview ? organization || companies && (detail || create) : detail || labels.createTenant && create);
+  const parentLabel = organization ? messages.ConsoleScope.enterpriseHome : add ? labels.details : labels.parent;
+  const back = showBack && parentLabel ? { label: messages.IamWorkspace.back, parentLabel, disabled: true, onClick: () => {} } : undefined;
+  const dual = preview || !["overview", "audit", "access", "messages", "devops"].includes(selection.section);
+  const frame = <ConsoleFrame header={header ?? (persistent ? null : <PendingConsoleHeader />)} home="/console/" atHome={false} rail={[]} items={[]}
+    productName="" productIcon={LayoutDashboard} pageTitle={title ?? ""} transitionKey="" preview={dual}
+    railOnly={organization} continuous={organization || companies} restoring={{ back, initial: !query, optionalBack }}>
+    {!query && typeof window === "undefined" && <script data-zh={JSON.stringify(labels)} data-en={JSON.stringify({ ...routeLabels(selection, localeMessages.en, preview), notifications: localeMessages.en.Notifications.label })}
+      dangerouslySetInnerHTML={{ __html: prepareStaticFrame }} />}
+    {children ? <div className={styles.waitingMessage}>{children}</div> :
+      <ContentLoader label={label} />}
+  </ConsoleFrame>;
+  return header ? frame : <ConsoleNavigationProvider currentHref="/console/" selection={selection} parsePathname={parseControlPlanePathname}>{frame}</ConsoleNavigationProvider>;
+}
+
+// Product reads rebuild the projection array. Compare only the visible
+// fields consumed by this menu so unrelated metrics do not repaint its links.
+const NavigationItems = memo(function NavigationItems({ items, closeSidebar, pendingHref, compact }: {
+  items: FrameLink[]; compact: boolean; closeSidebar(): void; pendingHref: string | null;
+}) {
+  const t = useTranslations("Console");
+  return <nav aria-label={t("navigation")} className={styles.contextNavigation}
+    onScroll={event => {
+      // Fixed labels escape the scrolling column. Match its offset without
+      // rerendering or reading layout for every individual icon.
+      const menu = event.currentTarget;
+      menu.style.setProperty("--console-menu-scroll", -menu.scrollTop + "px");
+    }}>
+    {items.map((item, index) => {
+      const Icon = item.icon;
+      return (
+        <Fragment key={item.id}>
+          {item.group && item.group !== items[index - 1]?.group ? <p>{item.group}</p> : null}
+          {item.id === "settings" && item.settings?.length !== 1 ? <Suspense fallback={<SettingsNavigationFallback compact={compact} item={item} onAccepted={closeSidebar} />}>
+            <SettingsNavigationBranch compact={compact} item={item} key={item.selected ? "selected" : "idle"} onAccepted={closeSidebar} pendingHref={pendingHref} />
+          </Suspense> : <Link aria-current={item.selected ? "page" : undefined} aria-description={item.hint} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={item.href} onAccepted={closeSidebar} title={compact ? undefined : item.hint}>
+            <span className={styles.contextIcon}><Icon aria-hidden="true" /></span><span className={styles.contextLabel}>{item.label}</span>{typeof item.count === "number" ? <em>{item.count}</em> : null}
+          </Link>}
+        </Fragment>
+      );
+    })}
+  </nav>;
+}, (a, b) => a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.pendingHref === b.pendingHref &&
+  a.items.length === b.items.length && a.items.every((item, i) => {
+    const other = b.items[i];
+    return other && item.id === other.id && item.icon === other.icon && item.href === other.href &&
+      item.selected === other.selected && item.label === other.label && item.hint === other.hint &&
+      item.group === other.group && item.count === other.count && item.settings?.join() === other.settings?.join();
+  }));
 
 type ConsoleFrameProps = {
   header: ReactNode;
@@ -142,9 +264,10 @@ type ConsoleFrameProps = {
   railOnly?: boolean;
   continuous?: boolean;
   pageTitle: string;
+  restoring?: { back?: ComponentProps<typeof ContentPage.Header>["back"]; initial: boolean; optionalBack: boolean };
   actions?: ReactNode;
   utility?: ComponentProps<typeof ContentPage>["utility"];
-  progress?: string;
+  rechecking?: boolean;
   transitionKey: string;
   workspaceVisible?: boolean;
   workspace?: ReactNode;
@@ -152,26 +275,32 @@ type ConsoleFrameProps = {
   children: ReactNode;
 };
 
-export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon: ProductContextIcon,
-  productName, items, railOnly, continuous, pageTitle, actions, utility, progress, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
+export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon: ProductContextIcon, restoring,
+  productName, items, railOnly, continuous, pageTitle, actions, utility, rechecking, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
   const t = useTranslations("Console");
   const navigationText = useTranslations("ServiceNavigation");
   const navigation = useConsoleNavigation();
   const { pendingSelection } = navigation;
+  const persistent = usePersistentHeader();
+  // When the context already contains every shortcut, one navigation region
+  // is sufficient. Keep the focused editor, favorites and cross-product rail.
+  const single = !railOnly && !preview && rail.every(link => items.some(item => item.href === link.href));
+  const [collapsed, setCollapsed] = useState(readCollapsePreference);
+  function collapse(next: boolean) {
+    setCollapsed(next);
+    try {
+      if (next) sessionStorage.setItem(collapsePreference, "1");
+      else sessionStorage.removeItem(collapsePreference);
+    } catch { /* Keep this frame usable without storage. */ }
+  }
   const sidebarPanel = useRef<HTMLDivElement>(null);
-  const [sidebarTrigger, setSidebarTrigger] = useState<HTMLButtonElement | null>(null);
-  const sidebarCloseButton = useRef<HTMLButtonElement>(null);
   const [sidebarIsDrawer, setSidebarIsDrawer] = useState(false);
+  const compact = single && collapsed && !sidebarIsDrawer;
   const sidebarOverlayOpen = useConsoleUiStore((state) => state.sidebarOverlayOpen);
   const openSidebar = useConsoleUiStore((state) => state.openSidebar);
   const closeSidebar = useConsoleUiStore((state) => state.closeSidebar);
   const setHeaderPanel = useConsoleUiStore((state) => state.setHeaderPanel);
   useEffect(() => () => useConsoleUiStore.getState().resetSessionUi(), []);
-
-  const closeSidebarAndRestoreFocus = useCallback(() => {
-    closeSidebar();
-    if (sidebarOverlayOpen) sidebarTrigger?.focus({ preventScroll: true });
-  }, [closeSidebar, sidebarOverlayOpen, sidebarTrigger]);
 
   useEffect(() => {
     if (navigation.pendingHref) closeSidebar();
@@ -185,122 +314,93 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
       setSidebarIsDrawer(isDrawer);
       if (!isDrawer && useConsoleUiStore.getState().sidebarOverlayOpen) closeSidebar();
     });
-    observer.observe(panel.parentElement);
+    observer.observe(panel.closest("aside") ?? panel.parentElement);
     return () => observer.disconnect();
-  }, [closeSidebar, railOnly]);
+  }, [closeSidebar, railOnly, single]);
 
   useEffect(() => {
-    if (sidebarOverlayOpen) sidebarCloseButton.current?.focus({ preventScroll: true });
-  }, [sidebarOverlayOpen]);
-
-  useEffect(() => {
+    if (!workspaceVisible || sidebarIsDrawer) return;
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const headerPanel = useConsoleUiStore.getState().headerPanel;
-      if (headerPanel === "products") return;
-      if (headerPanel) {
-        setHeaderPanel(null);
-        return;
-      }
-      if (sidebarOverlayOpen) {
-        closeSidebarAndRestoreFocus();
-        return;
-      }
-      if (workspaceVisible) onDismissWorkspace?.();
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || useConsoleUiStore.getState().headerPanel) return;
+      onDismissWorkspace?.();
     };
     window.addEventListener("keydown", dismiss);
     return () => window.removeEventListener("keydown", dismiss);
-  }, [setHeaderPanel, closeSidebarAndRestoreFocus, onDismissWorkspace, sidebarOverlayOpen, workspaceVisible]);
+  }, [onDismissWorkspace, sidebarIsDrawer, workspaceVisible]);
 
-  function handleSidebarKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!sidebarOverlayOpen) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeSidebarAndRestoreFocus();
-      return;
-    }
-    loopOverlayFocus(event, sidebarPanel.current);
-  }
+  const body = <div className={styles.shellBase} data-single={single || undefined} data-collapsed={single && collapsed || undefined}
+    data-console-pending={restoring ? "true" : undefined} data-prerender={restoring?.initial || undefined} data-optional-back={restoring?.optionalBack || undefined}
+    data-rail-only={railOnly || undefined} data-continuous={continuous || undefined} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"}>
+    {header}
 
-  return (
-    <ShellFrame>
-      <App>
-        <App.Base className={styles.shellBase} data-rail-only={railOnly || undefined} data-continuous={continuous || undefined} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"} data-workspace-overlay-open={workspaceVisible ? "true" : "false"}>
-          {header}
-          <HeaderBackdrop />
+    <ServiceLayout>
+      <Sider className={styles.sider} inert={Boolean(restoring)} aria-hidden={restoring ? true : undefined}>
+        {restoring && <Sider.RailMenu data-surface="shell" className={styles.rail}>
+          <div className={styles.railHeader}><Skeleton animated={false} shape="icon" /></div>
+          <div className={styles.railItems}>{[0, 1, 2, 3].map(index => <div key={index} className={styles.railItem}>
+            <Skeleton animated={false} shape="icon" />
+          </div>)}</div>
+        </Sider.RailMenu>}
+        {!restoring && !single && <Sider.RailMenu data-surface="shell" aria-label={preview ? navigationText("favorites") : t("productNavigation")} className={styles.rail}>
+          <div className={styles.railHeader}>
+            <Link aria-current={atHome ? "page" : undefined} aria-label={t("dashboardHome")} className={styles.railHome} href={home} onAccepted={closeSidebar} title={t("dashboardHome")}><LayoutDashboard aria-hidden="true" /></Link>
+          </div>
+          <div className={styles.railItems}>
+            {rail.map(({ id, selected, label, href, icon: Icon, visit }) =>
+              <Link aria-current={selected ? (href === transitionKey ? "page" : "location") : undefined} aria-label={label}
+                className={styles.railItem} data-selected={selected ? "true" : undefined} href={href} key={id}
+                onAccepted={() => { closeSidebar(); visit?.(); }} title={label}>
+                <Icon aria-hidden="true" /><span className={styles.railTooltip}>{label}</span>
+              </Link>)}
+            {preview ? <button aria-label={navigationText("addFavorite")} className={styles.railItem} onClick={() => setHeaderPanel("catalog")} title={navigationText("addFavorite")} type="button"><Star aria-hidden="true" /><span className={styles.railTooltip}>{navigationText("addFavorite")}</span></button> : null}
+          </div>
+        </Sider.RailMenu>}
 
-          <ServiceLayout>
-            <Sider className={styles.sider}>
-              <Sider.RailMenu data-surface="shell" aria-label={preview ? navigationText("favorites") : t("productNavigation")} className={styles.rail}>
-                <div className={styles.railHeader}>
-                  <Link aria-current={atHome ? "page" : undefined} aria-label={t("dashboardHome")} className={styles.railHome} href={home} onAccepted={closeSidebarAndRestoreFocus} title={t("dashboardHome")}><LayoutDashboard aria-hidden="true" /></Link>
-                </div>
-                <div className={styles.railItems}>
-                  {rail.map(({ id, selected, label, href, icon: Icon, visit }) =>
-                    <Link aria-current={selected ? (href === transitionKey ? "page" : "location") : undefined} aria-label={label}
-                      className={styles.railItem} data-selected={selected ? "true" : undefined} href={href} key={id}
-                      onAccepted={() => { closeSidebarAndRestoreFocus(); visit?.(); }} title={label}>
-                      <Icon aria-hidden="true" /><span className={styles.railTooltip}>{label}</span>
-                    </Link>)}
-                  {preview ? <button aria-label={navigationText("addFavorite")} className={styles.railItem} onClick={() => setHeaderPanel("products")} title={navigationText("addFavorite")} type="button"><Star aria-hidden="true" /><span className={styles.railTooltip}>{navigationText("addFavorite")}</span></button> : null}
-                </div>
-              </Sider.RailMenu>
+        {restoring ? <Sider.ContextMenu className={styles.contextMenu}>
+          <div className={styles.contextHeader}><Skeleton animated={false} shape="icon" />
+            <Skeleton animated={false} className={styles.placeholderText} /></div>
+          <Sider.LoadingMenu className={styles.contextNavigation} />
+        </Sider.ContextMenu> : !railOnly && <>
+          <Drawer side="start" active={sidebarOverlayOpen} label={t("productNavigation")} onDismiss={closeSidebar}>
+            <Sider.ContextMenu
+              className={styles.contextMenu}
+              id="console-product-navigation"
+              inert={sidebarIsDrawer && !sidebarOverlayOpen}
+              ref={sidebarPanel}
+            >
+              <div className={styles.contextHeader}>
+                <span className={styles.contextProductIcon}><ProductContextIcon aria-hidden="true" /></span>
+                <strong title={productName}>{productName}</strong>
+                <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebar} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
+              </div>
+              <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} pendingHref={navigation.pendingHref} />
+              {single && <Sider.Toggle className={styles.collapseButton} controls="console-product-navigation"
+                collapsed={collapsed} label={t(collapsed ? "expandNavigation" : "collapseNavigation")} onChange={collapse} />}
+            </Sider.ContextMenu>
+          </Drawer>
+          {!single && <Sider.ResizeHandle />}
+        </>}
+      </Sider>
 
-              {!railOnly && <><Sider.ContextMenu
-                aria-label={sidebarOverlayOpen ? t("productNavigation") : undefined}
-                aria-modal={sidebarOverlayOpen ? true : undefined}
-                className={styles.contextMenu}
-                id="console-product-navigation"
-                inert={sidebarIsDrawer && !sidebarOverlayOpen}
-                onKeyDown={handleSidebarKeyDown}
-                ref={sidebarPanel}
-                role={sidebarOverlayOpen ? "dialog" : undefined}
-              >
-                <div className={styles.contextSlide}>
-                  <div className={styles.contextHeader}>
-                    <span className={styles.contextProductIcon}><ProductContextIcon aria-hidden="true" /></span>
-                    <strong title={productName}>{productName}</strong>
-                    <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebarAndRestoreFocus} ref={sidebarCloseButton} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
-                  </div>
-                  <nav aria-label={t("navigation")} className={styles.contextNavigation}>
-                    {items.map((item, index) => {
-                      const Icon = item.icon;
-                      return (
-                        <Fragment key={item.id}>
-                          {item.group && item.group !== items[index - 1]?.group ? <p>{item.group}</p> : null}
-                          {item.id === "settings" && item.settings?.length !== 1 ? <Suspense fallback={<SettingsNavigationFallback item={item} onAccepted={closeSidebarAndRestoreFocus} />}>
-                            <SettingsNavigationBranch item={item} key={item.selected ? "selected" : "idle"} onAccepted={closeSidebarAndRestoreFocus} pendingHref={navigation.pendingHref} />
-                          </Suspense> : <Link aria-current={item.selected ? "page" : undefined} aria-description={item.hint} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={item.href} onAccepted={closeSidebarAndRestoreFocus} title={item.hint}>
-                            <span className={styles.contextIcon}><Icon aria-hidden="true" /></span><span className={styles.contextLabel}>{item.label}</span>{typeof item.count === "number" ? <em>{item.count}</em> : null}
-                          </Link>}
-                        </Fragment>
-                      );
-                    })}
-                  </nav>
-                </div>
-              </Sider.ContextMenu>
-              <Sider.ResizeHandle /></>}
-            </Sider>
+      <Layout.Content>
+        <ContentPage parentLabel={pageTitle} utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
+          {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle || <span aria-hidden="true" className={styles.placeholderTitle} />} back={restoring.back}
+            leading={<span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
+          <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={pageTitle} />}><ConsolePageHeader title={pageTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
+            leading={!railOnly && <Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen}
+              aria-label={t("openNavigation")} title={t("openNavigation")} className={styles.mobileMenuButton}
+              onClick={openSidebar} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}
+            trailing={actions} /></Suspense>}
+          <ContentPage.Body className={restoring && navigation.selection.section !== "messages" ? styles.waitingBody : continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={restoring ? undefined : transitionKey}>
+            {children}
+          </ContentPage.Body>
+        </ContentPage>
+      </Layout.Content>
 
-            <button aria-hidden="true" aria-label={t("closeNavigation")} className={styles.overlayBackdrop} onClick={closeSidebarAndRestoreFocus} tabIndex={-1} type="button" />
-
-            <Layout.Content>
-              <ContentPage parentLabel={pageTitle} utility={utility} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
-                <Suspense fallback={<ContentPage.Header title={pageTitle} />}><ConsolePageHeader title={pageTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
-                  leading={!railOnly && <Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen} aria-label={t("openNavigation")} className={styles.mobileMenuButton} onClick={openSidebar} ref={setSidebarTrigger} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}
-                  trailing={actions}
-                  progress={progress ? <Progress aria-label={progress} className={styles.navigationProgress} /> : null} /></Suspense>
-                <ContentPage.Body className={continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={transitionKey}>
-                  {children}
-                </ContentPage.Body>
-              </ContentPage>
-            </Layout.Content>
-
-            {workspace}
-          </ServiceLayout>
-        </App.Base>
-      </App>
-    </ShellFrame>
-  );
+      {workspace && <Drawer active={sidebarIsDrawer && Boolean(workspaceVisible)} label={pageTitle} onDismiss={() => onDismissWorkspace?.()}>
+        {workspace}
+      </Drawer>}
+    </ServiceLayout>
+  </div>;
+  return persistent ? body : <ShellFrame><App><App.Base>{body}</App.Base></App></ShellFrame>;
 }

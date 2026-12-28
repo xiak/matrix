@@ -64,8 +64,8 @@ function PolicyServiceTable({ services, page, pageSize, onOpen, buttonRef }: {
 }) {
   const t = useTranslations("IamWorkspace"), p = useTranslations("PolicyWorkspace"), r = useTranslations("PolicyRules");
   const visible = services.slice((page - 1) * pageSize, page * pageSize);
-  return <Table aria-label={t("policySummary")} className={policyStyles.serviceTable}>
-    <thead><tr><th scope="col">{p("serviceColumn")}</th><th scope="col">{t("action")}</th><th scope="col">{t("resource")}</th><th scope="col">{p("conditionColumn")}</th></tr></thead>
+  return <Table compact={["main", "value", "detail", "detail"]} aria-label={t("policySummary")} className={policyStyles.serviceTable}>
+    <thead><Table.Row header><th scope="col">{p("serviceColumn")}</th><th scope="col">{t("action")}</th><th scope="col">{t("resource")}</th><th scope="col">{p("conditionColumn")}</th></Table.Row></thead>
     {(["allow", "deny"] as const).map((effect) => {
       const group = visible.filter((service) => service.effect === effect);
       if (!group.length) return null;
@@ -73,12 +73,12 @@ function PolicyServiceTable({ services, page, pageSize, onOpen, buttonRef }: {
         <tr className={policyStyles.effectGroup}><th scope="rowgroup" colSpan={4}><Badge status={effect === "deny" ? "danger" : "success"}>{t(effect)}</Badge><span>{p("serviceCount", { count: services.filter((service) => service.effect === effect).length })}</span></th></tr>
         {group.map((entry) => {
           const only = entry.rules.length === 1 ? entry.rules[0]! : null;
-          return <tr key={entry.key}>
+          return <Table.Row key={entry.key}>
             <td><Table.PrimaryAction ref={(node) => buttonRef(entry.key, node)} onClick={() => onOpen(entry.key)} aria-label={p("openService", { service: r(`services.${entry.service}`), effect: t(effect) })}>{r(`services.${entry.service}`)}</Table.PrimaryAction><small><code>{entry.service}</code></small></td>
             <td data-label={t("action")}><span>{p("actionCoverage", { count: entry.actions.length, total: policyActions.filter((action) => action.service === entry.service).length })}</span></td>
             <td data-label={t("resource")}>{only ? <PolicyResourcesSummary resources={only.resources} /> : <span>{p("separateRules", { count: entry.rules.length })}</span>}</td>
             <td data-label={p("conditionColumn")}>{only ? <ConditionSummary value={only.condition} /> : <span>{p("separateRules", { count: entry.rules.length })}</span>}</td>
-          </tr>;
+          </Table.Row>;
         })}
       </tbody>;
     })}
@@ -116,14 +116,14 @@ function PolicyOperationDetails({ service, headingRef, onBack }: {
       <p className={policyStyles.note}>{p("operationRuleCount", { actions: service.actions.length, rules: service.rules.length })}</p>
       <SearchInput aria-label={r("actionSearch")} placeholder={r("actionSearch")} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} clearAction={query ? { label: t("clear"), onClear: () => { setQuery(""); setPage(1); } } : undefined} />
     </div>
-    <Table aria-label={p("operationDetails")} className={policyStyles.operationTable}>
-      <thead><tr><th scope="col">{t("action")}</th><th scope="col">{p("actionDescription")}</th><th scope="col">{t("resource")}</th><th scope="col">{p("conditionColumn")}</th></tr></thead>
-      <tbody>{visible.map(({ action, rule, resources }) => <tr key={rule.statement + ":" + action.id}>
+    <Table compact={["main", "summary", "detail", "detail"]} aria-label={p("operationDetails")} className={policyStyles.operationTable}>
+      <thead><Table.Row header><th scope="col">{t("action")}</th><th scope="col">{p("actionDescription")}</th><th scope="col">{t("resource")}</th><th scope="col">{p("conditionColumn")}</th></Table.Row></thead>
+      <tbody>{visible.map(({ action, rule, resources }) => <Table.Row key={rule.statement + ":" + action.id}>
         <td><code>{action.id}</code><small>{t("statementNumber", { number: rule.statement })}</small></td>
         <td data-label={p("actionDescription")}><strong>{r(`actionNames.${action.id}`)}</strong><span>{r(`actionDescriptions.${action.id}`)}</span><small>{r(`levels.${action.level}`)} · {action.granularity === "operation" ? p("operationGranularity") : p("resourceGranularity", { type: r(`types.${action.resourceType}`) })}</small></td>
         <td data-label={t("resource")}><PolicyResourcesSummary resources={resources} /></td>
         <td data-label={p("conditionColumn")}><ConditionSummary value={rule.condition} /></td>
-      </tr>)}</tbody>
+      </Table.Row>)}</tbody>
     </Table>
     {!visible.length ? <p className={policyStyles.note} role="status">{r("noActions")}</p> : null}
     <SummaryPagination count={matches.length} page={page} pageSize={pageSize} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1); }} />
