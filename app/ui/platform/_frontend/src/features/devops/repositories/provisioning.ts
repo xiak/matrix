@@ -1,4 +1,4 @@
-import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
+import { HttpProblem, requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
 
 export type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
@@ -100,6 +100,18 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
         if (!page.items.length || page.nextAfter !== after) conflict();
       } while (!signal.aborted);
       throw signal.reason;
+    },
+    // Exact read grants do not imply permission to list or create projects.
+    async projectById(project: string): Promise<ResourceChoice> {
+      if (!tenant || !credential || !id(project)) conflict();
+      const { status, body } = await requestJSONResponse<{
+        apiVersion: string; kind: string; metadata: Resource["metadata"] & { name: string };
+      }>(api + "projects/" + project, { method: "GET", headers, signal });
+      const metadata = body?.metadata;
+      if (status !== 200 || body?.apiVersion !== "devops.matrix.xiak.com/v1" || body.kind !== "DevOpsProject" ||
+          metadata?.scope?.tenantId !== tenant || metadata.id !== project || !valid(metadata.resourceVersion) ||
+          typeof metadata.name !== "string" || !new RegExp("^" + namePattern + "$").test(metadata.name)) conflict();
+      return { id: project, name: metadata.name };
     },
     async openProject(project: string) {
       if (!tenant || !new RegExp("^" + namePattern + "$").test(project)) conflict();

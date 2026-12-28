@@ -3460,6 +3460,146 @@ it("opens a tenant from the signed product workspace and continues in the create
   expect(document.querySelector('input[name="pipeline"]')).toBeNull();
 });
 
+const byIdField = () => document.querySelector<HTMLInputElement>('input[name="project-id"]')!;
+const projectRecord = (id = "sales", name = "sales-service") => ({
+  apiVersion: "devops.matrix.xiak.com/v1", kind: "DevOpsProject",
+  metadata: { id, name, scope: { tenantId: "tenant" }, resourceVersion: 2,
+    createdAt: "2027-01-26T01:02:03Z", updatedAt: "2027-01-26T02:03:04Z" }
+});
+const refused = (status = 403) => Response.json({ code: status === 404 ? "NOT_FOUND" : "FORBIDDEN" }, { status });
+function enterProject(id: string) {
+  fireEvent.change(byIdField(), { target: { value: id } });
+  fireEvent.click(projectAction("open-project-by-id"));
+}
+async function openByIdPrompt(replies: (Response | Promise<Response>)[], closed = false) {
+  const http = vi.fn().mockResolvedValueOnce(refused());
+  for (const reply of replies) http.mockResolvedValueOnce(reply);
+  vi.stubGlobal("fetch", http);
+  render(product(closed));
+  await waitFor(() => expect(byIdField()).toBeTruthy());
+  expect(projectAction("open-project-by-id").disabled).toBe(true);
+  expect(document.querySelector('input[name="project-name"]')).toBeNull();
+  return http;
+}
+
+it("opens only the exact project by ID, keeping requirements and policy accessible when neither directory is granted", async () => {
+  const f = await openByIdPrompt([Response.json(projectRecord()), refused(), refused(),
+    page([], { projectId: "sales" }), Response.json(defaultPolicy)]);
+  for (const value of ["..", "a/../../sales", "sales?all", "sales ", "x".repeat(129)]) {
+    fireEvent.change(byIdField(), { target: { value } });
+    expect(projectAction("open-project-by-id").disabled).toBe(true);
+  }
+  expect(f).toHaveBeenCalledTimes(1);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  expect(f).toHaveBeenCalledTimes(2);
+  expect(f.mock.calls[1]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
+  expect(f.mock.calls[1]![1].body).toBeUndefined();
+  expect(document.activeElement).toBe(document.querySelector("select[name=project]"));
+  expect(screen.queryByRole("button", { name: /新建项目|New project/ })).toBeNull();
+  for (const directory of ["source-connections", "pipelines"]) {
+    fireEvent.click(document.querySelector('[data-retry-directory="' + directory + '"]')!);
+    await waitFor(() => expect(document.querySelector('[data-directory="' + directory + '"][data-state=denied]')).toBeTruthy());
+  }
+  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("software-releases").disabled).toBe(true);
+  fireEvent.click(projectAction("requirements"));
+  await waitFor(() => expect(projectAction("new-requirement")).toBeTruthy());
+  fireEvent.click(projectAction("back"));
+  fireEvent.click(projectAction("plan-policy"));
+  await policyReady(0);
+  expect(f.mock.calls.map(([url]) => url.slice(installedRoutes.devops.length))).toEqual([
+    "projects", "projects/sales", "source-connections", "pipelines", "projects/sales/requirements", "projects/sales/plan-policy"
+  ]);
+  expect(f.mock.calls.every(([, init]) => (init.method ?? "GET") === "GET")).toBe(true);
+});
+
+it("treats 403 and 404 identically and never creates a missing project on exact read or recheck", async () => {
+  const f = await openByIdPrompt([refused(404), Response.json(projectRecord()), refused()]);
+  enterProject("sales");
+  const message = (await screen.findByText(/无法打开此项目|Unable to open this project/)).textContent!;
+  expect(byIdField().value).toBe("");
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  fireEvent.click(projectAction("recheck-project"));
+  expect(screen.queryByText(/sales-service/)).toBeNull();
+  await screen.findByText(message);
+  expect(byIdField().value).toBe("");
+  expect(projectAction("requirements")).toBeNull();
+  expect(projectAction("plan-policy")).toBeNull();
+  expect(f.mock.calls.slice(1).map(([url, init]) => [url, init.method])).toEqual(
+    Array(3).fill([installedRoutes.devops + "projects/sales", "GET"]));
+});
+
+it("rejects inconsistent exact project identity, tenant, kind, name or version before exposing project tools", async () => {
+  const record = projectRecord();
+  const invalid = [{ ...record, kind: "Pipeline" }, { ...record, apiVersion: "devops.matrix.xiak.com/v2" },
+    ...[{ id: "tools" }, { scope: { tenantId: "other" } }, { name: "Not DNS!" }, { name: "" },
+      { resourceVersion: 0 }, { resourceVersion: Number.MAX_SAFE_INTEGER + 1 }].map(fields =>
+      ({ ...record, metadata: { ...record.metadata, ...fields } }))];
+  const f = await openByIdPrompt(invalid.map(item => Response.json(item)));
+  for (let index = 0; index < invalid.length; index++) {
+    enterProject("sales");
+    await waitFor(() => expect(document.querySelector('[data-project-lookup="unavailable"]')).toBeTruthy());
+    expect(screen.queryByText(/sales-service/)).toBeNull();
+    expect(projectAction("requirements")).toBeNull();
+    expect(byIdField().value).toBe("");
+  }
+  expect(f).toHaveBeenCalledTimes(invalid.length + 1);
+});
+
+it("aborts prior directory and project reads when switching ID, leaving and reopening during closed sales", async () => {
+  const pipelines = delayedDirectory(), delayed = delayedDirectory();
+  const key = "A:b.c_d-4";
+  const f = await openByIdPrompt([Response.json(projectRecord()), pipelines.promise,
+    Response.json(projectRecord(key, "checkout")), delayed.promise, refused(401)], true);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  fireEvent.click(document.querySelector("[data-retry-directory=pipelines]")!);
+  fireEvent.click(projectAction("switch-project-id"));
+  expect(document.activeElement).toBe(byIdField());
+  enterProject(key);
+  await screen.findByRole("option", { name: "checkout · " + key });
+  expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/" + key);
+  await act(async () => pipelines.resolve(orders()));
+  expect(screen.queryByText(/sales-service|Orders/)).toBeNull();
+  expect(projectAction("compose").disabled).toBe(true);
+  fireEvent.click(projectAction("recheck-project"));
+  expect(projectAction("requirements")).toBeNull();
+  fireEvent.click(projectAction("leave-project"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  await act(async () => delayed.resolve(Response.json(projectRecord(key, "checkout"))));
+  expect(screen.queryByText(/checkout/)).toBeNull();
+  expect(byIdField().value).toBe("");
+  enterProject(key);
+  await waitFor(() => expect(expire).toHaveBeenCalledExactlyOnceWith("browser"));
+  expect(byIdField()).toBeNull();
+  expect(projectAction("requirements")).toBeNull();
+});
+
+it("supports an exact project read through the combined prefix and clears the scoped choice across accounts", async () => {
+  const f = vi.fn().mockResolvedValueOnce(refused()).mockResolvedValueOnce(Response.json(projectRecord()))
+    .mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused(503));
+  vi.stubGlobal("fetch", f);
+  const show = (tenant: string) => <LocaleProvider><DevOpsWorkspace tenant={tenant} credential="browser"
+    routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }} sessionId="session" git={false}
+    zot={false} hosting={false} canProvision={false} salesClosed={false} version="1.0" /></LocaleProvider>;
+  const ui = render(show("tenant"));
+  await waitFor(() => expect(byIdField()).toBeTruthy());
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  expect(f.mock.calls[1]![0]).toBe("/api/devops/v1/projects/sales");
+  ui.rerender(show("another"));
+  await waitFor(() => expect(byIdField()?.value).toBe(""));
+  expect(screen.queryByText(/sales-service/)).toBeNull();
+  expect(projectAction("plan-policy")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
+  await waitFor(() => expect(document.querySelector("[data-project-directory=unavailable]")).toBeTruthy());
+  expect(byIdField()).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
 it("rejects directory pages crossing tenant boundaries and never treats denied discovery as an empty project", async () => {
   const f = vi.fn().mockResolvedValueOnce(page([{ id: "orders", name: "Orders" }], { nextAfter: "orders" }))
     .mockResolvedValueOnce(page([], { scope: { tenantId: "other" } }))
@@ -3470,7 +3610,9 @@ it("rejects directory pages crossing tenant boundaries and never treats denied d
   expect(f.mock.calls[1]?.[0]).toBe("/api/platform/devops/v1/projects?after=orders");
   fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
   await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
-  expect(screen.queryByRole("textbox")).toBeNull();
+  await waitFor(() => expect(byIdField()).toBeTruthy());
+  expect(document.querySelector('[name="project-name"]')).toBeNull();
+  expect(screen.queryByRole("button", { name: /开通并创建项目|Enable and create project/ })).toBeNull();
   expect(screen.queryByText("Orders")).toBeNull();
 });
 

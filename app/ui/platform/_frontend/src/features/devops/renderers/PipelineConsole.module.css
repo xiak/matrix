@@ -321,6 +321,14 @@
 .resources svg { color: var(--xiak-color-accent-text); }
 .activation { gap: .75rem; }
 .activation h3 { margin: 0; }
+.activation[data-project-lookup] {
+  border: var(--xiak-border-subtle);
+  background: var(--xiak-color-bg-panel);
+}
+.activation[data-project-lookup] .lookup { max-width: 32rem; }
+@container (max-width: 25rem) {
+  .activation[data-project-lookup] .lookup button { width: 100%; }
+}
 .select { max-width: min(100%, 28rem); }
 .workspace .header > *, .workspace .lookup > * { max-width: 100%; min-width: 0; }
 .workspace .lookup > :first-child { flex: 1 1 12rem; }
