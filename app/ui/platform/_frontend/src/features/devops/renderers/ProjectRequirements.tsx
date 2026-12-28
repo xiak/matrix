@@ -253,6 +253,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
         <Details item={item} busy={busy} inspect={inspect}
           check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
         {reviewing && <IntegrationReviewDialog client={client} item={item} onExpired={source.onExpired}
+          subjectId={subjectId} salesClosed={salesClosed}
           onDenied={source.onDenied} onClose={(stale) => { review(false); if (stale) fail("changed"); }}
           onReload={() => { review(false); refresh(); }} />}
         {!history && !salesClosed && <div className={styles.footer}>

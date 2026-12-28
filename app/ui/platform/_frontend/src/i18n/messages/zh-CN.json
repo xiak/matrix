@@ -1002,6 +1002,46 @@
   },
   "Requirements": {
     "integration": {
+      "admission": "项目准入",
+      "pendingReview": "仓库评审未完成",
+      "recorded": "记录时间",
+      "history": "历史决定",
+      "boundary": "仅记录项目决定，不授予合入或发布权限。",
+      "requestedBy": "申请人",
+      "expires": "有效期至",
+      "unknown": "无法确认是否已记录。请刷新核对后再操作。",
+      "readBack": "决定已记录，暂时无法核实当前状态。请刷新核对。",
+      "stage": {
+        "READY": "可申请",
+        "WAITING_EXTERNAL": "等待仓库评审",
+        "WAITING_REVIEW": "等待项目复核",
+        "APPROVED": "已批准",
+        "RETURNED": "已退回",
+        "CANCELLED": "已撤回",
+        "EXPIRED": "已到期",
+        "CHANGED": "合入依据已变化",
+        "BLOCKED": "暂不满足条件",
+        "PARTIAL": "部分合入",
+        "MERGED": "全部合入"
+      },
+      "action": {
+        "SUBMIT": "申请准入",
+        "APPROVE": "批准准入",
+        "RETURN": "退回申请",
+        "CANCEL": "撤回申请"
+      },
+      "receipt": {
+        "SUBMIT": "已申请",
+        "APPROVE": "已批准",
+        "RETURN": "已退回",
+        "CANCEL": "已撤回"
+      },
+      "confirm": {
+        "SUBMIT": "本次申请固定所选变更、源提交和基线，24 小时内有效。仓库评审通过后，由另一人复核。",
+        "APPROVE": "将重新核对所有关联仓库。批准仅对本次申请有效，不会执行合入。",
+        "RETURN": "请说明需要修改的内容。修正后需要重新申请。",
+        "CANCEL": "撤回本次准入申请，已有的合入记录会保留。"
+      },
       "title": "核对合入情况",
       "loading": "正在核对关联变更…",
       "close": "关闭合入核对",
@@ -1010,7 +1050,7 @@
       "remaining": "只需跟进剩余 {count} 项。",
       "reviewNeeded": "需求当前为「{state}」。只有设计已通过，整体验证才能通过。",
       "readOnly": "只读，不授予合入或发布权限。",
-      "changed": "需求已变化，请重新读取当前版本后再核对。",
+      "changed": "需求或准入状态已变化，请重新读取当前版本后再核对。",
       "reload": "重新读取需求",
       "noAutoMerge": "无法自动合入，请核实原因。",
       "head": "检查时的源提交",

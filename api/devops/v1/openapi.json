@@ -2204,6 +2204,128 @@
         ],
         "type": "object"
       },
+      "IntegrationCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SUBMIT",
+              "APPROVE",
+              "RETURN",
+              "CANCEL"
+            ],
+            "type": "string"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740990,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "action",
+          "basisDigest",
+          "expectedVersion",
+          "reason",
+          "requirementVersion"
+        ],
+        "type": "object"
+      },
+      "IntegrationDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SUBMIT",
+              "APPROVE",
+              "RETURN",
+              "CANCEL"
+            ],
+            "type": "string"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "definitionVersion": {
+            "const": 1
+          },
+          "entry": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "requestedBy": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "requirementId": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "submittedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "action",
+          "actor",
+          "basisDigest",
+          "definitionVersion",
+          "entry",
+          "expiresAt",
+          "projectId",
+          "reason",
+          "recordedAt",
+          "release",
+          "requestedBy",
+          "requirementId",
+          "requirementVersion",
+          "scope",
+          "submittedAt",
+          "version"
+        ],
+        "type": "object"
+      },
       "IntegrationItem": {
         "additionalProperties": false,
         "properties": {
@@ -2286,6 +2408,9 @@
       "IntegrationReview": {
         "additionalProperties": false,
         "properties": {
+          "admission": {
+            "$ref": "#/components/schemas/IntegrationStage"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/IntegrationItem"
@@ -2327,6 +2452,43 @@
           "scope",
           "status",
           "version"
+        ],
+        "type": "object"
+      },
+      "IntegrationStage": {
+        "additionalProperties": false,
+        "properties": {
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "canSubmit": {
+            "type": "boolean"
+          },
+          "last": {
+            "$ref": "#/components/schemas/IntegrationDecision"
+          },
+          "status": {
+            "enum": [
+              "BLOCKED",
+              "READY",
+              "CANCELLED",
+              "RETURNED",
+              "MERGED",
+              "PARTIAL",
+              "EXPIRED",
+              "CHANGED",
+              "WAITING_EXTERNAL",
+              "WAITING_REVIEW",
+              "APPROVED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "basisDigest",
+          "canSubmit",
+          "status"
         ],
         "type": "object"
       },
@@ -13257,6 +13419,86 @@
           }
         },
         "summary": "Check the MR heads, protected baselines and recorded merges for this requirement"
+      },
+      "post": {
+        "operationId": "decideRequirementIntegration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirementId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationDecision"
+                }
+              }
+            },
+            "description": "Immutable project decision. Re-read integration for the current stage and repository observations."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Submit, review or withdraw one project integration request without modifying a repository"
       }
     },
     "/v1/projects/{projectId}/task-catalog": {

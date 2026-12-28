@@ -190,6 +190,22 @@
   .integrationTools [data-action=refresh-integration] { padding-inline: 0; width: 2.25rem; }
 }
 .summary { min-height: var(--xiak-badge-height); }
+.admission {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
+  padding-block: .75rem;
+  border-top: var(--xiak-border-subtle);
+}
+.admission .summary > * { min-width: 0; max-width: 100%; }
+.admission .person { display: flex; align-items: center; gap: .5rem; }
+.admission .person > span:first-child { flex: none; }
+.admission .person > :last-child { min-width: 0; }
+.admission .memo { flex-basis: 100%; color: var(--xiak-color-text-base); }
+@container (max-width: 35rem) {
+  .admission .row { width: 100%; }
+  .admission .row button { flex: 1; min-height: 44px; }
+}
 .integrationRow, .pendingRow { border-top: var(--xiak-border-subtle); }
 .integrationRow summary, .pendingRow {
   display: grid;

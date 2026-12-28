@@ -369,16 +369,18 @@ const checked = { ...change, status: "CHECKED", repositoryBindingId: "freight-so
   baseCommit: "a".repeat(40), currentBase: "a".repeat(40), mergeable: true };
 const merged = { ...second, status: "MERGED", repositoryBindingId: "tax-source", changeNumber: 9,
   checkState: "SUCCEEDED", headCommit: "1".repeat(40), baseCommit: "2".repeat(40), mergeCommit: "3".repeat(40) };
-const matched = { ...base, requirementId: row.id, version: 2, observedAt: row.updatedAt, status: "CHECKED", items: [checked] };
+const ready = { status: "READY", basisDigest: "sha256:" + "1".repeat(64), canSubmit: true };
+const matched = { ...base, requirementId: row.id, version: 2, observedAt: row.updatedAt, status: "CHECKED", items: [checked], admission: ready };
 const moved = { ...checked, status: "BASE_CHANGED", currentBase: "e".repeat(40), mergeable: false };
 const pair = { ...reviewed, changes: [change, second] };
-const partial = { ...matched, status: "PARTIAL", items: [moved, merged] };
+const partial = { ...matched, status: "PARTIAL", items: [moved, merged],
+  admission: { ...ready, canSubmit: false, status: "PARTIAL" } };
 const report = (status: string) => waitFor(() =>
   expect(document.querySelector("[data-integration-status]")?.getAttribute("data-integration-status")).toBe(status));
 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "checks only the current linked revision on demand via $devops and separates a base change from mergeability", async (routes) => {
-    const f = service(list, pair, partial, { ...partial, status: "MERGED", items: [{ ...merged, ...change }, merged] });
+    const f = service(list, pair, partial, { ...partial, status: "MERGED", admission: { ...partial.admission, status: "MERGED" }, items: [{ ...merged, ...change }, merged] });
     render(<LocaleProvider><ProjectRequirements project={project} tenant="store" routes={routes}
       credential="session" salesClosed onBack={() => {}} onExpired={expire} /></LocaleProvider>);
     await select();
@@ -408,6 +410,148 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
       expect(init.body).toBeUndefined();
     }
   });
+
+const requested = { ...base, requirementId: row.id, requirementVersion: 2, release: row.release,
+  version: 1, entry: 1, definitionVersion: 1, basisDigest: ready.basisDigest, requestedBy: "operator", actor: "operator",
+  action: "SUBMIT", reason: "Scope verified", submittedAt: row.updatedAt, recordedAt: row.updatedAt, expiresAt: "2026-12-28T11:15:23.976545Z" };
+const waiting = { ...matched, admission: { ...ready, status: "WAITING_REVIEW", canSubmit: false, last: requested } };
+const approval = { ...requested, version: 2, action: "APPROVE", actor: "reviewer" };
+const approved = { ...matched, admission: { ...waiting.admission, last: approval, status: "APPROVED" } };
+const admission = (status: string) => waitFor(() => expect(document.querySelector("[data-integration-admission]")
+  ?.getAttribute("data-integration-admission")).toBe(status));
+const option = (action: string) => document.querySelector<HTMLButtonElement>(`[data-admission-action="${action}"]`);
+async function openAdmission(report: string, subject = "reviewer", closed = false) {
+  render(entry(subject, closed));
+  await select();
+  await state("REVIEWED");
+  click("integration-review");
+  await admission(report);
+}
+function confirmAdmission(action: string) {
+  fireEvent.click(option(action)!);
+  const button = document.querySelector<HTMLButtonElement>(`[data-admission-confirm="${action}"]`)!;
+  expect(button.disabled).toBe(true);
+  fill("admission-reason", requested.reason);
+  fireEvent.click(button);
+}
+
+it("submits only the exact reviewed selection and reads the live stage after each receipt", async () => {
+  const cancelled = { ...requested, version: 2, action: "CANCEL" };
+  const external = { ...matched, status: "BLOCKED", items: [{ ...checked, status: "REVIEW_REQUIRED" }] };
+  const f = service(list, reviewed, external, requested, { ...external, admission: { ...waiting.admission, status: "WAITING_EXTERNAL" } },
+    waiting, cancelled, { ...matched, admission: { ...ready, status: "CANCELLED", last: cancelled } });
+  await openAdmission("READY", "operator");
+  confirmAdmission("SUBMIT");
+  await admission("WAITING_EXTERNAL");
+  expect(option("APPROVE")).toBeNull();
+  click("refresh-integration");
+  await admission("WAITING_REVIEW");
+  expect(option("APPROVE")).toBeNull();
+  expect(option("RETURN")).toBeNull();
+  confirmAdmission("CANCEL");
+  await admission("CANCELLED");
+  expect(option("SUBMIT")).not.toBeNull();
+  expect(f).toHaveBeenCalledTimes(8);
+  const url = installedRoutes.devops + root + "/freight/integration";
+  for (const [i, action, version] of [[3, "SUBMIT", 0], [6, "CANCEL", 1]] as const) {
+    const [path, request] = f.mock.calls[i]!;
+    expect(path).toBe(url);
+    expect(request.method).toBe("POST");
+    expect(request.headers["Idempotency-Key"]).toBeTruthy();
+    expect(JSON.parse(request.body)).toEqual({ action, requirementVersion: 2, expectedVersion: version,
+      basisDigest: ready.basisDigest, reason: requested.reason });
+    expect(f.mock.calls[i + 1]![0]).toBe(url + "?version=2");
+  }
+});
+
+it("requires an independent approval and distinguishes it from a confirmed merge", async () => {
+  const f = service(list, reviewed, waiting, approval, approved, { ...approved, status: "MERGED",
+    admission: { ...approved.admission, status: "MERGED" }, items: [{ ...merged, ...change }] });
+  await openAdmission("WAITING_REVIEW");
+  expect(option("CANCEL")).toBeNull();
+  expect(option("RETURN")).not.toBeNull();
+  confirmAdmission("APPROVE");
+  await admission("APPROVED");
+  await report("CHECKED");
+  expect(document.querySelector("[data-admission-action]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+  click("refresh-integration");
+  await admission("MERGED");
+  await report("MERGED");
+});
+
+it("allows returning an unavailable check but never self-approval, automatic resubmission or stale confirmation", async () => {
+  const f = service(list, reviewed, { ...waiting, status: "BLOCKED", items: [moved],
+    admission: { ...waiting.admission, status: "CHANGED" } }, 409, reviewed);
+  await openAdmission("CHANGED");
+  expect(option("APPROVE")).toBeNull();
+  confirmAdmission("RETURN");
+  await waitFor(() => expect(btn("reload-requirement")).not.toBeNull());
+  expect(document.querySelector("[data-integration-admission], [data-integration-item]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  click("reload-requirement");
+  await state("REVIEWED");
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("drops contradictory decisions and waits for explicit refresh after a failed confirmation read", async () => {
+  const f = service(list, reviewed, waiting, { ...approval, actor: "other" }, waiting, approval, 503, approved);
+  await openAdmission("WAITING_REVIEW");
+  confirmAdmission("APPROVE");
+  await screen.findByText(/无法确认是否已记录/);
+  expect(f).toHaveBeenCalledTimes(4);
+  click("refresh-integration");
+  await admission("WAITING_REVIEW");
+  confirmAdmission("APPROVE");
+  await screen.findByText(/决定已记录/);
+  expect(document.querySelector("[data-integration-admission]")).toBeNull();
+  expect(f.mock.calls[3]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[5]![1].headers["Idempotency-Key"]);
+  click("refresh-integration");
+  await admission("APPROVED");
+});
+
+it.each([401, 403, 404])("clears the entire selection on a %i decision response", async code => {
+  service(list, reviewed, waiting, code);
+  await openAdmission("WAITING_REVIEW");
+  confirmAdmission("APPROVE");
+  await waitFor(() => expect(document.querySelector("[data-requirement-state], dialog[open]")).toBeNull());
+  expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+});
+
+it("does not offer decisions when sales are closed", async () => {
+  service(list, reviewed, waiting);
+  await openAdmission("WAITING_REVIEW", "reviewer", true);
+  expect(document.querySelector("[data-admission-action]")).toBeNull();
+});
+
+it("rejects inconsistent actors, scope, versions, approval, lifetime and entry evidence", async () => {
+  const cases = [undefined, null, { ...waiting.admission, canSubmit: true }, { ...waiting.admission, status: "APPROVED" },
+    ...[{ requestedBy: approval.actor }, { projectId: "other" }, { actor: draft.owner }, { requirementVersion: 1 }, { definitionVersion: 2 },
+      { entry: 2 }, { basisDigest: change.inputDigest }, { expiresAt: row.updatedAt }, { release: "wrong" }
+    ].map(patch => ({ ...approved.admission, last: { ...approval, ...patch } }))];
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  service(reviewed, ...cases.map(admission => ({ ...approved, admission })));
+  const item = await client.get(row.id, undefined, signal);
+  for (let i = 0; i < cases.length; i++) await expect(client.integration(item, signal)).rejects.toThrow();
+});
+
+it("uses the precise server deadline and labels earlier approval as history when the head moves", async () => {
+  service(list, reviewed, { ...approved, observedAt: "2026-12-28T11:15:23.976544Z" },
+    { ...approved, observedAt: requested.expiresAt, admission: { ...approved.admission, status: "EXPIRED", canSubmit: true } },
+    { ...approved, status: "BLOCKED", admission: { ...approved.admission, status: "CHANGED" },
+      items: [{ ...checked, status: "HEAD_CHANGED", currentHead: "f".repeat(40) }] });
+  await openAdmission("APPROVED");
+  expect(screen.getByRole("dialog").textContent).toContain("有效期至");
+  click("refresh-integration");
+  await admission("EXPIRED");
+  expect(option("SUBMIT")).not.toBeNull();
+  click("refresh-integration");
+  await admission("CHANGED");
+  expect(screen.getByRole("dialog").textContent).toContain("历史决定 · 已批准");
+  expect(screen.getByRole("dialog").textContent).not.toContain("有效期至");
+  expect(document.querySelector("[data-admission-action]")).toBeNull();
+});
 
 it("invalidates a stale review, requires an explicit reload and never checks history or an empty selection", async () => {
   const f = service(list, reviewed, matched, 409, { ...accepted, changes: [change] }, reviewed, { ...defect, changes: [] });
@@ -476,7 +620,7 @@ it("rejects mixed scope, reordered inputs, invalid commit pairs, fabricated evid
 });
 
 it("keeps a draft blocked despite matching checks, and drops aborted evidence on close", async () => {
-  const f = service(list, draft, { ...matched, version: 1 }, { ...matched, version: 1, status: "BLOCKED" });
+  const f = service(list, draft, { ...matched, version: 1 }, { ...matched, version: 1, admission: undefined, status: "BLOCKED" });
   f.mockImplementationOnce(() => new Promise(() => {}));
   render(entry());
   await select();

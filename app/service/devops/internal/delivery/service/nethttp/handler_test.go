@@ -2091,6 +2091,7 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 }
 
 type integrationEvidence struct {
+	records []mainline.IntegrationRecord
 	workspaceRows
 	input domain.IntegrationInput
 	probe func() (domain.MergeObservation, error)
@@ -2100,10 +2101,27 @@ func (s *integrationEvidence) WithinMainline(_ context.Context, _ port.Authoriza
 	return fn(s, time.Now())
 }
 func (s *integrationEvidence) Requirement(context.Context, string, uint64, string) (mainline.RequirementRecord, error) {
-	return mainline.RequirementRecord{Item: domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: "quote", Version: 3, State: "REVIEWED"}, Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: "shop", Changes: []domain.RequirementChange{s.input.Change}}}, nil
+	return mainline.RequirementRecord{Item: domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: "quote", Version: 3, State: "REVIEWED", Release: "spring"}, Owner: "author", Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: "shop", Changes: []domain.RequirementChange{s.input.Change}}}, nil
 }
 func (s *integrationEvidence) IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error) {
 	return []domain.IntegrationInput{s.input}, nil
+}
+func (s *integrationEvidence) IntegrationRecord(_ context.Context, _ domain.Requirement, key string) (mainline.IntegrationRecord, error) {
+	for _, rec := range s.records {
+		if rec.KeyDigest == key {
+			return rec, nil
+		}
+	}
+	if len(s.records) == 0 {
+		return mainline.IntegrationRecord{}, nil
+	}
+	rec := s.records[len(s.records)-1]
+	rec.KeyDigest = ""
+	return rec, nil
+}
+func (s *integrationEvidence) SaveIntegrationRecord(_ context.Context, rec mainline.IntegrationRecord) error {
+	s.records = append(s.records, rec)
+	return nil
 }
 func (s *integrationEvidence) ObserveMerge(context.Context, domain.MergeProbe) (domain.MergeObservation, error) {
 	return s.probe()
@@ -2165,4 +2183,100 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	query(latest, 200, "CHECKED")
 	evidence.probe = func() (domain.MergeObservation, error) { evidence.input.BaseMoved = true; return live, nil }
 	query(latest, 409, "")
+	evidence.input.BaseMoved = false
+	evidence.probe = func() (domain.MergeObservation, error) { return live, nil }
+	endpoint := "/v1/projects/shop/requirements/quote/integration"
+	report := func() domain.IntegrationStage {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, endpoint+latest, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		var v domain.IntegrationReview
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &v) != nil || v.Admission == nil {
+			t.Fatal("missing stage", resp.Code)
+		}
+		return *v.Admission
+	}
+	actor := "editor"
+	denied := false
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "decision-" + strconv.Itoa(viewer.calls)
+		d.Subject.ID = actor
+		if q.Action == iamv1.ActionDevOpsRequirementReview && denied {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	send := func(body any, key string, status int) domain.IntegrationDecision {
+		t.Helper()
+		req := jsonRequest(t, http.MethodPost, endpoint, body)
+		req.Header.Set("Authorization", "Bearer console")
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		var reply domain.IntegrationDecision
+		if resp.Code != status || (status == 200 && (json.Unmarshal(resp.Body.Bytes(), &reply) != nil || reply.Actor != actor)) ||
+			(status != 200 && strings.Contains(resp.Body.String(), "spring")) {
+			t.Fatalf("expected %d got %d %s", status, resp.Code, resp.Body.String())
+		}
+		return reply
+	}
+	first := report()
+	if first.Status != "READY" || first.Last != nil || !first.CanSubmit {
+		t.Fatal(first)
+	}
+	zero, one := uint64(0), uint64(1)
+	apply := domain.IntegrationCommand{Action: "SUBMIT", RequirementVersion: 3, Expected: &zero, Basis: first.Basis, Reason: "review spring"}
+	send(apply, "", 400)
+	send(map[string]any{"action": "SUBMIT", "requirementVersion": 3, "expectedVersion": 0, "basisDigest": first.Basis, "reason": apply.Reason, "skip": true}, "invalid-field", 400)
+	send(map[string]any{"action": "SUBMIT", "requirementVersion": 3, "basisDigest": first.Basis, "reason": apply.Reason}, "missing", 400)
+	ledger.SalesClosed = true
+	send(apply, "before", 403)
+	ledger.SalesClosed = false
+	d := send(apply, "entry", 200)
+	if d.Entry != 1 || d.Version != 1 || d.Action != "SUBMIT" || len(evidence.records) != 1 || len(evidence.records[0].Decisions) != 14 || len(evidence.records[0].Evidence) != 1 {
+		t.Fatal("incomplete entry")
+	}
+	evidence.probe = func() (domain.MergeObservation, error) { t.Error("repeated provider call"); return live, nil }
+	if send(apply, "entry", 200) != d {
+		t.Fatal("lost receipt")
+	}
+	changed := apply
+	changed.Reason = "another"
+	send(changed, "entry", 409)
+	actor = "reviewer"
+	accept := domain.IntegrationCommand{Action: "APPROVE", RequirementVersion: 3, Expected: &one, Basis: d.Basis, Reason: "confirmed"}
+	denied = true
+	send(accept, "review", 403)
+	denied = false
+	evidence.probe = func() (domain.MergeObservation, error) { denied = true; return live, nil }
+	send(accept, "review", 403)
+	denied = false
+	evidence.probe = func() (domain.MergeObservation, error) { o := live; o.Base = strings.Repeat("c", 40); return o, nil }
+	send(accept, "review", 409)
+	if v := report(); v.Status != "CHANGED" || v.Last.Version != 1 {
+		t.Fatal("lost original request")
+	}
+	evidence.probe = func() (domain.MergeObservation, error) { return live, nil }
+	actor = "editor"
+	send(accept, "review", 403)
+	actor = "reviewer"
+	accepted := send(accept, "review", 200)
+	if v := report(); v.Status != "APPROVED" || v.Last.Version != 2 || accepted.Action != "APPROVE" || accepted.Entry != 1 {
+		t.Fatal("missing review")
+	}
+	denied = true
+	send(accept, "review", 403)
+	denied = false
+	actor = "editor"
+	if send(apply, "entry", 200) != d || len(evidence.records) != 2 {
+		t.Fatal("late retry resubmitted")
+	}
+	if withdrawn := send(domain.IntegrationCommand{Action: "CANCEL", Expected: &accepted.Version, Basis: d.Basis, Reason: "hold", RequirementVersion: 3}, "cancel", 200); withdrawn.Version != 3 || report().Status != "CANCELLED" {
+		t.Fatal("cancel failed")
+	}
+
 }

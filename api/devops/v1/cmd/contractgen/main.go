@@ -164,7 +164,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":          object{"get": softwareReleaseOperation(false, false)},
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":    object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
 		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
 		"/v1/projects/{projectId}/check-metrics":                            object{"get": checkMetricsOperation()},
@@ -720,6 +720,14 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	return base
 }
 
+func integrationDecisionOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
+	responses["200"] = response("Immutable project decision. Re-read integration for the current stage and repository observations.", "IntegrationDecision", nil)
+	return object{"operationId": "decideRequirementIntegration", "summary": "Submit, review or withdraw one project integration request without modifying a repository",
+		"parameters":  []any{openapi31.PathIDParameter("projectId"), object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")}, openapi31.ComponentRef("#/components/parameters/IdempotencyKey")},
+		"requestBody": openapi31.JSONRequestBody("IntegrationCommand"), "responses": responses}
+}
+
 func integrationOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
 	responses["200"] = response("Read-only assessment of the exact current inputs. No merge or release is authorized.", "IntegrationReview", nil)
@@ -1185,10 +1193,16 @@ func deliverySchemas(s object) {
 		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit},
 		"currentHead", "currentBase", "mergeable", "mergeCommit")
 	closed("IntegrationReview", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "version": ref("RequirementVersion"), "observedAt": stamp,
-		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8)})
+		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8), "admission": ref("IntegrationStage")}, "admission")
 	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
 	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
 	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
+	stageAction := enum("SUBMIT", "APPROVE", "RETURN", "CANCEL")
+	closed("IntegrationCommand", object{"action": stageAction, "basisDigest": digest, "reason": decisionReason, "requirementVersion": ref("RequirementVersion"), "expectedVersion": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}})
+	closed("IntegrationDecision", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "requirementVersion": ref("RequirementVersion"), "release": release,
+		"definitionVersion": object{"const": 1}, "version": ref("RequirementVersion"), "entry": ref("RequirementVersion"), "basisDigest": digest, "requestedBy": id, "submittedAt": stamp, "expiresAt": stamp, "actor": id, "action": stageAction, "reason": decisionReason, "recordedAt": stamp})
+	closed("IntegrationStage", object{"status": enum("BLOCKED", "READY", "CANCELLED", "RETURNED", "MERGED", "PARTIAL", "EXPIRED", "CHANGED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED"), "basisDigest": digest, "canSubmit": object{"type": "boolean"}, "last": ref("IntegrationDecision")}, "last")
+
 	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})
 	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
 	planIDs := enum("PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES")

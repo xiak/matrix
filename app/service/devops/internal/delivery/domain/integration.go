@@ -80,6 +80,7 @@ type IntegrationItem struct {
 }
 
 type IntegrationReview struct {
+	Admission  *IntegrationStage    `json:"admission,omitempty"`
 	Scope      devops.ResourceScope `json:"scope"`
 	Project    devops.ResourceID    `json:"projectId"`
 	ID         string               `json:"requirementId"`
@@ -166,4 +167,198 @@ func (r Requirement) Integration(items []IntegrationItem, at time.Time) (Integra
 		status = "CHECKED"
 	}
 	return IntegrationReview{Scope: r.Scope, Project: r.Project, ID: r.ID, Version: r.Version, ObservedAt: at.UTC(), Status: status, Items: items}, nil
+}
+
+// A decision is a receipt for a particular entry into project review. Neither
+// the receipt nor the current projection authorizes a write to a repository.
+type IntegrationDecision struct {
+	Scope              devops.ResourceScope `json:"scope"`
+	Project            devops.ResourceID    `json:"projectId"`
+	ID                 string               `json:"requirementId"`
+	RequirementVersion uint64               `json:"requirementVersion"`
+	Release            string               `json:"release"`
+	Definition         int                  `json:"definitionVersion"`
+	Version            uint64               `json:"version"`
+	Entry              uint64               `json:"entry"`
+	Basis              string               `json:"basisDigest"`
+	Requester          string               `json:"requestedBy"`
+	SubmittedAt        time.Time            `json:"submittedAt"`
+	ExpiresAt          time.Time            `json:"expiresAt"`
+	Actor              string               `json:"actor"`
+	Action             string               `json:"action"`
+	Reason             string               `json:"reason"`
+	RecordedAt         time.Time            `json:"recordedAt"`
+}
+
+type IntegrationCommand struct {
+	Action             string  `json:"action"`
+	RequirementVersion uint64  `json:"requirementVersion"`
+	Expected           *uint64 `json:"expectedVersion"`
+	Basis              string  `json:"basisDigest"`
+	Reason             string  `json:"reason"`
+}
+
+func (c IntegrationCommand) Valid() bool {
+	switch c.Action {
+	case "SUBMIT", "APPROVE", "RETURN", "CANCEL":
+		return c.RequirementVersion > 0 && c.RequirementVersion <= devops.MaximumContractInteger &&
+			c.Expected != nil && *c.Expected < devops.MaximumContractInteger &&
+			(c.Action == "SUBMIT" || *c.Expected > 0) && devops.ValidateDigest("basisDigest", c.Basis) == nil && validProjectText(c.Reason, 240, false)
+	}
+	return false
+}
+
+type IntegrationStage struct {
+	Status    string               `json:"status"`
+	Basis     string               `json:"basisDigest"`
+	CanSubmit bool                 `json:"canSubmit"`
+	Last      *IntegrationDecision `json:"last,omitempty"`
+}
+
+func (d IntegrationDecision) Matches(r Requirement) bool {
+	if d.Scope != r.Scope || d.Project != r.Project || d.ID != r.ID || d.RequirementVersion != r.Version || d.Release != r.Release ||
+		d.Definition != 1 || d.Entry == 0 || d.Entry > d.Version || d.Version > devops.MaximumContractInteger ||
+		devops.ValidateDigest("basisDigest", d.Basis) != nil || !validProjectText(d.Reason, 240, false) ||
+		d.SubmittedAt.IsZero() || !d.ExpiresAt.Equal(d.SubmittedAt.Add(24*time.Hour)) ||
+		d.RecordedAt.Before(d.SubmittedAt) || !d.RecordedAt.Before(d.ExpiresAt) || devops.ValidateSubjectRef(devops.SubjectRef{Kind: devops.SubjectUser, ID: d.Requester}) != nil ||
+		devops.ValidateSubjectRef(devops.SubjectRef{Kind: devops.SubjectUser, ID: d.Actor}) != nil {
+		return false
+	}
+	switch d.Action {
+	case "SUBMIT":
+		return d.Actor == d.Requester && d.Entry == d.Version && d.RecordedAt.Equal(d.SubmittedAt)
+	case "RETURN", "APPROVE":
+		return d.Entry+1 == d.Version && d.Actor != d.Requester && d.Actor != r.Owner
+	case "CANCEL":
+		return d.Actor == d.Requester && (d.Entry+1 == d.Version || d.Entry+2 == d.Version)
+	}
+	return false
+}
+
+// The stable basis excludes the observation time, volatile health and votes.
+// The exact run input pins its repository binding and pipeline revision.
+// Availability and review evidence must be obtained again on every approval.
+func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, last *IntegrationDecision) error {
+	if r.State != "REVIEWED" {
+		if last != nil {
+			return ErrRequirementConflict
+		}
+		return nil
+	}
+	if v.Scope != r.Scope || v.Project != r.Project || v.ID != r.ID || v.Version != r.Version || len(inputs) == 0 ||
+		len(inputs) != len(v.Items) || len(inputs) != len(r.Changes) || last != nil && (!last.Matches(r) || v.ObservedAt.Before(last.RecordedAt)) {
+		return ErrRequirementConflict
+	}
+	type branch struct {
+		RequirementChange
+		Binding                  devops.ResourceID
+		Connection               devops.ResourceID
+		SourceDigest, Head, Base string
+		Number                   uint64
+	}
+	branches := make([]branch, 0, len(inputs))
+	eligible, changed := true, false
+	for n, q := range inputs {
+		row := v.Items[n]
+		if q.Change != r.Changes[n] || row.RequirementChange != q.Change || row.Binding != q.Binding ||
+			row.Number != q.Probe.Number || row.Head != q.Head || row.Base != q.Base || row.Check != q.Check {
+			return ErrRequirementConflict
+		}
+		branches = append(branches, branch{q.Change, q.Binding, q.Probe.Binding.SourceConnectionID, q.Probe.ConnectionDigest, q.Head, q.Base, q.Probe.Number})
+		switch row.Status {
+		case "CHECKED", "REVIEW_REQUIRED":
+		case "HEAD_CHANGED", "BASE_CHANGED", "CONFIG_CHANGED", "CLOSED":
+			changed, eligible = true, false
+		default:
+			eligible = false
+		}
+	}
+	data, err := json.Marshal([]any{"integration-v1", r.Scope, r.Project, r.ID, r.Version, r.Release, branches})
+	if err != nil {
+		return ErrRequirementConflict
+	}
+	stage := &IntegrationStage{Status: "BLOCKED", Basis: ContentDigest(data), Last: last}
+	v.Admission = stage
+	switch {
+	case v.Status == "MERGED" || v.Status == "PARTIAL":
+		stage.Status = v.Status
+	case last == nil:
+		stage.CanSubmit = eligible
+		if eligible {
+			stage.Status = "READY"
+		}
+	case last.Action == "CANCEL" || last.Action == "RETURN":
+		stage.CanSubmit = eligible
+		stage.Status = "CANCELLED"
+		if last.Action == "RETURN" {
+			stage.Status = "RETURNED"
+		}
+	case !v.ObservedAt.Before(last.ExpiresAt):
+		stage.Status, stage.CanSubmit = "EXPIRED", eligible
+	case changed || stage.Basis != last.Basis:
+		stage.Status = "CHANGED"
+	case !eligible:
+		stage.Status = "BLOCKED"
+	case v.Status != "CHECKED":
+		stage.Status = "WAITING_EXTERNAL"
+	case last.Action == "SUBMIT":
+		stage.Status = "WAITING_REVIEW"
+	case last.Action == "APPROVE":
+		stage.Status = "APPROVED"
+	}
+	return nil
+}
+
+func (v IntegrationReview) Decide(r Requirement, actor devops.SubjectRef, c IntegrationCommand) (IntegrationDecision, error) {
+	var none IntegrationDecision
+	if actor.Kind != devops.SubjectUser || devops.ValidateSubjectRef(actor) != nil {
+		return none, ErrPublicationDenied
+	}
+	if !c.Valid() {
+		return none, ErrInvalidRequirement
+	}
+	if v.Admission == nil || r.State != "REVIEWED" || c.RequirementVersion != v.Version || v.ObservedAt.IsZero() {
+		return none, ErrRequirementConflict
+	}
+	stage := v.Admission
+	last := stage.Last
+	var next IntegrationDecision
+	if last != nil {
+		next = *last
+	}
+	if next.Version != *c.Expected {
+		return none, ErrRequirementConflict
+	}
+	if c.Action == "SUBMIT" {
+		if !stage.CanSubmit || stage.Basis != c.Basis {
+			return none, ErrRequirementConflict
+		}
+		next = IntegrationDecision{Scope: v.Scope, Project: v.Project, ID: v.ID, RequirementVersion: v.Version, Release: r.Release,
+			Definition: 1, Version: next.Version, Entry: next.Version + 1, Basis: stage.Basis, Requester: actor.ID,
+			SubmittedAt: v.ObservedAt, ExpiresAt: v.ObservedAt.Add(24 * time.Hour)}
+	} else {
+		if last == nil || c.Basis != last.Basis || !v.ObservedAt.Before(last.ExpiresAt) ||
+			v.Status == "MERGED" || v.Status == "PARTIAL" ||
+			(last.Action != "SUBMIT" && !(c.Action == "CANCEL" && last.Action == "APPROVE")) {
+			return none, ErrRequirementConflict
+		}
+		if c.Action == "CANCEL" {
+			if actor.ID != last.Requester {
+				return none, ErrPublicationDenied
+			}
+		} else {
+			if actor.ID == last.Requester || actor.ID == r.Owner {
+				return none, ErrPublicationDenied
+			}
+			if c.Action == "APPROVE" && (stage.Status != "WAITING_REVIEW" || v.Status != "CHECKED" || stage.Basis != c.Basis) {
+				return none, ErrRequirementConflict
+			}
+		}
+	}
+	next.Version++
+	next.Actor, next.Action, next.Reason, next.RecordedAt = actor.ID, c.Action, c.Reason, v.ObservedAt
+	if !next.Matches(r) {
+		return none, ErrRequirementConflict
+	}
+	return next, nil
 }
