@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, type Ref } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Building2, ShieldCheck, X } from "lucide-react";
@@ -11,12 +11,14 @@ import { useConsoleUiStore } from "../application/consoleUiStore";
 import { ConsoleLink } from "../routes/ConsoleNavigation";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
 import { ConsoleHeaderContent } from "./ConsoleHeaderBar";
-import type { FrameLink } from "./ConsoleFrame";
+import type { FrameLink, ModuleMenu } from "./ConsoleFrame";
 import { ProductMenu } from "./ProductMenu";
 import styles from "./ConsoleHeader.module.css";
 
 type Props = {
   current?: FrameLink;
+  menu?: ModuleMenu;
+  toolsRef?: Ref<HTMLDivElement>;
   identity: AccountIdentity;
   home: string;
   platform: boolean;
@@ -49,7 +51,7 @@ function MenuContents({ links, products, empty, close, navigate }: Pick<Props, "
   </div>;
 }
 
-export function ScopeHeader({ current, identity, home, platform, manageAccount, auditHref, links, products, empty, onBrowse }: Props) {
+export function ScopeHeader({ current, menu, toolsRef, identity, home, platform, manageAccount, auditHref, links, products, empty, onBrowse }: Props) {
   const t = useTranslations("ConsoleScope");
   const session = useSession();
   const role = useRoleSession();
@@ -71,13 +73,15 @@ export function ScopeHeader({ current, identity, home, platform, manageAccount, 
   };
   const scope = platform ? t("platform") : identity.tenant.name;
   const Icon = current?.icon ?? (platform ? ShieldCheck : Building2);
-  return <ConsoleHeaderContent notifications={role.mode === "USER"} home={home} scope={
-    <div className={styles.module} data-current-module={current?.id}>
+  const Module = menu ? "button" : "div";
+  return <ConsoleHeaderContent notifications={role.mode === "USER"} home={home} scope={<>
+    <Module className={styles.module} data-current-module={current?.id} type={menu ? "button" : undefined} {...menu}>
       <Icon aria-hidden="true" />
       <strong title={current?.label ?? scope}>{current?.label ?? scope}</strong>
       {current && scope && scope !== current.label && <span className={styles.scopeName} title={scope}>{scope}</span>}
-    </div>
-  } products={
+    </Module>
+    <div ref={toolsRef} className={styles.slot} />
+  </>} products={
     <ProductMenu open={open} compact onOpenChange={(show) => toggle("products", show)}>
       {(close, accepted) => <MenuContents links={links} products={products} empty={empty} close={close} navigate={accepted} />}
     </ProductMenu>

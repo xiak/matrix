@@ -207,10 +207,13 @@ function InboxDirectory() {
           onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) search?.(draft.trim()); }}
           onChange={event => setDraft([...event.currentTarget.value.replace(/\p{Cc}/gu, "")].slice(0, 128).join(""))}
           clearAction={draft ? { label: t("clearSearch"), onClear: () => { setDraft(""); search?.(""); } } : undefined} />
-        <Button className={styles.mark} size="small" variant="ghost" disabled={!matches || disabled} aria-label={markLabel}
-          title={scoped && matches ? t("directory.markHint", { count: matches }) : markLabel} onClick={() => feed?.markAllRead()}>
-          <CheckCheck aria-hidden="true" /><span>{markLabel}</span>
-        </Button>
+        <div className={styles.messageActions}>
+          <Button className={styles.mark} size="small" variant="ghost" disabled={!matches || disabled} aria-label={markLabel}
+            title={scoped && matches ? t("directory.markHint", { count: matches }) : markLabel} onClick={() => feed?.markAllRead()}>
+            <CheckCheck aria-hidden="true" /><span>{markLabel}</span>
+          </Button>
+          <ContentPage.ActionSlot />
+        </div>
       </div>
       {!reader && feed?.writeFailed && <div className={styles.error} role="alert">{t("writeFailed")}</div>}
       <div className={styles.reading} data-reading={reading || undefined}>

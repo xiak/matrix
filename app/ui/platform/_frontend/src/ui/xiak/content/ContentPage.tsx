@@ -18,11 +18,12 @@ export type PageCommandsHandle = { focus(actionId?: string): void };
 type PageSelection = Omit<ComponentPropsWithoutRef<typeof TableActions>, "triggerRef">;
 type PageRefresh = { action?: string; label: string; refreshing?: boolean } & ({ loading?: boolean; onClick(): void } | { loading: true; onClick?: never });
 type PageHeading = { title: string; back?: BackAction; refresh?: PageRefresh; focus?: boolean; scrollKey?: string };
-type HeadingContribution = PageHeading & { owner: string };
-type HeadingSlot = { target: HTMLDivElement | null; searchTarget: HTMLDivElement | null; parentLabel?: string; utility?: HeaderUtility; utilityRef: RefObject<HTMLButtonElement | null>; update(value: HeadingContribution): void; remove(owner: string): void };
+type HeadingContribution = PageHeading & { owner: string; hasActions: boolean };
+type HeadingSlot = { target: HTMLDivElement | null; parentLabel?: string; utility?: HeaderUtility; utilityRef: RefObject<HTMLButtonElement | null>; update(value: HeadingContribution): void; remove(owner: string): void };
 const HeadingSlotContext = createContext<HeadingSlot | null>(null);
+const ActionSlotContext = createContext<((node: HTMLDivElement | null) => void) | null>(null);
 const CommandUtilityContext = createContext<Pick<HeadingSlot, "utility" | "utilityRef"> | null>(null);
-const HeaderStateContext = createContext<{ heading: HeadingContribution | null; scrollKey: string | null; pending: boolean; rechecking: boolean; setTarget(target: HTMLDivElement | null): void; setSearchTarget(target: HTMLDivElement | null): void; setUtilityButton(button: HTMLButtonElement | null): void } | null>(null);
+const HeaderStateContext = createContext<{ heading: HeadingContribution | null; scrollKey: string | null; pending: boolean; rechecking: boolean; setTarget(target: HTMLDivElement | null): void; actionSlot: HTMLDivElement | null; setUtilityButton(button: HTMLButtonElement | null): void } | null>(null);
 const RecheckContext = createContext<(() => () => void) | null>(null);
 const ScrollPositionContext = createContext<Map<string, number> | null>(null);
 
@@ -36,7 +37,7 @@ export function useContentPageRecheck(active: boolean): void {
 }
 function ContentPageRoot({ className, children, parentLabel, utility, pending = false, rechecking = false, ...props }: ComponentPropsWithoutRef<"section"> & { parentLabel?: string; utility?: HeaderUtility; pending?: boolean; rechecking?: boolean }) {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
-  const [searchTarget, setSearchTarget] = useState<HTMLDivElement | null>(null);
+  const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null);
   const [heading, setHeading] = useState<HeadingContribution | null>(null);
   const [checks, setChecks] = useState(0);
   const utilityRef = useRef<HTMLButtonElement>(null);
@@ -47,11 +48,13 @@ function ContentPageRoot({ className, children, parentLabel, utility, pending = 
     setChecks(count => count + 1);
     return () => setChecks(count => count - 1);
   }, []);
-  const slot = useMemo(() => ({ target, searchTarget, parentLabel, utility, utilityRef, update: setHeading, remove }), [target, searchTarget, parentLabel, utility, remove]);
+  const slot = useMemo(() => ({ target, parentLabel, utility, utilityRef, update: setHeading, remove }), [target, parentLabel, utility, remove]);
   const checking = !pending && (rechecking || checks > 0);
-  const header = useMemo(() => ({ heading, scrollKey: heading?.scrollKey ?? null, pending, rechecking: checking, setTarget, setSearchTarget, setUtilityButton }), [heading, pending, checking, setUtilityButton]);
+  const header = useMemo(() => ({ heading, scrollKey: heading?.scrollKey ?? null, pending, rechecking: checking, setTarget, actionSlot, setUtilityButton }), [heading, pending, checking, actionSlot, setUtilityButton]);
   return <RecheckContext.Provider value={beginRecheck}><HeadingSlotContext.Provider value={slot}><HeaderStateContext.Provider value={header}><ScrollPositionContext.Provider value={positions}>
-    <section className={classNames(styles.page, className)} {...props}>{children}</section>
+    <ActionSlotContext.Provider value={setActionSlot}>
+      <section className={classNames(styles.page, className)} {...props}>{children}</section>
+    </ActionSlotContext.Provider>
   </ScrollPositionContext.Provider></HeaderStateContext.Provider></HeadingSlotContext.Provider></RecheckContext.Provider>;
 }
 function HeadingIdentity({ title, back, focus, headingRef }: Omit<PageHeading, "title"> & { title: ReactNode; headingRef?: Ref<HTMLHeadingElement> }) {
@@ -67,7 +70,7 @@ function Refresh({ action, label, loading, refreshing, onClick }: PageRefresh) {
     preparing={loading && !refreshing && !rechecking} loading={(refreshing || rechecking) && "rotate"} onClick={onClick}><RefreshCw aria-hidden="true" /></Button>;
 }
 
-function Header({ className, moduleTitle, title, back, leading, trailing, navigationFocusKey, ...props }: Omit<ComponentPropsWithoutRef<"header">, "children" | "title"> & { moduleTitle?: string; title: ReactNode; back?: BackAction; leading?: ReactNode; trailing?: ReactNode; navigationFocusKey?: string }) {
+function Header({ className, moduleTitle, moduleTools, title, back, leading, trailing, navigationFocusKey, ...props }: Omit<ComponentPropsWithoutRef<"header">, "children" | "title"> & { moduleTitle?: string; moduleTools?: HTMLDivElement | null; title: ReactNode; back?: BackAction; leading?: ReactNode; trailing?: ReactNode; navigationFocusKey?: string }) {
   const state = useContext(HeaderStateContext);
   const rechecking = state?.rechecking;
   const slot = useContext(HeadingSlotContext);
@@ -86,23 +89,28 @@ function Header({ className, moduleTitle, title, back, leading, trailing, naviga
   const pageTitle = heading?.title ?? title;
   // Keep one stable, focusable H1 in main even when the banner already
   // displays this title. Back links and more specific headings stay local.
-  const inBanner = Boolean(moduleTitle && moduleTitle === pageTitle);
+  const inBanner = Boolean(moduleTitle && (moduleTitle === pageTitle || (!safeBack && state?.actionSlot && pageTitle === title)));
   useLayoutEffect(() => { if (navigationFocusKey) titleRef.current?.focus({ preventScroll: true }); }, [navigationFocusKey]);
   useLayoutEffect(() => { if (focus) titleRef.current?.focus({ preventScroll: true }); }, [owner, focus]);
-  return <header className={classNames(styles.header, className)} data-module-heading={inBanner || undefined} {...props}>
-    <div className={styles.headerContent}>
-      {leading}
-      <HeadingIdentity title={pageTitle} back={safeBack} focus={focus || Boolean(navigationFocusKey)} headingRef={titleRef} />
-      {inBanner && !safeBack && <div className={styles.headerSearch} inert={pending || rechecking || undefined} ref={state?.setSearchTarget} />}
-    </div>
-    <div className={styles.headerControls} inert={pending || undefined} aria-hidden={pending || undefined}>
+  // The collection owns its toolbar. A lone module utility can live beside
+  // its name. Specific titles and back links always keep their own controls.
+  const destination = inBanner && !safeBack
+    ? state?.actionSlot ?? (!heading?.hasActions && !trailing && (utility || heading?.refresh) ? moduleTools : null)
+    : null;
+  const controls = <div className={styles.headerControls} inert={pending || undefined} aria-hidden={pending || undefined}>
       {setTarget ? <div className={styles.headerActions} hidden={!heading} inert={rechecking || undefined} ref={setTarget} /> : null}
       {trailing ? <div className={styles.headerActions}>{trailing}</div> : null}
       {heading?.refresh && <Refresh {...heading.refresh} />}
       {utility ? <Button iconOnly ref={state?.setUtilityButton} className={styles.utilityCommand} variant="ghost" size="small" aria-label={utility.label}
         title={utility.disabledReason ?? utility.label} loading={rechecking && "rotate"} preparing={pending} disabled={!commandEnabled(utility)}
         aria-controls={utility.controls} aria-expanded={utility.expanded} onClick={utility.onSelect}>{utility.icon}</Button> : null}
+    </div>;
+  return <header className={classNames(styles.header, className)} data-module-heading={inBanner || undefined} {...props}>
+    <div className={styles.headerContent}>
+      {leading}
+      <HeadingIdentity title={pageTitle} back={safeBack} focus={focus || Boolean(navigationFocusKey)} headingRef={titleRef} />
     </div>
+    {destination ? createPortal(controls, destination) : controls}
   </header>;
 }
 
@@ -118,6 +126,7 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey }: Pa
   const backDisabled = back?.disabled;
   const onBack = back?.onClick;
   const hasBack = Boolean(onBack);
+  const hasActions = Boolean(actions);
   const onBackRef = useRef(onBack);
   const invokeBack = useCallback(() => onBackRef.current?.(), []);
   const refreshAction = refresh?.action;
@@ -132,10 +141,10 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey }: Pa
   useLayoutEffect(() => { onRefreshRef.current = onRefresh; }, [onRefresh]);
   useLayoutEffect(() => () => remove?.(owner), [remove, owner]);
   useLayoutEffect(() => {
-    update?.({ owner, title, focus, scrollKey,
+    update?.({ owner, title, focus, scrollKey, hasActions,
       back: hasBack && backLabel ? { action, label: backLabel, parentLabel, disabled: backDisabled, onClick: invokeBack } : undefined,
       refresh: refreshLabel ? { action: refreshAction, label: refreshLabel, loading: refreshLoading, refreshing, onClick: invokeRefresh } : undefined });
-  }, [update, owner, title, focus, scrollKey, action, backLabel, parentLabel, backDisabled, hasBack, invokeBack, refreshAction, refreshLabel, refreshLoading, refreshing, invokeRefresh]);
+  }, [update, owner, title, focus, scrollKey, hasActions, action, backLabel, parentLabel, backDisabled, hasBack, invokeBack, refreshAction, refreshLabel, refreshLoading, refreshing, invokeRefresh]);
   useLayoutEffect(() => { if (!update && focus) heading.current?.focus({ preventScroll: true }); }, [update, focus]);
   if (!slot) return <header className={styles.standaloneHeading}><HeadingIdentity title={title} back={back} focus={focus} headingRef={heading} />{actions || refresh ? <div className={styles.headerActions}>{actions}{refresh && <Refresh {...refresh} />}</div> : null}</header>;
   return target && actions ? createPortal(<CommandUtilityContext.Provider value={slot}>{actions}</CommandUtilityContext.Provider>, target) : null;
@@ -246,15 +255,21 @@ function Body({ children, className, inactive = false, pending = false, transiti
   </div>;
 }
 
-// One flat directory surface for the query tools, data and pagination.
+// Only the primary collection hosts page commands. Embedded tables, dialogs
+// and detail panels keep their own independent actions.
+function ActionSlot() {
+  const mount = useContext(ActionSlotContext);
+  return mount ? <div ref={mount} className={styles.actionSlot} /> : null;
+}
+
 function Directory({ search, tools, children, ...props }: ComponentPropsWithoutRef<"div"> & { search?: ReactNode; tools?: ReactNode }) {
-  const target = useContext(HeadingSlotContext)?.searchTarget;
   return <div {...props} className={classNames(styles.directory, props.className)}>
-    {target && search && !tools ? createPortal(search, target) : (search || tools) && <div className={styles.directoryToolbar}>
+    {(search || tools) && <div className={styles.directoryToolbar}>
       {search && <div className={styles.directorySearch}>{search}</div>}
       {tools}
+      <ActionSlot />
     </div>}
-    {children}
+    <ActionSlotContext.Provider value={null}>{children}</ActionSlotContext.Provider>
   </div>;
 }
 
@@ -283,4 +298,4 @@ function Detail({ information, children }: { information: DetailInformation; chi
   </ContentLayout>;
 }
 
-export const ContentPage = Object.assign(ContentPageRoot, { Header, Heading, Commands, Refresh, Body, Directory, Detail });
+export const ContentPage = Object.assign(ContentPageRoot, { Header, Heading, Commands, Refresh, Body, Directory, ActionSlot, Detail });

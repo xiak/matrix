@@ -21,6 +21,7 @@
 }
 
 .intro h2 { margin: 0; }
+.tools { display: flex; align-items: center; gap: var(--xiak-space-8); flex-wrap: wrap; min-width: 0; }
 
 .footerNotes {
   display: flex;
@@ -116,5 +117,5 @@
 
 @container matrix-page-content (min-width: 46rem) {
   .intro, .uncertain > div, .bulkConfirmation > div { grid-template-columns: minmax(0, 1fr) auto; }
-  .intro > details { max-width: 24rem; }
+  .tools > details { max-width: 24rem; }
 }

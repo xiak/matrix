@@ -7,9 +7,9 @@ import { useMessages, useTranslations } from "next-intl";
 import {
   Activity, AppWindow, ArrowLeftRight, BadgeCheck, Boxes, Building2, ClipboardList, Database, FileCheck2, FileText,
   Gauge, GitBranch, IdCard, KeyRound, Layers3, LayoutDashboard, Mail, MapPin, Monitor, Network, PackageCheck,
-  Settings2, ShieldCheck, UserRound, UsersRound, Workflow, type LucideIcon
+  RefreshCw, Settings2, ShieldCheck, UserRound, UsersRound, Workflow, type LucideIcon
 } from "lucide-react";
-import { Alert, Button, EmptyState, useLeaveConfirmation, RegionSpinner, ContentPage, TableHistoryProvider } from "@ui/xiak";
+import { Alert, Button, EmptyState, useLeaveConfirmation, RegionSpinner, TableHistoryProvider } from "@ui/xiak";
 import { AuditWorkspace, useAuditVisit } from "@/features/audit/renderers/AuditWorkspace";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
 import { AccountAccessProvider } from "@/features/auth/application/AccountAccessProvider";
@@ -216,7 +216,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const adminLinks = [companies, tenants, productList, status];
   if (combined && regions.value?.length) adminLinks.push({ id: "regions", icon: MapPin, href: combined.href({ section: "regions" }), label: t("regions"), selected: section === "regions" });
   const basics = platform ? adminLinks : roleMode ? [] : director ? [organization, ...team.filter(item => item.id === "groups" || item.id === "users"), accessItem, grants] : owner ? [accessItem] : [grants, ...self, ...(manageAccount ? [accessItem] : [])];
-  const actions = platform ? [...adminLinks] : owner ? [...team, ...(!team.length ? self : [])] : [...basics];
+  const actions = platform ? [...adminLinks] : owner ? [...team, ...(!team.length ? self : []), ...(!products.length ? [accessItem] : [])] : [...basics];
   if (auditHref) { basics.push(auditItem); actions.push(auditItem); }
   if (director) userLinks.unshift(organization);
   const iam = !platform && section === "access" && !roleMode && manageAccount;
@@ -247,11 +247,10 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
     group(t("shortcuts"), shortcuts);
   }
   const accountName = account?.displayName ?? tenant ?? "";
-  const directoryLinks = roleMode ? basics : [...basics, {
-    id: "messages", label: messages.Notifications.title, icon: Mail, href: "/console/messages/"
-  }];
+  const inbox: FrameLink = { id: "messages", label: messages.Notifications.title, icon: Mail, href: "/console/messages/" };
+  const directoryLinks = roleMode ? basics : [...basics, inbox];
   const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
-  const header: FrameHeader = current => <ScopeHeader current={current} platform={platform}
+  const header: FrameHeader = (current, menu, toolsRef) => <ScopeHeader current={current} menu={menu} toolsRef={toolsRef} platform={platform}
     onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={directoryLinks} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
@@ -310,17 +309,18 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const blocked = <EmptyState title={t("restricted")} description={t("restrictedHint")} action={<Button asChild variant="secondary"><ConsoleLink href={home}>{t("back")}</ConsoleLink></Button>} />;
   const waiting = <RegionSpinner label={t("loading")} />;
   const currentProduct = productNavigation.find(item => item.id === requestedService);
-  const shortcut = platform ? status : owner ? products.length ? productList : accessItem : !roleMode ? grants : null;
-  const refreshAction = section === "access" && !roleMode && !platform ? <ContentPage.Refresh label={t("refresh")} onClick={() => leave(refresh)} /> : null;
+  const refreshAction = section === "access" && !roleMode && !platform ? {
+    id: "refresh-iam-permissions", icon: <RefreshCw aria-hidden="true" />, label: t("refresh"), onSelect: () => leave(refresh)
+  } : undefined;
   const focus = requested === "organization" && !requestedService && !roleMode && director;
   const frame = (content: ReactNode, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
     railOnly={railOnly} continuous={Boolean(railOnly || inAudit ||
       !requestedService && (platform && requested === "enterprises" || page === "status" || page === "products" && !detail || page === "grants"))}
-    items={items} pageTitle={pageTitle} rechecking={rechecking}
+    items={items} module={section === "messages" && !roleMode ? inbox : undefined} pageTitle={pageTitle} rechecking={rechecking}
     productName={t(platform ? "platform" : iam ? "access" : "console")}
     productIcon={iam ? ShieldCheck : LayoutDashboard}
     transitionKey={navigation.currentHref}
-    actions={atHome && shortcut ? <Button asChild variant="secondary" size="small"><ConsoleLink href={shortcut.href}><shortcut.icon aria-hidden="true" />{platform ? t("viewStatus") : shortcut.label}</ConsoleLink></Button> : refreshAction}>
+    utility={refreshAction}>
     {session.error === "logoutUnavailable" && <Alert status="danger">{p("logoutFailed")}</Alert>}
     {content}
   </ConsoleFrame>;

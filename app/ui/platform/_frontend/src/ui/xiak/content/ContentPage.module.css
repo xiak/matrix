@@ -18,13 +18,12 @@
   --xiak-header-icon-margin: calc((var(--xiak-icon-size) - var(--xiak-control-height-small)) / 2);
   position: relative;
   display: flex;
-  min-height: var(--xiak-content-header-height);
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: var(--xiak-spacing-default);
   border-bottom: var(--xiak-border-subtle);
-  padding: 0 var(--xiak-scroll-inset-inline);
+  padding: var(--xiak-space-8) var(--xiak-scroll-inset-inline);
   /* Match the body gutter on systems that reserve space for scrollbars. */
   overflow: hidden;
   scrollbar-gutter: stable;
@@ -40,18 +39,17 @@
   height: 1px;
   clip-path: inset(50%);
 }
-.header[data-module-heading] .separator, .headerSearch:empty { display: none; }
+.header[data-module-heading] .separator { display: none; }
 .header[data-module-heading] .identity:not(:has(.parentLink)) { position: absolute; }
-.headerSearch {
-  --xiak-control-height: max(1.8rem, var(--xiak-control-height-small));
-  min-width: 0;
-  width: min(100%, var(--xiak-directory-search-width, 16rem));
-}
-.header[data-module-heading]:has(.headerSearch:empty):not(:has(.refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
-  min-height: 0;
+/* Keep the H1 and its focus anchor mounted without reserving a visual row. */
+.header[data-module-heading]:not(:has(.parentLink, .refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
   padding-block: 0;
   border-bottom: none;
 }
+.header[data-module-heading]:not(:has(.parentLink)) .headerContent { flex: none; }
+.header[data-module-heading]:not(:has(.parentLink)) .headerContent:has(> .identity:only-child) { display: contents; }
+.actionSlot { flex: none; min-width: 0; max-width: 100%; margin-inline-start: auto; }
+.actionSlot:not(:has(.refresh, .utilityCommand, .headerActions:not([hidden], :empty))) { display: none; }
 .headerActions {
   display: flex;
   min-width: 0;
@@ -128,15 +126,29 @@
   gap: var(--xiak-space-8);
   padding-bottom: var(--xiak-space-16);
 }
-.directorySearch { min-width: 0; width: min(100%, var(--xiak-directory-search-width, 16rem)); }
+.directorySearch { min-width: 0; flex: 1 1 11rem; max-width: var(--xiak-directory-search-width, 16rem); }
 @container xiak-directory (max-width: 50rem) {
   .directoryToolbar { padding-inline: var(--xiak-table-edge); }
 }
 @container xiak-directory (max-width: 30rem) {
-  .directorySearch:only-child { width: 100%; }
+  .directorySearch { max-width: none; }
 }
 @container xiak-directory (max-width: 22rem) {
-  .directorySearch { width: 100%; }
+  .directorySearch { flex-basis: 8rem; }
+}
+@container xiak-directory (max-width: 18rem) {
+  .directorySearch:has(+ .actionSlot) { flex-basis: 6rem; }
+  .directoryToolbar .headerActions [data-button-variant="primary"]:has(> svg + span) {
+    width: var(--xiak-control-height-small);
+    padding-inline: 0;
+  }
+  .directoryToolbar .headerActions [data-button-variant="primary"] > svg + span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .directoryToolbar .headerActions [data-button-variant="primary"]:not([data-loading]):has(> svg + span) > svg { display: block; }
 }
 
 .informationBody {
@@ -163,8 +175,6 @@
   .page { --xiak-scroll-inset-inline: calc(var(--xiak-space-16) - var(--xiak-scrollbar-size) / 2); }
   .header, .body { scrollbar-gutter: stable both-edges; }
   .header {
-    min-height: var(--xiak-content-header-height-compact);
-    padding-block: 0;
     gap: var(--xiak-spacing-tight);
   }
 
@@ -182,9 +192,7 @@
   /* Let the entire action group move to its own row before wrapping a label. */
   .header { flex-wrap: wrap; row-gap: var(--xiak-spacing-narrow); padding-block: var(--xiak-spacing-narrow); }
   .headerContent { flex-basis: auto; max-width: 100%; }
-  .header[data-module-heading]:has(.headerSearch:not(:empty)) .headerContent { display: contents; }
-  .headerSearch { order: 1; width: 100%; margin-block: var(--xiak-spacing-narrow); }
-  .headerControls { margin-inline-start: auto; }
+  .header:not([data-module-heading]) .headerControls, .header:has(.parentLink) .headerControls { margin-inline-start: auto; }
   .headerControls:has(.headerActions:not([hidden]) .commandBar[data-fold-utility="true"]) > .utilityCommand { display: none; }
   .parentLink { width: var(--xiak-control-height-small); padding-inline: 0; }
   .parentLink > span, .separator { display: none; }

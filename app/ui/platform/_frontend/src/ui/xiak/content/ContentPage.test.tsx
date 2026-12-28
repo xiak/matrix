@@ -13,7 +13,7 @@ describe("ContentPage context heading", () => {
       <ContentPage.Body>
         {detail ? <ContentPage.Heading title="Billing" back={{ label: "Back", onClick: vi.fn() }} /> : <>
           <ContentPage.Heading title="Projects" actions={<button>Create</button>} />
-          <ContentPage.Directory search={<input type="search" aria-label="Search projects" />}>All projects</ContentPage.Directory>
+          <ContentPage.Directory role="region" aria-label="All projects" search={<input type="search" aria-label="Search projects" />}>All projects</ContentPage.Directory>
         </>}
       </ContentPage.Body>
     </ContentPage>;
@@ -21,12 +21,13 @@ describe("ContentPage context heading", () => {
     const title = screen.getByRole("heading", { level: 1, name: "Projects" });
     const toolbar = title.closest("header")!;
     expect(toolbar.hasAttribute("data-module-heading")).toBe(true);
-    const search = within(toolbar).getByRole("searchbox");
-    expect(within(toolbar).getByRole("button", { name: "Create" })).toBeTruthy();
+    const search = screen.getByRole("searchbox");
+    expect(within(toolbar).queryByRole("button")).toBeNull();
+    expect(within(screen.getByRole("region")).getByRole("button", { name: "Create" })).toBeTruthy();
     view.rerender(page(false, true));
     expect(search.closest("[inert]")).toBeTruthy();
     view.rerender(page(false));
-    expect(within(toolbar).getByRole("searchbox")).toBe(search);
+    expect(screen.getByRole("searchbox")).toBe(search);
     expect(search.closest("[inert]")).toBeNull();
     view.rerender(page(true));
     expect(toolbar.hasAttribute("data-module-heading")).toBe(false);
@@ -34,6 +35,35 @@ describe("ContentPage context heading", () => {
     expect(document.activeElement).toBe(title);
     expect(within(toolbar).getByRole("button", { name: "Back" })).toBeTruthy();
     expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
+  it("uses the local filters for refresh, falling back to the module only when there is no toolbar", () => {
+    const banner = document.createElement("div");
+    const reload = vi.fn();
+    const page = (directory: boolean, pending = false) => <ContentPage pending={pending}>
+      <ContentPage.Header title="Health" moduleTitle="Health" moduleTools={banner} />
+      <ContentPage.Body transitionKey="health" inactive={pending}>
+        <ContentPage.Heading title="Health" refresh={{ label: "Refresh", onClick: reload }} />
+        {directory && <ContentPage.Directory role="region" aria-label="Services" tools={<span>Last observed</span>} search={<input type="search" />}>
+          <ContentPage.Directory role="region" aria-label="Embedded" tools={<span>Nested filters</span>} />
+        </ContentPage.Directory>}
+      </ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(false));
+    expect(within(banner).getByRole("button", { name: "Refresh" })).toBeTruthy();
+    view.rerender(page(true));
+    const region = within(screen.getByRole("region", { name: "Services" }));
+    expect(within(banner).queryByRole("button")).toBeNull();
+    expect(within(region.getByRole("region", { name: "Embedded" })).queryByRole("button")).toBeNull();
+    const refresh = region.getByRole("button", { name: "Refresh" });
+    fireEvent.click(refresh);
+    expect(reload).toHaveBeenCalledOnce();
+    view.rerender(page(true, true));
+    expect(refresh.closest("[inert]")).toBeTruthy();
+    view.rerender(page(false));
+    expect(within(banner).getByRole("button", { name: "Refresh" })).toBeTruthy();
+    view.unmount();
+    expect(banner.childElementCount).toBe(0);
   });
 
   it("keeps one permission refresh active until the last dependent list settles or unmounts", () => {

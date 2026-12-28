@@ -1023,6 +1023,12 @@ describe("live console authority and navigation", () => {
     window.history.pushState(null, "", "/console/?scope=account");
     page.rerender(app());
     expect(menu().getByText("平台总览")).toBeTruthy();
+    const overview = within(screen.getByRole("main"));
+    const health = overview.getByTitle("查看平台状态");
+    expect(health.getAttribute("href")).toBe("/console/?view=status");
+    expect(health.textContent).toContain("控制面状态");
+    expect(overview.queryByText("查看平台状态")).toBeNull();
+    expect(overview.getByRole("heading", { level: 1 }).closest("header")?.querySelector("a,button")).toBeNull();
     expect(screen.queryByText("团队与权限")).toBeNull();
     expect(httpAccountRepository.listUsers).not.toHaveBeenCalled();
     expect(httpAuditRepository.query).not.toHaveBeenCalled();
@@ -1542,7 +1548,12 @@ describe("live console authority and navigation", () => {
     fireEvent.click(reload);
     await waitFor(() => expect(enterprises.listEnterprises).toHaveBeenCalledTimes(2));
     expect(reload.getAttribute("aria-busy")).toBe("true");
-    expect(within(reload.closest("header")!).queryByRole("progressbar")).toBeNull();
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(within(heading.closest("header")!).queryByRole("progressbar")).toBeNull();
+    expect(within(reload).queryByRole("progressbar")).toBeNull();
+    expect(reload.closest("[data-page-scroll]")).toBeTruthy();
+    expect(reload.closest("[data-page-scroll]")).toBe(search.closest("[data-page-scroll]"));
+    expect(reload.closest("header")).toBeNull();
     expect(screen.getAllByLabelText("全局导航")).toEqual([banner]);
     expect(banner.querySelector("[data-header-language]")).toBe(language);
     expect(screen.getByRole("link", { name: "North" })).toBe(link);

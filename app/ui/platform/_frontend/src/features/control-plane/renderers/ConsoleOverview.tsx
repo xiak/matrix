@@ -44,15 +44,15 @@ async function accounts(credential: string) {
   const { items, nextAfter } = await httpAccountRepository.listAccounts(credential);
   return { items: items.map(buildAccountTenantScene).filter(isCustomerTenant), nextAfter };
 }
-const Metric = memo(function Metric({ label, value, hint, icon: Icon, href, retry, loading, loadingHint }: {
-  label: string; value: ReactNode; hint?: string; loading?: boolean; loadingHint?: boolean; icon: LucideIcon; href?: string; retry?(): void;
+const Metric = memo(function Metric({ label, value, hint, icon: Icon, href, linkTitle, retry, loading, loadingHint }: {
+  label: string; value: ReactNode; hint?: string; loading?: boolean; loadingHint?: boolean; icon: LucideIcon; href?: string; linkTitle?: string; retry?(): void;
 }) {
   const t = useTranslations("ConsoleScope");
   return <Statistic loading={loading} loadingHint={loadingHint} icon={<Icon />} label={label} value={value} hint={hint} status={retry ? "warning" : "info"}
     hintAction={retry && <Button size="small" variant="ghost" aria-label={t("retryMetric", { label })} onClick={retry}>
       <RefreshCw aria-hidden="true" />{t("readRetry")}
     </Button>}
-    link={href ? <Link href={href} /> : undefined} />;
+    link={href ? <Link href={href} title={linkTitle} /> : undefined} />;
 });
 
 function Panel({ label, sub, href, children, icon: Icon }: { label: string; sub?: string; href?: string; children: ReactNode; icon?: LucideIcon }) {
@@ -249,7 +249,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
       {platform ? <>
         <Metric label={t("tenants")} loading={accountDirectory.loading} loadingHint={accountDirectory.loading} value={count} icon={CheckCircle2} href={action("tenants")}
           retry={accountDirectory.error === "unavailable" ? accountDirectory.retry : undefined} hint={accountDirectory.loading ? t("loading") : active === undefined ? t("readFailed") : t("activeHint", { count: active })} />
-        <Metric label={t("control")} loading={healthRead.loading && !health} loadingHint={healthRead.loading && !health} value={statusText} icon={Activity} href={action("status")}
+        <Metric label={t("control")} loading={healthRead.loading && !health} loadingHint={healthRead.loading && !health} value={statusText} icon={Activity} href={action("status")} linkTitle={t("viewStatus")}
           retry={healthRead.error === "unavailable" ? healthRead.retry : undefined} hint={healthRead.error ? t(healthRead.error === "denied" ? "statusDenied" : "statusUnavailable") : timestamp ?? t("loading")} />
       </> : <>
         {instances && <Metric label={t("instances")} value={format.number(instances.length)} href={instancesHref} icon={Database} hint={t("authorized")} />}
