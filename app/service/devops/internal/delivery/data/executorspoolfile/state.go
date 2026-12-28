@@ -33,9 +33,10 @@ const (
 // RunnerPeer is supplied by the authenticated transport. Pool slots pin the
 // public key for one fence, never the certificate URI or a private credential.
 type RunnerPeer struct {
-	ID        string
-	PublicKey []byte
-	Signature []byte
+	SupportsNodes bool
+	ID            string
+	PublicKey     []byte
+	Signature     []byte
 }
 
 func (p RunnerPeer) matches(state stateRecord) bool {

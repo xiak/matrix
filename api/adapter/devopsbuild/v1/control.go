@@ -116,7 +116,8 @@ func ValidateObservation(request Request, value Observation) error {
 			return ErrInvalidDocument
 		}
 	case ExecutionTerminal:
-		if value.Receipt == nil || ValidateReceipt(request, *value.Receipt) != nil {
+		if value.Receipt == nil || ValidateReceipt(request, *value.Receipt) != nil ||
+			(request.Node != (Node{}) && value.Receipt.RunnerProof == (RunnerProof{})) {
 			return ErrInvalidDocument
 		}
 	case ExecutionCancelled:

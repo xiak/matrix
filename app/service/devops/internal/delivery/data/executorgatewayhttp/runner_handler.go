@@ -19,6 +19,7 @@ import (
 const (
 	runnerProofHeader     = "X-Matrix-Runner-Proof"
 	runnerProofVersion    = "pool-completion-v1"
+	runnerNodeHeader      = "X-Matrix-Verification-Profile"
 	runnerSignatureHeader = "X-Matrix-Runner-Signature"
 	runnerClaimsPath      = "/v1/runner/claims"
 	runnerExecutionsPath  = "/v1/runner/executions"
@@ -124,6 +125,14 @@ func (handler *runnerHandler) ServeHTTP(
 	} else if len(request.Header.Values(runnerProofHeader)) != 0 {
 		writeEmpty(response, http.StatusBadRequest)
 		return
+	}
+	if len(request.Header.Values(runnerNodeHeader)) != 0 {
+		if !pooled || request.URL.Path != runnerClaimsPath ||
+			!hasSingleHeader(request, runnerNodeHeader, string(devopsv1.VerificationGo126OfflineDAGV1)) {
+			writeEmpty(response, http.StatusBadRequest)
+			return
+		}
+		peer.SupportsNodes = true
 	}
 	if pooled && strings.HasSuffix(request.URL.Path, "/complete") {
 		sig := request.Header.Get(runnerSignatureHeader)

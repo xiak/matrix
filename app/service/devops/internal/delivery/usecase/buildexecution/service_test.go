@@ -18,6 +18,64 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 )
 
+func TestGraphRecoveryKeepsReservedCommandsAndStopsNewWorkOnCancel(t *testing.T) {
+	base, err := requestForCommand(buildCommand(t, runlifecycle.ClaimExecute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
+	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("3", 64)
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[1], Needs: []string{}}, {Task: tasks[0], Needs: []string{}},
+	}}
+	first, err := ReconcileNodes(base, graph, nil, false)
+	if err != nil || len(first.Ready) != 2 || first.Ready[0].Node.Task != tasks[0] {
+		t.Fatal("noncanonical dispatch", err)
+	}
+	reserved := []NodeExecution{{Request: first.Ready[1]}}
+	after, err := ReconcileNodes(base, graph, reserved, false)
+	if err != nil || len(after.Ready) != 1 || after.Ready[0] != first.Ready[0] || after.Conclusion != "" {
+		t.Fatal("uncertain command recreated", err)
+	}
+	stopping, err := ReconcileNodes(base, graph, reserved, true)
+	if err != nil || len(stopping.Ready) != 0 || stopping.Conclusion != "" || len(stopping.Cancel) != 1 || stopping.Cancel[0] != reserved[0].Request {
+		t.Fatal("cancel failed to contain open commands", err)
+	}
+	id, _ := devopsbuildv1.ExecutionID(reserved[0].Request)
+	reserved[0].Observation = &devopsbuildv1.Observation{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.ObservationKind, ExecutionID: id, State: devopsbuildv1.ExecutionCancellationRequested}
+	stopping, err = ReconcileNodes(base, graph, reserved, false)
+	if err != nil || len(stopping.Ready) != 0 || len(stopping.Cancel) != 1 || stopping.Conclusion != "" {
+		t.Fatal("gateway cancellation lost", err)
+	}
+	reserved[0].Observation.State = devopsbuildv1.ExecutionCancelled
+	cancelled, err := ReconcileNodes(base, graph, reserved, true)
+	if err != nil || cancelled.Conclusion != devopsbuildv1.ConclusionCancelled || len(cancelled.Cancel) != 0 || len(cancelled.Ready) != 0 {
+		t.Fatal("cancelled plan continued", err)
+	}
+	reserved[0].Observation.ExecutionID, _ = devopsbuildv1.ExecutionID(first.Ready[0])
+	if _, err := ReconcileNodes(base, graph, reserved, false); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatal("sibling cancellation accepted", err)
+	}
+	reserved[0].Observation = nil
+	for _, change := range []func(*devopsbuildv1.Request){
+		func(r *devopsbuildv1.Request) {
+			r.TenantID = "other"
+			r.RunnerSet = devopsv1.PoolRunnerPrefix(r.TenantID) + strings.Repeat("3", 64)
+		},
+		func(r *devopsbuildv1.Request) { r.InputDigest = "sha256:" + strings.Repeat("f", 64) },
+		func(r *devopsbuildv1.Request) { r.SourceArchiveBytes++ },
+		func(r *devopsbuildv1.Request) { r.PipelineRevisionDigest = "sha256:" + strings.Repeat("d", 64) },
+	} {
+		changed := base
+		change(&changed)
+		if _, err := ReconcileNodes(changed, graph, reserved, false); !errors.Is(err, ErrInvalidCommand) {
+			t.Fatal("changed authority recovered", err)
+		}
+	}
+}
+
 func TestBuildWorkerExecutesClosedCommandAndHandsPassedOrFailedReceiptToReporter(t *testing.T) {
 	for _, conclusion := range []devopsbuildv1.Conclusion{
 		devopsbuildv1.ConclusionPassed,

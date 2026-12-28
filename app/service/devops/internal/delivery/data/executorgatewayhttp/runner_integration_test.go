@@ -25,17 +25,16 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnerjournalfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 )
 
-func TestPooledRunnerPinsTheClaimKeyAndSignsOnlyTheWinningFence(t *testing.T) {
-	ctx := t.Context()
-	spool := gatewaySpool(t)
+func startPoolSlots(t *testing.T, spool *executorspoolfile.Spool) (gatewayTestPKI, *httptest.Server, *atomic.Int64, func(devopsv1.TenantID, string, int64) (*RunnerClient, tls.Certificate)) {
+	t.Helper()
 	pki := newGatewayTestPKI(t)
 	now := time.Now().UTC()
 	ca, key := createTestCA(t, "rotating-enrolled-slots", 22, now)
 	pki.runnerRoots.AddCert(ca)
-	request, archive := gatewayExecutionFixture(t, 'e')
-	var clock atomic.Int64
+	clock := new(atomic.Int64)
 	clock.Store(now.UnixMicro())
 	server := startRunnerServer(t, spool, pki, func() time.Time { return time.UnixMicro(clock.Load()).UTC() })
 	slot := func(tenant devopsv1.TenantID, name string, serial int64) (*RunnerClient, tls.Certificate) {
@@ -48,6 +47,264 @@ func TestPooledRunnerPinsTheClaimKeyAndSignsOnlyTheWinningFence(t *testing.T) {
 		}
 		return c, cert
 	}
+	return pki, server, clock, slot
+}
+
+func TestNodeClaimsKeepSourceLogsAndProofsSeparate(t *testing.T) {
+	ctx := t.Context()
+	spool := gatewaySpool(t)
+	pki, server, clock, slot := startPoolSlots(t, spool)
+	base, archive := gatewayExecutionFixture(t, 'e')
+	first, cert := slot(base.TenantID, "alpha", 41)
+	second, _ := slot(base.TenantID, "beta", 42)
+	outsider, _ := slot("other-tenant", "gamma", 43)
+	ids := []string{first.RunnerID(), second.RunnerID()}
+	sort.Strings(ids)
+	base.RunnerSet = strings.Join(ids, ",")
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}},
+	}}
+	adminServer := startAdminServer(t, spool, pki)
+	admin, err := NewAdminClient(adminServer.URL, gatewayServerName, pki.adminCertificate, pki.serverRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := buildexecution.ReconcileNodes(base, graph, nil, false)
+	if err != nil || len(decision.Ready) != 2 || decision.Conclusion != "" {
+		t.Fatal("initial dispatch", err)
+	}
+	for _, request := range decision.Ready {
+		if _, err := admin.create(ctx, request, bytes.NewReader(archive)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(request devopsbuildv1.Request) buildexecution.NodeExecution {
+		t.Helper()
+		o, err := admin.control(ctx, request, devopsbuildv1.ControlObserve)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return buildexecution.NodeExecution{Request: request, Observation: &o}
+	}
+	// A signed client from before the graph profile must not consume a
+	// lease or see the archive, even with the right certificate.
+	old := newRunnerHTTPClient(t, cert, pki.serverRoots)
+	body, _ := devopsbuildv1.EncodeClaim()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+runnerClaimsPath, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", runnerContentType(devopsbuildv1.DocumentMediaType, true))
+	req.Header.Set("Accept", devopsbuildv1.FramedMediaType)
+	req.Header.Set(runnerProofHeader, runnerProofVersion)
+	res, err := old.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEmptyRunnerResponse(t, res, http.StatusNoContent)
+	if _, ok, err := outsider.Claim(ctx, func(devopsbuildv1.Assignment) (io.Writer, error) {
+		t.Error("foreign claim received source")
+		return io.Discard, nil
+	}); err != nil || ok {
+		t.Fatal("foreign claim", ok, err)
+	}
+	type claim struct {
+		client     *RunnerClient
+		assignment devopsbuildv1.Assignment
+		valid      bool
+		err        error
+	}
+	claims := make(chan claim, 2)
+	take := func(client *RunnerClient) {
+		var dst bytes.Buffer
+		a, ok, err := client.Claim(ctx, func(devopsbuildv1.Assignment) (io.Writer, error) { return &dst, nil })
+		claims <- claim{client, a, ok && bytes.Equal(archive, dst.Bytes()), err}
+	}
+	go take(first)
+	go take(second)
+	a, b := <-claims, <-claims
+	if !a.valid || !b.valid || a.assignment.ExecutionID == b.assignment.ExecutionID ||
+		a.assignment.Request.Node.Task == b.assignment.Request.Node.Task ||
+		a.assignment.FencingToken != 1 || b.assignment.FencingToken != 1 {
+		t.Fatalf("independent claims: %v %v", a.err, b.err)
+	}
+	pass := func(c claim) devopsbuildv1.Receipt {
+		receipt := gatewayReceipt(c.assignment.Request, c.client.RunnerID(), devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, "")
+		receipt.Node = c.assignment.Request.Node
+		receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
+		return receipt
+	}
+	finish := func(c claim) devopsbuildv1.Receipt {
+		t.Helper()
+		task := c.assignment.Request
+		step := task.Steps[0]
+		line := "[stdout] " + string(step.Kind) + " ok\n"
+		n := int64(len(line))
+		next := runnerlog.Progress{NativeBytes: n, NormalizedBytes: n, LastSequence: 1}
+		chunks := []runnerlog.Chunk{{Sequence: 1, Content: line}}
+		for _, wrong := range []devopsv1.VerificationStep{{}, devopsv1.FixedVerificationSteps()[2-step.Ordinal]} {
+			if err := c.client.Publish(ctx, c.assignment, wrong, runnerlog.Progress{}, next, chunks); !errors.Is(err, ErrRunnerInvalid) {
+				t.Fatal("unassigned log", err)
+			}
+		}
+		if err := c.client.Publish(ctx, c.assignment, step, runnerlog.Progress{}, next, chunks); err != nil {
+			t.Fatal("publish log", err)
+		}
+		for range 2 {
+			if err := c.client.Complete(ctx, c.assignment, pass(c)); err != nil {
+				t.Fatal("complete", err)
+			}
+		}
+		o, err := admin.control(ctx, task, devopsbuildv1.ControlObserve)
+		if err != nil || o.Receipt == nil || o.Receipt.RunnerProof.FencingToken != c.assignment.FencingToken ||
+			devopsbuildv1.ValidateReceipt(task, *o.Receipt) != nil || devopsbuildv1.ValidateReceiptShape(*o.Receipt) == nil {
+			t.Fatal("incomplete proof", err)
+		}
+		batch, ok, err := admin.ReadLogs(ctx, task, 0)
+		if err != nil || !ok || batch.Step != step || len(batch.Chunks) != 1 || batch.Chunks[0].Content != line || batch.Chunks[0].Sequence != 1 {
+			t.Fatal("node logs", err)
+		}
+		return *o.Receipt
+	}
+	left := finish(a)
+	partial := []buildexecution.NodeExecution{read(a.assignment.Request), read(b.assignment.Request)}
+	decision, err = buildexecution.ReconcileNodes(base, graph, partial, false)
+	if err != nil || decision.Conclusion != "" || len(decision.Ready) != 0 || partial[1].Observation.State != devopsbuildv1.ExecutionAssigned {
+		t.Fatal("premature join or redispatch", err)
+	}
+	decision, err = buildexecution.ReconcileNodes(base, graph, partial, true)
+	if err != nil || decision.Conclusion != "" || len(decision.Ready) != 0 || len(decision.Cancel) != 1 || decision.Cancel[0] != b.assignment.Request {
+		t.Fatal("pending cancellation", err)
+	}
+	clock.Store(b.assignment.LeaseExpiresAt.UnixMicro())
+	take(a.client)
+	next := <-claims
+	if !next.valid || next.assignment.Request != b.assignment.Request || next.assignment.FencingToken != 2 {
+		t.Fatal("takeover", next.err)
+	}
+	if err := b.client.Complete(ctx, b.assignment, pass(b)); !errors.Is(err, ErrRunnerStale) {
+		t.Fatal("expired completion", err)
+	}
+	right := finish(next)
+	if devopsbuildv1.ValidateReceipt(a.assignment.Request, right) == nil || devopsbuildv1.ValidateReceipt(b.assignment.Request, left) == nil {
+		t.Fatal("swapped evidence accepted")
+	}
+	if o, err := spool.Observe(ctx, a.assignment.Request); err != nil || o.Receipt == nil || *o.Receipt != left {
+		t.Fatal("sibling proof replaced", err)
+	}
+	settled := []buildexecution.NodeExecution{read(b.assignment.Request), read(a.assignment.Request)}
+	for range 2 {
+		decision, err = buildexecution.ReconcileNodes(base, graph, settled, false)
+		if err != nil || decision.Conclusion != devopsbuildv1.ConclusionPassed || len(decision.Ready) != 0 {
+			t.Fatal("join", err)
+		}
+		settled[0], settled[1] = settled[1], settled[0]
+	}
+	settled[0].Observation.Receipt.RunnerProof.FencingToken--
+	if _, err := buildexecution.ReconcileNodes(base, graph, settled, false); !errors.Is(err, buildexecution.ErrInvalidReceipt) {
+		t.Fatal("altered proof joined", err)
+	}
+
+}
+
+func TestSerialNodeDispatchRequiresVerifiedPredecessor(t *testing.T) {
+	ctx := t.Context()
+	spool := gatewaySpool(t)
+	_, _, _, slot := startPoolSlots(t, spool)
+	base, archive := gatewayExecutionFixture(t, 'c')
+	client, _ := slot(base.TenantID, "first", 55)
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.RunnerSet = client.RunnerID()
+	base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{tasks[1].ID}}, {Task: tasks[1], Needs: []string{}},
+	}}
+	next := func(states ...buildexecution.NodeExecution) buildexecution.NodeDecision {
+		t.Helper()
+		decision, err := buildexecution.ReconcileNodes(base, graph, states, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decision
+	}
+	rejected := func(states ...buildexecution.NodeExecution) {
+		t.Helper()
+		if _, err := buildexecution.ReconcileNodes(base, graph, states, false); err == nil {
+			t.Fatal("invalid dispatch snapshot accepted")
+		}
+	}
+	run := func(task devopsbuildv1.Request, conclusion devopsbuildv1.Conclusion) buildexecution.NodeExecution {
+		t.Helper()
+		createGatewayExecution(t, spool, task, archive)
+		assignment, ok, err := client.Claim(ctx, func(devopsbuildv1.Assignment) (io.Writer, error) { return io.Discard, nil })
+		if err != nil || !ok || assignment.Request != task {
+			t.Fatal("claim", err)
+		}
+		receipt := gatewayReceipt(task, client.RunnerID(), conclusion, devopsbuildv1.StepConclusion(conclusion), "")
+		receipt.Node = task.Node
+		receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
+		if err := client.Complete(ctx, assignment, receipt); err != nil {
+			t.Fatal("completion", err)
+		}
+		observed, err := spool.Observe(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := buildexecution.NodeExecution{Request: task, Observation: &observed}
+		unsigned := observed
+		unsigned.Receipt = &receipt
+		rejected(buildexecution.NodeExecution{Request: task, Observation: &unsigned})
+		return record
+	}
+	checks := next().Ready
+	if len(checks) != 1 || checks[0].Node.Task != tasks[1] {
+		t.Fatal("expected vet only")
+	}
+	unknown := buildexecution.NodeExecution{Request: checks[0]}
+	if waiting := next(unknown); len(waiting.Ready) != 0 || waiting.Conclusion != "" {
+		t.Fatal("recreated uncertain work")
+	}
+	rejected(unknown, unknown)
+	first := run(checks[0], devopsbuildv1.ConclusionPassed)
+	following := next(first)
+	if len(following.Ready) != 1 || following.Ready[0].Node.Task != tasks[0] || following.Conclusion != "" {
+		t.Fatal("successor not released")
+	}
+	rejected(buildexecution.NodeExecution{Request: following.Ready[0]})
+	second := run(following.Ready[0], devopsbuildv1.ConclusionFailed)
+	if joined := next(second, first); joined.Conclusion != devopsbuildv1.ConclusionFailed || len(joined.Ready) != 0 {
+		t.Fatal("failed node retried")
+	}
+	graph.Nodes[0].Needs = []string{}
+	rejected(first)
+	graph.Nodes[0].Needs = []string{tasks[1].ID}
+	base.CommandID = string(base.RunID) + ":verify:2"
+	rejected(first)
+	failed := run(next().Ready[0], devopsbuildv1.ConclusionFailed)
+	if joined := next(failed); joined.Conclusion != devopsbuildv1.ConclusionFailed || len(joined.Ready) != 0 {
+		t.Fatal("failed predecessor released successor")
+	}
+	base.CommandID = string(base.RunID) + ":verify:3"
+	task := next().Ready[0]
+	createGatewayExecution(t, spool, task, archive)
+	cancelled, err := spool.Cancel(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined := next(buildexecution.NodeExecution{Request: task, Observation: &cancelled}); joined.Conclusion != devopsbuildv1.ConclusionCancelled || len(joined.Ready) != 0 {
+		t.Fatal("cancelled task released successor")
+	}
+}
+
+func TestPooledRunnerPinsTheClaimKeyAndSignsOnlyTheWinningFence(t *testing.T) {
+	ctx := t.Context()
+	spool := gatewaySpool(t)
+	pki, server, clock, slot := startPoolSlots(t, spool)
+	request, archive := gatewayExecutionFixture(t, 'e')
 	first, firstCert := slot(request.TenantID, "one", 31)
 	nextKey, _ := slot(request.TenantID, "one", 32)
 	spare, spareCert := slot(request.TenantID, "two", 33)

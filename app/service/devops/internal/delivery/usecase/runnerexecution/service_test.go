@@ -55,6 +55,83 @@ func TestRunnerExecutesTwoStepsPublishesLogsAndAcknowledges(t *testing.T) {
 	}
 }
 
+func TestRunnerOnlyExecutesItsAssignedNode(t *testing.T) {
+	base, archive := runnerRequestFixture(t, '4', time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC))
+	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("a", 64)
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
+	tasks := devopsv1.SourceTaskVersions()
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}},
+	}}
+	_, requests, err := devopsbuildv1.NodeRequests(base, graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, task := range tasks {
+		t.Run(task.ID, func(t *testing.T) {
+			request := requests[task.ID]
+			h := runnerForRequest(t, request, archive, base.RunnerSet, base.StartedAt.Add(time.Second))
+			result, err := h.service.WorkOnce(t.Context())
+			if err != nil || !result.Acknowledged || len(h.gateway.completions) != 1 {
+				t.Fatalf("node execution %+v %v", result, err)
+			}
+			receipt := h.gateway.completions[0]
+			if devopsbuildv1.ValidateReceipt(request, receipt) != nil || receipt.Conclusion != devopsbuildv1.ConclusionPassed ||
+				receipt.Steps.Len() != 1 || receipt.Steps[0].Ordinal != uint32(i+1) {
+				t.Fatal("wrong evidence", receipt)
+			}
+			logs := h.logs.snapshot()
+			if len(logs) != 1 || logs[0].Sequence != 1 || logs[0].Content != fmt.Sprintf("[stdout] step-%d\n", i+1) {
+				t.Fatal("node logs", logs)
+			}
+			entry, err := h.journal.Load(t.Context(), result.ExecutionID)
+			if err != nil || entry.Phase != port.RunnerJournalAcknowledged || entry.Steps[1] != (port.RunnerStepProgress{}) {
+				t.Fatal("node progress", entry, err)
+			}
+		})
+	}
+	vet := requests[tasks[1].ID]
+	for _, mode := range []devopsbuildv1.AssignmentMode{devopsbuildv1.AssignmentObserve, devopsbuildv1.AssignmentCancel} {
+		h := runnerForRequest(t, vet, archive, base.RunnerSet, base.StartedAt.Add(time.Second))
+		commitRunnerAssignment(t, h.journal, h.assignment, archive)
+		if mode == devopsbuildv1.AssignmentObserve {
+			if _, err := h.journal.MarkEffectStarted(t.Context(), h.assignment, h.now); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []devopsv1.VerificationStep{{}, devopsv1.FixedVerificationSteps()[0]} {
+				if _, err := h.journal.MarkStepStarted(t.Context(), h.assignment, s, h.now); err == nil {
+					t.Fatal("started unassigned step")
+				}
+			}
+			if _, err := h.journal.MarkStepStarted(t.Context(), h.assignment, vet.Steps[0], h.now); err != nil {
+				t.Fatal(err)
+			}
+			h.sandbox.setState(2, port.RunnerSandboxRunning)
+		}
+		now := h.assignment.LeaseExpiresAt.Add(time.Microsecond)
+		recovery := h.assignment
+		recovery.FencingToken++
+		recovery.Mode = mode
+		recovery.LeaseExpiresAt = now.Add(30 * time.Second)
+		h.gateway.queue = []gatewayAssignment{{assignment: recovery}}
+		h.service.now = func() time.Time { return now }
+		result, err := h.service.WorkOnce(t.Context())
+		if err != nil || !result.Acknowledged || len(h.gateway.completions) != 1 {
+			t.Fatalf("recovery %s %+v %v", mode, result, err)
+		}
+		calls := h.sandbox.callSnapshot()
+		got := h.gateway.completions[0].Conclusion
+		if mode == devopsbuildv1.AssignmentCancel {
+			if got != devopsbuildv1.ConclusionCancelled || len(calls) != 0 {
+				t.Fatal("cancel escaped", calls, got)
+			}
+		} else if got != devopsbuildv1.ConclusionPassed || containsString(calls, "create:2") || !containsString(calls, "follow:2") {
+			t.Fatal("recovery repeated work", calls, got)
+		}
+	}
+}
+
 func TestRunnerPreflightFailsClosedBeforeClaim(t *testing.T) {
 	harness := newRunnerHarness(t, '2')
 	harness.sandbox.preflightErr = errors.New("unsafe runner host")
@@ -361,10 +438,14 @@ type runnerHarness struct {
 
 func newRunnerHarness(t *testing.T, identity byte) *runnerHarness {
 	t.Helper()
-	runnerID := "runner-" + strings.Repeat("a", sha256.Size*2)
 	startedAt := time.Date(2026, 9, 8, 12, 0, int(identity-'0'), 0, time.UTC)
 	now := startedAt.Add(2 * time.Second)
 	request, archive := runnerRequestFixture(t, identity, startedAt)
+	return runnerForRequest(t, request, archive, "runner-"+strings.Repeat("a", sha256.Size*2), now)
+}
+
+func runnerForRequest(t *testing.T, request devopsbuildv1.Request, archive []byte, runnerID string, now time.Time) *runnerHarness {
+	t.Helper()
 	executionID, err := devopsbuildv1.ExecutionID(request)
 	if err != nil {
 		t.Fatal(err)

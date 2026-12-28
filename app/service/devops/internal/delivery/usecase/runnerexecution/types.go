@@ -36,6 +36,9 @@ func validateEntry(value port.RunnerJournalEntry, runnerID string) error {
 		return ErrInvalid
 	}
 	for index, step := range value.Steps {
+		if step.Ordinal == 0 && step != (port.RunnerStepProgress{}) {
+			return ErrInvalid
+		}
 		if step.Ordinal != value.Assignment.Request.Steps[index].Ordinal ||
 			step.Kind != value.Assignment.Request.Steps[index].Kind {
 			return ErrInvalid
@@ -67,7 +70,8 @@ func receiptFor(
 ) (devopsbuildv1.Receipt, error) {
 	request := entry.Assignment.Request
 	steps := [2]devopsbuildv1.StepReceipt{}
-	for index, progress := range entry.Steps {
+	for index := range request.Steps.Len() {
+		progress := entry.Steps[index]
 		conclusion := devopsbuildv1.StepConclusion("")
 		switch progress.Phase {
 		case port.RunnerStepPending:
@@ -94,12 +98,13 @@ func receiptFor(
 		steps[1].Conclusion == devopsbuildv1.StepConclusionCancelled:
 		conclusion = devopsbuildv1.ConclusionCancelled
 	case steps[0].Conclusion == devopsbuildv1.StepConclusionPassed &&
-		steps[1].Conclusion == devopsbuildv1.StepConclusionPassed:
+		(request.Steps.Len() == 1 || steps[1].Conclusion == devopsbuildv1.StepConclusionPassed):
 		conclusion = devopsbuildv1.ConclusionPassed
 	default:
 		return devopsbuildv1.Receipt{}, ErrInvalid
 	}
 	receipt := devopsbuildv1.Receipt{
+		Node:     request.Node,
 		TenantID: request.TenantID, RunID: request.RunID, CommandID: request.CommandID,
 		InputDigest: request.InputDigest, SourceArchiveDigest: request.SourceArchiveDigest,
 		PipelineRevisionID:     request.PipelineRevisionID,
@@ -116,27 +121,34 @@ func receiptFor(
 }
 
 func nextStep(entry port.RunnerJournalEntry) (int, bool) {
-	if entry.Steps[0].Phase == port.RunnerStepPending ||
-		entry.Steps[0].Phase == port.RunnerStepStarted {
-		return 0, true
-	}
-	if entry.Steps[0].Phase == port.RunnerStepPassed &&
-		(entry.Steps[1].Phase == port.RunnerStepPending ||
-			entry.Steps[1].Phase == port.RunnerStepStarted) {
-		return 1, true
+	for i := range entry.Assignment.Request.Steps.Len() {
+		switch entry.Steps[i].Phase {
+		case port.RunnerStepPending, port.RunnerStepStarted:
+			return i, true
+		case port.RunnerStepPassed:
+		default:
+			return 0, false
+		}
 	}
 	return 0, false
 }
 
 func terminalSteps(entry port.RunnerJournalEntry) bool {
-	if entry.Steps[0].Phase == port.RunnerStepFailed ||
-		entry.Steps[0].Phase == port.RunnerStepCancelled {
-		return entry.Steps[1].Phase == port.RunnerStepPending
+	stopped := false
+	for i := range entry.Assignment.Request.Steps.Len() {
+		phase := entry.Steps[i].Phase
+		if stopped {
+			return phase == port.RunnerStepPending
+		}
+		switch phase {
+		case port.RunnerStepPassed:
+		case port.RunnerStepFailed, port.RunnerStepCancelled:
+			stopped = true
+		default:
+			return false
+		}
 	}
-	return entry.Steps[0].Phase == port.RunnerStepPassed &&
-		(entry.Steps[1].Phase == port.RunnerStepPassed ||
-			entry.Steps[1].Phase == port.RunnerStepFailed ||
-			entry.Steps[1].Phase == port.RunnerStepCancelled)
+	return true
 }
 
 func stepConclusion(value port.RunnerSandboxState) (devopsbuildv1.StepConclusion, error) {

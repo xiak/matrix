@@ -51,29 +51,52 @@ const (
 	StepConclusionNotRun    StepConclusion = "NOT_RUN"
 )
 
+// Node pins a single task to the compiled verification plan. An absent
+// node keeps the original ordered, two-step command and its wire digest.
+type Node struct {
+	Task       devopsv1.TaskVersion `json:"task"`
+	PlanDigest string               `json:"planDigest"`
+}
+
+// Steps is bounded and comparable because requests and receipts are replay
+// keys. A one-task command has exactly one element on the wire. Its ordinal
+// stays the catalog ordinal, independent of its position in this command.
+type Steps[T comparable] [2]T
+
+func (s Steps[T]) Len() int {
+	var empty T
+	if s[1] == empty {
+		return 1
+	}
+	return len(s)
+}
+
+func (s Steps[T]) MarshalJSON() ([]byte, error) { return json.Marshal(s[:s.Len()]) }
+
 // Request is the complete, provider-neutral authority an executor needs. It
 // contains neither source layout, mutable Pipeline configuration, arbitrary
 // argv, environment values, nor a credential.
 type Request struct {
-	RunnerSet              string                          `json:"runnerSet,omitempty"`
-	TenantID               devopsv1.TenantID               `json:"tenantId"`
-	RunID                  devopsv1.ResourceID             `json:"runId"`
-	CommandID              string                          `json:"commandId"`
-	InputDigest            string                          `json:"inputDigest"`
-	SourceArchiveDigest    string                          `json:"sourceArchiveDigest"`
-	SourceArchiveBytes     int64                           `json:"sourceArchiveBytes"`
-	SourceExpandedBytes    int64                           `json:"sourceExpandedBytes"`
-	SourcePathCount        uint64                          `json:"sourcePathCount"`
-	PipelineRevisionID     devopsv1.ResourceID             `json:"pipelineRevisionId"`
-	PipelineRevisionDigest string                          `json:"pipelineRevisionDigest"`
-	VerificationProfile    devopsv1.VerificationProfile    `json:"verificationProfile"`
-	ExecutorProfile        devopsv1.ExecutorProfile        `json:"executorProfile"`
-	ToolchainImageDigest   string                          `json:"toolchainImageDigest"`
-	DependencyEgress       devopsv1.DependencyEgressPolicy `json:"dependencyEgress"`
-	Steps                  [2]devopsv1.VerificationStep    `json:"steps"`
-	Limits                 devopsv1.VerificationLimits     `json:"limits"`
-	StartedAt              time.Time                       `json:"startedAt"`
-	DeadlineAt             time.Time                       `json:"deadlineAt"`
+	Node                   Node                             `json:"node,omitzero"`
+	RunnerSet              string                           `json:"runnerSet,omitempty"`
+	TenantID               devopsv1.TenantID                `json:"tenantId"`
+	RunID                  devopsv1.ResourceID              `json:"runId"`
+	CommandID              string                           `json:"commandId"`
+	InputDigest            string                           `json:"inputDigest"`
+	SourceArchiveDigest    string                           `json:"sourceArchiveDigest"`
+	SourceArchiveBytes     int64                            `json:"sourceArchiveBytes"`
+	SourceExpandedBytes    int64                            `json:"sourceExpandedBytes"`
+	SourcePathCount        uint64                           `json:"sourcePathCount"`
+	PipelineRevisionID     devopsv1.ResourceID              `json:"pipelineRevisionId"`
+	PipelineRevisionDigest string                           `json:"pipelineRevisionDigest"`
+	VerificationProfile    devopsv1.VerificationProfile     `json:"verificationProfile"`
+	ExecutorProfile        devopsv1.ExecutorProfile         `json:"executorProfile"`
+	ToolchainImageDigest   string                           `json:"toolchainImageDigest"`
+	DependencyEgress       devopsv1.DependencyEgressPolicy  `json:"dependencyEgress"`
+	Steps                  Steps[devopsv1.VerificationStep] `json:"steps"`
+	Limits                 devopsv1.VerificationLimits      `json:"limits"`
+	StartedAt              time.Time                        `json:"startedAt"`
+	DeadlineAt             time.Time                        `json:"deadlineAt"`
 }
 
 type StepReceipt struct {
@@ -86,6 +109,7 @@ type StepReceipt struct {
 // Native output, exit text, host paths, container IDs, and runner diagnostics
 // are deliberately absent.
 type Receipt struct {
+	Node                   Node                     `json:"node,omitzero"`
 	RunnerProof            RunnerProof              `json:"runnerProof,omitzero"`
 	TenantID               devopsv1.TenantID        `json:"tenantId"`
 	RunID                  devopsv1.ResourceID      `json:"runId"`
@@ -98,7 +122,7 @@ type Receipt struct {
 	ExecutorProfile        devopsv1.ExecutorProfile `json:"executorProfile"`
 	ToolchainImageDigest   string                   `json:"toolchainImageDigest"`
 	Conclusion             Conclusion               `json:"conclusion"`
-	Steps                  [2]StepReceipt           `json:"steps"`
+	Steps                  Steps[StepReceipt]       `json:"steps"`
 	ContentDigest          string                   `json:"contentDigest"`
 }
 
@@ -112,6 +136,65 @@ type ReceiptDocument struct {
 	APIVersion string  `json:"apiVersion"`
 	Kind       string  `json:"kind"`
 	Receipt    Receipt `json:"receipt"`
+}
+
+// NodeRequests binds one compiled plan to the run's immutable inputs. The
+// scheduler still has to verify dependencies and reserve capacity.
+func NodeRequests(base Request, graph devopsv1.VerificationGraph) (devopsv1.VerificationPlan, map[string]Request, error) {
+	if base.VerificationProfile != devopsv1.VerificationGo126OfflineDAGV1 ||
+		base.Node != (Node{}) || base.Steps != (Steps[devopsv1.VerificationStep]{}) {
+		return devopsv1.VerificationPlan{}, nil, ErrInvalidRequest
+	}
+	plan, err := devopsv1.CompileVerificationGraph(graph)
+	if err != nil {
+		return devopsv1.VerificationPlan{}, nil, errors.Join(ErrInvalidRequest, err)
+	}
+	commands := make(map[string]Request, len(plan.Graph.Nodes))
+	for _, node := range plan.Graph.Nodes {
+		command := base
+		command.Node = Node{Task: node.Task, PlanDigest: plan.PlanDigest}
+		command.CommandID += command.Node.suffix()
+		steps, ok := command.Node.steps()
+		if !ok {
+			return devopsv1.VerificationPlan{}, nil, ErrInvalidRequest
+		}
+		command.Steps = steps
+		if err := ValidateRequest(command); err != nil {
+			return devopsv1.VerificationPlan{}, nil, err
+		}
+		commands[node.Task.ID] = command
+	}
+	return plan, commands, nil
+}
+
+func (n Node) suffix() string {
+	if n == (Node{}) {
+		return ""
+	}
+	return ":" + n.Task.ID + ":" + strconv.FormatUint(n.Task.Version, 10)
+}
+
+func (n Node) steps() (Steps[devopsv1.VerificationStep], bool) {
+	if n == (Node{}) {
+		return fixedSteps(), true
+	}
+	if devopsv1.ValidateDigest("node.planDigest", n.PlanDigest) == nil {
+		for i, task := range devopsv1.SourceTaskVersions() {
+			if n.Task == task {
+				return Steps[devopsv1.VerificationStep]{fixedSteps()[i]}, true
+			}
+		}
+	}
+	return Steps[devopsv1.VerificationStep]{}, false
+}
+
+func validCommandID(run devopsv1.ResourceID, command string, node Node) bool {
+	prefix := string(run) + ":verify:"
+	suffix := node.suffix()
+	attemptText := strings.TrimSuffix(strings.TrimPrefix(command, prefix), suffix)
+	attempt, err := strconv.ParseUint(attemptText, 10, 64)
+	return err == nil && attempt >= 1 && attempt <= 100 &&
+		strconv.FormatUint(attempt, 10) == attemptText && command == prefix+attemptText+suffix
 }
 
 func ValidateRequest(value Request) error {
@@ -131,11 +214,7 @@ func ValidateRequest(value Request) error {
 		validateCanonicalTime("build.startedAt", value.StartedAt),
 		validateCanonicalTime("build.deadlineAt", value.DeadlineAt),
 	)
-	attemptText := strings.TrimPrefix(value.CommandID, string(value.RunID)+":verify:")
-	attempt, attemptErr := strconv.ParseUint(attemptText, 10, 64)
-	if attemptErr != nil || attempt < 1 || attempt > 100 ||
-		strconv.FormatUint(attempt, 10) != attemptText ||
-		value.CommandID != string(value.RunID)+":verify:"+attemptText {
+	if !validCommandID(value.RunID, value.CommandID, value.Node) {
 		problems = append(problems, errors.New("build command identity is invalid"))
 	}
 	if value.SourceArchiveBytes < 1 ||
@@ -148,11 +227,17 @@ func ValidateRequest(value Request) error {
 	if !validLowerHexID(string(value.PipelineRevisionID), "pipeline-revision-", 48) {
 		problems = append(problems, errors.New("build PipelineRevision identity is invalid"))
 	}
-	if value.VerificationProfile != devopsv1.VerificationGo126OfflineV1 ||
+	steps, valid := value.Node.steps()
+	profile := devopsv1.VerificationGo126OfflineV1
+	if value.Node != (Node{}) {
+		profile = devopsv1.VerificationGo126OfflineDAGV1
+		valid = valid && value.RunnerSet != ""
+	}
+	if !valid || value.VerificationProfile != profile ||
 		value.ExecutorProfile != devopsv1.ExecutorMatrixNativeIsolatedV1 ||
 		value.ToolchainImageDigest != devopsv1.Go126OfflineToolchainImageDigest ||
 		value.DependencyEgress != devopsv1.DependencyEgressNone ||
-		value.Steps != fixedSteps() || value.Limits != devopsv1.FixedVerificationLimits() {
+		value.Steps != steps || value.Limits != devopsv1.FixedVerificationLimits() {
 		problems = append(problems, errors.New("build execution profile is invalid"))
 	}
 	if value.DeadlineAt.Sub(value.StartedAt) !=
@@ -169,9 +254,10 @@ func ValidateReceipt(request Request, value Receipt) error {
 	var problems []error
 	problems = append(problems,
 		ValidateRequest(request),
-		ValidateReceiptShape(value),
+		validateExecutionReceipt(value),
 	)
-	if !devopsv1.PoolAllows(request.RunnerSet, value.ExecutorID) || value.TenantID != request.TenantID || value.RunID != request.RunID ||
+	if value.Node != request.Node || !devopsv1.PoolAllows(request.RunnerSet, value.ExecutorID) ||
+		value.TenantID != request.TenantID || value.RunID != request.RunID ||
 		value.CommandID != request.CommandID || value.InputDigest != request.InputDigest ||
 		value.SourceArchiveDigest != request.SourceArchiveDigest ||
 		value.PipelineRevisionID != request.PipelineRevisionID ||
@@ -198,11 +284,16 @@ func ValidateReceipt(request Request, value Receipt) error {
 	return nil
 }
 
-// ValidateReceiptShape verifies the self-contained evidence in a receipt
-// without requiring the original request. Later delivery stages use this to
-// reject a malformed or tampered receipt before binding it to their own
-// immutable PipelineRun command.
+// ValidateReceiptShape protects the whole-run reporting boundary. Even a
+// correctly signed node cannot stand in for the result of both checks.
 func ValidateReceiptShape(value Receipt) error {
+	if value.Node != (Node{}) {
+		return ErrInvalidReceipt
+	}
+	return validateExecutionReceipt(value)
+}
+
+func validateExecutionReceipt(value Receipt) error {
 	var problems []error
 	problems = append(problems,
 		devopsv1.ValidateID("buildReceipt.tenantId", string(value.TenantID)),
@@ -216,17 +307,16 @@ func ValidateReceiptShape(value Receipt) error {
 		devopsv1.ValidateDigest("buildReceipt.toolchainImageDigest", value.ToolchainImageDigest),
 		devopsv1.ValidateDigest("buildReceipt.contentDigest", value.ContentDigest),
 	)
-	attemptText := strings.TrimPrefix(value.CommandID, string(value.RunID)+":verify:")
-	attempt, attemptErr := strconv.ParseUint(attemptText, 10, 64)
-	if attemptErr != nil || attempt < 1 || attempt > 100 ||
-		strconv.FormatUint(attempt, 10) != attemptText ||
-		value.CommandID != string(value.RunID)+":verify:"+attemptText {
+	if !validCommandID(value.RunID, value.CommandID, value.Node) {
 		problems = append(problems, errors.New("build receipt command identity is invalid"))
 	}
 	if !validLowerHexID(string(value.PipelineRevisionID), "pipeline-revision-", 48) {
 		problems = append(problems, errors.New("build receipt PipelineRevision identity is invalid"))
 	}
-	steps := fixedSteps()
+	steps, valid := value.Node.steps()
+	if !valid {
+		return ErrInvalidReceipt
+	}
 	for index, step := range value.Steps {
 		if step.Ordinal != steps[index].Ordinal || step.Kind != steps[index].Kind {
 			problems = append(problems, errors.New("build receipt step identity is invalid"))
@@ -235,7 +325,7 @@ func ValidateReceiptShape(value Receipt) error {
 	}
 	if value.ExecutorProfile != devopsv1.ExecutorMatrixNativeIsolatedV1 ||
 		value.ToolchainImageDigest != devopsv1.Go126OfflineToolchainImageDigest ||
-		!devopsv1.ValidFixedStepResults(string(value.Conclusion), string(value.Steps[0].Conclusion), string(value.Steps[1].Conclusion)) {
+		!value.validConclusions() {
 		problems = append(problems, errors.New("build receipt execution evidence is invalid"))
 	}
 	if value.RunnerProof != (RunnerProof{}) && !value.RunnerProof.verifies(value) {
@@ -250,6 +340,17 @@ func ValidateReceiptShape(value Receipt) error {
 	return nil
 }
 
+func (value Receipt) validConclusions() bool {
+	if value.Node == (Node{}) {
+		return devopsv1.ValidFixedStepResults(string(value.Conclusion), string(value.Steps[0].Conclusion), string(value.Steps[1].Conclusion))
+	}
+	switch value.Conclusion {
+	case ConclusionPassed, ConclusionFailed, ConclusionCancelled:
+		return value.Steps[0].Conclusion == StepConclusion(value.Conclusion) && value.Steps[1] == (StepReceipt{})
+	}
+	return false
+}
+
 func DigestReceipt(value Receipt) string {
 	digest := sha256.New()
 	writeString(digest, "matrix-devops-build-receipt-v1")
@@ -262,7 +363,12 @@ func DigestReceipt(value Receipt) string {
 	} {
 		writeString(digest, field)
 	}
-	for _, step := range value.Steps {
+	if value.Node != (Node{}) {
+		writeString(digest, value.Node.PlanDigest)
+		writeString(digest, value.Node.Task.ID)
+		writeUint64(digest, value.Node.Task.Version)
+	}
+	for _, step := range value.Steps[:value.Steps.Len()] {
 		writeUint64(digest, uint64(step.Ordinal))
 		writeString(digest, string(step.Kind))
 		writeString(digest, string(step.Conclusion))
