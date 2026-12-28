@@ -157,6 +157,8 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":          object{"get": softwareReleaseOperation(false, false)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":    object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
 		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
@@ -679,6 +681,34 @@ func integrationOperation() object {
 		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")}, object{"name": "version", "in": "query", "required": true, "schema": openapi31.Ref("RequirementVersion")}}, "responses": responses}
 }
 
+func softwareReleaseOperation(detail, write bool) object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
+	params := []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("pipelineId")}
+	op := object{"responses": responses}
+	schema := "SoftwareReleasePage"
+	if detail {
+		schema = "SoftwareReleaseView"
+		params = append(params, object{"name": "tag", "in": "path", "required": true, "schema": openapi31.Ref("SoftwareReleaseTag")})
+		if write {
+			op["operationId"] = "recordSoftwareRelease"
+			op["summary"] = "Save a draft or publish its frozen release notes and OCI reference without deploying"
+			op["description"] = "Use version zero for a new draft. The first save fixes the run and artifact. Repeating an identical key and command returns the original receipt subject to current access."
+			params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
+			op["requestBody"] = openapi31.JSONRequestBody("SoftwareReleaseCommand")
+		} else {
+			op["operationId"] = "getSoftwareRelease"
+			op["summary"] = "Read the current authorized release and its verified source"
+		}
+	} else {
+		op["operationId"] = "listSoftwareReleases"
+		op["summary"] = "List software releases and drafts by descending creation time and tag"
+		params = append(params, object{"name": "after", "in": "query", "schema": openapi31.Ref("SoftwareReleaseCursor")})
+	}
+	responses["200"] = response("Software distribution only. No deployment status is implied.", schema, nil)
+	op["parameters"] = params
+	return op
+}
+
 func requirementOperation(detail, write bool) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
 	params := []any{openapi31.PathIDParameter("projectId")}
@@ -1072,6 +1102,22 @@ func deliverySchemas(s object) {
 		requirement[key] = field
 	}
 	closed("RequirementView", requirement, "actors", "reason")
+	s["SoftwareReleaseTag"] = object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "not": pattern("[.][.]|[.]$"), "description": "Case-sensitive distribution label scoped to one project pipeline. Does not create a Git or OCI tag."}
+	s["SoftwareReleaseCursor"] = pattern("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}[.][a-f0-9]{64}$")
+	positive := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("SaveSoftwareRelease", object{"action": enum("SAVE"), "expectedVersion": n, "prerelease": object{"type": "boolean"}, "title": title, "notes": notes, "runId": run, "inputDigest": digest, "manifestDigest": digest})
+	closed("PublishSoftwareRelease", object{"action": enum("PUBLISH"), "expectedVersion": positive, "manifestDigest": digest})
+	s["SoftwareReleaseCommand"] = object{"oneOf": []any{ref("SaveSoftwareRelease"), ref("PublishSoftwareRelease")}}
+	distribution := object{"tag": ref("SoftwareReleaseTag"), "title": title, "prerelease": object{"type": "boolean"}, "version": positive, "state": enum("DRAFT", "PUBLISHED"), "updatedAt": stamp, "manifestDigest": digest}
+	closed("SoftwareReleaseSummary", distribution)
+	closed("SoftwareReleasePage", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "items": list("SoftwareReleaseSummary", 0, 20), "nextAfter": ref("SoftwareReleaseCursor")}, "nextAfter")
+	software := object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "notes": notes, "runId": run, "inputDigest": digest,
+		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "mergeCommit": commit, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$"), "inventoryStatus": enum("MISSING", "VERIFIED"),
+		"author": id, "actor": id, "actors": list("ReleaseActor", 1, 2)}
+	for k, v := range distribution {
+		software[k] = v
+	}
+	closed("SoftwareReleaseView", software, "actors")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
 	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
 	closed("ProjectChange", object{

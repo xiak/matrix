@@ -82,6 +82,64 @@ func TestInventoryIsCanonicalAndBoundToPublishedTransition(t *testing.T) {
 	}
 }
 
+func TestSoftwareReleaseFreezesOneVerifiedBuild(t *testing.T) {
+	d := ContentDigest([]byte("original"))
+	scope := devops.ResourceScope{TenantID: "tenant-one"}
+	v := ArtifactVersion{MainlineInput: MainlineInput{Destination: Destination{Scope: scope, ProjectID: "orders", PipelineID: "cart", Repository: "team/cart", RegistryPin: d, RevisionDigest: d},
+		RunID: devops.ResourceID("pipeline-run-" + strings.Repeat("2", 48)), InputDigest: d, BindingDigest: d, MergeCommit: strings.Repeat("c", 40), SourceDigest: d, Toolchain: devops.Go126OfflineToolchainImageDigest}, ManifestDigest: d}
+	v.ID, _ = v.CommandID()
+	user := devops.SubjectRef{Kind: devops.SubjectUser, ID: "editor"}
+	now := domainTime()
+	var zero uint64
+	pre := false
+	c := SoftwareReleaseCommand{Action: "SAVE", Expected: &zero, ManifestDigest: d, Title: "订单", Notes: "运费\n支持免邮", Prerelease: &pre, Run: v.RunID, InputDigest: d}
+	r := SoftwareRelease{SoftwareReleaseSummary: SoftwareReleaseSummary{Tag: "Cart-1.2.0"}, Scope: scope, Project: "orders", Pipeline: "cart"}
+	for _, tag := range []string{"", ".", "..", "v..2", "v1.", "v/2", "v%2F2", "v 1", "v🧪", strings.Repeat("a", 65)} {
+		if ValidReleaseTag(tag) {
+			t.Fatalf("ambiguous label %q", tag)
+		}
+	}
+	for _, notes := range []string{"", "notes ", "a\r\nb", "a\u202eb", strings.Repeat("文", 1501)} {
+		bad := c
+		bad.Notes = notes
+		if bad.Validate() == nil {
+			t.Fatal("ambiguous notes accepted")
+		}
+	}
+	draft, err := r.Apply(user, c, v, "MISSING", now)
+	if err != nil || draft.InventoryStatus != "MISSING" || draft.Version != 1 || draft.State != "DRAFT" {
+		t.Fatal("legacy inventory must remain explicitly missing", err)
+	}
+	other := v
+	other.RunID = devops.ResourceID("pipeline-run-" + strings.Repeat("3", 48))
+	other.ID, _ = other.CommandID()
+	c.Expected = &draft.Version
+	c.Run = other.RunID
+	if _, err = draft.Apply(user, c, other, "MISSING", now); err != ErrSoftwareReleaseConflict {
+		t.Fatal("replaced run under identical manifest", err)
+	}
+	publish := SoftwareReleaseCommand{Action: "PUBLISH", Expected: &draft.Version, ManifestDigest: d}
+	if _, err = draft.Apply(user, publish, v, "VERIFIED", now); err != ErrSoftwareReleaseConflict {
+		t.Fatal("invented inventory", err)
+	}
+	if _, err = draft.Apply(user, publish, v, "MISSING", now.Add(-time.Second)); err != ErrSoftwareReleaseConflict {
+		t.Fatal("time moved backwards", err)
+	}
+	publish.ManifestDigest = ContentDigest([]byte("other"))
+	if _, err = draft.Apply(user, publish, v, "MISSING", now); err != ErrSoftwareReleaseConflict {
+		t.Fatal("confirmation used the wrong manifest", err)
+	}
+	publish.ManifestDigest = d
+	release, err := draft.Apply(user, publish, v, "MISSING", now)
+	if err != nil || release.State != "PUBLISHED" || release.Version != 2 || release.Prerelease {
+		t.Fatal("an immutable existing receipt can be described without a host", err)
+	}
+	publish.Expected = &release.Version
+	if _, err = release.Apply(user, publish, v, "MISSING", now); err != ErrSoftwareReleaseConflict {
+		t.Fatal("republished a frozen label", err)
+	}
+}
+
 func TestMainlineReceiptFencesConcurrentWorkAndBindsPublishedBytes(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	digest := ContentDigest([]byte("registry instance"))

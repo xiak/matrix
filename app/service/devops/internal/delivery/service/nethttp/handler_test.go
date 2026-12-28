@@ -1201,6 +1201,82 @@ func TestReviewTaskDoesNotDiscloseAnotherUsersBatch(t *testing.T) {
 	query("", 403, "")
 }
 
+func TestSoftwareReleaseRejectsScopeInjectionAndCrossActionGrants(t *testing.T) {
+	viewer := &permissionViewer{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t),
+		Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(path, body string, want int) {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		r := httptest.NewRequest(method, "/v1/projects/shop/pipelines/freight/releases"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Idempotency-Key", "freight-design")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "secret-design") {
+			t.Fatalf("path %s status %d (want %d) body %s", path, w.Code, want, w.Body.String())
+		}
+	}
+
+	for _, path := range []string{"?tenantId=other", "?after=", "?after=x&after=x", "/v1?owner=other", "/v1?after=x", "/x..y", "/v1.", "/v%2F1"} {
+		request(path, "", 400)
+	}
+	digest := domain.ContentDigest([]byte("artifact"))
+	publish := `{"action":"PUBLISH","expectedVersion":1,"manifestDigest":"` + digest + `"}`
+	save := `{"action":"SAVE","expectedVersion":0,"title":"Freight","notes":"secret-design","prerelease":false,"runId":"pipeline-run-` + strings.Repeat("2", 48) + `","inputDigest":"` + digest + `","manifestDigest":"` + digest + `"}`
+	for _, body := range []string{strings.Replace(publish, "PUBLISH", "DEPLOY", 1), strings.Replace(publish, "expectedVersion", "ExpectedVersion", 1),
+		publish[:len(publish)-1] + `,"prerelease":null}`, publish[:len(publish)-1] + `,"actor":"foreign"}`, publish[:len(publish)-1] + `,"action":"PUBLISH"}`,
+		save[:len(save)-1] + `,"target":"prod"}`, strings.Replace(save, "false", "null", 1), strings.Replace(save, `,"prerelease":false`, "", 1)} {
+		request("/v1", body, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid release reached authorization")
+	}
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.List {
+			t.Fatal("distribution must authorize an instance")
+		}
+		d.DecisionID = "allow-" + string(q.Action)
+		switch q.Action {
+		case iamv1.ActionDevOpsDistributionEdit, iamv1.ActionDevOpsDistributionPublish:
+			return port.ErrActionDenied
+		case iamv1.ActionDevOpsDistributionRead, iamv1.ActionDevOpsProjectRead:
+			if q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+				t.Fatal("unexpected project")
+			}
+		case iamv1.ActionDevOpsPipelineRead:
+			if q.Resource.ID != "freight" || q.Resource.Kind != iamv1.ResourcePipeline {
+				t.Fatal("unexpected pipeline")
+			}
+		default:
+			t.Fatal("unexpected permission", q.Action)
+		}
+		return nil
+	}
+	request("/v1.2.0", save, 403)
+	request("/v1.2.0", publish, 403)
+	request("?after=unrelated", "", 400)
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsDistributionRead {
+			d.Subject.ID = "foreign"
+		}
+		return nil
+	}
+	request("/v1.2.0", "", 503)
+}
+
 func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) {
 	viewer := &permissionViewer{}
 	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{

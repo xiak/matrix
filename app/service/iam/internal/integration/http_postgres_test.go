@@ -30006,7 +30006,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 10 || renewal.Version != 9 || claim.Version != 8 || receipt.Version != 8 || route.Version != 6 || readiness.Version != 5 || buildClaim.Version != 4 || buildReceipt.Version != 4 || publicationRead.Version != 3 || publicationWrite.Version != 3 || hosting.Version != 2 || hostingRelease.Version != 1 || hostingRollback.Version != 1 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 11 || renewal.Version != 10 || claim.Version != 9 || receipt.Version != 9 || route.Version != 7 || readiness.Version != 6 || buildClaim.Version != 5 || buildReceipt.Version != 5 || publicationRead.Version != 4 || publicationWrite.Version != 4 || hosting.Version != 3 || hostingRelease.Version != 2 || hostingRollback.Version != 2 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -30342,6 +30342,36 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 	checkReview(credential, viewer, map[string]string{"projectId": "checkout", "reviewerId": "principal-admin"}, 400)
 	review.ReviewDecisionID = current
 	checkReview(credential, viewer, review, 422)
+
+	// A package publisher can neither edit a draft nor authorize a rollout.
+	// Grants for checkout cannot be used to publish another project.
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Checkout packages", RequestID: "policy-distribution", Document: iamv1.PolicyDocument{
+		LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
+		Statements: []iamv1.PolicyStatement{{SID: "publish", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsDistributionRead, iamv1.ActionDevOpsDistributionPublish},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: "checkout"}}}}}}, &policy, http.StatusCreated)
+	post("/v1/policy-attachments", iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)}, PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: "attach-distribution"}, nil, http.StatusOK)
+	for n, c := range []struct {
+		action  iamv1.Action
+		project string
+		allow   bool
+	}{
+		{iamv1.ActionDevOpsDistributionRead, "checkout", true},
+		{iamv1.ActionDevOpsDistributionPublish, "checkout", true},
+		{iamv1.ActionDevOpsDistributionPublish, "other", false},
+		{iamv1.ActionDevOpsDistributionEdit, "checkout", false},
+		{iamv1.ActionDevOpsReleaseExecute, "checkout", false},
+	} {
+		id := fmt.Sprintf("distribution-check-%d", n)
+		req, err := iamv1.NewAuthorizationRequest(c.action, iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsProject, ID: c.project}, iamv1.AuthorizationResourceInstance, "", id, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := performIAMRequestWithSubject(handler, mustIAMJSON(t, req), credential, viewer)
+		var decision iamv1.AuthorizationDecision
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &decision) != nil || decision.Allowed != c.allow {
+			t.Fatalf("distribution %s %s status=%d allowed=%v", c.action, c.project, res.Code, decision.Allowed)
+		}
+	}
 
 }
 

@@ -143,6 +143,21 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	v.ID = id
 	step(domain.Published, domain.Handoff{}, &v)
 	evidence.Artifact = &v
+	decision := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) port.Authorization {
+		return port.Authorization{TenantID: r.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "reviewer"}, DecisionID: "read", Action: action,
+			Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: "request", CorrelationID: "correlation"}
+	}
+	t.Run("package proof remains readable without joint deployment authority", func(t *testing.T) {
+		archive := &changeArchive{now: state, evidence: evidence}
+		// No flow, deployment or approval reader is installed here.
+		proof, err := (Ledger{Store: archive}).SupplyChain(t.Context(), r.ProjectID, r.PipelineID, r.ID,
+			decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID),
+			decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, r.PipelineID),
+			decision(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, r.ID))
+		if err != nil || proof.ArtifactID != v.ID || proof.ManifestDigest != v.ManifestDigest {
+			t.Fatal("package evidence required a hosting lookup", err)
+		}
+	})
 	t.Run("publication retry must repeat the signed inventory", func(t *testing.T) {
 		archive := &changeArchive{now: state, evidence: evidence}
 		archive.evidence.Records = slices.Clone(evidence.Records)
@@ -308,10 +323,6 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		now := Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: domain.ContentDigest([]byte("replacement"))}
 		repo := &changeArchive{now: now, evidence: evidence, enrollment: enrollment}
 		ledger := Ledger{Store: repo}
-		decision := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) port.Authorization {
-			return port.Authorization{TenantID: r.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "reviewer"}, DecisionID: "read", Action: action,
-				Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: "request", CorrelationID: "correlation"}
-		}
 		load := func() (ChangeDetail, error) {
 			return ledger.Change(t.Context(), r.ProjectID, r.PipelineID, r.ID,
 				decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID),
@@ -631,7 +642,7 @@ func assignedBuildRoute(t *testing.T) (Approval, domain.MainlineSource, ed25519.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
 		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
-		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 5, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 6, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
 		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
 	return a, source, key, c
@@ -716,7 +727,7 @@ func TestRevokeDuringMainlineExchange(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 4, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 5, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID(name)
 		return v
 	}
@@ -794,7 +805,7 @@ func TestPublicationConsentDoesNotTransferToAnotherEffect(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 3, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 4, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID("publication-" + name)
 		return v
 	}
@@ -1463,7 +1474,7 @@ func TestHostingObservationRequiresLivePairAndPublishedEvidence(t *testing.T) {
 	v := c.Binding
 	v.ID = "wrb-" + iam.WorkloadRoleBindingID(strings.Repeat("6", 64))
 	v.RoleID = "hosting"
-	v.Template = iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 2, ContentDigest: digest}
+	v.Template = iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 3, ContentDigest: digest}
 	for _, tc := range []struct {
 		name              string
 		contacts, commits bool

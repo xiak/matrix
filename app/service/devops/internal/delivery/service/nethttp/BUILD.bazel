@@ -10,6 +10,7 @@ matrix_go_library(
         "protocol.go",
         "release_flow.go",
         "requirement.go",
+        "software_release.go",
         "run_control.go",
         "sbom.go",
         "source_ingress.go",

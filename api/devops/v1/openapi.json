@@ -3794,6 +3794,32 @@
         ],
         "type": "object"
       },
+      "PublishSoftwareRelease": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "PUBLISH"
+            ],
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "manifestDigest"
+        ],
+        "type": "object"
+      },
       "Readiness": {
         "additionalProperties": false,
         "properties": {
@@ -7109,6 +7135,58 @@
         ],
         "type": "object"
       },
+      "SaveSoftwareRelease": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE"
+            ],
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "notes": {
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prerelease": {
+            "type": "boolean"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "inputDigest",
+          "manifestDigest",
+          "notes",
+          "prerelease",
+          "runId",
+          "title"
+        ],
+        "type": "object"
+      },
       "SignedTransition": {
         "additionalProperties": false,
         "properties": {
@@ -7123,6 +7201,218 @@
         "required": [
           "change",
           "signature"
+        ],
+        "type": "object"
+      },
+      "SoftwareReleaseCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SaveSoftwareRelease"
+          },
+          {
+            "$ref": "#/components/schemas/PublishSoftwareRelease"
+          }
+        ]
+      },
+      "SoftwareReleaseCursor": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}[.][a-f0-9]{64}$",
+        "type": "string"
+      },
+      "SoftwareReleasePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SoftwareReleaseSummary"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/SoftwareReleaseCursor"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "pipelineId",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "SoftwareReleaseSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "prerelease": {
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "PUBLISHED"
+            ],
+            "type": "string"
+          },
+          "tag": {
+            "$ref": "#/components/schemas/SoftwareReleaseTag"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "manifestDigest",
+          "prerelease",
+          "state",
+          "tag",
+          "title",
+          "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "SoftwareReleaseTag": {
+        "description": "Case-sensitive distribution label scoped to one project pipeline. Does not create a Git or OCI tag.",
+        "not": {
+          "pattern": "[.][.]|[.]$",
+          "type": "string"
+        },
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "SoftwareReleaseView": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "actors": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseActor"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          },
+          "artifactId": {
+            "pattern": "^artifact-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "author": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "inventoryStatus": {
+            "enum": [
+              "MISSING",
+              "VERIFIED"
+            ],
+            "type": "string"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "notes": {
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "prerelease": {
+            "type": "boolean"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "repository": {
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "PUBLISHED"
+            ],
+            "type": "string"
+          },
+          "tag": {
+            "$ref": "#/components/schemas/SoftwareReleaseTag"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "actor",
+          "artifactId",
+          "author",
+          "inputDigest",
+          "inventoryStatus",
+          "manifestDigest",
+          "mergeCommit",
+          "notes",
+          "pipelineId",
+          "prerelease",
+          "projectId",
+          "repository",
+          "runId",
+          "scope",
+          "state",
+          "tag",
+          "title",
+          "updatedAt",
+          "version"
         ],
         "type": "object"
       },
@@ -9887,6 +10177,257 @@
           }
         },
         "summary": "Reverify the signed publication of one exact authorized change"
+      }
+    },
+    "/v1/projects/{projectId}/pipelines/{pipelineId}/releases": {
+      "get": {
+        "operationId": "listSoftwareReleases",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "$ref": "#/components/schemas/SoftwareReleaseCursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftwareReleasePage"
+                }
+              }
+            },
+            "description": "Software distribution only. No deployment status is implied."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List software releases and drafts by descending creation time and tag"
+      }
+    },
+    "/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}": {
+      "get": {
+        "operationId": "getSoftwareRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SoftwareReleaseTag"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftwareReleaseView"
+                }
+              }
+            },
+            "description": "Software distribution only. No deployment status is implied."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the current authorized release and its verified source"
+      },
+      "post": {
+        "description": "Use version zero for a new draft. The first save fixes the run and artifact. Repeating an identical key and command returns the original receipt subject to current access.",
+        "operationId": "recordSoftwareRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SoftwareReleaseTag"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoftwareReleaseCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftwareReleaseView"
+                }
+              }
+            },
+            "description": "Software distribution only. No deployment status is implied."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Save a draft or publish its frozen release notes and OCI reference without deploying"
       }
     },
     "/v1/projects/{projectId}/release-flow": {

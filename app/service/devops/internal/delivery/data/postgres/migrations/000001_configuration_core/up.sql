@@ -1980,6 +1980,91 @@ CREATE TABLE IF NOT EXISTS delivery.artifact_versions (
 CREATE INDEX IF NOT EXISTS artifact_versions_pipeline_recent_idx
     ON delivery.artifact_versions(tenant_id,pipeline_id,confirmed_at DESC,id);
 
+-- Distribution is an append-only decision over one confirmed package.
+-- It grants no write path to a deployment, a registry or a Git reference.
+CREATE TABLE IF NOT EXISTS delivery.software_release_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    tag text COLLATE "C" NOT NULL CHECK (tag ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+        AND tag NOT LIKE '%..%' AND right(tag,1) <> '.'),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    artifact_id text COLLATE "C" NOT NULL,
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    authority text NOT NULL CHECK (authority IN ('devops.distribution.edit','devops.distribution.publish')),
+    author_decision text NOT NULL CHECK (author_decision <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids)=5
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,pipeline_id,tag,version),
+    UNIQUE (tenant_id,project_id,pipeline_id,tag,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,pipeline_id,project_id) REFERENCES delivery.pipelines(tenant_id,id,project_id),
+    FOREIGN KEY (tenant_id,artifact_id) REFERENCES delivery.artifact_versions(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'pipelineId'=pipeline_id AND document->>'tag'=tag AND document->>'artifactId'=artifact_id
+        AND (document->>'version')::bigint=version AND document->>'actor'=actor_id
+        AND (document->>'updatedAt')::timestamptz=recorded_at
+        AND length(document->>'title') BETWEEN 1 AND 120 AND length(document->>'notes') BETWEEN 1 AND 1500
+        AND jsonb_typeof(document->'prerelease')='boolean'
+        AND document->>'state'=CASE authority WHEN 'devops.distribution.edit' THEN 'DRAFT' ELSE 'PUBLISHED' END) IS TRUE)
+);
+CREATE INDEX IF NOT EXISTS software_release_creation
+    ON delivery.software_release_revisions(tenant_id,project_id,pipeline_id,recorded_at DESC,tag DESC) WHERE version=1;
+ALTER TABLE delivery.software_release_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.software_release_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_software_release_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior delivery.software_release_revisions%ROWTYPE;
+    mutable text[] := ARRAY['version','actor','state','updatedAt'];
+BEGIN
+    IF (SELECT count(DISTINCT id) FROM unnest(NEW.decision_ids) id) <> 5 THEN
+        RAISE EXCEPTION 'independent distribution decisions required' USING ERRCODE='23514';
+    END IF;
+    SELECT * INTO prior FROM delivery.software_release_revisions
+    WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND pipeline_id=NEW.pipeline_id AND tag=NEW.tag
+    ORDER BY version DESC LIMIT 1;
+    IF NEW.version<>COALESCE(prior.version,0)+1 OR prior.document->>'state'='PUBLISHED' THEN
+        RAISE EXCEPTION 'software release version changed' USING ERRCODE='40001';
+    END IF;
+    IF NEW.version=1 THEN
+        IF NEW.authority<>'devops.distribution.edit' OR NEW.author_decision IS DISTINCT FROM NEW.decision_ids[1]
+            OR NEW.document->>'author' IS DISTINCT FROM NEW.actor_id OR NOT EXISTS (
+                SELECT FROM delivery.artifact_versions v
+                JOIN delivery.mainline_history h USING (tenant_id,pipeline_id,run_id,version)
+                WHERE v.tenant_id=NEW.tenant_id AND v.pipeline_id=NEW.pipeline_id AND v.id=NEW.artifact_id
+                    AND h.phase='PUBLISHED' AND h.document->'artifact'=v.document
+                    AND v.run_id=NEW.document->>'runId'
+                    AND v.document#>>'{input,destination,projectId}'=NEW.project_id
+                    AND v.document#>>'{input,destination,repository}'=NEW.document->>'repository'
+                    AND v.document#>>'{input,mergeCommit}'=NEW.document->>'mergeCommit'
+                    AND v.document#>>'{input,inputDigest}'=NEW.document->>'inputDigest'
+                    AND v.document->>'manifestDigest'=NEW.document->>'manifestDigest'
+                    AND NEW.document->>'inventoryStatus'=CASE WHEN jsonb_typeof(h.receipt#>'{change,inventory}')='object'
+                        THEN 'VERIFIED' ELSE 'MISSING' END
+            ) THEN
+            RAISE EXCEPTION 'unconfirmed release artifact' USING ERRCODE='23514';
+        END IF;
+    ELSE
+        IF NEW.authority='devops.distribution.edit' THEN
+            mutable := mutable || ARRAY['title','notes','prerelease'];
+        END IF;
+        IF NEW.author_decision<>prior.author_decision OR NEW.recorded_at<prior.recorded_at
+            OR (NEW.document-mutable) IS DISTINCT FROM (prior.document-mutable) THEN
+            RAISE EXCEPTION 'immutable release evidence' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_software_release_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER software_release_revision BEFORE INSERT ON delivery.software_release_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_software_release_revision();
+
 -- An observation is evidence about an existing publication, never a new
 -- deployment phase. A second grant cannot relabel the original observation.
 CREATE TABLE IF NOT EXISTS delivery.hosting_observations (
@@ -2074,7 +2159,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'requirement_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'requirement_revisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -9164,6 +9249,7 @@ GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;

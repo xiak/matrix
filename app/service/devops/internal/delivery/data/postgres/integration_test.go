@@ -681,7 +681,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			stamp := time.Now().UTC().Truncate(time.Microsecond)
 			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
 				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
-				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 5, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 6, ContentDigest: domain.ContentDigest([]byte("consent"))},
 				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
 			intent := domain.ContentDigest([]byte("authorize path"))
 			initial, e := repository.RouteStatus(ctx, route)
@@ -720,7 +720,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				permission := b
 				permission.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("d", 64))
 				permission.RoleID = "hosting-release"
-				permission.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-release", Version: 1, ContentDigest: domain.ContentDigest([]byte("release"))}
+				permission.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-release", Version: 2, ContentDigest: domain.ContentDigest([]byte("release"))}
 				pair := mainline.HostingPermit{Binding: permission, Target: "wrb-" + strings.Repeat("e", 64), Scope: &s}
 				for range 2 {
 					if e := repository.PairEffect(ctx, route, action, pair); e != nil {
@@ -766,7 +766,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			h := b
 			h.RoleID = "hosting-observer"
 			h.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
-			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 2, ContentDigest: domain.ContentDigest([]byte("hosting"))}
+			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 3, ContentDigest: domain.ContentDigest([]byte("hosting"))}
 			target := "wrb-" + strings.Repeat("b", 64)
 			other := "wrb-" + strings.Repeat("c", 64)
 			for range 2 {
@@ -2222,50 +2222,65 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			// No PaaS call or production key is involved.
 			stage := *detail.Delivery
 			var target domain.DeliveryTarget
-			if err := repository.WithinMainline(ctx, write, func(tx mainline.Transaction, now time.Time) error {
-				enrollment, err := tx.HistoricalEnrollment(ctx, r, candidate)
-				if err != nil {
-					return err
-				}
-				target = enrollment.Target
-				artifact := domain.ArtifactVersion{MainlineInput: domain.MainlineInput{
-					Destination: enrollment.Destination, RunID: r.ID, InputDigest: r.InputDigest,
-					BindingDigest: candidate.Binding, MergeCommit: candidate.Commit, SourceDigest: domain.ContentDigest([]byte("source")),
-					Toolchain: devopsv1.Go126OfflineToolchainImageDigest}, ManifestDigest: domain.ContentDigest([]byte("manifest"))}
-				artifact.ID, err = artifact.CommandID()
-				if err != nil {
-					return err
-				}
-				h := domain.Handoff{SourceGeneration: target.Generation, Previous: "old", Expected: target.Version, Generation: target.Generation + 1}
-				deployed := h
-				deployed.Operation, deployed.Revision, deployed.Observed = "deploy-cart", "new", target.Version+1
-				inventory := &domain.GoInventory{
-					Module: "shop/cart", GoVersion: "go1.26.8", BinaryDigest: domain.ContentDigest([]byte("cart")),
-					Modules: []domain.LinkedModule{{Path: "example.org/tax", Version: "v1.2.0", Local: true}},
-				}
-				for _, change := range []domain.Transition{
-					{Phase: domain.Publishing}, {Phase: domain.Published, Artifact: &artifact, Inventory: inventory},
-					{Phase: domain.Deploying, Handoff: h}, {Phase: domain.Deployed, Handoff: deployed},
-				} {
-					change.RunID, change.Commit, change.Expected = r.ID, candidate.Commit, stage.Version
-					stage, err = stage.Advance(enrollment, change, now)
+			editor := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+			advance := func(deploy bool) {
+				t.Helper()
+				if err := repository.WithinMainline(ctx, write, func(tx mainline.Transaction, now time.Time) error {
+					enrollment, err := tx.HistoricalEnrollment(ctx, r, candidate)
 					if err != nil {
 						return err
 					}
-					sig := ed25519.Sign(key, change.SigningBytes(enrollment))
-					if err = tx.Append(ctx, stage, domain.SignedTransition{Change: change, Signature: hex.EncodeToString(sig)}); err != nil {
+					target = enrollment.Target
+					artifact := domain.ArtifactVersion{MainlineInput: domain.MainlineInput{
+						Destination: enrollment.Destination, RunID: r.ID, InputDigest: r.InputDigest,
+						BindingDigest: candidate.Binding, MergeCommit: candidate.Commit, SourceDigest: domain.ContentDigest([]byte("source")),
+						Toolchain: devopsv1.Go126OfflineToolchainImageDigest}, ManifestDigest: domain.ContentDigest([]byte("manifest"))}
+					artifact.ID, err = artifact.CommandID()
+					if err != nil {
 						return err
 					}
+					h := domain.Handoff{SourceGeneration: target.Generation, Previous: "old", Expected: target.Version, Generation: target.Generation + 1}
+					deployed := h
+					deployed.Operation, deployed.Revision, deployed.Observed = "deploy-cart", "new", target.Version+1
+					inventory := &domain.GoInventory{
+						Module: "shop/cart", GoVersion: "go1.26.8", BinaryDigest: domain.ContentDigest([]byte("cart")),
+						Modules: []domain.LinkedModule{{Path: "example.org/tax", Version: "v1.2.0", Local: true}},
+					}
+					changes := []domain.Transition{{Phase: domain.Publishing}, {Phase: domain.Published, Artifact: &artifact, Inventory: inventory}}
+					if deploy {
+						changes = []domain.Transition{{Phase: domain.Deploying, Handoff: h}, {Phase: domain.Deployed, Handoff: deployed}}
+					}
+					for _, change := range changes {
+						change.RunID, change.Commit, change.Expected = r.ID, candidate.Commit, stage.Version
+						stage, err = stage.Advance(enrollment, change, now)
+						if err != nil {
+							return err
+						}
+						sig := ed25519.Sign(key, change.SigningBytes(enrollment))
+						if err = tx.Append(ctx, stage, domain.SignedTransition{Change: change, Signature: hex.EncodeToString(sig)}); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal("stage signed deployment", err)
 				}
-				return nil
-			}); err != nil {
-				t.Fatal("stage signed deployment", err)
 			}
+			advance(false)
+			const tag = "v1.4.0-rc.1"
+			t.Run("distribute the verified package without advancing the host", func(t *testing.T) {
+				assertDistribution(t, ctx, ledger, editor, r, *stage.Artifact, tag, permit)
+				current, e := load()
+				if e != nil || current.Delivery == nil || current.Delivery.Phase != domain.Published ||
+					current.Delivery.Version != stage.Version || current.Delivery.Handoff.Operation != "" || current.Target == nil || *current.Target != target {
+					t.Fatal("publishing release notes advanced delivery", e)
+				}
+			})
+			advance(true)
 			proof, err := ledger.SupplyChain(ctx, projectID, r.PipelineID, r.ID, auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID), view, auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID))
 			if err != nil || proof.ArtifactID != stage.Artifact.ID || proof.InventoryStatus != "VERIFIED" || proof.Inventory == nil || len(proof.Inventory.Modules) != 1 || !proof.Inventory.Modules[0].Local || proof.Inventory.Modules[0].Path != "example.org/tax" {
 				t.Fatal("lost signed inventory", err)
 			}
-			editor := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
 			reviewer := editor
 			reviewer.Subject.ID = "reviewer"
 			draft := save(0)
@@ -2307,6 +2322,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if old, e := accept("quote"); e != nil || old.Version != 3 || old.State != "ACCEPTED" {
 				t.Fatal("lost original receipt after rollback request", e)
 			}
+			edition, e := ledger.SoftwareRelease(ctx, "", projectID, r.PipelineID, tag, editor, nil, "", permit(editor))
+			if e != nil || edition.State != "PUBLISHED" || edition.Version != 3 || edition.ManifestDigest != proof.ManifestDigest {
+				t.Fatal("a hosting rollback changed a published edition", e)
+			}
 		})
 		if _, err = admin.Exec(ctx, `UPDATE delivery.mainline_events SET change_number=change_number+1 WHERE tenant_id=$1 AND delivery_id=$2`, r.Scope.TenantID, candidate.MergeID); err != nil {
 			t.Fatal(err)
@@ -2314,7 +2333,156 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if detail, err := load(); !errors.Is(err, domain.ErrPublicationDenied) || detail.Delivery != nil || detail.Target != nil {
 			t.Fatalf("accepted different MR with same commit: %v", err)
 		}
+		a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		if v, e := ledger.SoftwareRelease(ctx, "", projectID, r.PipelineID, "v1.4.0-rc.1", a, nil, "", permit(a)); !errors.Is(e, domain.ErrPublicationDenied) || v.Notes != "" {
+			t.Fatal("disclosed distribution after a source event changed", e)
+		}
 	})
+}
+
+func assertDistribution(t *testing.T, ctx context.Context, ledger mainline.Ledger, a port.Authorization, r devopsv1.PipelineRun, artifact domain.ArtifactVersion, tag string, permit func(port.Authorization) mainline.ProjectAuthorization) {
+	t.Helper()
+	publisher := a
+	publisher.Subject.ID = "publisher"
+	use := func(who port.Authorization) mainline.ProjectAuthorization {
+		return func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			switch action {
+			case iamv1.ActionDevOpsPipelineRead, iamv1.ActionDevOpsRunRead, iamv1.ActionDevOpsDistributionRead:
+			case iamv1.ActionDevOpsDistributionEdit:
+				if who.Subject.ID != a.Subject.ID {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+			case iamv1.ActionDevOpsDistributionPublish:
+				if who.Subject.ID != publisher.Subject.ID {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+			default:
+				t.Fatalf("unexpected hosting or other grant %s", action)
+			}
+			return permit(who)(action, kind, id)
+		}
+	}
+	apply := func(who port.Authorization, c domain.SoftwareReleaseCommand, key string) (mainline.SoftwareReleaseView, error) {
+		return ledger.SoftwareRelease(ctx, "", r.ProjectID, r.PipelineID, tag, who, &c, key, use(who))
+	}
+	zero, one, two, three := uint64(0), uint64(1), uint64(2), uint64(3)
+	pre := true
+	create := domain.SoftwareReleaseCommand{Action: "SAVE", Expected: &zero, Title: "Freight quote", Notes: "Round the cart total once.", Prerelease: &pre, Run: r.ID, InputDigest: r.InputDigest, ManifestDigest: artifact.ManifestDigest}
+	if _, err := apply(publisher, create, "create"); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal("publishing conferred editing", err)
+	}
+	forged := create
+	forged.InputDigest = domain.ContentDigest([]byte("different input"))
+	if _, err := apply(a, forged, "create"); !errors.Is(err, domain.ErrSoftwareReleaseConflict) {
+		t.Fatal("wrong build", err)
+	}
+	draft, err := apply(a, create, "create")
+	if err != nil || draft.State != "DRAFT" || draft.Version != 1 || draft.Repository != artifact.Destination.Repository ||
+		draft.ArtifactID != artifact.ID || draft.MergeCommit != artifact.MergeCommit || draft.InventoryStatus != "VERIFIED" {
+		t.Fatal("draft missing its signed publication", err)
+	}
+	edit := create
+	edit.Notes += "\nVerified against the base tariff."
+	edit.Expected = &one
+	if _, e := apply(a, edit, "create"); !errors.Is(e, mainline.ErrStale) {
+		t.Fatal("reused key with different inputs", e)
+	}
+	if got, e := apply(a, edit, "edit"); e != nil || got.Version != 2 || got.Notes != edit.Notes {
+		t.Fatal("edit", e)
+	}
+	publish := domain.SoftwareReleaseCommand{Action: "PUBLISH", Expected: &one, ManifestDigest: draft.ManifestDigest}
+	if _, e := apply(publisher, publish, "publish"); !errors.Is(e, domain.ErrSoftwareReleaseConflict) {
+		t.Fatal("stale confirmation", e)
+	}
+	publish.Expected = &two
+	if _, e := apply(a, publish, "publish"); !errors.Is(e, domain.ErrPublicationDenied) {
+		t.Fatal("editing conferred publishing", e)
+	}
+	done, e := apply(publisher, publish, "publish")
+	if e != nil || done.Author != a.Subject.ID || done.Actor != publisher.Subject.ID || done.Version != 3 || done.Notes != edit.Notes || done.State != "PUBLISHED" || !done.Prerelease {
+		t.Fatal("publish", e)
+	}
+	for _, step := range []struct {
+		who    port.Authorization
+		c      domain.SoftwareReleaseCommand
+		key    string
+		result domain.SoftwareRelease
+	}{{a, create, "create", draft.SoftwareRelease}, {publisher, publish, "publish", done.SoftwareRelease}} {
+		if got, e := apply(step.who, step.c, step.key); e != nil || got.SoftwareRelease != step.result {
+			t.Fatal("retry did not read original receipt", e)
+		}
+	}
+	edit.Expected = &three
+	if _, e := apply(a, edit, "overwrite"); !errors.Is(e, domain.ErrSoftwareReleaseConflict) {
+		t.Fatal("edited published label", e)
+	}
+	revoked := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if action == iamv1.ActionDevOpsRunRead {
+			return port.Authorization{}, port.ErrActionDenied
+		}
+		return use(publisher)(action, kind, id)
+	}
+	if v, e := ledger.SoftwareRelease(ctx, "", r.ProjectID, r.PipelineID, tag, publisher, &publish, "publish", revoked); !errors.Is(e, domain.ErrPublicationDenied) || v.Tag != "" {
+		t.Fatal("lost run permission bypassed by retry", e)
+	}
+	for _, other := range []port.Authorization{authForTenant("tenant-two", iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, r.ProjectID), auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "foreign-project")} {
+		if v, e := ledger.SoftwareRelease(ctx, "", devopsv1.ResourceID(other.Resource.ID), r.PipelineID, tag, other, nil, "", permit(other)); e == nil || v.Tag != "" {
+			t.Fatal("foreign project read a release")
+		}
+	}
+	for i := 0; i < 20; i++ {
+		if _, e := ledger.SoftwareRelease(ctx, "", r.ProjectID, r.PipelineID, fmt.Sprintf("v2.0.%d", i), a, &create, "create", use(a)); e != nil {
+			t.Fatal("pagination setup", e)
+		}
+	}
+	page := func(who port.Authorization, after string) (mainline.SoftwareReleasePage, error) {
+		return ledger.SoftwareReleases(ctx, r.ProjectID, r.PipelineID, who, after, use(who))
+	}
+	start := time.Now()
+	first, e := page(a, "")
+	if e != nil || len(first.Items) != 20 || first.Next == "" {
+		t.Fatal("first page", e)
+	}
+	if _, e := page(publisher, first.Next); !errors.Is(e, domain.ErrInvalidSoftwareRelease) {
+		t.Fatal("cursor used for another subject", e)
+	}
+	last, e := page(a, first.Next)
+	if e != nil || len(last.Items) != 1 || last.Items[0] != done.SoftwareReleaseSummary || last.Next != "" {
+		t.Fatal("missing original published version", e)
+	}
+	t.Logf("release list 20+1, changed identity rejected in %s excluding IAM transport", time.Since(start))
+	t.Run("only one publisher can consume a draft version", func(t *testing.T) {
+		race := first.Items[0].Tag
+		publish.Expected = &one
+		start := make(chan struct{})
+		type outcome struct {
+			actor string
+			err   error
+		}
+		results := make(chan outcome, 2)
+		for _, id := range []string{"publisher-one", "publisher-two"} {
+			go func() {
+				who := publisher
+				who.Subject.ID = id
+				<-start
+				_, err := ledger.SoftwareRelease(ctx, "", r.ProjectID, r.PipelineID, race, who, &publish, "publish-"+id, permit(who))
+				results <- outcome{id, err}
+			}()
+		}
+		close(start)
+		winner, loser := <-results, <-results
+		if winner.err != nil {
+			winner, loser = loser, winner
+		}
+		if winner.err != nil || !(errors.Is(loser.err, domain.ErrSoftwareReleaseConflict) || errors.Is(loser.err, mainline.ErrStale)) {
+			t.Fatal("unexpected concurrent decisions", winner.err, loser.err)
+		}
+		v, err := ledger.SoftwareRelease(ctx, "", r.ProjectID, r.PipelineID, race, a, nil, "", use(a))
+		if err != nil || v.State != "PUBLISHED" || v.Version != 2 || v.Actor != winner.actor || v.ManifestDigest != draft.ManifestDigest {
+			t.Fatal("lost winning confirmation", err)
+		}
+	})
+
 }
 
 func assertConcurrentProjectAdmission(t *testing.T, ctx context.Context, admin *pgx.Conn, repository *devopspostgres.ControlPlaneRepository) {

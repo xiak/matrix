@@ -251,7 +251,9 @@ func (l Ledger) change(ctx context.Context, project, pipeline, id devops.Resourc
 				return errEvidence
 			}
 			state.Deliveries = state.Deliveries[pos : pos+1]
-			if pos == 0 {
+			// Distribution needs the signed artifact, not a decision on
+			// whether the current joint deployment may proceed.
+			if pos == 0 && report == nil {
 				state, err = applyDeploymentGate(ctx, tx, now, state)
 				if err != nil {
 					return err

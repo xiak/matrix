@@ -124,6 +124,17 @@ func (l Ledger) Requirements(ctx context.Context, project devops.ResourceID, a p
 	return page, nil
 }
 
+func distinctDecisions(decisions []string) error {
+	seen := make(map[string]bool, len(decisions))
+	for _, decision := range decisions {
+		if seen[decision] {
+			return port.ErrAuthorizationUnavailable
+		}
+		seen[decision] = true
+	}
+	return nil
+}
+
 func RequirementPermission(action string) iam.Action {
 	switch action {
 	case "SAVE", "DEFER":
@@ -255,12 +266,8 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 	}
 	// Each permitted resource/action must be traceable to its own IAM
 	// decision even when the same user holds all required permissions.
-	seen := make(map[string]bool, len(decisions))
-	for _, decision := range decisions {
-		if seen[decision] {
-			return empty, port.ErrAuthorizationUnavailable
-		}
-		seen[decision] = true
+	if err := distinctDecisions(decisions); err != nil {
+		return empty, err
 	}
 	var result RequirementRecord
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
