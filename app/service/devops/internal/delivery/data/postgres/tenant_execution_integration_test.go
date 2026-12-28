@@ -19,6 +19,7 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 )
@@ -222,6 +223,29 @@ func verifyTenantReports(t *testing.T, ctx context.Context, admin *pgx.Conn, run
 	}
 }
 
+// Re-read the same admission window as workers progress and grants change.
+// The reporting endpoint and individual run details authorize separately.
+func projectMetricsURL(api string, run devops.PipelineRun) string {
+	from := run.CreatedAt.UTC().Truncate(time.Second)
+	q := url.Values{"from": {from.Format(time.RFC3339)}, "until": {from.Add(time.Hour).Format(time.RFC3339)}, "pipelineId": {string(run.PipelineID)}}
+	return api + "/v1/projects/" + string(run.ProjectID) + "/check-metrics?" + q.Encode()
+}
+
+func readProjectMetrics(t *testing.T, endpoint, credential string, run devops.PipelineRun, count int, call func(string, string, string, any, int) []byte) domain.CheckMetrics {
+	t.Helper()
+	var report domain.CheckMetrics
+	raw := call(http.MethodGet, endpoint, credential, nil, http.StatusOK)
+	if err := json.Unmarshal(raw, &report); err != nil || report.Scope != run.Scope || report.ProjectID != run.ProjectID ||
+		report.Window.PipelineID != run.PipelineID || !report.Window.Valid() || report.Status != "READY" ||
+		report.Summary == nil || report.ObservedAt.IsZero() || len(report.Items) != count || report.Items == nil || report.Digest == "" {
+		t.Fatal("incorrect project check metrics", run.Scope.TenantID, count, len(report.Items), err)
+	}
+	if count == 0 && *report.Summary != (domain.CheckSummary{}) {
+		t.Fatal("invisible run influenced metrics")
+	}
+	return report
+}
+
 func verifyTenantViews(t *testing.T, api, changes, primary, peer string, checks []tenantCheck, call func(string, string, string, any, int) []byte) {
 	t.Helper()
 	if len(checks) != 3 {
@@ -243,6 +267,33 @@ func verifyTenantViews(t *testing.T, api, changes, primary, peer string, checks 
 		if json.Unmarshal(raw, &page) != nil || page.Scope.TenantID != tenant || page.NextAfter != "" || len(page.Items) != len(want) {
 			t.Fatal("unexpected tenant change list", tenant, len(page.Items))
 		}
+		anchor := checks[0].run
+		if tenant == peerTenant {
+			anchor = checks[1].run
+		}
+		endpoint := projectMetricsURL(api, anchor)
+		report := readProjectMetrics(t, endpoint, owner, anchor, len(want), call)
+		s := report.Summary
+		if s.Succeeded != 1 || s.Failed != len(want)-1 || s.Replays != 0 || s.Open != 0 || s.Elapsed.Samples != len(want) ||
+			s.FirstClaim.Samples != len(want) || s.Tasks.Samples != s.Complete || s.Elapsed.P95 == nil ||
+			report.Digest != readProjectMetrics(t, endpoint, owner, anchor, len(want), call).Digest {
+			t.Fatal("incorrect or unstable outcome distribution", tenant, *s)
+		}
+		for i, row := range report.Items {
+			if row.RunID != page.Items[i].RunID || row.InputDigest != page.Items[i].InputDigest || row.State != page.Items[i].CheckState || row.Replay ||
+				row.BindingID != page.Items[i].BindingID || row.Revision != page.Items[i].Revision {
+				t.Fatal("report crossed admission or tenant boundary")
+			}
+			var timing domain.CheckTiming
+			raw := call(http.MethodGet, changes+"/"+string(row.RunID)+"/timing?pipelineId="+string(row.PipelineID), owner, nil, http.StatusOK)
+			if err := json.Unmarshal(raw, &timing); err != nil || timing.Scope != report.Scope || timing.RunID != row.RunID || timing.InputDigest != row.InputDigest ||
+				timing.Coverage != row.Coverage || len(timing.Tasks) != row.Attempts || timing.ElapsedUs == nil || row.ElapsedUs == nil || *timing.ElapsedUs != *row.ElapsedUs ||
+				timing.FirstClaimUs == nil || row.FirstClaimUs == nil || *timing.FirstClaimUs != *row.FirstClaimUs || (row.TaskUs == nil) != (timing.TaskUs == nil) ||
+				row.TaskUs != nil && *row.TaskUs != *timing.TaskUs {
+				t.Fatal("report differs from exact timing", err)
+			}
+		}
+		t.Logf("metrics %s: runs=%d passed=%d failed=%d attempts=%d reclaimed=%d complete=%d partial=%d elapsedP95Us=%d", tenant, len(want), s.Succeeded, s.Failed, s.Attempts, s.Reclaimed, s.Complete, s.Partial, *s.Elapsed.P95)
 		for _, item := range page.Items {
 			r, ok := want[item.RunID]
 			if !ok || item.Head != r.Input.Change.HeadCommit || item.InputDigest != r.InputDigest {
