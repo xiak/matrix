@@ -55,9 +55,11 @@ func TestRunnerExecutesTwoStepsPublishesLogsAndAcknowledges(t *testing.T) {
 	}
 }
 
-func TestRunnerOnlyExecutesItsAssignedNode(t *testing.T) {
+func pooledRunnerFixture(t *testing.T) (devopsbuildv1.Request, map[string]devopsbuildv1.Request, []byte) {
+	t.Helper()
 	base, archive := runnerRequestFixture(t, '4', time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC))
 	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("a", 64)
+	fixed := base
 	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
 	base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
 	tasks := devopsv1.SourceTaskVersions()
@@ -68,6 +70,12 @@ func TestRunnerOnlyExecutesItsAssignedNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return fixed, requests, archive
+}
+
+func TestRunnerOnlyExecutesItsAssignedNode(t *testing.T) {
+	base, requests, archive := pooledRunnerFixture(t)
+	tasks := devopsv1.SourceTaskVersions()
 	for i, task := range tasks {
 		t.Run(task.ID, func(t *testing.T) {
 			request := requests[task.ID]
@@ -350,6 +358,38 @@ func TestRunnerCancellationBeforeEffectTouchesNoSandbox(t *testing.T) {
 			result, err, harness.sandbox.callSnapshot(), harness.logs.snapshot(),
 			harness.gateway.completions,
 		)
+	}
+}
+
+func TestRunnerResumesCancellationRecordedBeforeReceipt(t *testing.T) {
+	base, requests, archive := pooledRunnerFixture(t)
+	tasks := devopsv1.SourceTaskVersions()
+	for _, request := range []devopsbuildv1.Request{base, requests[tasks[1].ID]} {
+		t.Run(string(request.VerificationProfile), func(t *testing.T) {
+			h := runnerForRequest(t, request, archive, base.RunnerSet, base.StartedAt.Add(time.Second))
+			commitRunnerAssignment(t, h.journal, h.assignment, archive)
+			cancel := h.assignment
+			cancel.Mode = devopsbuildv1.AssignmentCancel
+			cancel.FencingToken++
+			cancel.LeaseExpiresAt = cancel.LeaseExpiresAt.Add(30 * time.Second)
+			commitRunnerAssignment(t, h.journal, cancel, nil)
+			if _, err := h.journal.RecordStepConclusion(t.Context(), cancel, request.Steps[0], devopsbuildv1.StepConclusionCancelled, runnerlog.Progress{}); err != nil {
+				t.Fatal(err)
+			}
+			// Process exits before writing the terminal receipt. A later
+			// cancellation fence must settle the recorded result exactly once.
+			now := cancel.LeaseExpiresAt.Add(time.Microsecond)
+			cancel.FencingToken++
+			cancel.LeaseExpiresAt = now.Add(30 * time.Second)
+			h.gateway.queue = []gatewayAssignment{{assignment: cancel}}
+			h.service.now = func() time.Time { return now }
+			result, err := h.service.WorkOnce(t.Context())
+			if err != nil || !result.Acknowledged || len(h.gateway.completions) != 1 ||
+				h.gateway.completions[0].Conclusion != devopsbuildv1.ConclusionCancelled ||
+				len(h.sandbox.callSnapshot()) != 0 || len(h.logs.snapshot()) != 0 {
+				t.Fatalf("resuming cancelled step: %+v / %v", result, err)
+			}
+		})
 	}
 }
 

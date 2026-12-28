@@ -171,6 +171,12 @@ func (service *Service) cancelPending(
 	ctx context.Context,
 	entry port.RunnerJournalEntry,
 ) (port.RunnerJournalEntry, error) {
+	// A pre-start cancellation and its receipt are separate durable writes.
+	// A new fence may recover between them with no pending step left.
+	if entry.Phase == port.RunnerJournalReceived && entry.CancellationRequested &&
+		entry.Steps[0].Phase == port.RunnerStepCancelled {
+		return entry, nil
+	}
 	index, found := nextStep(entry)
 	if !found || entry.Steps[index].Phase != port.RunnerStepPending ||
 		!entry.CancellationRequested {
