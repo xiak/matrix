@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, Tag, Workflow } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
@@ -29,6 +29,24 @@ type WorkspaceProps = {
 };
 
 const pipelinesSlot = Symbol("project pipelines");
+type Labels = Pick<Directory, "projects" | "pipelines">;
+const optional = ["source-connections", "pipelines"] as const;
+type OptionalDirectory = typeof optional[number];
+type Collection = "projects" | OptionalDirectory;
+type ReadState = "loading" | "ready" | Failure;
+const loading = { "source-connections": "loading", pipelines: "loading" } as const;
+
+function labels(directory: Directory): Labels {
+  return {
+    projects: directory.projects.map(({ id, name }) => ({ id, name })),
+    pipelines: directory.pipelines.map(({ id, name, projectId }) => ({ id, name, projectId }))
+  };
+}
+
+function stop(requests: Map<Collection, AbortController>) {
+  for (const controller of requests.values()) controller.abort();
+  requests.clear();
+}
 
 type Failure = "denied" | "unavailable" | "changed";
 const failure = (error: unknown): Failure => error instanceof HttpProblem
@@ -36,7 +54,7 @@ const failure = (error: unknown): Failure => error instanceof HttpProblem
   : "unavailable";
 
 export default function DevOpsWorkspace(props: WorkspaceProps) {
-  return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.subjectId, props.routes?.devops])} {...props} />;
+  return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.subjectId, props.routes?.devops, props.routes?.hosting, props.version])} {...props} />;
 }
 
 function Workspace({ view = "overview", changeView, back, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId, subjectId }: WorkspaceProps) {
@@ -51,112 +69,165 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const composer = useTranslations("ReleaseFlow");
   const [releasePage, setReleasePage] = useState<"compose" | "review" | ReviewLink>();
   const reviewTrigger = useRef<HTMLButtonElement>(null);
-  const restoreReviewFocus = useRef(false);
+  const requirementsTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterBack = useRef<"review" | "requirements" | undefined>(undefined);
   useEffect(() => {
-    if (!releasePage && restoreReviewFocus.current) {
-      restoreReviewFocus.current = false;
-      reviewTrigger.current?.focus();
+    if (!releasePage && !planning && focusAfterBack.current) {
+      (focusAfterBack.current === "review" ? reviewTrigger : requirementsTrigger).current?.focus();
+      focusAfterBack.current = undefined;
     }
-  }, [releasePage]);
+  }, [releasePage, planning]);
   const expire = useExpireEffectiveCredential();
-  const history = useTableHistory<string, Pick<Directory, "projects" | "pipelines">>(
+  const history = useTableHistory<string, Labels>(
     pipelinesSlot, true, JSON.stringify([tenant, sessionId, subjectId, routes.devops, version]));
   const [verified, setDirectory] = useState<Directory>();
+  const [preview, setPreview] = useState(history.display);
   const [refreshing, setRefreshing] = useState(false);
   const [problem, setProblem] = useState<Failure>();
-  const [partial, setPartial] = useState<{ connections?: Failure; pipelines?: Failure }>({});
-  const [currentProject, setProject] = useState(history.position ?? "");
-  const project = location?.project ?? currentProject;
+  const [status, setStatus] = useState<Record<OptionalDirectory, ReadState>>(loading);
+  const [currentProject, setProject] = useState(history.position);
+  const project = location?.project ?? currentProject ?? "";
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
-  const [attempt, setAttempt] = useState(0);
   const [opening, setOpening] = useState(false);
   const action = useRef<AbortController | null>(null);
-  useEffect(() => {
+  const pending = useRef(new Map<Collection, AbortController>());
+
+  function clearSelection() {
+    remember(undefined);
+    setDistribution(undefined);
+    setPlanning(undefined);
+    setReleasePage(undefined);
+    setAdding(false);
+    setName("");
+    focusAfterBack.current = undefined;
+  }
+  function invalidate(error: Failure) {
+    stop(pending.current);
+    action.current?.abort();
+    clearSelection();
+    visit(undefined);
+    setProject(undefined);
+    history.forget();
+    setPreview(undefined);
+    setDirectory(undefined);
+    setRefreshing(false);
+    setProblem(error);
+  }
+
+  // Separate deadlines and ownership. An optional read may outlive a project
+  // editor, but may never replace it or settle a later read of the same list.
+  function read(kind: Collection) {
+    const requests = pending.current;
+    requests.get(kind)?.abort();
     const controller = new AbortController();
     const { signal } = controller;
-    const client = setupClient(tenant, credential, signal, routes);
-    const deadline = setTimeout(() => { controller.abort(); setDirectory(undefined); setRefreshing(false); setProblem("unavailable"); }, 30000);
-    async function read() {
-      try {
-        const projects = await client.resources("projects");
-        const [pools, pipelines] = await Promise.allSettled([
-          client.resources("source-connections"), client.resources("pipelines")
-        ]);
-        if (signal.aborted) return;
-        for (const response of [pools, pipelines]) {
-          if (response.status === "rejected" && response.reason instanceof HttpProblem && response.reason.status === 401) {
-            expire(credential);
-            setDirectory(undefined);
-            setProblem("denied");
-            return;
-          }
-        }
-        setPartial({ connections: pools.status === "rejected" ? failure(pools.reason) : undefined,
-          pipelines: pipelines.status === "rejected" ? failure(pipelines.reason) : undefined });
-        setProject((id) => projects.some((item) => item.id === id) ? id : projects[0]?.id ?? "");
-        setDirectory({ projects, connections: pools.status === "fulfilled" ? pools.value : [],
-          pipelines: pipelines.status === "fulfilled" ? pipelines.value : [] });
-      } catch (err) {
-        if (signal.aborted) return;
-        if (err instanceof HttpProblem && err.status === 401) expire(credential);
-        setDirectory(undefined);
-        setProblem(failure(err));
-      } finally {
-        clearTimeout(deadline);
-        if (!signal.aborted) setRefreshing(false);
+    requests.set(kind, controller);
+    const fail = (error: unknown) => {
+      if (signal.aborted) return;
+      requests.delete(kind);
+      controller.abort();
+      if (error instanceof HttpProblem && error.status === 401) {
+        invalidate("denied");
+        expire(credential);
+      } else if (kind === "projects") {
+        invalidate(failure(error));
+      } else {
+        if (kind === "pipelines") { remember(undefined); setPreview(undefined); }
+        setStatus(previous => ({ ...previous, [kind]: failure(error) }));
       }
-    }
-    void read();
-    return () => { clearTimeout(deadline); controller.abort(); action.current?.abort(); };
-  }, [routes, tenant, credential, expire, attempt]);
+    };
+    const deadline = setTimeout(() => fail(undefined), 30000);
+    signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
+    void setupClient(tenant, credential, signal, routes).resources(kind).then(items => {
+      if (signal.aborted) return;
+      clearTimeout(deadline);
+      requests.delete(kind);
+      if (kind === "projects") {
+        setProject(previous => previous === undefined ? items[0]?.id :
+          items.some(p => p.id === previous) ? previous : "");
+        setDirectory({ projects: items, connections: [], pipelines: [] });
+        setRefreshing(false);
+        for (const key of optional) read(key);
+      } else {
+        const key = kind === "pipelines" ? "pipelines" : "connections";
+        if (key === "pipelines") setPreview(undefined);
+        setDirectory(current => current && { ...current, [key]: items });
+        setStatus(previous => ({ ...previous, [kind]: "ready" }));
+      }
+    }, fail);
+  }
+  const start = useEffectEvent(() => read("projects"));
+  useEffect(() => {
+    const requests = pending.current;
+    start();
+    return () => { stop(requests); action.current?.abort(); };
+  }, []);
 
-  const refresh = () => {
+  function retry(kind: OptionalDirectory) {
+    setStatus(previous => ({ ...previous, [kind]: "loading" }));
+    read(kind);
+  }
+  function refresh(nextProject?: string) {
+    stop(pending.current);
+    clearSelection();
     setRefreshing(!!verified);
+    setPreview(verified && !nextProject ? labels(verified) : undefined);
+    if (nextProject) { history.forget(); setProject(nextProject); }
+    setDirectory(undefined);
+    setStatus(loading);
     setProblem(undefined);
-    setAttempt((n) => n + 1);
-  };
+    read("projects");
+  }
   const open = async () => {
     if (salesClosed || refreshing || action.current || !name) return;
     const controller = new AbortController();
     action.current = controller;
     setOpening(true);
     setProblem(undefined);
-    const timer = setTimeout(() => controller.abort(), 30000);
+    const timer = setTimeout(() => { controller.abort(); setProblem("unavailable"); }, 30000);
+    controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     try {
       await setupClient(tenant, credential, controller.signal, routes).openProject(name);
       if (controller.signal.aborted) return;
       if (location) visit(undefined);
-      setProject(name);
-      setAdding(false);
-      setName("");
-      history.forget();
-      setDirectory(undefined);
-      setAttempt((n) => n + 1);
+      refresh(name);
     } catch (err) {
-      if (err instanceof HttpProblem && err.status === 401) expire(credential);
-      if (err instanceof HttpProblem && [401, 403].includes(err.status)) setDirectory(undefined);
-      setProblem(failure(err));
+      if (controller.signal.aborted) return;
+      if (err instanceof HttpProblem && [401, 403].includes(err.status)) {
+        invalidate("denied");
+        if (err.status === 401) expire(credential);
+      } else setProblem(failure(err));
     } finally { clearTimeout(timer); action.current = null; setOpening(false); }
   };
+  const pipelinesReady = status.pipelines === "ready";
+  const connectionsReady = status["source-connections"] === "ready";
   useLayoutEffect(() => {
-    if (problem || partial.pipelines || partial.connections) history.forget();
-    else if (verified && !refreshing) history.remember(project, {
-      projects: verified.projects.map(({ id, name }) => ({ id, name })),
-      pipelines: verified.pipelines.map(({ id, name, projectId }) => ({ id, name, projectId }))
-    });
-  }, [history, partial, problem, project, refreshing, verified]);
-  const saved = !problem && !verified && !location && view === "pipelines" ? history.display : undefined;
-  const directory = verified ?? (saved ? { ...saved, connections: [] } : undefined);
+    if (problem || (status.pipelines !== "loading" && !pipelinesReady)) history.forget();
+    else if (verified && pipelinesReady) history.remember(project, labels(verified));
+  }, [history, status.pipelines, pipelinesReady, problem, project, verified]);
+
+  // Only the pipeline list may restore cached labels. Never supply the
+  // labels to a picker, editor or a restored run as an authorized choice.
+  const saved = !problem && !location && view === "pipelines" && status.pipelines === "loading" ? preview : undefined;
+  const directory = saved ? { projects: verified?.projects ?? saved.projects, connections: verified?.connections ?? [],
+    pipelines: saved.pipelines } : verified;
   const active = Boolean(directory?.projects.length);
-  const locked = opening || refreshing || !verified;
+  const locked = opening || !verified;
   const selected = verified?.projects.find((p) => p.id === project);
   const pipeline = picked?.project === project ? picked.pipelineId : location?.selection?.pipelineId;
-  const removed = !!pipeline && !!verified && !verified.pipelines.some(p => p.projectId === project && p.id === pipeline);
-  if (distribution?.project === project && selected && directory && view !== "environments") {
+  const removed = !!pipeline && pipelinesReady && !verified?.pipelines.some(p => p.projectId === project && p.id === pipeline);
+  function selectProject(id: string) {
+    if (location) visit(undefined);
+    clearSelection();
+    setPreview(undefined);
+    setProject(id);
+    for (const kind of optional) if (pending.current.has(kind)) read(kind);
+  }
+  if (distribution?.project === project && selected && verified && pipelinesReady && view !== "environments") {
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <SoftwareReleases key={project} routes={routes} tenant={tenant} project={selected} credential={credential}
-        pipelines={directory.pipelines.filter(p => p.projectId === project)} initialPipeline={pipeline}
+        pipelines={verified.pipelines.filter(p => p.projectId === project)} initialPipeline={pipeline}
         source={distribution.source} salesClosed={salesClosed} onExpired={() => expire(credential)}
         onPipeline={(pipelineId) => remember({ project, pipelineId })} onBack={() => setDistribution(undefined)} />
     </Suspense>;
@@ -165,7 +236,8 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectRequirements key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
         subjectId={subjectId} salesClosed={salesClosed} linked={planning.linked}
-        onBack={() => setPlanning(undefined)} onExpired={() => expire(credential)} />
+        onBack={() => { if (!location) focusAfterBack.current = "requirements"; setPlanning(undefined); }}
+        onExpired={() => expire(credential)} />
     </Suspense>;
   }
   if (location && verified && view !== "environments" && (!selected || location.mode === "changes")) {
@@ -173,24 +245,24 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     if (!selected) return <><Button onClick={back}>{changes("back")}</Button><Alert status="warning">{t("denied")}</Alert></>;
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectChanges key={project} routes={routes} tenant={tenant} credential={credential} directory={verified}
-        onCreateRelease={salesClosed ? undefined : source => setDistribution({ project, source })}
+        onCreateRelease={salesClosed || !pipelinesReady ? undefined : source => setDistribution({ project, source })}
         onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
         location={location} visit={visit} onBack={back} onExpired={() => expire(credential)} />
     </Suspense>;
   }
-  if (releasePage && directory && selected && view !== "environments") {
+  if (releasePage && verified && selected && view !== "environments" && (releasePage === "review" || pipelinesReady)) {
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       {releasePage === "review" ?
         <ProjectReview key={project} project={selected} routes={routes} credential={credential} salesClosed={salesClosed}
-          onExpired={expire} onBack={() => { restoreReviewFocus.current = true; setReleasePage(undefined); }}
-          onCompose={partial.pipelines ? undefined : setReleasePage} /> :
+          onExpired={expire} onBack={() => { focusAfterBack.current = "review"; setReleasePage(undefined); }}
+          onCompose={pipelinesReady ? setReleasePage : undefined} /> :
         <ReleaseComposer key={project} routes={routes} credential={credential} project={selected} tenant={tenant}
-          pipelines={directory.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
+          pipelines={verified.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
           reviewLink={releasePage === "compose" ? undefined : releasePage}
           onExpired={expire} onBack={() => setReleasePage(releasePage === "compose" ? undefined : "review")} />}
     </Suspense>;
   }
-  const connected = Boolean(directory?.connections.length);
+  const connected = connectionsReady && Boolean(verified?.connections.length);
   const linked = routes.devops !== installedRoutes.devops;
   const products = [[GitBranch, "Gitea", git, linked], [Boxes, "Zot", zot, linked], [Server, t("hosting"), hosting, false]] as const;
   const resources = <Card.Facts layout="summary" className={styles.resources}>
@@ -199,15 +271,15 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         return <div key={name}>
           <dt><Icon aria-hidden />{name}</dt>
           <dd><Badge status={available ? "success" : "neutral"}>
-            {t(connection ? connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge></dd>
+            {t(connection ? !connectionsReady ? "unconfirmed" : connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge></dd>
         </div>;
       })}
     </Card.Facts>;
-  return <div className={styles.workspace}>
+  return <div className={styles.workspace} data-project-directory={verified ? "ready" : problem ?? "loading"}>
     <ContentPage.Heading title={changeView ? "DevOps" : t(`views.${view}`)} back={back} actions={<div className={styles.productActions}>
       <span title={version}>{version}</span>
       <Button variant="ghost" iconOnly aria-label={t("reloadResources")} title={t("reloadResources")}
-        loading={refreshing && "rotate"} disabled={opening || refreshing || (!verified && !problem)} onClick={refresh}><RefreshCw aria-hidden /></Button>
+        loading={refreshing && "rotate"} disabled={opening || refreshing || (!verified && !problem)} onClick={() => refresh()}><RefreshCw aria-hidden /></Button>
     </div>} />
     {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
       {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
@@ -217,26 +289,27 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     {directory && active && view !== "environments" && <div className={styles.masthead}>
       <div className={styles.project}>
         <FormField label={t("project")}><NativeSelect className={styles.select} name="project" value={project}
-          disabled={locked} onChange={(event) => { if (location) visit(undefined); setProject(event.currentTarget.value); }}>
+          disabled={locked} onChange={(event) => selectProject(event.currentTarget.value)}>
+          {!project && <option value="" disabled>{t("pickProject")}</option>}
           {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </NativeSelect></FormField>
         <div className={styles.line}>
-          <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>
+          {pipelinesReady && selected && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
           {!salesClosed && <Button variant="ghost" disabled={locked} aria-expanded={adding} aria-label={t("addProject")}
             title={t("addProject")} onClick={() => setAdding(!adding)}>
             <Plus aria-hidden /><span>{t("addProject")}</span></Button>}
         </div>
       </div>
       {project && <div className={styles.projectActions}>
-        <Button data-action="requirements" size="small" variant="secondary"
+        <Button ref={requirementsTrigger} data-action="requirements" size="small" variant="secondary"
           disabled={locked} onClick={() => setPlanning({ project })}>
           <FileText aria-hidden />{requirements("title")}</Button>
         <Button data-action="project-changes" size="small" variant="secondary" disabled={locked}
           onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
           <GitPullRequest aria-hidden />{changes("title")}</Button>
-        <Button data-action="software-releases" size="small" variant="secondary" disabled={locked || !!partial.pipelines}
+        <Button data-action="software-releases" size="small" variant="secondary" disabled={locked || !pipelinesReady}
           onClick={() => setDistribution({ project })}><Tag aria-hidden />{releases("heading")}</Button>
-        <Button data-action="compose" size="small" variant="secondary" disabled={locked || !!partial.pipelines}
+        <Button data-action="compose" size="small" variant="secondary" disabled={locked || !pipelinesReady}
           onClick={() => setReleasePage("compose")}><Workflow aria-hidden />{composer("title")}</Button>
         <Button ref={reviewTrigger} data-action="project-review" size="small" variant="secondary"
           disabled={locked} onClick={() => setReleasePage("review")}>
@@ -257,16 +330,29 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
           <Button type="submit" disabled={!name || refreshing} loading={opening}>{t(active ? "createProject" : "openProduct")}</Button>
         </div>
       </form>}
-      {partial.connections && <Alert status="warning">{t("connection")} · {t(partial.connections)}</Alert>}
-      {partial.pipelines && <Alert status="warning">{t("pipeline")} · {t(partial.pipelines)}</Alert>}
-      {verified && active && !partial.connections && !directory.connections.length && <Alert status="warning">{t("noSlots")}</Alert>}
-      {active && <PipelineConsole restoring={!!saved || refreshing} view={view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId, removed, partial.pipelines, partial.connections])} tenant={tenant} credential={credential} project={project}
-        initialPipeline={removed ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
-        entry={location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
-        directory={directory} canCreate={!!verified && (linked ? connected : git && zot) && !salesClosed && !partial.pipelines} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}
+      {verified && optional.map(kind => {
+        const state = status[kind];
+        const label = t(kind === "pipelines" ? "pipeline" : "connection");
+        if (state === "ready") return <span hidden key={kind} data-directory={kind} data-state={state} />;
+        if (state === "loading") return <Typography.Text key={kind} data-directory={kind} data-state={state} tone="muted" role="status">
+          {t("readingDirectory", { label })}</Typography.Text>;
+        return <Alert key={kind} status="warning" data-directory={kind} data-state={state}>
+          <div className={styles.line}><span>{label} · {t(state === "unavailable" ? "directoryUnavailable" : state)}</span>
+            <Button size="small" variant="secondary" data-retry-directory={kind} disabled={opening}
+              aria-label={t("retryDirectory", { label })} onClick={() => retry(kind)}>{t("retryRead")}</Button>
+          </div>
+        </Alert>;
+      })}
+      {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
+      {removed && <Alert status="warning">{t("missing")}</Alert>}
+      {active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
+        view={view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
+        initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
+        entry={pipelinesReady && !removed && location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
+        directory={directory} canCreate={!!verified && connected && (linked || git && zot) && !salesClosed && pipelinesReady} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}
         onCreated={(item) => {
-          if (verified && !directory.pipelines.some((p) => p.id === item.pipelineId)) setDirectory({ ...directory,
-            pipelines: [...directory.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] });
+          setDirectory(current => current && !current.pipelines.some(p => p.id === item.pipelineId)
+            ? { ...current, pipelines: [...current.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] } : current);
         }} />}
     </>}
     {active && view !== "pipelines" && resources}

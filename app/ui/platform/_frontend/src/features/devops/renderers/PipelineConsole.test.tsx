@@ -3042,6 +3042,129 @@ const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="ten
   git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
 const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
 
+const visibleProjects = () => page([{ id: "sales", name: "Sales" }, { id: "tools", name: "Tools" }]);
+const orders = () => page([{ id: "orders", projectId: "sales", name: "Orders" }]);
+const projectAction = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]')!;
+function delayedDirectory() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(finish => { resolve = finish; });
+  return { promise, resolve };
+}
+
+it("keeps a focused plan draft while both optional reads settle, then retries only the denied connection", async () => {
+  const git = delayedDirectory(), pipelines = delayedDirectory();
+  let reads = 0;
+  const f = vi.fn(async (url: string) => {
+    if (url.endsWith("/projects")) return visibleProjects();
+    if (url.endsWith("/source-connections")) return reads++ ? page([{ id: "source", name: "Source" }]) : git.promise;
+    if (url.endsWith("/pipelines")) return pipelines.promise;
+    if (url.endsWith("/projects/sales/requirements")) return page([], { projectId: "sales" });
+    throw new Error(url);
+  });
+  vi.stubGlobal("fetch", f);
+  render(product());
+  await screen.findByRole("option", { name: /Sales/ });
+  expect(projectAction("requirements").disabled).toBe(false);
+  expect(projectAction("project-review").disabled).toBe(false);
+  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("software-releases").disabled).toBe(true);
+  fireEvent.click(projectAction("requirements"));
+  await waitFor(() => expect(f.mock.calls.some(([url]) => url.endsWith("/projects/sales/requirements"))).toBe(true));
+  await waitFor(() => expect(projectAction("new-requirement")).toBeTruthy());
+  fireEvent.click(projectAction("new-requirement"));
+  const input = document.querySelector<HTMLInputElement>('input[name="title"]')!;
+  input.focus();
+  fireEvent.change(input, { target: { value: "Plan without Git" } });
+  await act(async () => pipelines.resolve(orders()));
+  await act(async () => git.resolve(Response.json({}, { status: 403 })));
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Plan without Git");
+  fireEvent.click(projectAction("cancel-edit"));
+  fireEvent.click(projectAction("back"));
+  expect(document.activeElement).toBe(projectAction("requirements"));
+  expect(projectAction("software-releases").disabled).toBe(false);
+  expect(screen.getByRole("button", { name: /创建流水线|Create pipeline/ })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("option", { name: /Orders/ })).toBeTruthy();
+  const retry = document.querySelector('[data-retry-directory="source-connections"]')!;
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByRole("button", { name: /创建流水线|Create pipeline/ })).toHaveProperty("disabled", false));
+  expect(f.mock.calls.filter(([url]) => !url.endsWith("/requirements")).map(([url]) =>
+    url.substring(installedRoutes.devops.length))).toEqual(["projects", "source-connections", "pipelines", "source-connections"]);
+});
+
+it("times out only the pending directory and rejects a late result after a targeted retry", async () => {
+  const delayed = delayedDirectory();
+  const f = vi.fn().mockResolvedValueOnce(visibleProjects())
+    .mockResolvedValueOnce(page([{ id: "source", name: "Source" }])).mockReturnValueOnce(delayed.promise)
+    .mockResolvedValueOnce(orders());
+  vi.stubGlobal("fetch", f);
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(product()); });
+    const select = document.querySelector<HTMLSelectElement>('select[name="project"]')!;
+    expect(select.disabled).toBe(false);
+    expect(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ })).toHaveProperty("disabled", false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30001); });
+    expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+    expect(projectAction("requirements").disabled).toBe(false);
+    expect(projectAction("compose").disabled).toBe(true);
+    await act(async () => { fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!); });
+    expect(select.isConnected).toBe(true);
+    expect(screen.getByRole("option", { name: /Orders/ })).toBeTruthy();
+    await act(async () => delayed.resolve(Response.json({}, { status: 401 })));
+    expect(expire).not.toHaveBeenCalled();
+    expect(projectAction("compose").disabled).toBe(false);
+    expect(f.mock.calls.map(([url]) => url.substring(installedRoutes.devops.length))).toEqual([
+      "projects", "source-connections", "pipelines", "pipelines"
+    ]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("drops a partially loaded workspace and aborts its sibling on optional authentication failure", async () => {
+  const a = delayedDirectory(), b = delayedDirectory();
+  const f = vi.fn().mockResolvedValueOnce(visibleProjects()).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+  vi.stubGlobal("fetch", f);
+  render(product());
+  await screen.findByRole("option", { name: /Sales/ });
+  await act(async () => a.resolve(Response.json({}, { status: 401 })));
+  expect(expire).toHaveBeenCalledExactlyOnceWith("browser");
+  expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+  expect(projectAction("requirements")).toBeNull();
+  await act(async () => b.resolve(orders()));
+  expect(screen.queryByText(/Sales|Orders/)).toBeNull();
+});
+
+it("discards abandoned reads across project changes, manual refresh, account change and unmount", async () => {
+  const held = Array.from({ length: 4 }, delayedDirectory);
+  const f = vi.fn();
+  for (const [n, pending] of held.entries()) {
+    if (n !== 1) f.mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(page([]));
+    f.mockReturnValueOnce(pending.promise);
+  }
+  vi.stubGlobal("fetch", f);
+  const view = (subjectId: string) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
+    sessionId="session" subjectId={subjectId} git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>;
+  const ui = render(view("one"));
+  await screen.findByRole("option", { name: /Sales/ });
+  await waitFor(() => expect(document.querySelector('[data-directory="source-connections"][data-state="ready"]')).toBeTruthy());
+  fireEvent.change(document.querySelector('select[name="project"]')!, { target: { value: "tools" } });
+  await act(async () => held[0]!.resolve(page([{ id: "old", name: "Old", projectId: "tools" }])));
+  expect(screen.queryByRole("option", { name: /Old/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
+  await screen.findByRole("option", { name: /Tools/ });
+  await act(async () => held[1]!.resolve(Response.json({}, { status: 401 })));
+  expect(document.querySelector('select[name="project"]')).toHaveProperty("value", "tools");
+  ui.rerender(view("two"));
+  await screen.findByRole("option", { name: /Sales/ });
+  await act(async () => held[2]!.resolve(orders()));
+  expect(document.querySelector('select[name="project"]')).toHaveProperty("value", "sales");
+  expect(screen.queryByRole("option", { name: /Orders/ })).toBeNull();
+  ui.unmount();
+  await act(async () => held[3]!.resolve(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(f.mock.calls.filter(([url]) => url.endsWith("/pipelines")).map(([, init]) => init.signal.aborted)).toEqual([true, true, true, true]);
+});
+
 it("restores only pipeline labels for the last project, then replaces or drops them after a fresh read", async () => {
   const owner = {};
   const visit = (active: boolean) => <LocaleProvider><TableHistoryProvider scope={owner}>

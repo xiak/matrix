@@ -105,7 +105,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
           autoComplete="off" maxLength={96} aria-invalid={invalid}
           onChange={(event) => change({ q: event.currentTarget.value })}
           clearAction={{ label: labels("clearSearch"), onClear: () => change({ q: "" }) }} />
-        <NativeSelect name="flow-pipeline" aria-label={labels("pipeline")} value={pipelineId}
+        <NativeSelect name="flow-pipeline" disabled={!directory.pipelines.some(p => p.projectId === project)} aria-label={labels("pipeline")} value={pipelineId}
           onChange={(e) => change({ pipelineId: e.currentTarget.value })}>
           <option value="">{t("allPipelines")}</option>
           {directory.pipelines.filter((p) => p.projectId === project).map((p) =>
@@ -150,7 +150,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>
           {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
-            onCreateRelease={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId) ? onCreateRelease : undefined}
+            listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
         </div>}
@@ -158,9 +158,9 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   </section>;
 }
 
-function Evidence({ row, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential }:
+function Evidence({ row, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
   Pick<Props, "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
-  { row: ProjectChange; client: Client }) {
+  { row: ProjectChange; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const chain = useTranslations("SupplyChain");
@@ -194,11 +194,11 @@ function Evidence({ row, location, visit, client, onExpired, onRelated, onCreate
               onClick={() => setOpen("timing")}>{timing("title")}</Button>
             {asset && <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
               onClick={() => setOpen("supply")}>{chain("title")}</Button>}
-            {source && onCreateRelease && <Button data-action="create-release" size="small" variant="secondary"
+            {source && listed && onCreateRelease && <Button data-action="create-release" size="small" variant="secondary"
               onClick={() => onCreateRelease(source)}>{releases("create")}</Button>}
           </>,
           choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
-          openPipeline: () => visit({ ...location, mode: "pipeline" }, true) }} />}
+          openPipeline: listed ? () => visit({ ...location, mode: "pipeline" }, true) : undefined }} />}
     {open === "supply" && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
       onExpired={onExpired} close={() => setOpen(undefined)} invalidate={invalidate} />}
     {open === "timing" && <ChangeTimingDialog routes={routes} credential={credential} evidence={result.data}

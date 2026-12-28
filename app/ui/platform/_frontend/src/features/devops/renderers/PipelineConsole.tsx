@@ -19,6 +19,7 @@ import styles from "./PipelineConsole.module.css";
 
 type Props = {
   restoring?: boolean;
+  pipelinesPending?: boolean;
   entry?: ChangeSelection;
   initialPipeline?: string; onPipeline?(pipelineId: string): void;
   view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
@@ -31,7 +32,7 @@ export default function PipelineConsole(props: Props) {
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", restoring, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
+function Workspace({ view = "overview", restoring, pipelinesPending, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const ids = useId();
@@ -55,8 +56,19 @@ function Workspace({ view = "overview", restoring, routes, tenant, credential, d
   const [pending, setPending] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => { if (restoring) active.current?.abort(); }, [restoring]);
+  // A directory refresh keeps inert list rows, never an active operation or
+  // a result from the previous permission check.
+  if (restoring && (query || pending || creating || notice || result)) {
+    choose("");
+    setPending(false);
+    setCreating(undefined);
+    setNotice(undefined);
+    setResult(undefined);
+    setExpanded(undefined);
+  }
   const openEntry = useEffectEvent((pipeline: string) => { void load(pipeline); });
-  useEffect(() => { if (entry) openEntry(entry.pipelineId); }, [entry]);
+  useEffect(() => { if (entry && !restoring && !pipelinesPending) openEntry(entry.pipelineId); }, [entry, restoring, pipelinesPending]);
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
   function clear() {
     active.current?.abort();
@@ -175,7 +187,8 @@ function Workspace({ view = "overview", restoring, routes, tenant, credential, d
         </Button>
       </form> :
         <div><Typography.Title as="h2" level={3}>{t(environments ? "views.environments" : "title")}</Typography.Title>
-        <Typography.Text tone="muted">{t(environments ? "environmentHint" : !pipelines.length ? "firstPipeline" : "scope")}</Typography.Text></div>}
+        {(environments || !pipelinesPending) && <Typography.Text tone="muted">{t(environments ? "environmentHint" :
+          pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>}</div>}
       {!creating && <div className={styles.actions}>
         <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
           onClick={() => { clear(); setCreating("manage"); }}>
@@ -187,7 +200,7 @@ function Workspace({ view = "overview", restoring, routes, tenant, credential, d
     {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
     {!creating && view === "pipelines" && <div className={styles.directory}>{pipelines.map((item) => <div className={styles.route} key={item.id} aria-current={result?.pipelineId === item.id || undefined}>
       <div id={ids + "-" + item.id}><strong>{item.name}</strong>{item.id !== item.name && <code>{item.id}</code>}</div>
-      <Button type="button" variant="ghost" aria-describedby={ids + "-" + item.id} disabled={pending || restoring}
+      <Button type="button" variant="ghost" aria-describedby={ids + "-" + item.id} disabled={pending || restoring || pipelinesPending}
         loading={pending && result?.pipelineId === item.id && "rotate"} onClick={() => {
           setQuery(item.id); void load(item.id);
         }}>{result?.pipelineId === item.id ? <><RefreshCw size={15} aria-hidden />{t("refresh")}</> : t("open")}</Button>
