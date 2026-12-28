@@ -10,7 +10,7 @@ import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "
 import { DeliveryWorkbench } from "./DeliveryWorkbench";
 import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
-import { DeliveryDelegation, RouteHosting } from "./ExecutorDelegation";
+import { DeliveryDelegation, PairedGrants, RouteHosting } from "./ExecutorDelegation";
 import { HostingObserver } from "./HostingObserver";
 import { HostingPermissions } from "./HostingPermissions";
 import { registrationClient } from "../repositories/registration";
@@ -196,6 +196,9 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
           <HostingPermissions key={JSON.stringify([result.enrollment.destination, result.deliveries.map(d => [d.phase, d.handoff])])}
             routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />
           {slot && <RouteHosting key={JSON.stringify([slot.id, slot.version, slot.command.profileDigest, result.enrollment])}
+            routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />}
+          {slot && <PairedGrants key={JSON.stringify([slot.id, slot.version, slot.command.profileDigest,
+            result.enrollment, result.deliveries.map(d => [d.phase, d.handoff])])} kind="hosting"
             routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />}
         </div>}
         {slot && <section className={styles.executor} aria-label={t("executor")}>

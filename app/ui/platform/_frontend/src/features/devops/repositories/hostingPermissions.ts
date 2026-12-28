@@ -29,7 +29,7 @@ export function sameVersion(a: Version, b: Version) {
   return a.generation === b.generation && a.resourceVersion === b.resourceVersion && a.revisionId === b.revisionId;
 }
 
-function validScope(s: PermitScope, purpose: Purpose) {
+export function validScope(s: PermitScope, purpose: Purpose) {
   if (!s || !versioned(s) || ![s.projectId, s.pipelineId, s.applicationId, s.component].every(id => valid(id)) ||
       !valid(s.registryPin, digest) || !valid(s.repository, /^team\/[a-z0-9]+([._-][a-z0-9]+)*$/) || s.repository.length > 128 ||
       !isUTCInstant(s.expiresAt) || s.expiresAt.length !== 20) return false;
@@ -88,8 +88,17 @@ export function canRevoke(timeline: Timeline, grant: Permit) {
   return grant.status === "INCOMPLETE" || !!grant.scope && samePath(timeline, grant.scope);
 }
 
-function sameScope(actual: PermitScope | undefined, expected: PermitScope) {
-  return !!actual && (Object.keys(expected) as (keyof PermitScope)[]).every(key => actual[key] === expected[key]);
+export function sameScope(actual: PermitScope | undefined, expected: PermitScope) {
+  return !!actual && Object.keys(actual).length === Object.keys(expected).length &&
+    (Object.keys(expected) as (keyof PermitScope)[]).every(key => actual[key] === expected[key]);
+}
+
+export function matchesPermit(timeline: Timeline, purpose: Purpose, grant: Permit, now: number):
+  grant is Permit & { status: "ACTIVE"; bindingId: string; scope: PermitScope } {
+  const { scope } = grant;
+  return grant.status === "ACTIVE" && grant.purpose === purpose.toUpperCase() && !!grant.bindingId && !!scope &&
+    validScope(scope, purpose) && Date.parse(scope.expiresAt) > now && sameVersion(grant, scope) &&
+    sameScope(proposedScope(timeline, grant, scope.expiresAt), scope);
 }
 
 export async function hostingPermission(routes: DeliveryRoutes, credential: string, timeline: Timeline,

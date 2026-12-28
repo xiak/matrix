@@ -853,6 +853,26 @@
       "confirmBind": "{name} · Grant access for this scope?",
       "confirmRevoke": "{name} · Revoke this grant?"
     },
+    "routePermits": {
+      "title": "Pair hosting grants",
+      "close": "Close hosting grant pairing",
+      "scope": "Pairing links DevOps to an existing hosting grant. Release still needs project approval and rollout authorization. Rollback requires manual confirmation.",
+      "mismatch": "The two grants disagree on the delivery route or binding. Refresh both grants.",
+      "release": "Release pairing",
+      "rollback": "Rollback pairing",
+      "foreign": "Another project or pipeline",
+      "unchecked": "Not checked",
+      "paired": "The grants match. Both sides check access again at execution.",
+      "eligible": "Only this generation is covered. A replacement hosting grant needs a new pairing.",
+      "source": "Refresh the pipeline to check the rollback source and scope against this deployment.",
+      "needsGrant": "Check the matching grant under Release and rollback access, then refresh here.",
+      "authorized": "Grant scope",
+      "BIND": "Pair",
+      "REVOKE": "Unpair",
+      "confirmBind": "Confirm pairing",
+      "bindQuestion": "{name} · Pair these grants? This will not release or roll back a deployment.",
+      "revokeQuestion": "{name} · Revoke only the DevOps grant? The hosting grant stays in place."
+    },
     "routeHosting": {
       "title": "Background checks",
       "close": "Close background checks",

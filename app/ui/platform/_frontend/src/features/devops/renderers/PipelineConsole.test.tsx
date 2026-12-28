@@ -1514,6 +1514,250 @@ it.each([{ bindingId }, { sourceConnectionId: "other" }, { workloadId: "route-" 
     expect(f).toHaveBeenCalledTimes(3);
   });
 
+const writePlan = (purpose: "release" | "rollback") => ({
+  ...routeGrant, permission: "devops.delivery-route.hosting." + purpose,
+  template: { id: "devops.delivery-route-hosting-" + purpose, version: 1, contentDigest: routePin }
+});
+const routeRelease = writePlan("release");
+const routeRollback = writePlan("rollback");
+const routePermitRow = (purpose: string) => document.querySelector<HTMLElement>('[data-route-permit="' + purpose + '"]')!;
+const writeButton = (purpose: string, action: string, attr = "action") =>
+  routePermitRow(purpose).querySelector<HTMLButtonElement>('button[data-pair-' + attr + '="' + action + '"]')!;
+const waitWritePair = (purpose: string, status: string, target: string) => waitFor(() => {
+  const row = routePermitRow(purpose);
+  expect(row.querySelector('[data-route-status="' + status + '"]')).toBeTruthy();
+  expect(row.querySelector('[data-route-target="' + target + '"]')).toBeTruthy();
+});
+function confirmWritePair(purpose: string, action: string) {
+  fireEvent.click(writeButton(purpose, action));
+  fireEvent.click(writeButton(purpose, action, "confirm"));
+}
+function writeGrants(end = observerExpiry(30)) {
+  const release = { ...releasePlan, bindingId, status: "ACTIVE", scope: permitScope(end) };
+  const rollback = { ...rollbackPlan, bindingId: "wrb-" + "3".repeat(64), status: "ACTIVE", scope: permitScope(end, true) };
+  const secondId = "wrb-" + "8".repeat(64);
+  return {
+    release, rollback,
+    linkedRelease: { ...routeRelease, status: "ACTIVE", bindingId: routeBinding, targetBindingId: release.bindingId, targetScope: release.scope },
+    linkedRollback: { ...routeRollback, status: "ACTIVE", bindingId: secondId, targetBindingId: rollback.bindingId, targetScope: rollback.scope }
+  };
+}
+type GrantReply = object | number;
+async function openWritePairs(replies: {
+  release: GrantReply[]; rollback: GrantReply[]; releaseTarget?: GrantReply[]; rollbackTarget?: GrantReply[];
+}, routes = installedRoutes, timeline: object = permitTimeline) {
+  const paths = new Map([
+    [routes.devops + "pipelines/orders/delivery-hosting-release", replies.release],
+    [routes.devops + "pipelines/orders/delivery-hosting-rollback", replies.rollback],
+    [routes.hosting + "deployments/prod/delivery-release", replies.releaseTarget ?? []],
+    [routes.hosting + "deployments/prod/delivery-rollback", replies.rollbackTarget ?? []]
+  ]);
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    const value = paths.get(url)?.shift();
+    if (!value) throw new Error("Unexpected grant request " + init.method + " " + url);
+    if (value instanceof Promise) return value;
+    return typeof value === "number" ? Response.json({ code: "DENIED", detail: "private detail" }, { status: value }) : Response.json(value);
+  }).mockResolvedValueOnce(Response.json(timeline));
+  vi.stubGlobal("fetch", fetcher);
+  load();
+  const trigger = await screen.findByRole("button", { name: /托管写入配对|Pair hosting grants/ });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger);
+  return fetcher;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "pairs release and rollback independently on $devops with scoped hosting reads and DevOps writes only", async routes => {
+    render(view("tenant", false, routes));
+    const { release, rollback, linkedRelease, linkedRollback } = writeGrants();
+    const f = await openWritePairs({
+      release: [routeRelease, pairedReceipt, linkedRelease, unpairedReceipt, routeRelease],
+      rollback: [routeRollback, { ...pairedReceipt, bindingId: linkedRollback.bindingId }, linkedRollback],
+      releaseTarget: [release, release, release, 403], rollbackTarget: [rollback, rollback, rollback]
+    }, routes);
+    await waitWritePair("release", "UNBOUND", "ACTIVE");
+    await waitWritePair("rollback", "UNBOUND", "ACTIVE");
+    for (const purpose of ["release", "rollback"]) {
+      const count = f.mock.calls.length;
+      fireEvent.click(writeButton(purpose, "BIND"));
+      const row = routePermitRow(purpose);
+      expect(row.textContent).toContain("prod");
+      expect(row.textContent).toContain("team/orders");
+      expect(row.textContent).toContain(routePin);
+      expect(row.textContent).toContain("revision-2");
+      expect(row.textContent?.includes("revision-1")).toBe(purpose === "rollback");
+      expect(row.querySelector("time")?.dateTime).toBe(release.scope.expiresAt);
+      fireEvent.keyDown(writeButton(purpose, "BIND", "confirm"), { key: "Escape" });
+      expect(document.activeElement).toBe(writeButton(purpose, "BIND"));
+      expect(f).toHaveBeenCalledTimes(count);
+      confirmWritePair(purpose, "BIND");
+      await waitWritePair(purpose, "ACTIVE", "ACTIVE");
+    }
+    confirmWritePair("release", "REVOKE");
+    await waitWritePair("release", "UNBOUND", "denied");
+    await waitWritePair("rollback", "ACTIVE", "ACTIVE");
+    const requests = f.mock.calls.slice(1);
+    const writes = requests.filter(([, req]) => req.method === "POST");
+    expect(writes.map(([url, req]) => [url, JSON.parse(String(req.body))])).toEqual([
+      [routes.devops + "pipelines/orders/delivery-hosting-release", { action: "BIND", workloadId: routeWorkload,
+        expectedVersion: 1, templateDigest: routePin, targetBindingId: release.bindingId, targetScope: release.scope }],
+      [routes.devops + "pipelines/orders/delivery-hosting-rollback", { action: "BIND", workloadId: routeWorkload,
+        expectedVersion: 1, templateDigest: routePin, targetBindingId: rollback.bindingId, targetScope: rollback.scope }],
+      [routes.devops + "pipelines/orders/delivery-hosting-release", { action: "REVOKE", workloadId: routeWorkload,
+        expectedVersion: 1, bindingId: routeBinding }]
+    ]);
+    const keys = writes.map(([, req]) => new Headers(req.headers).get("Idempotency-Key"));
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+    expect(requests).toHaveLength(15);
+    for (const [url, req] of requests) {
+      expect(new Headers(req.headers).get("Authorization")).toBe("Bearer browser");
+      if (url.startsWith(routes.hosting)) {
+        expect(req.method).toBe("GET");
+        expect(req.body).toBeUndefined();
+        expect(new Headers(req.headers).has("Idempotency-Key")).toBe(false);
+      }
+    }
+  });
+
+it("blocks route grants on expired or replaced permits and clears a mismatched DevOps readback", async () => {
+  const { release, rollback, linkedRelease } = writeGrants();
+  const replacement = { ...release, bindingId: "wrb-" + "a".repeat(64) };
+  const changed = { ...release, scope: { ...release.scope, expiresAt: observerExpiry(100) } };
+  render(view());
+  const f = await openWritePairs({
+    release: [routeRelease, routeRelease, routeRelease, routeRelease, pairedReceipt, { ...linkedRelease, targetScope: changed.scope }],
+    releaseTarget: [release, replacement, release, changed, release, 403, release, release],
+    rollback: [routeRollback], rollbackTarget: [{ ...rollback, scope: { ...rollback.scope, sourceRevisionId: "different" } }]
+  });
+  await waitWritePair("rollback", "UNBOUND", "STALE");
+  expect(writeButton("rollback", "BIND").disabled).toBe(true);
+  for (let i = 0; i < 4; i++) {
+    if (i) fireEvent.click(writeButton("release", "REFRESH"));
+    await waitWritePair("release", "UNBOUND", "ACTIVE");
+    confirmWritePair("release", "BIND");
+    await waitFor(() => expect(routePermitRow("release").querySelector("[role=alert]")).toBeTruthy());
+    expect(routePermitRow("release").querySelector("time")).toBeNull();
+    expect(routePermitRow("release").querySelector("[data-route-status]")).toBeNull();
+    expect(f.mock.calls.filter(([, req]) => req.method === "POST")).toHaveLength(i === 3 ? 1 : 0);
+  }
+});
+
+it("keeps route removal available when hosting is denied, the pair is incomplete or sales are closed", async () => {
+  render(view("tenant", true));
+  const { release, rollback, linkedRelease, linkedRollback } = writeGrants();
+  const f = await openWritePairs({
+    release: [linkedRelease, unpairedReceipt, routeRelease], releaseTarget: [403, release],
+    rollback: [{ ...routeRollback, bindingId: linkedRollback.bindingId, status: "INCOMPLETE" },
+      { ...unpairedReceipt, bindingId: linkedRollback.bindingId }, routeRollback], rollbackTarget: [rollback]
+  });
+  await waitWritePair("release", "ACTIVE", "denied");
+  await waitWritePair("rollback", "INCOMPLETE", "INCOMPLETE");
+  expect(f).toHaveBeenCalledTimes(4);
+  for (const purpose of ["rollback", "release"]) {
+    confirmWritePair(purpose, "REVOKE");
+    await waitWritePair(purpose, "UNBOUND", "ACTIVE");
+    expect(writeButton(purpose, "BIND").disabled).toBe(true);
+  }
+  expect(f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(String(req.body)))).toEqual(
+    [linkedRollback.bindingId, routeBinding].map(bindingId => ({ action: "REVOKE", bindingId, expectedVersion: 1, workloadId: routeWorkload })));
+});
+
+it("blocks confirmation when a permit expires and aborts a pending target read when the tenant changes", async () => {
+  const page = render(view());
+  const { release } = writeGrants(observerExpiry(90));
+  const { rollback } = writeGrants(observerExpiry(20));
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const f = await openWritePairs({
+    release: [routeRelease], releaseTarget: [release, pending], rollback: [routeRollback], rollbackTarget: [rollback]
+  });
+  await waitWritePair("release", "UNBOUND", "ACTIVE");
+  await waitWritePair("rollback", "UNBOUND", "ACTIVE");
+  fireEvent.click(writeButton("rollback", "BIND"));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(rollback.scope.expiresAt));
+  try {
+    fireEvent.focus(window);
+    await waitWritePair("rollback", "UNBOUND", "EXPIRED");
+    expect(writeButton("rollback", "BIND", "confirm").disabled).toBe(true);
+  } finally { clock.mockRestore(); }
+  fireEvent.keyDown(writeButton("rollback", "BIND", "confirm"), { key: "Escape" });
+  expect(writeButton("release", "BIND").disabled).toBe(false);
+  confirmWritePair("release", "BIND");
+  page.rerender(view("other"));
+  expect(f.mock.calls.at(-1)![1].signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json(release)));
+  expect(f.mock.calls.some(([, req]) => req.method === "POST")).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("rejects crossed delivery permits, extra scope, missing scope, and unverifiable route identities before a hosting read", async () => {
+  const { linkedRelease, linkedRollback, release, rollback } = writeGrants();
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  f.mockResolvedValueOnce(Response.json(permitTimeline));
+  const signal = new AbortController().signal;
+  const timeline = await deliveryClient("tenant", "browser", installedRoutes).timeline("orders", "sales", signal);
+  const client = registrationClient("tenant", "browser", signal, installedRoutes);
+  for (const response of [
+    routeRollback, linkedRollback, { ...linkedRelease, targetScope: undefined }, { ...linkedRelease, targetBindingId: routeBinding },
+    { ...routeRelease, targetScope: release.scope }, { ...linkedRelease, status: "INCOMPLETE" },
+    { ...linkedRelease, targetScope: rollback.scope }, { ...linkedRelease, targetScope: { ...release.scope, pipelineId: "foreign" } },
+    { ...linkedRelease, targetScope: { ...release.scope, registryPin: digest } },
+    { ...linkedRelease, targetScope: { ...release.scope, applicationId: "unrelated" } },
+    { ...linkedRelease, targetScope: { ...release.scope, repository: "team/other" } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json(response));
+    await expect(client.deliveryGrant(timeline, "hosting-release")).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json(routeRelease));
+  const plan = await client.deliveryGrant(timeline, "hosting-release");
+  const count = f.mock.calls.length;
+  await expect(client.updateDeliveryGrant(timeline, "hosting-release", plan, "BIND", "request")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(timeline, "hosting-release", plan, "CHECK", "request")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(timeline, "hosting-release", plan, "RESUME", "request")).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(count);
+});
+
+it("retries only the same reviewed route permit under the same key and never accepts a swapped hosting binding", async () => {
+  const { release, rollback, linkedRollback } = writeGrants();
+  const next = { ...release, bindingId: "wrb-" + "a".repeat(64) };
+  const replaced = { ...rollback, bindingId: "wrb-" + "b".repeat(64) };
+  render(view());
+  const f = await openWritePairs({
+    release: [routeRelease, 503, routeRelease, 503, routeRelease, 409],
+    releaseTarget: [release, release, release, release, next, next],
+    rollback: [linkedRollback], rollbackTarget: [replaced]
+  });
+  await waitWritePair("rollback", "ACTIVE", "changed");
+  expect(writeButton("rollback", "REVOKE").disabled).toBe(false);
+  for (let i = 0; i < 3; i++) {
+    if (i) fireEvent.click(writeButton("release", "REFRESH"));
+    await waitWritePair("release", "UNBOUND", "ACTIVE");
+    confirmWritePair("release", "BIND");
+    await waitFor(() => expect(routePermitRow("release").querySelector("[role=alert]")).toBeTruthy());
+    expect(routePermitRow("release").querySelector("time")).toBeNull();
+  }
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => new Headers(req.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(3);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[2]).not.toBe(keys[1]);
+  expect(f.mock.calls.filter(([url]) => url.endsWith("-rollback"))).toHaveLength(2);
+});
+
+it("isolates route permit denial and never guesses the rollback source when the timeline lacks a receipt", async () => {
+  const { rollback } = writeGrants();
+  render(view());
+  const f = await openWritePairs({ release: [403], rollback: [routeRollback], rollbackTarget: [rollback] }, installedRoutes, routeTimeline);
+  await waitWritePair("rollback", "UNBOUND", "STALE");
+  expect(writeButton("rollback", "BIND").disabled).toBe(true);
+  expect(writeButton("release", "BIND")).toBeNull();
+  expect(routePermitRow("release").textContent).not.toContain("private detail");
+  expect(f.mock.calls.filter(([url]) => url.startsWith(installedRoutes.hosting)).map(([url]) => url))
+    .toEqual([installedRoutes.hosting + "deployments/prod/delivery-rollback"]);
+});
+
 const routeHosting = { ...routeGrant, permission: "devops.delivery-route.hosting.observe",
   template: { id: "devops.delivery-route-hosting-observer", version: 1, contentDigest: routePin } };
 const routeBinding = "wrb-" + "7".repeat(64);
@@ -1720,7 +1964,8 @@ it("requires an assigned target and strictly separates paired route fields and a
 
 it.each([
   ["observer", routeGrant, 6], ["heartbeat", routeHeartbeat, 5], ["build-claim", buildClaim, 4], ["build-receipt", buildReceipt, 4],
-  ["publication-read", publicationRead, 3], ["publication-write", publicationWrite, 3], ["hosting-observer", routeHosting, 2]
+  ["publication-read", publicationRead, 3], ["publication-write", publicationWrite, 3], ["hosting-observer", routeHosting, 2],
+  ["hosting-release", routeRelease, 1], ["hosting-rollback", routeRollback, 1]
 ] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);

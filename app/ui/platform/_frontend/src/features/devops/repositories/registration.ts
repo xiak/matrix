@@ -1,6 +1,7 @@
 import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, pipelineID, type Timeline } from "./delivery";
 import { hostingObserver, type HostingGrant } from "./hostingObserver";
+import { hostingPermission, matchesPermit, sameScope, validScope, type Permit, type PermitScope } from "./hostingPermissions";
 import { namePattern, pause, setupClient, type Location, type Slot, type Stage } from "./provisioning";
 
 type Starter = {
@@ -16,7 +17,9 @@ const deliveryTemplates = {
   "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2, 3, 4] },
   "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1, 2, 3] },
   "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1, 2, 3] },
-  "hosting-observer": { permission: "devops.delivery-route.hosting.observe", versions: [1, 2] }
+  "hosting-observer": { permission: "devops.delivery-route.hosting.observe", versions: [1, 2] },
+  "hosting-release": { permission: "devops.delivery-route.hosting.release", versions: [1] },
+  "hosting-rollback": { permission: "devops.delivery-route.hosting.rollback", versions: [1] }
 } as const;
 export type DeliveryPurpose = keyof typeof deliveryTemplates;
 type DeliveryPermission = {
@@ -47,15 +50,24 @@ type DeliveryScope = {
 export type DeliveryHeartbeatPlan = DeliveryScope & HeartbeatStatus<"WAITING_POOL"> & DeliveryPermission["heartbeat"] & {
   workloadId: string; sessionSeconds: 60;
 };
-type RouteHostingPlan = DeliveryScope & DeliveryPermission["hosting-observer"] & {
+type WritePurpose = "hosting-release" | "hosting-rollback";
+type RouteHostingPlan<P extends "hosting-observer" | WritePurpose> = DeliveryScope & DeliveryPermission[P] & {
   target: NonNullable<DeliveryScope["target"]>; workloadId: string; sessionSeconds: 60;
 } & (
   | { status: "UNBOUND"; bindingId?: never; targetBindingId?: never }
   | { status: "INCOMPLETE"; bindingId: string; targetBindingId?: never }
-  | { status: "ACTIVE"; bindingId: string; targetBindingId: string }
+  | ({ status: "ACTIVE"; bindingId: string; targetBindingId: string } &
+    (P extends WritePurpose ? { targetScope: PermitScope } : { targetScope?: never }))
 );
-export type DeliveryGrantPlan = DeliveryHeartbeatPlan | RouteHostingPlan |
-  (DeliveryScope & DelegationPlan & DeliveryPermission[Exclude<DeliveryPurpose, "heartbeat" | "hosting-observer">]);
+type RoutePermitPlan = RouteHostingPlan<WritePurpose>;
+export type DeliveryGrantPlan = DeliveryHeartbeatPlan | RouteHostingPlan<"hosting-observer"> | RoutePermitPlan |
+  (DeliveryScope & DelegationPlan & DeliveryPermission[Exclude<DeliveryPurpose, "heartbeat" | "hosting-observer" | WritePurpose>]);
+export function isRoutePermit(plan: GrantPlan): plan is RoutePermitPlan {
+  return plan.permission === "devops.delivery-route.hosting.release" || plan.permission === "devops.delivery-route.hosting.rollback";
+}
+function permitPurpose(plan: RoutePermitPlan) {
+  return plan.permission === "devops.delivery-route.hosting.release" ? "release" : "rollback";
+}
 export type DeliveryObservation = { assignmentVersion: number; paused: boolean; online: boolean; ready: boolean };
 export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
   | { status: "REVOKED"; verification?: never }
@@ -154,7 +166,7 @@ function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose
   if (!executor || !enrollment) conflict();
   const { destination, target } = enrollment;
   const expected = deliveryTemplates[purpose];
-  const bound = plan?.status === "ACTIVE" || (purpose === "hosting-observer" && plan?.status === "INCOMPLETE");
+  const bound = plan?.status === "ACTIVE" || (purpose.startsWith("hosting-") && plan?.status === "INCOMPLETE");
   if (!plan || typeof plan.workloadId !== "string" || !/^route-[a-f0-9]{64}$/.test(plan.workloadId) ||
       plan.sessionSeconds !== 60 || plan.template?.id !== `devops.delivery-route-${purpose}` ||
       plan.permission !== expected.permission || !expected.versions.some((version) => version === plan.template.version) ||
@@ -167,11 +179,18 @@ function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose
     throw new Error("INVALID_DELIVERY_DELEGATION");
   }
   const fields = 16 + Number(!!target) + Number(bound);
-  if (plan.permission === "devops.delivery-route.hosting.observe") {
+  if (plan.permission === "devops.delivery-route.hosting.observe" || isRoutePermit(plan)) {
     const paired = plan.status === "ACTIVE";
-    if (!target || !plan.target || Object.keys(plan).length !== fields + Number(paired) ||
+    const pairFields = paired ? 1 + Number(isRoutePermit(plan)) : 0;
+    if (!target || !plan.target || Object.keys(plan).length !== fields + pairFields ||
         (paired && (typeof plan.targetBindingId !== "string" || !bindingID.test(plan.targetBindingId) ||
           plan.targetBindingId === plan.bindingId))) throw new Error("INVALID_HOSTING_PAIR");
+    if (isRoutePermit(plan) && plan.status === "ACTIVE") {
+      const scope = plan.targetScope;
+      if (!validScope(scope, permitPurpose(plan)) || scope.projectId !== plan.projectId || scope.pipelineId !== plan.pipelineId ||
+          scope.applicationId !== target.applicationId || scope.component !== target.component ||
+          scope.repository !== plan.repository || scope.registryPin !== plan.registryPin) conflict();
+    }
   } else if (plan.permission === "devops.delivery-route.heartbeat") {
     if (!validHeartbeat(plan) || Object.keys(plan).length !== fields + 1 + Number(plan.observedAt !== undefined)) {
       throw new Error("INVALID_DELIVERY_HEARTBEAT");
@@ -290,7 +309,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
         !pipelineID.test(timeline.pipelineId) || destination.pipelineId !== timeline.pipelineId ||
         destination.projectId !== timeline.projectId || destination.revisionDigest !== timeline.revisionDigest ||
         !destination.registryPin || !digest.test(destination.registryPin) ||
-        (purpose === "hosting-observer" && !timeline.enrollment?.target?.deploymentId)) conflict();
+        (purpose.startsWith("hosting-") && !timeline.enrollment?.target?.deploymentId)) conflict();
     return devops + "pipelines/" + timeline.pipelineId + "/delivery-" + (purpose === "observer" ? "delegation" : purpose);
   };
 
@@ -425,15 +444,30 @@ export function registrationClient(tenant: string, credential: string, signal: A
       return plan;
     },
     async updateDeliveryGrant(timeline: Timeline, purpose: DeliveryPurpose, plan: DeliveryGrantPlan, action: GrantAction,
-      key: string, reviewed?: HostingGrant) {
+      key: string, reviewed?: HostingGrant | Permit) {
       const path = deliveryGrantPath(timeline, purpose);
       checkDeliveryGrant(plan, timeline, purpose);
       if (!key || !timeline.executor || !allowsGrantAction(plan, action)) conflict();
       const command = { action, workloadId: plan.workloadId, expectedVersion: plan.assignmentVersion };
+      if (action === "BIND" && isRoutePermit(plan)) {
+        const operation = permitPurpose(plan);
+        if (!reviewed || !("purpose" in reviewed) || !matchesPermit(timeline, operation, reviewed, Date.now())) conflict();
+        const current = await hostingPermission(routes, credential, timeline, operation, signal).catch(error => {
+          if (error instanceof HttpProblem && [401, 403, 409].includes(error.status)) throw error;
+          throw new HttpProblem(503, "HOSTING_REVIEW_UNAVAILABLE");
+        });
+        signal.throwIfAborted();
+        if (!matchesPermit(timeline, operation, current, Date.now()) || current.installationId !== reviewed.installationId ||
+            current.bindingId !== reviewed.bindingId || current.template.contentDigest !== reviewed.template.contentDigest ||
+            !sameScope(current.scope, reviewed.scope)) conflict();
+        const pair = { ...command, templateDigest: plan.template.contentDigest,
+          targetBindingId: current.bindingId, targetScope: current.scope };
+        return saveGrant(path, pair, key);
+      }
       if (action === "BIND" && plan.permission === "devops.delivery-route.hosting.observe") {
         // The target's consent is a separate authority. Recheck exactly what was reviewed,
         // never substitute a new binding or use the route's registration as live evidence.
-        if (!reviewed || reviewed.status !== "ACTIVE" || reviewed.projectId !== plan.projectId ||
+        if (!reviewed || "purpose" in reviewed || reviewed.status !== "ACTIVE" || reviewed.projectId !== plan.projectId ||
             reviewed.deploymentId !== plan.target.deploymentId || !reviewed.bindingId || !reviewed.expiresAt ||
             !(Date.parse(reviewed.expiresAt) > Date.now())) conflict();
         const current = await hostingObserver(routes, credential, plan.projectId, plan.target.deploymentId, false, signal)

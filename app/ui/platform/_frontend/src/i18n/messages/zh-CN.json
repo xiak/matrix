@@ -853,6 +853,26 @@
       "confirmBind": "确认开通以下范围的{name}？",
       "confirmRevoke": "确认撤销这项{name}？"
     },
+    "routePermits": {
+      "title": "托管写入配对",
+      "close": "关闭托管写入配对",
+      "scope": "配对只关联 DevOps 与托管端授权。发布仍需项目审批放行，回滚仍需人工确认。",
+      "mismatch": "两项委托的交付路径或绑定信息冲突，请重新查询。",
+      "release": "发布配对",
+      "rollback": "回滚配对",
+      "foreign": "其他项目或流水线",
+      "unchecked": "未核对",
+      "paired": "当前授权匹配。执行时会重新核对两侧权限。",
+      "eligible": "仅适用于下列部署代次。托管端重新授权后须重新配对。",
+      "source": "请刷新流水线并核对当前部署的回滚来源和授权范围。",
+      "needsGrant": "请先在「发布与回滚授权」中检查对应授权，再回来刷新。",
+      "authorized": "授权代次",
+      "BIND": "配对",
+      "REVOKE": "撤销配对",
+      "confirmBind": "确认配对",
+      "bindQuestion": "确认建立{name}？配对后仍须按流程审批放行或人工确认回滚。",
+      "revokeQuestion": "确认解除{name}？仅撤销 DevOps 侧委托，托管端授权保留。"
+    },
     "routeHosting": {
       "title": "后台托管核对",
       "close": "关闭后台托管核对",
