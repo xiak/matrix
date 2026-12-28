@@ -1426,6 +1426,62 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	)
 	operator := login(readerName, readerPassword, "proof-operator")
 	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
+	if installation != nil && installation.signed != nil {
+		installation.signed.readGraphLogs = func(id devopsv1.ResourceID) {
+			t.Helper()
+			target := api + "/v1/runs/" + string(id)
+			reader := login(readerName, readerPassword, "node-logs-login")
+			defer call(http.MethodPost, iamAPI+"/v1/auth/logout", reader, map[string]string{"requestId": "node-logs-exit"}, 200)
+			call(http.MethodGet, target+"/logs", reader, nil, http.StatusForbidden)
+			access := grant("proof-node-output", iamv1.PolicyStatement{SID: "nodeoutput", Effect: iamv1.PolicyAllow,
+				Actions:   []iamv1.Action{iamv1.ActionDevOpsLogRead, iamv1.ActionDevOpsRunRead},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(id)}}})
+			var page devopsv1.PipelineRunLogPage
+			raw := call(http.MethodGet, target+"/logs?afterSequence=1", reader, nil, http.StatusOK)
+			if json.Unmarshal(raw, &page) != nil || devopsv1.ValidatePipelineRunLogPage(page) != nil ||
+				page.RunID != id || page.AfterSequence != 1 || page.NextSequence != 2 || len(page.Chunks) != 1 ||
+				page.Chunks[0].Step.Kind != devopsv1.VerificationStepGoTest ||
+				page.Chunks[0].NodeSequence == nil || *page.Chunks[0].NodeSequence != 1 ||
+				page.Chunks[0].Content != "[stdout] GO_TEST output\n" || bytes.Contains(raw, []byte("commandId")) {
+				t.Fatal("incorrect resumed node output")
+			}
+			stream := target + "/log-stream?afterSequence=0&lang=zh-CN"
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+reader)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := json.NewDecoder(io.LimitReader(res.Body, 128<<10))
+			var frame struct {
+				Type string
+				Page devopsv1.PipelineRunLogPage
+			}
+			var note struct {
+				Type, Source, Format, Markdown string
+				ThroughSequence                uint64
+				RunID                          devopsv1.ResourceID
+			}
+			err = errors.Join(dec.Decode(&frame), dec.Decode(&note))
+			_ = res.Body.Close()
+			if err != nil || res.StatusCode != http.StatusOK || frame.Type != "PAGE" || frame.Page.RunID != id ||
+				devopsv1.ValidatePipelineRunLogPage(frame.Page) != nil || len(frame.Page.Chunks) != 2 ||
+				frame.Page.Chunks[0].Step.Kind != devopsv1.VerificationStepGoVet ||
+				frame.Page.Chunks[0].Content != "[stdout] GO_VET output\n" || frame.Page.Chunks[0].Sequence != 1 ||
+				frame.Page.Chunks[1].Content != page.Chunks[0].Content || frame.Page.NextSequence != 2 ||
+				note.Type != "INSIGHT" || note.Source != "MATRIX" || note.Format != "MARKDOWN" ||
+				note.RunID != id || note.ThroughSequence != 2 || !strings.Contains(note.Markdown, "GO_TEST") || !strings.Contains(note.Markdown, "GO_VET") {
+				t.Fatal("stream did not reconcile both nodes with the public cursor", err)
+			}
+			call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(access.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
+				ResourceVersion: access.ResourceVersion, RequestID: "revoke-node-output"}, http.StatusOK)
+			call(http.MethodGet, stream, reader, nil, http.StatusForbidden)
+			t.Log("independent node logs resumed at run cursor 1, paired at cursor 2, revoked")
+		}
+	}
 	if installation != nil && installation.signed != nil && installation.signed.publication != nil {
 		f := installation.signed.publication
 		v := f.confirmed

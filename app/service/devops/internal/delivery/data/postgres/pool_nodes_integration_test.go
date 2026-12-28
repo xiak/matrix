@@ -98,6 +98,7 @@ type signedSlotGate struct {
 	build        func(*nodeProbeProcesses, *executionProcessChild, bool)
 
 	verificationRoute      string
+	readGraphLogs          func(devops.ResourceID)
 	winner                 string
 	workerDSN, archiveRoot string
 	run                    devops.PipelineRun
@@ -407,12 +408,36 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 			}
 		}
 	}
+	// Both CLAIM and LOG revalidate the slot under claim authority.
+	// Each signed terminal decision uses a separate receipt grant.
+	checkSessions := func(wantChecks, wantReceipts int) {
+		t.Helper()
+		var claimsCount, receipts, sessions int
+		if e := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE action_name='devops.executor-pool.claim'),
+		count(*) FILTER(WHERE action_name='devops.executor-pool.receipt'),count(DISTINCT document#>>'{subject,roleSession,sessionId}')
+		FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claimsCount, &receipts, &sessions); e != nil || claimsCount != wantChecks || receipts != wantReceipts || sessions != wantChecks+wantReceipts {
+			t.Fatalf("expected %d slot checks and %d receipts under separate sessions, got %d/%d/%d: %v", wantChecks, wantReceipts, claimsCount, receipts, sessions, e)
+		}
+	}
+	checkSessions(6, 1)
 	for i, id := range []string{"GO_VET", "GO_TEST"} {
 		c, ok := claims[id]
 		if !ok {
 			t.Fatal("missing graph task", id)
 		}
 		q := c.a.Request
+		// Publish on the actual mTLS route. Both assignments start at
+		// sequence one; the run cursor must advance in arrival order.
+		content := "[stdout] " + id + " output\n"
+		progress := runnerlog.Progress{NativeBytes: int64(len(content)), NormalizedBytes: int64(len(content)), LastSequence: 1}
+		if err := c.client.Publish(ctx, c.a, q.Steps[0], runnerlog.Progress{}, progress, []runnerlog.Chunk{{Sequence: 1, Content: content}}); err != nil {
+			t.Fatal("publish graph log", id, err)
+		}
+		// A slot can still lose its signing authority. The spool only
+		// exposes its output when the signed result is terminal.
+		if _, visible, err := client.ReadLogs(ctx, q, 0); err != nil || visible {
+			t.Fatal("unconfirmed graph log visible", id, err)
+		}
 		outcome := build.ConclusionPassed
 		if i == 1 {
 			outcome = build.ConclusionFailed
@@ -429,6 +454,13 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 		if result.q != q || result.err != nil || result.r.Conclusion != outcome {
 			t.Fatal("gateway result", id, result.err)
 		}
+		batch, found, err := client.ReadLogs(ctx, q, 0)
+		if err != nil || !found || len(batch.Chunks) != 1 || batch.Chunks[0].Content != content {
+			t.Fatal("read graph output", id, err)
+		}
+		if err := worker.AppendLogs(ctx, command, batch); err != nil {
+			t.Fatal("store graph output", id, err)
+		}
 		eid, _ := build.ExecutionID(q)
 		entry := buildexecution.NodeExecution{Request: q, Observation: &build.Observation{APIVersion: build.APIVersion, Kind: build.ObservationKind,
 			State: build.ExecutionTerminal, ExecutionID: eid, Receipt: &result.r}}
@@ -437,12 +469,8 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 			t.Fatal("unexpected graph decision", id, d.Conclusion, e)
 		}
 	}
-	var claimsCount, receipts, sessions int
-	if e := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE action_name='devops.executor-pool.claim'),
-		count(*) FILTER(WHERE action_name='devops.executor-pool.receipt'),count(DISTINCT document#>>'{subject,roleSession,sessionId}')
-		FROM iam.authorization_decisions WHERE allowed AND action_name IN ('devops.executor-pool.claim','devops.executor-pool.receipt')`).Scan(&claimsCount, &receipts, &sessions); e != nil || claimsCount != 6 || receipts != 3 || sessions != 9 {
-		t.Fatalf("expected two additional claims and two receipts under separate roles, got %d/%d/%d: %v", claimsCount, receipts, sessions, e)
-	}
+	checkSessions(8, 3)
+	g.readGraphLogs(command.Lease.Run.ID)
 	t.Logf("verified %d Gitea source bytes across two independently authorized graph tasks, reverse completion joined FAILED", len(g.snapshot))
 }
 

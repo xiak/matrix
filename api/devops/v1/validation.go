@@ -626,6 +626,10 @@ func ValidatePipelineRunLogChunk(value PipelineRunLogChunk) error {
 	if value.Sequence == 0 || value.Sequence > uint64(FixedMaxLogBytes) {
 		problems = append(problems, errors.New("PipelineRun log sequence is invalid"))
 	}
+	if n := value.NodeSequence; n != nil && (*n < 1 || *n > FixedMaxLogChunksPerBatch ||
+		*n > value.Sequence || value.Sequence-*n > FixedMaxLogChunksPerBatch) {
+		problems = append(problems, errors.New("PipelineRun node log sequence is invalid"))
+	}
 	problems = append(problems,
 		validatePipelineRunLogContent(value.Content),
 		validateContractTime("log.expiresAt", value.ExpiresAt),
@@ -660,8 +664,32 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 			problems = append(problems, errors.New("PipelineRun log chunk is expired"))
 		}
 		next = chunk.Sequence
-		if index > 0 && value.Chunks[index-1].Step.Ordinal > chunk.Step.Ordinal {
-			problems = append(problems, errors.New("PipelineRun log steps are not ordered"))
+		if index == 0 {
+			if chunk.NodeSequence != nil && !value.Truncated && chunk.Sequence != value.AfterSequence+1 {
+				problems = append(problems, errors.New("PipelineRun node log cursor gap"))
+			}
+			continue
+		}
+		prev := value.Chunks[index-1]
+		switch {
+		case (chunk.NodeSequence == nil) != (prev.NodeSequence == nil):
+			problems = append(problems, errors.New("PipelineRun mixed sequential and node logs"))
+		case chunk.NodeSequence == nil:
+			if prev.Step.Ordinal > chunk.Step.Ordinal {
+				problems = append(problems, errors.New("PipelineRun log steps are not ordered"))
+			}
+		case chunk.Sequence != prev.Sequence+1:
+			problems = append(problems, errors.New("PipelineRun node log cursor gap"))
+		case prev.Step == chunk.Step:
+			if *chunk.NodeSequence != *prev.NodeSequence+1 {
+				problems = append(problems, errors.New("PipelineRun node log is not consecutive"))
+			}
+		default:
+			// Each of the two nodes publishes one whole batch. The first
+			// observed batch may already be the second on a resumed page.
+			if *chunk.NodeSequence != 1 || *prev.NodeSequence != prev.Sequence {
+				problems = append(problems, errors.New("PipelineRun node log boundary is invalid"))
+			}
 		}
 	}
 	if value.NextSequence != next {

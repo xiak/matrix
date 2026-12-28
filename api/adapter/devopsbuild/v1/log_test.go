@@ -86,7 +86,7 @@ func TestLogBatchRejectsChangedSequenceContentProgressAndStep(t *testing.T) {
 		t.Fatal("empty log batch was accepted")
 	}
 	tooMany := cloneLogBatch(valid)
-	tooMany.Chunks = make([]LogChunk, MaximumLogChunksPerBatch+1)
+	tooMany.Chunks = make([]LogChunk, devopsv1.FixedMaxLogChunksPerBatch+1)
 	if ValidateLogBatch(request, tooMany) == nil {
 		t.Fatal("oversized chunk inventory was accepted")
 	}
