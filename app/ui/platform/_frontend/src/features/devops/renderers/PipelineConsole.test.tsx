@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
 import { hostingObserver } from "../repositories/hostingObserver";
@@ -541,6 +542,225 @@ const observer = {
   status: "UNBOUND", template: { id: "paas.deployment-delivery-observer", version: 1, contentDigest: digest }
 } as const;
 const observerExpiry = (minutes: number) => new Date(Date.now() + minutes * 60000).toISOString().slice(0, 19) + "Z";
+const permitTimeline = { ...paired, enrollment: routeTimeline.enrollment };
+const permitPlan = (purpose: "release" | "rollback") => ({
+  ...observer, purpose: purpose.toUpperCase(), revisionId: "revision-2",
+  template: { id: "paas.deployment-delivery-" + purpose, version: 1 as const, contentDigest: digest }
+});
+const releasePlan = permitPlan("release");
+const rollbackPlan = permitPlan("rollback");
+function permitScope(expiresAt: string, rollback = false) {
+  return {
+    projectId: "sales", pipelineId: "orders", applicationId: "orders", component: "web",
+    repository: "team/orders", registryPin: routePin, generation: 2, resourceVersion: 5, revisionId: "revision-2", expiresAt,
+    ...(rollback ? { sourceGeneration: 1, sourceRevisionId: "revision-1" } : {})
+  };
+}
+const permitRow = (purpose: string) => document.querySelector<HTMLElement>('[data-hosting-purpose="' + purpose + '"]')!;
+const permitButton = (purpose: string, action: string, attr = "action") =>
+  permitRow(purpose).querySelector<HTMLButtonElement>('button[data-permit-' + attr + '="' + action + '"]');
+const waitPermit = (purpose: string, status: string) => waitFor(() =>
+  expect(permitRow(purpose).querySelector('[data-hosting-status="' + status + '"]')).toBeTruthy());
+function submitPermit(purpose: string, action: "BIND" | "REVOKE") {
+  fireEvent.click(permitButton(purpose, action)!);
+  fireEvent.click(permitButton(purpose, action, "confirm")!);
+}
+async function openPermits(timeline: object, ...replies: (object | number)[]) {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(timeline));
+  for (const reply of replies) f.mockResolvedValueOnce(typeof reply === "number"
+    ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: reply }) : Response.json(reply));
+  vi.stubGlobal("fetch", f);
+  load();
+  const trigger = await screen.findByRole("button", { name: /发布与回滚授权|Release and rollback access/ });
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger);
+  await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+  return f;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "keeps single-generation hosting permits independent on $hosting and confirms the exact rollback source", async routes => {
+    const end = observerExpiry(90);
+    const release = { ...releasePlan, status: "ACTIVE", bindingId, scope: permitScope(end) };
+    const rollback = { ...rollbackPlan, status: "ACTIVE", bindingId: "wrb-" + "4".repeat(64), scope: permitScope(end, true) };
+    render(view("tenant", false, routes));
+    const f = await openPermits({ ...permitTimeline, executor: undefined }, releasePlan, rollbackPlan,
+      release, release, rollback, rollback, { ...rollbackPlan, status: "REVOKED", bindingId: rollback.bindingId }, rollbackPlan);
+    for (const purpose of ["release", "rollback"]) {
+      const input = permitRow(purpose).querySelector<HTMLInputElement>('[name="permit-expires-at"]')!;
+      expect(Math.abs(Date.parse(input.value + "Z") - Date.now() - 3600000)).toBeLessThan(5000);
+      for (const minutes of [-1, 1441]) {
+        fireEvent.change(input, { target: { value: observerExpiry(minutes).slice(0, 19) } });
+        expect(permitButton(purpose, "BIND")!.disabled).toBe(true);
+      }
+      fireEvent.change(input, { target: { value: end.slice(0, 19) } });
+      const count = f.mock.calls.length;
+      fireEvent.click(permitButton(purpose, "BIND")!);
+      const scope = permitRow(purpose);
+      for (const value of ["tenant", "sales / orders", "orders / web", "prod", "team/orders", routePin, "revision-2", "service-devops"]) {
+        expect(scope.textContent).toContain(value);
+      }
+      expect(scope.querySelector("time")?.dateTime).toBe(end);
+      expect(scope.textContent?.includes("revision-1")).toBe(purpose === "rollback");
+      fireEvent.keyDown(permitButton(purpose, "BIND", "confirm")!, { key: "Escape" });
+      expect(f.mock.calls.length).toBe(count);
+      expect(document.activeElement).toBe(permitButton(purpose, "BIND"));
+      submitPermit(purpose, "BIND");
+      await waitPermit(purpose, "ACTIVE");
+    }
+    submitPermit("rollback", "REVOKE");
+    await waitPermit("rollback", "UNBOUND");
+    await waitPermit("release", "ACTIVE");
+    expect(f.mock.calls.slice(1).map(([path, req]) => {
+      expect(req.headers.Authorization).toBe("Bearer browser");
+      if (req.method === "GET") expect(req.body).toBeUndefined();
+      return [path, req.method];
+    })).toEqual(["release", "rollback", "release", "release", "rollback", "rollback", "rollback", "rollback"]
+      .map((purpose, index) => [routes.hosting + "deployments/prod/delivery-" + purpose, [2, 4, 6].includes(index) ? "POST" : "GET"]));
+    const writes = f.mock.calls.filter(([, req]) => req.method === "POST");
+    expect(writes.map(([, req]) => JSON.parse(req.body))).toEqual([
+      { action: "BIND", template: releasePlan.template, scope: release.scope },
+      { action: "BIND", template: rollbackPlan.template, scope: rollback.scope },
+      { action: "REVOKE", bindingId: rollback.bindingId }
+    ]);
+    const keys = writes.map(([, req]) => req.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+  });
+
+it("requires the exact hosted receipt for rollback permits and accepts a failed deployment with a verified source", async () => {
+  const failed = {
+    ...permitTimeline,
+    deliveries: [{ ...paired.deliveries[0], phase: "DEPLOY_FAILED" }],
+    flows: [replay, { ...paired.flows[1], stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "FAILED"),
+      reason: "DEPLOY_FAILED", history: [...deployingHistory.slice(0, 4), receipt("DEPLOY_FAILED", 5, deployed)] }]
+  };
+  render(view());
+  const f = await openPermits(failed, releasePlan, rollbackPlan,
+    { ...rollbackPlan, resourceVersion: 6 }, { ...releasePlan, resourceVersion: 6 });
+  expect(permitButton("rollback", "BIND")).toBeTruthy();
+  fireEvent.click(permitButton("rollback", "REFRESH")!);
+  await screen.findByText(/两项授权的部署信息不一致|two records differ/i);
+  expect(permitButton("release", "BIND")).toBeNull();
+  expect(permitButton("rollback", "BIND")).toBeNull();
+  fireEvent.click(permitButton("release", "REFRESH")!);
+  await screen.findByText(/未找到唯一匹配|do not identify/);
+  expect(permitButton("release", "BIND")).toBeTruthy();
+  expect(permitButton("rollback", "BIND")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("never infers a rollback permit source from another revision, generation, or ambiguous history", async () => {
+  const end = observerExpiry(30);
+  const current = { ...rollbackPlan, purpose: "ROLLBACK" } as const;
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(permitTimeline)));
+  const timeline = await deliveryClient("tenant", "browser", installedRoutes).timeline("orders", "sales", new AbortController().signal);
+  expect(proposedScope(timeline, current, end)).toEqual(permitScope(end, true));
+  for (const changed of [{ generation: 3 }, { revisionId: "another" }, { resourceVersion: 7 }]) {
+    expect(proposedScope(timeline, { ...current, ...changed }, end)).toBeUndefined();
+  }
+  expect(proposedScope({ ...timeline, deliveries: [] }, current, end)).toBeUndefined();
+  const conflicting = { ...state.deliveries[0]!, phase: "DEPLOYED", version: 5, handoff: { ...deployed, previousRevisionId: "other" } } as const;
+  expect(proposedScope({ ...timeline, deliveries: [...timeline.deliveries, conflicting] }, current, end)).toBeUndefined();
+  expect(proposedScope({ ...timeline, enrollment: configured.enrollment }, current, end)).toBeUndefined();
+});
+
+it.each([{ projectId: "elsewhere" }, { pipelineId: "private-pipeline" }])(
+  "hides and locks other project or pipeline permits even after expiry %j", async other => {
+    const scope = { ...permitScope(observerExpiry(-1)), ...other, repository: "team/private" };
+    render(view());
+    const f = await openPermits(routeTimeline, { ...releasePlan, status: "EXPIRED", bindingId, scope }, rollbackPlan);
+    expect(permitButton("release", "REVOKE")).toBeNull();
+    expect(permitButton("release", "BIND")).toBeNull();
+    expect(permitRow("release").textContent).not.toContain("team/private");
+    expect(permitButton("rollback", "BIND")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+it("shows the old permit scope for removal only and permits clearing an incomplete grant after sales close", async () => {
+  const scope = { ...permitScope(observerExpiry(60)), repository: "team/old", component: "retired", registryPin: digest };
+  const incomplete = { ...rollbackPlan, status: "INCOMPLETE", bindingId };
+  render(view("tenant", true));
+  const f = await openPermits(permitTimeline, { ...releasePlan, status: "ACTIVE", bindingId: "wrb-" + "1".repeat(64), scope },
+    incomplete, { ...incomplete, status: "REVOKED" }, rollbackPlan);
+  await waitPermit("release", "STALE");
+  fireEvent.click(permitButton("release", "REVOKE")!);
+  for (const original of ["team/old", "retired", digest]) expect(permitRow("release").textContent).toContain(original);
+  fireEvent.keyDown(permitButton("release", "REVOKE", "confirm")!, { key: "Escape" });
+  submitPermit("rollback", "REVOKE");
+  await waitPermit("rollback", "UNBOUND");
+  expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual({ action: "REVOKE", bindingId });
+  expect(permitButton("rollback", "BIND")).toBeNull();
+  expect(permitButton("release", "REVOKE")).toBeTruthy();
+});
+
+it.each([401, 403, 409])("clears outdated hosting permits on %i without resending or reading observer access", async code => {
+  render(view());
+  const f = await openPermits(permitTimeline, { ...releasePlan, status: "STALE", bindingId, scope: {
+    ...permitScope(observerExpiry(45)), revisionId: "original-revision", generation: 1, resourceVersion: 3
+  } }, rollbackPlan, code, releasePlan);
+  submitPermit("release", "REVOKE");
+  await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+  expect(permitRow("release").querySelector("[data-hosting-status]")).toBeNull();
+  expect(permitRow("release").textContent).not.toContain("original-revision");
+  expect(permitRow("release").textContent).not.toContain("private detail");
+  expect(permitButton("release", "REVOKE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  if (code === 401) expect(expire).toHaveBeenCalledWith("browser");
+  else {
+    fireEvent.click(permitButton("release", "REFRESH")!);
+    await waitPermit("release", "UNBOUND");
+    expect(f.mock.calls[4]![0]).toBe(installedRoutes.hosting + "deployments/prod/delivery-release");
+  }
+});
+
+it("reuses a permit key only for an identical confirmed retry and drops an inconsistent authoritative read", async () => {
+  const end = observerExpiry(30);
+  const current = { ...releasePlan, status: "ACTIVE", bindingId, scope: permitScope(end) };
+  render(view());
+  const f = await openPermits(permitTimeline, releasePlan, rollbackPlan, 503, releasePlan, current,
+    { ...current, bindingId: "wrb-" + "c".repeat(64) }, releasePlan, 409);
+  const changeEnd = (expiry: string) => fireEvent.change(permitRow("release").querySelector("input")!, {
+    target: { value: expiry.slice(0, 19) }
+  });
+  changeEnd(end);
+  for (let i = 0; i < 3; i++) {
+    if (i === 2) changeEnd(observerExpiry(35));
+    submitPermit("release", "BIND");
+    await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+    expect(permitRow("release").querySelector("[data-hosting-status]")).toBeNull();
+    expect(permitButton("release", "BIND")).toBeNull();
+    if (i < 2) {
+      fireEvent.click(permitButton("release", "REFRESH")!);
+      await waitPermit("release", "UNBOUND");
+    }
+  }
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => req.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(3);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
+it("rejects malformed or cross-purpose permit replies and never acquires rollback from a release scope", async () => {
+  const scope = permitScope(observerExpiry(60));
+  const active = { ...releasePlan, status: "ACTIVE", bindingId, scope };
+  const invalid = [rollbackPlan, { ...releasePlan, sourcePrincipalId: "another" }, { ...releasePlan, deploymentId: "another" },
+    { ...releasePlan, template: rollbackPlan.template }, { ...releasePlan, bindingId }, { ...active, bindingId: undefined },
+    { ...active, scope: { ...scope, registryPin: "" } }, { ...active, scope: { ...scope, expiresAt: observedAt + ".000" } },
+    { ...active, scope: permitScope(scope.expiresAt, true) }];
+  render(view());
+  const f = await openPermits(permitTimeline, invalid[0]!, { ...rollbackPlan, status: "ACTIVE", bindingId, scope }, ...invalid.slice(1));
+  expect(permitButton("rollback", "REVOKE")).toBeNull();
+  expect(permitRow("rollback").querySelector("[data-hosting-status]")).toBeNull();
+  for (let i = 0; i < invalid.length; i++) {
+    if (i > 0) fireEvent.click(permitButton("release", "REFRESH")!);
+    await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+    expect(permitRow("release").querySelector("[data-hosting-status]")).toBeNull();
+    expect(permitRow("release").querySelector("input")).toBeNull();
+  }
+  expect(f.mock.calls.slice(1).every(([, req]) => req.method === "GET")).toBe(true);
+});
+
 const boundObserver = (expiresAt = observerExpiry(60)) => ({
   ...observer, bindingId, projectId: "sales", expiresAt, status: "ACTIVE" as const
 });

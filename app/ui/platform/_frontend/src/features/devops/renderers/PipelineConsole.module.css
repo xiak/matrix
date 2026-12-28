@@ -196,7 +196,14 @@
 .hostingActions .deliveryScope time { font-variant-numeric: tabular-nums; }
 .hostingActions time span { display: inline-block; }
 .hostingObserver input[type=datetime-local] { width: 100%; min-width: 0; }
+.hostingObserver .verificationActions summary { min-height: 2.25rem; }
+.hostingObserver .verificationActions button { align-self: start; }
+.hostingObserver .verificationButtons { margin-top: .5rem; }
+.hostingObserver .delegationBody { scroll-margin-block-start: var(--xiak-panel-padding); }
+.hostingObserver [data-hosting-purpose] > .deliveryScope { margin-top: .25rem; gap: .3rem; line-height: 1.4; }
+.hostingObserver [data-hosting-purpose] > .deliveryScope code { font-size: var(--xiak-font-size-caption); user-select: all; }
 @media (max-width: 32rem) {
+  .hostingObserver :is(.verificationActions, .verificationButtons) :is(button, summary) { min-height: 44px; }
   .hostingActions .delegation > button, .hostingActions footer button { min-height: 44px; }
   .hostingActions .deliveryScope > div { grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: .375rem; }
   .hostingActions .delegationDetails .deliveryScope > div { grid-template-columns: minmax(0, 1fr); gap: 0; }

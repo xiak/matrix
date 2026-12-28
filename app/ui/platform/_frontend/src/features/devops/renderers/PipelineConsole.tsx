@@ -12,6 +12,7 @@ import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
 import { DeliveryDelegation, RouteHosting } from "./ExecutorDelegation";
 import { HostingObserver } from "./HostingObserver";
+import { HostingPermissions } from "./HostingPermissions";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
@@ -192,6 +193,8 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
           key={JSON.stringify([result.pipelineId, result.revisionDigest, result.enrollment.target])}>
           <HostingObserver routes={routes} tenant={tenant} credential={credential} project={project} target={result.enrollment.target}
             pending={pending} salesClosed={salesClosed} />
+          <HostingPermissions key={JSON.stringify([result.enrollment.destination, result.deliveries.map(d => [d.phase, d.handoff])])}
+            routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />
           {slot && <RouteHosting key={JSON.stringify([slot.id, slot.version, slot.command.profileDigest, result.enrollment])}
             routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />}
         </div>}

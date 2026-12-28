@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw, ScanEye, TriangleAlert } from "lucide-react";
-import { Badge, Button, Dialog, FormField, Input, Spinner, Table } from "@ui/xiak";
+import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import { planTime } from "../domain/requirement";
+import { expiryUTC, HostingExpiry, proposedExpiry, UTC } from "./HostingExpiry";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import { hostingObserver, validExpiry, type HostingGrant, type HostingOperation } from "../repositories/hostingObserver";
 import { useBoundaryClock } from "./useBoundaryClock";
@@ -19,15 +19,6 @@ type Props = {
 type Consent = "BIND" | "REVOKE";
 type State = HostingGrant | "loading" | "denied" | "changed" | "unknown" | "unavailable";
 
-function UTC({ at }: { at: string }) {
-  return <time dateTime={at} title={at}>{at.slice(0, 10)} <span>{at.slice(11, 19)} UTC</span></time>;
-}
-
-function proposedExpiry(retry?: string) {
-  const now = Date.now();
-  return retry && validExpiry(retry, now) ? retry.slice(0, 19) : new Date(now + 3600000).toISOString().slice(0, 19);
-}
-
 export function HostingObserver({ routes, project, tenant, credential, salesClosed, pending, target }: Props) {
   const t = useTranslations("PipelineConsole.hostingObserver");
   const phase = useTranslations("DeploymentPhase");
@@ -36,7 +27,6 @@ export function HostingObserver({ routes, project, tenant, credential, salesClos
   const [progress, setProgress] = useState<"loading" | "checking" | "saving">();
   const [confirm, setConfirm] = useState<Consent>();
   const [until, setUntil] = useState("");
-  const field = useId();
   const request = useRef<AbortController | null>(null);
   const intent = useRef<{ action: Consent; signature: string; key: string } | undefined>(undefined);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -45,7 +35,7 @@ export function HostingObserver({ routes, project, tenant, credential, salesClos
   const result = useRef<HTMLElement>(null);
   const restoring = useRef(false);
   const grant = typeof state === "object" ? state : undefined;
-  const expiry = planTime(until.replace(/\.0+$/, "")) ?? "";
+  const expiry = expiryUTC(until);
   const proposed = grant?.status === "UNBOUND" && expiry ? Date.parse(expiry) : undefined;
   const now = useBoundaryClock(grant, proposed && proposed - 86400000,
     grant?.expiresAt ? Date.parse(grant.expiresAt) : proposed);
@@ -191,10 +181,7 @@ export function HostingObserver({ routes, project, tenant, credential, salesClos
             {status === "REVOKED" && <p>{t("recheck")}</p>}
             {status === "UNBOUND" && salesClosed && <p>{t("closed")}</p>}
           </section>
-          {canBind && !confirm && <FormField label={t("until")} id={field} hint={t("expiryHint")} error={invalid && t("expiryError")} replaceHintOnError>
-            <Input name="hosting-expires-at" type="datetime-local" step="1" required value={until} id={field} disabled={waiting}
-              aria-invalid={invalid} aria-describedby={field + (invalid ? "-error" : "-hint")} onChange={event => setUntil(event.target.value)} />
-          </FormField>}
+          {canBind && !confirm && <HostingExpiry name="hosting-expires-at" until={until} onChange={setUntil} invalid={invalid} disabled={waiting} />}
           {observation && <section className={styles.delegationScope} data-hosting-observation="" ref={result} aria-live="polite">
             <div className={styles.poolHeading}><strong>{t("observation")}</strong><Badge status="neutral">{phase(observation.phase)}</Badge></div>
             <p>{t("observedHint")}</p>
