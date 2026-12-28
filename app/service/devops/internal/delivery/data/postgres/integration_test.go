@@ -680,9 +680,17 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(e)
 			}
 			stamp := time.Now().UTC().Truncate(time.Microsecond)
+			routeTemplate := func(action iamv1.Action, seed string) iamv1.ServiceRoleTemplateReference {
+				t.Helper()
+				role, ok := port.WorkloadRole(action)
+				if !ok || role.ResourceKind() != iamv1.ResourceDevOpsDeliveryRoute {
+					t.Fatalf("missing delivery route role for %s", action)
+				}
+				return iamv1.ServiceRoleTemplateReference{ID: role.Template, Version: role.CurrentVersion(), ContentDigest: domain.ContentDigest([]byte(seed))}
+			}
 			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
 				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
-				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 6, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Template: routeTemplate(iamv1.ActionDevOpsRouteHeartbeat, "consent"),
 				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
 			intent := domain.ContentDigest([]byte("authorize path"))
 			initial, e := repository.RouteStatus(ctx, route)
@@ -721,7 +729,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				permission := b
 				permission.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("d", 64))
 				permission.RoleID = "hosting-release"
-				permission.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-release", Version: 2, ContentDigest: domain.ContentDigest([]byte("release"))}
+				permission.Template = routeTemplate(action, "release")
 				pair := mainline.HostingPermit{Binding: permission, Target: "wrb-" + strings.Repeat("e", 64), Scope: &s}
 				for range 2 {
 					if e := repository.PairEffect(ctx, route, action, pair); e != nil {
@@ -767,7 +775,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			h := b
 			h.RoleID = "hosting-observer"
 			h.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
-			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 3, ContentDigest: domain.ContentDigest([]byte("hosting"))}
+			h.Template = routeTemplate(iamv1.ActionDevOpsRouteHostingObserve, "hosting")
 			target := "wrb-" + strings.Repeat("b", 64)
 			other := "wrb-" + strings.Repeat("c", 64)
 			for range 2 {
