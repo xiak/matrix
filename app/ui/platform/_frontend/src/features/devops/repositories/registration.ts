@@ -11,15 +11,15 @@ type Starter = {
 export type PoolPolicy = { id: string; parallelism: number; paused: boolean; version: number; nodeIds?: string; minNodes?: number; recycleSeconds?: number };
 export type VerificationPurpose = "claim" | "receipt";
 const deliveryTemplates = {
-  observer: { permission: "devops.delivery-route.discover", versions: [1, 2, 3, 4, 5, 6, 7] },
-  heartbeat: { permission: "devops.delivery-route.heartbeat", versions: [1, 2, 3, 4, 5, 6] },
-  "build-claim": { permission: "devops.delivery-route.build.claim", versions: [1, 2, 3, 4, 5] },
-  "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2, 3, 4, 5] },
-  "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1, 2, 3, 4] },
-  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1, 2, 3, 4] },
-  "hosting-observer": { permission: "devops.delivery-route.hosting.observe", versions: [1, 2, 3] },
-  "hosting-release": { permission: "devops.delivery-route.hosting.release", versions: [1, 2] },
-  "hosting-rollback": { permission: "devops.delivery-route.hosting.rollback", versions: [1, 2] }
+  observer: { permission: "devops.delivery-route.discover", versions: [1, 2, 3, 4, 5, 6, 7, 8] },
+  heartbeat: { permission: "devops.delivery-route.heartbeat", versions: [1, 2, 3, 4, 5, 6, 7] },
+  "build-claim": { permission: "devops.delivery-route.build.claim", versions: [1, 2, 3, 4, 5, 6] },
+  "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2, 3, 4, 5, 6] },
+  "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1, 2, 3, 4, 5] },
+  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1, 2, 3, 4, 5] },
+  "hosting-observer": { permission: "devops.delivery-route.hosting.observe", versions: [1, 2, 3, 4] },
+  "hosting-release": { permission: "devops.delivery-route.hosting.release", versions: [1, 2, 3] },
+  "hosting-rollback": { permission: "devops.delivery-route.hosting.rollback", versions: [1, 2, 3] }
 } as const;
 export type DeliveryPurpose = keyof typeof deliveryTemplates;
 type DeliveryPermission = {
@@ -30,10 +30,10 @@ type DeliveryPermission = {
 };
 export type PoolPurpose = "observer" | "heartbeat" | VerificationPurpose;
 const poolVersions = {
-  observer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-  heartbeat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-  claim: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-  receipt: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  observer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  heartbeat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  claim: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+  receipt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 } as const;
 type DelegationPlan = {
   workloadId: string; sessionSeconds: 60;

@@ -209,6 +209,12 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 在 PostgreSQL 18 上使用 `d8448e03e` 的第 12 版授权声明为四项执行器池委托、九项交付委托建立绑定。升级到第 13 版后，按原绑定和模板摘要换取的 13 个新角色会话均可执行原动作，逐一请求三项发行权限的 39 次判定全部拒绝。人员的编辑、发布分权和跨租户验证见[单制品发行验收](../devops/FEAT-015-delivery.md#单制品发行的验收边界)。
 
+### DevOps 项目仓库目录
+
+[DevOps 第 14 版授权声明](../../../api/iam/v1/enums.go)新增 `devops.repository-binding.list`。只允许用户在租户内按具体 `DEVOPS_PROJECT` 获取目录权限。它不授予单仓读取、重检、连接管理或交付权限。历史声明、既有角色会话和工作负载同意保持原约束。逐项核验规则见[项目代码仓库目录](../devops/FEAT-015-design.md#项目代码仓库目录)。
+
+[安装与独立验证](../../../app/service/iam/internal/data/postgres/migrations/source.go)对内置授权声明中重复的原文片段只传入一份，按各版本的原始顺序还原。当前版本仍由发行清单指定。内置注册数据保持 1 MiB 上限。[PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)逐版比对当前与历史声明的规范文本和摘要，并覆盖仅有目录权限时对单项操作的拒绝。
+
 ### DevOps 执行器池的服务角色
 
 [授权声明](../../../api/iam/v1/enums.go)为托管发布和回滚分别设置独立的用户授权动作和后台执行动作。每个交付路径角色只能访问对应租户的单个 `DEVOPS_DELIVERY_ROUTE`。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。九种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。

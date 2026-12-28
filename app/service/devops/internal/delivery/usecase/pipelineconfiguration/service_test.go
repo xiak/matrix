@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -342,6 +343,123 @@ func TestPipelineConfigurationRejectsMismatchedAuthorityAndRetriesSerialization(
 	}
 }
 
+func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *testing.T) {
+	repo := newMemoryRepository()
+	u, err := NewUsecase(repo, Config{MaxTransactionAttempts: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	const project = "checkout"
+	for _, id := range []devopsv1.ResourceID{project, "other"} {
+		if _, err := u.CreateProject(ctx, CreateProjectCommand{
+			Authorization: authorization(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, id),
+			Request:       devopsv1.CreateDevOpsProjectRequest{ID: id, Name: string(id)}, IdempotencyKey: "create-project-" + string(id),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := u.CreateSourceConnection(ctx, CreateSourceConnectionCommand{
+		Authorization: authorization(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, "git"),
+		Request: devopsv1.CreateSourceConnectionRequest{ID: "git", Name: "git", Spec: devopsv1.SourceConnectionSpec{
+			AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git.example.com",
+			WebhookSecretRef: "webhook", FetchCredentialRef: "fetch", ReportCredentialRef: "report"}},
+		IdempotencyKey: "create-git",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	visible := map[devopsv1.ResourceID]bool{}
+	for n := 0; n < 103; n++ {
+		id := devopsv1.ResourceID(fmt.Sprintf("link-%03d", n))
+		owner := devopsv1.ResourceID(project)
+		if n == 1 {
+			owner = "other"
+		}
+		visible[id] = n%2 == 0 && n < 50
+		if _, err := u.CreateRepositoryBinding(ctx, CreateRepositoryBindingCommand{
+			Authorization: authorization(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, id),
+			Request:       repositoryRequest(id, owner, "git", "shop/"+string(id), "main"), IdempotencyKey: "link-repo-" + string(id),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := ListRepositoryBindingsQuery{
+		ProjectID: project, ProjectRead: authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project),
+		Directory: authorization(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, project),
+		AuthorizeRead: func(id devopsv1.ResourceID) (port.Authorization, error) {
+			if !repo.mu.TryLock() {
+				t.Fatal("IAM called within transaction")
+			}
+			repo.mu.Unlock()
+			if id == "link-001" {
+				t.Fatal("requested a decision on another project")
+			}
+			if !visible[id] {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return authorization(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), nil
+		},
+	}
+	first, err := u.ListRepositoryBindings(ctx, q)
+	if err != nil || len(first.Items) != 24 || first.NextAfter != "link-046" {
+		t.Fatalf("first page count=%d cursor=%q err=%v", len(first.Items), first.NextAfter, err)
+	}
+	for i, item := range first.Items {
+		if string(item.Metadata.ID) != fmt.Sprintf("link-%03d", 2*i) {
+			t.Fatal("sparse page returned a hidden record or skipped a visible one")
+		}
+	}
+	q.After = first.NextAfter
+	second, err := u.ListRepositoryBindings(ctx, q)
+	if err != nil || len(second.Items) != 1 || second.Items[0].Metadata.ID != "link-048" || second.NextAfter != "" {
+		t.Fatal("hidden tail leaked into navigation", err)
+	}
+	visible[first.NextAfter] = false
+	for _, cursor := range []devopsv1.ResourceID{first.NextAfter, "link-001", "missing"} {
+		q.After = cursor
+		if stale, err := u.ListRepositoryBindings(ctx, q); !errors.Is(err, ErrBindingCursor) || len(stale.Items) != 0 || stale.NextAfter != "" {
+			t.Fatalf("stale anchor %q: %v", cursor, err)
+		}
+	}
+	q.After = ""
+	visible["link-048"] = false
+	page, err := u.ListRepositoryBindings(ctx, q)
+	if err != nil || len(page.Items) != 23 || page.NextAfter != "" {
+		t.Fatal("an inaccessible item created a next page", err)
+	}
+	visible = map[devopsv1.ResourceID]bool{}
+	page, err = u.ListRepositoryBindings(ctx, q)
+	if err != nil || page.Items == nil || len(page.Items) > 0 || page.NextAfter != "" {
+		t.Fatal("empty result was not empty", err)
+	}
+	visible["link-000"] = true
+	visible["link-002"] = true
+	read := q.AuthorizeRead
+	for _, mutate := range []func(*port.Authorization){
+		func(a *port.Authorization) { a.Subject.ID = "somebody-else" },
+		func(a *port.Authorization) { a.TenantID = "other" },
+		func(a *port.Authorization) { a.Resource.ID = "link-000" },
+		func(a *port.Authorization) { a.RequestID = "other" },
+		func(a *port.Authorization) { a.List = true },
+		func(a *port.Authorization) { a.Action = iamv1.ActionDevOpsRepositoryBindingRecheck },
+	} {
+		q.AuthorizeRead = func(id devopsv1.ResourceID) (port.Authorization, error) {
+			a, err := read(id)
+			if id == "link-002" {
+				mutate(&a)
+			}
+			return a, err
+		}
+		if partial, err := u.ListRepositoryBindings(ctx, q); !errors.Is(err, port.ErrAuthorizationUnavailable) || len(partial.Items) != 0 {
+			t.Fatal("directory leaked partial results on decision drift", err)
+		}
+	}
+	q.Directory = q.ProjectRead
+	if _, err := u.ListRepositoryBindings(ctx, q); !errors.Is(err, port.ErrAuthorizationUnavailable) {
+		t.Fatal("project read substituted for directory grant")
+	}
+}
+
 func authorization(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) port.Authorization {
 	return port.Authorization{
 		TenantID: "tenant-one", Subject: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: "user-one"},
@@ -431,6 +549,25 @@ func (tx *memoryTransaction) LoadProject(_ context.Context, id devopsv1.Resource
 func (tx *memoryTransaction) LoadSourceConnection(_ context.Context, id devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error) {
 	v, ok := tx.repository.state.connections[id]
 	return v, ok, nil
+}
+func (tx *memoryTransaction) ProjectBindingIDs(_ context.Context, project, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+	var ids []devopsv1.ResourceID
+	for id, b := range tx.repository.state.bindings {
+		if id >= lower && b.ProjectID == project {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids[:min(len(ids), limit)], nil
+}
+func (tx *memoryTransaction) LoadProjectBindings(_ context.Context, project devopsv1.ResourceID, ids []devopsv1.ResourceID) ([]devopsv1.RepositoryBinding, error) {
+	var items []devopsv1.RepositoryBinding
+	for _, id := range ids {
+		if b, ok := tx.repository.state.bindings[id]; ok && b.ProjectID == project {
+			items = append(items, b)
+		}
+	}
+	return items, nil
 }
 func (tx *memoryTransaction) LoadRepositoryBinding(_ context.Context, id devopsv1.ResourceID) (devopsv1.RepositoryBinding, bool, error) {
 	v, ok := tx.repository.state.bindings[id]

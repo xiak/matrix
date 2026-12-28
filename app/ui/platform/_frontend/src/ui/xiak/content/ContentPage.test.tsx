@@ -7,6 +7,35 @@ import { ContentPage, useContentPageRecheck, type PageCommandsHandle } from "./C
 afterEach(cleanup);
 
 describe("ContentPage context heading", () => {
+  it("shares a module toolbar with search, keeping a stable focus target and a distinct detail title", () => {
+    const page = (detail: boolean, rechecking = false) => <ContentPage rechecking={rechecking}>
+      <ContentPage.Header title="Projects" moduleTitle="Projects" navigationFocusKey={detail ? "entry" : "list"} />
+      <ContentPage.Body>
+        {detail ? <ContentPage.Heading title="Billing" back={{ label: "Back", onClick: vi.fn() }} /> : <>
+          <ContentPage.Heading title="Projects" actions={<button>Create</button>} />
+          <ContentPage.Directory search={<input type="search" aria-label="Search projects" />}>All projects</ContentPage.Directory>
+        </>}
+      </ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(false));
+    const title = screen.getByRole("heading", { level: 1, name: "Projects" });
+    const toolbar = title.closest("header")!;
+    expect(toolbar.hasAttribute("data-module-heading")).toBe(true);
+    const search = within(toolbar).getByRole("searchbox");
+    expect(within(toolbar).getByRole("button", { name: "Create" })).toBeTruthy();
+    view.rerender(page(false, true));
+    expect(search.closest("[inert]")).toBeTruthy();
+    view.rerender(page(false));
+    expect(within(toolbar).getByRole("searchbox")).toBe(search);
+    expect(search.closest("[inert]")).toBeNull();
+    view.rerender(page(true));
+    expect(toolbar.hasAttribute("data-module-heading")).toBe(false);
+    expect(screen.getByRole("heading", { level: 1, name: "Billing" })).toBe(title);
+    expect(document.activeElement).toBe(title);
+    expect(within(toolbar).getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("keeps one permission refresh active until the last dependent list settles or unmounts", () => {
     function List({ reading }: { reading: boolean }) {
       useContentPageRecheck(reading);

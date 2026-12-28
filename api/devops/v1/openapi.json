@@ -4812,6 +4812,33 @@
         ],
         "type": "string"
       },
+      "RepositoryBindingPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryBinding"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
       "RepositoryBindingSpec": {
         "additionalProperties": false,
         "properties": {
@@ -11347,6 +11374,69 @@
           }
         },
         "summary": "Inspect the authenticated user's pending review for one project. No approval or grant is issued."
+      }
+    },
+    "/v1/projects/{projectId}/repository-bindings": {
+      "get": {
+        "operationId": "listProjectRepositoryBindings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last visible binding ID from the previous page of this project. Restart on 409.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryBindingPage"
+                }
+              }
+            },
+            "description": "Readable repository bindings in ascending binding ID order."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List authorized repository bindings independently of pipelines and executors"
       }
     },
     "/v1/projects/{projectId}/requirements": {

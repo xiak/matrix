@@ -56,7 +56,8 @@ export function NotificationCenter({ count, pending = false, children, onOpenCha
           {waiting ? <DelayedSpinner fallback={<Bell className={styles.bell} />} /> : <Bell className={styles.bell} />}
         </span>
         <span className={styles.caption} aria-hidden="true">
-          <span data-notification-label="">{t("label")}</span>
+          {/* The static frame localizes this label before hydration, like the product and language labels. */}
+          <span data-notification-label="" suppressHydrationWarning>{t("label")}</span>
           <span className={styles.count}>{unread && <>·{count > 99 ? "99+" : count}</>}</span>
         </span>
       </button>

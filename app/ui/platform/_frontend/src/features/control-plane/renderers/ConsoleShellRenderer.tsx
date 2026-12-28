@@ -77,7 +77,7 @@ import { ConsoleContentRenderer } from "./ConsoleContentRenderer";
 import { ManagedProductActivation } from "./ManagedProductActivation";
 import { ConsoleWorkspaceRenderer } from "./ConsoleWorkspaceRenderer";
 import { ManagedServiceCommandNotice, ManagedServicePageActions } from "./ManagedServiceCommandNotice";
-import { ConsoleFrame, PendingConsoleFrame, type FrameLink } from "./ConsoleFrame";
+import { ConsoleFrame, PendingConsoleFrame, type FrameHeader, type FrameLink } from "./ConsoleFrame";
 import styles from "./ConsoleShellRenderer.module.css";
 import { managedProductIcons } from "./ProductMenu";
 import { useServiceDirectory } from "./ServiceDirectory";
@@ -459,7 +459,7 @@ type ConsoleShellProps = {
   experience?: ExperienceSnapshot;
   auditWorkspace: ComponentProps<typeof ConsoleContentRenderer>["auditWorkspace"];
   header: ComponentType<ConsoleHeaderProps>;
-  scoped?: { home: string; header: React.ReactNode; rail: FrameLink[] };
+  scoped?: { home: string; header: FrameHeader; rail: FrameLink[] };
   repository?: ControlPlaneRepository;
   selection: ControlPlaneRouteSelection;
 };

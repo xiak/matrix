@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeftRight, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
+import { ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -18,6 +18,7 @@ const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
+const ProjectRepositories = lazy(() => import("./ProjectRepositories"));
 const PlanPolicyDialog = lazy(() => import("./PlanPolicy"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 type View = "overview" | "pipelines" | "environments";
@@ -63,6 +64,8 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const requirements = useTranslations("Requirements");
+  const repositories = useTranslations("ProjectRepositories");
+  const [repositoryProject, showRepositories] = useState<string>();
   const policy = useTranslations("PlanPolicy");
   const [policyProject, showPolicy] = useState<string>();
   const releases = useTranslations("SoftwareReleases");
@@ -74,13 +77,15 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const [releasePage, setReleasePage] = useState<"compose" | "review" | ReviewLink>();
   const reviewTrigger = useRef<HTMLButtonElement>(null);
   const requirementsTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterBack = useRef<"review" | "requirements" | undefined>(undefined);
+  const repositoriesTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterBack = useRef<"review" | "requirements" | "repositories" | undefined>(undefined);
   useEffect(() => {
-    if (!releasePage && !planning && focusAfterBack.current) {
-      (focusAfterBack.current === "review" ? reviewTrigger : requirementsTrigger).current?.focus();
+    if (!releasePage && !planning && !repositoryProject && focusAfterBack.current) {
+      const triggers = { review: reviewTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger };
+      triggers[focusAfterBack.current].current?.focus();
       focusAfterBack.current = undefined;
     }
-  }, [releasePage, planning]);
+  }, [releasePage, planning, repositoryProject]);
   const expire = useExpireEffectiveCredential();
   const history = useTableHistory<string, Labels>(
     pipelinesSlot, true, JSON.stringify([tenant, sessionId, subjectId, routes.devops, version]));
@@ -110,6 +115,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     remember(undefined);
     setDistribution(undefined);
     setPlanning(undefined);
+    showRepositories(undefined);
     showPolicy(undefined);
     setReleasePage(undefined);
     setAdding(false);
@@ -273,6 +279,13 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         onPipeline={(pipelineId) => remember({ project, pipelineId })} onBack={() => setDistribution(undefined)} />
     </Suspense>;
   }
+  if (repositoryProject === project && selected && view !== "environments") {
+    return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+      <ProjectRepositories key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
+        onBack={() => { focusAfterBack.current = "repositories"; showRepositories(undefined); }} />
+    </Suspense>;
+  }
   if (planning?.project === project && selected && view !== "environments") {
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectRequirements key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
@@ -372,6 +385,9 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         <Button ref={requirementsTrigger} data-action="requirements" size="small" variant="secondary"
           disabled={locked} onClick={() => setPlanning({ project })}>
           <FileText aria-hidden />{requirements("title")}</Button>
+        <Button ref={repositoriesTrigger} data-action="project-repositories" size="small" variant="secondary"
+          disabled={locked} onClick={() => showRepositories(project)}>
+          <BookMarked aria-hidden />{repositories("title")}</Button>
         <Button data-action="project-changes" size="small" variant="secondary" disabled={locked}
           onClick={() => visit(location ? { ...location, mode: "changes" } : projectChanges(project), true)}>
           <GitPullRequest aria-hidden />{changes("title")}</Button>

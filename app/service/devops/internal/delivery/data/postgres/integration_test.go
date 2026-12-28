@@ -2534,6 +2534,31 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			records = append(records, record)
 		}
+		query := pipelineconfiguration.ListRepositoryBindingsQuery{
+			ProjectID:   projectID,
+			ProjectRead: auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID),
+			Directory:   auth(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, projectID),
+			AuthorizeRead: func(id devopsv1.ResourceID) (port.Authorization, error) {
+				if id != "freight-a" && id != "packing-a" && id != "freight-b" {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				return auth(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), nil
+			},
+		}
+		page, err := usecase.ListRepositoryBindings(ctx, query)
+		if err != nil || page.NextAfter != "" || len(page.Items) != 3 || page.Items[0].Spec != records[0].Spec || page.Items[1].Spec != records[2].Spec || page.Items[2].Spec != records[1].Spec {
+			t.Fatalf("independent repository directory did not preserve both sources: %v (items=%d)", err, len(page.Items))
+		}
+		query.After = "freight-a"
+		tail, err := usecase.ListRepositoryBindings(ctx, query)
+		if err != nil || len(tail.Items) != 2 || tail.Items[0].Metadata.ID != "freight-b" {
+			t.Fatalf("resume between two sources: %v", err)
+		}
+		query.ProjectRead.TenantID = "tenant-unrelated"
+		query.Directory.TenantID = query.ProjectRead.TenantID
+		if other, err := usecase.ListRepositoryBindings(ctx, query); !errors.Is(err, pipelineconfiguration.ErrNotFound) || len(other.Items) != 0 {
+			t.Fatalf("foreign tenant directory: %v", err)
+		}
 		if records[0].ContentDigest == records[2].ContentDigest {
 			t.Fatal("colliding source identity")
 		}

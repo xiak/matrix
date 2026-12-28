@@ -156,7 +156,7 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	// signed profile archive once, unconditionally replacing any session value.
 	// The standalone verifier never depends on a session setting.
 	profileLiteral := "'" + strings.ReplaceAll(profileSeeds, "'", "''") + "'"
-	const localProfiles = "pg_catalog.current_setting('matrix_iam.release_profiles')::jsonb"
+	localProfiles := registeredProfiles("pg_catalog.current_setting('matrix_iam.release_profiles')::jsonb")
 	authoritySQL := "SET LOCAL matrix_iam.release_profiles = " + profileLiteral + ";\n" +
 		strings.Replace(authorityUpSQL, profilePlaceholder, localProfiles, 1)
 	templateSeeds, seedCount, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
@@ -186,7 +186,7 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 		// IAM owns one commit boundary across schema, retained-state changes and
 		// its final invariant verification. A late failure exposes none of them.
 		UpSQL:         "BEGIN;\n" + policyCutoverPreflight + "\n" + authoritySQL + "\n" + tenantAccountsUpSQL + "\n" + localRecoveryUpSQL + "\n" + policySQL + "\n" + groupsUpSQL + "\n" + rolesUpSQL + "\n" + accessKeysUpSQL + "\n" + totpUpSQL + "\n" + securityMailUpSQL + "\n" + authenticationRecoveryUpSQL + "\n" + authenticationRecoveryInspectionUpSQL + "\n" + serviceRolesSQL + "\n" + securityReportsUpSQL + "\n" + accessAnalyzersUpSQL + "\n" + accessAnalysisUpSQL + "\n" + accessDispositionUpSQL + "\n" + policyAttachmentChangesUpSQL + "\n" + accessKeyListAuthorizationUpSQL + "\n" + accessKeyCredentialStateUpSQL + "\n" + releaseProductAuthorityUpSQL + "\n" + enterpriseUpSQL + "\n" + inboxSQL + "\n" + federationUpSQL + "\n" + projectActorsUpSQL + "\n" + strings.Replace(authorityVerifySQL, profilePlaceholder, localProfiles, 1) + remainingChecks + "\nCOMMIT;",
-		VerifySQL:     strings.Replace(authorityVerifySQL, profilePlaceholder, profileLiteral+"::jsonb", 1) + remainingChecks,
+		VerifySQL:     strings.Replace(authorityVerifySQL, profilePlaceholder, registeredProfiles(profileLiteral+"::jsonb"), 1) + remainingChecks,
 		ExecutionRole: "matrix_iam_migrator",
 	}
 }
@@ -322,37 +322,59 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, i
 	return string(encoded), len(seeds), err
 }
 
+// Adjacent objects repeat across retained revisions. Intern exact byte strings
+// at this delimiter, even inside nested arrays. Do not parse and re-marshal
+// canonical JSON through jsonb, which changes key order and signed bytes.
+const profileSeparator = "},{"
+
+// Both apply and standalone verification reconstruct the original text. Only
+// the release owns the dictionary and indices, never an entry from the DB.
+func registeredProfiles(input string) string {
+	return `(SELECT jsonb_build_object('heads', seeds->'heads', 'archive',
+        (SELECT jsonb_agg((entry-'parts') || jsonb_build_object('canonicalDocument',
+            (SELECT string_agg((seeds->'dictionary')->>(part::int), '` + profileSeparator + `' ORDER BY pos)
+               FROM jsonb_array_elements_text(entry->'parts') WITH ORDINALITY AS parts(part,pos))))
+           FROM jsonb_array_elements(seeds->'archive') AS entries(entry)))
+        FROM (VALUES (` + input + `)) AS catalog(seeds))`
+}
+
 // Archive insertion and current selection are distinct release decisions.
 // Required historical declarations are archived without becoming current.
 // Never infer heads from archive order or reinterpret a stored compilation.
 func authorizationProfileSeeds(profiles, historical []iamv1.AuthorizationProfile) (string, error) {
 	type registration struct {
 		iamv1.AuthorizationProfileReference
-		CanonicalDocument string `json:"canonicalDocument"`
+		Parts []int `json:"parts"`
 	}
 	seeds := struct {
-		Archive []registration                        `json:"archive"`
-		Heads   []iamv1.AuthorizationProfileReference `json:"heads"`
+		Dictionary []string                              `json:"dictionary"`
+		Archive    []registration                        `json:"archive"`
+		Heads      []iamv1.AuthorizationProfileReference `json:"heads"`
 	}{}
 	if len(profiles) == 0 || len(profiles) > iamv1.MaxAuthorizationProfileRegistryItems {
 		return "", errors.New("invalid IAM profile registration set")
 	}
-	for _, profile := range profiles {
+	dictionary := make(map[string]int)
+	for i, profile := range slices.Concat(profiles, historical) {
 		canonical, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
 		if err != nil {
 			return "", err
 		}
 		reference := iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}
-		seeds.Archive = append(seeds.Archive, registration{reference, canonical})
-		seeds.Heads = append(seeds.Heads, reference)
-	}
-	for _, profile := range historical {
-		canonical, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
-		if err != nil {
-			return "", err
+		seed := registration{AuthorizationProfileReference: reference}
+		for part := range strings.SplitSeq(canonical, profileSeparator) {
+			index, ok := dictionary[part]
+			if !ok {
+				index = len(seeds.Dictionary)
+				dictionary[part] = index
+				seeds.Dictionary = append(seeds.Dictionary, part)
+			}
+			seed.Parts = append(seed.Parts, index)
 		}
-		seeds.Archive = append(seeds.Archive, registration{
-			iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}, canonical})
+		seeds.Archive = append(seeds.Archive, seed)
+		if i < len(profiles) {
+			seeds.Heads = append(seeds.Heads, reference)
+		}
 	}
 	encoded, err := json.Marshal(seeds)
 	if err != nil || int64(len(encoded)) > maxAuthorizationProfileSeedBytes {

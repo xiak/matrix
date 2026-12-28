@@ -29696,6 +29696,19 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	admin, repository, _ := openIAMBootstrapDatabase(t, ctx, "MATRIX_IAM_CONTROL_PLANE_POSTGRES_TEST_DSN", "matrix_iam_control_plane_", nil)
+	t.Run("registered profile bytes match every signed revision", func(t *testing.T) {
+		for _, profile := range append(iamv1.AllAuthorizationProfiles(), iamv1.HistoricalAuthorizationProfiles()...) {
+			canonical, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored, storedDigest string
+			err = admin.QueryRow(ctx, `SELECT canonical_document,content_digest FROM iam.authorization_profiles WHERE product=$1 AND revision=$2`, profile.Product, profile.Revision).Scan(&stored, &storedDigest)
+			if err != nil || canonical != stored || digest != storedDigest {
+				t.Fatalf("profile %s/%d lost its canonical registration: %v", profile.Product, profile.Revision, err)
+			}
+		}
+	})
 	combined := iamHTTPBootstrap(t)
 	document := combined
 	document.Kind = iamv1.ControlPlaneBootstrapKind
@@ -30019,7 +30032,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 11 || renewal.Version != 10 || claim.Version != 9 || receipt.Version != 9 || route.Version != 7 || readiness.Version != 6 || buildClaim.Version != 5 || buildReceipt.Version != 5 || publicationRead.Version != 4 || publicationWrite.Version != 4 || hosting.Version != 3 || hostingRelease.Version != 2 || hostingRollback.Version != 2 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 12 || renewal.Version != 11 || claim.Version != 10 || receipt.Version != 10 || route.Version != 8 || readiness.Version != 7 || buildClaim.Version != 6 || buildReceipt.Version != 6 || publicationRead.Version != 5 || publicationWrite.Version != 5 || hosting.Version != 4 || hostingRelease.Version != 3 || hostingRollback.Version != 3 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -30371,6 +30384,7 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 		{iamv1.ActionDevOpsDistributionRead, "checkout", true},
 		{iamv1.ActionDevOpsDistributionPublish, "checkout", true},
 		{iamv1.ActionDevOpsDistributionPublish, "other", false},
+		{iamv1.ActionDevOpsRepositoryBindingList, "checkout", false},
 		{iamv1.ActionDevOpsDistributionEdit, "checkout", false},
 		{iamv1.ActionDevOpsReleaseExecute, "checkout", false},
 	} {
@@ -30386,6 +30400,34 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 		}
 	}
 
+	// Listing one project's repository links conveys no read or recheck right on any link.
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Checkout repository directory", RequestID: "policy-checkout-repos", Document: iamv1.PolicyDocument{
+		LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
+		Statements: []iamv1.PolicyStatement{{SID: "directory", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingList},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: "checkout"}}}}}}, &policy, http.StatusCreated)
+	post("/v1/policy-attachments", iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)}, PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: "attach-checkout-repos"}, nil, http.StatusOK)
+	for n, c := range []struct {
+		action   iamv1.Action
+		kind     iamv1.ResourceKind
+		resource string
+		allow    bool
+	}{
+		{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, "checkout", true},
+		{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, "other", false},
+		{iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, "checkout", false},
+		{iamv1.ActionDevOpsRepositoryBindingRecheck, iamv1.ResourceRepositoryBinding, "checkout", false},
+	} {
+		id := fmt.Sprintf("directory-check-%d", n)
+		req, err := iamv1.NewAuthorizationRequest(c.action, iamv1.ResourceReference{Kind: c.kind, ID: c.resource}, iamv1.AuthorizationResourceInstance, "", id, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := performIAMRequestWithSubject(handler, mustIAMJSON(t, req), credential, viewer)
+		var decision iamv1.AuthorizationDecision
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &decision) != nil || decision.Allowed != c.allow {
+			t.Fatalf("repository directory %s %s status=%d allowed=%v", c.action, c.resource, res.Code, decision.Allowed)
+		}
+	}
 }
 
 func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {

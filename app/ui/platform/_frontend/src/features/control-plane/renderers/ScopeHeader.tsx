@@ -16,6 +16,7 @@ import { ProductMenu } from "./ProductMenu";
 import styles from "./ConsoleHeader.module.css";
 
 type Props = {
+  current?: FrameLink;
   identity: AccountIdentity;
   home: string;
   platform: boolean;
@@ -48,7 +49,7 @@ function MenuContents({ links, products, empty, close, navigate }: Pick<Props, "
   </div>;
 }
 
-export function ScopeHeader({ identity, home, platform, manageAccount, auditHref, links, products, empty, onBrowse }: Props) {
+export function ScopeHeader({ current, identity, home, platform, manageAccount, auditHref, links, products, empty, onBrowse }: Props) {
   const t = useTranslations("ConsoleScope");
   const session = useSession();
   const role = useRoleSession();
@@ -68,9 +69,14 @@ export function ScopeHeader({ identity, home, platform, manageAccount, auditHref
       else if (await session.logout()) router.replace("/");
     });
   };
+  const scope = platform ? t("platform") : identity.tenant.name;
+  const Icon = current?.icon ?? (platform ? ShieldCheck : Building2);
   return <ConsoleHeaderContent notifications={role.mode === "USER"} home={home} scope={
-    platform ? <div className={styles.organization}><ShieldCheck aria-hidden="true" /><strong>{t("platform")}</strong></div> :
-      <div className={styles.organization}><Building2 aria-hidden="true" /><strong title={identity.tenant.name}>{identity.tenant.name}</strong></div>
+    <div className={styles.module} data-current-module={current?.id}>
+      <Icon aria-hidden="true" />
+      <strong title={current?.label ?? scope}>{current?.label ?? scope}</strong>
+      {current && scope && scope !== current.label && <span className={styles.scopeName} title={scope}>{scope}</span>}
+    </div>
   } products={
     <ProductMenu open={open} compact onOpenChange={(show) => toggle("products", show)}>
       {(close, accepted) => <MenuContents links={links} products={products} empty={empty} close={close} navigate={accepted} />}

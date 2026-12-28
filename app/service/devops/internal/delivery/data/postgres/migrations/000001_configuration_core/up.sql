@@ -274,6 +274,9 @@ BEGIN
 END
 $matrix_repository_source_identity_constraints$;
 
+CREATE INDEX IF NOT EXISTS repository_bindings_project_page
+    ON delivery.repository_bindings (tenant_id, project_id, id);
+
 DROP POLICY owner_schema_upgrade ON delivery.repository_bindings;
 DROP POLICY owner_schema_upgrade ON delivery.repository_binding_revisions;
 
