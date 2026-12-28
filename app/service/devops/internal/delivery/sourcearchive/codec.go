@@ -37,6 +37,7 @@ var ErrInvalid = errors.New("source archive is invalid")
 var archiveModTime = time.Unix(0, 0).UTC()
 
 type Content struct {
+	MergeBase     string
 	ExpandedBytes int64
 	PathCount     uint64
 }
@@ -53,6 +54,7 @@ type Member struct {
 // File is one already-authorized Git blob. Open must return that exact blob;
 // Write verifies its declared size and closes it before opening the next file.
 type File struct {
+	BlobID     string // required for a three-way trial, never written into the tar
 	Path       string
 	Executable bool
 	Size       int64

@@ -97,7 +97,8 @@ func (store *Store) Publish(
 	digestHex := hex.EncodeToString(bounded.digest.Sum(nil))
 	archiveName := digestHex + ".tar.gz"
 	receipt := sourcearchive.Receipt{
-		TenantID: command.Lease.TenantID, RunID: command.Lease.Run.ID,
+		MergeBase: content.MergeBase,
+		TenantID:  command.Lease.TenantID, RunID: command.Lease.Run.ID,
 		CommandID: command.Lease.Intent.CommandID, InputDigest: command.Lease.Run.InputDigest,
 		HeadCommit:        command.Lease.Run.Input.Change.HeadCommit,
 		TrustedBaseCommit: command.Lease.Run.Input.Change.TrustedBaseCommit,

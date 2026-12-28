@@ -838,6 +838,11 @@
     "activated": "已核实生效修订",
     "activateTitle": "启用这份检查编排？",
     "binding": "仓库绑定",
+    "verifyTrial": "验证试合结果",
+    "trial": "试合快照",
+    "head": "源分支提交",
+    "trialHint": "将源分支与目标基线合成临时快照，再运行检查。双方对同一文件的改动不一致时停止。不会写入仓库。",
+    "headHint": "只检查本次变更的源分支提交。",
     "fixedHint": "已存的固定流程先测试，再做静态检查。下方编排可另存为草稿。",
     "activateHint": "启用后，新变更将使用这份修订。已有运行保持原修订。此操作不会触发检查或分配执行器。",
     "boundary": "预览只校验依赖。保存后需单独启用，才会用于新的变更。",
@@ -1054,6 +1059,13 @@
       "reload": "重新读取需求",
       "noAutoMerge": "无法自动合入，请核实原因。",
       "head": "检查时的源提交",
+      "ancestor": "共同祖先",
+      "archive": "试合归档摘要",
+      "trial": {
+        "PREPARED": "已生成试合快照",
+        "CONFLICT": "试合文件冲突",
+        "UNAVAILABLE": "未能生成试合快照"
+      },
       "base": "检查时的基线",
       "currentHead": "当前源提交",
       "currentBase": "当前基线",
@@ -1066,7 +1078,6 @@
       "item": {
         "CHECKED": "核对一致",
         "MERGED": "已合入",
-        "CHECK_INCOMPLETE": "检查待处理",
         "REPLAY": "重放运行",
         "CONFIG_CHANGED": "配置已变化",
         "HEAD_CHANGED": "源提交已变化，需重验",

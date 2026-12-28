@@ -101,6 +101,7 @@ func ValidateReturnedTransition(
 	if updated.ID != current.ID || updated.Scope != current.Scope ||
 		updated.ProjectID != current.ProjectID || updated.PipelineID != current.PipelineID ||
 		updated.Input != current.Input || updated.InputDigest != current.InputDigest ||
+		(current.Status.Stage != devopsv1.PipelineRunStageFetch && !current.MergeTrial.Equal(updated.MergeTrial)) ||
 		!equalReplay(updated.Replay, current.Replay) ||
 		!equalTimePointer(
 			updated.Status.CancellationRequestedAt,

@@ -12,6 +12,7 @@ import (
 // is deliberately absent so acquisition, execution, and persistence share
 // identity without sharing filesystem layout.
 type Receipt struct {
+	MergeBase         string              `json:"mergeBase,omitempty"`
 	TenantID          devopsv1.TenantID   `json:"tenantId"`
 	RunID             devopsv1.ResourceID `json:"runId"`
 	CommandID         string              `json:"commandId"`
@@ -47,6 +48,10 @@ func ValidateReceipt(value Receipt) error {
 	if !validGitObjectID(value.HeadCommit) ||
 		!validGitObjectID(value.TrustedBaseCommit) {
 		problems = append(problems, errors.New("source archive commit identity is invalid"))
+	}
+	if value.MergeBase != "" && (!validGitObjectID(value.MergeBase) || strings.Trim(value.MergeBase, "0") == "" ||
+		len(value.MergeBase) != len(value.HeadCommit) || len(value.MergeBase) != len(value.TrustedBaseCommit)) {
+		problems = append(problems, errors.New("invalid trial ancestor"))
 	}
 	if value.MediaType != MediaType || value.ArchiveBytes < 1 ||
 		value.ArchiveBytes > MaximumArchiveBytes || value.ExpandedBytes < 0 ||

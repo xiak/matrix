@@ -10,7 +10,7 @@ type Destination = {
   scope: { tenantId: string }; projectId: string; pipelineId: string; repository: string;
   package?: string; revisionDigest: string; registryPin?: string;
 };
-type Candidate = { inputDigest?: string; runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
+type Candidate = { trialDigest?: string; inputDigest?: string; runId: string; changeNumber: number; headCommit: string; mergeCommit: string; revisionDigest: string };
 type BuildResult = { sourceDigest: string; binaryDigest: string; manifestDigest: string; toolchain: string };
 export type Artifact = {
   id: string; manifestDigest: string; input: {
@@ -163,6 +163,9 @@ function checkDelivery(item: Delivery, tenant: string, project: string, pipeline
   const c = item.candidate;
   const hosting = checkHandoff(item.phase, item.handoff, target);
   const build = item.build;
+  if (c.trialDigest !== undefined && (!valid(digest, c.trialDigest) ||
+      (build && build.sourceDigest !== c.trialDigest) ||
+      (item.artifact && item.artifact.input?.sourceDigest !== c.trialDigest))) reject();
   if (item.phase === "BUILT") {
     if (!build || Object.keys(build).length !== 4 ||
         ![build.sourceDigest, build.binaryDigest, build.manifestDigest, build.toolchain].every((value) => valid(digest, value))) reject();

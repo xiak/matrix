@@ -373,7 +373,8 @@ const ready = { status: "READY", basisDigest: "sha256:" + "1".repeat(64), canSub
 const matched = { ...base, requirementId: row.id, version: 2, observedAt: row.updatedAt, status: "CHECKED", items: [checked], admission: ready };
 const moved = { ...checked, status: "BASE_CHANGED", currentBase: "e".repeat(40), mergeable: false };
 const pair = { ...reviewed, changes: [change, second] };
-const partial = { ...matched, status: "PARTIAL", items: [moved, merged],
+const trial = { status: "PREPARED", mergeBase: "8".repeat(40), archiveDigest: "sha256:" + "7".repeat(64) };
+const partial = { ...matched, status: "PARTIAL", items: [{ ...moved, mergeTrial: trial }, merged],
   admission: { ...ready, canSubmit: false, status: "PARTIAL" } };
 const report = (status: string) => waitFor(() =>
   expect(document.querySelector("[data-integration-status]")?.getAttribute("data-integration-status")).toBe(status));
@@ -390,6 +391,9 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     await report("PARTIAL");
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain("只需跟进剩余 1 项");
+    expect(dialog.querySelector("[data-merge-trial=PREPARED]")).toBeTruthy();
+    expect(dialog.textContent).toContain(trial.archiveDigest);
+    expect(dialog.textContent).toContain(trial.mergeBase);
     expect(dialog.textContent).toContain("不授予合入或发布权限");
     const first = dialog.querySelector('[data-integration-item="BASE_CHANGED"][data-integration-mergeable=false]')!;
     expect(first.querySelector("summary")?.textContent).toContain("基线已变化");
@@ -553,6 +557,29 @@ it("uses the precise server deadline and labels earlier approval as history when
   expect(document.querySelector("[data-admission-action]")).toBeNull();
 });
 
+it("shows the actual check state and keeps a conflicting or pending trial out of admission", async () => {
+  const blocked = { ...matched, status: "BLOCKED", admission: { ...ready, canSubmit: false, status: "BLOCKED" } };
+  const item = { ...checked, status: "CHECK_INCOMPLETE", currentHead: undefined, currentBase: undefined, mergeable: undefined };
+  service(list, reviewed,
+    { ...blocked, items: [{ ...item, checkState: "VERIFYING", mergeTrial: trial }] },
+    { ...blocked, items: [{ ...item, checkState: "FAILED", mergeTrial: { status: "CONFLICT" } }] });
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  click("integration-review");
+  await admission("BLOCKED");
+  const summary = () => document.querySelector("[data-integration-item] > summary")!.textContent;
+  expect(summary()).toContain("检查中");
+  expect(summary()).toContain("已生成试合快照");
+  expect(option("SUBMIT")).toBeNull();
+  click("refresh-integration");
+  await waitFor(() => expect(summary()).toContain("试合文件冲突"));
+  expect(summary()).toContain("失败");
+  expect(summary()).not.toContain("待处理");
+  expect(screen.getByRole("dialog").textContent).not.toContain(trial.archiveDigest);
+  expect(option("SUBMIT")).toBeNull();
+});
+
 it("invalidates a stale review, requires an explicit reload and never checks history or an empty selection", async () => {
   const f = service(list, reviewed, matched, 409, { ...accepted, changes: [change] }, reviewed, { ...defect, changes: [] });
   render(entry());
@@ -600,7 +627,9 @@ it("rejects mixed scope, reordered inputs, invalid commit pairs, fabricated evid
     { observedAt: "2027-02-30T08:20:00Z" }, { items: [merged, moved] }, { items: [moved] }, { status: "MERGED" },
     ...[{ pipelineId: "other" }, { runId: second.runId }, { inputDigest: "sha256:" + "a".repeat(64) }, { changeNumber: 0 },
       { repositoryBindingId: "invalid/" }, { headCommit: "c" }, { baseCommit: "a".repeat(48) }, { checkState: "PASS" },
-      { status: "UNKNOWN" }, { mergeable: "false" }, { currentHead: undefined }, { currentBase: "c".repeat(64) },
+      { status: "UNKNOWN" }, { mergeable: "false" },
+      { status: "CHECK_INCOMPLETE", checkState: "SUCCEEDED" }, { mergeTrial: null }, { mergeTrial: { status: "CONFLICT" } }, { mergeTrial: { ...trial, mergeBase: "bad" } },
+      { mergeTrial: { ...trial, archiveDigest: "bad" } }, { currentHead: undefined }, { currentBase: "c".repeat(64) },
       { currentHead: undefined, currentBase: undefined }, { mergeCommit: merged.mergeCommit },
       { status: "CHECKED" }, { ...checked, mergeable: false }, { ...checked, checkState: "FAILED" },
       { ...checked, currentHead: "d".repeat(40) }, { ...checked, currentBase: "b".repeat(40) }

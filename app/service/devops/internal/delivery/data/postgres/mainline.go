@@ -65,6 +65,7 @@ func (t mainlineTx) appendHistory(ctx context.Context, d domain.Delivery, s doma
 const candidatesSQL = `
 SELECT DISTINCT ON (push.commit_id) push.commit_id,push.prior_commit,merged.prior_commit,merged.change_number,
        push.delivery_id,merged.delivery_id,r.id,r.input_digest,r.repository_binding_digest,r.pipeline_revision_digest,
+       coalesce(r.document#>>'{mergeTrial,archiveDigest}','') AS trial_digest,
        last.document,push.received_at
 FROM delivery.pipelines p
 JOIN delivery.mainline_enrollments a ON a.tenant_id=p.tenant_id AND a.pipeline_id=p.id AND a.revision_digest=p.active_revision_digest
@@ -161,7 +162,7 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 	for rows.Next() {
 		var c domain.Candidate
 		var received time.Time
-		if err := rows.Scan(&c.Commit, &c.Base, &c.Head, &c.Number, &c.PushID, &c.MergeID, &c.RunID, &c.Input, &c.Binding, &c.Revision, &raw, &received); err != nil {
+		if err := rows.Scan(&c.Commit, &c.Base, &c.Head, &c.Number, &c.PushID, &c.MergeID, &c.RunID, &c.Input, &c.Binding, &c.Revision, &c.TrialDigest, &raw, &received); err != nil {
 			return state, err
 		}
 		d := domain.Delivery{Candidate: c, Phase: domain.Pending, ObservedAt: received.UTC()}

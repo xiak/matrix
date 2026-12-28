@@ -18,6 +18,7 @@ import (
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/memfs"
 	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/memory"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -92,6 +93,65 @@ func TestFetcherRejectsUnsupportedObjectFormatBeforeCredentialLookup(t *testing.
 	}
 	if objectFormatMatches("sha256", strings.Repeat("1", 64)) {
 		t.Fatal("Gitea v0.1 ingress accepted a SHA-256 repository")
+	}
+}
+
+func TestArchiveCandidateVerifiesBothTreesAndRejectsAmbiguousHistory(t *testing.T) {
+	ctx := context.Background()
+	fs := memfs.New()
+	repo, err := git.Init(memory.NewStorage(), fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := func(price, shipping string, parents ...plumbing.Hash) *object.Commit {
+		t.Helper()
+		for name, body := range map[string]string{"price": price, "shipping": shipping} {
+			writeBillyFile(t, fs, name, body, 0644)
+			if _, e := w.Add(name); e != nil {
+				t.Fatal(e)
+			}
+		}
+		h, e := w.Commit("change", &git.CommitOptions{Author: &object.Signature{Name: "Matrix", Email: "matrix@example.com", When: time.Unix(0, 0).UTC()}, Parents: parents, AllowEmptyCommits: true})
+		if e != nil {
+			t.Fatal(e)
+		}
+		c, e := repo.CommitObject(h)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return c
+	}
+	original := commit("120", "15")
+	target := commit("99", "15", original.Hash)
+	head := commit("120", "5", original.Hash)
+	merged := commit("99", "5", target.Hash, head.Hash)
+	var actual, want bytes.Buffer
+	if _, err := archiveCommit(ctx, repo, merged, &want); err != nil {
+		t.Fatal(err)
+	}
+	result, err := archiveCandidate(ctx, repo, target, head, &actual)
+	if err != nil || result.MergeBase != original.Hash.String() || !bytes.Equal(actual.Bytes(), want.Bytes()) {
+		t.Fatal("combined snapshot differs from actual merge", err)
+	}
+	actual.Reset()
+	if _, e := archiveCandidate(ctx, repo, original, head, &actual); e != nil || bytes.Equal(actual.Bytes(), want.Bytes()) {
+		t.Fatal("fast forward candidate", e)
+	}
+	actual.Reset()
+	conflict := commit("89", "15", original.Hash)
+	if _, e := archiveCandidate(ctx, repo, target, conflict, &actual); !errors.Is(e, sourcearchive.ErrPathConflict) || actual.Len() != 0 {
+		t.Fatal("conflict fell back to head", e)
+	}
+	opposite := commit("99", "5", head.Hash, target.Hash)
+	shallow := commit("100", "5", head.Hash, plumbing.NewHash(strings.Repeat("7", 40)))
+	for _, pair := range [][2]*object.Commit{{merged, opposite}, {target, shallow}, {merged, target}, {head, head}} {
+		if _, e := archiveCandidate(ctx, repo, pair[0], pair[1], &actual); !errors.Is(e, sourceacquisition.ErrSourceUnavailable) || actual.Len() != 0 {
+			t.Fatal("ambiguous, truncated or already merged", e)
+		}
 	}
 }
 

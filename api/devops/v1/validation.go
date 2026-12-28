@@ -563,8 +563,31 @@ func ValidatePipelineRunStatus(value PipelineRunStatus) error {
 	return errors.Join(problems...)
 }
 
+func (t *MergeTrial) Equal(other *MergeTrial) bool {
+	return t == other || t != nil && other != nil && *t == *other
+}
+
+func (t MergeTrial) ValidFor(status PipelineRunStatus, change ChangeIdentity) bool {
+	switch t.Status {
+	case "PREPARED":
+		return (status.Stage == PipelineRunStageVerify || status.Stage == PipelineRunStageReport) &&
+			gitObjectIDPattern.MatchString(t.MergeBase) && strings.Trim(t.MergeBase, "0") != "" &&
+			len(t.MergeBase) == len(change.HeadCommit) && len(t.MergeBase) == len(change.TrustedBaseCommit) &&
+			ValidateDigest("archiveDigest", t.ArchiveDigest) == nil
+	case "CONFLICT", "UNAVAILABLE":
+		return status.Stage == PipelineRunStageFetch && status.State == PipelineRunFailed &&
+			(status.Reason == PipelineRunReasonSourceUnavailable ||
+				t.Status == "UNAVAILABLE" && (status.Reason == PipelineRunReasonCommitMismatch || status.Reason == PipelineRunReasonDeadlineExceeded)) &&
+			t.MergeBase == "" && t.ArchiveDigest == ""
+	}
+	return false
+}
+
 func ValidatePipelineRun(value PipelineRun) error {
 	var problems []error
+	if value.MergeTrial != nil && !value.MergeTrial.ValidFor(value.Status, value.Input.Change) {
+		problems = append(problems, errors.New("invalid merge trial evidence"))
+	}
 	if value.APIVersion != APIVersion || value.Kind != "PipelineRun" {
 		problems = append(problems, errors.New("PipelineRun type metadata is invalid"))
 	}

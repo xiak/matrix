@@ -60,6 +60,14 @@ func (q BuildRequest) Result(b *BuildEvidence) Transition {
 	return c
 }
 func (c Candidate) matchesSource(s MainlineSource, r DeliveryRoute) bool {
+	if trial := s.Run.MergeTrial; trial != nil {
+		if trial.Status != "PREPARED" || c.TrialDigest != trial.ArchiveDigest || devops.ValidateDigest("trialDigest", c.TrialDigest) != nil {
+			return false
+		}
+	} else if c.TrialDigest != "" {
+		return false
+	}
+
 	a := r.Assignment
 	return !(c.RunID != s.Run.ID || c.Input != s.Run.InputDigest || c.Binding != r.BindingDigest || c.Binding != s.Binding.ContentDigest ||
 		r.BindingID != s.Binding.Metadata.ID || r.RevisionID != s.Run.Input.PipelineRevisionID || r.Pool.Connection != s.Connection.Metadata.ID ||
@@ -148,16 +156,17 @@ const (
 // the same successful run and the activated binding. No branch name or tag
 // is used to resolve build input later.
 type Candidate struct {
-	RunID    devops.ResourceID `json:"runId"`
-	Commit   string            `json:"mergeCommit"`
-	Head     string            `json:"headCommit"`
-	Base     string            `json:"baseCommit"`
-	Number   uint64            `json:"changeNumber"`
-	Revision string            `json:"revisionDigest"`
-	Input    string            `json:"inputDigest"`
-	Binding  string            `json:"bindingDigest"`
-	PushID   string            `json:"pushId"`
-	MergeID  string            `json:"mergeId"`
+	TrialDigest string            `json:"trialDigest,omitempty"`
+	RunID       devops.ResourceID `json:"runId"`
+	Commit      string            `json:"mergeCommit"`
+	Head        string            `json:"headCommit"`
+	Base        string            `json:"baseCommit"`
+	Number      uint64            `json:"changeNumber"`
+	Revision    string            `json:"revisionDigest"`
+	Input       string            `json:"inputDigest"`
+	Binding     string            `json:"bindingDigest"`
+	PushID      string            `json:"pushId"`
+	MergeID     string            `json:"mergeId"`
 }
 
 // A build is a signed, isolated compilation result. No registry write has
@@ -346,6 +355,9 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 		if d.Phase != Building {
 			return Delivery{}, ErrPublicationDenied
 		}
+		if c.TrialDigest != "" && change.Build.SourceDigest != c.TrialDigest {
+			return Delivery{}, ErrPublicationDenied
+		}
 		b := *change.Build
 		next.Build = &b
 	case Publishing, BuildFailed, Superseded:
@@ -358,6 +370,9 @@ func (d Delivery) Advance(e Enrollment, change Transition, now time.Time) (Deliv
 		}
 	case Published:
 		v := *change.Artifact
+		if c.TrialDigest != "" && v.SourceDigest != c.TrialDigest {
+			return Delivery{}, ErrPublicationDenied
+		}
 		expected, err := v.CommandID()
 		if d.Phase != Publishing || err != nil || expected != v.ID || v.Destination != e.Destination || v.RunID != c.RunID ||
 			v.InputDigest != c.Input || v.BindingDigest != c.Binding || v.MergeCommit != c.Commit || devops.ValidateDigest("manifest", v.ManifestDigest) != nil {

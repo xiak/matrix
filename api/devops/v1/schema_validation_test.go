@@ -261,6 +261,13 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 		drafts[PipelineDraftSpecDigest(tc.draft)] = true
 	}
 	p, _ := CompileVerificationGraph(*parallel.VerificationGraph)
+	trial := parallel
+	trial.VerificationGraph = &VerificationGraph{MergeCandidate: true, Nodes: parallel.VerificationGraph.Nodes}
+	combined, err := CompileVerificationGraph(*trial.VerificationGraph)
+	if err != nil || !combined.Graph.MergeCandidate || combined.PlanDigest == p.PlanDigest || PipelineDraftSpecDigest(trial) == PipelineDraftSpecDigest(parallel) {
+		t.Fatal("trial input must change immutable identity", err)
+	}
+
 	if len(plans) != 3 || len(drafts) != 3 || !plans[p.PlanDigest] || !drafts[PipelineDraftSpecDigest(parallel)] || drafts[PipelineDraftSpecDigest(validDraftSpec())] {
 		t.Fatal("node order changed the digest or a dependency did not")
 	}

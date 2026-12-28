@@ -327,6 +327,9 @@ it("rejects unverified build evidence, mismatched attempts and premature publica
     fetch.mockResolvedValueOnce(Response.json(result));
     await expect(client.timeline("orders", "sales", new AbortController().signal)).rejects.toThrow("INVALID_DELIVERY_TIMELINE");
   };
+  for (const trialDigest of ["invalid", buildResult.binaryDigest]) {
+    await reject({ ...builtTimeline, deliveries: [{ ...builtDelivery, candidate: { ...builtDelivery.candidate, trialDigest } }] });
+  }
   for (const build of [null, undefined, { ...buildResult, extra: digest },
     ...Object.keys(buildResult).map((key) => ({ ...buildResult, [key]: "sha256:" + "X".repeat(64) }))]) {
     await reject({ ...builtTimeline, deliveries: [{ ...builtDelivery, build }] });
@@ -3618,10 +3621,10 @@ it("rejects previews whose project, ordering, tasks or toolchain differ from the
   expect(f).toHaveBeenCalledTimes(9);
 });
 
-async function editSourceGraph(...replies: Response[]) {
+async function openSourceGraph(initial: ReturnType<typeof sourcePipeline>, plan: ReturnType<typeof sourcePlan>, ...replies: Response[]) {
   const f = await openByIdPrompt([Response.json(projectRecord()),
     page([{ id: "dispatch", name: "Dispatch", projectId: "sales" }]), catalogPage(),
-    Response.json(sourcePipeline(3)), Response.json(sourcePlan()), ...replies]);
+    Response.json(initial), Response.json(plan), ...replies]);
   enterProject("sales");
   await screen.findByRole("option", { name: "sales-service · sales" });
   fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!);
@@ -3632,6 +3635,30 @@ async function editSourceGraph(...replies: Response[]) {
   fireEvent.change(document.querySelector('[name="graph-pipeline"]')!, { target: { value: "dispatch" } });
   await waitFor(() => expect(document.querySelector('[data-graph-version="3"]')).toBeTruthy());
   expect(projectAction("save-graph").disabled).toBe(true);
+  return f;
+}
+
+it("requires preview of the exact trial input and rejects a head-only readback with unchanged dependencies", async () => {
+  const trial = { ...sourceGraph(), mergeCandidate: true };
+  const readback = sourcePipeline(4, true);
+  readback.draft.contentDigest = digest;
+  const stored = { ...readback, draft: { ...readback.draft, spec: { ...readback.draft.spec, verificationGraph: trial } } };
+  const f = await openSourceGraph(sourcePipeline(3, true), { ...sourcePlan(), graph: trial }, Response.json(stored), Response.json(readback));
+  fireEvent.click(document.querySelector('input[name="merge-candidate"]')!);
+  expect(projectAction("activate-graph").disabled).toBe(true);
+  expect(projectAction("save-graph").disabled).toBe(true);
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(document.querySelector("[data-graph-source=TRIAL]")).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[5]![1].body)).toEqual(trial);
+  fireEvent.click(projectAction("save-graph"));
+  fireEvent.click(document.querySelector('[data-confirm="save-graph"]')!);
+  await waitFor(() => expect(document.querySelector("[data-graph-error]")).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[6]![1].body).draft.verificationGraph).toEqual(trial);
+  expect(document.querySelector("[data-graph-saved]")).toBeNull();
+});
+
+async function editSourceGraph(...replies: Response[]) {
+  const f = await openSourceGraph(sourcePipeline(3), sourcePlan(), ...replies);
   fireEvent.click(projectAction("preview-graph"));
   await waitFor(() => expect(projectAction("save-graph").disabled).toBe(false));
   fireEvent.click(projectAction("save-graph"));

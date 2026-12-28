@@ -5,6 +5,7 @@ matrix_go_library(
     name = "sourcearchive",
     srcs = [
         "codec.go",
+        "merge.go",
         "receipt.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive",

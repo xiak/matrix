@@ -2361,6 +2361,9 @@
             "pattern": "^[a-f0-9]{40}$",
             "type": "string"
           },
+          "mergeTrial": {
+            "$ref": "#/components/schemas/MergeTrial"
+          },
           "mergeable": {
             "type": "boolean"
           },
@@ -2533,6 +2536,10 @@
           "runId": {
             "pattern": "^pipeline-run-[a-f0-9]{48}$",
             "type": "string"
+          },
+          "trialDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
           }
         },
         "required": [
@@ -2671,6 +2678,50 @@
           "sourceDigest",
           "toolchain"
         ],
+        "type": "object"
+      },
+      "MergeTrial": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "archiveDigest": false,
+            "mergeBase": false
+          }
+        },
+        "if": {
+          "properties": {
+            "status": {
+              "const": "PREPARED"
+            }
+          }
+        },
+        "properties": {
+          "archiveDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeBase": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PREPARED",
+              "CONFLICT",
+              "UNAVAILABLE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "then": {
+          "required": [
+            "mergeBase",
+            "archiveDigest"
+          ]
+        },
         "type": "object"
       },
       "NodeObservation": {
@@ -3064,6 +3115,9 @@
           },
           "kind": {
             "const": "PipelineRun"
+          },
+          "mergeTrial": {
+            "$ref": "#/components/schemas/MergeTrial"
           },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
@@ -9565,6 +9619,9 @@
       "VerificationGraph": {
         "additionalProperties": false,
         "properties": {
+          "mergeCandidate": {
+            "type": "boolean"
+          },
           "nodes": {
             "allOf": [
               {

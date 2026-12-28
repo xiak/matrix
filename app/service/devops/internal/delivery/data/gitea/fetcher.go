@@ -155,7 +155,11 @@ func (fetcher *Fetcher) Fetch(
 		gitconfig.RefSpec("+" + baseSource.String() + ":" + localBaseReference.String()),
 		gitconfig.RefSpec("+" + headSource.String() + ":" + localHeadReference.String()),
 	}
-	repository, err := fetchReferences(ctx, providerClient, command.Connection.Spec.EndpointOrigin, repositoryURL, repositoryPath, credential.Current, refspecs)
+	depth := 1
+	if command.MergeCandidate() {
+		depth = 64
+	}
+	repository, err := fetchReferences(ctx, providerClient, command.Connection.Spec.EndpointOrigin, repositoryURL, repositoryPath, credential.Current, refspecs, depth)
 	if err != nil {
 		return sourceacquisition.ArchiveContent{}, err
 	}
@@ -172,6 +176,9 @@ func (fetcher *Fetcher) Fetch(
 	base, err := repository.CommitObject(expectedBase)
 	if err != nil || base.Hash != expectedBase {
 		return sourceacquisition.ArchiveContent{}, sourceacquisition.ErrSourceUnavailable
+	}
+	if command.MergeCandidate() {
+		return archiveCandidate(ctx, repository, base, head, destination)
 	}
 	return archiveCommit(ctx, repository, head, destination)
 }
@@ -274,7 +281,8 @@ func collectSourceFiles(
 			state.expandedBytes += blob.Size
 			fileBlob := blob
 			state.files = append(state.files, sourcearchive.File{
-				Path: filePath, Executable: entry.Mode == filemode.Executable, Size: blob.Size,
+				BlobID: entry.Hash.String(),
+				Path:   filePath, Executable: entry.Mode == filemode.Executable, Size: blob.Size,
 				Open: fileBlob.Reader,
 			})
 		default:
@@ -405,7 +413,7 @@ func (reader *boundedReadCloser) Read(buffer []byte) (int, error) {
 func (reader *boundedReadCloser) Close() error {
 	return reader.source.Close()
 }
-func fetchReferences(ctx context.Context, providerClient *http.Client, origin, repositoryURL, repositoryPath string, token []byte, refspecs []gitconfig.RefSpec) (*git.Repository, error) {
+func fetchReferences(ctx context.Context, providerClient *http.Client, origin, repositoryURL, repositoryPath string, token []byte, refspecs []gitconfig.RefSpec, depth int) (*git.Repository, error) {
 	authentication := &githttp.BasicAuth{
 		Username: gitAuthenticationUsername,
 		Password: string(token),
@@ -436,7 +444,7 @@ func fetchReferences(ctx context.Context, providerClient *http.Client, origin, r
 	}
 	err = fetchWithHTTPSClient(&closedClient, func() error {
 		return remote.FetchContext(ctx, &git.FetchOptions{
-			RefSpecs: refspecs, Depth: 1, Auth: authentication,
+			RefSpecs: refspecs, Depth: depth, Auth: authentication,
 			Tags: git.NoTags, Force: true,
 		})
 	})

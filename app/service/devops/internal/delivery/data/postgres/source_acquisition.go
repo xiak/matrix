@@ -194,7 +194,7 @@ func (repository *SourceAcquisitionRepository) Complete(
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
-	_, runDocument, auditDocument, reason, err := prepareRunTransition(
+	updated, runDocument, auditDocument, reason, err := prepareRunTransition(
 		ctx,
 		tx,
 		completion.Command.Lease,
@@ -203,6 +203,13 @@ func (repository *SourceAcquisitionRepository) Complete(
 	)
 	if err != nil {
 		return devopsv1.PipelineRun{}, err
+	}
+	if trial := completion.Trial(); trial != nil {
+		updated.MergeTrial = trial
+		runDocument, err = json.Marshal(updated)
+		if err != nil {
+			return devopsv1.PipelineRun{}, err
+		}
 	}
 	var receiptDocument any
 	if completion.Receipt != nil {
@@ -232,7 +239,7 @@ func (repository *SourceAcquisitionRepository) Complete(
 	if err != nil {
 		return devopsv1.PipelineRun{}, mapRunLifecycleError("complete source fetch task", err)
 	}
-	updated, err := decodePipelineRun(storedDocument)
+	updated, err = decodePipelineRun(storedDocument)
 	if err != nil {
 		return devopsv1.PipelineRun{}, err
 	}

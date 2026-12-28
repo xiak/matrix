@@ -175,6 +175,12 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 		}
 		return receipt
 	}
+	headOnly := resume(nil, at, "READY")
+	inputs[0].Trial = devops.MergeTrial{Status: "PREPARED", MergeBase: inputs[0].Base, ArchiveDigest: ContentDigest([]byte("combined"))}
+	combined := resume(nil, at, "READY")
+	if combined.Admission.Basis == headOnly.Admission.Basis || combined.Items[0].Trial == nil || !combined.Items[0].Trial.Equal(&inputs[0].Trial) || headOnly.Resume(r, inputs, nil) == nil {
+		t.Fatal("trial evidence not bound to application")
+	}
 	first := decide(resume(nil, at, "READY"), "SUBMIT", "coordinator", 0, nil)
 	blocked := resume(&first, at, "WAITING_EXTERNAL")
 	decide(blocked, "APPROVE", "reviewer", 1, ErrRequirementConflict)
