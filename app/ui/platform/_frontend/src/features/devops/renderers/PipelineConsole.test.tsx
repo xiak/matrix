@@ -3051,6 +3051,229 @@ function delayedDirectory() {
   return { promise, resolve };
 }
 
+const defaultPolicy = {
+  scope: { tenantId: "tenant" }, projectId: "sales", version: 0, source: "PLATFORM",
+  digest: "sha256:" + "0".repeat(64), limits: { maxRequirements: 20, maxWindowMinutes: 1440 },
+  platformLimits: { maxRequirements: 20, maxWindowMinutes: 1440 }
+};
+const activePolicy = {
+  ...defaultPolicy, version: 1, source: "PROJECT", digest: "sha256:" + "a".repeat(64),
+  limits: { maxRequirements: 4, maxWindowMinutes: 90 }, reason: "Reduce the review window",
+  activatedAt: "2027-01-26T10:25:03.321Z"
+};
+const restoredPolicy = {
+  ...activePolicy, version: 2, digest: "sha256:" + "b".repeat(64), restoredFrom: 0,
+  limits: defaultPolicy.limits, reason: "Restore the platform limits"
+};
+const policyPath = installedRoutes.devops + "projects/sales/plan-policy";
+const policyField = (name: string) => document.querySelector<HTMLInputElement>('dialog input[name="policy-' + name + '"]')!;
+const policyAction = (name: string) => document.querySelector<HTMLButtonElement>('dialog [data-policy-action="' + name + '"]')!;
+const policyConfirm = () => document.querySelector<HTMLButtonElement>("dialog [data-policy-confirm]")!;
+const changePolicy = (name: string, value: string) => fireEvent.change(policyField(name), { target: { value } });
+const policyReady = (version: number) => waitFor(() => expect(document.querySelector("dialog [data-policy-version]")?.getAttribute("data-policy-version")).toBe(String(version)));
+async function policyWorkspace(responses: (Response | Promise<Response>)[], closed = false) {
+  const http = vi.fn().mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([]));
+  for (const response of responses) http.mockResolvedValueOnce(response);
+  vi.stubGlobal("fetch", http);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" git={false} zot={false}
+    hosting={false} canProvision={false} salesClosed={closed} version="1.0" /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Sales/ });
+  expect(http).toHaveBeenCalledTimes(3);
+  projectAction("plan-policy").focus();
+  fireEvent.click(projectAction("plan-policy"));
+  await waitFor(() => expect(http).toHaveBeenCalledTimes(4));
+  expect(http.mock.calls[3]![0]).toBe(policyPath);
+  return http;
+}
+
+it("reads plan policy on demand without Git, confirms changed limits, then restores v0 by version and verifies both reads", async () => {
+  const http = await policyWorkspace([defaultPolicy, activePolicy, activePolicy, defaultPolicy, restoredPolicy, restoredPolicy]
+    .map(item => Response.json(item)));
+  await policyReady(0);
+  expect(document.querySelector('dialog [data-policy-source="PLATFORM"]')).toBeTruthy();
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  expect(policyAction("HISTORY")).toBeNull();
+  for (const invalid of ["0", "-1", "21", "2e1", "1.2"]) {
+    changePolicy("max-requirements", invalid);
+    expect(policyAction("ACTIVATE").disabled).toBe(true);
+  }
+  changePolicy("max-requirements", "4");
+  changePolicy("window-minutes", "1441");
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  changePolicy("window-minutes", "90");
+  fireEvent.click(policyAction("ACTIVATE"));
+  expect(screen.getByRole("dialog").textContent).toContain("1440 → 90");
+  expect(document.activeElement).toBe(policyField("reason"));
+  expect(policyConfirm().disabled).toBe(true);
+  for (const text of [" reason", "reason ", "a\tb", "𠮷".repeat(241)]) {
+    changePolicy("reason", text);
+    expect(policyConfirm().disabled).toBe(true);
+  }
+  changePolicy("reason", activePolicy.reason);
+  expect(http).toHaveBeenCalledTimes(4);
+  fireEvent.click(policyConfirm());
+  await policyReady(1);
+  expect(JSON.parse(http.mock.calls[4]![1].body)).toEqual({
+    action: "ACTIVATE", expectedVersion: 0, expectedDigest: defaultPolicy.digest, reason: activePolicy.reason, limits: activePolicy.limits
+  });
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  for (const invalid of ["1", "2", "-1"]) {
+    changePolicy("history-version", invalid);
+    expect(policyAction("HISTORY").disabled).toBe(true);
+  }
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await policyReady(0);
+  expect(policyField("window-minutes")).toBeNull();
+  expect(policyAction("CURRENT")).toBeTruthy();
+  fireEvent.click(policyAction("RESTORE"));
+  changePolicy("reason", restoredPolicy.reason);
+  fireEvent.click(policyConfirm());
+  await policyReady(2);
+  expect(screen.getByText(/恢复自 v0|Restored from v0/)).toBeTruthy();
+  expect(JSON.parse(http.mock.calls[7]![1].body)).toEqual({
+    action: "RESTORE", expectedVersion: 1, expectedDigest: activePolicy.digest, reason: restoredPolicy.reason, restoreVersion: 0
+  });
+  expect(http.mock.calls.slice(3).map(([url, init]) => [url, init.method])).toEqual([
+    [policyPath, "GET"], [policyPath, "POST"], [policyPath, "GET"], [policyPath + "?version=0", "GET"],
+    [policyPath, "POST"], [policyPath, "GET"]
+  ]);
+  const keys = http.mock.calls.slice(3).map(([, init]) => init.headers["Idempotency-Key"]).filter(Boolean);
+  expect(keys).toHaveLength(2);
+  expect(new Set(keys).size).toBe(2);
+  for (const [, init] of http.mock.calls.slice(3)) expect(init.headers.Authorization).toBe("Bearer browser");
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(document.activeElement).toBe(projectAction("plan-policy"));
+});
+
+function confirmPlanPolicy() {
+  changePolicy("max-requirements", "4");
+  changePolicy("window-minutes", "90");
+  fireEvent.click(policyAction("ACTIVATE"));
+  changePolicy("reason", activePolicy.reason);
+  fireEvent.click(policyConfirm());
+}
+
+it("re-reads a conflicting plan policy even when only the digest changed and requires a new confirmation", async () => {
+  const fresh = { ...defaultPolicy, digest: "sha256:" + "f".repeat(64) };
+  const http = await policyWorkspace([Response.json(defaultPolicy), Response.json({}, { status: 409 }),
+    Response.json(fresh), Response.json(activePolicy), Response.json(activePolicy)]);
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/策略已变更|The policy changed/);
+  expect(policyConfirm()).toBeNull();
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  expect(http).toHaveBeenCalledTimes(6);
+  confirmPlanPolicy();
+  await policyReady(1);
+  expect(JSON.parse(http.mock.calls[6]![1].body).expectedDigest).toBe(fresh.digest);
+  expect(http.mock.calls[6]![1].headers["Idempotency-Key"]).not.toBe(http.mock.calls[4]![1].headers["Idempotency-Key"]);
+});
+
+it("does not restore equal plan policy limits", async () => {
+  await policyWorkspace([Response.json(restoredPolicy), Response.json(defaultPolicy), Response.json(restoredPolicy)]);
+  await policyReady(2);
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await policyReady(0);
+  expect(policyAction("RESTORE").disabled).toBe(true);
+  fireEvent.click(policyAction("CURRENT"));
+  await policyReady(2);
+});
+
+it("is read-only for current and past plan policy limits while sales are closed", async () => {
+  const http = await policyWorkspace([Response.json(activePolicy), Response.json(defaultPolicy)], true);
+  await policyReady(1);
+  expect(policyAction("ACTIVATE")).toBeNull();
+  expect(policyField("window-minutes")).toBeNull();
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await policyReady(0);
+  expect(policyAction("RESTORE")).toBeNull();
+  expect(http.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "GET", "GET", "GET", "GET"]);
+});
+
+it("returns focus on cancel and drops late plan policy history when the dialog closes", async () => {
+  const slow = delayedDirectory();
+  const http = await policyWorkspace([Response.json(activePolicy), slow.promise, Response.json({ ...defaultPolicy, projectId: "tools" })]);
+  await policyReady(1);
+  changePolicy("max-requirements", "7");
+  fireEvent.click(policyAction("ACTIVATE"));
+  changePolicy("reason", "Only a draft");
+  const cancel = () => fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  cancel();
+  expect(document.activeElement).toBe(policyAction("ACTIVATE"));
+  expect(policyField("max-requirements").value).toBe("7");
+  expect(http).toHaveBeenCalledTimes(4);
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await waitFor(() => expect(http).toHaveBeenCalledTimes(5));
+  expect(screen.queryByText(activePolicy.reason)).toBeNull();
+  cancel();
+  expect(http.mock.calls[4]![1].signal.aborted).toBe(true);
+  fireEvent.change(document.querySelector('select[name="project"]')!, { target: { value: "tools" } });
+  fireEvent.click(projectAction("plan-policy"));
+  await policyReady(0);
+  expect(http.mock.calls[5]![0]).toBe(installedRoutes.devops + "projects/tools/plan-policy");
+  await act(async () => slow.resolve(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(policyField("max-requirements").value).toBe("20");
+  expect(screen.getByRole("dialog").textContent).not.toContain("sales");
+});
+
+it.each([401, 403, 404])("clears plan policy evidence on history access failure %s", async code => {
+  await policyWorkspace([Response.json(activePolicy), Response.json({}, { status: code })]);
+  await policyReady(1);
+  expect(screen.getByText(activePolicy.reason)).toBeTruthy();
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await waitFor(() => expect(code === 401 ? expire.mock.calls.length : document.querySelector("dialog [role=alert]")).toBeTruthy());
+  expect(document.querySelector("[data-policy-version]")).toBeNull();
+  expect(screen.queryByText(activePolicy.reason)).toBeNull();
+  expect(policyAction("ACTIVATE")).toBeNull();
+  expect(policyAction("RESTORE")).toBeNull();
+  if (code === 401) {
+    expect(expire).toHaveBeenCalledWith("browser");
+    expect(projectAction("requirements")).toBeNull();
+  }
+});
+
+it("rejects unrelated or malformed plan policy evidence and a mismatched write readback", async () => {
+  const invalid = [{ ...activePolicy, scope: { tenantId: "other" } }, { ...activePolicy, projectId: "tools" },
+    { ...activePolicy, limits: { ...activePolicy.limits, maxWindowMinutes: 1441 } },
+    { ...activePolicy, platformLimits: activePolicy.limits }, { ...activePolicy, restoredFrom: 0 },
+    { ...defaultPolicy, reason: "stale" }, { ...activePolicy, activatedAt: "2027-02-29T01:00:00Z" },
+    { ...activePolicy, digest: "sha256:deadbeef" }];
+  const http = await policyWorkspace([...invalid, defaultPolicy, activePolicy, { ...activePolicy, digest: defaultPolicy.digest }]
+    .map(row => Response.json(row)));
+  for (let index = 0; index < invalid.length; index++) {
+    await waitFor(() => expect(document.querySelector("dialog [role=alert]")).toBeTruthy());
+    expect(document.querySelector("[data-policy-version]")).toBeNull();
+    fireEvent.click(policyAction("REFRESH"));
+  }
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/已收到保存回执|Save acknowledged/);
+  expect(document.querySelector("[data-policy-version]")).toBeNull();
+  expect(http.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("requires manual refresh on lost plan policy receipt, reuses the intent key and clears controls on write denial", async () => {
+  const http = await policyWorkspace([Response.json(defaultPolicy), Response.json({}, { status: 503 }),
+    Response.json(defaultPolicy), Response.json({}, { status: 403 })]);
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/提交结果未知|The result is unknown/);
+  expect(http).toHaveBeenCalledTimes(5);
+  fireEvent.click(policyAction("REFRESH"));
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/当前身份无权执行此操作|You lack permission/);
+  expect(http.mock.calls[6]![1].headers["Idempotency-Key"]).toBe(http.mock.calls[4]![1].headers["Idempotency-Key"]);
+  expect(policyConfirm()).toBeNull();
+  expect(document.querySelector("[data-policy-version]")).toBeNull();
+});
+
 it("keeps a focused plan draft while both optional reads settle, then retries only the denied connection", async () => {
   const git = delayedDirectory(), pipelines = delayedDirectory();
   let reads = 0;

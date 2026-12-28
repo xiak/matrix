@@ -358,7 +358,7 @@
     order: 3;
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: .375rem;
   }
   .projectActions button { padding-inline: .25rem; min-height: 2.5rem; line-height: 1.25; text-wrap: balance; }
@@ -369,7 +369,6 @@
 }
 @container (max-width: 32rem) {
   .projectActions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .projectActions [data-action=software-releases] { grid-column: 1 / -1; }
 }
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }

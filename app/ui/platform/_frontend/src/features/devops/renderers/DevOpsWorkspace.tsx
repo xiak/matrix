@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, Tag, Workflow } from "lucide-react";
+import { Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -18,6 +18,7 @@ const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
+const PlanPolicyDialog = lazy(() => import("./PlanPolicy"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
@@ -61,6 +62,8 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const requirements = useTranslations("Requirements");
+  const policy = useTranslations("PlanPolicy");
+  const [policyProject, showPolicy] = useState<string>();
   const releases = useTranslations("SoftwareReleases");
   const [distribution, setDistribution] = useState<{ project: string; source?: ReleaseSource }>();
   const [picked, remember] = useState<{ project: string; pipelineId: string }>();
@@ -97,6 +100,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     remember(undefined);
     setDistribution(undefined);
     setPlanning(undefined);
+    showPolicy(undefined);
     setReleasePage(undefined);
     setAdding(false);
     setName("");
@@ -314,8 +318,16 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         <Button ref={reviewTrigger} data-action="project-review" size="small" variant="secondary"
           disabled={locked} onClick={() => setReleasePage("review")}>
           <ClipboardCheck aria-hidden />{composer("review.title")}</Button>
+        <Button data-action="plan-policy" size="small" variant="secondary" aria-haspopup="dialog"
+          disabled={locked} onClick={() => showPolicy(project)}>
+          <SlidersHorizontal aria-hidden />{policy("title")}</Button>
       </div>}
     </div>}
+    {selected && policyProject === selected.id && view !== "environments" && <Suspense fallback={<Card.Loading label={policy("loading")} />}>
+      <PlanPolicyDialog key={selected.id} project={selected} routes={routes} tenant={tenant} credential={credential}
+        salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
+        onClose={() => showPolicy(undefined)} />
+    </Suspense>}
     {!active && resources}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
