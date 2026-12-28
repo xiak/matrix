@@ -2033,7 +2033,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	}
 	assertRunLifecyclePersistenceAndFencing(
 		t, ctx, admin, pool, workerPool, checkReporterPool, sourceFetcher, buildRepository,
-		checkRepository, runController,
+		checkRepository, runController, ledger,
 	)
 	assertTerminalAuditFacts(t, ctx, admin)
 	assertCancellationAuditFacts(t, ctx, admin)
@@ -2134,6 +2134,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			resumed := readCheckTiming(t, ctx, ledger, result)
+			assertVerificationResult(t, resumed, "CANCELLED", "CANCELLED", "NOT_RUN")
 			if resumed.Coverage != "PARTIAL" || len(resumed.Tasks) != 2 || !resumed.Tasks[1].Reclaimed ||
 				resumed.TaskUs != nil || resumed.GapUs != nil || resumed.ElapsedUs == nil ||
 				!reflect.DeepEqual(readCheckTiming(t, ctx, ledger, cancelledQueued.Value), cancelledTiming) {
@@ -2338,6 +2339,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		during := time.Now()
 		measured := readCheckTiming(t, ctx, ledger, r)
+		assertVerificationResult(t, measured, "PASSED", "PASSED", "PASSED")
 		if measured.Coverage != "PARTIAL" || len(measured.Tasks) != 3 || measured.TaskUs != nil || measured.GapUs != nil ||
 			measured.ElapsedUs == nil || *measured.ElapsedUs != r.Status.CompletedAt.Sub(r.CreatedAt).Microseconds() ||
 			measured.FirstClaimUs == nil || *measured.FirstClaimUs != measured.Tasks[0].StartedAt.Sub(r.CreatedAt).Microseconds() {
@@ -2628,6 +2630,25 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 	})
+}
+
+func assertVerificationResult(t *testing.T, timing domain.CheckTiming, outcome, test, vet string) {
+	t.Helper()
+	found := false
+	for _, task := range timing.Tasks {
+		v := task.Verification
+		if v == nil {
+			continue
+		}
+		if found || task.Stage != devopsv1.PipelineRunStageVerify || task.CompletedAt == nil ||
+			v.Conclusion != outcome || len(v.Steps) != 2 || v.Steps[0].Conclusion != test || v.Steps[1].Conclusion != vet {
+			t.Fatalf("wrong or duplicate verification outcome %+v", task)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("missing settled verification outcome", timing.RunID)
+	}
 }
 
 func readCheckTiming(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) domain.CheckTiming {
@@ -3660,6 +3681,7 @@ func assertRunLifecyclePersistenceAndFencing(
 	buildRepository *devopspostgres.BuildExecutionRepository,
 	checkRepository *devopspostgres.CheckReportingRepository,
 	runController *runcontrol.Service,
+	ledger mainline.Ledger,
 ) {
 	t.Helper()
 	if command, found, err := checkRepository.Claim(
@@ -3830,6 +3852,7 @@ func assertRunLifecyclePersistenceAndFencing(
 	}); err != nil {
 		t.Fatalf("advance reconciliation run to report: %v", err)
 	}
+	assertVerificationResult(t, readCheckTiming(t, ctx, ledger, fetch.Run), "FAILED", "PASSED", "FAILED")
 	report = claimExpectedCheckReport(
 		t, ctx, checkRepository, fetch.Run.ID, runlifecycle.ClaimExecute,
 	)

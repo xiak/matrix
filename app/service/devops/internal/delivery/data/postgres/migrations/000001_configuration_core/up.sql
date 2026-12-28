@@ -5704,9 +5704,23 @@ AS $function$
             'stage', t.stage, 'attempt', t.attempt,
             'startedAt', to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
             'completedAt', to_char(t.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-            'reclaimed', t.fencing_token > 1
+            'reclaimed', t.fencing_token > 1,
+            'verification', CASE WHEN b.command_id IS NOT NULL THEN jsonb_build_object(
+                'conclusion', b.conclusion,
+                'steps', (SELECT jsonb_agg(jsonb_build_object(
+                    'ordinal', step.value->'ordinal', 'kind', step.value->'kind',
+                    'conclusion', step.value->'conclusion'
+                ) ORDER BY step.pos)
+                  FROM jsonb_array_elements(b.document->'steps') WITH ORDINALITY step(value, pos))
+            ) END
         ) ORDER BY t.created_at, t.stage, t.attempt)
           FROM delivery.pipeline_run_tasks t
+          LEFT JOIN delivery.build_receipts b
+            ON t.stage = 'VERIFY' AND t.status = 'COMPLETED'
+           AND b.tenant_id = t.tenant_id AND b.run_id = t.run_id
+           AND b.input_digest = t.input_digest AND b.command_id = t.command_id
+           AND b.pipeline_revision_id = r.pipeline_revision_id
+           AND b.pipeline_revision_digest = r.pipeline_revision_digest
          WHERE t.tenant_id = r.tenant_id AND t.run_id = r.id AND t.input_digest = r.input_digest
     ), '[]'::jsonb)
       FROM delivery.pipeline_runs r

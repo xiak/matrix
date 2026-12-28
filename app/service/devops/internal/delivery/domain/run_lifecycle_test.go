@@ -24,7 +24,39 @@ func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 		return result
 	}
 	fetch, verify, retry, report := task("FETCH", 1, 2, 4), task("VERIFY", 1, 5, 10), task("VERIFY", 2, 13, 20), task("REPORT", 1, 23, 31)
+	receipt := func(conclusion, first, second string) *CheckVerification {
+		pair := devopsv1.FixedVerificationSteps()
+		return &CheckVerification{Conclusion: conclusion, Steps: []CheckStep{{pair[0], first}, {pair[1], second}}}
+	}
+	for _, item := range [][3]string{
+		{"PASSED", "PASSED", "PASSED"}, {"FAILED", "FAILED", "NOT_RUN"}, {"FAILED", "PASSED", "FAILED"},
+		{"CANCELLED", "CANCELLED", "NOT_RUN"}, {"CANCELLED", "PASSED", "CANCELLED"},
+	} {
+		if !receipt(item[0], item[1], item[2]).valid() {
+			t.Fatal("rejected a valid fixed-profile conclusion", item)
+		}
+	}
+	passed := receipt("PASSED", "PASSED", "PASSED")
+	retry.Verification = passed
 	complete := []CheckTaskWindow{fetch, verify, retry, report}
+	if got, err := MeasureCheck(run, complete); err != nil || len(got.Tasks) != 4 ||
+		got.Tasks[1].Verification != nil || got.Tasks[2].Verification == nil || got.Tasks[2].Verification.Steps[1].Conclusion != "PASSED" {
+		t.Fatal("verification receipt attached to the wrong attempt")
+	}
+	wrong := receipt("PASSED", "PASSED", "PASSED")
+	wrong.Steps[1].Kind = devopsv1.VerificationStepGoTest
+	wrongOrdinal := receipt("PASSED", "PASSED", "PASSED")
+	wrongOrdinal.Steps[1].Ordinal = 1
+	for _, v := range []*CheckVerification{wrong, wrongOrdinal, {}, receipt("PASSED", "PASSED", "FAILED"),
+		receipt("FAILED", "FAILED", "PASSED"), receipt("CANCELLED", "CANCELLED", "FAILED"), receipt("UNKNOWN", "PASSED", "PASSED")} {
+		if v.valid() {
+			t.Fatalf("accepted inconsistent step evidence %+v", v)
+		}
+	}
+	withReceipt := func(w CheckTaskWindow, v *CheckVerification) CheckTaskWindow {
+		w.Verification = v
+		return w
+	}
 	out, err := MeasureCheck(run, complete)
 	if err != nil || out.Coverage != "COMPLETE" || len(out.Tasks) != 4 ||
 		*out.FirstClaimUs != 2 || *out.TaskUs != 22 || *out.GapUs != 7 || *out.ElapsedUs != 31 ||
@@ -62,16 +94,21 @@ func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 		t.Fatalf("pending command received a synthetic duration: %+v %v", pending, err)
 	}
 	for name, rows := range map[string][]CheckTaskWindow{
-		"duplicate":         {fetch, verify, task("VERIFY", 1, 13, 20), report},
-		"overlap":           {fetch, task("VERIFY", 1, 3, 10)},
-		"stage regression":  {verify, task("FETCH", 1, 11, 12)},
-		"clock regression":  {task("FETCH", 1, 2, 1)},
-		"before admission":  {task("FETCH", 1, -1, 3)},
-		"late completion":   {fetch, verify, task("REPORT", 1, 21, 32)},
-		"unknown stage":     {task("PUBLISH", 1, 2, 4)},
-		"invalid attempt":   {task("FETCH", 101, 2, 4)},
-		"two open commands": {task("FETCH", 1, 2, 0), task("VERIFY", 1, 5, 0)},
-		"sub-microsecond":   {{Stage: "FETCH", Attempt: 1, StartedAt: at(2).Add(time.Nanosecond)}},
+		"receipt on fetch":                   {withReceipt(fetch, passed)},
+		"receipt before completion":          {fetch, withReceipt(task("VERIFY", 1, 5, 0), passed)},
+		"superseded receipt":                 {fetch, withReceipt(verify, passed), retry, report},
+		"failed steps in a successful check": {fetch, withReceipt(verify, receipt("FAILED", "FAILED", "NOT_RUN")), report},
+		"invalid steps":                      {fetch, withReceipt(verify, wrong), report},
+		"duplicate":                          {fetch, verify, task("VERIFY", 1, 13, 20), report},
+		"overlap":                            {fetch, task("VERIFY", 1, 3, 10)},
+		"stage regression":                   {verify, task("FETCH", 1, 11, 12)},
+		"clock regression":                   {task("FETCH", 1, 2, 1)},
+		"before admission":                   {task("FETCH", 1, -1, 3)},
+		"late completion":                    {fetch, verify, task("REPORT", 1, 21, 32)},
+		"unknown stage":                      {task("PUBLISH", 1, 2, 4)},
+		"invalid attempt":                    {task("FETCH", 101, 2, 4)},
+		"two open commands":                  {task("FETCH", 1, 2, 0), task("VERIFY", 1, 5, 0)},
+		"sub-microsecond":                    {{Stage: "FETCH", Attempt: 1, StartedAt: at(2).Add(time.Nanosecond)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, err := MeasureCheck(run, rows); err == nil || got.RunID != "" || len(got.Tasks) != 0 {

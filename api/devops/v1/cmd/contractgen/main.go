@@ -1247,12 +1247,31 @@ func deliverySchemas(s object) {
 	s["GoInventory"].(object)["description"] = "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB."
 	micros := object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
 	timestamps := object{"completedAt": []string{"elapsedUs"}, "elapsedUs": []string{"completedAt"}}
+	// The public projection deliberately omits the executor, signature, logs,
+	// and command. Describe only combinations accepted by the fixed profile.
+	receiptOptions := []any{}
+	for _, outcome := range []string{"PASSED", "FAILED", "CANCELLED"} {
+		for _, test := range []string{"PASSED", "FAILED", "CANCELLED"} {
+			for _, vet := range []string{"PASSED", "FAILED", "CANCELLED", "NOT_RUN"} {
+				if devopsv1.ValidFixedStepResults(outcome, test, vet) {
+					receiptOptions = append(receiptOptions, object{"conclusion": outcome, "steps": []any{
+						object{"ordinal": 1, "kind": devopsv1.VerificationStepGoTest, "conclusion": test},
+						object{"ordinal": 2, "kind": devopsv1.VerificationStepGoVet, "conclusion": vet},
+					}})
+				}
+			}
+		}
+	}
+	s["CheckVerification"] = object{"type": "object", "enum": receiptOptions,
+		"description": "Recorded verification outcomes for this completed command. NOT_RUN requires an explicit receipt. No per-step duration is inferred."}
 	closed("CheckTaskTiming", object{
 		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
-		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b,
-	}, "completedAt", "elapsedUs")
+		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b, "verification": ref("CheckVerification"),
+	}, "completedAt", "elapsedUs", "verification")
 	taskTiming := s["CheckTaskTiming"].(object)
 	taskTiming["dependentRequired"] = timestamps
+	taskTiming["if"] = object{"required": []string{"verification"}}
+	taskTiming["then"] = object{"properties": object{"stage": object{"const": "VERIFY"}}, "required": []string{"completedAt"}}
 	taskTiming["description"] = "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay."
 	closed("ChangeTiming", object{
 		"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
