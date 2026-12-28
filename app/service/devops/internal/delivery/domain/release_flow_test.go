@@ -151,7 +151,7 @@ func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
 		t.Fatal("unstable input")
 	}
 	reordered := q
-	reordered.Tasks = []TaskVersion{q.Tasks[1], q.Tasks[0], q.Tasks[2]}
+	reordered.Tasks = []devops.TaskVersion{q.Tasks[1], q.Tasks[0], q.Tasks[2]}
 	if x := check(reordered, policy, rows, "BLOCKED"); x.InputDigest == original.InputDigest || x.Checks[0].ID != "PLAN_WINDOW" {
 		t.Fatal("ignored task order")
 	}
@@ -162,7 +162,7 @@ func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
 	rows[1].PlannedAt = q.ClosesAt.Add(-time.Nanosecond)
 	rows[1].Version++
 	subset := q
-	subset.Tasks = []TaskVersion{{"PLAN_WINDOW", 1}}
+	subset.Tasks = []devops.TaskVersion{{ID: "PLAN_WINDOW", Version: 1}}
 	if x := check(subset, policy, rows, "PASSED"); x.Current("tenant", "shop", rows) || x.Checks[0].FailedIDs == nil || len(x.Checks[0].FailedIDs) != 0 {
 		t.Fatal("subset bypassed release gate")
 	}
@@ -189,7 +189,7 @@ func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
 	if _, err := q.Check("other", "shop", policy, rows); !errors.Is(err, ErrPublicationDenied) {
 		t.Fatal("cross-tenant policy")
 	}
-	for _, bad := range [][]TaskVersion{nil, {{"PLAN_REVIEW", 2}}, {{"GO_TEST", 1}}, {{"PLAN_WINDOW", 1}, {"PLAN_WINDOW", 1}}} {
+	for _, bad := range [][]devops.TaskVersion{nil, {{ID: "PLAN_REVIEW", Version: 2}}, {{ID: "GO_TEST", Version: 1}}, {{ID: "PLAN_WINDOW", Version: 1}, {ID: "PLAN_WINDOW", Version: 1}}} {
 		subset.Tasks = bad
 		if _, err := subset.Check("tenant", "shop", policy, rows); !errors.Is(err, ErrInvalidPlanCheck) {
 			t.Fatal("unregistered selection")

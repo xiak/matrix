@@ -180,7 +180,7 @@ func (c ExecutorCommand) Assign(p ExecutorProfile, pipeline devops.Pipeline, bin
 		source.Metadata.Scope != p.Scope || source.Metadata.ID != p.Binding.SourceConnectionID || source.Spec != p.Source ||
 		binding.Spec != p.Binding || devops.ValidateSourceConnection(source) != nil || devops.ValidateRepositoryBinding(binding) != nil ||
 		pipeline.Draft.Spec.RepositoryBindingID != binding.Metadata.ID ||
-		devops.PipelineRevisionSpecDigest(resolveRevisionSpec(pipeline.Draft.Spec, binding)) != c.Revision {
+		devops.PipelineRevisionSpecDigest(fixedRevisionSpec(binding)) != c.Revision {
 		return Assignment{}, ErrPublicationDenied
 	}
 	target := DeliveryTarget{}

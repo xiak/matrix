@@ -130,6 +130,7 @@ type UpdateRepositoryBindingRequest struct {
 // PipelineDraftSpec contains only choices available to a tenant. It cannot
 // carry commands, images, host paths, credentials, or provider-native data.
 type PipelineDraftSpec struct {
+	VerificationGraph   *VerificationGraph     `json:"verificationGraph,omitempty"`
 	RepositoryBindingID ResourceID             `json:"repositoryBindingId"`
 	TriggerPolicy       TriggerPolicy          `json:"triggerPolicy"`
 	VerificationProfile VerificationProfile    `json:"verificationProfile"`

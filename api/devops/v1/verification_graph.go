@@ -1,0 +1,113 @@
+package devopsv1
+
+import (
+	"errors"
+	"slices"
+)
+
+// TaskVersion identifies one published contract, not an executor grant.
+type TaskVersion struct {
+	ID      string `json:"id"`
+	Version uint64 `json:"version"`
+}
+
+// Each required source check occurs once. Needs names direct predecessors,
+// never shell fragments or references to a different source snapshot.
+type VerificationNode struct {
+	Task  TaskVersion `json:"task"`
+	Needs []string    `json:"needs"`
+}
+
+type VerificationGraph struct {
+	Nodes []VerificationNode `json:"nodes"`
+}
+
+type VerificationPlan struct {
+	Graph                VerificationGraph  `json:"graph"`
+	Waves                [][]string         `json:"waves"`
+	ToolchainImageDigest string             `json:"toolchainImageDigest"`
+	Limits               VerificationLimits `json:"limits"`
+	PlanDigest           string             `json:"planDigest"`
+}
+
+func SourceTaskVersions() []TaskVersion {
+	steps := FixedVerificationSteps()
+	items := make([]TaskVersion, len(steps))
+	for i, step := range steps {
+		items[i] = TaskVersion{ID: string(step.Kind), Version: 1}
+	}
+	return items
+}
+
+// CompileVerificationGraph returns the canonical plan for the offline Go
+// profile. A wave describes dependency readiness assuming all predecessors
+// pass. It neither reserves capacity nor authorizes execution.
+func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error) {
+	required := SourceTaskVersions()
+	if len(graph.Nodes) != len(required) {
+		return VerificationPlan{}, errors.New("all mandatory source tasks must occur exactly once")
+	}
+	nodes := make(map[string]VerificationNode, len(required))
+	for _, n := range graph.Nodes {
+		if !slices.Contains(required, n.Task) {
+			return VerificationPlan{}, errors.New("unknown source task or version")
+		}
+		if _, duplicate := nodes[n.Task.ID]; duplicate {
+			return VerificationPlan{}, errors.New("duplicate source task")
+		}
+		if n.Needs == nil || len(n.Needs) >= len(required) {
+			return VerificationPlan{}, errors.New("expected a bounded list of dependencies")
+		}
+		nodes[n.Task.ID] = n
+	}
+	plan := VerificationPlan{ToolchainImageDigest: Go126OfflineToolchainImageDigest, Limits: FixedVerificationLimits()}
+	for _, task := range required {
+		node := nodes[task.ID]
+		node.Needs = slices.Clone(node.Needs)
+		slices.Sort(node.Needs)
+		for i, id := range node.Needs {
+			if _, ok := nodes[id]; !ok || id == task.ID || (i > 0 && node.Needs[i-1] == id) {
+				return VerificationPlan{}, errors.New("dependency must name a different task once")
+			}
+		}
+		plan.Graph.Nodes = append(plan.Graph.Nodes, node)
+	}
+	for len(nodes) != 0 {
+		var wave []string
+		for _, n := range plan.Graph.Nodes {
+			if _, waiting := nodes[n.Task.ID]; !waiting {
+				continue
+			}
+			blocked := slices.ContainsFunc(n.Needs, func(id string) bool { _, pending := nodes[id]; return pending })
+			if !blocked {
+				wave = append(wave, n.Task.ID)
+			}
+		}
+		if len(wave) == 0 {
+			return VerificationPlan{}, errors.New("verification dependencies form a cycle")
+		}
+		plan.Waves = append(plan.Waves, wave)
+		for _, id := range wave {
+			delete(nodes, id)
+		}
+	}
+	digest := newContractDigest("matrix-devops-verification-plan-v1")
+	writeString(digest, string(VerificationGo126OfflineDAGV1))
+	writeVerificationGraph(digest, plan.Graph)
+	writeString(digest, plan.ToolchainImageDigest)
+	writeVerificationLimits(digest, plan.Limits)
+	plan.PlanDigest = digest.sum()
+	return plan, nil
+}
+
+func writeVerificationGraph(digest *contractDigest, graph VerificationGraph) {
+	writeUint64(digest, uint64(len(graph.Nodes)))
+	for _, n := range graph.Nodes {
+		writeString(digest, n.Task.ID)
+		writeUint64(digest, n.Task.Version)
+		writeUint64(digest, uint64(len(n.Needs)))
+		for _, id := range n.Needs {
+			writeString(digest, id)
+		}
+	}
+}

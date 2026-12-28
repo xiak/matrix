@@ -11,11 +11,6 @@ import (
 
 var ErrInvalidPlanCheck = errors.New("invalid release plan check")
 
-type TaskVersion struct {
-	ID      string `json:"id"`
-	Version uint64 `json:"version"`
-}
-
 const (
 	planReview  = "PLAN_REVIEW"
 	planWindow  = "PLAN_WINDOW"
@@ -24,8 +19,8 @@ const (
 
 // Only registered predicates can be selected. The release gate always runs
 // the complete original rule set, regardless of a viewer's preview choices.
-func PlanTaskVersions() []TaskVersion {
-	return []TaskVersion{{planReview, 1}, {planWindow, 1}, {planChanges, 1}}
+func PlanTaskVersions() []devops.TaskVersion {
+	return []devops.TaskVersion{{ID: planReview, Version: 1}, {ID: planWindow, Version: 1}, {ID: planChanges, Version: 1}}
 }
 
 func (p ReleasePlan) meets(task string, r Requirement) bool {
@@ -42,10 +37,10 @@ func (p ReleasePlan) meets(task string, r Requirement) bool {
 }
 
 type PlanCheckRequest struct {
-	Release  string        `json:"release"`
-	OpensAt  time.Time     `json:"opensAt"`
-	ClosesAt time.Time     `json:"closesAt"`
-	Tasks    []TaskVersion `json:"tasks"`
+	Release  string               `json:"release"`
+	OpensAt  time.Time            `json:"opensAt"`
+	ClosesAt time.Time            `json:"closesAt"`
+	Tasks    []devops.TaskVersion `json:"tasks"`
 }
 
 func (q PlanCheckRequest) Valid() bool {
@@ -63,7 +58,7 @@ func (q PlanCheckRequest) Valid() bool {
 }
 
 type PlanTaskResult struct {
-	TaskVersion
+	devops.TaskVersion
 	Status    string   `json:"status"`
 	FailedIDs []string `json:"failedIds"`
 }
@@ -115,7 +110,7 @@ func (q PlanCheckRequest) Check(tenant devops.TenantID, project devops.ResourceI
 		Schema string
 		Policy string
 		Plan   ReleasePlan
-		Tasks  []TaskVersion
+		Tasks  []devops.TaskVersion
 	}{"release-plan-check/v1", policy.Digest, out.ReleasePlan, q.Tasks})
 	out.InputDigest = ContentDigest(raw)
 	out.Status = "PASSED"

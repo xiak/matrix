@@ -11,7 +11,7 @@ import (
 )
 
 type TaskDefinition struct {
-	domain.TaskVersion
+	devops.TaskVersion
 	Provider        string                     `json:"provider"`
 	Input           string                     `json:"input"`
 	Output          string                     `json:"output"`
@@ -28,20 +28,43 @@ type TaskCatalog struct {
 	Items   []TaskDefinition     `json:"items"`
 }
 
-// OfficialTasks lists the fixed steps that activation actually resolves
-// and the read-only checks selectable today. It does not probe credentials,
-// runner availability or any grant beyond this project's read decision.
-func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCatalog, error) {
+type ProjectVerificationPlan struct {
+	Scope   devops.ResourceScope `json:"scope"`
+	Project devops.ResourceID    `json:"projectId"`
+	devops.VerificationPlan
+}
+
+func authorizeTaskRead(project devops.DevOpsProject, a port.Authorization) error {
 	id := project.Metadata.ID
 	if a.Subject.Kind != devops.SubjectUser || project.Metadata.Scope.TenantID != a.TenantID ||
 		port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, id) != nil ||
 		devops.ValidateDevOpsProject(project) != nil {
-		return TaskCatalog{}, domain.ErrPublicationDenied
+		return domain.ErrPublicationDenied
 	}
+	return nil
+}
+
+// A preview is scoped to the requesting reader. It is never an activation
+// token; writing a draft validates its own input and authorization.
+func PreviewVerification(project devops.DevOpsProject, a port.Authorization, plan devops.VerificationPlan) (ProjectVerificationPlan, error) {
+	if err := authorizeTaskRead(project, a); err != nil {
+		return ProjectVerificationPlan{}, err
+	}
+	return ProjectVerificationPlan{Scope: project.Metadata.Scope, Project: project.Metadata.ID, VerificationPlan: plan}, nil
+}
+
+// OfficialTasks lists the fixed steps that activation actually resolves
+// and the read-only checks selectable today. It does not probe credentials,
+// runner availability or any grant beyond this project's read decision.
+func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCatalog, error) {
+	if err := authorizeTaskRead(project, a); err != nil {
+		return TaskCatalog{}, err
+	}
+	id := project.Metadata.ID
 	out := TaskCatalog{Scope: project.Metadata.Scope, Project: id}
-	for _, step := range devops.FixedVerificationSteps() {
+	for _, task := range devops.SourceTaskVersions() {
 		var output string
-		switch step.Kind {
+		switch devops.VerificationStepKind(task.ID) {
 		case devops.VerificationStepGoTest:
 			output = "TEST_RESULT"
 		case devops.VerificationStepGoVet:
@@ -51,7 +74,7 @@ func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCata
 		}
 		limits := devops.FixedVerificationLimits()
 		out.Items = append(out.Items, TaskDefinition{
-			TaskVersion: domain.TaskVersion{ID: string(step.Kind), Version: 1}, Provider: "MATRIX", Input: "SOURCE_SNAPSHOT",
+			TaskVersion: task, Provider: "MATRIX", Input: "SOURCE_SNAPSHOT",
 			Output: output, Execution: "FIXED_PIPELINE", Network: "NONE", RequiredActions: []iam.Action{iam.ActionDevOpsPipelineActivate},
 			ToolchainDigest: devops.Go126OfflineToolchainImageDigest, Limits: &limits,
 		})

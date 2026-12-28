@@ -124,6 +124,9 @@ func buildDocument() object {
 			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
 			"UpdateRepositoryBindingRequest": openapi31.StructType[devopsv1.UpdateRepositoryBindingRequest](),
+			"VerificationGraph":              openapi31.StructType[devopsv1.VerificationGraph](),
+			"VerificationNode":               openapi31.StructType[devopsv1.VerificationNode](),
+			"TaskVersion":                    openapi31.StructType[devopsv1.TaskVersion](),
 			"PipelineDraftSpec":              openapi31.StructType[devopsv1.PipelineDraftSpec](),
 			"PipelineDraft":                  openapi31.StructType[devopsv1.PipelineDraft](),
 			"PipelineRevisionReference":      openapi31.StructType[devopsv1.PipelineRevisionReference](),
@@ -208,9 +211,10 @@ func buildPaths() object {
 		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
-		"/v1/projects/{projectId}/release-review": object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
-		"/v1/projects/{projectId}/task-catalog":   object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
-		"/v1/projects/{projectId}/plan-check":     object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
+		"/v1/projects/{projectId}/release-review":    object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
+		"/v1/projects/{projectId}/verification-plan": object{"post": deliveryOperation("previewVerificationGraph", "Compile official checks and their dependencies without starting any tasks", "VerificationGraph", "ProjectVerificationPlan")},
+		"/v1/projects/{projectId}/task-catalog":      object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
+		"/v1/projects/{projectId}/plan-check":        object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
 		"/v1/projects/{projectId}/plan-policy": object{
 			"get":  deliveryOperation("getPlanPolicy", "Read release plan limits for an authorized project or a specific revision", "", "PlanPolicyRevision"),
 			"post": deliveryOperation("revisePlanPolicy", "Activate or restore the project's release plan limits", "PlanPolicyCommand", "PlanPolicyRevision"),
@@ -832,13 +836,13 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "TaskCatalog" || output == "PlanCheckResult" || output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+	if output == "TaskCatalog" || output == "ProjectVerificationPlan" || output == "PlanCheckResult" || output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
 	}
-	if output == "TaskCatalog" {
+	if output == "TaskCatalog" || output == "ProjectVerificationPlan" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
 	if output == "PlanPolicyRevision" {
@@ -851,7 +855,10 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
-	if input == "PlanCheckRequest" {
+	if input == "VerificationGraph" {
+		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving requires a separate pipeline draft update. The fixed executor cannot activate graph drafts."
+		op["requestBody"] = openapi31.JSONRequestBody(input)
+	} else if input == "PlanCheckRequest" {
 		op["description"] = "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Only selected checks run, in request order. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
 	} else if input != "" {
@@ -1178,6 +1185,8 @@ func deliverySchemas(s object) {
 		"requiredActions": object{"const": []string{"devops.project.read", "devops.requirement.read"}},
 	})
 	s["OfficialTask"] = object{"oneOf": []any{ref("SourceTask"), ref("PlanTask")}}
+	wave := object{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": ref("VerificationStepKind")}
+	closed("ProjectVerificationPlan", object{"scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
 	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 5, 5)})
 	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. Source tasks run only in the fixed verification profile."
 	closed("PlanTaskVersion", object{"id": planIDs, "version": v1})
@@ -1345,6 +1354,29 @@ func applySemanticOverlays(schemas object) {
 	limits["maxLogBytes"] = object{"const": devopsv1.FixedMaxLogBytes}
 
 	revision := schemas["PipelineRevisionSpec"].(object)["properties"].(object)
+	revision["verificationProfile"] = object{"const": string(devopsv1.VerificationGo126OfflineV1)}
+	draft := schemas["PipelineDraftSpec"].(object)
+	draft["if"] = object{"properties": object{"verificationProfile": object{"const": string(devopsv1.VerificationGo126OfflineDAGV1)}}}
+	draft["then"] = object{"required": []string{"verificationGraph"}}
+	draft["else"] = object{"properties": object{"verificationGraph": false}}
+	task := schemas["TaskVersion"].(object)["properties"].(object)
+	task["id"] = openapi31.Ref("VerificationStepKind")
+	task["version"] = object{"const": 1}
+	node := schemas["VerificationNode"].(object)
+	node["properties"].(object)["needs"] = object{"type": "array", "items": openapi31.Ref("VerificationStepKind"), "maxItems": 1}
+	// Both source checks occur exactly once. With two nodes at least
+	// one root and no self-dependency also rules out every cycle.
+	nodes := schemas["VerificationGraph"].(object)["properties"].(object)["nodes"].(object)
+	nodes["minItems"], nodes["maxItems"] = 2, 2
+	nodes["contains"] = object{"properties": object{"needs": object{"maxItems": 0}}}
+	var once, distinct []any
+	for _, item := range devopsv1.SourceTaskVersions() {
+		same := object{"properties": object{"task": object{"properties": object{"id": object{"const": item.ID}}}}}
+		once = append(once, object{"contains": same})
+		distinct = append(distinct, object{"if": same, "then": object{"properties": object{"needs": object{"items": object{"not": object{"const": item.ID}}}}}})
+	}
+	nodes["allOf"] = once
+	node["allOf"] = distinct
 	revision["executorProfile"] = object{"const": string(devopsv1.ExecutorMatrixNativeIsolatedV1)}
 	revision["toolchainImageDigest"] = object{"const": devopsv1.Go126OfflineToolchainImageDigest}
 	revision["steps"] = object{

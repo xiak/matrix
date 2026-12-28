@@ -2049,7 +2049,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		t.Fatal(err)
 	}
 	observation := domain.CapacityObservation{Capacity: domain.Capacity{Scope: source.Metadata.Scope, Connection: sourceProcessConnectionID, PublicKey: hex.EncodeToString(public),
-		Source: connection.Spec, RegistryPin: domain.ContentDigest(public), Repositories: []devopsv1.RepositoryBindingSpec{source.Spec}}, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+		Source: connection.Spec, RegistryPin: domain.ContentDigest(public), Repositories: []devopsv1.RepositoryBindingSpec{source.Spec}}}
 	policy := domain.PoolPolicy{ID: "checkout-build", Parallelism: 2, Version: 1}
 	owner := user.ID
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
@@ -2062,13 +2062,17 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		api = installation.start(live)
 		path = api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 		delegation = path + "/pool-delegation"
+	}
+	advertise := func() {
+		t.Helper()
 		observation.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+		observation.Signature = hex.EncodeToString(ed25519.Sign(key, observation.SigningBytes()))
+		if err := observation.Verify(time.Now()); err != nil {
+			t.Fatal("invalid pool capacity", err)
+		}
+		call(http.MethodPost, path+"/capacity", operator, observation, 200)
 	}
-	observation.Signature = hex.EncodeToString(ed25519.Sign(key, observation.SigningBytes()))
-	if err := observation.Verify(time.Now()); err != nil {
-		t.Fatal("invalid pool capacity", err)
-	}
-	call(http.MethodPost, path+"/capacity", operator, observation, 200)
+	advertise()
 	call(http.MethodPost, path+"/pool", operator, policy, 200)
 	call(http.MethodGet, delegation, operator, nil, 403)
 	grant("proof-pool-role",
@@ -2161,6 +2165,10 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		var afterLogout func() func(string)
 		if live == nil {
 			afterLogout = verifyRouteDelegation(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, cmd, registration.Target, claim)
+			// This fixture has no heartbeat worker. Sign after IAM setup so
+			// the full 30s lease can expire inside the 45s capacity window.
+			// Both claims must still pass the live checks after logout.
+			advertise()
 		}
 		var signedPath domain.DeliveryRoute
 		var endReadiness func(string)

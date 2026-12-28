@@ -11,21 +11,22 @@ describe("requestJSON", () => {
     vi.stubGlobal("fetch", fetcher);
     try {
       for (const prefix of ["/api/devops/v1/", "/api/platform/devops/v1/"]) {
-        const check = prefix + "projects/shop:checkout/plan-check";
-        clear.mockClear();
-        for (const status of [200, 400, 503]) {
-          fetcher.mockResolvedValueOnce(new Response(null, { status }));
-          await requestPlatform(check, { method: "POST" });
+        for (const check of ["plan-check", "verification-plan"].map(name => prefix + "projects/shop:checkout/" + name)) {
+          clear.mockClear();
+          for (const status of [200, 400, 503]) {
+            fetcher.mockResolvedValueOnce(new Response(null, { status }));
+            await requestPlatform(check, { method: "POST" });
+          }
+          expect(clear).not.toHaveBeenCalled();
+          for (const status of [401, 403]) {
+            fetcher.mockResolvedValueOnce(new Response(null, { status }));
+            await requestPlatform(check, { method: "POST" });
+          }
+          expect(clear).toHaveBeenCalledTimes(2);
+          fetcher.mockResolvedValueOnce(new Response("{}"));
+          await requestPlatform(prefix + "projects/shop:checkout/plan-policy", { method: "POST" });
+          expect(clear).toHaveBeenCalledTimes(3);
         }
-        expect(clear).not.toHaveBeenCalled();
-        for (const status of [401, 403]) {
-          fetcher.mockResolvedValueOnce(new Response(null, { status }));
-          await requestPlatform(check, { method: "POST" });
-        }
-        expect(clear).toHaveBeenCalledTimes(2);
-        fetcher.mockResolvedValueOnce(new Response("{}"));
-        await requestPlatform(prefix + "projects/shop:checkout/plan-policy", { method: "POST" });
-        expect(clear).toHaveBeenCalledTimes(3);
       }
     } finally { stop(); vi.unstubAllGlobals(); }
   });

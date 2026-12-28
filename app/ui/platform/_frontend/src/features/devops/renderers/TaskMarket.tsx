@@ -10,26 +10,37 @@ import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { planTaskIds, taskCatalog, type CatalogTask, type PlanTaskId } from "../repositories/taskCatalog";
 import { useProjectRead } from "./useProjectRead";
+import VerificationGraph from "./VerificationGraph";
 import styles from "./TaskMarket.module.css";
 
 type Props = {
+  pipelines: ResourceChoice[]; salesClosed: boolean;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
   onBack(): void; onExpired(): void;
 };
 const icons = { GO_TEST: FlaskConical, GO_VET: ScanSearch, PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2 };
 const inputs = ["SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
-export default function TaskMarket({ routes, tenant, project, credential, onBack, onExpired }: Props) {
+export default function TaskMarket({ routes, tenant, project, credential, onBack, onExpired, pipelines, salesClosed }: Props) {
   const t = useTranslations("TaskMarket");
   const [filter, setFilter] = useState("ALL");
+  const [view, show] = useState<"market" | "graph" | "returned">("market");
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (view === "returned") trigger.current?.focus();
+  }, [view]);
   const [revision, reload] = useState(0);
   const [selected, select] = useState<CatalogTask["id"]>();
   const read = useCallback((signal: AbortSignal) => taskCatalog(routes, tenant, project.id, credential, signal),
     [routes, tenant, project.id, credential]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
   const detail = result?.data?.find(task => task.id === selected);
+  const source = result?.data?.find(task => task.input === "SOURCE_SNAPSHOT");
+  if (view === "graph" && source) return <VerificationGraph project={project} pipelines={pipelines} salesClosed={salesClosed}
+    toolchain={source.toolchainDigest} context={{ tenant, project: project.id, routes, credential }}
+    onBack={() => show("returned")} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
-    <ContentPage.Heading title={t("title")} scrollKey="task-market" focus
+    <ContentPage.Heading title={t("title")} scrollKey="task-market" focus={view === "market"}
       back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
         onClick: () => { select(undefined); reload(n => n + 1); } }} />
@@ -53,6 +64,8 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
           <div className={styles.line}>
             <h3>{t(input)}</h3>
             <span className={styles.hint}>{t(input === "SOURCE_SNAPSHOT" ? "FIXED_PIPELINE" : "READ_ONLY")}</span>
+            {input === "SOURCE_SNAPSHOT" && <Button ref={trigger} data-action="verification-graph"
+              size="small" variant="secondary" onClick={() => show("graph")}>{t("arrange")}</Button>}
           </div>
           <div className={styles.grid}>
             {result.data.filter(task => task.input === input).map(task => {
@@ -74,7 +87,7 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
   </section>;
 }
 
-type Context = Omit<Props, "onBack">;
+type Context = Omit<Props, "onBack" | "pipelines" | "salesClosed">;
 function TaskDialog({ task, onClose, ...context }: Context & { task: CatalogTask; onClose(): void }) {
   const t = useTranslations("TaskMarket");
   const [checking, setChecking] = useState(false);
