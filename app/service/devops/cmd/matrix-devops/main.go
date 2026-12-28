@@ -20,6 +20,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	iamhttp "github.com/xiak/matrix/app/service/devops/internal/delivery/data/iamhttp"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/paashttp"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -183,6 +184,15 @@ func run(ctx context.Context) error {
 	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
 		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Publisher: publishers, Publications: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
+	ledger.HostingStore = repository
+	if dir := os.Getenv("MATRIX_DEVOPS_HOSTING_OBSERVER_DIRECTORY"); dir != "" {
+		ledger.Installation = os.Getenv("MATRIX_DEVOPS_INSTALLATION_ID")
+		observer, err := paashttp.NewObserver(dir, ledger.Installation)
+		if err != nil {
+			return err
+		}
+		ledger.Hosting = observer
+	}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,

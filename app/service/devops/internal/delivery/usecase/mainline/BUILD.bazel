@@ -14,6 +14,7 @@ matrix_go_library(
         "route_delegation.go",
         "route_build.go",
         "route_heartbeat.go",
+        "route_hosting.go",
         "route_publication.go",
         "pool_observer.go",
         "registration.go",
@@ -44,6 +45,7 @@ go_test(
     deps = [
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
     ],

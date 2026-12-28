@@ -717,6 +717,33 @@ type DeliveryObservation struct {
 	DecisionID         string          `json:"decisionId"`
 }
 
+// DeliveryProbe belongs only to the private authenticated service channel.
+// Correlation identifies the fresh DevOps decision over the exact signed
+// route, candidate, artifact and readiness lease, never an end-user session.
+type DeliveryProbe struct {
+	InstallationID string     `json:"installationId"`
+	TenantID       TenantID   `json:"tenantId"`
+	ProjectID      string     `json:"projectId"`
+	DeploymentID   ResourceID `json:"deploymentId"`
+	BindingID      string     `json:"bindingId"`
+	Correlation    string     `json:"correlationId"`
+	Until          time.Time  `json:"until"`
+}
+
+type DeliveryProof struct {
+	RequestDigest string              `json:"requestDigest"`
+	Observation   DeliveryObservation `json:"observation"`
+	ExpiresAt     time.Time           `json:"expiresAt"`
+}
+
+const DeliveryProbePath = "/v1/internal/deployments:observe-delivery"
+
+// The complete installation ID is part of each identity, including any prefix.
+func DeliveryProbeIdentities(installation string) (client, server string) {
+	base := "spiffe://matrix.xiak.com/installations/" + installation + "/"
+	return base + "devops/hosting-observer", base + "paas/delivery-observer"
+}
+
 // DeploymentReleaseImpact is an authorized view of the current target. The
 // requested revision and the observed revision may differ during convergence.
 type DeploymentReleaseImpact struct {

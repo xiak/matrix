@@ -570,11 +570,69 @@ func (o *observationSource) BindDeploymentObserver(context.Context, port.Deploym
 func (o *observationSource) RevokeDeploymentObserver(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error {
 	return nil
 }
-func (o *observationSource) WithDeploymentObserver(_ context.Context, _ iamv1.WorkloadRoleBinding, _ string, read func(port.Authorization) error) error {
+func (o *observationSource) WithDeploymentObserver(_ context.Context, _ port.DeploymentObserverScope, _ string, read func(port.Authorization) error) error {
 	if err := read(o.auth); err != nil {
 		return err
 	}
 	return o.afterRead
+}
+
+func TestServiceProbeRequiresPinnedUnexpiredConsentAndConfirmedExit(t *testing.T) {
+	d := lifecycleReadyDeployment()
+	now := time.Now().UTC()
+	digest := "sha256:" + strings.Repeat("c", 64)
+	g := DeliveryConsent{Tenant: d.Metadata.Scope.TenantID, Deployment: d.Metadata.ID, BindingID: "wrb-" + strings.Repeat("1", 64), RoleID: "slr-" + strings.Repeat("2", 64),
+		Installation: "matrix", Source: "service-devops", Project: "checkout", Version: d.Metadata.ResourceVersion, Generation: d.Generation, TemplateDigest: digest, KeyDigest: digest, ExpiresAt: now.Add(time.Hour)}
+	q := paasv1.DeliveryProbe{InstallationID: g.Installation, TenantID: g.Tenant, DeploymentID: g.Deployment, BindingID: g.BindingID,
+		ProjectID: g.Project, Correlation: "slot-" + strings.Repeat("d", 64), Until: now.Add(4 * time.Second)}
+	for _, fault := range []string{"", "tenant", "project", "target", "installation", "binding", "source", "deadline", "consent", "role", "unconfirmed", "sales closed"} {
+		t.Run("probe-"+fault, func(t *testing.T) {
+			input := q
+			o := &observationSource{fakeLifecycleRepository: &fakeLifecycleRepository{transaction: &fakeLifecycleTransaction{deployment: d, deploymentFound: true}}, grant: g, auth: lifecycleAuthorization()}
+			o.auth.DecisionID = "observe-target"
+			o.auth.Subject = paasv1.SubjectRef{Type: paasv1.SubjectRole, ID: g.RoleID, RoleSession: &paasv1.RoleSessionReference{SessionID: "one-check", SourceServicePrincipalID: "service-paas"}}
+			switch fault {
+			case "tenant":
+				input.TenantID = "tenant-b"
+			case "project":
+				input.ProjectID = "other"
+			case "target":
+				input.DeploymentID = "other"
+			case "installation":
+				input.InstallationID = "other"
+			case "binding":
+				input.BindingID = "wrb-" + strings.Repeat("b", 64)
+			case "source":
+				o.grant.Source = "service-paas"
+			case "deadline":
+				input.Until = now
+			case "consent":
+				o.grant.ExpiresAt = now
+			case "role":
+				o.auth.Subject.ID = "another"
+			case "unconfirmed":
+				o.afterRead = port.ErrAuthorizationUnavailable
+			}
+			u, err := NewUsecase(o, Config{MaxTransactionAttempts: 1, SalesClosed: fault == "sales closed"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof, err := u.ProbeDelivery(t.Context(), o, g.Installation, input)
+			if fault != "" {
+				if err == nil || proof != (paasv1.DeliveryProof{}) {
+					t.Fatal("returned unverified facts")
+				}
+				return
+			}
+			if err != nil || !q.Accepts(proof, time.Now()) || proof.Observation.RevisionID != d.Spec.ApplicationRevisionID {
+				t.Fatal("unavailable", err)
+			}
+			input.Correlation = "slot-" + strings.Repeat("a", 64)
+			if input.Accepts(proof, now) || q.Accepts(proof, q.Until) {
+				t.Fatal("replayed response")
+			}
+		})
+	}
 }
 
 func TestDeliveryObserverRequiresBothGrantsUntilSessionExit(t *testing.T) {

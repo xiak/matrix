@@ -92,6 +92,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	// Background logins may not grant themselves build or publication rights. Test the installed
 	// verifier against real permission drift in a rollback-only transaction.
 	for _, change := range []string{
+		"GRANT SELECT (proof) ON delivery.hosting_observations TO matrix_devops_worker",
+		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
+		"GRANT UPDATE (hosting_binding) ON delivery.delivery_executors TO matrix_devops_source_fetcher",
+		"REVOKE UPDATE (hosting_target) ON delivery.delivery_executors FROM matrix_devops_api",
+		"REVOKE INSERT ON delivery.hosting_observations FROM matrix_devops_api",
+		"CREATE POLICY accidental_access ON delivery.hosting_observations USING (true)",
+		"ALTER POLICY tenant_isolation ON delivery.hosting_observations WITH CHECK (true)",
 		"GRANT UPDATE (build_claim) ON delivery.delivery_executors TO matrix_devops_worker",
 		"GRANT UPDATE (build_receipt) ON delivery.delivery_executors TO matrix_devops_check_reporter",
 		"REVOKE UPDATE (build_receipt) ON delivery.delivery_executors FROM matrix_devops_api",
@@ -112,7 +119,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		if verifyErr == nil {
-			t.Fatal("accepted invalid build or publication authority", change)
+			t.Fatal("accepted invalid delivery authority", change)
 		}
 	}
 	if err := devopsmigration.Verify(ctx, admin); err != nil {
@@ -673,7 +680,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			stamp := time.Now().UTC().Truncate(time.Microsecond)
 			b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iamv1.AccountID(read.TenantID), RoleID: "ready",
 				Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsDeliveryRoute, ID: id},
-				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 3, ContentDigest: domain.ContentDigest([]byte("consent"))},
+				Template: iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 4, ContentDigest: domain.ContentDigest([]byte("consent"))},
 				Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
 			intent := domain.ContentDigest([]byte("authorize path"))
 			initial, e := repository.RouteStatus(ctx, route)
@@ -701,6 +708,59 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			if after, e := repository.RouteStatus(ctx, route); e != nil || after != active {
 				t.Fatal("foreign denial affected the owner", e)
+			}
+
+			// PaaS has a different authority. The local pairing is just a pointer
+			// to an immutable grant, not permission to substitute a later one.
+			h := b
+			h.RoleID = "hosting-observer"
+			h.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("a", 64))
+			h.Template = iamv1.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 1, ContentDigest: domain.ContentDigest([]byte("hosting"))}
+			target := "wrb-" + strings.Repeat("b", 64)
+			other := "wrb-" + strings.Repeat("c", 64)
+			for range 2 {
+				if e := repository.PairHosting(ctx, route, h, target); e != nil {
+					t.Fatal("bind/replay", e)
+				}
+			}
+			if e := repository.PairHosting(ctx, route, h, other); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("relabelled approval", e)
+			}
+			if e := repository.PairHosting(ctx, foreign, h, target); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("copied consent", e)
+			}
+			if got, e := repository.HostingPair(ctx, foreign, h); e == nil || got != "" {
+				t.Fatal("leaked across accounts", e)
+			}
+			if got, e := repository.HostingPair(ctx, route, h); e != nil || got != target {
+				t.Fatal("lost initial pair", e)
+			}
+			revoked := h
+			revoked.Status, revoked.ResourceVersion, revoked.RevokedAt = iamv1.WorkloadRoleBindingRevoked, 2, &stamp
+			if e := repository.PairHosting(ctx, route, revoked, ""); e != nil {
+				t.Fatal("revoke", e)
+			}
+			if e := repository.PairHosting(ctx, route, h, target); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("resurrected consent", e)
+			}
+			if got, e := repository.HostingPair(ctx, route, h); e != nil || got != "" {
+				t.Fatal("old consent still active", e)
+			}
+			h.ID = "wrb-" + iamv1.WorkloadRoleBindingID(strings.Repeat("d", 64))
+			h.CreatedAt = stamp.Add(time.Microsecond)
+			h.UpdatedAt = h.CreatedAt
+			if e := repository.PairHosting(ctx, route, h, other); e != nil {
+				t.Fatal("separate approval", e)
+			}
+			if e := repository.PairHosting(ctx, route, revoked, ""); e != nil {
+				t.Fatal("late revocation response", e)
+			}
+			if got, e := repository.HostingPair(ctx, route, h); e != nil || got != other {
+				t.Fatal("revoked different grant", e)
+			}
+			h.Status, h.ResourceVersion, h.RevokedAt = iamv1.WorkloadRoleBindingRevoked, 2, &h.UpdatedAt
+			if e := repository.PairHosting(ctx, route, h, ""); e != nil {
+				t.Fatal(e)
 			}
 			b.Status, b.ResourceVersion, b.RevokedAt = iamv1.WorkloadRoleBindingRevoked, 2, &stamp
 			if e = repository.ConfigureReadiness(ctx, route, b, active, domain.ContentDigest([]byte("revoke path"))); e != nil {

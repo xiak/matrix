@@ -64,6 +64,9 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Installation  string
+	Hosting       HostingObserver
+	HostingStore  HostingObservationStore
 	Publications  RoutePublicationStore
 	Publisher     RoutePublisher
 	BuildRoutes   RouteBuildStore

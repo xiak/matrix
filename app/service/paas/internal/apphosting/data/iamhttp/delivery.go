@@ -168,8 +168,10 @@ func (c *Client) RevokeDeploymentObserver(ctx context.Context, input port.Deploy
 
 // Never put a target session in a response, a shared cache, or a request to
 // another product. A non-confirmed exit invalidates the entire observation.
-func (c *Client) WithDeploymentObserver(ctx context.Context, b iam.WorkloadRoleBinding, correlation string, read func(port.Authorization) error) (err error) {
-	if read == nil || !activeObserver(b) || iam.ValidateID("correlationId", correlation) != nil {
+func (c *Client) WithDeploymentObserver(ctx context.Context, b port.DeploymentObserverScope, correlation string, read func(port.Authorization) error) (err error) {
+	if read == nil || b.Workload.Kind != iam.ResourceDeployment ||
+		iam.ValidateID("bindingId", string(b.ID)) != nil || iam.ValidateID("deploymentId", b.Workload.ID) != nil ||
+		iam.ValidateID("accountId", string(b.AccountID)) != nil || iam.ValidateID("roleId", string(b.RoleID)) != nil || iam.ValidateID("correlationId", correlation) != nil {
 		return port.ErrPermissionDenied
 	}
 	key := "delivery-" + rand.Text()

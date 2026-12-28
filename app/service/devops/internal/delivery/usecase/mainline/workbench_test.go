@@ -12,6 +12,7 @@ import (
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
+	paas "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
@@ -614,7 +615,7 @@ func assignedBuildRoute(t *testing.T) (Approval, domain.MainlineSource, ed25519.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	b := iam.WorkloadRoleBinding{APIVersion: iam.APIVersion, Kind: "WorkloadRoleBinding", ID: iam.WorkloadRoleBindingID("wrb-" + strings.Repeat("1", 64)), AccountID: iam.AccountID(scope.TenantID), RoleID: "readiness",
 		Workload: iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id},
-		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 3, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
+		Template: iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-heartbeat", Version: 4, ContentDigest: domain.ContentDigest([]byte("heartbeat"))},
 		Status:   iam.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	c := RouteRenewal{Route: r, Binding: b, Generation: 3, PoolVersion: 5, PoolGeneration: 9, Renewal: domain.ContentDigest([]byte("capacity"))}
 	return a, source, key, c
@@ -699,7 +700,7 @@ func TestRevokeDuringMainlineExchange(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 2, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-build-" + name), Version: 3, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID(name)
 		return v
 	}
@@ -777,7 +778,7 @@ func TestPublicationConsentDoesNotTransferToAnotherEffect(t *testing.T) {
 	grant := func(name, hexDigit string) iam.WorkloadRoleBinding {
 		v := c.Binding
 		v.ID = iam.WorkloadRoleBindingID("wrb-" + strings.Repeat(hexDigit, 64))
-		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 1, ContentDigest: domain.ContentDigest([]byte(name))}
+		v.Template = iam.ServiceRoleTemplateReference{ID: iam.ServiceRoleTemplateID("devops.delivery-route-publication-" + name), Version: 2, ContentDigest: domain.ContentDigest([]byte(name))}
 		v.RoleID = iam.RoleID("publication-" + name)
 		return v
 	}
@@ -1384,5 +1385,131 @@ func checkJointFence(t *testing.T, state Timeline, member domain.ReleaseMember, 
 	send(nil)
 	if repo.writes != 1 {
 		t.Fatalf("intents %d", repo.writes)
+	}
+}
+
+type hostingChange struct {
+	buildRevocation
+	HostingObservationStore
+	proposal     HostingOffer
+	evidence     HostingEvidence
+	otherRequest bool
+}
+
+func (s *hostingChange) ClaimHosting(context.Context, ReadinessProof) (HostingOffer, error) {
+	return s.proposal, nil
+}
+func (s *hostingChange) AuthorizeTask(ctx context.Context, b iam.WorkloadRoleBinding, a iam.Action, key string) (iam.AuthorizationDecision, error) {
+	d, err := s.buildRevocation.AuthorizeTask(ctx, b, a, key)
+	d.ID = iam.DecisionID(d.CorrelationID)
+	if err == nil {
+		d.Subject.RoleSession.SessionID = iam.RoleSessionID(d.CorrelationID)
+	}
+	return d, err
+}
+func (s *hostingChange) Probe(_ context.Context, q paas.DeliveryProbe) (paas.DeliveryProof, error) {
+	s.contacted = true
+	if s.otherRequest {
+		q.ProjectID = "another-project"
+	}
+	return paas.DeliveryProof{RequestDigest: q.Digest(), ExpiresAt: time.Now().UTC().Add(time.Hour),
+		Observation: paas.DeliveryObservation{Generation: 1, ResourceVersion: 1, Phase: paas.DeploymentPending, CheckedAt: time.Now().UTC(), RevisionID: "v1", DecisionID: "confirm"}}, nil
+}
+func (s *hostingChange) RecordHosting(_ context.Context, _ HostingOffer, e HostingEvidence) error {
+	s.committed = true
+	s.evidence = e
+	return nil
+}
+func TestHostingObservationRequiresLivePairAndPublishedEvidence(t *testing.T) {
+	a, src, key, c := assignedBuildRoute(t)
+	c.Route.Assignment.Enrollment.Target = domain.DeliveryTarget{Application: "shop", Deployment: "freight", Component: "api", Version: 1, Generation: 1}
+	c.Route.Assignment.Command.Deploy = true
+	var err error
+	c.Binding.Workload.ID, err = c.Route.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := domain.ContentDigest([]byte("freight"))
+	art := domain.ArtifactVersion{MainlineInput: domain.MainlineInput{Destination: a.Destination, RunID: src.Run.ID,
+		InputDigest: src.Run.InputDigest, BindingDigest: c.Route.BindingDigest, MergeCommit: a.MergeCommit,
+		SourceDigest: digest, Toolchain: devops.Go126OfflineToolchainImageDigest}, ManifestDigest: digest}
+	art.ID, err = art.CommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := c.Binding
+	v.ID = "wrb-" + iam.WorkloadRoleBindingID(strings.Repeat("6", 64))
+	v.RoleID = "hosting"
+	v.Template = iam.ServiceRoleTemplateReference{ID: "devops.delivery-route-hosting-observer", Version: 1, ContentDigest: digest}
+	for _, tc := range []struct {
+		name              string
+		contacts, commits bool
+	}{
+		{"authorized", true, true}, {"denied", false, false}, {"revoked during probe", true, false},
+		{"different response", true, false}, {"missing inventory", false, false}, {"another route", false, false},
+		{"identical grants", false, false}, {"mixed handoff", false, false}, {"missing task", false, false}, {"sales closed", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &hostingChange{buildRevocation: buildRevocation{routeAuthorityChange: routeAuthorityChange{key: key}}}
+			l := Ledger{Delegations: s, Heartbeats: s, Renewals: s, Attestations: s, Readiness: s, HostingStore: s, Hosting: s, Installation: "matrix-test"}
+			if err := l.renewRoute(t.Context(), c); err != nil || s.saved == nil {
+				t.Fatal("route", err)
+			}
+			s.offer.Readiness = *s.saved
+			change := domain.Transition{Phase: domain.Published, Expected: 3, RunID: art.RunID, Commit: art.MergeCommit, Task: digest, Artifact: &art, Inventory: &domain.GoInventory{Module: "shop/freight", GoVersion: "go1.26.12", BinaryDigest: digest, Modules: []domain.LinkedModule{}}}
+			s.proposal = HostingOffer{Readiness: *s.saved, Binding: v, TargetBinding: "wrb-" + strings.Repeat("7", 64)}
+			switch tc.name {
+			case "denied", "revoked during probe":
+				s.deny = iam.ActionDevOpsRouteHostingObserve
+				s.afterExchange = tc.contacts
+			case "different response":
+				s.otherRequest = true
+			case "missing inventory":
+				change.Inventory = nil
+			case "another route":
+				s.proposal.Binding.Workload.ID = "route-" + strings.Repeat("8", 64)
+			case "identical grants":
+				s.proposal.TargetBinding = string(v.ID)
+			case "mixed handoff":
+				change.Handoff.Generation = 1
+			case "missing task":
+				change.Task = ""
+			case "sales closed":
+				l.SalesClosed = true
+			}
+			s.proposal.Publication = *s.sign(change)
+			err := l.observeHosting(t.Context(), *s.saved)
+			if tc.contacts != s.contacted || tc.commits != s.committed || (err == nil) != tc.commits {
+				t.Fatalf("contacted=%t stored=%t error=%v", s.contacted, s.committed, err)
+			}
+			if !tc.commits {
+				return
+			}
+			now := time.Now().UTC()
+			o, e := s.proposal, s.evidence
+			if !o.Accepts(e, now) || o.Accepts(e, e.Request.Until) {
+				t.Fatal("invalid evidence validity window")
+			}
+			e.Proof.Observation.CheckedAt = now.Add(time.Second)
+			if o.Accepts(e, now) {
+				t.Fatal("future proof")
+			}
+			e = s.evidence
+			e.Commit = e.Dispatch
+			if o.Accepts(e, now) {
+				t.Fatal("dispatch substituted for commit")
+			}
+			e = s.evidence
+			copied := *e.Commit.Subject
+			copied.RoleSession = e.Dispatch.Subject.RoleSession
+			e.Commit.Subject = &copied
+			if o.Accepts(e, now) {
+				t.Fatal("dispatch session reused at commit")
+			}
+			o.TargetBinding = "wrb-" + strings.Repeat("8", 64)
+			if o.Accepts(s.evidence, now) {
+				t.Fatal("proof reused after rebind")
+			}
+		})
 	}
 }

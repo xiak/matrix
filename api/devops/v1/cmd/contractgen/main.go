@@ -181,6 +181,9 @@ func buildPaths() object {
 		"/v1/pipelines/{pipelineId}/delivery-publication-read": object{
 			"get":  deliveryOperation("planRoutePublicationRead", "Inspect publication read permission on one delivery route", "", "RoutePublicationReadPlan"),
 			"post": deliveryOperation("delegateRoutePublicationRead", "Manage only the publication read grant", "RouteTaskCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-hosting-observer": object{
+			"get":  deliveryOperation("planRouteHostingObserver", "Inspect the DevOps grant paired with a specific hosting approval", "", "RouteHostingPlan"),
+			"post": deliveryOperation("delegateRouteHostingObserver", "Pair or revoke a read-only delivery route grant", "RouteHostingCommand", "RouteTaskReceipt")},
 		"/v1/pipelines/{pipelineId}/delivery-publication-write": object{
 			"get":  deliveryOperation("planRoutePublicationWrite", "Inspect publication write permission on one delivery route", "", "RoutePublicationWritePlan"),
 			"post": deliveryOperation("delegateRoutePublicationWrite", "Manage only the publication write grant", "RouteTaskCommand", "RouteTaskReceipt")},
@@ -754,6 +757,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	if input == "PoolHeartbeatCommand" {
 		op["description"] = "Use one Idempotency-Key per intent. Confirm the template digest for BIND, the exact binding ID for REVOKE or RESUME. Re-read the plan after every write. No permission to claim a task, publish, or deploy."
 	}
+	if input == "RouteHostingCommand" {
+		op["description"] = "BIND confirms the route, assignment version, IAM template and exact target binding. REVOKE needs only the DevOps binding and route version. Use one Idempotency-Key per intent. ACTIVE describes the DevOps pairing only. Hosting always rechecks its own consent. No deployment or rollback rights."
+	}
 	if input == "RouteTaskCommand" {
 		op["description"] = "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Build claim and receipt are independent. Publication requires separate read and write authorization. Read alone may reconcile a previously authorized upload. None of these grants authorizes deployment."
 	}
@@ -836,7 +842,7 @@ func deliverySchemas(s object) {
 	for _, purpose := range []struct{ name, action string }{{"Claim", "claim"}, {"Receipt", "receipt"}} {
 		template := "Pool" + purpose.name + "Template"
 		plan := "Pool" + purpose.name + "Plan"
-		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6}}, "contentDigest": digest})
+		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7}}, "contentDigest": digest})
 		closed(plan, object{"poolId": id, "workloadId": workloadID, "template": ref(template), "sessionSeconds": object{"type": "integer", "const": 60},
 			"permission": object{"type": "string", "const": "devops.executor-pool." + purpose.action}, "bindingId": bindingID, "status": enum("UNBOUND", "ACTIVE")}, "bindingId")
 		s[plan].(object)["oneOf"] = []any{
@@ -850,7 +856,7 @@ func deliverySchemas(s object) {
 		object{"properties": object{"action": object{"const": "BIND"}, "bindingId": false}, "required": []string{"templateDigest"}},
 		object{"properties": object{"action": object{"const": "REVOKE"}, "templateDigest": false}, "required": []string{"bindingId"}},
 	}
-	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7}}, "contentDigest": digest})
+	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7, 8}}, "contentDigest": digest})
 	closed("PoolHeartbeatPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolHeartbeatTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
 		"permission": object{"type": "string", "const": "devops.executor-pool.heartbeat"},
 		"bindingId":  bindingID, "status": enum("UNBOUND", "ACTIVE"), "state": enum("UNCONFIGURED", "INACTIVE", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"),
@@ -861,7 +867,7 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("CURRENT", "STALE")}, "required": []string{"bindingId", "observedAt"}},
 	}
 	closed("PoolHeartbeatReceipt", object{"workloadId": workloadID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
-	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7, 8}}, "contentDigest": digest})
+	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7, 8, 9}}, "contentDigest": digest})
 	closed("PoolDelegationPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60}, "permission": object{"type": "string", "const": "devops.executor-pool.discover"}})
 	plan := s["PoolDelegationPlan"].(object)
 	plan["properties"].(object)["status"] = enum("UNBOUND", "ACTIVE")
@@ -882,7 +888,7 @@ func deliverySchemas(s object) {
 	}
 	routeID := pattern("^route-[a-f0-9]{64}$")
 	assignmentVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
-	closed("RouteObserverTemplate", object{"id": enum("devops.delivery-route-observer"), "version": object{"type": "integer", "enum": []int{1, 2, 3, 4}}, "contentDigest": digest})
+	closed("RouteObserverTemplate", object{"id": enum("devops.delivery-route-observer"), "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5}}, "contentDigest": digest})
 	routeFields := func() object {
 		return object{
 			"status": enum("UNBOUND", "ACTIVE"), "bindingId": bindingID, "workloadId": routeID, "template": ref("RouteObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
@@ -893,7 +899,7 @@ func deliverySchemas(s object) {
 	closed("RouteDelegationPlan", routeFields(), "bindingId", "target")
 	for name, purpose := range map[string]string{"Claim": "claim", "Receipt": "receipt"} {
 		template := "RouteBuild" + name + "Template"
-		closed(template, object{"id": enum("devops.delivery-route-build-" + purpose), "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
+		closed(template, object{"id": enum("devops.delivery-route-build-" + purpose), "version": object{"type": "integer", "enum": []int{1, 2, 3}}, "contentDigest": digest})
 		fields := routeFields()
 		fields["template"] = ref(template)
 		fields["permission"] = enum("devops.delivery-route.build." + purpose)
@@ -901,12 +907,29 @@ func deliverySchemas(s object) {
 		closed(key, fields, "bindingId", "target")
 		s[key].(object)["oneOf"] = plan["oneOf"]
 	}
+	closed("RouteHostingTemplate", object{"id": enum("devops.delivery-route-hosting-observer"), "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+	hosting := routeFields()
+	hosting["template"] = ref("RouteHostingTemplate")
+	hosting["permission"] = enum("devops.delivery-route.hosting.observe")
+	hosting["targetBindingId"] = bindingID
+	hosting["status"] = enum("UNBOUND", "INCOMPLETE", "ACTIVE")
+	closed("RouteHostingPlan", hosting, "bindingId", "targetBindingId")
+	s["RouteHostingPlan"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("UNBOUND"), "bindingId": false, "targetBindingId": false}},
+		object{"properties": object{"status": enum("INCOMPLETE"), "targetBindingId": false}, "required": []string{"bindingId"}},
+		object{"properties": object{"status": enum("ACTIVE")}, "required": []string{"bindingId", "targetBindingId"}},
+	}
+	closed("RouteHostingCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID, "targetBindingId": bindingID}, "templateDigest", "bindingId", "targetBindingId")
+	s["RouteHostingCommand"].(object)["oneOf"] = []any{
+		object{"properties": object{"action": enum("BIND"), "bindingId": false}, "required": []string{"templateDigest", "targetBindingId"}},
+		object{"properties": object{"action": enum("REVOKE"), "templateDigest": false, "targetBindingId": false}, "required": []string{"bindingId"}},
+	}
 	closed("RouteTaskCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
 	s["RouteTaskCommand"].(object)["oneOf"] = s["PoolVerificationCommand"].(object)["oneOf"]
 	closed("RouteTaskReceipt", object{"workloadId": routeID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
 	for name, purpose := range map[string]string{"Read": "read", "Write": "write"} {
 		template := "RoutePublication" + name + "Template"
-		closed(template, object{"id": enum("devops.delivery-route-publication-" + purpose), "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+		closed(template, object{"id": enum("devops.delivery-route-publication-" + purpose), "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
 		fields := routeFields()
 		fields["template"] = ref(template)
 		fields["permission"] = enum("devops.delivery-route.publication." + purpose)
@@ -914,7 +937,7 @@ func deliverySchemas(s object) {
 		closed(key, fields, "bindingId", "target")
 		s[key].(object)["oneOf"] = plan["oneOf"]
 	}
-	closed("RouteHeartbeatTemplate", object{"id": enum("devops.delivery-route-heartbeat"), "version": object{"type": "integer", "enum": []int{1, 2, 3}}, "contentDigest": digest})
+	closed("RouteHeartbeatTemplate", object{"id": enum("devops.delivery-route-heartbeat"), "version": object{"type": "integer", "enum": []int{1, 2, 3, 4}}, "contentDigest": digest})
 	heartbeatFields := routeFields()
 	heartbeatFields["permission"] = enum("devops.delivery-route.heartbeat")
 	heartbeatFields["template"] = ref("RouteHeartbeatTemplate")

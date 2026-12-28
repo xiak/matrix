@@ -1519,6 +1519,33 @@ func (c DeliveryObserverCommand) Valid() bool {
 	return c.Action == "CHECK" && ValidateID("projectId", c.ProjectID) == nil || c.Action == "REVOKE" && c.ProjectID == ""
 }
 
+func (q DeliveryProbe) Valid(now time.Time) bool {
+	return !now.IsZero() && q.Until.Location() == time.UTC && now.Before(q.Until) && !q.Until.After(now.Add(5*time.Second)) &&
+		ValidateID("installationId", q.InstallationID) == nil && ValidateID("tenantId", string(q.TenantID)) == nil &&
+		ValidateID("deploymentId", string(q.DeploymentID)) == nil &&
+		(DeliveryObserverCommand{Action: "CHECK", BindingID: q.BindingID, ProjectID: q.ProjectID}).Valid() &&
+		strings.HasPrefix(q.Correlation, "slot-") && ValidateDigest("correlation", "sha256:"+q.Correlation[5:]) == nil
+}
+
+func (q DeliveryProbe) Digest() string {
+	raw, _ := json.Marshal(q)
+	sum := sha256.Sum256(append([]byte("matrix.paas.delivery-probe.v1\n"), raw...))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// A point-in-time observation confers neither readiness nor deployment rights.
+func (q DeliveryProbe) Accepts(v DeliveryProof, now time.Time) bool {
+	o := v.Observation
+	return q.Valid(now) && v.RequestDigest == q.Digest() && v.ExpiresAt.Location() == time.UTC &&
+		now.Before(v.ExpiresAt) && !v.ExpiresAt.After(now.Add(24*time.Hour)) &&
+		o.CheckedAt.Location() == time.UTC && !o.CheckedAt.After(now) && !o.CheckedAt.Before(q.Until.Add(-5*time.Second)) && o.CheckedAt.Before(q.Until) &&
+		o.CheckedAt.Before(v.ExpiresAt) && ValidateID("decisionId", o.DecisionID) == nil &&
+		o.Generation > 0 && o.ResourceVersion > 0 && o.ObservedGeneration <= o.Generation && contains(DeploymentPhases(), o.Phase) &&
+		ValidateID("revisionId", string(o.RevisionID)) == nil &&
+		(o.ObservedGeneration == 0 && o.ObservedRevisionID == "" || o.ObservedGeneration > 0 && ValidateID("observedRevisionId", string(o.ObservedRevisionID)) == nil) &&
+		(o.Phase != DeploymentReady && o.Phase != DeploymentStopped || o.ObservedGeneration == o.Generation && o.ObservedRevisionID == o.RevisionID)
+}
+
 func ValidateDeployment(value Deployment) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "Deployment" {

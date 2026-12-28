@@ -16,7 +16,7 @@ func readConsent(ctx context.Context, tx pgx.Tx, tenant paas.TenantID, binding s
 	g := applicationlifecycle.DeliveryConsent{Tenant: tenant, BindingID: binding}
 	err := tx.QueryRow(ctx, `SELECT deployment_id,role_id,template_digest,installation_id,source_id,project_id,
      generation,resource_version,expires_at,key_digest FROM paas.deployment_delivery_consents
-     WHERE tenant_id=$1 AND binding_id=$2`, tenant, binding).Scan(&g.Deployment, &g.RoleID, &g.TemplateDigest,
+     WHERE tenant_id=$1 AND binding_id=$2 AND approved_at<=clock_timestamp()`, tenant, binding).Scan(&g.Deployment, &g.RoleID, &g.TemplateDigest,
 		&g.Installation, &g.Source, &g.Project, &g.Generation, &g.Version, &g.ExpiresAt, &g.KeyDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return applicationlifecycle.DeliveryConsent{}, false, nil

@@ -205,28 +205,29 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 ### DevOps 执行器池的服务角色
 
-[授权声明](../../../api/iam/v1/enums.go)第 10 版把制品读回和写入分开。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。六种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。
+[授权声明](../../../api/iam/v1/enums.go)第 11 版为调用托管核对增加独立权限，保持制品读回与写入分权。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。七种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。
 
 | 当前模板 | 用户绑定、撤销权限 | 角色唯一权限 |
 | --- | --- | --- |
-| `devops.executor-pool-observer` v8 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
-| `devops.executor-pool-heartbeat` v7 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
-| `devops.executor-pool-claim` v6 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
-| `devops.executor-pool-receipt` v6 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
-| `devops.delivery-route-observer` v4 | `devops.delivery-route.service-role.bind`、`devops.delivery-route.service-role.unbind` | `devops.delivery-route.discover` |
-| `devops.delivery-route-heartbeat` v3 | `devops.delivery-route.heartbeat.bind`、`devops.delivery-route.heartbeat.unbind` | `devops.delivery-route.heartbeat` |
-| `devops.delivery-route-build-claim` v2 | `devops.delivery-route.build.claim.bind`、`devops.delivery-route.build.claim.unbind` | `devops.delivery-route.build.claim` |
-| `devops.delivery-route-build-receipt` v2 | `devops.delivery-route.build.receipt.bind`、`devops.delivery-route.build.receipt.unbind` | `devops.delivery-route.build.receipt` |
-| `devops.delivery-route-publication-read` v1 | `devops.delivery-route.publication.read.bind`、`devops.delivery-route.publication.read.unbind` | `devops.delivery-route.publication.read` |
-| `devops.delivery-route-publication-write` v1 | `devops.delivery-route.publication.write.bind`、`devops.delivery-route.publication.write.unbind` | `devops.delivery-route.publication.write` |
+| `devops.executor-pool-observer` v9 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
+| `devops.executor-pool-heartbeat` v8 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
+| `devops.executor-pool-claim` v7 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
+| `devops.executor-pool-receipt` v7 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
+| `devops.delivery-route-observer` v5 | `devops.delivery-route.service-role.bind`、`devops.delivery-route.service-role.unbind` | `devops.delivery-route.discover` |
+| `devops.delivery-route-heartbeat` v4 | `devops.delivery-route.heartbeat.bind`、`devops.delivery-route.heartbeat.unbind` | `devops.delivery-route.heartbeat` |
+| `devops.delivery-route-build-claim` v3 | `devops.delivery-route.build.claim.bind`、`devops.delivery-route.build.claim.unbind` | `devops.delivery-route.build.claim` |
+| `devops.delivery-route-build-receipt` v3 | `devops.delivery-route.build.receipt.bind`、`devops.delivery-route.build.receipt.unbind` | `devops.delivery-route.build.receipt` |
+| `devops.delivery-route-publication-read` v2 | `devops.delivery-route.publication.read.bind`、`devops.delivery-route.publication.read.unbind` | `devops.delivery-route.publication.read` |
+| `devops.delivery-route-publication-write` v2 | `devops.delivery-route.publication.write.bind`、`devops.delivery-route.publication.write.unbind` | `devops.delivery-route.publication.write` |
+| `devops.delivery-route-hosting-observer` v1 | `devops.delivery-route.hosting.observe.bind`、`devops.delivery-route.hosting.observe.unbind` | `devops.delivery-route.hosting.observe` |
 
-池观察 v1–v7、容量续报 v1–v6、MR 领取和回执各 v1–v5、交付观察 v1–v3、交付续报 v1–v2、主干构建领取和回执各 v1 继续绑定原有授权声明和摘要。升级安装继续精确读取、使用和撤销已有授权，新授权使用当前模板。全新安装不插入历史同意。查询已知的历史模板引用仍需服务凭据、用户会话和该模板所对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
+池观察 v1–v8、容量续报 v1–v7、MR 领取和回执各 v1–v6、交付观察 v1–v4、交付续报 v1–v3、主干构建领取和回执各 v1–v2、制品读回和写入各 v1 仍按原声明和摘要核对。升级保留历史授权的精确查询、原用途调用及撤销。新授权使用当前模板。全新安装不插入历史同意。查询已知历史模板引用仍需服务凭据、用户会话和对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
 
-[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 11 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
+[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 13 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
 
-PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 110 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
+PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 112 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
 
-升级演练在 PostgreSQL 18 上使用 `35c7c626a` 的第 9 版权限声明，建立四笔池委托与四笔路径委托。对同一数据库应用第 10 版后，按原绑定及模板摘要取得八个新会话，原用途全部获准。每个会话分别请求制品读写，十六次均被拒绝。产品侧运行和升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md)。
+升级演练在 PostgreSQL 18 上使用 `0f9faba87` 的第 10 版权限声明，创建四笔池委托和六笔交付路径委托。在同一数据库升级至第 11 版后，按原绑定和模板摘要分别取得十个新会话。十次原用途鉴权均通过。逐个请求托管核对和核对绑定，二十次均被拒绝。产品侧运行与升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md#托管核对授权)。
 
 ### 对象与入口
 
@@ -400,18 +401,18 @@ LOGIN_SESSION与ROLE继续使用现有`authorize`加`authorize:batch`协议。AC
 
 ## 跨产品受托读取
 
-**目标侧登录核对已接入，服务间调用待验收。** 复用[服务来源会话](FEAT-IAM-006-roles-and-sts.md)。PaaS 自己管理一个项目对一项部署的限时同意。人员查看资源沿用自己的凭据。服务来源会话必须匹配实际调用服务，DevOps、执行器与浏览器都不能取得 PaaS 的会话秘密。
+**交付路径和托管部署分别授予读取权。** 复用[服务来源会话](FEAT-IAM-006-roles-and-sts.md)。PaaS 自己管理一个项目对一项部署的限时同意。人员查看资源沿用自己的凭据。服务来源会话必须匹配实际调用服务，DevOps、执行器与浏览器都不能取得 PaaS 的会话秘密。
 
 | 授权边界 | 所需证据与规则 |
 | --- | --- |
 | 查看 | 登录用户的单项部署读取决定、`iam.service-role-template.list`、目标关联角色的 `iam.service-linked-role.read`。会话目录另查 `iam.role-session.list`，按当前账号、角色和服务来源限定，不赋予会话管理权 |
 | 同意与撤销 | [PaaS Profile 16](../../../api/iam/v1/enums.go) 的 `paas.deployment.delivery.bind` 和 `paas.deployment.delivery.unbind` 限登录用户、单个 `DEPLOYMENT`。按请求对端地址核对网络条件。IAM 另查创建关联角色、传递或撤销工作负载绑定所需权限。用户不能指定账号、服务身份、角色或自定义动作 |
 | 受托核对 | [模板](../../../app/service/iam/internal/authority/service_role.go) `paas.deployment-delivery-observer` 第一版绑定 `service-paas`。会话上限 60 秒，权限上限只有 `paas.deployment.delivery.observe`。禁止直接附给用户、枚举部署、获取完整部署、更新或回滚。每次核对由目标服务独立申请并注销，读前、读后两次核实当前作用范围 |
-| 安装与升级 | 保留原 Profile、模板、绑定和决策证据。迁移只登记模板，不为历史资源授权。服务模板目录最多 111 项、256 KiB，普通账号目录仍限 100 项。旧版本不自动获得新动作 |
+| 安装与升级 | 保留原 Profile、模板、绑定和决策证据。迁移只登记模板，不为历史资源授权。目录数量和字节上限见[服务角色目录](#devops-执行器池的服务角色)，普通账号目录仍限 100 项。旧版本不自动获得新动作 |
 
 [控制面 PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)用真实登录和独立服务身份验证。DevOps 不能代 PaaS 绑定、领取或使用该会话。错误实例、失效绑定和已撤销会话均不能核对。128 个鉴权决定逐项匹配唯一的审计发件箱记录，含拒绝决定的内部主体、角色、会话和来源。目录分页场景的 308 个决定及 HTTP 纵向场景也通过同一规则。以 `d7d53a2a4` 的真实控制面数据从 PaaS Profile 15 升至 16 并重放，新增一项生效模板，原有 4 条工作负载绑定、关联角色、已有模板、历史 PaaS Profile 及 108 条决定和对应审计记录保持一致。
 
-**服务间准入条件。** DevOps 先根据已授权项目、交付意图和执行代次确定目标。PaaS 必须独立核对受信安装、调用服务身份、绑定引用和绑定代次，按自身记录派生账号、项目和目标。PaaS 不导入 DevOps 契约、不查询流水线。只允许传递最小结果和非秘密关联号。必须验证同名跨账号、错项目、旧代次、撤权、证书不匹配、时钟及依赖异常，凭请求号不能重获会话秘密。控制台的[托管核对授权](../devops/FEAT-015-delivery.md#托管核对授权)只能验证目标侧。
+**服务间准入条件。** DevOps 对单个交付路径使用表中托管核对角色。发出请求与记录证据时须分别取得本安装 `service-devops` 的新会话和决定。两次鉴权均绑定同一签名制品、两项授权引用、当前租约与本次挑战，且用途相同、请求标识不同。PaaS 通过当前安装的工作负载身份认证来访服务，按自己的限时同意核对租户、项目、目标、绑定和角色。PaaS 自行承担 `service-paas` 角色并完成读取、复查与注销。双方只交换最小观测和关联号，不能凭请求号重新获取会话秘密。服务间与浏览器验收均归 [托管核对授权](../devops/FEAT-015-delivery.md#托管核对授权)。
 
 ## 验收
 

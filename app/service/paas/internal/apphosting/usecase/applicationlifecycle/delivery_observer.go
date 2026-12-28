@@ -156,7 +156,7 @@ func (u *Usecase) DeliveryObserver(ctx context.Context, roles port.DeploymentRol
 	if cmd.ProjectID != g.Project || v.Status != "ACTIVE" {
 		return none, ErrResourceVersionConflict
 	}
-	observation, err := u.observeDeployment(ctx, roles, b, g, a.Reader.RequestID)
+	observation, err := u.observeDeployment(ctx, roles, g, a.Reader.RequestID, b.CreatedAt, g.ExpiresAt)
 	if err != nil {
 		return none, err
 	}
@@ -225,18 +225,55 @@ func (u *Usecase) bindDeliveryObserver(ctx context.Context, roles port.Deploymen
 	return result, nil
 }
 
-// Authorize the precise target with its own service role. A user-context
-// deployment from the console must never stand in for this independent read.
-func (u *Usecase) observeDeployment(ctx context.Context, roles port.DeploymentRoleAuthority, b iam.WorkloadRoleBinding, g DeliveryConsent, requestID string) (paas.DeliveryObservation, error) {
+// ProbeDelivery is reachable only from the dedicated, mutually authenticated
+// DevOps service. Resolve the pinned grant in this installation and tenant.
+// A new approval for the same deployment cannot satisfy a previous pairing.
+func (u *Usecase) ProbeDelivery(ctx context.Context, roles port.DeploymentRoleAuthority, installation string, q paas.DeliveryProbe) (paas.DeliveryProof, error) {
+	var none paas.DeliveryProof
+	store, ok := u.repository.(DeliveryConsentStore)
+	if !ok || roles == nil {
+		return none, port.ErrAuthorizationUnavailable
+	}
+	if u.config.SalesClosed || !q.Valid(time.Now()) || q.InstallationID != installation {
+		return none, port.ErrPermissionDenied
+	}
+	g, found, err := store.DeliveryConsent(ctx, q.TenantID, q.BindingID)
+	if err != nil {
+		return none, err
+	}
+	if !found || g.Tenant != q.TenantID || g.Deployment != q.DeploymentID || g.BindingID != q.BindingID || g.Project != q.ProjectID ||
+		g.Installation != installation || g.Source != "service-devops" || g.Generation == 0 || g.Version == 0 ||
+		paas.ValidateDigest("template", g.TemplateDigest) != nil || paas.ValidateDigest("consent", g.KeyDigest) != nil ||
+		paas.ValidateID("role", g.RoleID) != nil {
+		return none, port.ErrPermissionDenied
+	}
+	observation, err := u.observeDeployment(ctx, roles, g, q.Correlation, g.ExpiresAt.Add(-24*time.Hour), q.Until)
+	if err != nil {
+		return none, err
+	}
+	proof := paas.DeliveryProof{RequestDigest: q.Digest(), Observation: observation, ExpiresAt: g.ExpiresAt}
+	if !q.Accepts(proof, time.Now()) {
+		return none, port.ErrPermissionDenied
+	}
+	return proof, nil
+}
+
+// An authorized console read cannot stand in for the independent role
+// decision on the precise target.
+func (u *Usecase) observeDeployment(ctx context.Context, roles port.DeploymentRoleAuthority, g DeliveryConsent, requestID string, start, until time.Time) (paas.DeliveryObservation, error) {
 	var none paas.DeliveryObservation
-	if !g.active(b, time.Now()) {
+	valid := func(now time.Time) bool {
+		return ctx.Err() == nil && !now.Before(start) && now.Before(until) && now.Before(g.ExpiresAt)
+	}
+	b := port.DeploymentObserverScope{ID: iam.WorkloadRoleBindingID(g.BindingID), AccountID: iam.AccountID(g.Tenant), RoleID: iam.RoleID(g.RoleID), Workload: iam.ResourceReference{Kind: iam.ResourceDeployment, ID: string(g.Deployment)}}
+	if !valid(time.Now()) {
 		return none, port.ErrPermissionDenied
 	}
 	var observation paas.DeliveryObservation
 	err := roles.WithDeploymentObserver(ctx, b, requestID, func(auth port.Authorization) error {
 		if port.ValidateAuthorization(auth) != nil || auth.TenantID != g.Tenant || auth.Subject.Type != paas.SubjectRole ||
 			auth.Subject.ID != g.RoleID || auth.Subject.RoleSession == nil ||
-			auth.Subject.RoleSession.SourceServicePrincipalID != "service-paas" || !g.active(b, time.Now()) {
+			auth.Subject.RoleSession.SourceServicePrincipalID != "service-paas" || !valid(time.Now()) {
 			return port.ErrPermissionDenied
 		}
 		d, err := u.GetDeployment(ctx, auth, g.Deployment)
@@ -245,7 +282,7 @@ func (u *Usecase) observeDeployment(ctx context.Context, roles port.DeploymentRo
 		}
 		now := time.Now().UTC()
 		if paas.ValidateDeployment(d) != nil || d.Metadata.Scope.TenantID != g.Tenant || d.Metadata.ID != g.Deployment ||
-			!g.active(b, now) {
+			!valid(now) {
 			return port.ErrPermissionDenied
 		}
 		observation = paas.DeliveryObservation{
@@ -258,7 +295,7 @@ func (u *Usecase) observeDeployment(ctx context.Context, roles port.DeploymentRo
 	if err != nil {
 		return none, err
 	}
-	if observation.DecisionID == "" || !g.active(b, time.Now()) {
+	if observation.DecisionID == "" || !valid(time.Now()) {
 		return none, port.ErrPermissionDenied
 	}
 	return observation, nil

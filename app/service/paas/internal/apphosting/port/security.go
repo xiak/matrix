@@ -72,6 +72,15 @@ type DeploymentConsentRequest struct {
 	Key        string
 }
 
+// DeploymentObserverScope identifies a grant, not its current status. Only
+// IAM can activate this exact binding and authorize the single deployment.
+type DeploymentObserverScope struct {
+	ID        iamv1.WorkloadRoleBindingID
+	AccountID iamv1.AccountID
+	RoleID    iamv1.RoleID
+	Workload  iamv1.ResourceReference
+}
+
 // DeploymentRoleAuthority keeps the role credential at the hosting boundary.
 type DeploymentRoleAuthority interface {
 	ResolveDeploymentObserver(context.Context, string, paasv1.ResourceID) (iamv1.WorkloadRoleBindingResolution, error)
@@ -79,7 +88,7 @@ type DeploymentRoleAuthority interface {
 	RevokeDeploymentObserver(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error
 	// WithDeploymentObserver brackets a single target read with authorization
 	// checks. Results must stay private until session closure is confirmed.
-	WithDeploymentObserver(context.Context, iamv1.WorkloadRoleBinding, string, func(Authorization) error) error
+	WithDeploymentObserver(context.Context, DeploymentObserverScope, string, func(Authorization) error) error
 }
 
 // AuthorizationRequest carries transient credential material to the IAM

@@ -1586,6 +1586,10 @@ ALTER TABLE delivery.delivery_executors
     ADD COLUMN IF NOT EXISTS build_claim jsonb,
     ADD COLUMN IF NOT EXISTS build_receipt jsonb,
     ADD COLUMN IF NOT EXISTS publication_read jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_binding jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_target text COLLATE "C",
+    ADD COLUMN IF NOT EXISTS hosting_since timestamptz,
+    ADD COLUMN IF NOT EXISTS hosting_due timestamptz,
     ADD COLUMN IF NOT EXISTS publication_write jsonb,
     ADD COLUMN IF NOT EXISTS route_binding jsonb,
     ADD COLUMN IF NOT EXISTS route_blocked boolean NOT NULL DEFAULT false,
@@ -1965,6 +1969,40 @@ CREATE TABLE IF NOT EXISTS delivery.artifact_versions (
     CHECK ((document->>'id'=id AND document#>>'{input,runId}'=run_id AND document->>'manifestDigest' ~ '^sha256:[0-9a-f]{64}$' AND
         document#>>'{input,destination,pipelineId}'=pipeline_id AND document#>>'{input,destination,scope,tenantId}'=tenant_id) IS TRUE)
 );
+CREATE INDEX IF NOT EXISTS artifact_versions_pipeline_recent_idx
+    ON delivery.artifact_versions(tenant_id,pipeline_id,confirmed_at DESC,id);
+
+-- An observation is evidence about an existing publication, never a new
+-- deployment phase. A second grant cannot relabel the original observation.
+CREATE TABLE IF NOT EXISTS delivery.hosting_observations (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL,
+    artifact_id text COLLATE "C" NOT NULL,
+    binding_id text COLLATE "C" NOT NULL CHECK (binding_id ~ '^wrb-[a-f0-9]{64}$'),
+    route_id text COLLATE "C" NOT NULL CHECK (route_id ~ '^route-[a-f0-9]{64}$'),
+    assignment_version bigint NOT NULL CHECK (assignment_version>0),
+    pool_generation bigint NOT NULL CHECK (pool_generation>0),
+    route_generation bigint NOT NULL CHECK (route_generation>0),
+    renewal_signature text NOT NULL CHECK (renewal_signature ~ '^[a-f0-9]{128}$'),
+    dispatch_id text NOT NULL,
+    commit_id text NOT NULL CHECK (commit_id<>dispatch_id),
+    request jsonb NOT NULL,
+    proof jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,artifact_id,binding_id),
+    FOREIGN KEY (tenant_id,artifact_id) REFERENCES delivery.artifact_versions(tenant_id,id),
+    FOREIGN KEY (tenant_id,pipeline_id,run_id,version) REFERENCES delivery.mainline_history(tenant_id,pipeline_id,run_id,version),
+    CHECK ((request->>'tenantId'=tenant_id AND request->>'bindingId' ~ '^wrb-[a-f0-9]{64}$'
+        AND request->>'bindingId' <> binding_id AND request->>'correlationId' ~ '^slot-[a-f0-9]{64}$'
+        AND proof->>'requestDigest' ~ '^sha256:[a-f0-9]{64}$'
+        AND proof#>>'{observation,decisionId}' <> ''
+        AND recorded_at < (request->>'until')::timestamptz AND recorded_at < (proof->>'expiresAt')::timestamptz) IS TRUE)
+);
+ALTER TABLE delivery.hosting_observations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.hosting_observations FORCE ROW LEVEL SECURITY;
+
 ALTER TABLE delivery.mainline_enrollments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.mainline_enrollments FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.mainline_history ENABLE ROW LEVEL SECURITY;
@@ -2029,7 +2067,7 @@ BEGIN
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
         'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'requirement_revisions',
-        'mainline_enrollments', 'mainline_history', 'artifact_versions'
+        'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
         IF NOT EXISTS (
@@ -9116,11 +9154,12 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
-GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,publication_read,publication_write,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
+GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,publication_read,publication_write,hosting_binding,hosting_target,hosting_since,hosting_due,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;
 GRANT SELECT ON delivery.source_connections TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_bindings TO matrix_devops_api;

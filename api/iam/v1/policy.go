@@ -534,6 +534,7 @@ const (
 	SystemPolicyPaaSDeploymentDeliveryObserver   PolicyID = "system.paas-deployment-delivery-observer"
 	SystemPolicyDevOpsRoutePublicationRead       PolicyID = "system.devops-route-publication-read"
 	SystemPolicyDevOpsRoutePublicationWrite      PolicyID = "system.devops-route-publication-write"
+	SystemPolicyDevOpsRouteHostingObserver       PolicyID = "system.devops-route-hosting-observer"
 	SystemPolicyDevOpsRouteHeartbeat             PolicyID = "system.devops-route-heartbeat"
 	SystemPolicyDevOpsRouteObserver              PolicyID = "system.devops-route-observer"
 	SystemPolicyDevOpsPoolClaim                  PolicyID = "system.devops-pool-claim"

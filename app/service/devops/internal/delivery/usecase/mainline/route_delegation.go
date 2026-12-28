@@ -36,6 +36,7 @@ type RouteObservation struct {
 }
 
 type RouteDelegationPlan struct {
+	TargetBinding     string                           `json:"targetBindingId,omitempty"`
 	State             string                           `json:"state,omitempty"`
 	ObservedAt        time.Time                        `json:"observedAt,omitzero"`
 	Status            string                           `json:"status"`
@@ -59,6 +60,7 @@ type RouteDelegationPlan struct {
 }
 
 type RouteDelegationCommand struct {
+	TargetBinding  string                    `json:"targetBindingId,omitempty"`
 	Action         string                    `json:"action"`
 	Workload       string                    `json:"workloadId"`
 	Version        uint64                    `json:"expectedVersion"`
@@ -100,12 +102,15 @@ func (l Ledger) deliveryIdentity(ctx context.Context, a port.Authorization, pipe
 
 func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipeline devops.ResourceID, credential string, purpose iam.Action) (RouteDelegationPlan, error) {
 	var plan RouteDelegationPlan
-	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && !routeTaskPurpose(purpose) {
+	if purpose != iam.ActionDevOpsRouteDiscover && purpose != iam.ActionDevOpsRouteHeartbeat && purpose != iam.ActionDevOpsRouteHostingObserve && !routeTaskPurpose(purpose) {
 		return plan, domain.ErrInvalidFlow
 	}
 	route, workload, err := l.deliveryIdentity(ctx, a, pipeline)
 	if err != nil {
 		return plan, err
+	}
+	if purpose == iam.ActionDevOpsRouteHostingObserve && (route.Assignment.Enrollment.Target == (domain.DeliveryTarget{}) || l.HostingStore == nil) {
+		return plan, ErrStale
 	}
 	template, err := l.Delegations.WorkloadTemplate(ctx, credential, purpose)
 	if err != nil {
@@ -122,6 +127,15 @@ func (l Ledger) PlanRouteRole(ctx context.Context, a port.Authorization, pipelin
 		RepositoryBinding: route.BindingID, Connection: route.Pool.Connection, Package: d.Package, Repository: d.Repository, RegistryPin: d.RegistryPin, Target: assignment.Enrollment.Target}
 	if resolved.Binding != nil {
 		plan.Binding = resolved.Binding.ID
+		if purpose == iam.ActionDevOpsRouteHostingObserve {
+			plan.TargetBinding, err = l.HostingStore.HostingPair(ctx, route, *resolved.Binding)
+			if err != nil {
+				return RouteDelegationPlan{}, err
+			}
+			if plan.TargetBinding == "" {
+				plan.Status = "INCOMPLETE"
+			}
+		}
 	}
 	if purpose == iam.ActionDevOpsRouteHeartbeat {
 		plan.State = "UNCONFIGURED"
@@ -144,6 +158,14 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	}
 	renewal := purpose == iam.ActionDevOpsRouteHeartbeat
 	bind, check, resume := cmd.Action == "BIND", cmd.Action == "CHECK" && purpose == iam.ActionDevOpsRouteDiscover, cmd.Action == "RESUME" && renewal
+	hosting := purpose == iam.ActionDevOpsRouteHostingObserve
+	if hosting && bind {
+		if !poolReference(cmd.TargetBinding, "wrb-") {
+			return empty, domain.ErrInvalidFlow
+		}
+	} else if cmd.TargetBinding != "" {
+		return empty, domain.ErrInvalidFlow
+	}
 	if key == "" || !poolReference(cmd.Workload, "route-") || cmd.Version == 0 || cmd.Version > devops.MaximumContractInteger ||
 		(bind && (cmd.Binding != "" || iam.ValidateDigest("templateDigest", cmd.TemplateDigest) != nil)) ||
 		(!bind && (!check && !resume && cmd.Action != "REVOKE" || cmd.TemplateDigest != "" || !poolReference(string(cmd.Binding), "wrb-"))) {
@@ -159,6 +181,14 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 	}
 	if workload.ID != cmd.Workload || route.Assignment.Version != cmd.Version {
 		return empty, ErrStale
+	}
+	if hosting {
+		if route.Assignment.Enrollment.Target == (domain.DeliveryTarget{}) {
+			return empty, ErrStale
+		}
+		if l.HostingStore == nil || bind && (l.Hosting == nil || !l.routeConfigured(route.Pool) || devops.ValidateID("installationId", l.Installation) != nil) {
+			return empty, port.ErrAuthorizationUnavailable
+		}
 	}
 	if routeTaskPurpose(purpose) && (l.BuildRoutes == nil || bind && !l.taskConfigured(route.Pool, purpose)) {
 		return empty, ErrStale
@@ -191,6 +221,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		if routeTaskPurpose(purpose) {
 			scope = "matrix." + string(purpose) + ".v1"
 		}
+		if hosting {
+			scope = "matrix." + string(purpose) + ".v1\x00" + cmd.TargetBinding
+		}
 		intent := domain.ContentDigest([]byte(scope + "\x00" + workload.ID + "\x00" + key))
 		requestID, err := iam.WorkloadRoleCommandRequestID(kind, intent)
 		if err != nil {
@@ -208,10 +241,19 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 			if template.ContentDigest != cmd.TemplateDigest {
 				return empty, ErrStale
 			}
-			if role.CurrentVersion() > 1 {
+			if role.CurrentVersion() > 1 || hosting {
 				current, err := l.resolveWorkloadBinding(ctx, credential, read.TenantID, workload, template.Reference(), purpose)
 				if err != nil {
 					return empty, err
+				}
+				if hosting && current.Binding != nil {
+					target, e := l.HostingStore.HostingPair(ctx, route, *current.Binding)
+					if e != nil {
+						return empty, e
+					}
+					if target != cmd.TargetBinding {
+						return empty, ErrStale
+					}
 				}
 				if current.Template != template.Reference() {
 					return empty, ErrStale
@@ -243,6 +285,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 			if binding.ID != cmd.Binding || binding.Status != iam.WorkloadRoleBindingRevoked {
 				return empty, port.ErrAuthorizationUnavailable
 			}
+			if hosting {
+				return l.pairHosting(ctx, route, binding, "")
+			}
 			if routeTaskPurpose(purpose) {
 				return l.recordTaskRole(ctx, route, purpose, binding)
 			}
@@ -269,6 +314,9 @@ func (l Ledger) DelegateRouteRole(ctx context.Context, read, activate port.Autho
 		return empty, ErrStale
 	}
 	binding = *resolved.Binding
+	if hosting {
+		return l.pairHosting(ctx, route, binding, cmd.TargetBinding)
+	}
 	if routeTaskPurpose(purpose) {
 		return l.recordTaskRole(ctx, route, purpose, binding)
 	}

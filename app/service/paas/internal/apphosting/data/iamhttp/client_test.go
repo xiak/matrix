@@ -767,7 +767,7 @@ func TestDeploymentObservationUsesOnlyTargetSessionUntilConfirmedExit(t *testing
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			didRead := false
-			err := newTestClient(t, server.URL).WithDeploymentObserver(ctx, b, "flight", func(a port.Authorization) error {
+			err := newTestClient(t, server.URL).WithDeploymentObserver(ctx, port.DeploymentObserverScope{ID: b.ID, AccountID: b.AccountID, RoleID: b.RoleID, Workload: b.Workload}, "flight", func(a port.Authorization) error {
 				if a.TenantID != "tenant-a" || a.Subject.ID != "role-a" || a.Subject.RoleSession == nil || a.Subject.RoleSession.SessionID != "session-a" || len(closed) != 0 {
 					t.Fatal("read outside correct session")
 				}

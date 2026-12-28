@@ -1331,7 +1331,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		var plan mainline.PoolDelegationPlan
 		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
-			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 7 || plan.State != state ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 8 || plan.State != state ||
 			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
 		}
@@ -1522,7 +1522,7 @@ func verifyRouteDelegation(t *testing.T, ctx context.Context, iamAPI, pipelinePa
 			plan.Connection != sourceProcessConnectionID || plan.Executor != assignment.ExecutorID || plan.Profile != assignment.ProfileDigest ||
 			plan.Revision != assignment.Revision || plan.Version != version || plan.Repository != "team/freight" || plan.Package != "" || !bytes.Contains(raw, []byte(`"package":""`)) ||
 			plan.Target != target || target.Deployment == "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsRouteDiscover ||
-			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 4 || !strings.HasPrefix(plan.Workload, "route-") ||
+			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 5 || !strings.HasPrefix(plan.Workload, "route-") ||
 			(state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected delivery plan", state, version)
 		}
@@ -1667,13 +1667,13 @@ func verifyTaskGrants(t *testing.T, path, actor, foreign string, route domain.De
 		name                 string
 		effect, bind, unbind iamv1.Action
 	}
-	version := uint64(2)
+	version := uint64(3)
 	roles := []purpose{
 		{"claim", iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
 		{"receipt", iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
 	}
 	if family == "publication" {
-		version = 1
+		version = 2
 		roles = []purpose{
 			{"read", iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
 			{"write", iamv1.ActionDevOpsRoutePublicationWrite, iamv1.ActionDevOpsRoutePublicationWriteBind, iamv1.ActionDevOpsRoutePublicationWriteUnbind},
@@ -1777,7 +1777,7 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 		var plan mainline.RouteDelegationPlan
 		raw := call(http.MethodGet, endpoint, actor, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Version != version || plan.Pipeline != sourceProcessPipelineID || plan.Profile != profile.Digest() || plan.Repository != profile.Repository ||
-			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 3 || plan.Seconds != 60 ||
+			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 4 || plan.Seconds != 60 ||
 			plan.Permission != iamv1.ActionDevOpsRouteHeartbeat || plan.State != state || plan.Status == "ACTIVE" != (state != "INACTIVE") ||
 			(plan.Binding != "") != (plan.Status == "ACTIVE") || plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected ready state", plan.Status, plan.State, plan.Version, state, version)

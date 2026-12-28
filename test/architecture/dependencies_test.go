@@ -652,6 +652,7 @@ func buildWorkerAuthority(imported string) bool {
 		modulePath + "app/service/devops/internal/delivery/data/executorspoolfile",
 		modulePath + "app/service/devops/internal/delivery/data/gitea",
 		modulePath + "app/service/devops/internal/delivery/data/iamhttp",
+		modulePath + "app/service/devops/internal/delivery/data/paashttp",
 		modulePath + "app/service/devops/internal/delivery/data/runnerjournalfile",
 		modulePath + "app/service/devops/internal/delivery/data/sourcecredentialfile",
 	} {
@@ -682,6 +683,7 @@ func checkReporterAuthority(imported string) bool {
 		modulePath + "app/service/devops/internal/delivery/data/executorgatewayhttp",
 		modulePath + "app/service/devops/internal/delivery/data/executorspoolfile",
 		modulePath + "app/service/devops/internal/delivery/data/iamhttp",
+		modulePath + "app/service/devops/internal/delivery/data/paashttp",
 		modulePath + "app/service/devops/internal/delivery/data/runnerjournalfile",
 		modulePath + "app/service/devops/internal/delivery/data/runnersandboxdocker",
 		modulePath + "app/service/devops/internal/delivery/data/runnerworkspacefile",
@@ -724,6 +726,7 @@ func executorGatewayAuthority(imported string) bool {
 		modulePath + "app/service/devops/internal/delivery/data/audithttp",
 		modulePath + "app/service/devops/internal/delivery/data/gitea",
 		modulePath + "app/service/devops/internal/delivery/data/iamhttp",
+		modulePath + "app/service/devops/internal/delivery/data/paashttp",
 		modulePath + "app/service/devops/internal/delivery/data/postgres",
 		modulePath + "app/service/devops/internal/delivery/data/sourcearchivefile",
 		modulePath + "app/service/devops/internal/delivery/data/sourcecredentialfile",

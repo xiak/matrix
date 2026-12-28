@@ -239,7 +239,19 @@ func (v *handler) manageRouteRole(purpose iam.Action) http.HandlerFunc {
 				return
 			}
 			// Preserve exact field presence, even for null or an empty extra value.
-			if len(fields) != 4 || json.Unmarshal(fields["action"], &cmd.Action) != nil ||
+			if json.Unmarshal(fields["action"], &cmd.Action) != nil {
+				writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+				return
+			}
+			expected := 4
+			if purpose == iam.ActionDevOpsRouteHostingObserve && cmd.Action == "BIND" {
+				expected++
+				if json.Unmarshal(fields["targetBindingId"], &cmd.TargetBinding) != nil || cmd.TargetBinding == "" {
+					writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+					return
+				}
+			}
+			if len(fields) != expected ||
 				json.Unmarshal(fields["workloadId"], &cmd.Workload) != nil || json.Unmarshal(fields["expectedVersion"], &cmd.Version) != nil ||
 				cmd.Action == "BIND" && json.Unmarshal(fields["templateDigest"], &cmd.TemplateDigest) != nil ||
 				cmd.Action != "BIND" && json.Unmarshal(fields["bindingId"], &cmd.Binding) != nil {
