@@ -1984,6 +1984,7 @@
     "degraded": "Degraded",
     "control": "Control plane",
     "statusPage": "Platform health",
+    "statusDetails": "Details",
     "viewStatus": "View platform health",
     "companies": "Enterprises",
     "companyHint": "Enterprise tenant usage",

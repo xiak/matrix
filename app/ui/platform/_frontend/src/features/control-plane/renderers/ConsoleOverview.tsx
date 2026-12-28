@@ -1,8 +1,8 @@
 "use client";
 
-import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { useFormatter, useTranslations } from "next-intl";
-import { Activity, ArrowRight, Boxes, Building2, CheckCircle2, Database, History, KeyRound, RefreshCw, ShieldCheck, Users, type LucideIcon } from "lucide-react";
+import { Activity, ArrowRight, Boxes, Building2, CheckCircle2, ChevronDown, Database, History, KeyRound, RefreshCw, ShieldCheck, Users, type LucideIcon } from "lucide-react";
 import { Alert, Badge, Button, Card, ContentLayout, ContentPage, EmptyState, Statistic, Table, Typography, SearchInput, TablePagination, defaultTablePageSize, useTableHistory } from "@ui/xiak";
 import { buildAccountTenantScene, findActionCapability, isCustomerTenant } from "@/features/auth/scenes/accountAccessScene";
 import { NoEnterprises } from "@/features/enterprise/renderers/EnterpriseIdentity";
@@ -76,6 +76,26 @@ function Note({ children }: { children: ReactNode }) {
 function ProductStatus({ status }: Pick<ConsoleProduct, "status">) {
   const t = useTranslations("ConsoleScope");
   return <Badge status={status ? "warning" : "success"}>{t(status ?? "visible")}</Badge>;
+}
+
+function ControlPlaneStatus({ health, status, timestamp }: { health: Health; status: string; timestamp: string }) {
+  const t = useTranslations("ConsoleScope");
+  const [expanded, setExpanded] = useState(false);
+  const facts = useId();
+  return <section className={styles.observation} aria-label={t("control")}>
+    <div className={styles.statusHeading}>
+      <Typography.Title as="h2" level={3}>{t("control")}</Typography.Title>
+      <Badge status={health.ready ? "success" : "warning"}>{status}</Badge>
+      <Button size="small" variant="ghost" className={styles.statusToggle} aria-controls={facts}
+        aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        {t("statusDetails")}<ChevronDown aria-hidden="true" />
+      </Button>
+    </div>
+    <Card.Facts id={facts} className={styles.statusFacts}>
+      <div><dt>{t("release")}</dt><dd>{health.releaseId}</dd></div>
+      <div><dt>{t("observed")}</dt><dd><time dateTime={health.checkedAt}>{timestamp}</time></dd></div>
+    </Card.Facts>
+  </section>;
 }
 
 const productDirectory = Symbol("installed-products");
@@ -171,7 +191,6 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   const productCount = pending || inventoryError || inventoryDenied && !products.length ? "–" : format.number(platform ? products.length : products.filter(item => item.status !== "UNAVAILABLE").length);
   const action = (id: string) => actions.find((item) => item.id === id)?.href;
   const date = (time: string) => format.dateTime(new Date(time), { dateStyle: "medium", timeStyle: "short" });
-  const timestamp = health ? date(health.checkedAt) : undefined;
   const productTitle = t(platform ? "installed" : "available");
   const statusText = health ? t(health.ready ? "healthy" : "degraded") : "–";
   const sources = identity?.policySources.filter(({ attachment }) => attachment.scope === "TENANT") ?? [];
@@ -186,12 +205,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   const refresh = { label: refreshLabel, loading: pending || refreshing || page === "status" && healthRead.loading,
     refreshing: manual && (refreshing || page === "status" && healthRead.loading && !!health),
     onClick: () => { setManual(true); reloadDirectory(); } };
-  const tools = page === "status" ? health ? <div className={styles.observation}>
-    <span>{t("control")} <Badge status={health.ready ? "success" : "warning"}>{statusText}</Badge></span>
-    <span>{t("release")} {health.releaseId}</span>
-    <span>{t("observed")} <time dateTime={health.checkedAt}>{timestamp}</time></span>
-  </div> : healthRead.error === "denied" ? <Typography.Text tone="muted">{t("statusDenied")}</Typography.Text> : null :
-    productContext && <Typography.Text className={styles.productContext} tone="muted">{productContext}</Typography.Text>;
+  const tools = page === "products" && productContext && <Typography.Text className={styles.productContext} tone="muted">{productContext}</Typography.Text>;
   const productTable = <ProductList key={page} page={page} platform={platform} products={products} pending={pending} retry={retry} onReturn={reloadDirectory}
     inventoryDenied={inventoryDenied} inventoryError={inventoryError} inventoryMessage={inventoryMessage} tools={tools} />;
   if (detail) return <>
@@ -207,6 +221,8 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   </>;
   if (page === "products" || page === "status") return <>
     <ContentPage.Heading title={page === "status" ? t("statusPage") : catalogTitle} scrollKey={page} refresh={refresh} />
+    {page === "status" && (health ? <ControlPlaneStatus health={health} status={statusText} timestamp={date(health.checkedAt)} /> :
+      healthRead.error === "denied" && <Typography.Text className={styles.observation} tone="muted">{t("statusDenied")}</Typography.Text>)}
     {productTable}
   </>;
   if (page === "grants") return <ContentPage.Directory tools={<Typography.Text tone="muted">{accountName}</Typography.Text>}>
@@ -250,7 +266,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
         <Metric label={t("tenants")} loading={accountDirectory.loading} loadingHint={accountDirectory.loading} value={count} icon={CheckCircle2} href={action("tenants")}
           retry={accountDirectory.error === "unavailable" ? accountDirectory.retry : undefined} hint={accountDirectory.loading ? t("loading") : active === undefined ? t("readFailed") : t("activeHint", { count: active })} />
         <Metric label={t("control")} loading={healthRead.loading && !health} loadingHint={healthRead.loading && !health} value={statusText} icon={Activity} href={action("status")} linkTitle={t("viewStatus")}
-          retry={healthRead.error === "unavailable" ? healthRead.retry : undefined} hint={healthRead.error ? t(healthRead.error === "denied" ? "statusDenied" : "statusUnavailable") : timestamp ?? t("loading")} />
+          retry={healthRead.error === "unavailable" ? healthRead.retry : undefined} hint={healthRead.error ? t(healthRead.error === "denied" ? "statusDenied" : "statusUnavailable") : health ? date(health.checkedAt) : t("loading")} />
       </> : <>
         {instances && <Metric label={t("instances")} value={format.number(instances.length)} href={instancesHref} icon={Database} hint={t("authorized")} />}
         {action("users") && <Metric label={t("members")} loading={members.loading} value={count} href={action("users")} icon={Users} retry={members.error === "unavailable" ? members.retry : undefined} hint={t("memberHint")} />}
