@@ -253,12 +253,14 @@
 }
 .directory { margin-top: .75rem; overflow-y: auto; max-height: 12rem; }
 .directory .route {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .5rem 1rem;
-  padding: .375rem .5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--xiak-space-16);
+  padding-block: var(--xiak-spacing-default);
 }
-.directory button { margin-inline-start: auto; }
+.directory .route > div { display: grid; min-width: 0; gap: var(--xiak-spacing-narrow); }
+.directory .route code { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .directory .route[aria-current] { background: var(--xiak-color-bg-item-selected); }
 .nodeList {
   display: grid;

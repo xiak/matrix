@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, RefreshCw } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, Card, FormField, LoadingNotice, Typography } from "@ui/xiak";
@@ -18,6 +18,7 @@ import { setupClient, pause, type Directory, type Location } from "../repositori
 import styles from "./PipelineConsole.module.css";
 
 type Props = {
+  restoring?: boolean;
   entry?: ChangeSelection;
   initialPipeline?: string; onPipeline?(pipelineId: string): void;
   view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
@@ -30,9 +31,10 @@ export default function PipelineConsole(props: Props) {
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
+function Workspace({ view = "overview", restoring, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
+  const ids = useId();
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential, routes);
   const [creating, setCreating] = useState<"create" | "manage">();
@@ -148,16 +150,16 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
   const environments = view === "environments";
   const slot = result?.executor;
   const showConfig = expanded ?? (!slot?.ready || !result?.flows.length);
-  return <Card variant="plain" className={styles.panel} aria-label={t("title")} aria-busy={pending}>
+  return <Card variant="plain" className={styles.panel} aria-label={t("title")} aria-busy={pending || !!restoring}>
     <div className={styles.header}>
-      {!creating && view === "overview" && pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending) void load(); }}>
-        <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required value={query}
+      {!creating && view === "overview" && pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending && !restoring) void load(); }}>
+        <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required disabled={restoring} value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
           <option value="">{t("pickPipeline")}</option>
           {pipelines.map((item) =>
             <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </NativeSelect></FormField>
-        <Button variant="secondary" type="submit" loading={pending && !!result && "rotate"} disabled={pending || !query} aria-label={result ? t("refresh") : t("open")}
+        <Button variant="secondary" type="submit" loading={pending && !!result && "rotate"} disabled={pending || restoring || !query} aria-label={result ? t("refresh") : t("open")}
           title={result ? t("refresh") : t("open")}>
           <RefreshCw size={15} aria-hidden />
           <span>{result ? t("refresh") : t("open")}</span>
@@ -166,19 +168,20 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         <div><Typography.Title as="h2" level={3}>{t(environments ? "views.environments" : "title")}</Typography.Title>
         <Typography.Text tone="muted">{t(environments ? "environmentHint" : !pipelines.length ? "firstPipeline" : "scope")}</Typography.Text></div>}
       {!creating && <div className={styles.actions}>
-        <Button type="button" size="small" variant="ghost" disabled={!directory.connections.length} aria-label={t("manage")}
+        <Button type="button" size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
           onClick={() => { clear(); setCreating("manage"); }}>
           <span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span>
         </Button>
-        {!environments && <Button type="button" size="small" disabled={!canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
+        {!environments && <Button type="button" size="small" disabled={restoring || !canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
       </div>}
     </div>
     {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
     {!creating && view === "pipelines" && <div className={styles.directory}>{pipelines.map((item) => <div className={styles.route} key={item.id} aria-current={result?.pipelineId === item.id || undefined}>
-      <strong>{item.name}</strong>{item.id !== item.name && <code>{item.id}</code>}
-      <Button type="button" variant="ghost" disabled={pending} onClick={() => {
-        setQuery(item.id); void load(item.id);
-      }}>{t(result?.pipelineId === item.id ? "refresh" : "open")}</Button>
+      <div id={ids + "-" + item.id}><strong>{item.name}</strong>{item.id !== item.name && <code>{item.id}</code>}</div>
+      <Button type="button" variant="ghost" aria-describedby={ids + "-" + item.id} disabled={pending || restoring}
+        loading={pending && result?.pipelineId === item.id && "rotate"} onClick={() => {
+          setQuery(item.id); void load(item.id);
+        }}>{result?.pipelineId === item.id ? <><RefreshCw size={15} aria-hidden />{t("refresh")}</> : t("open")}</Button>
     </div>)}</div>}
     {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}
       salesClosed={salesClosed} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}

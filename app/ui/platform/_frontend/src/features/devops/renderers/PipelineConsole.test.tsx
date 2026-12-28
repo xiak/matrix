@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
 import { proposedScope } from "../repositories/hostingPermissions";
@@ -176,6 +177,29 @@ it("distinguishes published artifacts held for a joint release in the status fil
   expect(screen.getByRole("button", { name: /MR #23/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /部署 受阻|Deploy Blocked/ }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByText(/已启用自动发布|Automatic delivery enabled/)).toBeNull();
+});
+
+it("keeps the same pipeline visible while refreshing and clears it on loss of access", async () => {
+  let finish!: (response: Response) => void;
+  const second = new Promise<Response>(resolve => { finish = resolve; });
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockReturnValueOnce(second);
+  vi.stubGlobal("fetch", fetcher);
+  render(view());
+  load();
+  const current = await screen.findByRole("region", { name: /运行详情|Run details/ });
+  const refresh = screen.getByRole("button", { name: /^刷新$|^Refresh$/ });
+  const icon = refresh.querySelector("svg");
+  fireEvent.click(refresh);
+  expect(refresh.getAttribute("aria-busy")).toBe("true");
+  expect(refresh.querySelector("svg")).toBe(icon);
+  expect(refresh).toHaveProperty("disabled", true);
+  expect(screen.getByRole("region", { name: /运行详情|Run details/ })).toBe(current);
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  fireEvent.click(refresh);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  finish(Response.json({}, { status: 403 }));
+  await waitFor(() => expect(current.isConnected).toBe(false));
+  expect(refresh).toHaveProperty("disabled", false);
 });
 
 it("blocks paths, foreign receipts and expired sessions without retaining the previous success", async () => {
@@ -2855,6 +2879,62 @@ it("configures private cloud scale to zero without sending instance or access de
 const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
   git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
 const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
+
+it("restores only pipeline labels for the last project, then replaces or drops them after a fresh read", async () => {
+  const owner = {};
+  const visit = (active: boolean) => <LocaleProvider><TableHistoryProvider scope={owner}>
+    {active && <DevOpsWorkspace tenant="tenant" credential="browser" view="pipelines"
+      git zot hosting canProvision salesClosed={false} version="1.0" />}
+  </TableHistoryProvider></LocaleProvider>;
+  const projects = () => page([{ id: "sales", name: "Sales" }, { id: "shipping", name: "Shipping" }]);
+  const pipelines = (name: string) => page([{ id: "dispatch", name, projectId: "shipping" },
+    { id: "orders", name: "Orders", projectId: "sales" }]);
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn().mockResolvedValueOnce(projects()).mockResolvedValueOnce(page([])).mockResolvedValueOnce(pipelines("Dispatch"))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(page([])).mockResolvedValueOnce(pipelines("Dispatch V2"))
+    .mockResolvedValueOnce(Response.json({ code: "FORBIDDEN" }, { status: 403 }))
+    .mockImplementationOnce(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetcher);
+  const ui = render(visit(true));
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "shipping" } });
+  await screen.findByText("Dispatch");
+  ui.rerender(visit(false));
+  ui.rerender(visit(true));
+  const row = screen.getByText("Dispatch").parentElement!.parentElement!;
+  expect(row.querySelector("button")?.disabled).toBe(true);
+  expect(screen.queryByText("Orders")).toBeNull();
+  finish(projects());
+  await screen.findByText("Dispatch V2");
+  expect(row.isConnected).toBe(true);
+  expect(row.querySelector("button")?.disabled).toBe(false);
+  ui.rerender(visit(false));
+  ui.rerender(visit(true));
+  await waitFor(() => expect(screen.queryByText("Dispatch V2")).toBeNull());
+  ui.rerender(visit(false));
+  ui.rerender(visit(true));
+  expect(screen.queryByText("Dispatch V2")).toBeNull();
+});
+
+it("holds directory rows in place on refresh, then clears them on project denial", async () => {
+  let finish!: (response: Response) => void;
+  const f = vi.fn().mockResolvedValueOnce(page([{ id: "sales", name: "Sales" }]))
+    .mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([{ id: "orders", name: "Orders", projectId: "sales" }]))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.stubGlobal("fetch", f);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" view="pipelines"
+    git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>);
+  const item = await screen.findByText("Orders");
+  const refresh = screen.getByRole("button", { name: /刷新资源|Reload resources/ });
+  fireEvent.click(refresh);
+  expect(refresh.getAttribute("aria-busy")).toBe("true");
+  expect(screen.getByText("Orders")).toBe(item);
+  expect(screen.getByRole("button", { name: /^查看$|^View$/ })).toHaveProperty("disabled", true);
+  finish(Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  await waitFor(() => expect(item.isConnected).toBe(false));
+  expect(screen.queryByText("Sales")).toBeNull();
+  expect(refresh).toHaveProperty("disabled", false);
+});
 
 it("opens a tenant from the signed product workspace and continues in the created project", async () => {
   const f = vi.fn();

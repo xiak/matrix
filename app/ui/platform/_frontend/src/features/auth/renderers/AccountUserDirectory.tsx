@@ -1,10 +1,10 @@
 "use client";
 
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
-import { Alert, Table, TableSelectionCell, TableToolbar, TablePagination, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle, Skeleton, UserReference, type CursorPosition, useTableHistory } from "@ui/xiak";
+import { Alert, Table, TableSelectionCell, TableToolbar, TablePagination, defaultTablePageSize, ContentPage, EmptyState, Badge, Button, Card, type PageCommandsHandle, Skeleton, UserReference, type CursorPosition, useTableHistory } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { replaceDirectoryQuery, useDirectoryQuery } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useAccountAccess, type UserDirectoryView } from "../application/AccountAccessProvider";
@@ -48,8 +48,9 @@ const AccountUserRow = memo(function AccountUserRow({ cells, selectable, user, p
   const { t, w, batch } = cells;
   const live = "canRead" in user;
   const count = live ? user.attachments.length : user.attachmentCount;
-  return <Table.Row compact={userTracks} detailLabel={cells.collection("rowDetails", { name: user.loginName })} data-selected={checked || undefined}>
-    {selectable && <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />}
+  // Table.Row needs the individual cells for compact disclosure. Reuse their
+  // content when only the selection control is changing during a search.
+  const content = useMemo(() => <>
     <td><div className={styles.userIdentity}>
       {!live || user.canRead ? <Table.PrimaryAction disabled={!live} aria-label={t("viewUser", { name: user.loginName })} onClick={() => onOpen("users", user.id)}>{user.loginName}</Table.PrimaryAction> : <strong>{user.loginName}</strong>}
       {user.name && user.name !== user.loginName ? <span className={styles.userDisplayName}>{user.name}</span> : null}
@@ -67,10 +68,14 @@ const AccountUserRow = memo(function AccountUserRow({ cells, selectable, user, p
       {count > 2 ? <RelationshipLink view="users" id={user.id} tab="policies" enabled={live && user.canRead}>{t("morePolicyAttachments", { count: count - 2 })}</RelationshipLink> : null}
     </> : cells.none}</div>}</td>
     <td>{user.state ? cells.states[user.state] : t("unknown")}</td>
+  </>, [cells, count, grants, live, onOpen, principalId, t, user, w, workspace]);
+  return <Table.Row compact={userTracks} detailLabel={cells.collection("rowDetails", { name: user.loginName })} data-selected={checked || undefined}>
+    {selectable && <TableSelectionCell label={batch("selectUser", { name: user.loginName })} checked={checked} disabled={disabled} onChange={(next) => onSelect(user.id, next)} />}
+    {content}
   </Table.Row>;
 });
 
-function AccountOwnerSummary({ scene, onOpen }: { scene: OwnerSummary; onOpen?(): void }) {
+const AccountOwnerSummary = memo(function AccountOwnerSummary({ scene, onOpen }: { scene: OwnerSummary; onOpen?(): void }) {
   const t = useTranslations("AccountAccess");
   const owner = scene.accountOwner;
   return <section className={styles.accountOwner} aria-label={t("resourceOwner")}>
@@ -89,7 +94,7 @@ function AccountOwnerSummary({ scene, onOpen }: { scene: OwnerSummary; onOpen?()
       <span>{t("ownerGrantSummary")}</span>
     </div>
   </section>;
-}
+});
 
 function PreviewUserDeletionReceipt({ user }: { user: DirectoryUser }) {
   const t = useTranslations("AccountAccess");
@@ -138,11 +143,22 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
-  // A bounded first page can update in the input commit. Keep large pages
-  // interruptible and prevent batch commands while their results catch up.
-  const deferSearch = !scene?.directoryComplete || pageSize > 10;
+  const cursorMode = pager.index > 0 || !scene?.directoryComplete;
+  const pageSource = !cursorMode && state === "all" && role === "all"
+    && scene?.canListUsers && !directoryFailed && !entityId ? scene : null;
+  // Keep the text control live. A complete local page can apply the latest
+  // edit once before paint, without racing a separate render against layout.
+  // null means no pending edit. An empty string is a real previous query.
+  const frameSearch = Boolean(pageSource) && pageSize > defaultTablePageSize;
+  const [heldQuery, setHeldQuery] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (heldQuery === null) return;
+    const frame = requestAnimationFrame(() => flushSync(() => setHeldQuery(null)));
+    return () => cancelAnimationFrame(frame);
+  }, [heldQuery]);
+  const deferSearch = !frameSearch && (!scene?.directoryComplete || pageSize > defaultTablePageSize);
   const pendingQuery = useDeferredValue(deferSearch ? query : "");
-  const deferredQuery = deferSearch ? pendingQuery : query;
+  const deferredQuery = frameSearch ? heldQuery ?? query : deferSearch ? pendingQuery : query;
   const filtering = deferredQuery !== query;
   useEffect(() => { if (!entityId) userDirectoryView.remember({ query, state, role }); }, [userDirectoryView, query, state, role, entityId]);
   const createRef = useRef<HTMLButtonElement>(null);
@@ -179,6 +195,10 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
     clearSelection(); pager.resetWindow(); setPage(1); change();
     if (linked) replaceDirectoryQuery(changes);
   };
+  const changeSearch = (value: string) => changeFilter(() => {
+    setHeldQuery(frameSearch && value !== deferredQuery ? deferredQuery : null);
+    setQuery(value);
+  }, { q: value || null });
   const detail = entityId ? users.find((user) => user.id === entityId) ?? (deleting?.id === entityId ? deleting : undefined) : undefined;
   const words = useMemo(() => deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
   const associations = useMemo(() => {
@@ -217,7 +237,6 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   }, [associations, role, users, searchText, state, words, workspace]);
   const hasFilters = Boolean(query || state !== "all" || role !== "all");
   const clearFilters = () => changeFilter(() => { setQuery(""); setState("all"); setRole("all"); }, { state: "all", association: null, q: null });
-  const cursorMode = pager.index > 0 || !scene?.directoryComplete;
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const cursor = cursorMode ? pager.paginate(filtered) : null;
@@ -225,6 +244,9 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   const restored = !scene && !access.error && position && query === position.query && role === position.role && state === position.state
     ? history.display : undefined;
   const owner = scene ?? restored;
+  const openOwner = useCallback(() => {
+    if (scene) onOpen("users", scene.accountOwner.id);
+  }, [scene, onOpen]);
   const summaryPage = cursor?.page ?? currentPage;
   useLayoutEffect(() => {
     if (directoryFailed) history.forget();
@@ -241,9 +263,7 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   // Keep one first-page body for this complete, authorized directory. Growing
   // the page reconciles only the new rows. Returning from a later page or a
   // search can reuse it, but never across a change of scope or authority.
-  const pageSource = !history.display && !cursorMode && state === "all" && role === "all"
-    && scene?.canListUsers && !directoryFailed && !entityId ? scene : null;
-  const firstBody = useMemo(() => pageSource && typeof document !== "undefined" ? document.createElement("tbody") : null, [pageSource]);
+  const firstBody = useMemo(() => !history.display && pageSource && typeof document !== "undefined" ? document.createElement("tbody") : null, [history, pageSource]);
   const firstPage = useMemo(() => pageSource?.users.slice(0, pageSize), [pageSource, pageSize]);
   // Mount the destination off-document before changing the enabled state
   // of the focused paginator. Otherwise disabling it forces a full table layout.
@@ -263,14 +283,20 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
   const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
-  const blocked = access.busy || access.loading || filtering || !access.supportsUserBatch;
+  // Block visible stale rows. A detached page cannot be selected and need
+  // not toggle every checkbox. Loading and permissions still apply to both.
+  const rowsDisabled = access.busy || access.loading || !access.supportsUserBatch;
+  const blocked = rowsDisabled || filtering;
   const atLimit = checkedUsers.length >= userBatchLimit;
-  const renderUser = useCallback((user: DirectoryUser | ReturnType<typeof userSummary>) => <AccountUserRow key={user.id} cells={cells} selectable={access.supportsUserBatch}
+  const firstDisabled = rowsDisabled || (filtering && activeBody === firstBody);
+  const userRow = useCallback((user: DirectoryUser | ReturnType<typeof userSummary>, disabled: boolean) => <AccountUserRow key={user.id} cells={cells} selectable={access.supportsUserBatch}
     user={user} principalId={owner?.currentUserId ?? ""} workspace={workspace} grants={associations.get(user.id)}
-    checked={checkedIds.has(user.id)} disabled={blocked || !checkedIds.has(user.id) && atLimit}
+    checked={checkedIds.has(user.id)} disabled={disabled || !checkedIds.has(user.id) && atLimit}
     onSelect={selectUser} onOpen={onOpen} />,
-  [access.supportsUserBatch, associations, atLimit, blocked, cells, checkedIds, onOpen, owner?.currentUserId, selectUser, workspace]);
-  const firstPageRows = useMemo(() => firstBody && firstPage && createPortal(firstPage.map(renderUser), firstBody), [firstBody, firstPage, renderUser]);
+  [access.supportsUserBatch, associations, atLimit, cells, checkedIds, onOpen, owner?.currentUserId, selectUser, workspace]);
+  const renderUser = (user: DirectoryUser | ReturnType<typeof userSummary>) => userRow(user, blocked);
+  const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, firstDisabled), [firstDisabled, userRow]);
+  const firstPageRows = useMemo(() => firstBody && firstPage && createPortal(firstPage.map(renderFirstUser), firstBody), [firstBody, firstPage, renderFirstUser]);
   const batchContext = { canListUsers: !!scene?.canListUsers, supported: access.supportsUserBatch, rootId: scene?.accountOwner.id ?? "", actorId: scene?.currentUserId ?? "", targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
   if (deleted && deleted.id === entityId) {
     const finishDeletion = () => {
@@ -309,7 +335,7 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
         preparingPrimary={!scene && prepareCreate ? { label: t("createUser"), icon: <Plus aria-hidden="true" /> } : undefined}
         primaryBusy={access.loading} primary={scene?.canCreateUsers ? { id: "create", label: t("createUser"), icon: <Plus aria-hidden="true" />, disabled: access.busy, onSelect: onCreate } : undefined}
       />} />
-      {owner ? <AccountOwnerSummary scene={owner} onOpen={scene ? () => onOpen("users", scene.accountOwner.id) : undefined} /> :
+      {owner ? <AccountOwnerSummary scene={owner} onOpen={scene ? openOwner : undefined} /> :
         <section className={styles.accountOwner} aria-hidden="true">
           <div className={styles.accountOwnerIdentity}>
             <div className={styles.userIdentity}><span className={styles.accountOwnerLabel}>{t("resourceOwner")}</span><Skeleton /></div>
@@ -317,7 +343,7 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
           </div>
           <div className={styles.accountOwnerMeta}><Skeleton shape="badge" /><Skeleton /></div>
         </section>}
-      <TableToolbar loading={!owner} labels={toolbarLabels} searchRef={search} search={{ label: t("searchUsers"), placeholder: t("userSearchHint"), description: t("searchUsersPlaceholder"), value: query, onChange: (value) => changeFilter(() => setQuery(value), { q: value || null }) }}
+      <TableToolbar loading={!owner} labels={toolbarLabels} searchRef={search} search={{ label: t("searchUsers"), placeholder: t("userSearchHint"), description: t("searchUsersPlaceholder"), value: query, onChange: changeSearch }}
         status={directoryFailed ? undefined : [t("userResults", { shown: restored?.shown ?? filtered.length, loaded: restored?.loaded ?? users.length }), ...(checkedUsers.length ? [batch("selected", { count: checkedUsers.length })] : [])].join(" · ")} filters={[
           { id: "state", label: t("filterUserState"), value: state, onChange: (value) => changeFilter(() => setState(value), { state: value }), options: [{ value: "all", label: t("allStates") }, { value: "enabled", label: t("enabledUserFilter") }, ...(["active", "passwordChangeRequired", "disabled"] as const).map((value) => ({ value, label: t(`states.${value}`) }))] },
           { id: "role", label: w("filterPolicySource"), value: role, onChange: (value) => changeFilter(() => setRole(value), { association: value }), options: workspace ? [{ value: "all", label: w("allPolicySources") }, { value: "ungranted", label: w("noPolicyGrants") }, { value: "direct", label: w("directPolicies") }, { value: "inherited", label: w("groupPolicyGrants") }] : [{ value: "all", label: w("allPolicySources") }, { value: "no-direct", label: t("noDirectPolicyAttachments") }, { value: "direct", label: w("directPolicies") }, { value: "platform", label: t("platformPolicyAttachments") }] }
