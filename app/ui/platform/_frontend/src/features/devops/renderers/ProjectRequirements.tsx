@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft, ChevronLeft, ChevronRight, FileText, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
 import {
   Alert, Badge, Button, Dialog, EmptyState, FormField, Input, Spinner, Table, TablePagination, Typography, UserReference
 } from "@ui/xiak";
@@ -14,6 +14,7 @@ import {
   requirementsClient, type Requirement, type RequirementCommand, type RequirementPage
 } from "../repositories/requirements";
 import { RunDetails } from "./DeliveryWorkbench";
+import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { useProjectRead } from "./useProjectRead";
@@ -146,6 +147,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
   const history = selection !== "new" && selection.version !== undefined;
   const [editing, edit] = useState(selection === "new");
   const [evidence, inspect] = useState<ChangeReference>();
+  const [reviewing, review] = useState(false);
   const [decision, decide] = useState<Decision>();
   const [busy, pending] = useState(false);
   const [problem, fail] = useState<"changed" | "createConflict" | "unknown" | "invalid">();
@@ -250,7 +252,11 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
       }}
       onSave={(id, content) => void submit(id, { action: "SAVE", expectedVersion: item?.version ?? 0, ...content })} /> :
       item && <>
-        <Details item={item} busy={busy} inspect={inspect} />
+        <Details item={item} busy={busy} inspect={inspect}
+          check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
+        {reviewing && <IntegrationReviewDialog client={client} item={item} onExpired={source.onExpired}
+          onDenied={source.onDenied} onClose={(stale) => { review(false); if (stale) fail("changed"); }}
+          onReload={() => { review(false); refresh(); }} />}
         {!history && !salesClosed && <div className={styles.footer}>
           <p>{subjectId === item.owner && decisions[item.state].length ? t("separation") : t(`hint.${item.state}`)}</p>
           <div className={styles.row}>
@@ -266,7 +272,9 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
   </article>;
 }
 
-function Details({ item, busy, inspect }: { item: Requirement; busy: boolean; inspect(ref: ChangeReference): void }) {
+function Details({ item, busy, inspect, check }: {
+  item: Requirement; busy: boolean; inspect(ref: ChangeReference): void; check?(): void;
+}) {
   const t = useTranslations("Requirements");
   return <div className={styles.split}>
     <section className={styles.content}>
@@ -274,7 +282,11 @@ function Details({ item, busy, inspect }: { item: Requirement; busy: boolean; in
       <section><h4>{t("design")}</h4><p>{item.design}</p></section>
       <section><h4>{t("criteria")}</h4><p>{item.criteria}</p></section>
       <section>
-        <h4>{t("changes")} · {item.changes.length}</h4>
+        <div className={styles.header}>
+          <h4>{t("changes")} · {item.changes.length}</h4>
+          {check && <Button variant="secondary" size="small" data-action="integration-review" aria-haspopup="dialog"
+            disabled={busy} onClick={check}><GitMerge aria-hidden />{t("integration.title")}</Button>}
+        </div>
         {!item.changes.length && <p>{t("noChanges")}</p>}
         {item.changes.map((ref) => <div key={ref.runId} className={styles.reference}
           data-run-id={ref.runId} data-pipeline-id={ref.pipelineId}>

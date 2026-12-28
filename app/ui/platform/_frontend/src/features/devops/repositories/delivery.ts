@@ -2,7 +2,7 @@ import { requestJSON } from "@/infrastructure/http/jsonRequest";
 
 export const pipelineID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const run = /^pipeline-run-[a-f0-9]{48}$/;
-const commit = /^[a-f0-9]{40}([a-f0-9]{24})?$/;
+export const commit = /^[a-f0-9]{40}([a-f0-9]{24})?$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 
 type Destination = {

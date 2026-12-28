@@ -631,6 +631,43 @@
     "all": "查看整月"
   },
   "Requirements": {
+    "integration": {
+      "title": "核对合入情况",
+      "loading": "正在核对关联变更…",
+      "close": "关闭合入核对",
+      "asOf": "核对时间",
+      "count": "已合入 {count} / {total}",
+      "remaining": "只需跟进剩余 {count} 项。",
+      "reviewNeeded": "需求当前为「{state}」。只有设计已通过，整体验证才能通过。",
+      "readOnly": "只读，不授予合入或发布权限。",
+      "changed": "需求已变化，请重新读取当前版本后再核对。",
+      "reload": "重新读取需求",
+      "noAutoMerge": "无法自动合入，请核实原因。",
+      "head": "检查时的源提交",
+      "base": "检查时的基线",
+      "currentHead": "当前源提交",
+      "currentBase": "当前基线",
+      "overall": {
+        "BLOCKED": "核对未通过",
+        "CHECKED": "核对一致",
+        "PARTIAL": "部分合入",
+        "MERGED": "全部合入"
+      },
+      "item": {
+        "CHECKED": "核对一致",
+        "MERGED": "已合入",
+        "CHECK_INCOMPLETE": "检查待处理",
+        "REPLAY": "重放运行",
+        "CONFIG_CHANGED": "配置已变化",
+        "HEAD_CHANGED": "源提交已变化，需重验",
+        "BASE_CHANGED": "基线已变化，需重验",
+        "NOT_MERGEABLE": "合入受阻",
+        "CLOSED": "合并请求已关闭",
+        "REVIEW_REQUIRED": "需要评审",
+        "UNVERIFIED": "暂时无法核实",
+        "MERGE_UNCONFIRMED": "合入尚未确认"
+      }
+    },
     "noRelease": "当前条件下没有匹配该版本的需求",
     "title": "需求与计划",
     "details": "需求详情",

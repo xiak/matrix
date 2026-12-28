@@ -363,6 +363,138 @@ it("reuses one intent key only for a retry of the same draft", async () => {
   expect(JSON.parse(f.mock.calls[3]?.[1].body)).toMatchObject({ title: "Changed", changes: [change], expectedVersion: 1 });
 });
 
+const second = { ...change, pipelineId: "tax", runId: "pipeline-run-" + "d".repeat(48) };
+const checked = { ...change, status: "CHECKED", repositoryBindingId: "freight-source", changeNumber: 23,
+  checkState: "SUCCEEDED", headCommit: "c".repeat(40), currentHead: "c".repeat(40),
+  baseCommit: "a".repeat(40), currentBase: "a".repeat(40), mergeable: true };
+const merged = { ...second, status: "MERGED", repositoryBindingId: "tax-source", changeNumber: 9,
+  checkState: "SUCCEEDED", headCommit: "1".repeat(40), baseCommit: "2".repeat(40), mergeCommit: "3".repeat(40) };
+const matched = { ...base, requirementId: row.id, version: 2, observedAt: row.updatedAt, status: "CHECKED", items: [checked] };
+const moved = { ...checked, status: "BASE_CHANGED", currentBase: "e".repeat(40), mergeable: false };
+const pair = { ...reviewed, changes: [change, second] };
+const partial = { ...matched, status: "PARTIAL", items: [moved, merged] };
+const report = (status: string) => waitFor(() =>
+  expect(document.querySelector("[data-integration-status]")?.getAttribute("data-integration-status")).toBe(status));
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "checks only the current linked revision on demand via $devops and separates a base change from mergeability", async (routes) => {
+    const f = service(list, pair, partial, { ...partial, status: "MERGED", items: [{ ...merged, ...change }, merged] });
+    render(<LocaleProvider><ProjectRequirements project={project} tenant="store" routes={routes}
+      credential="session" salesClosed onBack={() => {}} onExpired={expire} /></LocaleProvider>);
+    await select();
+    await state("REVIEWED");
+    expect(f).toHaveBeenCalledTimes(2);
+    click("integration-review");
+    await report("PARTIAL");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("只需跟进剩余 1 项");
+    expect(dialog.textContent).toContain("不授予合入或发布权限");
+    const first = dialog.querySelector('[data-integration-item="BASE_CHANGED"][data-integration-mergeable=false]')!;
+    expect(first.querySelector("summary")?.textContent).toContain("基线已变化");
+    expect(first.querySelector("summary")?.textContent).toContain("无法自动合入");
+    expect(first.textContent).not.toContain("冲突");
+    expect(first.textContent).toContain(moved.currentBase);
+    expect(dialog.querySelector('[data-integration-pipeline="tax"]')?.textContent).toContain(merged.mergeCommit);
+    expect(f).toHaveBeenCalledTimes(3);
+    click("refresh-integration");
+    expect(document.querySelector("[data-integration-status]")).toBeNull();
+    await report("MERGED");
+    expect(dialog.querySelectorAll("[data-integration-item=MERGED]")).toHaveLength(2);
+    expect(dialog.textContent).not.toContain(moved.currentBase);
+    expect(f).toHaveBeenCalledTimes(4);
+    for (const [url, init] of f.mock.calls.slice(2)) {
+      expect(url).toBe(routes.devops + root + "/freight/integration?version=2");
+      expect(init).toMatchObject({ method: "GET", headers: { Authorization: "Bearer session" }, cache: "no-store" });
+      expect(init.body).toBeUndefined();
+    }
+  });
+
+it("invalidates a stale review, requires an explicit reload and never checks history or an empty selection", async () => {
+  const f = service(list, reviewed, matched, 409, { ...accepted, changes: [change] }, reviewed, { ...defect, changes: [] });
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  click("integration-review");
+  await report("CHECKED");
+  click("refresh-integration");
+  await screen.findByText(/重新读取当前版本/);
+  expect(btn("refresh-integration")).toBeNull();
+  expect(document.querySelector("[data-integration-item]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  click("reload-requirement");
+  await state("ACCEPTED");
+  expect(f.mock.calls[4]?.[0]).toBe(installedRoutes.devops + root + "/freight");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  click("previous-version");
+  await state("REVIEWED");
+  expect(btn("integration-review")).toBeNull();
+  click("refresh-requirement");
+  await state("DEFECT");
+  expect(btn("integration-review")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(7);
+});
+
+it.each([401, 403])("clears requirement and merge evidence on %i, even after a successful read", async (code) => {
+  service(list, reviewed, matched, code);
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  click("integration-review");
+  await report("CHECKED");
+  click("refresh-integration");
+  await screen.findByText(/无法访问此项目/);
+  expect(document.querySelector("dialog[open], [data-requirement-state], [data-integration-status]")).toBeNull();
+  expect(screen.queryByText(row.title)).toBeNull();
+  expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+});
+
+it("rejects mixed scope, reordered inputs, invalid commit pairs, fabricated evidence and a misleading summary", async () => {
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  const malformed = [
+    { scope: { tenantId: "elsewhere" } }, { projectId: "other" }, { requirementId: "other" }, { version: 1 },
+    { observedAt: "2027-02-30T08:20:00Z" }, { items: [merged, moved] }, { items: [moved] }, { status: "MERGED" },
+    ...[{ pipelineId: "other" }, { runId: second.runId }, { inputDigest: "sha256:" + "a".repeat(64) }, { changeNumber: 0 },
+      { repositoryBindingId: "invalid/" }, { headCommit: "c" }, { baseCommit: "a".repeat(48) }, { checkState: "PASS" },
+      { status: "UNKNOWN" }, { mergeable: "false" }, { currentHead: undefined }, { currentBase: "c".repeat(64) },
+      { currentHead: undefined, currentBase: undefined }, { mergeCommit: merged.mergeCommit },
+      { status: "CHECKED" }, { ...checked, mergeable: false }, { ...checked, checkState: "FAILED" },
+      { ...checked, currentHead: "d".repeat(40) }, { ...checked, currentBase: "b".repeat(40) }
+    ].map((patch) => ({ items: [{ ...moved, ...patch }, merged] })),
+    ...[{ mergeCommit: undefined }, { mergeCommit: "e".repeat(64) }, { checkState: "QUEUED" },
+      { currentHead: merged.headCommit, currentBase: merged.baseCommit }
+    ].map((patch) => ({ items: [moved, { ...merged, ...patch }] }))
+  ];
+  const original = { ...moved, currentHead: undefined, currentBase: undefined, mergeable: undefined,
+    headCommit: "c".repeat(64), baseCommit: "b".repeat(64) };
+  const f = service(pair, ...malformed.map((patch) => ({ ...partial, ...patch })), { ...partial, items: [original, merged] });
+  const item = await client.get(row.id, undefined, signal);
+  await expect(client.integration({ ...item, changes: [] }, signal)).rejects.toThrow();
+  for (let i = 0; i < malformed.length; i++) await expect(client.integration(item, signal)).rejects.toThrow();
+  expect((await client.integration(item, signal)).items[0]?.status).toBe("BASE_CHANGED");
+  expect(f).toHaveBeenCalledTimes(malformed.length + 2);
+});
+
+it("keeps a draft blocked despite matching checks, and drops aborted evidence on close", async () => {
+  const f = service(list, draft, { ...matched, version: 1 }, { ...matched, version: 1, status: "BLOCKED" });
+  f.mockImplementationOnce(() => new Promise(() => {}));
+  render(entry());
+  await select();
+  await state("DRAFT");
+  click("integration-review");
+  await screen.findByText(/暂时无法读取内容/);
+  expect(document.querySelector("[data-integration-status]")).toBeNull();
+  click("refresh-integration");
+  await report("BLOCKED");
+  expect(screen.getByRole("dialog").textContent).toContain("核对一致");
+  click("refresh-integration");
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
+  fireEvent.click(screen.getByLabelText("关闭合入核对"));
+  expect(f.mock.calls[4]?.[1].signal.aborted).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(btn("APPROVE").disabled).toBe(false);
+});
+
 it("validates UTC, Unicode, IDs, unique pipelines, evidence scope and response state", async () => {
   expect(validText("title", "𠮷".repeat(120))).toBe(true);
   expect(validText("title", "𠮷".repeat(121))).toBe(false);

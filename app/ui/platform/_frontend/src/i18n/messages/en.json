@@ -631,6 +631,43 @@
     "all": "Show month"
   },
   "Requirements": {
+    "integration": {
+      "title": "Check merge status",
+      "loading": "Checking linked changes…",
+      "close": "Close merge status",
+      "asOf": "Checked at",
+      "count": "{count} of {total} merged",
+      "remaining": "{count, plural, one {Only one change needs follow-up.} other {Only # changes need follow-up.}}",
+      "reviewNeeded": "The requirement is in “{state}”. Matching checks require an approved design.",
+      "readOnly": "Read-only. No merge or release rights granted.",
+      "changed": "The requirement has changed. Reload the current version before checking again.",
+      "reload": "Reload requirement",
+      "noAutoMerge": "Cannot merge automatically.",
+      "head": "Checked head",
+      "base": "Checked base",
+      "currentHead": "Current head",
+      "currentBase": "Current base",
+      "overall": {
+        "BLOCKED": "Blocked",
+        "CHECKED": "Checks match",
+        "PARTIAL": "Partially merged",
+        "MERGED": "All merged"
+      },
+      "item": {
+        "CHECKED": "Checks match",
+        "MERGED": "Merged",
+        "CHECK_INCOMPLETE": "Check needs attention",
+        "REPLAY": "Replayed run",
+        "CONFIG_CHANGED": "Configuration changed",
+        "HEAD_CHANGED": "Head changed · recheck",
+        "BASE_CHANGED": "Base changed · recheck",
+        "NOT_MERGEABLE": "Merge blocked",
+        "CLOSED": "Merge request closed",
+        "REVIEW_REQUIRED": "Review required",
+        "UNVERIFIED": "Not verified",
+        "MERGE_UNCONFIRMED": "Merge unconfirmed"
+      }
+    },
     "noRelease": "No requirements match this release and filter",
     "title": "Requirements & plans",
     "details": "Requirement details",

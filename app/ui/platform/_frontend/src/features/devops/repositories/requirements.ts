@@ -2,7 +2,8 @@ import { requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import {
   decisions, outcome, planTime, risks, validRequirementId, validText, type Decision, type RequirementState
 } from "../domain/requirement";
-import { pipelineID, validReference, type ChangeReference, type DeliveryRoutes } from "./delivery";
+import { commit, pipelineID, states, validReference, type ChangeReference, type DeliveryRoutes, type ProjectChange } from "./delivery";
+import { isUTCInstant } from "./releaseImpact";
 
 export type RequirementSummary = {
   id: string; title: string; release: string; plannedAt: string; state: RequirementState; version: number; updatedAt: string;
@@ -15,6 +16,16 @@ export type Requirement = ProjectScope & RequirementSummary & RequirementContent
   owner: string; actor: string; action: Decision | "SAVE"; reason?: string; actors?: { id: string; username: string }[];
 };
 export type RequirementPage = ProjectScope & { items: RequirementSummary[]; nextAfter?: string };
+const integrationStates = ["CHECKED", "MERGED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED",
+  "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED", "MERGE_UNCONFIRMED"] as const;
+type IntegrationItem = ChangeReference & Pick<ProjectChange, "repositoryBindingId" | "changeNumber" | "headCommit" | "checkState"> & {
+  baseCommit: string; status: typeof integrationStates[number];
+  currentHead?: string; currentBase?: string; mergeable?: boolean; mergeCommit?: string;
+};
+export type IntegrationReview = ProjectScope & {
+  requirementId: string; version: number; observedAt: string;
+  status: "BLOCKED" | "CHECKED" | "PARTIAL" | "MERGED"; items: IntegrationItem[];
+};
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
   | { action: Decision; reason: string }
@@ -36,6 +47,24 @@ function checkContent(value: RequirementContent) {
       !Array.isArray(value.changes) || value.changes.length > 8 ||
       value.changes.some((ref) => !validReference(ref) || Object.keys(ref).length !== 3) ||
       new Set(value.changes.map((ref) => ref.pipelineId)).size !== value.changes.length) reject();
+}
+
+const remoteCommit = (s: unknown) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
+function checkIntegrationItem(row: IntegrationItem, ref: ChangeReference) {
+  if (!row || row.pipelineId !== ref.pipelineId || row.runId !== ref.runId || row.inputDigest !== ref.inputDigest ||
+      typeof row.repositoryBindingId !== "string" || !pipelineID.test(row.repositoryBindingId) || !positive(row.changeNumber) ||
+      typeof row.headCommit !== "string" || !commit.test(row.headCommit) ||
+      typeof row.baseCommit !== "string" || !commit.test(row.baseCommit) ||
+      !states.includes(row.checkState) || !integrationStates.includes(row.status)) reject();
+  const live = row.currentHead !== undefined || row.currentBase !== undefined;
+  if ((live && (!remoteCommit(row.currentHead) || !remoteCommit(row.currentBase))) ||
+      (row.mergeable !== undefined && (!live || typeof row.mergeable !== "boolean"))) reject();
+  if (row.status === "MERGED") {
+    if (row.checkState !== "SUCCEEDED" || !remoteCommit(row.mergeCommit) || live) reject();
+  } else if (row.mergeCommit !== undefined) reject();
+  // A signed push can invalidate a check even after the branch returns to its old commit.
+  if (row.status === "CHECKED" && (row.checkState !== "SUCCEEDED" || row.currentHead !== row.headCommit ||
+      row.currentBase !== row.baseCommit || row.mergeable !== true)) reject();
 }
 
 export function requirementsClient(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
@@ -102,6 +131,21 @@ export function requirementsClient(tenant: string, project: string, credential: 
         root + "/" + id + (version === undefined ? "" : "?version=" + version), { method: "GET", headers, signal });
       if (status !== 200) reject();
       return detail(body, id, version);
+    },
+    async integration(item: Requirement, signal: AbortSignal) {
+      checkProject();
+      detail(item, item.id);
+      if (!item.changes.length) reject();
+      const { body, status } = await requestJSONResponse<IntegrationReview>(
+        root + "/" + item.id + "/integration?version=" + item.version, { method: "GET", headers, signal });
+      if (status !== 200 || !scoped(body) || body.requirementId !== item.id || body.version !== item.version ||
+          !isUTCInstant(body.observedAt) || !Array.isArray(body.items) || body.items.length !== item.changes.length) reject();
+      item.changes.forEach((ref, i) => checkIntegrationItem(body.items[i]!, ref));
+      const merged = body.items.filter((row) => row.status === "MERGED").length;
+      const expected = merged === body.items.length ? "MERGED" : merged ? "PARTIAL" :
+        item.state === "REVIEWED" && body.items.every((row) => row.status === "CHECKED") ? "CHECKED" : "BLOCKED";
+      if (body.status !== expected) reject();
+      return body;
     },
     async submit(id: string, command: RequirementCommand, key: string, signal: AbortSignal) {
       checkProject();
