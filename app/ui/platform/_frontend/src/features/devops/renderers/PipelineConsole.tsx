@@ -10,7 +10,7 @@ import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "
 import { DeliveryWorkbench } from "./DeliveryWorkbench";
 import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
-import { DeliveryDelegation } from "./ExecutorDelegation";
+import { DeliveryDelegation, RouteHosting } from "./ExecutorDelegation";
 import { HostingObserver } from "./HostingObserver";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
@@ -188,9 +188,13 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         {result.deploymentHeld ? <Badge status="info">{t("JOINT_RELEASE_PENDING")}</Badge> :
           result.deliveries[0]?.phase !== "BUILT" && result.deliveries[0]?.phase !== "PUBLISHING" && (!slot || slot.ready) &&
             <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
-        {result.enrollment?.target && <HostingObserver key={JSON.stringify([result.pipelineId, result.revisionDigest, result.enrollment.target])}
-          routes={routes} tenant={tenant} credential={credential} project={project} target={result.enrollment.target}
-          pending={pending} salesClosed={salesClosed} />}
+        {result.enrollment?.target && <div className={styles.hostingActions}
+          key={JSON.stringify([result.pipelineId, result.revisionDigest, result.enrollment.target])}>
+          <HostingObserver routes={routes} tenant={tenant} credential={credential} project={project} target={result.enrollment.target}
+            pending={pending} salesClosed={salesClosed} />
+          {slot && <RouteHosting key={JSON.stringify([slot.id, slot.version, slot.command.profileDigest, result.enrollment])}
+            routes={routes} tenant={tenant} credential={credential} timeline={result} pending={pending} salesClosed={salesClosed} />}
+        </div>}
         {slot && <section className={styles.executor} aria-label={t("executor")}>
           <Button variant="ghost" size="small" aria-expanded={showConfig} onClick={() => setExpanded(!showConfig)}>
             <span title={slot.id}>{slot.id}</span><ChevronDown aria-hidden />

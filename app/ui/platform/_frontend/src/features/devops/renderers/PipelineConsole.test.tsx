@@ -519,13 +519,15 @@ function confirmRoute(action: "BIND" | "REVOKE") {
   fireEvent.click(routeButton(action, "confirm"));
 }
 const openRoute = (...replies: (object | number)[]) => openDelivery("delivery-delegation", ...replies);
-async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build" | "delivery-publication" | "hosting-observer", ...replies: (object | number)[]) {
+async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build" | "delivery-publication" |
+  "hosting-observer" | "route-hosting", ...replies: (object | number)[]) {
   const f = vi.fn().mockResolvedValueOnce(Response.json(routeTimeline));
   for (const value of replies) f.mockResolvedValueOnce(typeof value === "number"
     ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: value }) : Response.json(value));
   vi.stubGlobal("fetch", f);
   load();
-  const trigger = await screen.findByRole("button", { name: entry === "hosting-observer" ? /托管核对授权|Hosting observation access/ :
+  const trigger = await screen.findByRole("button", { name: entry === "route-hosting" ? /后台托管核对|Background checks/ :
+    entry === "hosting-observer" ? /托管核对授权|Hosting observation access/ :
     entry === "delivery-build" ? /主干构建授权|Mainline build access/ :
     entry === "delivery-publication" ? /制品发布授权|Publication access/ :
     entry === "delivery-heartbeat" ? /交付就绪续报|Delivery readiness/ : /交付授权|Delivery access/ });
@@ -618,8 +620,10 @@ it("offers hosting observation for an enrolled target without an executor, never
   load();
   await screen.findByRole("region", { name: /运行详情|Run details/ });
   expect(document.querySelector("[data-action=hosting-observer]")).toBeNull();
+  expect(document.querySelector("[data-action=route-hosting]")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
   await waitFor(() => expect(document.querySelector("[data-action=hosting-observer]")).toBeTruthy());
+  expect(document.querySelector("[data-action=route-hosting]")).toBeNull();
   expect(requests).toHaveBeenCalledTimes(2);
 });
 
@@ -1269,9 +1273,213 @@ it.each([{ bindingId }, { sourceConnectionId: "other" }, { workloadId: "route-" 
     expect(f).toHaveBeenCalledTimes(3);
   });
 
+const routeHosting = { ...routeGrant, permission: "devops.delivery-route.hosting.observe",
+  template: { id: "devops.delivery-route-hosting-observer", version: 1, contentDigest: routePin } };
+const routeBinding = "wrb-" + "7".repeat(64);
+const linkedHosting = { ...routeHosting, status: "ACTIVE", bindingId: routeBinding, targetBindingId: bindingId };
+const incompleteHosting = { ...routeHosting, status: "INCOMPLETE", bindingId: routeBinding };
+const pairedReceipt = { status: "ACTIVE", workloadId: routeWorkload, bindingId: routeBinding };
+const unpairedReceipt = { ...pairedReceipt, status: "REVOKED" };
+const pairButton = (action: string, kind = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-route-hosting-' + kind + '="' + action + '"]');
+const waitPair = (route: string, target?: string) => waitFor(() => {
+  const dialog = document.querySelector('[data-route-hosting="' + route + '"]');
+  expect(dialog).toBeTruthy();
+  if (target) expect(dialog!.querySelector('[data-route-target="' + target + '"]')).toBeTruthy();
+});
+function pairConfirm(action: "BIND" | "REVOKE") {
+  fireEvent.click(pairButton(action)!);
+  fireEvent.click(pairButton(action, "confirm")!);
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "links only the reviewed hosting consent on $devops and revokes DevOps without a PaaS write", async routes => {
+    render(view("tenant", false, routes));
+    const current = boundObserver();
+    const f = await openDelivery("route-hosting", routeHosting, current, current, pairedReceipt, linkedHosting, current,
+      unpairedReceipt, routeHosting, current);
+    await waitPair("UNBOUND", "ACTIVE");
+    const d = within(screen.getByRole("dialog"));
+    expect(d.getByText(/第 1 代.*3|Gen 1.*3/)).toBeTruthy();
+    expect(d.getByText(/第 2 代.*5|Gen 2.*5/)).toBeTruthy();
+    expect(document.querySelector("[data-route-target] time")?.getAttribute("datetime")).toBe(current.expiresAt);
+    expect(pairButton("BIND")!.disabled).toBe(false);
+    fireEvent.click(pairButton("BIND")!);
+    fireEvent.keyDown(pairButton("BIND", "confirm")!, { key: "Escape" });
+    expect(document.activeElement).toBe(pairButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    pairConfirm("BIND");
+    await waitPair("ACTIVE", "ACTIVE");
+    expect(d.getByText(/两侧绑定匹配|The bindings match/)).toBeTruthy();
+    expect(pairButton("CHECK")).toBeNull();
+    pairConfirm("REVOKE");
+    await waitPair("UNBOUND", "ACTIVE");
+    const path = routes.devops + "pipelines/orders/delivery-hosting-observer";
+    const hosting = routes.hosting + "deployments/prod/delivery-observer";
+    expect(f.mock.calls.slice(1).map(([url, req]) => {
+      expect(req.headers.Authorization).toBe("Bearer browser");
+      if (req.method !== "POST") {
+        expect(req.headers["Idempotency-Key"]).toBeUndefined();
+        expect(req.body).toBeUndefined();
+      }
+      return url;
+    })).toEqual([path, hosting, hosting, path, path, hosting, path, path, hosting]);
+    const writes = f.mock.calls.filter(([, req]) => req.method === "POST");
+    expect(writes.map(([url, req]) => [url, JSON.parse(req.body)])).toEqual([
+      [path, { action: "BIND", workloadId: routeWorkload, expectedVersion: 1, templateDigest: routePin, targetBindingId: bindingId }],
+      [path, { action: "REVOKE", workloadId: routeWorkload, expectedVersion: 1, bindingId: routeBinding }]
+    ]);
+    const keys = writes.map(([, req]) => req.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+it.each([
+  [403, "denied"], [503, "unavailable"], [observer, "UNBOUND"],
+  [{ ...boundObserver(), projectId: "other-project" }, "foreign"],
+  [{ ...observer, status: "INCOMPLETE", bindingId }, "INCOMPLETE"],
+  [{ ...observer, status: "REVOKED", bindingId }, "REVOKED"],
+  [boundObserver(observerExpiry(-1)), "EXPIRED"], [{ ...boundObserver(), status: "EXPIRED" }, "EXPIRED"]
+] as const)("never pairs when the hosting side reports %j", async (reply, status) => {
+  render(view());
+  const f = await openDelivery("route-hosting", routeHosting, reply);
+  await waitPair("UNBOUND", status);
+  expect(screen.queryByText(/other-project|private detail/)).toBeNull();
+  expect(pairButton("BIND")!.disabled).toBe(true);
+  expect(pairButton("REVOKE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("revalidates the target at confirmation and refuses rebinding, drift, expiry and lost access before posting", async () => {
+  const current = boundObserver();
+  const replies = [{ bindingId: "wrb-" + "5".repeat(64) }, { projectId: "foreign" }, { resourceVersion: 6 },
+    { generation: 3 }, { installationId: "mxi-other" }, { expiresAt: observerExpiry(40) },
+    { template: { ...observer.template, contentDigest: routePin } }, { status: "EXPIRED" }];
+  render(view());
+  const f = await openDelivery("route-hosting", ...replies.flatMap(change => [routeHosting, current, { ...current, ...change }]),
+    routeHosting, current, 503, routeHosting, current, 403);
+  for (const status of [...replies.map(() => "changed"), "unavailable", "denied"]) {
+    await waitPair("UNBOUND", "ACTIVE");
+    pairConfirm("BIND");
+    await waitPair(status);
+    expect(document.querySelector("[data-route-target]")).toBeNull();
+    if (status !== "denied") fireEvent.click(pairButton("REFRESH")!);
+  }
+  expect(f.mock.calls.some(([, req]) => req.method === "POST")).toBe(false);
+});
+
+it("stops pairing on expiry while confirming and requires a new review after refresh", async () => {
+  const current = boundObserver();
+  render(view());
+  const f = await openDelivery("route-hosting", routeHosting, current);
+  await waitPair("UNBOUND", "ACTIVE");
+  fireEvent.click(pairButton("BIND")!);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(current.expiresAt));
+  try {
+    fireEvent.focus(window);
+    await waitPair("UNBOUND", "EXPIRED");
+    expect(pairButton("BIND", "confirm")!.disabled).toBe(true);
+    expect(f).toHaveBeenCalledTimes(3);
+  } finally { clock.mockRestore(); }
+});
+
+it("does not inspect hosting when the DevOps route is denied or the timeline no longer matches", async () => {
+  render(view());
+  const f = await openDelivery("route-hosting", 403, { ...routeHosting, assignmentVersion: 2 });
+  await waitPair("denied");
+  fireEvent.click(pairButton("REFRESH")!);
+  await waitPair("changed");
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(f.mock.calls.every(([url]) => url.startsWith(installedRoutes.devops))).toBe(true);
+});
+
+it("cancels a pending confirmation read on tenant change before any delegated write", async () => {
+  const current = boundObserver();
+  const page = render(view());
+  const f = await openDelivery("route-hosting", routeHosting, current);
+  await waitPair("UNBOUND", "ACTIVE");
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  pairConfirm("BIND");
+  page.rerender(view("other"));
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json(current)));
+  expect(f.mock.calls.some(([, req]) => req.method === "POST")).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps the old route revocable after a PaaS rebind, denied read or sales freeze", async () => {
+  render(view("tenant", true));
+  const replacement = { ...boundObserver(), bindingId: "wrb-" + "6".repeat(64) };
+  const f = await openDelivery("route-hosting", linkedHosting, replacement, linkedHosting, 403,
+    unpairedReceipt, routeHosting, replacement);
+  await waitPair("ACTIVE", "changed");
+  expect(screen.queryByText(/两侧绑定匹配|The bindings match/)).toBeNull();
+  fireEvent.click(pairButton("REFRESH")!);
+  await waitPair("ACTIVE", "denied");
+  expect(document.querySelector("[data-route-target] time")).toBeNull();
+  pairConfirm("REVOKE");
+  await waitPair("UNBOUND", "ACTIVE");
+  expect(pairButton("BIND")!.disabled).toBe(true);
+  expect(f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(req.body)))
+    .toEqual([{ action: "REVOKE", workloadId: routeWorkload, bindingId: routeBinding, expectedVersion: 1 }]);
+});
+
+it("permits only removal of an incomplete route and does not require a hosting read to do so", async () => {
+  render(view());
+  const f = await openDelivery("route-hosting", incompleteHosting, unpairedReceipt, routeHosting, 403);
+  await waitPair("INCOMPLETE");
+  expect(pairButton("BIND") || pairButton("CHECK")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+  pairConfirm("REVOKE");
+  await waitPair("UNBOUND", "denied");
+  expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual({
+    action: "REVOKE", bindingId: routeBinding, workloadId: routeWorkload, expectedVersion: 1
+  });
+});
+
+it("retries only the same reviewed target with its original key and rejects a mismatched successful readback", async () => {
+  const first = boundObserver();
+  const second = { ...first, bindingId: "wrb-" + "4".repeat(64) };
+  render(view());
+  const f = await openDelivery("route-hosting", routeHosting, first, first, 503, routeHosting, first, first, 503,
+    routeHosting, second, second, pairedReceipt, linkedHosting);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await waitPair("UNBOUND", "ACTIVE");
+    pairConfirm("BIND");
+    if (attempt === 2) break;
+    await waitPair("unknown");
+    fireEvent.click(pairButton("REFRESH")!);
+  }
+  await waitPair("changed");
+  expect(document.querySelector("[data-route-target]")).toBeNull();
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => req.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(3);
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[2]).not.toBe(keys[1]);
+});
+
+it("requires an assigned target and strictly separates paired route fields and actions", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  await expect(client.deliveryGrant({ ...routeTimeline, enrollment: { destination: routeTimeline.enrollment.destination } },
+    "hosting-observer")).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const plan of [publicationRead, { ...routeHosting, target: undefined }, { ...routeHosting, bindingId },
+    { ...routeHosting, targetBindingId: bindingId }, { ...incompleteHosting, bindingId: undefined },
+    { ...incompleteHosting, targetBindingId: bindingId }, { ...linkedHosting, targetBindingId: undefined },
+    { ...linkedHosting, targetBindingId: "bad" }, { ...linkedHosting, targetBindingId: routeBinding },
+    { ...linkedHosting, target: { ...routeHosting.target, component: "another" } },
+    { ...routeHosting, permission: "devops.delivery-route.publication.read" }, { ...routeHosting, state: "CURRENT" }]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "hosting-observer")).rejects.toThrow();
+  }
+});
+
 it.each([
   ["observer", routeGrant, 5], ["heartbeat", routeHeartbeat, 4], ["build-claim", buildClaim, 3], ["build-receipt", buildReceipt, 3],
-  ["publication-read", publicationRead, 2], ["publication-write", publicationWrite, 2]
+  ["publication-read", publicationRead, 2], ["publication-write", publicationWrite, 2], ["hosting-observer", routeHosting, 1]
 ] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);

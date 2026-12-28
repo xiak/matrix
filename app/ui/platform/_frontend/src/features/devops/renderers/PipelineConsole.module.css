@@ -185,22 +185,23 @@
   align-items: baseline;
 }
 .deliveryScope code { font-size: var(--xiak-font-size-small); }
-.hostingObserver { --xiak-dialog-width: 32rem; }
-.hostingObserver .poolHeading { flex-wrap: wrap; }
-.hostingObserver .poolHeading > div { flex: 1; }
+.hostingActions { display: flex; flex-wrap: wrap; gap: .25rem .5rem; min-width: 0; }
+.hostingActions .delegation { --xiak-dialog-width: 32rem; }
+.hostingActions .poolHeading { flex-wrap: wrap; }
+.hostingActions .poolHeading > div { flex: 1; }
 .hostingTarget > div { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .hostingTarget > strong, .hostingTarget > div { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.hostingObserver .delegationBody p { margin: 0; text-wrap: pretty; }
-.hostingObserver .deliveryScope dd { min-width: 0; }
-.hostingObserver .deliveryScope time { font-variant-numeric: tabular-nums; }
-.hostingObserver time span { display: inline-block; }
+.hostingActions .delegationBody p { margin: 0; text-wrap: pretty; }
+.hostingActions .deliveryScope dd { min-width: 0; }
+.hostingActions .deliveryScope time { font-variant-numeric: tabular-nums; }
+.hostingActions time span { display: inline-block; }
 .hostingObserver input[type=datetime-local] { width: 100%; min-width: 0; }
 @media (max-width: 32rem) {
-  .hostingObserver > button, .hostingObserver footer button { min-height: 44px; }
-  .hostingObserver .deliveryScope > div { grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: .375rem; }
-  .hostingObserver .delegationDetails .deliveryScope > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .hostingObserver .deliveryScope { margin-top: .25rem; }
-  .hostingObserver .deliveryScope dt { text-wrap: pretty; }
+  .hostingActions .delegation > button, .hostingActions footer button { min-height: 44px; }
+  .hostingActions .deliveryScope > div { grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: .375rem; }
+  .hostingActions .delegationDetails .deliveryScope > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .hostingActions .deliveryScope { margin-top: .25rem; }
+  .hostingActions .deliveryScope dt { text-wrap: pretty; }
 }
 .executor .delegationScope .poolHeading { flex-wrap: wrap; }
 .executor :is([data-build-purpose], [data-publication-purpose]) .poolHeading { flex-wrap: nowrap; }
@@ -228,6 +229,9 @@
   .executor .delegation > button { padding-inline: 0; }
 }
 @container (max-width: 26rem) {
+  .hostingActions { width: 100%; column-gap: .25rem; }
+  .hostingActions > .delegation { flex: 1 1 auto; min-width: min-content; }
+  .hostingActions > .delegation > button { width: 100%; justify-content: flex-start; }
   .deliveryActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .deliveryActions .delegation > button { width: 100%; justify-content: flex-start; }
 }

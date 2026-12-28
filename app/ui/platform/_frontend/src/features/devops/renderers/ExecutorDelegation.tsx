@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Activity, CheckCircle2, GitPullRequest, Hammer, PackageCheck, RefreshCw, Shield, TriangleAlert } from "lucide-react";
-import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
+import { Activity, Cable, CheckCircle2, GitPullRequest, Hammer, PackageCheck, RefreshCw, Shield, TriangleAlert } from "lucide-react";
+import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
+import { hostingObserver, type HostingGrant } from "../repositories/hostingObserver";
+import { useBoundaryClock } from "./useBoundaryClock";
+import { useProjectRead } from "./useProjectRead";
 import {
   allowsGrantAction, registrationClient, type Catalog, type GrantAction as Action, type GrantPlan as Plan,
   type DeliveryGrantPlan, type DeliveryGrantReceipt, type DeliveryHeartbeatPlan, type DeliveryObservation, type DeliveryPurpose,
@@ -18,8 +21,9 @@ type Access = { routes: DeliveryRoutes; tenant: string; credential: string; sale
 type Props = Access & { catalog: Catalog };
 type DeliveryProps = Access & { timeline: Timeline; pending: boolean };
 type Consent = Exclude<Action, "CHECK">;
-type Intent = { action: Action; workloadId: string; reference: string; key: string };
-type Ready = { plan: Plan; receipt?: Extract<PoolDelegationReceipt | DeliveryGrantReceipt, { status: "ACTIVE" }>; retry?: Action; revoked?: boolean };
+type Intent = { action: Action; workloadId: string; reference: string; key: string; targetBindingId?: string };
+type Ready = { plan: Plan; receipt?: Extract<PoolDelegationReceipt | DeliveryGrantReceipt, { status: "ACTIVE" }>;
+  retry?: Action; retryTarget?: string; revoked?: boolean };
 type State = Ready | "loading" | "unknown" | "changed" | "denied" | "unavailable" | "checkFailed";
 
 function matches(intent: Intent, plan: Plan) {
@@ -71,7 +75,7 @@ function useGrant(props: (Props & { purpose: PoolPurpose }) | (DeliveryProps & {
     setState(undefined);
   }
 
-  async function run(action?: Action) {
+  async function run(action?: Action, target?: HostingGrant) {
     if (request.current || ("timeline" in props && props.pending) || (action && (!plan || closed(action) || !allowsGrantAction(plan, action)))) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -92,10 +96,12 @@ function useGrant(props: (Props & { purpose: PoolPurpose }) | (DeliveryProps & {
     try {
       if (action && plan) {
         const previous = unresolved.current;
-        const key = previous?.action === action && matches(previous, plan) ? previous.key : requestToken("delegate-");
-        unresolved.current = { key, action, workloadId: plan.workloadId, reference: plan.bindingId ?? plan.template.contentDigest };
+        const targetBindingId = action === "BIND" ? target?.bindingId : undefined;
+        const key = previous?.action === action && matches(previous, plan) && previous.targetBindingId === targetBindingId
+          ? previous.key : requestToken("delegate-");
+        unresolved.current = { key, action, workloadId: plan.workloadId, reference: plan.bindingId ?? plan.template.contentDigest, targetBindingId };
         const grant = "timeline" in props && "pipelineId" in plan
-          ? await client.updateDeliveryGrant(props.timeline, props.purpose, plan, action, key)
+          ? await client.updateDeliveryGrant(props.timeline, props.purpose, plan, action, key, target)
           : "catalog" in props && "poolId" in plan ? await client.updateGrant(props.catalog, props.purpose, plan, action, key) : undefined;
         if (!grant) throw new HttpProblem(409, "SETUP_CHANGED");
         if (signal.aborted) return;
@@ -119,12 +125,15 @@ function useGrant(props: (Props & { purpose: PoolPurpose }) | (DeliveryProps & {
         if (routeIdentity.current && identity !== routeIdentity.current) throw new HttpProblem(409, "SETUP_CHANGED");
         routeIdentity.current = identity;
       }
-      if (applied && (saved.workloadId !== plan?.workloadId || saved.bindingId !== expectedBinding)) {
+      if (applied && (saved.workloadId !== plan?.workloadId || saved.bindingId !== expectedBinding ||
+          (saved.permission === "devops.delivery-route.hosting.observe" && saved.status === "ACTIVE" &&
+            saved.targetBindingId !== target?.bindingId))) {
         setState("changed");
         return;
       }
       if (unresolved.current && !matches(unresolved.current, saved)) unresolved.current = undefined;
-      setState({ plan: saved, retry: unresolved.current?.action, revoked: action === "REVOKE" && saved.status === "UNBOUND" });
+      setState({ plan: saved, retry: unresolved.current?.action, retryTarget: unresolved.current?.targetBindingId,
+        revoked: action === "REVOKE" && saved.status === "UNBOUND" });
     } catch (error) {
       if (signal.aborted) return;
       const status = error instanceof HttpProblem ? error.status : 0;
@@ -133,6 +142,9 @@ function useGrant(props: (Props & { purpose: PoolPurpose }) | (DeliveryProps & {
         routeIdentity.current = undefined;
         setState("denied");
         if (status === 401) expire(credential);
+      } else if (error instanceof HttpProblem && error.code === "HOSTING_REVIEW_UNAVAILABLE") {
+        unresolved.current = undefined;
+        setState("unavailable");
       } else if (status === 409 || status === 400 || status === 422 || (status === 404 && "timeline" in props)) {
         unresolved.current = undefined;
         setState("changed");
@@ -150,13 +162,48 @@ function useGrant(props: (Props & { purpose: PoolPurpose }) | (DeliveryProps & {
 }
 
 function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
+  const grant = useGrant({ ...props, purpose: props.heartbeat ? "heartbeat" : "observer" });
+  return <GrantPanel {...props} grant={grant} />;
+}
+
+type TargetReview = { data?: HostingGrant; status: HostingGrant["status"] | "foreign" | "changed" | "unavailable" | "denied" | "loading" };
+
+// The two authorities are independent. A late or denied hosting read never gates DevOps revocation.
+export function RouteHosting(props: DeliveryProps) {
+  const { credential, routes, salesClosed } = props;
+  const expire = useExpireEffectiveCredential();
+  const grant = useGrant({ ...props, purpose: "hosting-observer" });
+  const plan = grant.plan?.permission === "devops.delivery-route.hosting.observe" ? grant.plan : undefined;
+  const read = useMemo(() => async (signal: AbortSignal) => !plan || plan.status === "INCOMPLETE" ? null :
+    hostingObserver(routes, credential, plan.projectId, plan.target.deploymentId, salesClosed, signal),
+    [routes, credential, plan, salesClosed]);
+  const response = useProjectRead(read, () => expire(credential));
+  const data = response?.data ?? undefined;
+  const now = useBoundaryClock(data, data?.expiresAt ? Date.parse(data.expiresAt) : undefined);
+  function review(): TargetReview {
+    if (!response) return { status: "loading" };
+    if (!data) return { status: response.error === "denied" || response.error === "changed" ? response.error : "unavailable" };
+    if (data.projectId && data.projectId !== plan?.projectId) return { status: "foreign" };
+    if (data.status === "ACTIVE") {
+      if (data.expiresAt && Date.parse(data.expiresAt) <= now) return { data, status: "EXPIRED" };
+      if (plan?.status === "ACTIVE" && plan.targetBindingId !== data.bindingId) return { data, status: "changed" };
+    }
+    return { data, status: data.status };
+  }
+  return <GrantPanel {...props} grant={grant} heartbeat={false} pairing={review()} />;
+}
+
+function GrantPanel(props: (Props | DeliveryProps) & {
+  heartbeat: boolean; grant: ReturnType<typeof useGrant>; pairing?: TargetReview;
+}) {
   const { salesClosed, heartbeat } = props;
   const delivery = "timeline" in props;
   const route = useTranslations("PipelineConsole.deliveryDelegation");
   const renewal = useTranslations("PipelineConsole.deliveryHeartbeat");
-  const { state, plan, posting, confirm, setConfirm, clear, closed, run } = useGrant({
-    ...props, purpose: heartbeat ? "heartbeat" : "observer"
-  });
+  const paired = useTranslations("PipelineConsole.routeHosting");
+  const { pairing } = props;
+  const { state, plan, posting, confirm, setConfirm, clear, closed, run } = props.grant;
+  const blocked = (action: Action) => closed(action) || (action === "BIND" && !!pairing && pairing.status !== "ACTIVE");
   const t = useTranslations("PipelineConsole.delegation");
   const label = useTranslations(heartbeat ? "PipelineConsole.poolHeartbeat" : "PipelineConsole.delegation");
   const cancel = useRef<HTMLButtonElement>(null);
@@ -194,16 +241,16 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   }
 
   const status = typeof state === "string" ? state : plan?.status;
-  const entry = delivery ? (heartbeat ? "delivery-heartbeat" : "delivery-delegation")
+  const entry = pairing ? "route-hosting" : delivery ? (heartbeat ? "delivery-heartbeat" : "delivery-delegation")
     : heartbeat ? "pool-heartbeat" : "pool-delegation";
-  const prefix = delivery ? (heartbeat ? "delivery-heartbeat" : "delivery") : heartbeat ? "heartbeat" : "pool";
+  const prefix = pairing ? entry : delivery ? (heartbeat ? "delivery-heartbeat" : "delivery") : heartbeat ? "heartbeat" : "pool";
   const actionId = (action: Action | "REFRESH") => ({ ["data-" + prefix + "-action"]: action });
-  const scope = delivery ? (heartbeat ? renewal : route) : label;
+  const scope = pairing ? paired : delivery ? (heartbeat ? renewal : route) : label;
   const title = scope("title");
   const question = confirm && (delivery && !heartbeat
-    ? route(confirm === "REVOKE" ? "revoke" : "bind", { name })
+    ? (pairing ? paired : route)(confirm === "REVOKE" ? "revoke" : "bind", { name })
     : (delivery ? renewal : label)(`impact.${confirm}`, { name }));
-  const Icon = heartbeat ? Activity : Shield;
+  const Icon = pairing ? Cable : heartbeat ? Activity : Shield;
   return <div className={styles.delegation} onKeyDownCapture={(event) => {
     // Repeated native dialog cancel events can become non-cancelable.
     if (event.key !== "Escape" || (!confirm && !posting) || event.nativeEvent.isComposing) return;
@@ -213,7 +260,7 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
   }}>
     <Button size="small" variant="ghost" aria-haspopup="dialog" disabled={delivery && props.pending}
       data-action={entry} aria-label={title} onClick={() => void run()}>
-      <Icon aria-hidden />{delivery
+      <Icon aria-hidden />{delivery && !pairing
         ? <><span className={styles.full}>{title}</span><span className={styles.compact}>{heartbeat ? renewal("short") : route("short")}</span></>
         : title}
     </Button>
@@ -222,13 +269,13 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
         <Button variant="secondary" ref={cancel} onClick={dismiss}>{t("cancel")}</Button>
         <Button variant={confirm === "REVOKE" ? "danger" : "primary"}
           {...{ ["data-" + prefix + "-confirm"]: confirm }}
-          disabled={closed(confirm)} onClick={() => void run(confirm)}>{label(`confirm.${confirm}`)}</Button>
-      </> : plan && (plan.status === "ACTIVE" || allowsGrantAction(plan, "BIND")) ? <>
+          disabled={blocked(confirm)} onClick={() => void run(confirm, confirm === "BIND" ? pairing?.data : undefined)}>{label(`confirm.${confirm}`)}</Button>
+      </> : plan && (allowsGrantAction(plan, "REVOKE") || allowsGrantAction(plan, "BIND")) ? <>
         {allowsGrantAction(plan, "REVOKE") && <Button {...actionId("REVOKE")} variant="secondary" ref={review}
           disabled={!!posting} loading={posting === "REVOKE"} onClick={() => setConfirm("REVOKE")}>{label("REVOKE")}</Button>}
         {allowsGrantAction(plan, "CHECK") && <Button {...actionId("CHECK")} ref={primary} loading={posting === "CHECK"} disabled={!!posting}
           onClick={() => void run("CHECK")}>{t("CHECK")}</Button>}
-        {allowsGrantAction(plan, "BIND") && <Button {...actionId("BIND")} ref={review} disabled={!!posting || closed("BIND")} loading={posting === "BIND"}
+        {allowsGrantAction(plan, "BIND") && <Button {...actionId("BIND")} ref={review} disabled={!!posting || blocked("BIND")} loading={posting === "BIND"}
           onClick={() => setConfirm("BIND")}>{label("BIND")}</Button>}
         {allowsGrantAction(plan, "RESUME") && <Button {...actionId("RESUME")} ref={primary} disabled={!!posting || closed("RESUME")}
           loading={posting === "RESUME"} onClick={() => setConfirm("RESUME")}>{label("RESUME")}</Button>}
@@ -254,16 +301,20 @@ function GrantDialog(props: (Props | DeliveryProps) & { heartbeat: boolean }) {
             </div>
             {!compactScope && <p>{scope("hint", { seconds: state.plan.sessionSeconds })}</p>}
             <p>{scope("limits")}</p>
-            {"pipelineId" in state.plan && (heartbeat
+            {state.plan.status === "INCOMPLETE" && <p role="status">{paired("incomplete")}</p>}
+            {"pipelineId" in state.plan && !pairing && (heartbeat
               ? <p>{renewal("executor", { name: state.plan.executorId })}</p>
               : <DeliveryScope plan={state.plan} />)}
           </div>
+          {pairing && state.plan.permission === "devops.delivery-route.hosting.observe" && state.plan.status !== "INCOMPLETE" &&
+            <HostingPair plan={state.plan} review={pairing} confirming={confirm === "BIND"} />}
           {confirm ? <p role="alert" ref={impact} className={styles.delegationNotice}>
             <TriangleAlert aria-hidden />{question}
           </p> : <>
             {state.plan.permission === "devops.executor-pool.heartbeat" && !posting && <HeartbeatState plan={state.plan} />}
             {state.revoked && <p role="status">{scope("revoked")}</p>}
-            {state.retry && !closed(state.retry) && <p role="status">{t("retry", { action: label(state.retry) })}</p>}
+            {state.retry && !blocked(state.retry) && (!state.retryTarget || state.retryTarget === pairing?.data?.bindingId) &&
+              <p role="status">{t("retry", { action: label(state.retry) })}</p>}
             {salesClosed && (allowsGrantAction(state.plan, "BIND") || allowsGrantAction(state.plan, "RESUME")) &&
               <p role="status">{label("closed")}</p>}
             {receipt && !posting && <div ref={result} role="status" data-verification={delivery ? undefined : receipt.verification}
@@ -416,9 +467,40 @@ function GrantRow({ prefix, purpose, grant, locked, readOnly }: {
   </section>;
 }
 
+function HostingPair({ plan, review, confirming }: {
+  plan: Extract<DeliveryGrantPlan, { permission: "devops.delivery-route.hosting.observe" }>; review: TargetReview; confirming: boolean;
+}) {
+  const t = useTranslations("PipelineConsole.routeHosting");
+  const labels = useTranslations("PipelineConsole.hostingObserver");
+  const { target } = plan;
+  const { data: detail, status } = review;
+  const display = (value: string) => value.length > 20 && !confirming ? <Table.Identifier value={value} /> : value;
+  const version = (v: { generation: number; resourceVersion: number }) =>
+    labels("version", { generation: v.generation, version: v.resourceVersion });
+  return <section data-route-target={status} className={styles.delegationScope}>
+    <div className={styles.poolHeading}>
+      <strong>{t("hosting")}</strong>
+      <Badge role="status" status={status === "ACTIVE" ? "info" : status === "loading" ? "neutral" : "warning"}>{t(`target.${status}`)}</Badge>
+    </div>
+    <dl className={styles.deliveryScope}>
+      <div><dt>{labels("deployment")}</dt><dd>{display(target.deploymentId)}</dd></div>
+      <div><dt>{labels("target")}</dt><dd>{display(target.applicationId)} / {display(target.component)}</dd></div>
+      <div><dt>{labels("registered")}</dt><dd>{version(target)}</dd></div>
+      {detail && <div><dt>{labels("current")}</dt><dd>{version(detail)}</dd></div>}
+      {detail?.expiresAt && <div><dt>{labels("expires")}</dt><dd><time dateTime={detail.expiresAt}>
+        {detail.expiresAt.slice(0, 10)} <span>{detail.expiresAt.slice(11, 19)} UTC</span>
+      </time></dd></div>}
+    </dl>
+    {status !== "loading" && <p>{status === "ACTIVE" ? t(plan.status === "ACTIVE" ? "paired" : "eligible")
+      : status === "denied" || status === "unavailable" ? t("cannotRead")
+        : plan.status === "ACTIVE" ? t("noLongerPaired") : t("needsGrant")}</p>}
+  </section>;
+}
+
 function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; compact?: boolean }) {
   const t = useTranslations("PipelineConsole.delegation");
   const route = useTranslations("PipelineConsole.deliveryDelegation");
+  const paired = useTranslations("PipelineConsole.routeHosting");
   return <details className={styles.delegationDetails}>
     <summary>{title}</summary>
     {compact && <p>{("pipelineId" in plan ? route : t)("hint", { seconds: plan.sessionSeconds })}</p>}
@@ -430,6 +512,8 @@ function GrantDetails({ plan, title, compact }: { plan: Plan; title: string; com
       <div><dt>{t("digest")}</dt><dd><code>{plan.template.contentDigest}</code></dd></div>
       <div><dt>{t("workload")}</dt><dd><code>{plan.workloadId}</code></dd></div>
       {plan.bindingId && <div><dt>{t("binding")}</dt><dd><code>{plan.bindingId}</code></dd></div>}
+      {plan.permission === "devops.delivery-route.hosting.observe" && plan.targetBindingId &&
+        <div><dt>{paired("targetBinding")}</dt><dd><code>{plan.targetBindingId}</code></dd></div>}
     </dl>
   </details>;
 }

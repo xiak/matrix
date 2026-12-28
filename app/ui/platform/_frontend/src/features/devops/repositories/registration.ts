@@ -1,5 +1,6 @@
 import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, pipelineID, type Timeline } from "./delivery";
+import { hostingObserver, type HostingGrant } from "./hostingObserver";
 import { namePattern, pause, setupClient, type Location, type Slot, type Stage } from "./provisioning";
 
 type Starter = {
@@ -14,7 +15,8 @@ const deliveryTemplates = {
   "build-claim": { permission: "devops.delivery-route.build.claim", versions: [1, 2, 3] },
   "build-receipt": { permission: "devops.delivery-route.build.receipt", versions: [1, 2, 3] },
   "publication-read": { permission: "devops.delivery-route.publication.read", versions: [1, 2] },
-  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1, 2] }
+  "publication-write": { permission: "devops.delivery-route.publication.write", versions: [1, 2] },
+  "hosting-observer": { permission: "devops.delivery-route.hosting.observe", versions: [1] }
 } as const;
 export type DeliveryPurpose = keyof typeof deliveryTemplates;
 type DeliveryPermission = {
@@ -45,8 +47,15 @@ type DeliveryScope = {
 export type DeliveryHeartbeatPlan = DeliveryScope & HeartbeatStatus<"WAITING_POOL"> & DeliveryPermission["heartbeat"] & {
   workloadId: string; sessionSeconds: 60;
 };
-export type DeliveryGrantPlan = DeliveryHeartbeatPlan |
-  (DeliveryScope & DelegationPlan & DeliveryPermission[Exclude<DeliveryPurpose, "heartbeat">]);
+type RouteHostingPlan = DeliveryScope & DeliveryPermission["hosting-observer"] & {
+  target: NonNullable<DeliveryScope["target"]>; workloadId: string; sessionSeconds: 60;
+} & (
+  | { status: "UNBOUND"; bindingId?: never; targetBindingId?: never }
+  | { status: "INCOMPLETE"; bindingId: string; targetBindingId?: never }
+  | { status: "ACTIVE"; bindingId: string; targetBindingId: string }
+);
+export type DeliveryGrantPlan = DeliveryHeartbeatPlan | RouteHostingPlan |
+  (DeliveryScope & DelegationPlan & DeliveryPermission[Exclude<DeliveryPurpose, "heartbeat" | "hosting-observer">]);
 export type DeliveryObservation = { assignmentVersion: number; paused: boolean; online: boolean; ready: boolean };
 export type DeliveryGrantReceipt = { workloadId: string; bindingId: string } & (
   | { status: "REVOKED"; verification?: never }
@@ -74,7 +83,7 @@ type GrantReceipt = { workloadId: string; bindingId: string; status: "ACTIVE" | 
 export function allowsGrantAction(plan: GrantPlan, action: GrantAction) {
   switch (action) {
     case "BIND": return plan.status === "UNBOUND" && (!("state" in plan) || plan.state === "INACTIVE");
-    case "REVOKE": return plan.status === "ACTIVE";
+    case "REVOKE": return plan.status === "ACTIVE" || plan.status === "INCOMPLETE";
     case "CHECK": return plan.status === "ACTIVE" &&
       (plan.permission === "devops.executor-pool.discover" || plan.permission === "devops.delivery-route.discover");
     case "RESUME": return plan.status === "ACTIVE" && "state" in plan && plan.state === "BLOCKED";
@@ -145,19 +154,25 @@ function checkDeliveryGrant(plan: DeliveryGrantPlan, timeline: Timeline, purpose
   if (!executor || !enrollment) conflict();
   const { destination, target } = enrollment;
   const expected = deliveryTemplates[purpose];
+  const bound = plan?.status === "ACTIVE" || (purpose === "hosting-observer" && plan?.status === "INCOMPLETE");
   if (!plan || typeof plan.workloadId !== "string" || !/^route-[a-f0-9]{64}$/.test(plan.workloadId) ||
       plan.sessionSeconds !== 60 || plan.template?.id !== `devops.delivery-route-${purpose}` ||
       plan.permission !== expected.permission || !expected.versions.some((version) => version === plan.template.version) ||
       typeof plan.template.contentDigest !== "string" || !digest.test(plan.template.contentDigest) ||
       Object.keys(plan.template).length !== 3 ||
-      (plan.status === "ACTIVE" ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId) : plan.status !== "UNBOUND") ||
+      (bound ? typeof plan.bindingId !== "string" || !bindingID.test(plan.bindingId) : plan.status !== "UNBOUND") ||
       ![plan.repositoryBindingId, plan.sourceConnectionId].every((id) => typeof id === "string" && pipelineID.test(id)) ||
       typeof plan.registryPin !== "string" || !digest.test(plan.registryPin) ||
       typeof plan.package !== "string") {
     throw new Error("INVALID_DELIVERY_DELEGATION");
   }
-  const fields = 16 + Number(!!target) + Number(plan.status === "ACTIVE");
-  if (plan.permission === "devops.delivery-route.heartbeat") {
+  const fields = 16 + Number(!!target) + Number(bound);
+  if (plan.permission === "devops.delivery-route.hosting.observe") {
+    const paired = plan.status === "ACTIVE";
+    if (!target || !plan.target || Object.keys(plan).length !== fields + Number(paired) ||
+        (paired && (typeof plan.targetBindingId !== "string" || !bindingID.test(plan.targetBindingId) ||
+          plan.targetBindingId === plan.bindingId))) throw new Error("INVALID_HOSTING_PAIR");
+  } else if (plan.permission === "devops.delivery-route.heartbeat") {
     if (!validHeartbeat(plan) || Object.keys(plan).length !== fields + 1 + Number(plan.observedAt !== undefined)) {
       throw new Error("INVALID_DELIVERY_HEARTBEAT");
     }
@@ -274,7 +289,8 @@ export function registrationClient(tenant: string, credential: string, signal: A
     if (!credential || !tenant || destination?.scope.tenantId !== tenant || !timeline.executor ||
         !pipelineID.test(timeline.pipelineId) || destination.pipelineId !== timeline.pipelineId ||
         destination.projectId !== timeline.projectId || destination.revisionDigest !== timeline.revisionDigest ||
-        !destination.registryPin || !digest.test(destination.registryPin)) conflict();
+        !destination.registryPin || !digest.test(destination.registryPin) ||
+        (purpose === "hosting-observer" && !timeline.enrollment?.target?.deploymentId)) conflict();
     return devops + "pipelines/" + timeline.pipelineId + "/delivery-" + (purpose === "observer" ? "delegation" : purpose);
   };
 
@@ -408,11 +424,31 @@ export function registrationClient(tenant: string, credential: string, signal: A
       checkDeliveryGrant(plan, timeline, purpose);
       return plan;
     },
-    async updateDeliveryGrant(timeline: Timeline, purpose: DeliveryPurpose, plan: DeliveryGrantPlan, action: GrantAction, key: string) {
+    async updateDeliveryGrant(timeline: Timeline, purpose: DeliveryPurpose, plan: DeliveryGrantPlan, action: GrantAction,
+      key: string, reviewed?: HostingGrant) {
       const path = deliveryGrantPath(timeline, purpose);
       checkDeliveryGrant(plan, timeline, purpose);
       if (!key || !timeline.executor || !allowsGrantAction(plan, action)) conflict();
       const command = { action, workloadId: plan.workloadId, expectedVersion: plan.assignmentVersion };
+      if (action === "BIND" && plan.permission === "devops.delivery-route.hosting.observe") {
+        // The target's consent is a separate authority. Recheck exactly what was reviewed,
+        // never substitute a new binding or use the route's registration as live evidence.
+        if (!reviewed || reviewed.status !== "ACTIVE" || reviewed.projectId !== plan.projectId ||
+            reviewed.deploymentId !== plan.target.deploymentId || !reviewed.bindingId || !reviewed.expiresAt ||
+            !(Date.parse(reviewed.expiresAt) > Date.now())) conflict();
+        const current = await hostingObserver(routes, credential, plan.projectId, plan.target.deploymentId, false, signal)
+          .catch(error => {
+            if (error instanceof HttpProblem && [401, 403, 409].includes(error.status)) throw error;
+            throw new HttpProblem(503, "HOSTING_REVIEW_UNAVAILABLE");
+          });
+        if (current.status !== "ACTIVE" || current.projectId !== reviewed.projectId ||
+            current.installationId !== reviewed.installationId || current.bindingId !== reviewed.bindingId ||
+            current.expiresAt !== reviewed.expiresAt || Date.parse(reviewed.expiresAt) <= Date.now() ||
+            current.generation !== reviewed.generation || current.resourceVersion !== reviewed.resourceVersion ||
+            current.template.contentDigest !== reviewed.template.contentDigest) conflict();
+        const pair = { ...command, templateDigest: plan.template.contentDigest, targetBindingId: reviewed.bindingId };
+        return saveGrant(path, pair, key);
+      }
       const body = action === "BIND" ? { ...command, templateDigest: plan.template.contentDigest }
         : { ...command, bindingId: plan.bindingId };
       if (purpose !== "observer") return saveGrant(path, body, key);
