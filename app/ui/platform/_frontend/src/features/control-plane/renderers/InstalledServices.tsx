@@ -61,7 +61,7 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
   const services = Array.isArray(state) ? state : [];
   const product = services.find((s) => s.id === "devops");
   const hosting = services.find((s) => s.id === "application-paas" && s.health !== "UNAVAILABLE");
-  const back = combined ? undefined : { label: t("backProducts"), parentLabel: t("backProducts"), onClick: () => navigate("/console/") };
+  const back = combined ? undefined : { label: t("backProducts"), onClick: () => navigate("/console/") };
   const heading = back && <ContentPage.Heading title={t("products.devops")} back={back} />;
   const ready = product && product.health !== "UNAVAILABLE" && tenant && credential;
   return <section className={styles.inventory}>

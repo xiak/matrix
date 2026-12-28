@@ -103,7 +103,7 @@ export function PolicyAssociationWizard({ policies, additive = false, workspace,
     if (saved) setComplete(true);
   }
   return <div className={styles.associationWorkflow}>
-    <ContentPage.Heading title={pageTitle} scrollKey={`associate-policy:${additive ? "batch:" + policies.map((policy) => policy.id).join(",") : policies[0]!.id}`} back={{ label: p("back"), parentLabel: additive ? w("policies") : policies[0]!.name, disabled: busy, onClick: cancel }} />
+    <ContentPage.Heading title={pageTitle} scrollKey={`associate-policy:${additive ? "batch:" + policies.map((policy) => policy.id).join(",") : policies[0]!.id}`} back={{ label: p("back"), disabled: busy, onClick: cancel }} />
     <Wizard label={workflowLabel} steps={[{ id: "select", label: t("selectAssociations") }, { id: "review", label: t("reviewAssociations") }]} currentStep={step} onStepChange={changeStep} busy={busy} completed={complete} formRef={form} onSubmit={submit}
       title={complete ? t("associationSaved") : step === 0 ? t("selectAssociations") : t("reviewAssociations")}
       description={complete ? t("associationSavedHint") : step === 0 ? additive ? t("batchHint") : p("targetsHint") : t("associationReviewHint")}

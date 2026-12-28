@@ -15,7 +15,7 @@
 
 .header {
   /* Align the outer icon boxes with the body while keeping the full button hit area. */
-  --xiak-header-icon-margin: calc((var(--xiak-icon-size) - var(--xiak-control-height-small)) / 2);
+  --xiak-header-icon-margin: max(calc(var(--xiak-spacing-narrow) - var(--xiak-scroll-inset-inline)), calc((var(--xiak-icon-size) - var(--xiak-control-height-small)) / 2));
   position: relative;
   display: flex;
   flex: none;
@@ -39,15 +39,19 @@
   height: 1px;
   clip-path: inset(50%);
 }
-.header[data-module-heading] .separator { display: none; }
-.header[data-module-heading] .identity:not(:has(.parentLink)) { position: absolute; }
+.header[data-module-heading] .identity:not(:has(.returnLink)) { position: absolute; }
 /* Keep the H1 and its focus anchor mounted without reserving a visual row. */
-.header[data-module-heading]:not(:has(.parentLink, .refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
+.header[data-module-heading]:not(:has(.returnLink, .refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
   padding-block: 0;
   border-bottom: none;
+
+  /* A collapsed heading leaves the scrollable content against the banner. */
+  & + .stage > .body, & + .body {
+    padding-block-start: max(var(--xiak-space-16), var(--xiak-scroll-inset));
+  }
 }
-.header[data-module-heading]:not(:has(.parentLink)) .headerContent { flex: none; }
-.header[data-module-heading]:not(:has(.parentLink)) .headerContent:has(> .identity:only-child) { display: contents; }
+.header[data-module-heading]:not(:has(.returnLink)) .headerContent { flex: none; }
+.header[data-module-heading]:not(:has(.returnLink)) .headerContent:has(> .identity:only-child) { display: contents; }
 .actionSlot { flex: none; min-width: 0; max-width: 100%; margin-inline-start: auto; }
 .actionSlot:not(:has(.refresh, .utilityCommand, .headerActions:not([hidden], :empty))) { display: none; }
 .headerActions {
@@ -83,36 +87,51 @@
 .commandBar [data-danger="true"]:not(:disabled) { color: var(--xiak-color-danger-text); }
 .commandBar > .overflowCommand { display: none; }
 .identity { display: flex; flex: 1; align-items: center; gap: var(--xiak-spacing-tight); min-width: 0; }
-.parentLink { flex: none; }
-.separator { flex: none; width: var(--xiak-font-size-small); height: var(--xiak-font-size-small); color: var(--xiak-color-text-subtle); }
 .title { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-page-context); font-weight: var(--xiak-font-weight-semibold); outline: none; }
 .standaloneHeading { container: matrix-content-frame / inline-size; display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: var(--xiak-spacing-default); }
 
-/* A named return is navigation. Keep the page title and its actions on their own row. */
+/* The destination and the current page share a baseline and a type scale.
+   The chevron's ink lines up with the content, inside a full-size hit area. */
+.identity:has(> .returnLink) { gap: var(--xiak-spacing-default); }
+.returnLink + :is(.title, h2) {
+  font-size: var(--xiak-font-size-control);
+  font-weight: var(--xiak-font-weight-semibold);
+  line-height: var(--xiak-line-height-control);
+}
+button.returnLink {
+  flex: none;
+  max-width: 100%;
+  margin-inline-start: calc(-1 * var(--xiak-spacing-compact));
+  padding-inline: 0 var(--xiak-spacing-narrow);
+  gap: var(--xiak-spacing-micro);
+  font-size: var(--xiak-font-size-control);
+  font-weight: var(--xiak-font-weight-regular);
+  color: color-mix(in srgb, var(--xiak-color-text-subtle) 92%, var(--xiak-color-bg-panel));
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+button.returnLink > svg {
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 2.4;
+}
+.returnLink:hover:enabled, .returnLink:focus-visible { color: var(--xiak-color-text-strong); }
+@media (min-width: 59.375em) {
+  .page:has(> .header .identity > .returnLink) {
+    --xiak-scroll-inset-inline: clamp(var(--xiak-space-24), calc(1.875vw - .15rem), 2.25rem);
+  }
+  .header:has(.identity > .returnLink) { padding-block-start: clamp(var(--xiak-space-16), .85vw, 1.05rem); }
+}
+
 .header[data-return-above], .standaloneHeading[data-return-above] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   row-gap: var(--xiak-spacing-narrow);
 }
-:is(.header, .standaloneHeading) .returnLink {
+:is(.header, .standaloneHeading) > .returnLink {
   grid-column: 1 / -1;
   justify-self: start;
-  max-width: 100%;
-  margin-inline-start: calc(-1 * var(--xiak-spacing-compact));
-  padding-inline: var(--xiak-spacing-micro) var(--xiak-spacing-compact);
-  gap: var(--xiak-spacing-micro);
-  font-size: var(--xiak-font-size-small);
-  font-weight: var(--xiak-font-weight-medium);
-  color: var(--xiak-color-text-muted);
-  text-align: start;
-  overflow-wrap: anywhere;
 }
-.returnLink > svg {
-  width: var(--xiak-space-16);
-  height: var(--xiak-space-16);
-  stroke-width: 2;
-}
-.returnLink:hover:enabled, .returnLink:focus-visible { color: var(--xiak-color-text-strong); }
 
 .body {
   --xiak-scroll-inset: var(--xiak-space-24);
@@ -218,20 +237,16 @@
   /* Let the entire action group move to its own row before wrapping a label. */
   .header { flex-wrap: wrap; row-gap: var(--xiak-spacing-narrow); padding-block: var(--xiak-spacing-narrow); }
   .headerContent { flex-basis: auto; max-width: 100%; }
-  .header:not([data-module-heading]) .headerControls, .header:has(.parentLink) .headerControls { margin-inline-start: auto; }
+  .header:not([data-module-heading]) .headerControls, .header:has(.returnLink) .headerControls { margin-inline-start: auto; }
   .headerControls:has(.headerActions:not([hidden]) .commandBar[data-fold-utility="true"]) > .utilityCommand { display: none; }
-  .parentLink { width: var(--xiak-control-height-small); padding-inline: 0; }
-  .parentLink > span, .separator { display: none; }
+  .identity:has(> .returnLink) { flex-wrap: wrap; gap: var(--xiak-spacing-micro) var(--xiak-spacing-tight); }
 }
 @container matrix-content-frame (max-width: 22rem) {
   .header, .headerContent, .headerControls { column-gap: var(--xiak-spacing-narrow); }
 }
 @container matrix-content-frame (max-width: 18.5rem) {
+  .identity:has(> .returnLink) { --xiak-font-size-control: var(--xiak-font-size-small); column-gap: var(--xiak-spacing-narrow); }
   .headerActions [data-button-variant="primary"]:has(> svg + span) { padding-inline: var(--xiak-spacing-compact); }
   .headerActions [data-button-variant="primary"]:not([data-loading]):has(> span) > svg[aria-hidden="true"] { display: none; }
-}
-@media (max-width: 37.5em) {
-  .parentLink { width: var(--xiak-control-height-small); padding-inline: 0; }
-  .parentLink > span, .separator { display: none; }
 }
 }

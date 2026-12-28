@@ -247,7 +247,7 @@
 }
 .projectHeading, .filters, .wait, .check { display: flex; align-items: center; gap: .5rem; }
 .projectHeading { flex-wrap: wrap; gap: .75rem; }
-.projectHeading h2 { margin: 0; font-size: 1rem; line-height: 1.4; }
+.projectHeading h2 { margin: 0; }
 .projectHeading svg, .check svg { width: 1rem; height: 1rem; }
 .projectHeading > :last-child { margin-inline-start: auto; }
 .projectHeading select { width: min(18rem, 100%); }
@@ -339,9 +339,6 @@
 }
 @container changes (max-width: 38rem) {
   .projectHeading { gap: .5rem; }
-  .projectHeading [data-action="back"] { min-width: 44px; padding: 0; }
-  .projectHeading [data-action="back"] span { display: none; }
-  .projectHeading h2 { font-size: var(--xiak-font-size-subtitle); }
   .projectHeading select { order: 1; width: 100%; }
   .project .selector .runs { max-height: 10rem; }
   .selector .row { padding: .5rem .625rem; }

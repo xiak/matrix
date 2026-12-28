@@ -105,15 +105,14 @@ function accessParent({ section, view }: ControlPlaneRouteSelection, detail: boo
 function ConsolePageHeader({ selection, pendingHref, title, ...props }: Omit<ComponentProps<typeof ContentPage.Header>, "back"> & { selection: ControlPlaneRouteSelection; pendingHref: string | null }) {
   const query = useSearchParams();
   const { navigate } = useConsoleNavigation();
-  const navigationText = useTranslations("ServiceNavigation");
   const w = useTranslations("IamWorkspace");
   const scope = useTranslations("ConsoleScope");
   const params = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams : query;
   const parent = accessParent(selection, Boolean(params.get("id")) || selection.view === "tenants" && params.get("action") === "create");
   if (selection.section === "overview" && params.get("view") === "organization" && !params.get("service")) {
-    return <ContentPage.Header {...props} title={title} back={{ label: scope("enterpriseHome"), disabled: Boolean(pendingHref), onClick: () => navigate("/console/") }} />;
+    return <ContentPage.Header {...props} title={title} back={{ label: scope("returnEnterpriseHome"), disabled: Boolean(pendingHref), onClick: () => navigate("/console/") }} />;
   }
-  return <ContentPage.Header {...props} title={title} back={parent ? { label: w("back"), parentLabel: navigationText(`items.${parent}.label`), disabled: Boolean(pendingHref), onClick: () => navigate(`/console/access/${parent}/`) } : undefined} />;
+  return <ContentPage.Header {...props} title={title} back={parent ? { label: w("back"), disabled: Boolean(pendingHref), onClick: () => navigate(`/console/access/${parent}/`) } : undefined} />;
 }
 
 const collapsePreference = "matrix.navigation.collapsed";
@@ -152,7 +151,7 @@ const prepareStaticFrame = `(()=>{
     :view==="status"?d.status:view==="grants"?d.grants:d.createTenant&&create?d.createTenant:d.title;
   const heading=f.querySelector("h1"), parent=f.querySelector("[data-page-parent]");
   if(heading&&title){heading.textContent=title;heading.title=title}
-  if(parent&&d.parent)parent.textContent=add?d.details:d.parent;
+  if(parent&&d.parent)parent.textContent=org?d.returnHome:add?d.returnDetails:d.parent;
   try{if(f.hasAttribute("data-single")&&sessionStorage.getItem("${collapsePreference}")==="1")f.dataset.collapsed="true"}catch{}
 })()`;
 
@@ -170,7 +169,8 @@ function routeLabels(selection: ControlPlaneRouteSelection, messages: Messages, 
   const { ConsoleScope: scope, Enterprise: enterprise, ServiceNavigation: navigation } = messages;
   const products = messages.ServiceDirectory.title;
   if (section === "overview" && !preview) return {
-    products, overview: true, title: "", parent: enterprise.list,
+    products, overview: true, title: "", parent: enterprise.returnList,
+    returnHome: scope.returnEnterpriseHome, returnDetails: enterprise.returnDetails,
     organization: scope.organization, companies: scope.companies, status: scope.statusPage, grants: scope.grants,
     open: enterprise.open, details: enterprise.details, add: enterprise.addTenant
   };
@@ -178,7 +178,7 @@ function routeLabels(selection: ControlPlaneRouteSelection, messages: Messages, 
     const parent = accessParent(selection, true);
     return {
       products, title: accountAccessTitle(accountAccessViews.find(id => id === view) ?? "overview", messages),
-      parent: parent && navigation.items[parent].label,
+      parent: parent && messages.IamWorkspace.back,
       createTenant: view === "tenants" ? messages.AccountAccess.openTenant : undefined
     };
   }
@@ -204,8 +204,8 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
   const workflow = accessParent(selection, false);
   const optionalBack = !query && Boolean(labels.parent && !workflow);
   const showBack = !query || workflow || (labels.overview ? organization || companies && (detail || create) : detail || labels.createTenant && create);
-  const parentLabel = organization ? messages.ConsoleScope.enterpriseHome : add ? labels.details : labels.parent;
-  const back = showBack && parentLabel ? { label: messages.IamWorkspace.back, parentLabel, disabled: true, onClick: () => {} } : undefined;
+  const parentLabel = organization ? labels.returnHome : add ? labels.returnDetails : labels.parent;
+  const back = showBack && parentLabel ? { label: parentLabel, disabled: true, onClick: () => {} } : undefined;
   const dual = preview || !["overview", "audit", "access", "messages", "devops"].includes(selection.section);
   const frame = <ConsoleFrame header={header ?? (persistent ? null : <PendingConsoleHeader />)} home="/console/" atHome={false} rail={[]} items={[]}
     productName="" productIcon={LayoutDashboard} pageTitle={title ?? ""} transitionKey="" preview={dual}
@@ -398,7 +398,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
       </Sider>
 
       <Layout.Content>
-        <ContentPage parentLabel={pageTitle} utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
+        <ContentPage utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
           {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle || <span aria-hidden="true" className={styles.placeholderTitle} />} back={restoring.back}
             leading={<span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
           <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={pageTitle} moduleTitle={moduleTitle} />}><ConsolePageHeader title={pageTitle} moduleTitle={moduleTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}

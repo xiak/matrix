@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft, ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
+import { ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -23,7 +23,7 @@ const PlanPolicyDialog = lazy(() => import("./PlanPolicy"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 type View = "overview" | "pipelines" | "environments";
 type WorkspaceProps = {
-  back?: { label: string; parentLabel: string; onClick(): void };
+  back?: { label: string; onClick(): void };
   sessionId?: string; subjectId?: string;
   view?: View; changeView?: (view: View) => void;
   routes?: DeliveryRoutes; tenant: string; credential: string; version: string; salesClosed: boolean;
@@ -344,10 +344,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
       </Button>}
     </div>} />
     {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
-      {back && <Button type="button" variant="ghost" size="small" className={styles.catalogBack}
-        aria-label={back.label} title={back.label} onClick={back.onClick}>
-        <ArrowLeft aria-hidden /><span data-page-parent="">{back.parentLabel}</span>
-      </Button>}
+      {back && <ContentPage.ReturnLink {...back} />}
       {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
         key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
         onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}

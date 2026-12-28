@@ -157,14 +157,14 @@ export function EnterpriseAccounts({ value, platform }: { value: EnterpriseDetai
 function Company({ id, canCreate, adding }: { id: string; canCreate: boolean; adding: boolean }) {
   const t = useTranslations("Enterprise");
   const navigation = useConsoleNavigation();
-  const back = { label: t("returnList"), parentLabel: t("list"), onClick: () => navigation.navigate(companiesHref) };
+  const back = { label: t("returnList"), onClick: () => navigation.navigate(companiesHref) };
   const format = useFormatter();
   const read = useCallback((credential: string) => getEnterprise(credential, id), [id]);
   const query = useConsoleRead(read, true);
   const [editing, setEditing] = useState(false);
   if (!query.value) return <>
     <ContentPage.Heading title={t(query.loading && adding && canCreate ? "addTenant" : "details")}
-      back={query.loading && adding && canCreate ? { label: t("viewCompany"), parentLabel: t("details"), onClick: () => navigation.navigate(companyHref(id)) } : back} />
+      back={query.loading && adding && canCreate ? { label: t("returnDetails"), onClick: () => navigation.navigate(companyHref(id)) } : back} />
     <ReadState query={query} />
   </>;
   const { enterprise } = query.value;

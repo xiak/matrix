@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft, ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
 import {
-  Alert, Badge, Button, Dialog, EmptyState, FormField, Input, Spinner, Table, TablePagination, Typography, UserReference
+  Alert, Badge, Button, ContentPage, Dialog, EmptyState, FormField, Input, Spinner, Table, TablePagination, Typography, UserReference
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { decisions, validText, type Decision, type RequirementState } from "../domain/requirement";
@@ -58,8 +58,7 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
     aria-label={t("title")} className={styles.workspace}>
     {!selection && <header className={styles.header}>
       <div className={styles.row}>
-        <Button variant="ghost" size="small" data-action="back" onClick={onBack}>
-          <ArrowLeft aria-hidden />{t(linked ? "backChanges" : "back")}</Button>
+        <ContentPage.ReturnLink action="back" label={t(linked ? "backChanges" : "back")} onClick={onBack} />
         <Typography.Title level={3} as="h2">{t("title")}</Typography.Title>
         <span>{project.name}</span>
       </div>
@@ -214,8 +213,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
     data-history={history || undefined}>
     <header className={styles.header} ref={header} tabIndex={-1}>
       <div className={styles.row}>
-        <Button variant="ghost" size="small" data-action="back" disabled={busy} onClick={() => open()}>
-          <ArrowLeft aria-hidden />{t("title")}</Button>
+        <ContentPage.ReturnLink action="back" label={t("returnList")} disabled={busy} onClick={() => open()} />
         <Typography.Title level={3} as="h2">{t(editable ? item ? "edit" : "new" : "details")}</Typography.Title>
         {item && <><State value={item.state} /><span>{item.id} · v{item.version}</span></>}
       </div>
@@ -353,8 +351,8 @@ function ChangeDetails({ source, reference, onBack }: { source: Source; referenc
     if (error === "denied") source.onDenied();
   });
   return <>
-    <div className={styles.row}><Button ref={back} data-action="back-evidence" size="small" variant="ghost" onClick={onBack}>
-      <ArrowLeft aria-hidden />{t("details")}</Button><strong>{reference.pipelineId}</strong></div>
+    <div className={styles.row}><ContentPage.ReturnLink ref={back} action="back-evidence" label={t("returnDetails")} onClick={onBack} />
+      <strong>{reference.pipelineId}</strong></div>
     {!result ? <Spinner /> : result.data ?
       <RunDetails pending={false} readLog={delivery.log} onExpired={source.onExpired} review={{ evidence: result.data }} /> :
       <Alert status="warning">{t(result.error)}</Alert>}

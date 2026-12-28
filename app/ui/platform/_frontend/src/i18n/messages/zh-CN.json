@@ -685,6 +685,7 @@
   },
   "SoftwareReleases": {
     "heading": "发行版",
+    "returnList": "返回发行版列表",
     "back": "返回工作台",
     "changes": "返回项目变更",
     "details": "发行版详情",
@@ -874,6 +875,8 @@
     "timeError": "请选择 2000 至 9999 年之间的有效时间。",
     "back": "返回工作台",
     "backChanges": "返回项目变更",
+    "returnList": "返回需求与计划",
+    "returnDetails": "返回需求详情",
     "refresh": "刷新",
     "new": "新建需求",
     "edit": "编辑需求",
@@ -1810,6 +1813,7 @@
     "tenantReady": "已为「{company}」增开租户「{tenant}」。",
     "signInOwner": "请将登录名和初始密码安全交付给租户负责人，首次登录时需修改密码。",
     "returnList": "返回企业列表",
+    "returnDetails": "返回企业详情",
     "findDept": "搜索部门名称或 ID",
     "clearDept": "清空部门搜索",
     "noDeptMatch": "没有匹配的部门",
@@ -1875,6 +1879,7 @@
   },
   "ConsoleScope": {
     "enterpriseHome": "企业工作台",
+    "returnEnterpriseHome": "返回企业工作台",
     "director": "企业管理员",
     "organization": "组织架构",
     "tenants": "租户管理",

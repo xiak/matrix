@@ -487,7 +487,7 @@ function Directory({ accountId, initial, reading, refresh, views, filters, updat
 
   return <>
     <ContentPage.Heading title={scope("organization")} actions={actions}
-      back={{ label: scope("enterpriseHome"), parentLabel: scope("enterpriseHome"), onClick: () => navigate("/console/") }} />
+      back={{ label: scope("returnEnterpriseHome"), onClick: () => navigate("/console/") }} />
     {reading && !value && <LoadingNotice label={t("loading")} />}
     <div ref={state} className={styles.studio} tabIndex={-1} data-panel={panel} data-drawer={drawer}>
       <OrganizationChart loading={!value} outline={outline} setOutline={setOutline} company={enterprise?.displayName ?? ""} tree={tree} members={members} selected={selected} onSelect={select} counts={counts}

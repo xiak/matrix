@@ -1628,12 +1628,15 @@ describe("live console authority and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     fireEvent.click(screen.getByRole("link", { name: "North 20" }));
     page.rerender(app());
-    await screen.findByRole("heading", { level: 1, name: "企业详情" });
+    const heading = await screen.findByRole("heading", { level: 1, name: "企业详情" });
+    const goBack = within(heading.closest("header")!).getByRole("button", { name: "返回企业列表" });
+    expect(goBack.textContent).toBe("返回企业列表");
+    expect(goBack.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const banner = screen.getByLabelText("全局导航");
     expect(within(banner).getByText("企业管理")).toBeTruthy();
     expect(within(banner).queryByText("企业详情")).toBeNull();
     vi.mocked(enterprises.listEnterprises).mockResolvedValue([...rows, { ...rows[0]!, id: "north-21", displayName: "North 21" }]);
-    fireEvent.click(screen.getByRole("button", { name: "返回企业列表" }));
+    fireEvent.click(goBack);
     page.rerender(app());
     expect((await screen.findByRole("searchbox") as HTMLInputElement).value).toBe("North");
     expect(await screen.findByRole("link", { name: "North 21" })).toBeTruthy();

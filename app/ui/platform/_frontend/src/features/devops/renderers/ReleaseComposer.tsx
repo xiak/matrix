@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowLeft, CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
+import { CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
+import { Alert, Badge, Button, Checkbox, ContentPage, Dialog, EmptyState, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
 import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
@@ -224,8 +224,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   return <section className={styles.composer} data-release-state={flow?.state} aria-label={t("title")} aria-busy={pending}>
     <header ref={header} tabIndex={-1} className={styles.header}>
       <div className={styles.line}>
-        <Button variant="ghost" size="small" data-action="back" disabled={pending && !!flow}
-          onClick={() => replace("back")}><ArrowLeft aria-hidden />{t(reviewLink ? "review.back" : "back")}</Button>
+        <ContentPage.ReturnLink action="back" label={t(reviewLink ? "review.back" : "back")} disabled={pending && !!flow}
+          onClick={() => replace("back")} />
         <Typography.Title level={3} as="h2">{t("title")}</Typography.Title>
         <span>{project.name}</span>
         {flow && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
@@ -398,8 +398,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
     aria-label={t("review.title")} aria-busy={pending}>
     <header ref={header} tabIndex={-1} className={styles.header}>
       <div className={styles.line}>
-        <Button variant="ghost" size="small" data-action="back" onClick={onBack} disabled={status === "submitting"}>
-          <ArrowLeft aria-hidden />{t("back")}</Button>
+        <ContentPage.ReturnLink action="back" label={t("back")} onClick={onBack} disabled={status === "submitting"} />
         <Typography.Title level={3} as="h2">{t("review.title")}</Typography.Title>
         <span>{project.name}</span>
       </div>

@@ -398,12 +398,11 @@
 }
 
 .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.tabs button { border-radius: 0; }
-.tabs .catalogBack { color: var(--xiak-color-text-muted); border-inline-end: var(--xiak-border-subtle); }
+.tabs button[aria-current] { border-radius: 0; }
 @container (max-width: 46rem) {
-  .workspace .tabs .catalogBack { flex: none; width: var(--xiak-control-height-small); padding-inline: 0; }
-  .catalogBack span { display: none; }
-  .workspace .tabs button:not(.catalogBack) { flex: 1 1 0; white-space: normal; text-wrap: balance; }
+  .workspace .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .workspace .tabs button:has([data-page-parent]) { grid-column: 1 / -1; justify-self: start; }
+  .workspace .tabs button { white-space: normal; text-wrap: balance; }
 }
 .tabs [aria-current="page"] {
   color: var(--xiak-color-accent-text);
