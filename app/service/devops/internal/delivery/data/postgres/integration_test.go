@@ -2540,6 +2540,36 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if _, err := bind("renamed-b", otherID, "8001", "shop/renamed"); !errors.Is(err, pipelineconfiguration.ErrAlreadyExists) {
 			t.Fatalf("same source ID under a new path: %v", err)
 		}
+		original := records[0]
+		update := func(key string, spec devopsv1.RepositoryBindingSpec) (devopsv1.RepositoryBinding, error) {
+			updated, err := usecase.UpdateRepositoryBinding(ctx, pipelineconfiguration.UpdateRepositoryBindingCommand{
+				Authorization:       auth(iamv1.ActionDevOpsRepositoryBindingUpdate, iamv1.ResourceRepositoryBinding, original.Metadata.ID),
+				RepositoryBindingID: original.Metadata.ID, ExpectedResourceVersion: original.Metadata.ResourceVersion,
+				Request: devopsv1.UpdateRepositoryBindingRequest{Spec: spec}, IdempotencyKey: key,
+			})
+			return updated.Value, err
+		}
+		moved := original.Spec
+		moved.SourceConnectionID = otherID
+		if _, err := update("replace-source", moved); !errors.Is(err, pipelineconfiguration.ErrPreconditionFailed) {
+			t.Fatalf("substituted another connection: %v", err)
+		}
+		moved.SourceConnectionID = "unrelated-connection"
+		if _, err := update("absent-source", moved); !errors.Is(err, pipelineconfiguration.ErrPreconditionFailed) {
+			t.Fatalf("disclosed an unrelated connection: %v", err)
+		}
+		replacement := original.Spec
+		replacement.ExternalRepositoryID = "9900"
+		if _, err := update("replace-remote", replacement); !errors.Is(err, pipelineconfiguration.ErrPreconditionFailed) {
+			t.Fatalf("substituted another repository: %v", err)
+		}
+		renamed := original.Spec
+		renamed.RepositoryPath = "shop/freight-renamed"
+		next, err := update("rename-freight", renamed)
+		if err != nil || next.Spec != renamed || next.Status.Health != devopsv1.RepositoryBindingPending || next.ContentDigest == original.ContentDigest || next.Metadata.ResourceVersion != original.Metadata.ResourceVersion+1 {
+			t.Fatalf("rename should require a new verification: %v", err)
+		}
+		records[0] = next
 		for _, record := range records {
 			id := record.Metadata.ID
 			q := pipelineconfiguration.GetRepositoryBindingQuery{

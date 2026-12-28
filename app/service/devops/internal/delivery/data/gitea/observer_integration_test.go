@@ -102,6 +102,26 @@ func TestRealGitea1273MultipleConnections(t *testing.T) {
 		verify(t, a, freightA, devopsv1.RepositoryBindingReasonObserved)
 		verify(t, b, freightB, devopsv1.RepositoryBindingReasonObserved)
 		verify(t, a, packingA, devopsv1.RepositoryBindingReasonObserved)
+		t.Run("rename and reuse the old path", func(t *testing.T) {
+			rename := func(from, to string) realRepository {
+				t.Helper()
+				var repo realRepository
+				realFixtureRequest(t, upstreamA, http.MethodPatch, "/api/v1/repos/"+realFixtureUsername+"/"+from, map[string]string{"name": to}, http.StatusOK, &repo)
+				return repo
+			}
+			renamed := rename("packing", "packing-moved")
+			t.Cleanup(func() { rename("packing-moved", "packing") })
+			moved := realObserverBinding(t, a, renamed, packingA.Metadata.ID)
+			if moved.Spec.ExternalRepositoryID != packingA.Spec.ExternalRepositoryID || moved.Spec.RepositoryPath == packingA.Spec.RepositoryPath {
+				t.Fatal("expected a stable remote ID and a changed path")
+			}
+			replacement := provisionRealRepository(t, upstreamA, "packing")
+			if replacement.ID == renamed.ID {
+				t.Fatal("the replacement should have a distinct identity")
+			}
+			verify(t, a, packingA, devopsv1.RepositoryBindingReasonIdentityMismatch)
+			verify(t, a, moved, devopsv1.RepositoryBindingReasonObserved)
+		})
 		if _, err := observer.ObserveRepositoryBinding(t.Context(), b, freightA); err == nil {
 			t.Fatal("accepted a binding from the other instance")
 		}

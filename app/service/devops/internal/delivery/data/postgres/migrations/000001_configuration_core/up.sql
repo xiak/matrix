@@ -2768,14 +2768,14 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE = 'MX409', MESSAGE = 'RepositoryBinding version conflict';
         END IF;
         IF current_document->>'projectId' IS DISTINCT FROM submitted_resource->>'projectId'
+           OR current_document#>>'{spec,sourceConnectionId}' IS DISTINCT FROM submitted_resource#>>'{spec,sourceConnectionId}'
+           OR current_document#>>'{spec,externalRepositoryId}' IS DISTINCT FROM submitted_resource#>>'{spec,externalRepositoryId}'
            OR current_document#>>'{metadata,name}' IS DISTINCT FROM submitted_resource#>>'{metadata,name}'
            OR current_document#>>'{metadata,createdAt}' IS DISTINCT FROM submitted_resource#>>'{metadata,createdAt}' THEN
             RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'RepositoryBinding immutable identity changed';
         END IF;
         UPDATE delivery.repository_bindings
-           SET source_connection_id = submitted_resource#>>'{spec,sourceConnectionId}',
-               external_repository_id = submitted_resource#>>'{spec,externalRepositoryId}',
-               content_digest = submitted_resource->>'contentDigest',
+           SET content_digest = submitted_resource->>'contentDigest',
                resource_version = expected_resource_version + 1,
                document = submitted_resource
          WHERE tenant_id = effective_tenant_id AND id = resource_id

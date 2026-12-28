@@ -277,7 +277,7 @@ func buildPaths() object {
 				"repositoryBindingId", "RepositoryBinding",
 			),
 			"put": updateResourceOperation(
-				"updateRepositoryBinding", "Replace a repository binding specification",
+				"updateRepositoryBinding", "Update the path or trusted branch of the same remote repository and connection",
 				"repositoryBindingId", "UpdateRepositoryBindingRequest", "RepositoryBinding",
 			),
 		},

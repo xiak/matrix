@@ -11887,7 +11887,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Replace a repository binding specification"
+        "summary": "Update the path or trusted branch of the same remote repository and connection"
       }
     },
     "/v1/repository-bindings/{repositoryBindingId}/recheck": {
