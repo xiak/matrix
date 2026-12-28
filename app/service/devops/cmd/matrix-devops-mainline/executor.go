@@ -14,7 +14,6 @@ import (
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/oci"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnersandboxdocker"
@@ -47,6 +46,13 @@ func (o operator) capacity(key ed25519.PrivateKey) (capacity, error) {
 }
 
 func (o operator) ensureHook(ctx context.Context, p domain.ExecutorProfile) error {
+	if o.sources == nil {
+		return domain.ErrPublicationDenied
+	}
+	writer, ok := o.sources.hooks.For(p.Source)
+	if !ok || p.Validate() != nil {
+		return domain.ErrPublicationDenied
+	}
 	cert, err := o.read("git.crt")
 	if err != nil {
 		return err
@@ -67,7 +73,7 @@ func (o operator) ensureHook(ctx context.Context, p domain.ExecutorProfile) erro
 	defer clear(secret)
 	httpClient := client(roots)
 	defer httpClient.CloseIdleConnections()
-	return gitea.EnsureNativeHook(ctx, httpClient, p, token, secret)
+	return writer.EnsureNativeHook(ctx, httpClient, p, token, secret)
 }
 
 func (c capacity) approved(a domain.Assignment) (request, error) {

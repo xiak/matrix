@@ -78,6 +78,28 @@ func TestReporterCreatesOneTerminalCheckAndCompletesRun(t *testing.T) {
 	}
 }
 
+type otherReporter struct{ *fakeReporter }
+
+func (*otherReporter) ID() devopsv1.ResourceID { return "source-adapter-fixture-v1" }
+
+func TestUnregisteredReporterNeverRedirectsANewOrUncertainWrite(t *testing.T) {
+	for _, mode := range []runlifecycle.ClaimMode{runlifecycle.ClaimExecute, runlifecycle.ClaimObserve} {
+		command := reportCommand(t, mode, false, 0, devopsbuildv1.ConclusionPassed)
+		repo := newCheckRepository(command)
+		other := &otherReporter{&fakeReporter{}}
+		result, err := checkService(t, repo, other).ReportOnce(context.Background())
+		if err != nil || other.createCalls != 0 || other.observeCalls != 0 || repo.completion.Receipt != nil {
+			t.Fatalf("unexpected effect: mode=%s err=%v", mode, err)
+		}
+		if mode == runlifecycle.ClaimExecute && (repo.completeCalls != 1 || result.Run.Status.Reason != devopsv1.PipelineRunReasonReportUnavailable) {
+			t.Fatal("new write without an adapter did not fail closed")
+		}
+		if mode == runlifecycle.ClaimObserve && (repo.markCalls != 1 || repo.completeCalls != 0 || result.Run.Status.State != devopsv1.PipelineRunReconciling) {
+			t.Fatal("a previous write must remain uncertain")
+		}
+	}
+}
+
 func TestRecoveredReportOnlyObservesDeterministicStatus(t *testing.T) {
 	command := reportCommand(t, runlifecycle.ClaimObserve, false, 0, devopsbuildv1.ConclusionPassed)
 	repository := newCheckRepository(command)
@@ -304,12 +326,12 @@ func TestReporterHealthAndClosedConfiguration(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			candidate := valid
 			mutate(&candidate)
-			if _, err := NewService(repository, reporter, candidate); err == nil {
+			if _, err := NewService(repository, candidate, reporter); err == nil {
 				t.Fatal("open check reporter configuration was accepted")
 			}
 		})
 	}
-	service, err := NewService(repository, reporter, valid)
+	service, err := NewService(repository, valid, reporter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,6 +423,8 @@ func (repository *fakeCheckRepository) Readiness(context.Context) (devopsv1.Read
 	return repository.readiness, nil
 }
 
+func (*fakeReporter) ID() devopsv1.ResourceID { return "source-adapter-gitea-v1" }
+
 type fakeReporter struct {
 	providerStatusID uint64
 	createErr        error
@@ -459,11 +483,11 @@ func checkService(
 ) *Service {
 	t.Helper()
 	command := repository.(*fakeCheckRepository).command
-	service, err := NewService(repository, reporter, Config{
+	service, err := NewService(repository, Config{
 		WorkerID: "check-reporter-one", LeaseDuration: LeaseDuration,
 		Deadline: ProviderDeadline, RetryDelay: ReconciliationDelay,
 		Now: func() time.Time { return command.Lease.Run.UpdatedAt.Add(time.Second) },
-	})
+	}, reporter)
 	if err != nil {
 		t.Fatal(err)
 	}

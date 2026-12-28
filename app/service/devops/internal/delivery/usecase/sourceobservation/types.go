@@ -10,6 +10,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
 const (
@@ -57,6 +58,7 @@ type Repository interface {
 }
 
 type Provider interface {
+	port.SourceAdapter
 	ObserveSourceConnection(
 		context.Context, devopsv1.SourceConnection,
 	) (domain.SourceConnectionHealthObservation, error)

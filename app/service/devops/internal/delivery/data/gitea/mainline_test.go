@@ -96,7 +96,7 @@ func TestNativeHookRecoversLostResponseAndRefusesRetargeting(t *testing.T) {
 		raw, _ := json.Marshal(result)
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})}
-	ensure := func() error { return EnsureNativeHook(t.Context(), client, p, token, secret) }
+	ensure := func() error { return NewAdapter().EnsureNativeHook(t.Context(), client, p, token, secret) }
 	if ensure() == nil || ensure() != nil || posted != 1 {
 		t.Fatal("ambiguous creation must converge without another write")
 	}
@@ -146,12 +146,17 @@ func TestOnlyOwnedAdministeredRepositoriesAreOffered(t *testing.T) {
 		raw, _ := json.Marshal(value)
 		return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})}
-	found, err := ManagedRepositories(t.Context(), client, source, "source", token)
+	foreign := source
+	foreign.AdapterID = "foreign-provider"
+	if _, err := NewAdapter().ManagedRepositories(t.Context(), client, foreign, "source", token); err == nil {
+		t.Fatal("catalog accepted an unrelated source protocol")
+	}
+	found, err := NewAdapter().ManagedRepositories(t.Context(), client, source, "source", token)
 	if err != nil || len(found) != 1 || found[0].RepositoryPath != "team/service" || found[0].ExternalRepositoryID != "42" {
 		t.Fatalf("catalog: %v %v", found, err)
 	}
 	partial = true
-	if _, err := ManagedRepositories(t.Context(), client, source, "source", token); err == nil {
+	if _, err := NewAdapter().ManagedRepositories(t.Context(), client, source, "source", token); err == nil {
 		t.Fatal("partial catalog accepted")
 	}
 }
@@ -207,7 +212,7 @@ func TestIntegrationObservationRejectsAChangeDuringReviewAndUnavailableEvidence(
 				}
 				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 			})}
-			obs, err := ObserveMerge(t.Context(), c, token, source, q)
+			obs, err := NewAdapter().ObserveMerge(t.Context(), c, token, source, q)
 			if item := v.Assess(obs); item.Status != tc.want || (err != nil) != (tc.want == "UNVERIFIED") {
 				t.Fatalf("got %+v, %v; expected %s", item, err, tc.want)
 			}

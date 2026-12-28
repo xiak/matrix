@@ -7,23 +7,28 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 )
 
 type Service struct {
 	repository Repository
-	reporter   Reporter
+	reporters  port.SourceAdapters[Reporter]
 	config     Config
 }
 
-func NewService(repository Repository, reporter Reporter, config Config) (*Service, error) {
-	if repository == nil || reporter == nil ||
+func NewService(repository Repository, config Config, reporters ...Reporter) (*Service, error) {
+	if repository == nil ||
 		devopsv1.ValidateID("checkReporter.workerId", config.WorkerID) != nil ||
 		config.LeaseDuration != LeaseDuration || config.Deadline != ProviderDeadline ||
 		config.RetryDelay != ReconciliationDelay || config.Now == nil {
 		return nil, errors.New("check reporting configuration is invalid")
 	}
-	return &Service{repository: repository, reporter: reporter, config: config}, nil
+	registered, err := port.RegisterSourceAdapters(reporters...)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{repository: repository, reporters: registered, config: config}, nil
 }
 
 func (service *Service) Heartbeat(ctx context.Context) (time.Time, error) {
@@ -41,7 +46,7 @@ func (service *Service) Heartbeat(ctx context.Context) (time.Time, error) {
 }
 
 func (service *Service) ReportOnce(ctx context.Context) (Result, error) {
-	if service == nil || service.repository == nil || service.reporter == nil || ctx == nil {
+	if service == nil || service.repository == nil || ctx == nil {
 		return Result{}, errors.New("check reporter is unavailable")
 	}
 	command, found, err := service.repository.Claim(
@@ -75,16 +80,24 @@ func (service *Service) ReportOnce(ctx context.Context) (Result, error) {
 		})
 	}
 
+	reporter, supported := service.reporters.For(command.Connection.Spec)
+	if !supported {
+		if command.Lease.Mode == runlifecycle.ClaimObserve {
+			// An earlier write may already exist. Keep its original intent.
+			return service.reconcile(ctx, result, command)
+		}
+		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonReportUnavailable)
+	}
 	effectContext, cancel := context.WithTimeout(ctx, service.config.Deadline)
 	defer cancel()
 	var receipt Receipt
 	var retained bool
 	switch command.Lease.Mode {
 	case runlifecycle.ClaimExecute:
-		receipt, err = service.reporter.Create(effectContext, command)
+		receipt, err = reporter.Create(effectContext, command)
 		retained = err == nil
 	case runlifecycle.ClaimObserve:
-		receipt, retained, err = service.reporter.Observe(effectContext, command)
+		receipt, retained, err = reporter.Observe(effectContext, command)
 	default:
 		return result, ErrInvalidCommand
 	}

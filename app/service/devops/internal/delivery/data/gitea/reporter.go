@@ -28,6 +28,8 @@ type CheckReporter struct {
 	client      *http.Client
 }
 
+func (*CheckReporter) ID() devopsv1.ResourceID { return AdapterID }
+
 var _ checkreporting.Reporter = (*CheckReporter)(nil)
 
 func NewCheckReporter(credentials CredentialResolver, trust TrustResolver) (*CheckReporter, error) {

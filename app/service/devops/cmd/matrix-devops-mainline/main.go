@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,12 +29,56 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnersandboxdocker"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnerworkspacefile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 )
 
+// All provider calls use the installation's pinned HTTP client. Discovering
+// repositories, maintaining callbacks, reading review facts and fetching a
+// merge are independent capabilities, each selected before opening secrets.
+type repositoryCatalog interface {
+	port.SourceAdapter
+	ManagedRepositories(context.Context, *http.Client, devops.SourceConnectionSpec, devops.ResourceID, []byte) ([]devops.RepositoryBindingSpec, error)
+}
+
+type hookWriter interface {
+	port.SourceAdapter
+	EnsureNativeHook(context.Context, *http.Client, domain.ExecutorProfile, []byte, []byte) error
+}
+
+type mergeReader interface {
+	port.SourceAdapter
+	ObserveMerge(context.Context, *http.Client, []byte, devops.SourceConnectionSpec, domain.MergeProbe) (domain.MergeObservation, error)
+}
+
+type mergeFetcher interface {
+	port.SourceAdapter
+	FetchMerge(context.Context, *http.Client, []byte, devops.PipelineRun, devops.RepositoryBinding, devops.SourceConnection, string, io.Writer) error
+}
+
+type managedSources struct {
+	catalogs port.SourceAdapters[repositoryCatalog]
+	hooks    port.SourceAdapters[hookWriter]
+	reviews  port.SourceAdapters[mergeReader]
+	merges   port.SourceAdapters[mergeFetcher]
+}
+
+func installedSources() (*managedSources, error) {
+	provider := gitea.NewAdapter()
+	catalogs, cErr := port.RegisterSourceAdapters[repositoryCatalog](provider)
+	hooks, hErr := port.RegisterSourceAdapters[hookWriter](provider)
+	reviews, rErr := port.RegisterSourceAdapters[mergeReader](provider)
+	merges, mErr := port.RegisterSourceAdapters[mergeFetcher](provider)
+	if err := errors.Join(cErr, hErr, rErr, mErr); err != nil {
+		return nil, err
+	}
+	return &managedSources{catalogs: catalogs, hooks: hooks, reviews: reviews, merges: merges}, nil
+}
+
 type operator struct {
+	sources *managedSources
 	access  *gatewayAccess
 	workers *mainline.Fleet
 	root    string // Per-route journal and immutable approval.
@@ -206,12 +251,16 @@ func (o operator) withSource(origin string, work func(*http.Client, []byte) erro
 
 func (o operator) inspectMerge(ctx context.Context, env environment, q domain.MergeProbe) (domain.MergeObservation, error) {
 	var answer domain.MergeObservation
-	if !q.Matches(env.Scope, env.Connection, env.Source) {
+	if o.sources == nil {
+		return answer, domain.ErrPublicationDenied
+	}
+	reader, ok := o.sources.reviews.For(env.Source)
+	if !ok || !q.Matches(env.Scope, env.Connection, env.Source) {
 		return answer, domain.ErrPublicationDenied
 	}
 	err := o.withSource(env.Source.EndpointOrigin, func(c *http.Client, secret []byte) error {
 		var e error
-		answer, e = gitea.ObserveMerge(ctx, c, secret, env.Source, q)
+		answer, e = reader.ObserveMerge(ctx, c, secret, env.Source, q)
 		return e
 	})
 	return answer, err
@@ -219,8 +268,17 @@ func (o operator) inspectMerge(ctx context.Context, env environment, q domain.Me
 
 func (o operator) fetch(ctx context.Context, s domain.MainlineSource, commit string) ([]byte, error) {
 	var archive bytes.Buffer
+	if o.sources == nil {
+		return nil, domain.ErrPublicationDenied
+	}
+	fetcher, ok := o.sources.merges.For(s.Connection.Spec)
+	if !ok || devops.ValidateSourceConnection(s.Connection) != nil ||
+		s.Binding.Metadata.Scope != s.Connection.Metadata.Scope ||
+		s.Binding.Spec.SourceConnectionID != s.Connection.Metadata.ID {
+		return nil, domain.ErrPublicationDenied
+	}
 	if err := o.withSource(s.Connection.Spec.EndpointOrigin, func(c *http.Client, secret []byte) error {
-		return gitea.FetchMerge(ctx, c, secret, s.Run, s.Binding, s.Connection, commit, &archive)
+		return fetcher.FetchMerge(ctx, c, secret, s.Run, s.Binding, s.Connection, commit, &archive)
 	}); err != nil {
 		return nil, err
 	}
@@ -435,7 +493,12 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	op := operator{root: root, access: &gatewayAccess{}}
+	sources, err := installedSources()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "invalid source adapter configuration")
+		os.Exit(2)
+	}
+	op := operator{root: root, access: &gatewayAccess{}, sources: sources}
 	if os.Args[1] == "serve" {
 		if err := op.serve(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, "executor configuration rejected")

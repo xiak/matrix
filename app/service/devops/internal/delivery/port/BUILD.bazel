@@ -8,6 +8,7 @@ matrix_go_library(
         "build_executor.go",
         "runner.go",
         "security.go",
+        "source.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/port",
     visibility = ["//app/service/devops:__subpackages__"],

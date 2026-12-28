@@ -13,7 +13,6 @@ import (
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	paas "github.com/xiak/matrix/api/paas/v1"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/oci"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
@@ -127,6 +126,14 @@ func (o operator) environment() (environment, error) {
 }
 
 func (o operator) inspectCapacity(ctx context.Context, n environment, key ed25519.PrivateKey) (domain.Capacity, error) {
+	if o.sources == nil {
+		return domain.Capacity{}, domain.ErrPublicationDenied
+	}
+	catalog, ok := o.sources.catalogs.For(n.Source)
+	if !ok || devops.ValidateSourceConnectionSpec(n.Source) != nil ||
+		devops.ValidateID("connection", string(n.Connection)) != nil || devops.ValidateResourceScope(n.Scope) != nil {
+		return domain.Capacity{}, domain.ErrPublicationDenied
+	}
 	cert, err := o.read("git.crt")
 	if err != nil {
 		return domain.Capacity{}, err
@@ -142,7 +149,7 @@ func (o operator) inspectCapacity(ctx context.Context, n environment, key ed2551
 	defer clear(token)
 	httpClient := client(roots)
 	defer httpClient.CloseIdleConnections()
-	repositories, err := gitea.ManagedRepositories(ctx, httpClient, n.Source, n.Connection, token)
+	repositories, err := catalog.ManagedRepositories(ctx, httpClient, n.Source, n.Connection, token)
 	if err != nil {
 		return domain.Capacity{}, mainline.ErrSource
 	}
@@ -187,7 +194,7 @@ func (o operator) route(p domain.ExecutorProfile, first bool) (operator, error) 
 	if first {
 		return o, nil
 	}
-	child := operator{access: o.access, account: o.root, root: filepath.Join(o.root, "route-"+p.Digest()[7:])}
+	child := operator{access: o.access, sources: o.sources, account: o.root, root: filepath.Join(o.root, "route-"+p.Digest()[7:])}
 	if err := os.Mkdir(child.root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return operator{}, err
 	}

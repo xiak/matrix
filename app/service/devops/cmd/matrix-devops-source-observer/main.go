@@ -107,10 +107,10 @@ func run(ctx context.Context) error {
 	}
 	observer, err := sourceobservation.NewService(
 		repository,
-		provider,
 		sourceobservation.Config{
 			WorkerID: config.workerID, LeaseDuration: sourceobservation.LeaseDuration,
 		},
+		provider,
 	)
 	if err != nil {
 		return err

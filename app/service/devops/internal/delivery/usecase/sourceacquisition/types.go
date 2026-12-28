@@ -11,6 +11,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 )
@@ -61,6 +62,7 @@ type Repository interface {
 }
 
 type SourceFetcher interface {
+	port.SourceAdapter
 	Fetch(context.Context, Command, io.Writer) (ArchiveContent, error)
 }
 

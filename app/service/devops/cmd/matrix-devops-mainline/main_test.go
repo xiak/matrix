@@ -27,6 +27,39 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+func TestManagedSourceSelectionPrecedesProviderCredentials(t *testing.T) {
+	sources, err := installedSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1"}
+	_, catalog := sources.catalogs.For(known)
+	_, hook := sources.hooks.For(known)
+	_, review := sources.reviews.For(known)
+	_, merge := sources.merges.For(known)
+	if !catalog || !hook || !review || !merge {
+		t.Fatal("installed Gitea capabilities are incomplete")
+	}
+	// No installation files exist. A fall-through would attempt to open the
+	// trust or credential files and return an unrelated filesystem error.
+	o := operator{root: t.TempDir(), sources: sources}
+	unknown := devops.SourceConnectionSpec{AdapterID: "source-adapter-fixture-v1", EndpointOrigin: "https://external.example.com",
+		WebhookSecretRef: "events", FetchCredentialRef: "read", ReportCredentialRef: "write"}
+	env := environment{Scope: devops.ResourceScope{TenantID: "tenant"}, Connection: "external", Source: unknown}
+	if _, err := o.inspectCapacity(t.Context(), env, nil); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal(err)
+	}
+	if err := o.ensureHook(t.Context(), domain.ExecutorProfile{Source: unknown}); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal(err)
+	}
+	if _, err := o.inspectMerge(t.Context(), env, domain.MergeProbe{}); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal(err)
+	}
+	if _, err := o.fetch(t.Context(), domain.MainlineSource{Connection: devops.SourceConnection{Spec: unknown}}, ""); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal(err)
+	}
+}
+
 func TestGatewayRefusalScopeAndReplacement(t *testing.T) {
 	root := t.TempDir()
 	o := operator{root: root, access: &gatewayAccess{}}

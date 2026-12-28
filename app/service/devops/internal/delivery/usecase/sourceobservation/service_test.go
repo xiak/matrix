@@ -49,6 +49,66 @@ func TestObserveOnceCompletesConnectionAndFreshBinding(t *testing.T) {
 	}
 }
 
+type namedObserver struct {
+	*fakeProvider
+	id devopsv1.ResourceID
+}
+
+func (p *namedObserver) ID() devopsv1.ResourceID { return p.id }
+
+func TestObservationDispatchesOnlyByThePinnedConnectionAdapter(t *testing.T) {
+	base := observationTime()
+	first := &fakeProvider{}
+	second := &namedObserver{&fakeProvider{}, "source-adapter-fixture-v1"}
+	ready := domain.SourceConnectionHealthObservation{Health: devopsv1.SourceConnectionReady, Reason: devopsv1.SourceConnectionReasonObserved}
+	first.connectionObservation, second.connectionObservation = ready, ready
+	verified := domain.RepositoryBindingHealthObservation{Health: devopsv1.RepositoryBindingReady, Reason: devopsv1.RepositoryBindingReasonObserved}
+	first.bindingObservation, second.bindingObservation = verified, verified
+	config := Config{WorkerID: "source-observer-test", LeaseDuration: LeaseDuration}
+	repo := &fakeRepository{}
+	for _, providers := range [][]Provider{nil, {nil}, {(*namedObserver)(nil)}, {first, &fakeProvider{}}, {&namedObserver{first, "?"}}} {
+		if _, err := NewService(repo, config, providers...); err == nil {
+			t.Fatal("accepted invalid or ambiguous source registration")
+		}
+	}
+	service, err := NewService(repo, config, second, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []devopsv1.ResourceID{first.ID(), second.ID(), "source-unregistered"} {
+		c := observationConnection(t, base)
+		c.Spec.AdapterID = id
+		repo.lease = observationLease(c, nil, base.Add(time.Second))
+		if _, err = service.ObserveOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if id == "source-unregistered" {
+			if repo.connectionCompletion.Health != devopsv1.SourceConnectionUnavailable || repo.connectionCompletion.Reason != devopsv1.SourceConnectionReasonProviderUnsupported {
+				t.Fatal("unknown source was not marked unsupported")
+			}
+		} else if repo.connectionCompletion != ready {
+			t.Fatal("provider result lost")
+		}
+		c, _, err = domain.ObserveSourceConnectionHealth(c, c.Metadata.ResourceVersion, ready, base.Add(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := observationBinding(t, c, base.Add(time.Second))
+		repo.lease = observationLease(c, &binding, base.Add(2*time.Second))
+		if _, err = service.ObserveOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if id == "source-unregistered" && repo.bindingCompletion.Reason != devopsv1.RepositoryBindingReasonConnectionNotReady {
+			t.Fatal("unregistered source reached binding provider")
+		}
+	}
+	for _, p := range []*fakeProvider{first, second.fakeProvider} {
+		if p.connectionCalls != 1 || p.bindingCalls != 1 {
+			t.Fatalf("wrong dispatch: connections=%d bindings=%d", p.connectionCalls, p.bindingCalls)
+		}
+	}
+}
+
 func TestBindingSkipsProviderWhenConnectionIsNotReadyOrStale(t *testing.T) {
 	base := observationTime()
 	connection := observationConnection(t, base)
@@ -174,7 +234,10 @@ func (*fakeRepository) Readiness(context.Context) (devopsv1.Readiness, error) {
 	return devopsv1.Readiness{}, nil
 }
 
+func (*fakeProvider) ID() devopsv1.ResourceID { return "source-adapter-gitea-v1" }
+
 type fakeProvider struct {
+	connectionCalls       int
 	connectionObservation domain.SourceConnectionHealthObservation
 	bindingObservation    domain.RepositoryBindingHealthObservation
 	bindingCalls          int
@@ -184,6 +247,7 @@ func (provider *fakeProvider) ObserveSourceConnection(
 	context.Context,
 	devopsv1.SourceConnection,
 ) (domain.SourceConnectionHealthObservation, error) {
+	provider.connectionCalls++
 	return provider.connectionObservation, nil
 }
 
@@ -198,9 +262,9 @@ func (provider *fakeProvider) ObserveRepositoryBinding(
 
 func mustService(t *testing.T, repository Repository, provider Provider) *Service {
 	t.Helper()
-	service, err := NewService(repository, provider, Config{
+	service, err := NewService(repository, Config{
 		WorkerID: "source-observer-test", LeaseDuration: LeaseDuration,
-	})
+	}, provider)
 	if err != nil {
 		t.Fatal(err)
 	}

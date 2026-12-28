@@ -2499,6 +2499,62 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("disclosed distribution after a source event changed", e)
 		}
 	})
+	t.Run("one project isolates repositories by connection before any pipeline is attached", func(t *testing.T) {
+		otherID := devopsv1.ResourceID("second-gitea")
+		spec := connectionSpec
+		spec.EndpointOrigin = "https://git-b.example.com"
+		if _, err := usecase.CreateSourceConnection(ctx, pipelineconfiguration.CreateSourceConnectionCommand{
+			Authorization:  auth(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, otherID),
+			Request:        devopsv1.CreateSourceConnectionRequest{ID: otherID, Name: string(otherID), Spec: spec},
+			IdempotencyKey: "create-second-gitea",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		bind := func(id, source, external devopsv1.ResourceID, path string) (devopsv1.RepositoryBinding, error) {
+			req := bindingRequest(id, projectID, source, path)
+			req.Spec.ExternalRepositoryID = external
+			created, err := usecase.CreateRepositoryBinding(ctx, pipelineconfiguration.CreateRepositoryBindingCommand{
+				Authorization: auth(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, id),
+				Request:       req, IdempotencyKey: "register-" + string(id),
+			})
+			return created.Value, err
+		}
+		var records []devopsv1.RepositoryBinding
+		for _, item := range []struct {
+			id, source, external devopsv1.ResourceID
+			path                 string
+		}{
+			{"freight-a", connectionID, "8001", "shop/freight"},
+			{"packing-a", connectionID, "8002", "shop/packing"},
+			{"freight-b", otherID, "8001", "shop/freight"},
+		} {
+			record, err := bind(item.id, item.source, item.external, item.path)
+			if err != nil {
+				t.Fatalf("bind %s: %v", item.id, err)
+			}
+			records = append(records, record)
+		}
+		if records[0].ContentDigest == records[2].ContentDigest {
+			t.Fatal("colliding source identity")
+		}
+		if _, err := bind("renamed-b", otherID, "8001", "shop/renamed"); !errors.Is(err, pipelineconfiguration.ErrAlreadyExists) {
+			t.Fatalf("same source ID under a new path: %v", err)
+		}
+		for _, record := range records {
+			id := record.Metadata.ID
+			q := pipelineconfiguration.GetRepositoryBindingQuery{
+				Authorization: auth(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), RepositoryBindingID: id,
+			}
+			got, err := usecase.GetRepositoryBinding(ctx, q)
+			if err != nil || got.ProjectID != projectID || got.Spec != record.Spec || got.ContentDigest != record.ContentDigest || got.Metadata.ID != id {
+				t.Fatalf("different repository returned for %s: %v", id, err)
+			}
+			q.Authorization = authForTenant("tenant-unrelated", iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id)
+			if _, err = usecase.GetRepositoryBinding(ctx, q); !errors.Is(err, pipelineconfiguration.ErrNotFound) {
+				t.Fatalf("cross tenant read for %s: %v", id, err)
+			}
+		}
+	})
 }
 
 func readCheckTiming(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) domain.CheckTiming {

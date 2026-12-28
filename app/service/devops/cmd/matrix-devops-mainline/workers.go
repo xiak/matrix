@@ -445,7 +445,7 @@ func (h *nodeProbeReceiver) approvedRoute(q domain.RouteChallenge, latest *atomi
 		if e != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
 			return operator{}, domain.ExecutorProfile{}, false
 		}
-		o = operator{root: sub, account: h.root}
+		o = operator{root: sub, account: h.root, sources: h.sources}
 		c, err = o.capacity(h.key)
 	}
 	if err != nil || c.Gateway != h.env.Gateway || c.Registry != h.env.Registry || c.Socket != h.env.Socket {
