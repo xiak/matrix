@@ -3514,6 +3514,10 @@ it("distinguishes identical repository paths and remote IDs by connection, and o
   const f = await visitRepositories([repoPage([east, west]), Response.json(east, { status: 202 }), repoPage([updated, west])]);
   await waitFor(() => expect(bindingRow("git:west")).toBeTruthy());
   expect(screen.getAllByText("shop/checkout")).toHaveLength(2);
+  const back = screen.getByRole("button", { name: /返回项目工作台|Back to project workspace/ });
+  expect(back.textContent).toMatch(/返回项目工作台|Back to project workspace/);
+  expect(back.textContent).not.toContain("DevOps");
+  expect(screen.getByRole("heading", { name: /代码仓库|Repositories/, level: 1 })).toBeTruthy();
   expect(bindingRow()?.textContent).toContain("gitea-east");
   expect(bindingRow("git:west")?.textContent).toContain("gitea-west");
   expect(bindingRow("git:west")?.textContent).toMatch(/身份与绑定不符|does not match/);
@@ -3534,7 +3538,9 @@ it("distinguishes identical repository paths and remote IDs by connection, and o
   await waitFor(() => expect(bindingRow()?.dataset.health).toBe("READY"));
   expect(bindingRow()?.querySelector("[data-recheck-state]")).toBeNull();
   expect(f.mock.calls[4]![0]).toBe(repositoryPath);
-  fireEvent.click(projectAction("back"));
+  expect(projectAction("back")).toBe(back);
+  fireEvent.click(back);
+  expect(document.querySelector<HTMLSelectElement>("select[name=project]")?.value).toBe("sales");
   expect(document.activeElement).toBe(projectAction("project-repositories"));
   expect(f).toHaveBeenCalledTimes(5);
 });

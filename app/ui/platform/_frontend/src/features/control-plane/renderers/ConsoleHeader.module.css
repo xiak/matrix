@@ -147,7 +147,7 @@
   .brand { transition: none; }
 }
 
-.scope { min-width: 0; }
+.scope { display: flex; align-items: center; gap: var(--xiak-spacing-narrow); min-width: 0; }
 .scopePlaceholder {
   width: min(12vw, 5.25rem);
   min-height: 0.65rem;
@@ -155,12 +155,33 @@
 }
 .module, .entry {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: var(--xiak-spacing-tight);
 }
+/* In drawer mode the label itself is the navigation trigger. */
+button.module {
+  position: relative;
+  min-height: var(--xiak-header-control-height);
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+button.module::after {
+  content: "";
+  flex: none;
+  border: solid transparent;
+  border-width: .23rem .2rem 0;
+  border-top-color: var(--xiak-color-header-muted);
+}
+button.module:focus-visible { outline: .1rem solid var(--xiak-color-border-focus); outline-offset: -.1rem; }
 .entry:hover { background: var(--xiak-color-header-hover); }
 .scope svg, .entry svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); flex: none; }
-.module svg {
+.module > svg {
   width: var(--xiak-ident-size);
   height: var(--xiak-ident-size);
   padding: var(--xiak-spacing-narrow);
@@ -220,7 +241,7 @@
 }
 @container matrix-control-shell (width < 35rem) {
   .module { gap: var(--xiak-spacing-narrow); }
-  .module svg { width: 1.1rem; height: 1.1rem; padding: 0.2rem; }
+  .module > svg { width: 1.1rem; height: 1.1rem; padding: 0.2rem; }
   .module strong { font-size: var(--xiak-font-size-small); }
 }
 @container matrix-control-shell (max-width: 20rem) {
@@ -228,9 +249,14 @@
   .utilities, .tools { gap: 0; }
   .brand { width: var(--xiak-header-control-height); }
 }
-@container matrix-control-shell (max-width: 17rem) {
+@container matrix-control-shell (max-width: 17.5rem) {
   .header { padding-inline-end: 0; }
   .navigation, .module { gap: var(--xiak-spacing-micro); }
-  .module svg { width: 1rem; height: 1rem; }
+  .module > svg { width: 1rem; height: 1rem; }
   .module strong { letter-spacing: -0.025em; }
+  button.module::after {
+    position: absolute;
+    inset-inline-start: .3rem;
+    bottom: .32rem;
+  }
 }

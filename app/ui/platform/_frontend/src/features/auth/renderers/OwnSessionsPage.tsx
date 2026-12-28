@@ -144,7 +144,10 @@ export function OwnSessionsPage() {
         <Typography.Title as="h2" level={3}>{t("activeTitle")}</Typography.Title>
         <Typography.Text tone="muted">{t("description")}</Typography.Text>
       </div>
-      <HelpDisclosure label={t("sessionHelp")}>{t("notDevices")}</HelpDisclosure>
+      <div className={styles.tools}>
+        <HelpDisclosure label={t("sessionHelp")}>{t("notDevices")}</HelpDisclosure>
+        <ContentPage.ActionSlot />
+      </div>
     </div>
 
     {confirmation === "others" ? <Alert status="warning" className={styles.bulkConfirmation} onKeyDown={handleConfirmationKey}>

@@ -723,7 +723,7 @@ export function AccountPolicyDirectory({ scene, visit, prepareCreate, entityId, 
       </Tabs.List>
       <Tabs.Content value="policies" className={styles.policyListPanel}>
         {partial ? <Alert status="warning">{t(source?.tenantPoliciesAvailable ? "platformUnavailable" : "tenantUnavailable")}</Alert> : null}
-        <TableToolbar labels={toolbarLabels}
+        <TableToolbar pageActions={<ContentPage.ActionSlot />} labels={toolbarLabels}
           searchRef={search} search={{ label: t("search"), placeholder: collection("nameOrId"), description: t("searchPlaceholder"), value: query, onChange: (value) => change(() => setQuery(value)) }}
           status={failedDirectory ? undefined : t("resultCount", { count: filtered.length })}
           filters={[

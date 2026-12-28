@@ -18,11 +18,11 @@ export type TableToolbarLabels = {
 };
 
 /** One query and disclosed structured conditions for one collection. */
-export function TableToolbar({ search, searchRef, filters = [], labels, actions, status, tools, help, loading }: {
+export function TableToolbar({ search, searchRef, filters = [], labels, actions, status, tools, help, loading, pageActions }: {
   searchRef?: Ref<HTMLInputElement>;
   search: { label: string; placeholder?: string; description?: string; value: string; onChange(value: string): void };
   filters?: TableFilter[]; labels: TableToolbarLabels;
-  actions?: ReactNode; loading?: boolean; status?: ReactNode; tools?: ReactNode;
+  actions?: ReactNode; loading?: boolean; status?: ReactNode; tools?: ReactNode; pageActions?: ReactNode;
   help?: { label: string; description: string };
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -58,6 +58,7 @@ export function TableToolbar({ search, searchRef, filters = [], labels, actions,
         aria-expanded={helpOpen} aria-controls={helpId} onClick={() => setHelpOpen((open) => !open)}>
         <Info aria-hidden="true" /><span>{help.label}</span>
       </Button> : null}
+      {pageActions}
     </div>
     {open ? <div id={panelId} role="group" aria-label={labels.filters} className={styles.filters}>
       {filters.map((filter) => <div className={styles.field} key={filter.id}><span>{filter.label}</span>

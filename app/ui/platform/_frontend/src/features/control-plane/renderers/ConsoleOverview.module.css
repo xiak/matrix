@@ -39,6 +39,9 @@
   font-size: var(--xiak-font-size-caption);
   overflow-wrap: anywhere;
 }
+@container xiak-directory (max-width: 44rem) {
+  .observation { order: 1; flex-basis: 100%; margin-inline-start: 0; }
+}
 .summaryTable, .summaryTable :is(th, td) { min-width: 0; }
 @container xiak-table (width > 35rem) {
   .summaryTable { table-layout: fixed; }

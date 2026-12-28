@@ -585,7 +585,7 @@ export function AccountLiveRolesWorkspace({ client, serviceRoleTemplates, servic
     <ContentPage.Heading title={w("roles")} scrollKey="live-role-directory" actions={<ContentPage.Commands label={collection("pageActions")} moreLabel={collection("moreActions")}
       primary={{ id: "create", label: w("createRole"), icon: <Plus aria-hidden="true" />, disabled: !client?.canCreate, disabledReason: client?.createRestrictionReason ?? undefined, onSelect: onCreate }}
       secondary={serviceLinkedRoles || serviceRoleTemplates ? [{ id: "service-authorization", label: t("serviceAuthorization"), variant: "secondary", onSelect: () => onOpen("service-authorizations") }] : []} />} />
-    <TableToolbar loading={phase === "loading"}
+    <TableToolbar pageActions={<ContentPage.ActionSlot />} loading={phase === "loading"}
       labels={toolbarLabels}
       searchRef={search} search={{ label: t("searchRoles"), placeholder: collection("nameOrId"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
       filters={[{ id: "state", label: w("state"), options: [

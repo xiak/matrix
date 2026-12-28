@@ -111,7 +111,7 @@ export function TenantFederation({ identity, view, initialProvider, onConfigure 
     <ContentPage.Heading title={t(edit ? "settings" : "sources")} scrollKey={view}
       actions={!edit && <Button variant="ghost" aria-label={t("reload")} iconOnly disabled={!directory} onClick={reload}><RefreshCw aria-hidden /></Button>} />
     {edit ? content : <Tabs.Root defaultValue="providers">
-      <Tabs.Bar><Tabs.List variant="underline" aria-label={t("sources")}>
+      <Tabs.Bar actions={<ContentPage.ActionSlot />}><Tabs.List variant="underline" aria-label={t("sources")}>
         <Tabs.Trigger value="providers">{t("registered")}</Tabs.Trigger>
         <Tabs.Trigger value="roles">{t("rolePreview")}</Tabs.Trigger>
       </Tabs.List></Tabs.Bar>

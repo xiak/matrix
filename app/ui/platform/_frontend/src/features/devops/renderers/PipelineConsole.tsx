@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, FormField, LoadingNotice, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, Card, ContentPage, FormField, LoadingNotice, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
@@ -190,6 +190,7 @@ function Workspace({ view = "overview", restoring, pipelinesPending, routes, ten
         {(environments || !pipelinesPending) && <Typography.Text tone="muted">{t(environments ? "environmentHint" :
           pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>}</div>}
       {!creating && <div className={styles.actions}>
+        {environments && <ContentPage.ActionSlot />}
         <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
           onClick={() => { clear(); setCreating("manage"); }}>
           <span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span>

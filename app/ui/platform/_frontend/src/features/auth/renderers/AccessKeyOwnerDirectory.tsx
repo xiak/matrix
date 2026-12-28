@@ -3,7 +3,7 @@
 import { useDeferredValue, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { UserRound } from "lucide-react";
-import { Badge, Button, Card, EmptyState, HelpDisclosure, UserReference, Table, TablePagination, TableToolbar, useTableHistory, type CursorPosition, Typography } from "@ui/xiak";
+import { Badge, Button, Card, ContentPage, EmptyState, HelpDisclosure, UserReference, Table, TablePagination, TableToolbar, useTableHistory, type CursorPosition, Typography } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import type { AccountAccessScene } from "../scenes/accountAccessScene";
 import { useAccountDirectoryPagination } from "./AccountReadBoundary";
@@ -55,7 +55,7 @@ export function AccessKeyOwnerDirectory({ scene, busy = false, loading = false, 
       <HelpDisclosure label={t("accessKeyHelp")}>{t("keyBoundary")}</HelpDisclosure>}>
       <Typography.Title as="h2" level={3}>{t("keyUserDirectory")}</Typography.Title>
     </Card.Header>
-    <TableToolbar labels={toolbarLabels} search={{ label: t("keySearchUsers"), placeholder: t("keySearchUsersPlaceholder"), value: query, onChange: (value) => { setQuery(value); setPage(1); pager.resetWindow(); } }}
+    <TableToolbar pageActions={<ContentPage.ActionSlot />} labels={toolbarLabels} search={{ label: t("keySearchUsers"), placeholder: t("keySearchUsersPlaceholder"), value: query, onChange: (value) => { setQuery(value); setPage(1); pager.resetWindow(); } }}
       status={words.length ? t("keyUserResults", { shown: filtered.length, loaded: scene.users.length })
         : t("keyLoadedUsers", { count: scene.users.length })} />
     <Table compact={["main", "status"]} empty={!filtered.length && <EmptyState title={t(query ? "keyNoMatchingUsers" : "keyNoUsers")} description={t(query ? "keyNoMatchingUsersHint" : "keyPrimary")}

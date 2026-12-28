@@ -120,7 +120,8 @@
 .toolbar > :has(> .compactCategory) { display: none; }
 .toolbar .status, .toolbar .compactCategory { background: var(--xiak-color-bg-panel-hover); border-color: transparent; }
 .toolbar .search { min-width: 0; }
-.toolbar .mark { justify-self: end; font-variant-numeric: tabular-nums; padding-inline: var(--xiak-spacing-compact); }
+.messageActions { display: flex; justify-self: end; align-items: center; gap: var(--xiak-spacing-narrow); }
+.toolbar .mark { font-variant-numeric: tabular-nums; padding-inline: var(--xiak-spacing-compact); }
 .toolbar .mark:enabled, .settings { color: var(--xiak-color-text-base); }
 .toolbar .mark:enabled:hover, .settings:hover { color: var(--xiak-color-accent-text); }
 .table {
@@ -196,6 +197,10 @@
 .error { color: var(--xiak-color-status-danger); padding-block-end: var(--xiak-spacing-tight); }
 
 .toolbar:lang(en) { --status-width: 6rem; }
+@container matrix-inbox-list (max-width: 40rem) {
+  .messageActions :is(.mark, .settings) > span { display: none; }
+  .messageActions :is(.mark, .settings) { width: var(--xiak-control-height-small); padding-inline: 0; }
+}
 @container matrix-inbox-list (max-width: 32rem) {
   .table th:last-child { width: 6rem; }
   .table th:nth-child(2) { width: 5.3rem; }
@@ -223,18 +228,16 @@
 @container matrix-inbox (max-width: 33rem) {
   .categories, .directory::before { display: none; }
   .directory { display: block; }
-  .toolbar { grid-template-columns: minmax(0, 1fr) max(var(--status-width), 35%); }
+  .toolbar { grid-template-columns: minmax(0, 1fr) minmax(max(var(--status-width), 35%), max-content); }
   .toolbar > :has(> .compactCategory) { display: block; }
   .toolbar .mark { padding-inline: var(--xiak-spacing-narrow); white-space: nowrap; }
 }
 @container matrix-inbox-list (max-width: 21rem) {
   .toolbar .compactCategory { padding-block: 0; padding-inline: var(--xiak-spacing-compact); }
   .toolbar .compactCategory > span { line-height: var(--xiak-line-height-caption); white-space: normal; text-wrap: balance; overflow-wrap: anywhere; }
-  .mark svg { display: none; }
 }
 @container matrix-inbox-list (max-width: 17rem) {
   .toolbar:lang(en) { column-gap: var(--xiak-spacing-narrow); }
-  .toolbar:lang(en) .mark { font-size: 0.65rem; }
   .toolbar:lang(en) .search { --xiak-control-padding-inline: var(--xiak-spacing-compact); }
 }
 @container matrix-content-frame (max-width: 23rem) {

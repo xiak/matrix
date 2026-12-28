@@ -28,7 +28,8 @@ export type FrameLink = {
   visit?(): void;
 };
 
-export type FrameHeader = (current?: FrameLink) => ReactNode;
+export type ModuleMenu = { "aria-expanded": boolean; "aria-controls": string; "aria-label": string; onClick(): void };
+export type FrameHeader = (current?: FrameLink, menu?: ModuleMenu, toolsRef?: (node: HTMLDivElement | null) => void) => ReactNode;
 
 export function ShellFrame({ children }: { children: React.ReactNode }) {
   return (
@@ -254,6 +255,7 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, sel
 
 type ConsoleFrameProps = {
   header: ReactNode | FrameHeader;
+  module?: FrameLink;
   home: string;
   atHome: boolean;
   preview?: boolean;
@@ -275,7 +277,7 @@ type ConsoleFrameProps = {
   children: ReactNode;
 };
 
-export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon: ProductContextIcon, restoring,
+export function ConsoleFrame({ header, module, home, atHome, preview, rail, productIcon: ProductContextIcon, restoring,
   productName, items, railOnly, continuous, pageTitle, actions, utility, rechecking, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
   const t = useTranslations("Console");
   const navigationText = useTranslations("ServiceNavigation");
@@ -285,7 +287,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
   // Resolve both surfaces from the same authorized links, including direct
   // visits and history navigation. A detail can own a different page heading.
   const accountText = useTranslations("AccountAccess");
-  const selected = items.find(item => item.selected);
+  const selected = module ?? items.find(item => item.selected);
   const location = navigation.pendingHref ?? (persistent ? navigation.currentHref : undefined);
   const selectedSection = location && selected?.id === "settings" && selected.settings?.length !== 1
     ? accountSettingsSection(new URL(location, "https://matrix.invalid").searchParams.get("section"))
@@ -306,6 +308,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
   }
   const sidebarPanel = useRef<HTMLDivElement>(null);
   const [sidebarIsDrawer, setSidebarIsDrawer] = useState(false);
+  const [moduleTools, setModuleTools] = useState<HTMLDivElement | null>(null);
   const compact = single && collapsed && !sidebarIsDrawer;
   const sidebarOverlayOpen = useConsoleUiStore((state) => state.sidebarOverlayOpen);
   const openSidebar = useConsoleUiStore((state) => state.openSidebar);
@@ -339,10 +342,11 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
     return () => window.removeEventListener("keydown", dismiss);
   }, [onDismissWorkspace, sidebarIsDrawer, workspaceVisible]);
 
+  const menu = { "aria-controls": "console-product-navigation", "aria-expanded": sidebarOverlayOpen, "aria-label": t("openNavigation"), onClick: openSidebar };
   const body = <div className={styles.shellBase} data-single={single || undefined} data-collapsed={single && collapsed || undefined}
     data-console-pending={restoring ? "true" : undefined} data-prerender={restoring?.initial || undefined} data-optional-back={restoring?.optionalBack || undefined}
     data-rail-only={railOnly || undefined} data-continuous={continuous || undefined} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"}>
-    {typeof header === "function" ? header(current) : header}
+    {typeof header === "function" ? header(current, !railOnly && sidebarIsDrawer ? menu : undefined, setModuleTools) : header}
 
     <ServiceLayout>
       <Sider className={styles.sider} inert={Boolean(restoring)} aria-hidden={restoring ? true : undefined}>
@@ -398,9 +402,8 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
           {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle || <span aria-hidden="true" className={styles.placeholderTitle} />} back={restoring.back}
             leading={<span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
           <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={pageTitle} moduleTitle={moduleTitle} />}><ConsolePageHeader title={pageTitle} moduleTitle={moduleTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
-            leading={!railOnly && <Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen}
-              aria-label={t("openNavigation")} title={t("openNavigation")} className={styles.mobileMenuButton}
-              onClick={openSidebar} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}
+            leading={typeof header !== "function" && !railOnly && <Button {...menu} title={t("openNavigation")} className={styles.mobileMenuButton}
+              iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>} moduleTools={moduleTools}
             trailing={actions} /></Suspense>}
           <ContentPage.Body className={restoring && navigation.selection.section !== "messages" ? styles.waitingBody : continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={restoring ? undefined : transitionKey}>
             {children}

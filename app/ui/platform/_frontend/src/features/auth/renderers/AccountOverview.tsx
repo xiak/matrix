@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ConsoleLink } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useFormatter, useTranslations } from "next-intl";
 import { ArrowRight, Check, Copy, KeyRound, Plus, ShieldCheck, UserCheck, Users } from "lucide-react";
-import { Alert, Badge, Button, Card, Statistic, Table, Typography } from "@ui/xiak";
+import { Alert, Badge, Button, Card, ContentPage, Statistic, Table, Typography } from "@ui/xiak";
 import type { AccountAccessView } from "../domain/accounts";
 import type { AccountAccessScene } from "../scenes/accountAccessScene";
 import { useAccountAccess } from "../application/AccountAccessProvider";
@@ -92,7 +92,10 @@ if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperatio
       <div className={styles.stack}>
         <div className={styles.overviewToolbar}>
           <div><Typography.Title as="h2" level={3}>{t("overviewSummary")}</Typography.Title><p className={styles.note}>{t("accountWide")}</p></div>
-          {scene.canCreateUsers ? <Button disabled={access.busy || access.loading} onClick={() => onNavigate("create-user")}><Plus aria-hidden="true" />{t("createUser")}</Button> : null}
+          <div className={styles.actions}>
+            {scene.canCreateUsers ? <Button disabled={access.busy || access.loading} onClick={() => onNavigate("create-user")}><Plus aria-hidden="true" />{t("createUser")}</Button> : null}
+            <ContentPage.ActionSlot />
+          </div>
         </div>
         {scene.directoryFailures?.users ? <Card><Card.Body><AccountDirectoryReadFailure kind="users" /></Card.Body></Card> : scene.canListUsers ? <>
           {!workspace ? <Statistic.Group label={t("userSummary")}>

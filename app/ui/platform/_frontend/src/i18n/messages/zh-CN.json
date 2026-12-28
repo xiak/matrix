@@ -745,6 +745,8 @@
     "lastUpdated": "更新时间"
   },
   "ProjectRepositories": {
+    "back": "返回项目工作台",
+    "project": "项目",
     "title": "代码仓库",
     "scope": "重检仓库身份和访问权，不授予交付权限。",
     "closed": "产品已停售，仅可查看上次核验结果。",

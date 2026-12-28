@@ -94,7 +94,7 @@ export function PolicyDirectory({ workspace, onCreate, onOpen, onAssociate, onPr
             <Tabs.Trigger value="all">{t("allPolicies")}</Tabs.Trigger><Tabs.Trigger value="system">{w("system")}</Tabs.Trigger><Tabs.Trigger value="custom">{w("custom")}</Tabs.Trigger>
           </Tabs.List>
           <Tabs.Content inset="none" value={view.kind}>
-            <TableToolbar labels={toolbarLabels} searchRef={search} search={{ label: t("searchPolicies"), placeholder: collection("nameOrId"), value: view.query, onChange: (query) => change({ query }) }}
+            <TableToolbar pageActions={<ContentPage.ActionSlot />} labels={toolbarLabels} searchRef={search} search={{ label: t("searchPolicies"), placeholder: collection("nameOrId"), value: view.query, onChange: (query) => change({ query }) }}
               status={[t("resultCount", { count: matches.length }), ...(selected.length ? [t("selected", { count: selected.length })] : [])].join(" · ")} filters={customOnly ? [] : [
                 { id: "service", label: t("product"), value: view.service, onChange: (service) => change({ service }), options: [{ value: "all", label: t("allServices") }, ...policyServices.map((value) => ({ value, label: r(`services.${value}`) }))] },
                 { id: "category", label: t("permissionCategory"), value: view.category, onChange: (category) => change({ category }), options: [{ value: "all", label: t("allCategories") }, ...(["global", "product"] as const).map((value) => ({ value, label: t(`categories.${value}`) }))] }

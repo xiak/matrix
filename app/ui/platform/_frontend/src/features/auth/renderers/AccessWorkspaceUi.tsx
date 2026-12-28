@@ -215,6 +215,7 @@ export function WorkspaceCollection<T extends { id: string; name: string }>({ ti
     {workflow ?? <>
     {showQuery && <TableToolbar loading={!!loading} labels={toolbarLabels} searchRef={search} search={{ label: t("search"), placeholder: collection("nameOrId"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
       actions={embedded ? action : null}
+      pageActions={!embedded && <ContentPage.ActionSlot />}
       filters={filter ? [{ id: "kind", label: filter.label, options: [{ value: "all", label: t("all") }, ...filter.options], value: kind, onChange: (value) => { setKind(value); setPage(1); } }] : []}
       status={loading || unavailable ? "" : typeof status === "function" ? status(matches.length) : status ?? t("count", { count: matches.length })} />}
     {loading && !unavailable ? <LoadingNotice label={loading.label} /> : null}

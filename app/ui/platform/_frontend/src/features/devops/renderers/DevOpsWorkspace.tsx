@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, BookMarked, Boxes, ClipboardCheck, FileText, GitBranch, GitPullRequest, Plus, RefreshCw, Server, SlidersHorizontal, Tag, Workflow, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -333,7 +333,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const reloadLabel = t(recheck ? "recheckProject" : "reloadResources");
   const projectState = verified ? "ready" : direct === "prompt" ? "denied" : direct ?? problem ?? "loading";
   return <div className={styles.workspace} data-project-directory={projectState}>
-    <ContentPage.Heading title={changeView ? "DevOps" : t(`views.${view}`)} back={back} actions={<div className={styles.productActions}>
+    <ContentPage.Heading title={changeView ? "DevOps" : t(`views.${view}`)} back={changeView && active ? undefined : back} actions={<div className={styles.productActions}>
       <span title={version}>{version}</span>
       <Button variant="ghost" iconOnly aria-label={reloadLabel} title={reloadLabel} data-action={recheck ? "recheck-project" : undefined}
         loading={refreshing && "rotate"} disabled={opening || refreshing || projectState === "loading"}
@@ -344,6 +344,10 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
       </Button>}
     </div>} />
     {changeView && active && <nav className={styles.tabs} aria-label={t("workspaceNav")}>
+      {back && <Button type="button" variant="ghost" size="small" className={styles.catalogBack}
+        aria-label={back.label} title={back.label} onClick={back.onClick}>
+        <ArrowLeft aria-hidden /><span data-page-parent="">{back.parentLabel}</span>
+      </Button>}
       {(["overview", "pipelines", "environments"] as const).map((tab) => <Button type="button"
         key={tab} variant="ghost" aria-current={view === tab ? "page" : undefined}
         onClick={() => { if (location) { setProject(project); visit(undefined); } changeView(tab); }}>{t(`views.${tab}`)}</Button>)}
@@ -373,6 +377,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         </NativeSelect></FormField>
         <div className={styles.line}>
           {pipelinesReady && selected && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
+          <ContentPage.ActionSlot />
           {direct ? <Button variant="ghost" data-action="switch-project-id" aria-expanded={switching}
             aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
             <ArrowLeftRight aria-hidden />
@@ -408,7 +413,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
         onClose={() => showPolicy(undefined)} />
     </Suspense>}
-    {!active && resources}
+    {!active && <div className={styles.resourceSummary}>{resources}<ContentPage.ActionSlot /></div>}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}

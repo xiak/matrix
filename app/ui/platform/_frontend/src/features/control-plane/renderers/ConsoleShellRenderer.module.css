@@ -412,7 +412,7 @@
 }
 
 .mobileMenuButton {
-  display: var(--console-menu-display, none);
+  display: none;
   margin-inline-start: var(--xiak-header-icon-margin);
 }
 .mobileMenuButton:focus-visible { outline-offset: 0; }
@@ -482,8 +482,7 @@
 .contextItem[data-navigation-pending="true"]::before { background: var(--xiak-color-bg-item-hover); }
 
 @container matrix-control-shell (max-width: 57.5rem) {
-  .shellBase { --console-menu-display: grid; }
-  .pageHeader[data-module-heading] .mobileMenuButton { margin-block: var(--xiak-spacing-narrow); }
+  .shellBase .mobileMenuButton { display: grid; }
   .host:has(> [data-sidebar-overlay-open]:not([data-single])), .shellBase:not([data-single]) { --console-brand-width: var(--xiak-layout-rail-width); }
   .sider {
     width: var(--xiak-layout-rail-width);
@@ -535,9 +534,8 @@
 /* A single directory fits beside a tablet form. Product workspaces that
    also need the shortcut rail keep the wider drawer breakpoint. */
 @container matrix-control-shell (min-width: 35rem) {
-  /* Pass shell state through the content container. Its own width can
-     shrink when the navigation opens as the browser gets wider. */
-  .shellBase[data-single] { --console-menu-display: none; }
+  /* A single directory uses the regular sidebar at tablet widths. */
+  .shellBase[data-single] .mobileMenuButton { display: none; }
   .shellBase[data-single] .sider {
     width: var(--xiak-layout-context-width);
     min-width: var(--xiak-layout-context-width);
