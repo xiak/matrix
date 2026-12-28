@@ -195,10 +195,6 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
     clearSelection(); pager.resetWindow(); setPage(1); change();
     if (linked) replaceDirectoryQuery(changes);
   };
-  const changeSearch = (value: string) => changeFilter(() => {
-    setHeldQuery(frameSearch && value !== deferredQuery ? deferredQuery : null);
-    setQuery(value);
-  }, { q: value || null });
   const detail = entityId ? users.find((user) => user.id === entityId) ?? (deleting?.id === entityId ? deleting : undefined) : undefined;
   const words = useMemo(() => deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
   const associations = useMemo(() => {
@@ -270,6 +266,13 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   const otherBody = useMemo(() => firstBody && currentPage > 1 ? document.createElement("tbody") : null, [firstBody, currentPage]);
   const activeBody = firstPage && currentPage === 1 && (!searching || (visible.length === firstPage.length &&
     visible.every((user, index) => user === firstPage[index]))) ? firstBody : otherBody;
+  const changeSearch = (value: string) => changeFilter(() => {
+    // Swap the complete first page out as one body. Disabling every row
+    // just before detaching it would force a second full-table style pass.
+    const canSwap = firstBody && activeBody === firstBody;
+    setHeldQuery(frameSearch && !canSwap && value !== deferredQuery ? deferredQuery : null);
+    setQuery(value);
+  }, { q: value || null });
   // React owns the rows through the portal. Only the current results belong
   // in the table, including for find-in-page, keyboard and screen readers.
   const attachBody = useCallback((head: HTMLTableSectionElement | null) => {

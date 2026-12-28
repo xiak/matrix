@@ -431,6 +431,7 @@ describe("selection-driven user directory", () => {
     fireEvent.click(disclosure);
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     filter("operator-154");
+    expect(disclosure.isConnected).toBe(false);
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(rows()[0]!.textContent).toContain("operator-154");
     expect(screen.queryByText("operator-100")).toBeNull();
@@ -490,6 +491,34 @@ describe("selection-driven user directory", () => {
     expect(screen.queryByText("已选 1 位用户")).toBeNull();
     expect(screen.queryByText("operator-154")).toBeNull();
     expect(screen.getByText("operator-100")).toBeTruthy();
+  });
+
+  it("clears selection even when a search still matches the entire first page", async () => {
+    const directory = Array.from({ length: 50 }, (_, index) => userAccess("operator-" + (100 + index)));
+    directory.push(userAccess("dispatch"));
+    const { user } = await open("users", { users: directory, repository: { executeUserBatch: vi.fn() } });
+    await select(user, "每页条数", "50");
+    const table = screen.getByRole("table", { name: "租户用户列表" });
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    const change = (value: string) => fireEvent.change(search, { target: { value } });
+    const first = () => within(table).getByRole("checkbox", { name: "选择用户 operator-100" }) as HTMLInputElement;
+    await user.click(first());
+    expect(first().checked).toBe(true);
+    change("operator-");
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(50);
+    expect(first().checked || first().disabled).toBe(false);
+    expect(screen.queryByText("已选 1 位用户")).toBeNull();
+    await user.click(first());
+    change("dispatch");
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(table.textContent).toContain("dispatch");
+    expect(screen.queryByText("已选 1 位用户")).toBeNull();
+    change("");
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect(within(table).getByRole("checkbox", { name: "选择用户 dispatch" })).toHaveProperty("disabled", true);
+    await waitFor(() => expect(table.querySelectorAll("tbody tr")).toHaveLength(50));
+    expect(first().checked || first().disabled).toBe(false);
+    expect(table.textContent).not.toContain("dispatch");
   });
 
   it("keeps a replacement search when a prepared page is waiting for paint", async () => {
