@@ -1017,6 +1017,7 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 | --- | --- |
 | [执行进程](../../../app/service/devops/internal/delivery/usecase/buildexecution/service_test.go) | 同一 VERIFY 意图下新获预留才可提交，接管后只观察在途节点。上游通过后新获预留的下游可正常投递。通信结果未知时保留预留。取消、超时及明确不存在的命令不能产生成功检查。运行已汇合后可继续回写 |
 | [持久化与回写](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18.4 的独立工作进程和回写角色验证两项通过、测试失败但静态检查通过、静态检查前置失败且测试未运行、取消后无回写。汇总绑定原命令、输入和修订以及每项签名回执的摘要。拒绝未收齐的节点、伪造顺序和替换来源。该路径通过竞态检测 |
+| [跨租户轮转](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18.4 的同一工作队列中，甲有两条检查图，乙经正常项目接入、事件准入与取源后就绪一条顺序检查。乙刚领取过取源，下一轮检查按甲、乙、甲领取，乙不会被甲的旧运行连续抢占。甲按运行 ID 查询乙返回不存在。甲的两张图在自己的三个名额内竞争，三条运行均完成回写事务。对照构建仅移除租户排序后甲连续领取两次，测试拒绝该结果。此项覆盖数据库调度与受控回执，跨主机多租户执行另验 |
 | [进程接管](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go) | 隔离 Gitea 1.27.3 的真实业务 MR 经取源进程得到同一份源码。两个双向 TLS 客户端分别领取测试和静态检查，第三个未授权客户端取不到源码。静态检查先通过，工作进程保存结果后被终止。测试仅将该工作租约置为到期，新进程以第 2 代租约接管，剩余的测试任务仍在原执行端完成。原有节点签名各自保留，汇总未指定单个执行器 |
 | [检查回写丢失响应](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离代理在 Gitea 返回 201 后切断响应。运行进入 `RECONCILING`，原命令尚无本地回执。终止回写进程，由新进程按正常重试间隔接管。两进程合计向状态接口发出一次 POST 和一次 GET，同一提交上只有一条失败检查。本地唯一回执的远端状态 ID、提交、修订、输入和汇总摘要均匹配，运行以 `VERIFICATION_FAILED` 结束 |
 | [仓库与工作台接口](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 精确授权后可读三个阶段及两项独立检查的结果。接管期间的执行和等待无法拆分，耗时标为 `PARTIAL`，不返回任务与间隔合计。撤权后日志和耗时均返回 403。隔离验收中 622 次 IAM 决策各对应一个审计发件箱事件 |

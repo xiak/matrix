@@ -39,14 +39,11 @@ import (
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnerjournalfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcearchivefile"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceacquisition"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceobservation"
 	devopsmigration "github.com/xiak/matrix/app/service/devops/migration"
 )
 
@@ -398,147 +395,7 @@ func seedExecutionProcessRun(
 	archiveRoot string,
 ) devopsv1.PipelineRun {
 	t.Helper()
-	projectID := devopsv1.ResourceID("project-process-gate")
-	connectionID := devopsv1.ResourceID("connection-process-gate")
-	bindingID := devopsv1.ResourceID("binding-process-gate")
-	pipelineID := devopsv1.ResourceID("pipeline-process-gate")
-	if _, err := configuration.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
-		Authorization: auth(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
-		Request: devopsv1.CreateDevOpsProjectRequest{
-			ID: projectID, Name: "process-gate-project",
-		},
-		IdempotencyKey: "create-project-process-gate",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := configuration.CreateSourceConnection(
-		ctx,
-		pipelineconfiguration.CreateSourceConnectionCommand{
-			Authorization: auth(
-				iamv1.ActionDevOpsSourceConnectionCreate,
-				iamv1.ResourceSourceConnection,
-				connectionID,
-			),
-			Request: devopsv1.CreateSourceConnectionRequest{
-				ID: connectionID, Name: "process-gate-source",
-				Spec: devopsv1.SourceConnectionSpec{
-					AdapterID:           "source-adapter-gitea-v1",
-					EndpointOrigin:      "https://gitea.process.example",
-					WebhookSecretRef:    "process-webhook-secret",
-					FetchCredentialRef:  "process-fetch-secret",
-					ReportCredentialRef: "process-report-secret",
-				},
-			},
-			IdempotencyKey: "create-connection-process-gate",
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bindingRequest := bindingRequest(bindingID, projectID, connectionID, "matrix/process-gate")
-	bindingRequest.Spec.TrustedDefaultBranch = "main"
-	if _, err := configuration.CreateRepositoryBinding(
-		ctx,
-		pipelineconfiguration.CreateRepositoryBindingCommand{
-			Authorization: auth(
-				iamv1.ActionDevOpsRepositoryBindingCreate,
-				iamv1.ResourceRepositoryBinding,
-				bindingID,
-			),
-			Request: bindingRequest, IdempotencyKey: "create-binding-process-gate",
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
-	pipeline, err := configuration.CreatePipeline(
-		ctx,
-		pipelineconfiguration.CreatePipelineCommand{
-			Authorization: auth(
-				iamv1.ActionDevOpsPipelineCreate, iamv1.ResourcePipeline, pipelineID,
-			),
-			Request: devopsv1.CreatePipelineRequest{
-				ID: pipelineID, Name: "process-gate-pipeline", ProjectID: projectID,
-				Draft: draft(bindingID),
-			},
-			IdempotencyKey: "create-pipeline-process-gate",
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := configuration.ActivatePipeline(
-		ctx,
-		pipelineconfiguration.ActivatePipelineCommand{
-			Authorization: auth(
-				iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID,
-			),
-			PipelineID: pipelineID, ExpectedResourceVersion: pipeline.Value.Metadata.ResourceVersion,
-			IdempotencyKey: "activate-pipeline-process-gate",
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	observer, err := devopspostgres.NewSourceObservationRepository(observerPool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := observer.Heartbeat(ctx, "source-observer-process-gate"); err != nil {
-		t.Fatal(err)
-	}
-	connectionLease, found, err := observer.Claim(
-		ctx, "source-observer-process-gate", sourceobservation.LeaseDuration,
-	)
-	if err != nil || !found || connectionLease.Kind != sourceobservation.WorkSourceConnection {
-		t.Fatalf("claim process source connection=%#v found=%t err=%v", connectionLease, found, err)
-	}
-	observedConnection, err := observer.CompleteSourceConnection(
-		ctx,
-		connectionLease,
-		domain.SourceConnectionHealthObservation{
-			Health: devopsv1.SourceConnectionReady,
-			Reason: devopsv1.SourceConnectionReasonObserved,
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bindingLease, found, err := observer.Claim(
-		ctx, "source-observer-process-gate", sourceobservation.LeaseDuration,
-	)
-	if err != nil || !found || bindingLease.Kind != sourceobservation.WorkRepositoryBinding ||
-		bindingLease.ResourceID != bindingID {
-		t.Fatalf("claim process repository binding=%#v found=%t err=%v", bindingLease, found, err)
-	}
-	if _, err := observer.CompleteRepositoryBinding(
-		ctx,
-		bindingLease,
-		domain.RepositoryBindingHealthObservation{
-			Health: devopsv1.RepositoryBindingReady,
-			Reason: devopsv1.RepositoryBindingReasonObserved,
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	admission, err := runadmission.NewUsecase(
-		controlRepository, runadmission.Config{MaxTransactionAttempts: 5},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := sourceAdmissionCommand(
-		connectionID,
-		observedConnection.Metadata.ResourceVersion,
-		bindingRequest.Spec.ExternalRepositoryID,
-		"123e4567-e89b-42d3-a456-000000000701",
-	)
-	command.Change.TrustedBaseBranch = "main"
-	admitted, err := admission.Admit(ctx, command)
-	if err != nil || admitted.Replayed || len(admitted.Admission.Runs) != 1 {
-		t.Fatalf("admit process execution run=%#v err=%v", admitted, err)
-	}
-
+	id := admitExecutionRun(t, ctx, configuration, controlRepository, observerPool, "tenant-one")
 	fetcher, err := devopspostgres.NewSourceAcquisitionRepository(fetcherPool)
 	if err != nil {
 		t.Fatal(err)
@@ -549,7 +406,7 @@ func seedExecutionProcessRun(
 	fetchCommand, found, err := fetcher.Claim(
 		ctx, "source-fetcher-process-gate", sourceacquisition.LeaseDuration,
 	)
-	if err != nil || !found || fetchCommand.Lease.Run.ID != admitted.Admission.Runs[0].ID {
+	if err != nil || !found || fetchCommand.Lease.Run.ID != id {
 		t.Fatalf("claim process source fetch=%#v found=%t err=%v", fetchCommand, found, err)
 	}
 	store, err := sourcearchivefile.New(archiveRoot)
