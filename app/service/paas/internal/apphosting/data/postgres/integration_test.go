@@ -93,7 +93,7 @@ func TestPostgresIntegration(t *testing.T) {
 	assertExecutionProfileRefresh(t, ctx, admin, apiPool, workerPool, prefix)
 	fixture := seedIntegrationFixture(t, ctx, admin, prefix)
 	applicationResult := assertApplicationLifecycle(t, ctx, admin, apiPool, fixture, prefix)
-	assertDeliveryConsent(t, ctx, apiPool, workerPool, fixture, applicationResult.Deployment)
+	assertDeliveryConsent(t, ctx, admin, apiPool, workerPool, fixture, applicationResult.Deployment)
 	assertDeliveryConsentIsolationRequired(t, ctx, admin)
 	assertRoleSubjectStorage(t, ctx, admin, applicationResult.Operation)
 	assertAuditPersistenceAndFencing(t, ctx, admin, apiPool, workerPool, applicationResult)
@@ -2654,6 +2654,13 @@ func assertDeliveryConsentIsolationRequired(t *testing.T, ctx context.Context, a
 	// A restored installation must reject drift even if the original policy
 	// and the table-level grants are still present.
 	for _, q := range []string{
+		"CREATE POLICY leak ON paas.deployment_delivery_permits USING (true)",
+		"ALTER TABLE paas.deployment_delivery_permits NO FORCE ROW LEVEL SECURITY",
+		"ALTER POLICY tenant_isolation ON paas.deployment_delivery_permits WITH CHECK (true)",
+		"ALTER TABLE paas.deployment_delivery_permits DROP CONSTRAINT delivery_permit_scope",
+		"GRANT SELECT(scope) ON paas.deployment_delivery_permits TO matrix_paas_worker",
+		"GRANT UPDATE(scope) ON paas.deployment_delivery_permits TO matrix_paas_api",
+		"REVOKE INSERT ON paas.deployment_delivery_permits FROM matrix_paas_api",
 		"CREATE POLICY leak ON paas.deployment_delivery_consents USING (true)",
 		"ALTER POLICY tenant_isolation ON paas.deployment_delivery_consents WITH CHECK (true)",
 		"ALTER TABLE paas.deployment_delivery_consents NO FORCE ROW LEVEL SECURITY",
@@ -2682,7 +2689,7 @@ func assertDeliveryConsentIsolationRequired(t *testing.T, ctx context.Context, a
 	}
 }
 
-func assertDeliveryConsent(t *testing.T, ctx context.Context, api, worker *pgxpool.Pool, f integrationFixture, d paasv1.Deployment) {
+func assertDeliveryConsent(t *testing.T, ctx context.Context, admin *pgx.Conn, api, worker *pgxpool.Pool, f integrationFixture, d paasv1.Deployment) {
 	t.Helper()
 	repo, err := NewApplicationRepository(api)
 	if err != nil {
@@ -2741,6 +2748,116 @@ func assertDeliveryConsent(t *testing.T, ctx context.Context, api, worker *pgxpo
 	if err != nil {
 		t.Fatal(err)
 	}
+	permit := applicationlifecycle.DeliveryPermitRecord{
+		Tenant: f.tenantA, Deployment: d.Metadata.ID, BindingID: "wrb-" + hash("release"), RoleID: "slr-" + hash("release-role"), TemplateDigest: g.TemplateDigest,
+		Installation: g.Installation, Purpose: paasv1.DeliveryRelease, KeyDigest: "sha256:" + hash("permit-key"), Actor: "checkout-user", Decision: "update", RevisionDecision: "create",
+		Scope: paasv1.DeliveryPermitScope{ProjectID: g.Project, PipelineID: "freight", ApplicationID: f.applicationID, RevisionID: d.Spec.ApplicationRevisionID,
+			Generation: d.Generation, ResourceVersion: d.Metadata.ResourceVersion, Component: "web", Repository: "team/freight", RegistryPin: g.TemplateDigest, ExpiresAt: g.ExpiresAt.Format(time.RFC3339)},
+	}
+	for _, change := range []func(*applicationlifecycle.DeliveryPermitRecord){
+		func(x *applicationlifecycle.DeliveryPermitRecord) { x.Scope.Generation++ },
+		func(x *applicationlifecycle.DeliveryPermitRecord) { x.Scope.ResourceVersion++ },
+		func(x *applicationlifecycle.DeliveryPermitRecord) { x.Scope.RevisionID = "foreign" },
+		func(x *applicationlifecycle.DeliveryPermitRecord) { x.Tenant = f.tenantB },
+		func(x *applicationlifecycle.DeliveryPermitRecord) {
+			x.Scope.ExpiresAt = time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
+		},
+	} {
+		c := permit
+		change(&c)
+		if e := repo.RegisterPermit(ctx, c); !errors.Is(e, applicationlifecycle.ErrResourceVersionConflict) {
+			t.Fatalf("invalid write grant: %v", e)
+		}
+	}
+	if e := repo.RegisterPermit(ctx, permit); e != nil {
+		t.Fatal(e)
+	}
+	fresh := permit
+	fresh.Decision = "reauthorized"
+	fresh.RevisionDecision = "second"
+	if e := repo.RegisterPermit(ctx, fresh); e != nil {
+		t.Fatal(e)
+	}
+	fresh.Scope.PipelineID = "other"
+	if e := repo.RegisterPermit(ctx, fresh); !errors.Is(e, applicationlifecycle.ErrResourceVersionConflict) {
+		t.Fatalf("grant changed on replay: %v", e)
+	}
+	if stored, found, e := repo.Permit(ctx, permit.Tenant, permit.BindingID); e != nil || !found || stored != permit {
+		t.Fatalf("first approval lost: %v", e)
+	}
+	if _, found, e := repo.Permit(ctx, f.tenantB, permit.BindingID); e != nil || found {
+		t.Fatalf("grant escaped tenant: %v", e)
+	}
+	if e := withinTenantTransaction(ctx, api, f.tenantB, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var seen bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM paas.deployment_delivery_permits WHERE binding_id=$1)`, permit.BindingID).Scan(&seen); err != nil {
+			return err
+		}
+		if seen {
+			return errors.New("tenant B read a foreign write grant")
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	siblingTenant := f.tenantB + "-delivery"
+	// Give another tenant the same application, revision and deployment IDs.
+	// Neither a duplicated binding ID nor a matching target can cross its scope.
+	for _, q := range []struct {
+		stmt string
+		id   paasv1.ResourceID
+	}{
+		{`INSERT INTO paas.applications (tenant_id,id,resource_version,document)
+ SELECT $1,id,resource_version,jsonb_set(document,'{metadata,scope,tenantId}',to_jsonb($1::text))
+ FROM paas.applications WHERE tenant_id=$2 AND id=$3`, f.applicationID},
+		{`INSERT INTO paas.application_revisions (tenant_id,id,application_id,content_digest,resource_version,document)
+ SELECT $1,id,application_id,content_digest,resource_version,jsonb_set(document,'{metadata,scope,tenantId}',to_jsonb($1::text))
+ FROM paas.application_revisions WHERE tenant_id=$2 AND id=$3`, f.revisionID},
+		{`INSERT INTO paas.placement_policies (tenant_id,id,resource_version,document)
+ SELECT $1,id,resource_version,jsonb_set(document,'{metadata,scope,tenantId}',to_jsonb($1::text))
+ FROM paas.placement_policies WHERE tenant_id=$2 AND id=$3`, f.policyID},
+	} {
+		execDocument(t, ctx, admin, q.stmt, siblingTenant, f.tenantA, q.id)
+	}
+	sibling := f
+	sibling.tenantA = siblingTenant
+	seedDeployment(t, ctx, admin, sibling, d.Metadata.ID, "create-sibling", time.Now().UTC().Truncate(time.Microsecond))
+	other := permit
+	other.Tenant = siblingTenant
+	other.Actor = "other-operator"
+	other.KeyDigest = "sha256:" + hash("other-intent")
+	if err := repo.RegisterPermit(ctx, other); err != nil {
+		t.Fatal("register sibling", err)
+	}
+	for _, v := range []applicationlifecycle.DeliveryPermitRecord{permit, other} {
+		if got, found, e := repo.Permit(ctx, v.Tenant, v.BindingID); e != nil || !found || got != v {
+			t.Fatalf("read wrong actor with same deployment/binding ID: %v", e)
+		}
+	}
+	e := repo.WithinTransaction(ctx, f.tenantA, func(ctx context.Context, tr applicationlifecycle.Transaction) error {
+		db := tr.(*applicationTransaction)
+		if err := db.ConfirmDelivery(ctx, permit, g.BindingID, g.ExpiresAt); err != nil {
+			return err
+		}
+		for _, bad := range []applicationlifecycle.DeliveryPermitRecord{other, fresh} {
+			if err := db.ConfirmDelivery(ctx, bad, g.BindingID, g.ExpiresAt); !errors.Is(err, applicationlifecycle.ErrResourceVersionConflict) {
+				return errors.New("mismatched grant passed final check")
+			}
+		}
+		if err := db.ConfirmDelivery(ctx, permit, g.BindingID, time.Now().Add(-time.Second)); !errors.Is(err, applicationlifecycle.ErrResourceVersionConflict) {
+			return errors.New("expired intent reached commit")
+		}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	e = repo.WithinTransaction(ctx, siblingTenant, func(ctx context.Context, tr applicationlifecycle.Transaction) error {
+		return tr.(*applicationTransaction).ConfirmDelivery(ctx, other, g.BindingID, g.ExpiresAt)
+	})
+	if !errors.Is(e, applicationlifecycle.ErrResourceVersionConflict) {
+		t.Fatal("sibling reused observer", e)
+	}
 	for _, q := range []struct {
 		pool *pgxpool.Pool
 		sql  string
@@ -2748,6 +2865,10 @@ func assertDeliveryConsent(t *testing.T, ctx context.Context, api, worker *pgxpo
 		{api, "UPDATE paas.deployment_delivery_consents SET project_id='other' WHERE binding_id=$1"},
 		{api, "DELETE FROM paas.deployment_delivery_consents WHERE binding_id=$1"},
 		{worker, "SELECT 1 FROM paas.deployment_delivery_consents WHERE binding_id=$1"},
+		{api, "UPDATE paas.deployment_delivery_permits SET actor_id='another' WHERE binding_id=$1"},
+		{api, "DELETE FROM paas.deployment_delivery_permits WHERE binding_id=$1"},
+		{worker, "SELECT 1 FROM paas.deployment_delivery_permits WHERE binding_id=$1"},
+		{worker, "INSERT INTO paas.deployment_delivery_permits(binding_id) VALUES ($1)"},
 	} {
 		err = withinTenantTransaction(ctx, q.pool, f.tenantA, pgx.TxOptions{}, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, q.sql, g.BindingID); return err })
 		assertPostgresCode(t, err, "42501")

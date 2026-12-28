@@ -193,6 +193,86 @@ func TestDeliveryObserverSeparatesSessionFailuresFromLogin(t *testing.T) {
 	}
 }
 
+type permitIAM struct {
+	fakeAuthorizer
+	port.DeploymentRoleAuthority
+	denied iamv1.Action
+}
+
+func (f *permitIAM) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	if r.Action == f.denied {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	if r.Action == port.AuthorizeApplicationRevisionCreate {
+		if r.Resource.Kind != port.ResourceApplicationRevision || r.ResourceMode != iamv1.AuthorizationResourceCollection || r.CollectionUsage != iamv1.AuthorizationCollectionCreate {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+	} else if r.Resource.Kind != port.ResourceDeployment || r.ResourceMode != iamv1.AuthorizationResourceInstance || r.Resource.ID != "shop" {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	v, e := f.fakeAuthorizer.Authorize(ctx, r)
+	v.DecisionID = string(r.Action)
+	return v, e
+}
+
+type permitWorkflow struct {
+	fakeWorkflow
+	access applicationlifecycle.DeliveryPermissionAccess
+}
+
+func (f *permitWorkflow) DeliveryPermission(_ context.Context, _ port.DeploymentRoleAuthority, a applicationlifecycle.DeliveryPermissionAccess) (paasv1.DeliveryPermit, error) {
+	f.access = a
+	return paasv1.DeliveryPermit{Purpose: a.Purpose, DeploymentID: a.Deployment, Status: "ACTIVE"}, nil
+}
+func TestDeliveryPermissionRequiresOriginalOperatorRights(t *testing.T) {
+	const base = "/v1/deployments/shop/delivery-"
+	for _, tc := range []struct {
+		path   string
+		deny   iamv1.Action
+		status int
+	}{
+		{"release", port.AuthorizeDeploymentRead, 403}, {"release", port.AuthorizeDeploymentUpdate, 403}, {"release", port.AuthorizeApplicationRevisionCreate, 403},
+		{"release", port.AuthorizeDeploymentRollback, 200}, {"rollback", port.AuthorizeDeploymentRollback, 403}, {"rollback", port.AuthorizeApplicationRevisionCreate, 200},
+	} {
+		role := &permitIAM{denied: tc.deny}
+		wf := &permitWorkflow{}
+		h := mustHandler(t, role, wf)
+		d := "sha256:" + strings.Repeat("d", 64)
+		s := paasv1.DeliveryPermitScope{ProjectID: "checkout", PipelineID: "orders", ApplicationID: "orders", Component: "api", Repository: "team/orders", RegistryPin: d, RevisionID: "rev", ResourceVersion: 3, Generation: 2, ExpiresAt: "2027-04-10T12:00:00Z"}
+		expected := port.AuthorizeDeploymentUpdate
+		if tc.path == "rollback" {
+			s.SourceGeneration = 1
+			s.SourceRevisionID = "older"
+			expected = port.AuthorizeDeploymentRollback
+		}
+		body, _ := json.Marshal(paasv1.DeliveryPermitCommand{Action: "BIND", Template: &paasv1.DeliveryPermitTemplate{ID: "paas.deployment-delivery-" + tc.path, Version: 1, ContentDigest: d}, Scope: &s})
+		req := httptest.NewRequest("POST", base+tc.path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer operator-secret")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "permit")
+		req.Header.Set("X-Forwarded-For", "203.0.113.4")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		a := wf.access
+		if rec.Code != tc.status || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "operator-secret") || (rec.Code == 200) != (a.Change != nil) {
+			t.Fatalf("%s deny %s got %d want %d", tc.path, tc.deny, rec.Code, tc.status)
+		}
+		if rec.Code == 200 && (a.SourceIP != "192.0.2.1" || a.Reader.DecisionID != string(port.AuthorizeDeploymentRead) || a.Writer.DecisionID != string(expected) || a.Purpose != strings.ToUpper(tc.path) || a.Deployment != "shop" ||
+			(a.Creator.DecisionID == string(port.AuthorizeApplicationRevisionCreate)) != (tc.path == "release")) {
+			t.Fatal("wrong operator decisions")
+		}
+	}
+	for _, endpoint := range []http.Handler{DeliveryEffectHandler("installation-test", nil, nil), DeliveryObserverHandler("installation-test", nil, nil)} {
+		req := httptest.NewRequest(http.MethodPost, paasv1.DeliveryEffectPath, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer operator-secret")
+		rec := httptest.NewRecorder()
+		endpoint.ServeHTTP(rec, req)
+		if rec.Code != 403 || rec.Body.Len() != 0 {
+			t.Fatal("end-user credential reached a private listener")
+		}
+	}
+}
+
 type impactReader struct {
 	fakeWorkflow
 	impactCalls int

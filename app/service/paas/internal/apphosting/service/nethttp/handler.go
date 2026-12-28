@@ -223,6 +223,11 @@ func NewHandler(
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}", value.getDeployment)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/delivery-observer", value.deploymentObserver)
 	routes.HandleFunc("POST /v1/deployments/{deploymentId}/delivery-observer", value.deploymentObserver)
+	for name, purpose := range map[string]string{"release": paasv1.DeliveryRelease, "rollback": paasv1.DeliveryRollback} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			routes.HandleFunc(method+" /v1/deployments/{deploymentId}/delivery-"+name, func(w http.ResponseWriter, r *http.Request) { value.deliveryAccess(w, r, purpose) })
+		}
+	}
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/release-impact", value.getDeploymentReleaseImpact)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/runtime", value.getDeploymentRuntime)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/binding-access", value.bindingAccess)
@@ -1207,6 +1212,10 @@ func (value *handler) bindingAccess(response http.ResponseWriter, request *http.
 }
 
 func (value *handler) deploymentObserver(w http.ResponseWriter, r *http.Request) {
+	value.deliveryAccess(w, r, port.ObserveDelivery)
+}
+
+func (value *handler) deliveryAccess(w http.ResponseWriter, r *http.Request, purpose string) {
 	w.Header().Set("Cache-Control", "no-store")
 	requestID, ok := value.beginRequest(w)
 	if !ok {
@@ -1227,15 +1236,25 @@ func (value *handler) deploymentObserver(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	roles, enabled := value.authorizer.(port.DeploymentRoleAuthority)
-	service, supported := value.workflow.(interface {
-		DeliveryObserver(context.Context, port.DeploymentRoleAuthority, applicationlifecycle.ObserverAccess) (paasv1.DeliveryObserver, error)
-	})
-	if !enabled || !supported {
+	if !enabled {
 		writeAuthorizationError(w, requestID, port.ErrAuthorizationUnavailable)
 		return
 	}
 	sourceIP, err := authorizationSourceIP(r.RemoteAddr)
 	if err != nil {
+		writeAuthorizationError(w, requestID, port.ErrAuthorizationUnavailable)
+		return
+	}
+	if purpose != port.ObserveDelivery {
+		value.manageDeliveryPermission(w, r, roles, applicationlifecycle.DeliveryPermissionAccess{
+			Reader: reader, Installation: value.config.InstallationID, Purpose: purpose, Deployment: id, Credential: r.Header.Get("Authorization"), SourceIP: sourceIP, Key: r.Header.Get("Idempotency-Key"),
+		}, requestID)
+		return
+	}
+	service, supported := value.workflow.(interface {
+		DeliveryObserver(context.Context, port.DeploymentRoleAuthority, applicationlifecycle.ObserverAccess) (paasv1.DeliveryObserver, error)
+	})
+	if !supported {
 		writeAuthorizationError(w, requestID, port.ErrAuthorizationUnavailable)
 		return
 	}
@@ -1252,6 +1271,57 @@ func (value *handler) deploymentObserver(w http.ResponseWriter, r *http.Request)
 		a.Change = &command
 	}
 	result, err := service.DeliveryObserver(r.Context(), roles, a)
+	writeDeliveryConsentResponse(w, requestID, result, err)
+}
+
+func (value *handler) manageDeliveryPermission(w http.ResponseWriter, r *http.Request, roles port.DeploymentRoleAuthority, a applicationlifecycle.DeliveryPermissionAccess, requestID string) {
+	service, ok := value.workflow.(interface {
+		DeliveryPermission(context.Context, port.DeploymentRoleAuthority, applicationlifecycle.DeliveryPermissionAccess) (paasv1.DeliveryPermit, error)
+	})
+	if !ok {
+		writeAuthorizationError(w, requestID, port.ErrAuthorizationUnavailable)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if paasv1.ValidateID("idempotencyKey", a.Key) != nil {
+			writeWorkflowError(w, requestID, applicationlifecycle.ErrInvalidArgument)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		cmd, ok := decodeJSON[paasv1.DeliveryPermitCommand](value, w, r, requestID)
+		if !ok {
+			return
+		}
+		a.Change = &cmd
+		if cmd.Action == "BIND" {
+			// The role binding is additional consent. It must not allow a reader
+			// to delegate deployment powers they cannot exercise themselves.
+			action := port.AuthorizeDeploymentUpdate
+			if a.Purpose == paasv1.DeliveryRollback {
+				action = port.AuthorizeDeploymentRollback
+			}
+			_, a.Writer, ok = value.authorize(w, r, action, port.ResourceDeployment, a.Deployment, iamv1.AuthorizationResourceInstance, "")
+			if !ok {
+				return
+			}
+			if a.Purpose == paasv1.DeliveryRelease {
+				id, ok := value.beginRequest(w)
+				if !ok {
+					return
+				}
+				a.Creator, ok = value.authorizeCollectionRequest(w, r, id, port.AuthorizeApplicationRevisionCreate, port.ResourceApplicationRevision, iamv1.AuthorizationCollectionCreate)
+				if !ok {
+					return
+				}
+			}
+			w.Header().Set("X-Request-ID", requestID)
+		}
+	}
+	result, err := service.DeliveryPermission(r.Context(), roles, a)
+	writeDeliveryConsentResponse(w, requestID, result, err)
+}
+
+func writeDeliveryConsentResponse[T any](w http.ResponseWriter, requestID string, result T, err error) {
 	switch {
 	case errors.Is(err, port.ErrUnauthenticated), errors.Is(err, port.ErrPermissionDenied), errors.Is(err, port.ErrAuthorizationUnavailable):
 		writeAuthorizationError(w, requestID, err)

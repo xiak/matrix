@@ -754,7 +754,21 @@ flowchart LR
 2. 发出请求、托管读取、记录证据分别按 [IAM 服务间准入条件](../iam/FEAT-IAM-008-product-enforcement.md#跨产品受托读取)核对。撤销、证书不符、会话无法确认退出、超时或回执不符都不能生成成功证据。操作员退出不影响已独立同意的范围。
 3. 在租户事务内重查池和路径代次、分配、签名、授权、运行及制品。租约被替换时丢弃迟到结果。`delivery.hosting_observations` 按租户、制品和来源授权唯一，只能追加，保留请求与结果、决定编号和续报签名。待处理的部署可以留下观测，不代表就绪、审批通过或正在运行该制品。
 
-**写入边界。** 观测不推进部署或回滚。后续托管写入需另行授权并冻结放行意图。结果未知时先按原意图核对操作号与实际修订，回滚使用新的授权意图。多服务交错、目标漂移、接管及受理后丢失回执均纳入写入验收。
+#### 托管侧的单代发布与回滚
+
+[托管授权面板](../../../app/ui/platform/_frontend/src/features/devops/renderers/HostingPermissions.tsx)只在已登记目标的流水线上提供。点开时并行查询该部署的 `delivery-release` 和 `delivery-rollback`，确认后只回读操作项。两条目标授权、已有读取授权和来源的路径配对彼此独立，不隐式绑定。操作者与服务各自所需的决定见 [IAM 契约](../iam/FEAT-IAM-008-product-enforcement.md#跨产品受托写入)。
+
+| 环节 | 守住的边界 |
+| --- | --- |
+| [同意](../../../app/service/paas/internal/apphosting/usecase/applicationlifecycle/delivery_permission.go) | 仅登录人员可代表自己授权。冻结本安装、租户、项目、流水线、应用、部署、组件、仓库、注册表证书指纹、目标代次、资源版本、修订和 UTC 整秒期限，最长 24 小时。使用部署和 IAM 绑定的真实范围，拒绝客户端指定身份。两项回读的部署版本冲突时停止新增 |
+| [持久化](../../../app/service/paas/internal/apphosting/data/postgres/delivery_observer.go) | IAM 先绑定，PaaS 在强制租户隔离的表中匹配当前目标并追加不可改写的授权记录，保留首次同意人及鉴权决定。绑定缺记录标成 `INCOMPLETE`，撤销后再授权。过期标成 `EXPIRED`，版本变化标成 `STALE`。停止新增时仍允许有权用户撤销。一次授权不会续到下一代 |
+| [发布与回滚](../../../app/service/paas/internal/apphosting/domain/release.go) | 发布要求现有运行代次就绪，按原配置只替换一个组件的 OCI 制品。回滚限定当前成功或失败的发布。取同一部署上一代的不可变快照和原操作指纹，重新派生当前修订，比对组件、放置、配置和仓库。不同修订、跨代、夹带其他变更或来源不唯一均不可授权 |
+| [私有通道](../../../app/service/paas/internal/apphosting/service/nethttp/delivery_observer.go) | 仅配置 `MATRIX_PAAS_DELIVERY_WRITER_DIRECTORY` 后才启用独立监听。按安装绑定 `devops/hosting-writer` 和 `paas/delivery-writer` 双向 TLS 身份。观察证书、浏览器凭据、透传身份和附加查询参数均不接受。命令最多 4096 字节，挑战最长五秒 |
+| [事务与恢复](../../../app/service/paas/internal/apphosting/usecase/applicationlifecycle/delivery_effect.go) | `APPLY` 先核独立读授权与写授权，再复用原托管事务，提交前按数据库时间复核期限。派生修订、代次、操作与审计同事务提交。操作身份绑定原写授权、目标和持久化意图，另核请求内容。临时会话轮换不改变操作身份，普通用户的幂等空间不变 |
+
+**结果未知。** 原请求冲突返回 409，撤权拒绝为 403。超时、失联或受理后无法确认会话退出时按结果未知处理，能响应时返回 503。只可先持原意图和相同请求执行 `LOOKUP`。读授权仍有效时可在写权撤销后查询，查询使用只读数据库事务，不领取写角色。回执仅指向原操作和当次代次，后续部署不能覆盖历史结果。私有协议中的摘要绑定本次请求，运行结果另核实际应用和修订。
+
+**来源侧约束。** 上述协议只实现了目标侧。正式调度接通前仍须由 DevOps 复核授权、冻结放行批次和制品，先持久化签名意图，再用独立的写入身份派发。未完成来源校验的安装保持写入监听关闭。发生接管时先核实原操作，禁止根据超时重建意图或直接回滚。
 
 ### 6.10 以变更为中心的交付工作台
 

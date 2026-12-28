@@ -704,6 +704,72 @@ type DeliveryObserver struct {
 	Observation       *DeliveryObservation     `json:"observation,omitempty"`
 }
 
+// An operator may delegate one specific generation to a project pipeline.
+// Only rollback includes an immutable source revision and its generation.
+type DeliveryPermitScope struct {
+	ProjectID        string     `json:"projectId"`
+	PipelineID       string     `json:"pipelineId"`
+	ApplicationID    ResourceID `json:"applicationId"`
+	Component        string     `json:"component"`
+	Repository       string     `json:"repository"`
+	RegistryPin      string     `json:"registryPin"`
+	Generation       uint64     `json:"generation"`
+	ResourceVersion  uint64     `json:"resourceVersion"`
+	RevisionID       ResourceID `json:"revisionId"`
+	ExpiresAt        string     `json:"expiresAt"`
+	SourceGeneration uint64     `json:"sourceGeneration,omitempty"`
+	SourceRevisionID ResourceID `json:"sourceRevisionId,omitempty"`
+}
+
+type DeliveryPermitTemplate DeliveryObserverTemplate
+
+type DeliveryPermit struct {
+	Purpose           string                 `json:"purpose"`
+	DeploymentID      ResourceID             `json:"deploymentId"`
+	Generation        uint64                 `json:"generation"`
+	ResourceVersion   uint64                 `json:"resourceVersion"`
+	RevisionID        ResourceID             `json:"revisionId"`
+	InstallationID    string                 `json:"installationId"`
+	SourcePrincipalID string                 `json:"sourcePrincipalId"`
+	Template          DeliveryPermitTemplate `json:"template"`
+	Status            string                 `json:"status"`
+	BindingID         string                 `json:"bindingId,omitempty"`
+	Scope             *DeliveryPermitScope   `json:"scope,omitempty"`
+}
+
+type DeliveryPermitCommand struct {
+	Action    string                  `json:"action"`
+	Template  *DeliveryPermitTemplate `json:"template,omitempty"`
+	Scope     *DeliveryPermitScope    `json:"scope,omitempty"`
+	BindingID string                  `json:"bindingId,omitempty"`
+}
+
+func (c *DeliveryPermitCommand) UnmarshalJSON(raw []byte) error {
+	type wire DeliveryPermitCommand
+	var d wire
+	if err := contractjson.DecodeObjectBytes(raw, 4096, &d); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || !DeliveryPermitCommand(d).Valid() {
+		return contractjson.ErrInvalidDocument
+	}
+	if d.Action == "BIND" {
+		var scope map[string]json.RawMessage
+		size := 10
+		if d.Scope.SourceGeneration != 0 {
+			size += 2
+		}
+		if len(fields) != 3 || json.Unmarshal(fields["scope"], &scope) != nil || len(scope) != size {
+			return contractjson.ErrInvalidDocument
+		}
+	} else if len(fields) != 2 {
+		return contractjson.ErrInvalidDocument
+	}
+	*c = DeliveryPermitCommand(d)
+	return nil
+}
+
 // Only expose deployment facts. No application specification, target
 // address, credential, log or configuration is included.
 type DeliveryObservation struct {
@@ -742,6 +808,36 @@ const DeliveryProbePath = "/v1/internal/deployments:observe-delivery"
 func DeliveryProbeIdentities(installation string) (client, server string) {
 	base := "spiffe://matrix.xiak.com/installations/" + installation + "/"
 	return base + "devops/hosting-observer", base + "paas/delivery-observer"
+}
+
+// DeliveryEffect is private to an installation. Probe is an independent
+// read grant with a short request deadline. The caller must persist Intent
+// before dispatch, and use LOOKUP for recovery with a fresh probe.
+const DeliveryEffectPath = "/v1/internal/deployments:delivery-effect"
+
+func DeliveryEffectIdentities(installation string) (client, server string) {
+	base := "spiffe://matrix.xiak.com/installations/" + installation + "/"
+	return base + "devops/hosting-writer", base + "paas/delivery-writer"
+}
+
+type DeliveryEffect struct {
+	Mode      string                  `json:"mode"`
+	Probe     DeliveryProbe           `json:"probe"`
+	Intent    string                  `json:"intent"`
+	BindingID string                  `json:"bindingId"`
+	Purpose   string                  `json:"purpose"`
+	Scope     DeliveryPermitScope     `json:"scope"`
+	Release   *ReleaseArtifactRequest `json:"release,omitempty"`
+}
+
+// A receipt identifies the exact accepted generation. A later deployment
+// may already exist. This does not prove runtime convergence or health.
+type DeliveryReceipt struct {
+	RequestDigest string         `json:"requestDigest"`
+	OperationID   OperationID    `json:"operationId"`
+	State         OperationState `json:"state"`
+	Generation    uint64         `json:"generation"`
+	RevisionID    ResourceID     `json:"revisionId"`
 }
 
 // DeploymentReleaseImpact is an authorized view of the current target. The

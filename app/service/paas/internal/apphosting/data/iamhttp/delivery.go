@@ -16,9 +16,7 @@ import (
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/port"
 )
 
-var _ port.DeploymentRoleAuthority = (*Client)(nil)
-
-const observerTemplate iam.ServiceRoleTemplateID = "paas.deployment-delivery-observer"
+var _ port.DeliveryWriter = (*Client)(nil)
 
 func (c *Client) deliveryCommand(ctx context.Context, method, path string, caller, subject iam.Secret, input, output any) error {
 	raw, err := json.Marshal(input)
@@ -40,7 +38,7 @@ func (c *Client) deliveryCommand(ctx context.Context, method, path string, calle
 	return nil
 }
 
-func (c *Client) observerReference(ctx context.Context, user iam.Secret) (iam.ServiceRoleTemplateReference, error) {
+func (c *Client) deploymentReference(ctx context.Context, user iam.Secret, role port.DeploymentRole) (iam.ServiceRoleTemplateReference, error) {
 	var none iam.ServiceRoleTemplateReference
 	res, err := c.http.Do(ctx, http.MethodGet, "/v1/service-role-templates", nil, "", user, iam.Secret{})
 	if err != nil {
@@ -56,11 +54,11 @@ func (c *Client) observerReference(ctx context.Context, user iam.Secret) (iam.Se
 		iam.ValidateServiceRoleTemplateList(catalog) != nil {
 		return none, port.ErrAuthorizationUnavailable
 	}
-	want := iam.ServiceRoleWorkloadSpec{ResourceKind: iam.ResourceDeployment, BindAction: iam.ActionPaaSDeliveryBind, UnbindAction: iam.ActionPaaSDeliveryUnbind}
+	want := iam.ServiceRoleWorkloadSpec{ResourceKind: iam.ResourceDeployment, BindAction: role.Bind, UnbindAction: role.Unbind}
 	for _, t := range catalog.Items {
-		if t.ID == observerTemplate && t.Version == 1 && t.Status == iam.ServiceRoleTemplateActive &&
+		if t.ID == role.Template && t.Version == role.Version && t.Status == iam.ServiceRoleTemplateActive &&
 			t.Spec.Product == iam.ProductPaaS && t.Spec.ServicePurpose == iam.ServicePaaS &&
-			t.Spec.PolicyVersion.PolicyID == iam.SystemPolicyPaaSDeploymentDeliveryObserver &&
+			t.Spec.PolicyVersion.PolicyID == role.Policy &&
 			t.Spec.MaxSessionDurationSeconds == 60 && len(t.Spec.Workloads) == 1 && t.Spec.Workloads[0] == want &&
 			iam.CheckServiceRoleTemplate(t, iam.AllAuthorizationProfiles()) == nil {
 			return t.Reference(), nil
@@ -69,21 +67,46 @@ func (c *Client) observerReference(ctx context.Context, user iam.Secret) (iam.Se
 	return none, port.ErrAuthorizationUnavailable
 }
 
-func (c *Client) ResolveDeploymentObserver(ctx context.Context, credential string, id paas.ResourceID) (iam.WorkloadRoleBindingResolution, error) {
-	var none, v iam.WorkloadRoleBindingResolution
+func (c *Client) ResolveDeploymentRole(ctx context.Context, credential string, id paas.ResourceID, purpose string) (iam.WorkloadRoleBindingResolution, error) {
+	var none iam.WorkloadRoleBindingResolution
 	user, err := parseBearer(credential)
 	if err != nil {
 		return none, port.ErrUnauthenticated
 	}
-	ref, err := c.observerReference(ctx, user)
+	role, ok := port.RoleForDelivery(purpose)
+	if !ok {
+		return none, port.ErrPermissionDenied
+	}
+	ref, err := c.deploymentReference(ctx, user, role)
 	if err != nil {
 		return none, err
 	}
+	current, err := c.resolveDeploymentBinding(ctx, user, id, ref)
+	if err != nil || current.Binding != nil {
+		return current, err
+	}
+	if old, ok := role.Previous(); ok {
+		previous, err := c.resolveDeploymentBinding(ctx, user, id, old)
+		if err != nil {
+			return none, err
+		}
+		if previous.AccountID != current.AccountID {
+			return none, port.ErrAuthorizationUnavailable
+		}
+		if previous.Binding != nil {
+			return previous, nil
+		}
+	}
+	return current, nil
+}
+
+func (c *Client) resolveDeploymentBinding(ctx context.Context, user iam.Secret, id paas.ResourceID, ref iam.ServiceRoleTemplateReference) (iam.WorkloadRoleBindingResolution, error) {
+	var none, v iam.WorkloadRoleBindingResolution
 	q := iam.ResolveWorkloadRoleBindingRequest{Template: ref, Workload: iam.ResourceReference{Kind: iam.ResourceDeployment, ID: string(id)}}
 	if iam.ValidateResolveWorkloadRoleBindingRequest(q) != nil {
 		return none, port.ErrPermissionDenied
 	}
-	if err = c.deliveryCommand(ctx, http.MethodPost, "/v1/internal/workload-role-bindings:resolve", c.serviceCredential, user, q, &v); err != nil {
+	if err := c.deliveryCommand(ctx, http.MethodPost, "/v1/internal/workload-role-bindings:resolve", c.serviceCredential, user, q, &v); err != nil {
 		return none, err
 	}
 	if iam.ValidateWorkloadRoleBindingResolution(v) != nil || v.Template != ref || v.Workload != q.Workload {
@@ -92,19 +115,20 @@ func (c *Client) ResolveDeploymentObserver(ctx context.Context, credential strin
 	return v, nil
 }
 
-func (c *Client) BindDeploymentObserver(ctx context.Context, input port.DeploymentConsentRequest, q iam.WorkloadRoleBindingResolution) (iam.WorkloadRoleBinding, error) {
+func (c *Client) BindDeploymentRole(ctx context.Context, input port.DeploymentConsentRequest, q iam.WorkloadRoleBindingResolution) (iam.WorkloadRoleBinding, error) {
 	var empty iam.WorkloadRoleBinding
 	key := input.Key
 	user, err := parseBearer(input.Credential)
 	if err != nil {
 		return empty, port.ErrUnauthenticated
 	}
+	role, ok := port.RoleForDelivery(input.Purpose)
 	request, err := iam.WorkloadRoleCommandRequestID(iam.WorkloadRoleCommandBind, key)
 	if err != nil || iam.ValidateWorkloadRoleBindingResolution(q) != nil || q.Workload.Kind != iam.ResourceDeployment ||
-		q.Template.ID != observerTemplate || q.Template.Version != 1 {
+		!ok || q.Template.ID != role.Template || q.Template.Version != role.Version {
 		return empty, port.ErrPermissionDenied
 	}
-	grant, err := iam.NewAuthorizationRequest(iam.ActionPaaSDeliveryBind, q.Workload, iam.AuthorizationResourceInstance, "", request, key)
+	grant, err := iam.NewAuthorizationRequest(role.Bind, q.Workload, iam.AuthorizationResourceInstance, "", request, key)
 	if err == nil {
 		grant, err = iam.BindAuthorizationSourceIP(grant, input.SourceIP)
 	}
@@ -120,33 +144,34 @@ func (c *Client) BindDeploymentObserver(ctx context.Context, input port.Deployme
 		a.Relation.ServicePrincipal.Purpose != iam.ServicePaaS ||
 		a.Relation.ServicePrincipal.InstallationID != c.installationID ||
 		a.Relation.ServicePrincipal.PrincipalID != "service-paas" ||
-		a.Relation.PermissionCeiling.PolicyID != iam.SystemPolicyPaaSDeploymentDeliveryObserver || len(a.Bindings) != 1 {
+		a.Relation.PermissionCeiling.PolicyID != role.Policy || len(a.Bindings) != 1 {
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	b := a.Bindings[0]
-	if !activeObserver(b) || b.AccountID != q.AccountID || b.Workload != q.Workload || b.Template != q.Template ||
+	if !activeDeploymentRole(b, role) || b.AccountID != q.AccountID || b.Workload != q.Workload || b.Template != q.Template ||
 		q.Binding != nil && q.Binding.ID != b.ID {
 		return empty, port.ErrAuthorizationUnavailable
 	}
 	return b, nil
 }
 
-func activeObserver(b iam.WorkloadRoleBinding) bool {
+func activeDeploymentRole(b iam.WorkloadRoleBinding, role port.DeploymentRole) bool {
 	return iam.ValidateWorkloadRoleBinding(b) == nil && b.Status == iam.WorkloadRoleBindingActive &&
-		b.Template.ID == observerTemplate && b.Template.Version == 1 && b.Workload.Kind == iam.ResourceDeployment
+		role.Recognizes(b.Template) && b.Workload.Kind == iam.ResourceDeployment
 }
 
-func (c *Client) RevokeDeploymentObserver(ctx context.Context, input port.DeploymentConsentRequest, b iam.WorkloadRoleBinding) error {
+func (c *Client) RevokeDeploymentRole(ctx context.Context, input port.DeploymentConsentRequest, b iam.WorkloadRoleBinding) error {
 	key := input.Key
 	user, err := parseBearer(input.Credential)
 	if err != nil {
 		return port.ErrUnauthenticated
 	}
+	role, ok := port.RoleForDelivery(input.Purpose)
 	request, err := iam.WorkloadRoleCommandRequestID(iam.WorkloadRoleCommandUnbind, key)
-	if err != nil || !activeObserver(b) {
+	if err != nil || !ok || !activeDeploymentRole(b, role) {
 		return port.ErrPermissionDenied
 	}
-	grant, err := iam.NewAuthorizationRequest(iam.ActionPaaSDeliveryUnbind, b.Workload, iam.AuthorizationResourceInstance, "", request, key)
+	grant, err := iam.NewAuthorizationRequest(role.Unbind, b.Workload, iam.AuthorizationResourceInstance, "", request, key)
 	if err == nil {
 		grant, err = iam.BindAuthorizationSourceIP(grant, input.SourceIP)
 	}
@@ -166,10 +191,52 @@ func (c *Client) RevokeDeploymentObserver(ctx context.Context, input port.Deploy
 	return nil
 }
 
-// Never put a target session in a response, a shared cache, or a request to
-// another product. A non-confirmed exit invalidates the entire observation.
-func (c *Client) WithDeploymentObserver(ctx context.Context, b port.DeploymentObserverScope, correlation string, read func(port.Authorization) error) (err error) {
-	if read == nil || b.Workload.Kind != iam.ResourceDeployment ||
+func (c *Client) WithDeploymentObserver(ctx context.Context, b port.DeploymentRoleScope, correlation string, read func(port.Authorization) error) error {
+	if read == nil {
+		return port.ErrPermissionDenied
+	}
+	return c.withDeploymentRole(ctx, b, correlation, func(check roleDecision) error {
+		before, err := check(iam.ActionPaaSDeliveryObserve, "-read")
+		if err != nil {
+			return err
+		}
+		if err = read(before); err != nil {
+			return err
+		}
+		// No buffered facts may leave after a revocation.
+		_, err = check(iam.ActionPaaSDeliveryObserve, "-confirm")
+		return err
+	})
+}
+
+func (c *Client) WithDeploymentWriter(ctx context.Context, b port.DeploymentRoleScope, purpose, correlation string, apply func(port.Authorization, port.Authorization) error) error {
+	role, ok := port.RoleForDelivery(purpose)
+	if !ok || purpose == port.ObserveDelivery || apply == nil {
+		return port.ErrPermissionDenied
+	}
+	return c.withDeploymentRole(ctx, b, correlation, func(check roleDecision) error {
+		var create port.Authorization
+		var err error
+		if purpose == paas.DeliveryRelease {
+			create, err = check(iam.ActionPaaSDeliveryReleaseRevision, "-revision")
+			if err != nil {
+				return err
+			}
+		}
+		write, err := check(role.Action, "-apply")
+		if err != nil {
+			return err
+		}
+		return apply(write, create)
+	})
+}
+
+type roleDecision func(iam.Action, string) (port.Authorization, error)
+
+// Never return credentials. Unconfirmed logout suppresses the result, even
+// if an operation was committed. Its receipt can be read by intent later.
+func (c *Client) withDeploymentRole(ctx context.Context, b port.DeploymentRoleScope, correlation string, run func(roleDecision) error) (err error) {
+	if b.Workload.Kind != iam.ResourceDeployment ||
 		iam.ValidateID("bindingId", string(b.ID)) != nil || iam.ValidateID("deploymentId", b.Workload.ID) != nil ||
 		iam.ValidateID("accountId", string(b.AccountID)) != nil || iam.ValidateID("roleId", string(b.RoleID)) != nil || iam.ValidateID("correlationId", correlation) != nil {
 		return port.ErrPermissionDenied
@@ -204,11 +271,11 @@ func (c *Client) WithDeploymentObserver(ctx context.Context, b port.DeploymentOb
 		!time.Now().Before(s.ExpiresAt) {
 		return port.ErrAuthorizationUnavailable
 	}
-	authorize := func(suffix string) (port.Authorization, error) {
+	authorize := func(action iam.Action, suffix string) (port.Authorization, error) {
 		if !time.Now().Before(s.ExpiresAt) {
 			return port.Authorization{}, port.ErrPermissionDenied
 		}
-		q, err := iam.NewAuthorizationRequest(iam.ActionPaaSDeliveryObserve, b.Workload, iam.AuthorizationResourceInstance, "", key+suffix, correlation)
+		q, err := iam.NewAuthorizationRequest(action, b.Workload, iam.AuthorizationResourceInstance, "", key+suffix, correlation)
 		if err != nil {
 			return port.Authorization{}, port.ErrAuthorizationUnavailable
 		}
@@ -235,15 +302,5 @@ func (c *Client) WithDeploymentObserver(ctx context.Context, b port.DeploymentOb
 		return authorizationFromDecision(d)
 	}
 
-	before, err := authorize("-read")
-	if err != nil {
-		return err
-	}
-	if err = read(before); err != nil {
-		return err
-	}
-	// Recheck after reading. A withdrawn role or expired session must not let
-	// already buffered deployment facts escape to the caller.
-	_, err = authorize("-confirm")
-	return err
+	return run(authorize)
 }

@@ -64,17 +64,54 @@ const (
 	ResourceTerminalSession       = "TerminalSession"
 )
 
+// A role can be assumed only by hosting itself and targets a single
+// deployment. Bind and unbind are user decisions, never machine powers.
+type DeploymentRole struct {
+	Template             iamv1.ServiceRoleTemplateID
+	Version              uint64
+	Policy               iamv1.PolicyID
+	Bind, Unbind, Action iamv1.Action
+}
+
+const ObserveDelivery = "OBSERVE"
+
+func RoleForDelivery(purpose string) (DeploymentRole, bool) {
+	switch purpose {
+	case ObserveDelivery:
+		return DeploymentRole{"paas.deployment-delivery-observer", 2, iamv1.SystemPolicyPaaSDeploymentDeliveryObserver, iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind, iamv1.ActionPaaSDeliveryObserve}, true
+	case paasv1.DeliveryRelease:
+		return DeploymentRole{"paas.deployment-delivery-release", 1, iamv1.SystemPolicyPaaSDeploymentDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseBind, iamv1.ActionPaaSDeliveryReleaseUnbind, iamv1.ActionPaaSDeliveryRelease}, true
+	case paasv1.DeliveryRollback:
+		return DeploymentRole{"paas.deployment-delivery-rollback", 1, iamv1.SystemPolicyPaaSDeploymentDeliveryRollback, iamv1.ActionPaaSDeliveryRollbackBind, iamv1.ActionPaaSDeliveryRollbackUnbind, iamv1.ActionPaaSDeliveryRollback}, true
+	}
+	return DeploymentRole{}, false
+}
+
+// The only legacy grant is the read-only role of profile 16. Installation
+// upgrades keep its original policy digest; new consent always uses the head.
+func (r DeploymentRole) Previous() (iamv1.ServiceRoleTemplateReference, bool) {
+	if r.Action != iamv1.ActionPaaSDeliveryObserve || r.Version != 2 {
+		return iamv1.ServiceRoleTemplateReference{}, false
+	}
+	return iamv1.ServiceRoleTemplateReference{ID: r.Template, Version: 1, ContentDigest: "sha256:a9d7af353185df7e0596bf8cbe370c612db82cc61e12aca1dd7b19c12b664dc6"}, true
+}
+func (r DeploymentRole) Recognizes(t iamv1.ServiceRoleTemplateReference) bool {
+	previous, ok := r.Previous()
+	return (ok && previous == t) || (r.Template == t.ID && r.Version == t.Version && iamv1.ValidateServiceRoleTemplateReference(t) == nil)
+}
+
 // DeploymentConsentRequest carries only transient user authorization inputs.
 // The network address is the same peer used for the deployment read.
 type DeploymentConsentRequest struct {
+	Purpose    string
 	Credential string
 	SourceIP   string
 	Key        string
 }
 
-// DeploymentObserverScope identifies a grant, not its current status. Only
+// DeploymentRoleScope identifies a grant, not its current status. Only
 // IAM can activate this exact binding and authorize the single deployment.
-type DeploymentObserverScope struct {
+type DeploymentRoleScope struct {
 	ID        iamv1.WorkloadRoleBindingID
 	AccountID iamv1.AccountID
 	RoleID    iamv1.RoleID
@@ -83,12 +120,19 @@ type DeploymentObserverScope struct {
 
 // DeploymentRoleAuthority keeps the role credential at the hosting boundary.
 type DeploymentRoleAuthority interface {
-	ResolveDeploymentObserver(context.Context, string, paasv1.ResourceID) (iamv1.WorkloadRoleBindingResolution, error)
-	BindDeploymentObserver(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBindingResolution) (iamv1.WorkloadRoleBinding, error)
-	RevokeDeploymentObserver(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error
+	ResolveDeploymentRole(context.Context, string, paasv1.ResourceID, string) (iamv1.WorkloadRoleBindingResolution, error)
+	BindDeploymentRole(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBindingResolution) (iamv1.WorkloadRoleBinding, error)
+	RevokeDeploymentRole(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error
 	// WithDeploymentObserver brackets a single target read with authorization
 	// checks. Results must stay private until session closure is confirmed.
-	WithDeploymentObserver(context.Context, DeploymentObserverScope, string, func(Authorization) error) error
+	WithDeploymentObserver(context.Context, DeploymentRoleScope, string, func(Authorization) error) error
+}
+
+// DeliveryWriter keeps the observer and target writer in separate sessions.
+// Only the mutually authenticated command listener requires both uses.
+type DeliveryWriter interface {
+	DeploymentRoleAuthority
+	WithDeploymentWriter(context.Context, DeploymentRoleScope, string, string, func(Authorization, Authorization) error) error
 }
 
 // AuthorizationRequest carries transient credential material to the IAM

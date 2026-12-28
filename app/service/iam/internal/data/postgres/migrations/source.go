@@ -451,6 +451,8 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
 		{PolicyID: iamv1.SystemPolicyPaaSDeploymentDeliveryObserver, DisplayName: "PaaSDeploymentDeliveryObserver"},
+		{PolicyID: iamv1.SystemPolicyPaaSDeploymentDeliveryRollback, DisplayName: "PaaSDeploymentDeliveryRollback"},
+		{PolicyID: iamv1.SystemPolicyPaaSDeploymentDeliveryRelease, DisplayName: "PaaSDeploymentDeliveryRelease"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteBuildClaim, DisplayName: "DevOpsRouteBuildClaim"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRouteBuildReceipt, DisplayName: "DevOpsRouteBuildReceipt"},
 		{PolicyID: iamv1.SystemPolicyDevOpsRoutePublicationRead, DisplayName: "DevOpsRoutePublicationRead"},

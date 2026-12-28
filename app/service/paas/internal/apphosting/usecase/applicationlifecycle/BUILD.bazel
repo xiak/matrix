@@ -4,7 +4,9 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "applicationlifecycle",
     srcs = [
+        "delivery_effect.go",
         "delivery_observer.go",
+        "delivery_permission.go",
         "queries.go",
         "resources.go",
         "service.go",

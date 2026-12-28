@@ -345,19 +345,34 @@ func serveHosting(ctx context.Context, config configuration, credential iamv1.Se
 	}
 	sources.Hosting = apphostingHandler
 	handler.Handle("/", apphostingHandler)
-	if dir := os.Getenv("MATRIX_PAAS_DELIVERY_OBSERVER_DIRECTORY"); dir != "" {
+	run := func(life context.Context) error { return serve(life, config, handler) }
+	addEndpoint := func(dir, client, server string, private http.Handler) error {
 		if paasv1.ValidateID("installation", config.installationID) != nil {
 			return errors.New("invalid hosting installation")
 		}
-		client, server := paasv1.DeliveryProbeIdentities(config.installationID)
 		address, security, e := processmtls.ServiceServer(dir, server, client)
 		if e != nil {
 			return e
 		}
-		private := paashttp.DeliveryObserverHandler(config.installationID, workflow, authorizer)
-		return processhttp.ServeTLSWithBackground(ctx, address, private, security, func(life context.Context) error { return serve(life, config, handler) })
+		next := run
+		run = func(life context.Context) error {
+			return processhttp.ServeTLSWithBackground(life, address, private, security, next)
+		}
+		return nil
 	}
-	return serve(ctx, config, handler)
+	if dir := os.Getenv("MATRIX_PAAS_DELIVERY_OBSERVER_DIRECTORY"); dir != "" {
+		client, server := paasv1.DeliveryProbeIdentities(config.installationID)
+		if e := addEndpoint(dir, client, server, paashttp.DeliveryObserverHandler(config.installationID, workflow, authorizer)); e != nil {
+			return e
+		}
+	}
+	if dir := os.Getenv("MATRIX_PAAS_DELIVERY_WRITER_DIRECTORY"); dir != "" {
+		client, server := paasv1.DeliveryEffectIdentities(config.installationID)
+		if e := addEndpoint(dir, client, server, paashttp.DeliveryEffectHandler(config.installationID, workflow, authorizer)); e != nil {
+			return e
+		}
+	}
+	return run(ctx)
 }
 
 func serve(ctx context.Context, config configuration, handler http.Handler) error {

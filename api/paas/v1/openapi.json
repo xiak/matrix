@@ -1332,7 +1332,18 @@
             "type": "integer"
           },
           "template": {
-            "$ref": "#/components/schemas/DeliveryObserverTemplate"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryObserverTemplate"
+              },
+              {
+                "properties": {
+                  "version": {
+                    "const": 2
+                  }
+                }
+              }
+            ]
           }
         },
         "required": [
@@ -1348,6 +1359,325 @@
           },
           "id": {
             "const": "paas.deployment-delivery-observer"
+          },
+          "version": {
+            "enum": [
+              1,
+              2
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "contentDigest"
+        ],
+        "type": "object"
+      },
+      "DeliveryPermit": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "purpose": {
+                    "const": "RELEASE"
+                  },
+                  "scope": {
+                    "properties": {
+                      "sourceGeneration": false,
+                      "sourceRevisionId": false
+                    }
+                  },
+                  "template": {
+                    "properties": {
+                      "id": {
+                        "const": "paas.deployment-delivery-release"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "purpose": {
+                    "const": "ROLLBACK"
+                  },
+                  "scope": {
+                    "required": [
+                      "sourceRevisionId",
+                      "sourceGeneration"
+                    ]
+                  },
+                  "template": {
+                    "properties": {
+                      "id": {
+                        "const": "paas.deployment-delivery-rollback"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "bindingId": false,
+              "scope": false,
+              "status": {
+                "const": "UNBOUND"
+              }
+            }
+          },
+          {
+            "properties": {
+              "scope": false,
+              "status": {
+                "enum": [
+                  "INCOMPLETE",
+                  "REVOKED"
+                ]
+              }
+            },
+            "required": [
+              "bindingId"
+            ]
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "ACTIVE",
+                  "STALE",
+                  "EXPIRED"
+                ]
+              }
+            },
+            "required": [
+              "bindingId",
+              "scope"
+            ]
+          }
+        ],
+        "properties": {
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "deploymentId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "generation": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "installationId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/DeliveryPermitScope"
+          },
+          "sourcePrincipalId": {
+            "const": "service-devops"
+          },
+          "status": {
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/DeliveryPermitTemplate"
+          }
+        },
+        "required": [
+          "purpose",
+          "deploymentId",
+          "generation",
+          "resourceVersion",
+          "revisionId",
+          "installationId",
+          "sourcePrincipalId",
+          "template",
+          "status"
+        ],
+        "type": "object"
+      },
+      "DeliveryPermitCommand": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "BIND"
+              },
+              "bindingId": false,
+              "scope": {
+                "properties": {
+                  "sourceGeneration": false,
+                  "sourceRevisionId": false
+                }
+              },
+              "template": {
+                "properties": {
+                  "id": {
+                    "const": "paas.deployment-delivery-release"
+                  }
+                }
+              }
+            },
+            "required": [
+              "template",
+              "scope"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "BIND"
+              },
+              "bindingId": false,
+              "scope": {
+                "required": [
+                  "sourceRevisionId",
+                  "sourceGeneration"
+                ]
+              },
+              "template": {
+                "properties": {
+                  "id": {
+                    "const": "paas.deployment-delivery-rollback"
+                  }
+                }
+              }
+            },
+            "required": [
+              "template",
+              "scope"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "REVOKE"
+              },
+              "scope": false,
+              "template": false
+            },
+            "required": [
+              "bindingId"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "bindingId": {
+            "pattern": "^wrb-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/DeliveryPermitScope"
+          },
+          "template": {
+            "$ref": "#/components/schemas/DeliveryPermitTemplate"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "DeliveryPermitScope": {
+        "additionalProperties": false,
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "component": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "registryPin": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repository": {
+            "maxLength": 128,
+            "pattern": "^team/[a-z0-9]+([._-][a-z0-9]+)*$",
+            "type": "string"
+          },
+          "resourceVersion": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revisionId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "sourceGeneration": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sourceRevisionId": {
+            "$ref": "#/components/schemas/ID"
+          }
+        },
+        "required": [
+          "projectId",
+          "pipelineId",
+          "applicationId",
+          "component",
+          "repository",
+          "registryPin",
+          "generation",
+          "resourceVersion",
+          "revisionId",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "DeliveryPermitTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "paas.deployment-delivery-release",
+              "paas.deployment-delivery-rollback"
+            ]
           },
           "version": {
             "const": 1
@@ -6912,6 +7242,246 @@
           }
         },
         "summary": "Bind, revoke, or check one deployment with its own short-lived role"
+      }
+    },
+    "/v1/deployments/{deploymentId}/delivery-release": {
+      "get": {
+        "operationId": "getDeliveryReleasePermit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deploymentId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPermit"
+                }
+              }
+            },
+            "description": "Current consent and deployment precondition"
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "504": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the exact deployment scope and consent"
+      },
+      "post": {
+        "operationId": "manageDeliveryReleasePermit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deploymentId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryPermitCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPermit"
+                }
+              }
+            },
+            "description": "Current consent and deployment precondition"
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "504": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind or revoke a generation-specific delivery permit without executing a deployment"
+      }
+    },
+    "/v1/deployments/{deploymentId}/delivery-rollback": {
+      "get": {
+        "operationId": "getDeliveryRollbackPermit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deploymentId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPermit"
+                }
+              }
+            },
+            "description": "Current consent and deployment precondition"
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "504": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the exact deployment scope and consent"
+      },
+      "post": {
+        "operationId": "manageDeliveryRollbackPermit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deploymentId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ID"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryPermitCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPermit"
+                }
+              }
+            },
+            "description": "Current consent and deployment precondition"
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "504": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Bind or revoke a generation-specific delivery permit without executing a deployment"
       }
     },
     "/v1/deployments/{deploymentId}/generations/{generation}": {

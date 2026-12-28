@@ -20,6 +20,24 @@ BEGIN
             AND conname='delivery_consent_scope' AND contype='c' AND convalidated)
     THEN RAISE EXCEPTION 'deployment delivery consent isolation or authority is invalid';
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_class WHERE oid='paas.deployment_delivery_permits'::regclass AND relrowsecurity AND relforcerowsecurity)
+       OR NOT has_table_privilege('matrix_paas_api','paas.deployment_delivery_permits','SELECT')
+       OR NOT has_table_privilege('matrix_paas_api','paas.deployment_delivery_permits','INSERT')
+       OR has_table_privilege('matrix_paas_api','paas.deployment_delivery_permits','UPDATE,DELETE,TRUNCATE')
+       OR has_table_privilege('matrix_paas_worker','paas.deployment_delivery_permits','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_any_column_privilege('matrix_paas_api','paas.deployment_delivery_permits','UPDATE')
+       OR has_any_column_privilege('matrix_paas_worker','paas.deployment_delivery_permits','SELECT,INSERT,UPDATE')
+       OR (SELECT count(*) FROM pg_policy WHERE polrelid='paas.deployment_delivery_permits'::regclass) <> 1
+       OR NOT EXISTS(SELECT FROM pg_policy WHERE polrelid='paas.deployment_delivery_permits'::regclass
+            AND polname='tenant_isolation' AND polcmd='*' AND polroles='{0}'::oid[]
+            AND pg_get_expr(polqual,polrelid)='(tenant_id = paas.current_tenant_id())'
+            AND pg_get_expr(polwithcheck,polrelid)='(tenant_id = paas.current_tenant_id())')
+       OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='paas.deployment_delivery_permits'::regclass
+            AND conname='delivery_permit_target_fk' AND contype='f' AND confrelid='paas.deployments'::regclass AND convalidated)
+       OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='paas.deployment_delivery_permits'::regclass
+            AND conname='delivery_permit_scope' AND contype='c' AND convalidated)
+    THEN RAISE EXCEPTION 'deployment delivery permit isolation or authority is invalid';
+    END IF;
     IF NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='paas.operations'::regclass
         AND tgname='notify_deployment_result' AND tgfoid='paas.notify_deployment_result()'::regprocedure AND tgenabled='O')
       OR (SELECT count(*) FROM pg_class WHERE oid IN ('paas.notification_sources'::regclass,'paas.notification_outbox'::regclass)

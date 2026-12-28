@@ -1,10 +1,68 @@
 package domain
 
 import (
+	"strings"
 	"testing"
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 )
+
+func TestDeliveryRollbackOnlyUndoesOneVerifiedArtifact(t *testing.T) {
+	scope := paasv1.ResourceScope{Kind: paasv1.AuthorityTenant, TenantID: "tenant-orders"}
+	prev := paasv1.ApplicationRevision{Metadata: paasv1.ResourceMetadata{ID: "orders-v1", Scope: scope}, Spec: paasv1.ApplicationRevisionSpec{
+		ApplicationID: "orders", Components: []paasv1.ApplicationRevisionComponent{{Name: "api", Artifact: paasv1.ArtifactRef{Kind: paasv1.ArtifactOCIImage, Digest: DigestPayload([]byte("old"))}}, {Name: "metrics", Artifact: paasv1.ArtifactRef{Kind: paasv1.ArtifactOCIImage, Digest: DigestPayload([]byte("unchanged"))}}}}}
+	prior := paasv1.DeploymentGeneration{Scope: scope, DeploymentID: "target", Generation: 3, Spec: paasv1.DeploymentSpec{ApplicationRevisionID: "orders-v1", PlacementPolicyID: "prod", DesiredState: paasv1.DeploymentDesiredRunning}}
+	d := paasv1.Deployment{Metadata: paasv1.ResourceMetadata{Scope: scope, ID: "target", ResourceVersion: 9}, Spec: prior.Spec, Generation: 3,
+		Status: paasv1.DeploymentStatus{Phase: paasv1.DeploymentReady, ObservedGeneration: 3, ObservedApplicationRevisionID: "orders-v1"}}
+	op := paasv1.Operation{ID: "release-operation", Scope: scope, Target: paasv1.ResourceRef{Kind: "Deployment", ID: "target"}, Action: paasv1.OperationUpdate, IdempotencyFingerprint: DigestPayload([]byte("release"))}
+	r := paasv1.ReleaseArtifactRequest{ApplicationID: "orders", Component: "api", ExpectedGeneration: 3, ArtifactID: paasv1.ResourceID("artifact-" + strings.Repeat("a", 64)), RegistryPin: DigestPayload([]byte("registry")), Repository: "team/orders", ManifestDigest: DigestPayload([]byte("new")), MergeCommit: strings.Repeat("a", 40)}
+	req, err := DeriveRelease(d, prev, r, op.IdempotencyFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := paasv1.ApplicationRevision{Metadata: paasv1.ResourceMetadata{ID: req.ID, Scope: scope}, Spec: req.Spec}
+	d.Generation = 4
+	d.Spec.ApplicationRevisionID = req.ID
+	d.Status.CurrentOperationID = op.ID
+	permit := paasv1.DeliveryPermitScope{ProjectID: "checkout", PipelineID: "orders", ApplicationID: "orders", Component: r.Component, RegistryPin: r.RegistryPin, Repository: r.Repository, Generation: 4, RevisionID: req.ID, ResourceVersion: 9, SourceGeneration: 3, SourceRevisionID: "orders-v1", ExpiresAt: "2027-03-12T13:00:00Z"}
+	for _, phase := range []paasv1.DeploymentPhase{paasv1.DeploymentFailed, paasv1.DeploymentReady} {
+		d.Status.Phase = phase
+		if phase == paasv1.DeploymentReady {
+			d.Status.ObservedGeneration = 4
+			d.Status.ObservedApplicationRevisionID = req.ID
+		}
+		if !ReversesRelease(d, rev, prev, prior, op, permit) {
+			t.Fatalf("missing valid rollback for %s", phase)
+		}
+	}
+	for _, fault := range []string{"sibling", "placement", "wrong-deployment", "tenant", "pin", "source", "operation", "unrelated", "active"} {
+		c, old, dst, ancestor, operation, g := rev, prev, d, prior, op, permit
+		c.Spec.Components = append([]paasv1.ApplicationRevisionComponent(nil), rev.Spec.Components...)
+		switch fault {
+		case "sibling":
+			c.Spec.Components[1].Artifact.Digest = r.ManifestDigest
+		case "placement":
+			dst.Spec.PlacementPolicyID = "staging"
+		case "wrong-deployment":
+			ancestor.DeploymentID = "other"
+		case "tenant":
+			old.Metadata.Scope.TenantID = "other"
+		case "pin":
+			g.RegistryPin = DigestPayload([]byte("other"))
+		case "source":
+			ancestor.Generation--
+		case "operation":
+			operation.ID = "other"
+		case "unrelated":
+			operation.IdempotencyFingerprint = DigestPayload([]byte("other"))
+		case "active":
+			dst.Status.Phase = paasv1.DeploymentApplying
+		}
+		if ReversesRelease(dst, c, old, ancestor, operation, g) {
+			t.Errorf("%s grant could undo unrelated changes", fault)
+		}
+	}
+}
 
 func TestDeploymentPressureNeedsPositiveRecoveryEvidence(t *testing.T) {
 	instance := paasv1.DeploymentRuntimeInstance{ID: "web", State: paasv1.DeploymentInstanceRunning, Health: paasv1.DeploymentInstanceHealthHealthy}

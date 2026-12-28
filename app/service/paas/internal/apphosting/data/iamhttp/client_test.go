@@ -690,7 +690,7 @@ func TestClientReadinessRequiresPaaSServiceIdentity(t *testing.T) {
 func TestDeploymentObservationUsesOnlyTargetSessionUntilConfirmedExit(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", AccountID: "tenant-a", ID: "binding-a", RoleID: "role-a",
-		Template: iamv1.ServiceRoleTemplateReference{ID: observerTemplate, Version: 1, ContentDigest: "sha256:" + strings.Repeat("a", 64)}, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: "freight"},
+		Template: iamv1.ServiceRoleTemplateReference{ID: "paas.deployment-delivery-observer", Version: 2, ContentDigest: "sha256:" + strings.Repeat("a", 64)}, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: "freight"},
 		Status: iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
 	for _, tc := range []struct {
 		name string
@@ -767,7 +767,7 @@ func TestDeploymentObservationUsesOnlyTargetSessionUntilConfirmedExit(t *testing
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			didRead := false
-			err := newTestClient(t, server.URL).WithDeploymentObserver(ctx, port.DeploymentObserverScope{ID: b.ID, AccountID: b.AccountID, RoleID: b.RoleID, Workload: b.Workload}, "flight", func(a port.Authorization) error {
+			err := newTestClient(t, server.URL).WithDeploymentObserver(ctx, port.DeploymentRoleScope{ID: b.ID, AccountID: b.AccountID, RoleID: b.RoleID, Workload: b.Workload}, "flight", func(a port.Authorization) error {
 				if a.TenantID != "tenant-a" || a.Subject.ID != "role-a" || a.Subject.RoleSession == nil || a.Subject.RoleSession.SessionID != "session-a" || len(closed) != 0 {
 					t.Fatal("read outside correct session")
 				}

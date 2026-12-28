@@ -9,6 +9,8 @@ import (
 
 const managedServiceInstallationReaderTemplateID iamv1.ServiceRoleTemplateID = "managedservice.installation-reader"
 const paasDeploymentDeliveryObserverTemplateID iamv1.ServiceRoleTemplateID = "paas.deployment-delivery-observer"
+const paasDeploymentDeliveryRollbackTemplateID iamv1.ServiceRoleTemplateID = "paas.deployment-delivery-rollback"
+const paasDeploymentDeliveryReleaseTemplateID iamv1.ServiceRoleTemplateID = "paas.deployment-delivery-release"
 const devOpsRouteBuildClaimTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-build-claim"
 const devOpsRouteBuildReceiptTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-build-receipt"
 const devOpsRoutePublicationReadTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-publication-read"
@@ -102,9 +104,15 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 		bind, unbind      iamv1.Action
 		revisions         []uint64
 	}{
+		{paasDeploymentDeliveryReleaseTemplateID, iamv1.SystemPolicyPaaSDeploymentDeliveryRelease,
+			"PaaSDeploymentDeliveryRelease", "Replaces the approved component with a release from its pinned repository on one deployment.",
+			iamv1.ActionPaaSDeliveryReleaseBind, iamv1.ActionPaaSDeliveryReleaseUnbind, []uint64{17}},
+		{paasDeploymentDeliveryRollbackTemplateID, iamv1.SystemPolicyPaaSDeploymentDeliveryRollback,
+			"PaaSDeploymentDeliveryRollback", "Restores a previously approved generation of one deployment without creating a new revision.",
+			iamv1.ActionPaaSDeliveryRollbackBind, iamv1.ActionPaaSDeliveryRollbackUnbind, []uint64{17}},
 		{paasDeploymentDeliveryObserverTemplateID, iamv1.SystemPolicyPaaSDeploymentDeliveryObserver,
 			"PaaSDeploymentDeliveryObserver", "Checks the state of one approved deployment without listing, deploying or rolling back.",
-			iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind, []uint64{16}},
+			iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind, []uint64{16, 17}},
 		{devOpsRouteBuildClaimTemplateID, iamv1.SystemPolicyDevOpsRouteBuildClaim,
 			"DevOpsRouteBuildClaim", "Claims a mainline build for one approved delivery route without publishing or deploying.",
 			iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind, []uint64{9, 10, 11}},

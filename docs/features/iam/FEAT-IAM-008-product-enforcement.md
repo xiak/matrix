@@ -223,9 +223,9 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 池观察 v1–v8、容量续报 v1–v7、MR 领取和回执各 v1–v6、交付观察 v1–v4、交付续报 v1–v3、主干构建领取和回执各 v1–v2、制品读回和写入各 v1 仍按原声明和摘要核对。升级保留历史授权的精确查询、原用途调用及撤销。新授权使用当前模板。全新安装不插入历史同意。查询已知历史模板引用仍需服务凭据、用户会话和对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
 
-[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 13 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
+[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 15 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
 
-PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 112 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
+PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 114 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
 
 升级演练在 PostgreSQL 18 上使用 `0f9faba87` 的第 10 版权限声明，创建四笔池委托和六笔交付路径委托。在同一数据库升级至第 11 版后，按原绑定和模板摘要分别取得十个新会话。十次原用途鉴权均通过。逐个请求托管核对和核对绑定，二十次均被拒绝。产品侧运行与升级验收归 [FEAT-015](../devops/FEAT-015-delivery.md#托管核对授权)。
 
@@ -406,13 +406,26 @@ LOGIN_SESSION与ROLE继续使用现有`authorize`加`authorize:batch`协议。AC
 | 授权边界 | 所需证据与规则 |
 | --- | --- |
 | 查看 | 登录用户的单项部署读取决定、`iam.service-role-template.list`、目标关联角色的 `iam.service-linked-role.read`。会话目录另查 `iam.role-session.list`，按当前账号、角色和服务来源限定，不赋予会话管理权 |
-| 同意与撤销 | [PaaS Profile 16](../../../api/iam/v1/enums.go) 的 `paas.deployment.delivery.bind` 和 `paas.deployment.delivery.unbind` 限登录用户、单个 `DEPLOYMENT`。按请求对端地址核对网络条件。IAM 另查创建关联角色、传递或撤销工作负载绑定所需权限。用户不能指定账号、服务身份、角色或自定义动作 |
-| 受托核对 | [模板](../../../app/service/iam/internal/authority/service_role.go) `paas.deployment-delivery-observer` 第一版绑定 `service-paas`。会话上限 60 秒，权限上限只有 `paas.deployment.delivery.observe`。禁止直接附给用户、枚举部署、获取完整部署、更新或回滚。每次核对由目标服务独立申请并注销，读前、读后两次核实当前作用范围 |
+| 同意与撤销 | [PaaS Profile 17](../../../api/iam/v1/enums.go) 的 `paas.deployment.delivery.bind` 和 `paas.deployment.delivery.unbind` 限登录用户、单个 `DEPLOYMENT`。按请求对端地址核对网络条件。IAM 另查创建关联角色、传递或撤销工作负载绑定所需权限。用户不能指定账号、服务身份、角色或自定义动作 |
+| 受托核对 | [模板](../../../app/service/iam/internal/authority/service_role.go) `paas.deployment-delivery-observer` 第二版绑定 `service-paas`。会话上限 60 秒，权限上限只有 `paas.deployment.delivery.observe`。禁止直接附给用户、枚举部署、获取完整部署、更新或回滚。每次核对由目标服务独立申请并注销，读前、读后两次核实当前作用范围 |
 | 安装与升级 | 保留原 Profile、模板、绑定和决策证据。迁移只登记模板，不为历史资源授权。目录数量和字节上限见[服务角色目录](#devops-执行器池的服务角色)，普通账号目录仍限 100 项。旧版本不自动获得新动作 |
 
-[控制面 PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)用真实登录和独立服务身份验证。DevOps 不能代 PaaS 绑定、领取或使用该会话。错误实例、失效绑定和已撤销会话均不能核对。128 个鉴权决定逐项匹配唯一的审计发件箱记录，含拒绝决定的内部主体、角色、会话和来源。目录分页场景的 308 个决定及 HTTP 纵向场景也通过同一规则。以 `d7d53a2a4` 的真实控制面数据从 PaaS Profile 15 升至 16 并重放，新增一项生效模板，原有 4 条工作负载绑定、关联角色、已有模板、历史 PaaS Profile 及 108 条决定和对应审计记录保持一致。
+[控制面 PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)用真实登录和独立服务身份验证。DevOps 不能代 PaaS 绑定、领取或使用该会话。错误实例、失效绑定和已撤销会话均不能核对。161 个鉴权决定逐项匹配唯一的审计发件箱记录，含拒绝决定的内部主体、角色、会话和来源。目录分页场景的 308 个决定及 HTTP 纵向场景也通过同一规则。
 
 **服务间准入条件。** DevOps 对单个交付路径使用表中托管核对角色。发出请求与记录证据时须分别取得本安装 `service-devops` 的新会话和决定。两次鉴权均绑定同一签名制品、两项授权引用、当前租约与本次挑战，且用途相同、请求标识不同。PaaS 通过当前安装的工作负载身份认证来访服务，按自己的限时同意核对租户、项目、目标、绑定和角色。PaaS 自行承担 `service-paas` 角色并完成读取、复查与注销。双方只交换最小观测和关联号，不能凭请求号重新获取会话秘密。服务间与浏览器验收均归 [托管核对授权](../devops/FEAT-015-delivery.md#托管核对授权)。
+
+## 跨产品受托写入
+
+PaaS Profile 17 沿用服务来源的 60 秒角色会话。每份权限仅指向本租户的单个 `DEPLOYMENT`。托管服务验证操作员的原有权限后才向 IAM 申请绑定。每次后台执行时，`service-paas` 分别承担读取和指定写入角色，核对服务、账号、角色、会话、具体实例、用途和期限，最后分别注销。DevOps 的工作负载证书不能作为 IAM 角色凭据。
+
+| 用途和模板 | 登录用户的决定 | 角色独占动作 |
+| --- | --- | --- |
+| 发布 `paas.deployment-delivery-release` v1 | 读取并更新该部署、创建应用修订，另需 `paas.deployment.delivery.release.bind`。撤销使用部署读取和 `paas.deployment.delivery.release.unbind` | 同一会话分别取得 `paas.deployment.delivery.release.revision` 和 `paas.deployment.delivery.release`，仅允许为该目标派生修订 |
+| 回滚 `paas.deployment-delivery-rollback` v1 | 读取并回滚该部署，另需 `paas.deployment.delivery.rollback.bind`。撤销使用部署读取和 `paas.deployment.delivery.rollback.unbind` | `paas.deployment.delivery.rollback` 仅允许恢复获准的上一代 |
+
+绑定和撤销还须满足 IAM 的关联角色和工作负载传递规则。两个模板均不能直接附给用户，不授予通用更新、通用回滚、浏览部署或创建任意修订的能力。服务角色无法批准新的授权。范围、时效、变更和结果恢复由[托管侧设计](../devops/FEAT-015-design.md#托管侧的单代发布与回滚)约束。
+
+**真实身份与升级验证。** [IAM PostgreSQL 用例](../../../app/service/iam/internal/integration/http_postgres_test.go)覆盖三个角色的精确动作、交叉用途拒绝、错误实例和调用服务、撤销后原会话失效及禁止重新领取。升级试验从 `4c071b116` 的 Profile 16 建立第一版观察绑定。在同一 PostgreSQL 18 实例迁移至 Profile 17 后，旧摘要可重新申请短会话并读取原部署，三项受托写入和两项通用写入均拒绝，25 份决定逐笔匹配审计。新的只读绑定使用第二版，旧绑定可核对、撤销，不能代替写入授权。
 
 ## 验收
 

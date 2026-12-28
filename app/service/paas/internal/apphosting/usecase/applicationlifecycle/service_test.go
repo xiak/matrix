@@ -546,6 +546,164 @@ func TestReadApplicationDirectoryRejectsChangedDecisionEvidenceAndRetries(t *tes
 
 // A role resolution and a customer consent are independent facts. These
 // tests control them separately, including failures after a successful read.
+func TestDeliveryRollbackDoesNotLookUpUnrelatedRevisions(t *testing.T) {
+	d := lifecycleReadyDeployment()
+	tx := lifecycleTransaction()
+	tx.acceptedGenerations[d.Generation-1] = paasv1.DeploymentGeneration{
+		Scope: d.Metadata.Scope, DeploymentID: d.Metadata.ID, Generation: d.Generation - 1, Spec: paasv1.DeploymentSpec{ApplicationRevisionID: "previous"},
+	}
+	u := mustLifecycleUsecase(t, &fakeLifecycleRepository{transaction: tx})
+	for _, id := range []paasv1.ResourceID{"other-app", "unknown"} {
+		s := paasv1.DeliveryPermitScope{ApplicationID: tx.revision.Spec.ApplicationID, Component: "api", RevisionID: d.Spec.ApplicationRevisionID, Generation: d.Generation, ResourceVersion: d.Metadata.ResourceVersion, SourceGeneration: d.Generation - 1, SourceRevisionID: id}
+		a := DeliveryPermissionAccess{Reader: lifecycleAuthorization(), Deployment: d.Metadata.ID, Purpose: paasv1.DeliveryRollback, Change: &paasv1.DeliveryPermitCommand{Action: "BIND", Scope: &s}}
+		if e := u.checkDeliveryTarget(t.Context(), a, d); !errors.Is(e, ErrResourceVersionConflict) {
+			t.Fatalf("wrong rollback source disclosed another revision: %v", e)
+		}
+	}
+}
+
+type delegatedTarget struct {
+	*observationSource
+	permit        DeliveryPermitRecord
+	denied        bool
+	secondSession bool
+	issued        int
+}
+
+func (t *delegatedTarget) RegisterPermit(context.Context, DeliveryPermitRecord) error {
+	return errors.New("unexpected grant")
+}
+func (t *delegatedTarget) Permit(context.Context, paasv1.TenantID, string) (DeliveryPermitRecord, bool, error) {
+	return t.permit, true, nil
+}
+func (t *delegatedTarget) WithDeploymentWriter(_ context.Context, b port.DeploymentRoleScope, purpose, correlation string, run func(port.Authorization, port.Authorization) error) error {
+	t.issued++
+	if t.denied || string(b.ID) != t.permit.BindingID || b.Workload.ID != string(t.permit.Deployment) || string(b.AccountID) != string(t.permit.Tenant) || b.Workload.Kind != iamv1.ResourceDeployment || string(b.RoleID) != t.permit.RoleID || purpose != t.permit.Purpose || correlation == "" {
+		return port.ErrPermissionDenied
+	}
+	a := lifecycleAuthorization()
+	a.Subject = paasv1.SubjectRef{Type: paasv1.SubjectRole, ID: t.permit.RoleID, RoleSession: &paasv1.RoleSessionReference{SessionID: fmt.Sprintf("writer-%d", t.issued), SourceServicePrincipalID: "service-paas"}}
+	c := a
+	c.DecisionID = "revision-approval"
+	if t.secondSession {
+		c.Subject.RoleSession = &paasv1.RoleSessionReference{SessionID: "unexpected", SourceServicePrincipalID: "service-paas"}
+	}
+	return run(a, c)
+}
+
+type grantedTransaction struct {
+	*fakeLifecycleTransaction
+	grant    DeliveryPermitRecord
+	observer string
+}
+
+func (tx *grantedTransaction) ConfirmDelivery(_ context.Context, g DeliveryPermitRecord, observer string, until time.Time) error {
+	if g != tx.grant || observer != tx.observer || !time.Now().Before(until) {
+		return ErrResourceVersionConflict
+	}
+	return nil
+}
+
+func TestDelegatedDeliveryReplaysOnlyItsOriginalAuthorizedIntent(t *testing.T) {
+	now := time.Now().UTC()
+	d := lifecycleReadyDeployment()
+	scope := paasv1.DeliveryPermitScope{
+		ProjectID: "checkout", PipelineID: "freight", ApplicationID: "application-a", Component: "api", Repository: "team/freight", RegistryPin: lifecycleDigest('f'),
+		Generation: d.Generation, ResourceVersion: d.Metadata.ResourceVersion, RevisionID: d.Spec.ApplicationRevisionID, ExpiresAt: now.Add(time.Hour).Format(time.RFC3339),
+	}
+	grant := DeliveryPermitRecord{Tenant: d.Metadata.Scope.TenantID, Deployment: d.Metadata.ID, Installation: "matrix", Purpose: paasv1.DeliveryRelease, BindingID: "wrb-" + strings.Repeat("1", 64), RoleID: "slr-" + strings.Repeat("2", 64), TemplateDigest: lifecycleDigest('b'), KeyDigest: lifecycleDigest('e'), Actor: "approver", Decision: "update", RevisionDecision: "revision", Scope: scope}
+	read := DeliveryConsent{Tenant: grant.Tenant, Deployment: grant.Deployment, BindingID: "wrb-" + strings.Repeat("3", 64), RoleID: "slr-" + strings.Repeat("4", 64), Installation: "matrix", Source: "service-devops", Project: scope.ProjectID, Version: d.Metadata.ResourceVersion, Generation: d.Generation, TemplateDigest: lifecycleDigest('a'), KeyDigest: lifecycleDigest('d'), ExpiresAt: now.Add(time.Hour)}
+	tx := &grantedTransaction{fakeLifecycleTransaction: lifecycleTransaction(), grant: grant, observer: read.BindingID}
+	tx.deployment, tx.deploymentFound = d, true
+	o := &delegatedTarget{observationSource: &observationSource{fakeLifecycleRepository: &fakeLifecycleRepository{transaction: tx}, grant: read, auth: lifecycleAuthorization()}, permit: grant}
+	o.auth.Subject = paasv1.SubjectRef{Type: paasv1.SubjectRole, ID: read.RoleID, RoleSession: &paasv1.RoleSessionReference{SessionID: "observer", SourceServicePrincipalID: "service-paas"}}
+	q := paasv1.DeliveryEffect{Mode: "APPLY", Intent: lifecycleDigest('9'), BindingID: grant.BindingID, Purpose: grant.Purpose, Scope: scope,
+		Probe:   paasv1.DeliveryProbe{InstallationID: "matrix", TenantID: read.Tenant, DeploymentID: read.Deployment, ProjectID: read.Project, BindingID: read.BindingID, Correlation: "slot-" + strings.Repeat("b", 64), Until: now.Add(4 * time.Second)},
+		Release: &paasv1.ReleaseArtifactRequest{ApplicationID: scope.ApplicationID, Component: scope.Component, ExpectedGeneration: d.Generation, ArtifactID: paasv1.ResourceID("artifact-" + strings.Repeat("a", 64)), Repository: scope.Repository, ManifestDigest: lifecycleDigest('c'), RegistryPin: scope.RegistryPin, MergeCommit: strings.Repeat("3", 40)}}
+	u := mustLifecycleUsecase(t, o)
+	denied := func(bad paasv1.DeliveryEffect) {
+		t.Helper()
+		if v, e := u.Deliver(t.Context(), o, "matrix", bad); e == nil || v != (paasv1.DeliveryReceipt{}) {
+			t.Fatalf("unexpected effect %s: %v", bad.Mode, e)
+		}
+	}
+	for _, change := range []func(*paasv1.DeliveryEffect){
+		func(r *paasv1.DeliveryEffect) { r.Mode = "LOOKUP" },
+		func(r *paasv1.DeliveryEffect) { r.Probe.TenantID = "other" },
+		func(r *paasv1.DeliveryEffect) { r.Probe.ProjectID = "other"; r.Scope.ProjectID = "other" },
+		func(r *paasv1.DeliveryEffect) { r.Scope.PipelineID = "tax" },
+		func(r *paasv1.DeliveryEffect) { r.Probe.DeploymentID = "other" },
+		func(r *paasv1.DeliveryEffect) { r.Probe.BindingID = grant.BindingID },
+		func(r *paasv1.DeliveryEffect) { r.Scope.RegistryPin = lifecycleDigest('a') },
+		func(r *paasv1.DeliveryEffect) { r.Probe.Until = now },
+	} {
+		changed := q
+		change(&changed)
+		denied(changed)
+	}
+	if o.issued != 0 {
+		t.Fatal("writer issued for invalid scope or read")
+	}
+	o.secondSession = true
+	denied(q)
+	o.secondSession = false
+	o.permit.Scope.ExpiresAt = now.Add(-time.Second).Format(time.RFC3339)
+	expired := q
+	expired.Scope = o.permit.Scope
+	denied(expired)
+	o.permit = grant
+	u.config.SalesClosed = true
+	denied(q)
+	u.config.SalesClosed = false
+	tx.deployment.Metadata.ResourceVersion++
+	denied(q)
+	tx.deployment = d
+	if tx.submission != nil || tx.resourceSubmission != nil {
+		t.Fatal("denied operation mutated target")
+	}
+	o.afterRead = port.ErrPermissionDenied
+	if v, err := u.Deliver(t.Context(), o, "matrix", q); !errors.Is(err, ErrDeliveryUnconfirmed) || v != (paasv1.DeliveryReceipt{}) {
+		t.Fatalf("lost confirmation mistaken for refusal: %v", err)
+	}
+	if tx.submission == nil || tx.resourceSubmission == nil {
+		t.Fatal("lost exit did not exercise committed operation")
+	}
+	op := tx.submission.Operation
+	tx.storedOperation, tx.operationFound, tx.deployment, tx.generationByOperation = op, true, tx.submission.Deployment, tx.submission.Generation
+	if op.RequestedBy.RoleSession == nil || op.RequestedBy.ID != grant.RoleID || tx.submission.AuditEvent.IAMDecisionID == tx.resourceSubmission.AuditEvent.IAMDecisionID {
+		t.Fatal("missing writer or separate decisions")
+	}
+	tx.submission = nil
+	tx.resourceSubmission = nil
+	o.afterRead = nil
+	q.Probe.Correlation = "slot-" + strings.Repeat("7", 64)
+	replay, err := u.Deliver(t.Context(), o, "matrix", q)
+	if err != nil || replay.OperationID != op.ID || !q.Accepts(replay, time.Now()) {
+		t.Fatalf("reissued identity duplicated operation: %v", err)
+	}
+	o.denied = true
+	denied(q)
+	issued := o.issued
+	q.Mode = "LOOKUP"
+	got, err := u.Deliver(t.Context(), o, "matrix", q)
+	if err != nil || got.OperationID != op.ID || got.RevisionID != replay.RevisionID || !q.Accepts(got, time.Now()) {
+		t.Fatalf("lost receipt: %v", err)
+	}
+	changed := q
+	changed.Intent = lifecycleDigest('3')
+	denied(changed)
+	changed = q
+	r := *q.Release
+	r.ManifestDigest = lifecycleDigest('6')
+	changed.Release = &r
+	denied(changed)
+	o.grant.ExpiresAt = now
+	denied(q)
+	if o.issued != issued || tx.submission != nil || tx.resourceSubmission != nil {
+		t.Fatal("recovery issued a writer or resubmitted")
+	}
+}
+
 type observationSource struct {
 	*fakeLifecycleRepository
 	binding   iamv1.WorkloadRoleBinding
@@ -560,17 +718,17 @@ func (o *observationSource) DeliveryConsent(context.Context, paasv1.TenantID, st
 func (o *observationSource) RegisterDeliveryConsent(context.Context, DeliveryConsent) error {
 	return errors.New("unexpected new consent")
 }
-func (o *observationSource) ResolveDeploymentObserver(context.Context, string, paasv1.ResourceID) (iamv1.WorkloadRoleBindingResolution, error) {
+func (o *observationSource) ResolveDeploymentRole(context.Context, string, paasv1.ResourceID, string) (iamv1.WorkloadRoleBindingResolution, error) {
 	b := o.binding
 	return iamv1.WorkloadRoleBindingResolution{AccountID: b.AccountID, Workload: b.Workload, Template: b.Template, Status: "ACTIVE", Binding: &b}, nil
 }
-func (o *observationSource) BindDeploymentObserver(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBindingResolution) (iamv1.WorkloadRoleBinding, error) {
+func (o *observationSource) BindDeploymentRole(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBindingResolution) (iamv1.WorkloadRoleBinding, error) {
 	return iamv1.WorkloadRoleBinding{}, errors.New("must not adopt a binding")
 }
-func (o *observationSource) RevokeDeploymentObserver(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error {
+func (o *observationSource) RevokeDeploymentRole(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error {
 	return nil
 }
-func (o *observationSource) WithDeploymentObserver(_ context.Context, _ port.DeploymentObserverScope, _ string, read func(port.Authorization) error) error {
+func (o *observationSource) WithDeploymentObserver(_ context.Context, _ port.DeploymentRoleScope, _ string, read func(port.Authorization) error) error {
 	if err := read(o.auth); err != nil {
 		return err
 	}
@@ -640,7 +798,7 @@ func TestDeliveryObserverRequiresBothGrantsUntilSessionExit(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	digest := "sha256:" + strings.Repeat("c", 64)
 	b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", AccountID: "tenant-a", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("e", 64)), RoleID: iamv1.RoleID("slr-" + strings.Repeat("7", 64)),
-		Template: iamv1.ServiceRoleTemplateReference{ID: "paas.deployment-delivery-observer", Version: 1, ContentDigest: digest}, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: string(d.Metadata.ID)},
+		Template: iamv1.ServiceRoleTemplateReference{ID: "paas.deployment-delivery-observer", Version: 2, ContentDigest: digest}, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: string(d.Metadata.ID)},
 		Status: iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute)}
 	g := DeliveryConsent{Tenant: "tenant-a", Deployment: d.Metadata.ID, BindingID: string(b.ID), RoleID: string(b.RoleID), Installation: "matrix", Source: "service-devops", Project: "checkout", Version: d.Metadata.ResourceVersion, Generation: d.Generation,
 		TemplateDigest: digest, KeyDigest: digest, ExpiresAt: now.Add(time.Hour)}

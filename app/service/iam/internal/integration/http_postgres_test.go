@@ -29806,7 +29806,7 @@ func proveDeploymentObservation(t *testing.T, handler http.Handler, source, root
 			template = item
 		}
 	}
-	if template.Spec.ServicePurpose != iamv1.ServicePaaS || template.Spec.Product != iamv1.ProductPaaS || template.Version != 1 {
+	if template.Spec.ServicePurpose != iamv1.ServicePaaS || template.Spec.Product != iamv1.ProductPaaS || template.Version != 2 {
 		t.Fatal("missing deployment observer")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "no-delivery-observer-ceiling", 403)
@@ -29875,6 +29875,9 @@ func proveDeploymentObservation(t *testing.T, handler http.Handler, source, root
 	check(paasCredential, observer, iamv1.ActionPaaSDeploymentRead, target, "no-full-deployment", false, 200)
 	check(paasCredential, observer, iamv1.ActionPaaSDeploymentUpdate, target, "no-update", false, 200)
 	check(paasCredential, observer, iamv1.ActionPaaSDeploymentRollback, target, "no-rollback", false, 200)
+	for i, action := range []iamv1.Action{iamv1.ActionPaaSDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseRevision, iamv1.ActionPaaSDeliveryRollback} {
+		check(paasCredential, observer, action, target, fmt.Sprintf("observer-no-write-%d", i), false, 200)
+	}
 	check(source, observer, iamv1.ActionPaaSDeliveryObserve, target, "not-transferable", false, 401)
 	exit := performIAMRequest(handler, http.MethodPost, "/v1/auth/role-session:logout", observer, mustIAMJSON(t, iamv1.LogoutRequest{RequestID: "exit-freight-observation"}))
 	if exit.Code != 200 {
@@ -29894,6 +29897,49 @@ func proveDeploymentObservation(t *testing.T, handler http.Handler, source, root
 	}
 	check(paasCredential, live, iamv1.ActionPaaSDeliveryObserve, target, "after-withdrawal", false, 401)
 	assume(paasCredential, "cannot-resume-after-withdrawal", 403)
+
+	// Binding a named target is distinct from granting an actor the role's
+	// policy. Release and rollback sessions are mutually exclusive in scope.
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Delegate one freight deployment", RequestID: "permit-freight-writes", Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: []iamv1.PolicyStatement{{
+		SID: "target", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionPaaSDeliveryReleaseBind, iamv1.ActionPaaSDeliveryReleaseUnbind, iamv1.ActionPaaSDeliveryRollbackBind, iamv1.ActionPaaSDeliveryRollbackUnbind}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDeployment, Match: iamv1.PolicyResourceExact, ID: target}},
+	}}}}, &grant, 201)
+	attach(grant.Policy.ID, grant.Policy.ResourceVersion, "allow-freight-writes", 200)
+	for _, tc := range []struct {
+		label          string
+		action, unbind iamv1.Action
+	}{
+		{"release", iamv1.ActionPaaSDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseUnbind},
+		{"rollback", iamv1.ActionPaaSDeliveryRollback, iamv1.ActionPaaSDeliveryRollbackUnbind},
+	} {
+		var tpl iamv1.ServiceRoleTemplate
+		for _, item := range directory.Items {
+			if string(item.ID) == "paas.deployment-delivery-"+tc.label {
+				tpl = item
+			}
+		}
+		if tpl.Version != 1 {
+			t.Fatal("missing target writer", tc.label)
+		}
+		attach(tpl.Spec.PolicyVersion.PolicyID, 1, "ceiling-"+tc.label, 403)
+		bind(paasCredential, serviceRoleBindingRequest(t, tpl, "tax-deployment", "wrong-"+tc.label), 403)
+		cmd := serviceRoleBindingRequest(t, tpl, target, "freight-"+tc.label)
+		bind(source, cmd, 403)
+		binding = bind(paasCredential, cmd, 200)
+		token := assume(paasCredential, "assume-"+tc.label, 200)
+		for i, a := range []iamv1.Action{iamv1.ActionPaaSDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseRevision, iamv1.ActionPaaSDeliveryRollback, iamv1.ActionPaaSDeliveryObserve, iamv1.ActionPaaSDeploymentUpdate, iamv1.ActionPaaSDeploymentRollback} {
+			key := fmt.Sprintf("%s-right-%d", tc.label, i)
+			check(paasCredential, token, a, target, key, a == tc.action || a == iamv1.ActionPaaSDeliveryReleaseRevision && tc.action == iamv1.ActionPaaSDeliveryRelease, 200)
+		}
+		check(paasCredential, token, tc.action, "tax-deployment", "other-"+tc.label, false, 200)
+		check(source, token, tc.action, target, "transferred-"+tc.label, false, 401)
+		end := serviceRoleRevocationRequestForProfile(t, binding, profile, tc.unbind, "revoke-"+tc.label)
+		if got := performIAMWorkloadRoleRevocation(t, handler, paasCredential, root, binding.ID, end); got.Code != 200 {
+			t.Fatal("target revoke", got.Code)
+		}
+		check(paasCredential, token, tc.action, target, "stale-"+tc.label, false, 401)
+		assume(paasCredential, "blocked-"+tc.label, 403)
+	}
+
 }
 
 func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root string, document iamv1.BootstrapDocument) {
