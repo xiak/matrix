@@ -201,3 +201,39 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 	}
 	return out, nil
 }
+
+// The entry counter is local to a reviewed revision. Reusing a key with
+// another revision cannot return its decision or create a second entry.
+func (t mainlineTx) IntegrationRecord(ctx context.Context, r domain.Requirement, key string) (mainline.IntegrationRecord, error) {
+	var out mainline.IntegrationRecord
+	var raw []byte
+	var rev, seq uint64
+	err := t.tx.QueryRow(ctx, `SELECT document,requirement_version,version,
+   CASE WHEN actor_id=$5 AND key_digest=$6 THEN key_digest ELSE '' END,request_digest
+   FROM delivery.integration_decisions WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=$3
+    AND (requirement_version=$4 OR (actor_id=$5 AND key_digest=$6))
+   ORDER BY (actor_id=$5 AND key_digest=$6) DESC,version DESC LIMIT 1`,
+		t.auth.TenantID, t.auth.Resource.ID, r.ID, r.Version, t.auth.Subject.ID, key).Scan(&raw, &rev, &seq, &out.KeyDigest, &out.RequestDigest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if rev != r.Version {
+		return mainline.IntegrationRecord{}, mainline.ErrStale
+	}
+	if decodeDocument("IntegrationDecision", raw, &out.Decision) != nil || out.Decision.Version != seq || !out.Decision.Matches(r) {
+		return mainline.IntegrationRecord{}, domain.ErrPublicationDenied
+	}
+	return out, nil
+}
+
+func (t mainlineTx) SaveIntegrationRecord(ctx context.Context, rec mainline.IntegrationRecord) error {
+	d := rec.Decision
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.integration_decisions
+  (tenant_id,project_id,requirement_id,requirement_version,version,actor_id,action,authority,decision_ids,request_id,key_digest,request_digest,document,evidence)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		t.auth.TenantID, t.auth.Resource.ID, d.ID, d.RequirementVersion, d.Version, t.auth.Subject.ID, d.Action, mainline.IntegrationPermission(d.Action), rec.Decisions, t.auth.RequestID, rec.KeyDigest, rec.RequestDigest, d, rec.Evidence)
+	return err
+}

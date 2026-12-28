@@ -1002,6 +1002,46 @@
   },
   "Requirements": {
     "integration": {
+      "admission": "Project approval",
+      "pendingReview": "Review pending",
+      "recorded": "Recorded",
+      "history": "Previous decision",
+      "boundary": "Project decision only. No merge or release rights granted.",
+      "requestedBy": "Requested by",
+      "expires": "Expires",
+      "unknown": "Could not confirm the decision. Refresh to check before trying again.",
+      "readBack": "Decision recorded. Refresh to verify the current status.",
+      "stage": {
+        "READY": "Ready to request",
+        "WAITING_EXTERNAL": "Awaiting repository review",
+        "WAITING_REVIEW": "Awaiting project review",
+        "APPROVED": "Approved",
+        "RETURNED": "Returned",
+        "CANCELLED": "Withdrawn",
+        "EXPIRED": "Expired",
+        "CHANGED": "Inputs changed",
+        "BLOCKED": "Blocked",
+        "PARTIAL": "Partially merged",
+        "MERGED": "Merged"
+      },
+      "action": {
+        "SUBMIT": "Request approval",
+        "APPROVE": "Approve",
+        "RETURN": "Return request",
+        "CANCEL": "Withdraw"
+      },
+      "receipt": {
+        "SUBMIT": "Requested",
+        "APPROVE": "Approved",
+        "RETURN": "Returned",
+        "CANCEL": "Withdrawn"
+      },
+      "confirm": {
+        "SUBMIT": "This request fixes the selected changes, heads and bases for 24 hours. Another person reviews it after repository checks pass.",
+        "APPROVE": "All linked repositories will be checked again. Approval covers this request only and does not merge any code.",
+        "RETURN": "Explain what needs to change. A new request is required after corrections.",
+        "CANCEL": "Withdraw this request. Completed merges will remain on record."
+      },
       "title": "Check merge status",
       "loading": "Checking linked changes…",
       "close": "Close merge status",
@@ -1010,7 +1050,7 @@
       "remaining": "{count, plural, one {Only one change needs follow-up.} other {Only # changes need follow-up.}}",
       "reviewNeeded": "The requirement is in “{state}”. Matching checks require an approved design.",
       "readOnly": "Read-only. No merge or release rights granted.",
-      "changed": "The requirement has changed. Reload the current version before checking again.",
+      "changed": "The requirement or approval has changed. Reload the current version to check again.",
       "reload": "Reload requirement",
       "noAutoMerge": "Cannot merge automatically.",
       "head": "Checked head",

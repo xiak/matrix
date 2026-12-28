@@ -134,3 +134,93 @@ func TestRequirementIntegrationKeepsLiveAssessmentSeparateFromMergeHistory(t *te
 		t.Fatal("accepted resequenced links")
 	}
 }
+
+func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
+	at := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	r := Requirement{RequirementSummary: RequirementSummary{ID: "cart", Version: 2, Release: "2027.1", State: "REVIEWED"},
+		Scope: devops.ResourceScope{TenantID: "shop"}, Project: "cart", Owner: "editor"}
+	var inputs []IntegrationInput
+	var live []MergeObservation
+	yes := true
+	for i, name := range []string{"packing", "freight", "tax"} {
+		c := RequirementChange{Pipeline: devops.ResourceID(name), Run: devops.ResourceID("run-" + name), InputDigest: ContentDigest([]byte(name))}
+		r.Changes = append(r.Changes, c)
+		q := IntegrationInput{Change: c, Binding: c.Pipeline, Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Check: devops.PipelineRunSucceeded, Ready: true, Current: true,
+			Probe: MergeProbe{Number: uint64(i + 1), ConnectionDigest: ContentDigest([]byte("connection"))}}
+		inputs = append(inputs, q)
+		live = append(live, MergeObservation{Head: q.Head, Base: q.Base, State: "OPEN", Mergeable: &yes, ReviewsSatisfied: i != 1})
+	}
+	resume := func(last *IntegrationDecision, when time.Time, status string) IntegrationReview {
+		t.Helper()
+		var rows []IntegrationItem
+		for i, q := range inputs {
+			rows = append(rows, q.Assess(live[i]))
+		}
+		report, e := r.Integration(rows, when)
+		if e != nil || report.Resume(r, inputs, last) != nil || report.Admission == nil || report.Admission.Status != status {
+			t.Fatalf("resume %s: %+v %v", status, report.Admission, e)
+		}
+		return report
+	}
+	decide := func(report IntegrationReview, action, by string, version uint64, want error) IntegrationDecision {
+		t.Helper()
+		basis := report.Admission.Basis
+		if action != "SUBMIT" {
+			basis = report.Admission.Last.Basis
+		}
+		receipt, err := report.Decide(r, devops.SubjectRef{Kind: devops.SubjectUser, ID: by}, IntegrationCommand{
+			Action: action, Expected: &version, Basis: basis, RequirementVersion: 2, Reason: "核实三仓"})
+		if !errors.Is(err, want) || want == nil && (receipt.Version != version+1 || receipt.Actor != by || receipt.Action != action) {
+			t.Fatal(action, receipt, err)
+		}
+		return receipt
+	}
+	first := decide(resume(nil, at, "READY"), "SUBMIT", "coordinator", 0, nil)
+	blocked := resume(&first, at, "WAITING_EXTERNAL")
+	decide(blocked, "APPROVE", "reviewer", 1, ErrRequirementConflict)
+	live[1].ReviewsSatisfied = true
+	pending := resume(&first, at.Add(time.Second), "WAITING_REVIEW")
+	for _, by := range []string{"editor", "coordinator"} {
+		decide(pending, "APPROVE", by, 1, ErrPublicationDenied)
+	}
+	decide(pending, "CANCEL", "other", 1, ErrPublicationDenied)
+	decide(pending, "SUBMIT", "coordinator", 1, ErrRequirementConflict)
+	inputs[1].BaseMoved = true
+	decide(resume(&first, at, "CHANGED"), "APPROVE", "reviewer", 1, ErrRequirementConflict)
+	inputs[1].BaseMoved = false
+	inputs[2].Probe.ConnectionDigest = ContentDigest([]byte("rotated"))
+	decide(resume(&first, at, "CHANGED"), "APPROVE", "reviewer", 1, ErrRequirementConflict)
+	inputs[2].Probe.ConnectionDigest = inputs[0].Probe.ConnectionDigest
+	live[2].State = ""
+	failed := resume(&first, at, "BLOCKED")
+	decide(failed, "APPROVE", "reviewer", 1, ErrRequirementConflict)
+	returned := decide(failed, "RETURN", "reviewer", 1, nil)
+	live[2].State = "OPEN"
+	second := decide(resume(&returned, at, "RETURNED"), "SUBMIT", "editor", 2, nil)
+	if second.Entry != 3 || second.Basis != first.Basis {
+		t.Fatal("entry not distinct from evidence")
+	}
+	fresh := resume(&second, at, "WAITING_REVIEW")
+	decide(fresh, "APPROVE", "reviewer", 1, ErrRequirementConflict)
+	expired := resume(&second, second.ExpiresAt, "EXPIRED")
+	decide(expired, "APPROVE", "reviewer", 3, ErrRequirementConflict)
+	third := decide(expired, "SUBMIT", "editor", 3, nil)
+	passed := decide(resume(&third, third.SubmittedAt, "WAITING_REVIEW"), "APPROVE", "reviewer", 4, nil)
+	approved := resume(&passed, third.SubmittedAt, "APPROVED")
+	decide(approved, "APPROVE", "reviewer", 5, ErrRequirementConflict)
+	withdrawn := decide(approved, "CANCEL", "editor", 5, nil)
+	resume(&withdrawn, third.SubmittedAt, "CANCELLED")
+	inputs[0].Commit = strings.Repeat("c", 40)
+	partial := resume(&passed, third.SubmittedAt, "PARTIAL")
+	resume(nil, third.SubmittedAt, "PARTIAL")
+	decide(partial, "CANCEL", "editor", 5, ErrRequirementConflict)
+	if partial.Admission.CanSubmit || partial.Items[0].Commit != inputs[0].Commit {
+		t.Fatal("lost completed branch")
+	}
+	inputs[1].Commit, inputs[2].Commit = inputs[0].Commit, inputs[0].Commit
+	resume(&passed, third.SubmittedAt, "MERGED")
+	r.Version++
+	if approved.Resume(r, inputs, &passed) == nil {
+		t.Fatal("obsolete approval reused")
+	}
+}

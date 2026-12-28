@@ -1,33 +1,99 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronRight, GitMerge, GitPullRequest, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, DelayedSpinner, Dialog, Skeleton } from "@ui/xiak";
-import type { IntegrationReview, Requirement, requirementsClient } from "../repositories/requirements";
+import { Alert, Badge, Button, DelayedSpinner, Dialog, FormField, Input, Skeleton, UserReference } from "@ui/xiak";
+import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import { validText } from "../domain/requirement";
+import { admissionActions, type AdmissionAction, type IntegrationReview, type Requirement, type requirementsClient } from "../repositories/requirements";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
 type Props = {
-  item: Requirement; client: ReturnType<typeof requirementsClient>;
+  item: Requirement; client: ReturnType<typeof requirementsClient>; subjectId?: string; salesClosed: boolean;
   onExpired(): void; onDenied(): void; onClose(stale: boolean): void; onReload(): void;
 };
 
-export function IntegrationReviewDialog({ item, client, onExpired, onDenied, onClose, onReload }: Props) {
+export function IntegrationReviewDialog({ item, client, subjectId, salesClosed, onExpired, onDenied, onClose, onReload }: Props) {
   const t = useTranslations("Requirements.integration");
   const labels = useTranslations("Requirements");
   const [revision, refresh] = useState(0);
-  const read = useMemo(() => (signal: AbortSignal) => client.integration(item, signal), [client, item]);
+  const [action, choose] = useState<AdmissionAction>();
+  const [problem, fail] = useState<"changed" | "unknown">();
+  const [saved, acknowledge] = useState<NonNullable<IntegrationReview["admission"]>["last"]>();
+  const [busy, pending] = useState(false);
+  const request = useRef<AbortController>(undefined);
+  const key = useRef<{ intent: string; token: string }>(undefined);
+  useEffect(() => () => request.current?.abort(), []);
+  const read = useMemo(() => async (signal: AbortSignal) => {
+    const view = await client.integration(item, signal);
+    if (saved) {
+      const last = view.admission?.last;
+      if (!last || last.version !== saved.version || last.entry !== saved.entry || last.basisDigest !== saved.basisDigest ||
+          last.action !== saved.action || last.actor !== saved.actor || last.recordedAt !== saved.recordedAt ||
+          last.requestedBy !== saved.requestedBy || last.reason !== saved.reason) throw new Error("ADMISSION_CHANGED");
+    }
+    return view;
+  }, [client, item, saved]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
-  const stale = result?.error === "changed";
-  const report = result?.data;
+  const stale = result?.error === "changed" || problem === "changed";
+  const report = !problem ? result?.data : undefined;
+  const stage = report?.admission;
+  const last = stage?.last;
+  const active = stage && ["WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED"].includes(stage.status);
+  const shownTime = active ? last?.expiresAt : last?.recordedAt;
+  const awaitingReview = report?.status === "BLOCKED" && item.state === "REVIEWED" &&
+    report.items.every(row => row.status === "CHECKED" || row.status === "REVIEW_REQUIRED");
+  const available = !salesClosed && subjectId && stage ? admissionActions(item, stage, subjectId) : [];
+  async function submit(reason: string) {
+    if (!stage || !subjectId || !action || !available.includes(action) || request.current) return;
+    const intent = JSON.stringify([item.version, stage.last?.version, stage.basisDigest, action, reason]);
+    if (key.current?.intent !== intent) key.current = { intent, token: requestToken("console-") };
+    const controller = new AbortController();
+    request.current = controller;
+    pending(true);
+    const timer = setTimeout(() => {
+      controller.abort();
+      request.current = undefined;
+      pending(false);
+      choose(undefined);
+      fail("unknown");
+    }, 30000);
+    controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    try {
+      const receipt = await client.decideIntegration(item, stage, subjectId, action, reason, key.current.token, controller.signal);
+      if (controller.signal.aborted) return;
+      key.current = undefined;
+      acknowledge(receipt);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const code = error instanceof HttpProblem ? error.status : 0;
+      if (code === 401 || code === 403 || code === 404) {
+        onDenied();
+        if (code === 401) onExpired();
+      } else fail(code === 409 ? "changed" : "unknown");
+    } finally {
+      clearTimeout(timer);
+      if (!controller.signal.aborted) {
+        request.current = undefined;
+        pending(false);
+        choose(undefined);
+      }
+    }
+  }
   const merged = report?.items.filter((row) => row.status === "MERGED").length ?? 0;
-  return <Dialog open size="wide" title={t("title")} closeLabel={t("close")} onClose={() => onClose(stale)}
+  return <Dialog open busy={busy} size="wide" title={t("title")} closeLabel={t("close")} onClose={() => onClose(stale)}
     footer={<div className={styles.integrationTools}>
-      {!stale && <span>{t("readOnly")}</span>}
+      {!stale && <span>{t(stage && !salesClosed ? "boundary" : "readOnly")}</span>}
       {stale ? <Button data-action="reload-requirement" onClick={onReload}>{t("reload")}</Button> :
-        <Button data-action="refresh-integration" variant="secondary" aria-disabled={!result}
-          title={labels("refresh")} aria-label={labels("refresh")} onClick={() => { if (result) refresh(revision + 1); }}>
+        <Button data-action="refresh-integration" variant="secondary" aria-disabled={!result || busy || !!action}
+          title={labels("refresh")} aria-label={labels("refresh")} onClick={() => {
+            if (!result || busy || action) return;
+            acknowledge(undefined);
+            fail(undefined);
+            refresh(revision + 1);
+          }}>
           {result ? <RefreshCw aria-hidden /> : <DelayedSpinner fallback={<RefreshCw aria-hidden />} />}
           <span className={styles.refreshLabel}>{labels("refresh")}</span></Button>}
     </div>}>
@@ -47,15 +113,71 @@ export function IntegrationReviewDialog({ item, client, onExpired, onDenied, onC
       </> : report ? <>
         <div role="status" className={styles.summary} data-integration-status={report.status}>
           <Badge status={report.status === "MERGED" ? "success" : report.status === "BLOCKED" ? "warning" : "info"}>
-            {t(`overall.${report.status}`)}
+            {awaitingReview ? t("pendingReview") : t(`overall.${report.status}`)}
           </Badge>
           <strong>{t("count", { count: merged, total: report.items.length })}</strong>
           {report.status === "PARTIAL" && <span>{t("remaining", { count: report.items.length - merged })}</span>}
           {report.status === "BLOCKED" && item.state !== "REVIEWED" &&
             <span>{t("reviewNeeded", { state: labels(item.state) })}</span>}
         </div>
+        {stage && <section className={styles.admission} data-integration-admission={stage.status}>
+          <div className={styles.header}>
+            <div className={styles.summary} role="status">
+              <strong>{t("admission")}</strong>
+              <Badge status={stage.status === "APPROVED" || stage.status === "MERGED" ? "success" :
+                ["BLOCKED", "CHANGED", "EXPIRED"].includes(stage.status) ? "warning" : "info"}>
+                {t(`stage.${stage.status}`)}
+              </Badge>
+              <span>{item.release}</span>
+            </div>
+            {!!available.length && <div className={styles.row}>{available.map(a =>
+              <Button key={a} size="small" variant={a === "SUBMIT" || a === "APPROVE" ? "primary" : "secondary"}
+                data-admission-action={a} aria-haspopup="dialog" onClick={() => choose(a)}>{t(`action.${a}`)}</Button>)}</div>}
+          </div>
+          {last && shownTime && <div className={styles.summary} data-admission-entry={last.entry}>
+            <div className={styles.person}>
+              <span>{t("requestedBy")}</span>
+              <UserReference label={t("requestedBy")} userId={last.requestedBy}
+                username={item.actors?.find(person => person.id === last.requestedBy)?.username} />
+            </div>
+            {last.actor !== last.requestedBy && <div className={styles.person}>
+              <span>{labels("actor")}</span>
+              <UserReference label={labels("actor")} userId={last.actor}
+                username={item.actors?.find(person => person.id === last.actor)?.username} />
+            </div>}
+            <time dateTime={shownTime}>{t(active ? "expires" : "recorded")} {shownTime.slice(0, 19).replace("T", " ")} UTC</time>
+            <div className={styles.memo}>
+              {!active && <span>{t("history")} · </span>}{t(`receipt.${last.action}`)} · {last.reason}
+            </div>
+          </div>}
+          {action && <AdmissionPrompt item={item} action={action} busy={busy} close={() => choose(undefined)}
+            confirm={reason => void submit(reason)} />}
+        </section>}
         <div>{report.items.map((row) => <IntegrationRow key={row.pipelineId} row={row} />)}</div>
-      </> : <Alert status="warning">{stale ? t("changed") : labels(result.error!)}</Alert>}
+      </> : <Alert status="warning">{stale ? t("changed") : problem ? t("unknown") :
+        saved && result.error === "unavailable" ? t("readBack") : labels(result.error!)}</Alert>}
+    </div>
+  </Dialog>;
+}
+
+function AdmissionPrompt({ item, action, busy, close, confirm }: {
+  item: Requirement; action: AdmissionAction; busy: boolean; close(): void; confirm(reason: string): void;
+}) {
+  const labels = useTranslations("Requirements");
+  const t = useTranslations("Requirements.integration");
+  const [reason, edit] = useState("");
+  return <Dialog open title={t(`action.${action}`)} busy={busy} closeLabel={labels("cancel")} onClose={close}
+    footer={<><Button variant="secondary" disabled={busy} onClick={close}>{labels("cancel")}</Button>
+      <Button data-admission-confirm={action} disabled={busy || !validText("reason", reason)}
+        variant={action === "CANCEL" || action === "RETURN" ? "danger" : "primary"}
+        onClick={() => confirm(reason)}>{t(`action.${action}`)}</Button></>}>
+    <div className={styles.picker}>
+      <strong>{item.release} · {item.title} · v{item.version}</strong>
+      <p>{t(`confirm.${action}`)}</p>
+      <FormField label={labels("reason")} id="admission-reason" hint={labels("reasonHint")}>
+        <Input id="admission-reason" name="admission-reason" autoComplete="off" required disabled={busy} value={reason}
+          invalid={!!reason && !validText("reason", reason)} onChange={e => edit(e.currentTarget.value)} />
+      </FormField>
     </div>
   </Dialog>;
 }

@@ -26,7 +26,7 @@ func (v *handler) integration(w http.ResponseWriter, r *http.Request) {
 
 func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integration bool) {
 	id := r.PathValue("requirementId")
-	write := !integration && id != "" && r.Method == http.MethodPost
+	write := id != "" && r.Method == http.MethodPost
 	if write {
 		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
 			return
@@ -65,11 +65,12 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 			}
 		}
 	}
-	if integration && version == 0 {
+	if integration && !write && version == 0 {
 		invalid()
 		return
 	}
 	var command *domain.RequirementCommand
+	var decision domain.IntegrationCommand
 	var key string
 	if write {
 		key, ok = idempotencyKey(w, r)
@@ -80,17 +81,24 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		if !ok {
 			return
 		}
-		// SAVE and decisions are closed, disjoint commands. Reject even
-		// zero-valued fields from the other command (including null).
-		var body domain.RequirementCommand
-		var fields map[string]json.RawMessage
-		if devops.Decode(bytes.NewReader(raw), &body) != nil || body.Validate() != nil ||
-			json.Unmarshal(raw, &fields) != nil ||
-			(body.Action == "SAVE" && len(fields) != 9) || (body.Action != "SAVE" && len(fields) != 3) {
-			invalid()
-			return
+		if integration {
+			if devops.Decode(bytes.NewReader(raw), &decision) != nil || !decision.Valid() {
+				invalid()
+				return
+			}
+		} else {
+			// SAVE and decisions are closed, disjoint commands. Reject even
+			// zero-valued fields from the other command (including null).
+			var body domain.RequirementCommand
+			var fields map[string]json.RawMessage
+			if devops.Decode(bytes.NewReader(raw), &body) != nil || body.Validate() != nil ||
+				json.Unmarshal(raw, &fields) != nil ||
+				(body.Action == "SAVE" && len(fields) != 9) || (body.Action != "SAVE" && len(fields) != 3) {
+				invalid()
+				return
+			}
+			command = &body
 		}
-		command = &body
 	}
 	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
 	if !ok {
@@ -107,6 +115,8 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 	if id == "" {
 		filter := mainline.RequirementFilter{Release: q.Get("release"), Pipeline: devops.ResourceID(q.Get("pipelineId")), Run: devops.ResourceID(q.Get("runId")), After: q.Get("after")}
 		result, err = v.config.Mainline.Requirements(r.Context(), project, a, filter, check)
+	} else if integration && write {
+		result, err = v.config.Mainline.DecideIntegration(r.Context(), project, id, a, check, decision, key)
 	} else if integration {
 		result, err = v.config.Mainline.Integration(r.Context(), project, id, version, a, check)
 	} else {

@@ -34,6 +34,8 @@ type Timeline struct {
 
 type Transaction interface {
 	IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error)
+	IntegrationRecord(context.Context, domain.Requirement, string) (IntegrationRecord, error)
+	SaveIntegrationRecord(context.Context, IntegrationRecord) error
 	Requirement(context.Context, string, uint64, string) (RequirementRecord, error)
 	PlanPolicy(context.Context, devops.ResourceID, *uint64, string) (PlanPolicyRecord, error)
 	SavePlanPolicy(context.Context, PlanPolicyRecord) error

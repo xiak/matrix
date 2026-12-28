@@ -1904,6 +1904,108 @@ REVOKE ALL ON FUNCTION delivery.check_requirement_revision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER requirement_revision BEFORE INSERT ON delivery.requirement_revisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_requirement_revision();
 
+CREATE TABLE IF NOT EXISTS delivery.integration_decisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    requirement_id text COLLATE "C" NOT NULL,
+    requirement_version bigint NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('SUBMIT','APPROVE','RETURN','CANCEL')),
+    authority text NOT NULL,
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) BETWEEN 7 AND 70
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    evidence jsonb,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,requirement_id,requirement_version,version),
+    UNIQUE (tenant_id,project_id,requirement_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id,requirement_id,requirement_version)
+        REFERENCES delivery.requirement_revisions(tenant_id,project_id,requirement_id,version),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'requirementId'=requirement_id AND (document->>'requirementVersion')::bigint=requirement_version
+        AND (document->>'version')::bigint=version AND document->>'actor'=actor_id AND document->>'action'=action
+        AND document->>'basisDigest' ~ '^sha256:[a-f0-9]{64}$' AND document->>'definitionVersion'='1'
+        AND char_length(document->>'reason') BETWEEN 1 AND 240
+        AND (document->>'recordedAt')::timestamptz=recorded_at
+        AND (document->>'submittedAt')::timestamptz<=recorded_at AND (document->>'expiresAt')::timestamptz>recorded_at
+        AND (document->>'expiresAt')::timestamptz=(document->>'submittedAt')::timestamptz+interval '24 hours'
+        AND authority=CASE WHEN action IN ('SUBMIT','CANCEL') THEN 'devops.requirement.edit'
+                           ELSE 'devops.requirement.review' END) IS TRUE)
+);
+ALTER TABLE delivery.integration_decisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.integration_decisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_integration_decision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    req delivery.requirement_revisions%ROWTYPE;
+    prior delivery.integration_decisions%ROWTYPE;
+    item jsonb;
+    link jsonb;
+    n integer := 0;
+BEGIN
+    SELECT * INTO req FROM delivery.requirement_revisions
+        WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND requirement_id=NEW.requirement_id
+        ORDER BY version DESC LIMIT 1;
+    SELECT * INTO prior FROM delivery.integration_decisions
+        WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND requirement_id=NEW.requirement_id
+          AND requirement_version=NEW.requirement_version ORDER BY version DESC LIMIT 1;
+    IF NEW.recorded_at<>transaction_timestamp() OR req.version IS DISTINCT FROM NEW.requirement_version OR req.action<>'APPROVE'
+       OR req.document->>'release' IS DISTINCT FROM NEW.document->>'release'
+       OR NEW.version<>COALESCE(prior.version,0)+1
+       OR NEW.recorded_at<prior.recorded_at THEN
+        RAISE EXCEPTION 'integration stage changed' USING ERRCODE='40001';
+    END IF;
+    IF (SELECT count(DISTINCT id) FROM unnest(NEW.decision_ids) auth(id))<>cardinality(NEW.decision_ids) THEN
+        RAISE EXCEPTION 'reused integration authority' USING ERRCODE='42501';
+    END IF;
+    IF NEW.action='SUBMIT' THEN
+        IF (prior.action IN ('SUBMIT','APPROVE') AND NEW.recorded_at<(prior.document->>'expiresAt')::timestamptz)
+           OR NEW.actor_id IS DISTINCT FROM NEW.document->>'requestedBy'
+           OR NEW.recorded_at IS DISTINCT FROM (NEW.document->>'submittedAt')::timestamptz
+           OR NEW.version IS DISTINCT FROM (NEW.document->>'entry')::bigint THEN
+            RAISE EXCEPTION 'invalid integration entry' USING ERRCODE='42501';
+        END IF;
+    ELSIF prior.version IS NULL OR NEW.document - ARRAY['version','actor','action','reason','recordedAt'] IS DISTINCT FROM
+               prior.document - ARRAY['version','actor','action','reason','recordedAt']
+        OR (NEW.action='CANCEL' AND (prior.action NOT IN ('SUBMIT','APPROVE') OR NEW.actor_id<>prior.document->>'requestedBy'))
+        OR (NEW.action<>'CANCEL' AND (prior.action<>'SUBMIT' OR NEW.actor_id IN (prior.actor_id,req.document->>'owner'))) THEN
+        RAISE EXCEPTION 'invalid integration decision' USING ERRCODE='42501';
+    END IF;
+    IF NEW.action IN ('SUBMIT','APPROVE') THEN
+        IF (jsonb_array_length(NEW.evidence) BETWEEN 1 AND 8 AND
+            jsonb_array_length(NEW.evidence)=jsonb_array_length(req.document->'changes')) IS NOT TRUE THEN
+            RAISE EXCEPTION 'missing integration evidence' USING ERRCODE='42501';
+        END IF;
+        FOR item IN SELECT value FROM jsonb_array_elements(NEW.evidence) LOOP
+            link:=req.document->'changes'->n;
+            IF (item @> link AND item->>'checkState'='SUCCEEDED' AND item->'mergeable'='true'::jsonb
+                AND item->>'currentHead'=item->>'headCommit' AND item->>'currentBase'=item->>'baseCommit'
+                AND (item->>'status'='CHECKED' OR NEW.action='SUBMIT' AND item->>'status'='REVIEW_REQUIRED')) IS NOT TRUE
+                OR NOT EXISTS (SELECT FROM delivery.pipeline_runs r WHERE r.tenant_id=NEW.tenant_id
+                    AND r.project_id=NEW.project_id AND r.id=link->>'runId' AND r.pipeline_id=link->>'pipelineId'
+                    AND r.input_digest=link->>'inputDigest' AND r.repository_binding_id=item->>'repositoryBindingId'
+                    AND r.document#>>'{input,change,number}'=item->>'changeNumber'
+                    AND r.document#>>'{input,change,headCommit}'=item->>'headCommit'
+                    AND r.document#>>'{input,change,trustedBaseCommit}'=item->>'baseCommit'
+                    AND r.state='SUCCEEDED' AND r.replay_of_run_id IS NULL) THEN
+                RAISE EXCEPTION 'invalid integration evidence' USING ERRCODE='42501';
+            END IF;
+            n:=n+1;
+        END LOOP;
+    ELSIF NEW.evidence IS NOT NULL AND NEW.evidence<>'null'::jsonb THEN
+        RAISE EXCEPTION 'unexpected integration evidence' USING ERRCODE='42501';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_integration_decision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER integration_decision BEFORE INSERT ON delivery.integration_decisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_integration_decision();
+
 CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -2272,7 +2374,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -9721,6 +9823,7 @@ GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,de
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.integration_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
 GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;

@@ -2841,6 +2841,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 	})
 	t.Run("tenant rotation, durable graph reservations and authenticated join", func(t *testing.T) {
+		var r devopsv1.PipelineRun
 		seedSequential := func() devopsv1.PipelineRun {
 			t.Helper()
 			// Keep periodic health checks from earlier subtests out of the
@@ -2863,11 +2864,141 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if err != nil || ready.Scope.TenantID != "tenant-two" || ready.Status.State != devopsv1.PipelineRunVerifying {
 				t.Fatal("second tenant did not enter verification", err)
 			}
+			r = ready
 			return ready
 		}
 		assertDurableVerification(t, ctx, admin, repository, buildRepository, checkRepository, secondaryPipelineID, seedSequential)
+		t.Run("integration stage recovery and concurrent decision", func(t *testing.T) {
+			projectID := r.ProjectID
+			editor := authForTenant(r.Scope.TenantID, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+			reviewer := editor
+			reviewer.Subject.ID = "reviewer"
+			draft := save(0)
+			draft.Changes = []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}}
+			const id = "freight-admission"
+			if _, e := ledger.Requirement(ctx, "", projectID, id, 0, editor, &draft, "create", permit(editor)); e != nil {
+				t.Fatal(e)
+			}
+			cmd := act("APPROVE", 1)
+			approved, e := ledger.Requirement(ctx, "", projectID, id, 0, reviewer, &cmd, "review", permit(reviewer))
+			if e != nil {
+				t.Fatal(e)
+			}
+			// Only the provider observation is controlled. Both reads and
+			// writes go through the regular tenant role and project ledger.
+			probe := integrationProbe{Head: r.Input.Change.HeadCommit, Base: r.Input.Change.TrustedBaseCommit,
+				State: "OPEN", Mergeable: new(true), ReviewsSatisfied: true}
+			fresh := func(who port.Authorization) mainline.ProjectAuthorization {
+				serial := 0
+				return func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					d, e := permit(who)(action, kind, id)
+					serial++
+					d.DecisionID = fmt.Sprintf("admission-%d", serial)
+					return d, e
+				}
+			}
+			initial := mainline.Ledger{Store: repository, IntegrationReader: probe}
+			checked, e := initial.Integration(ctx, projectID, id, approved.Version, editor, fresh(editor))
+			if e != nil || checked.Admission == nil || !checked.Admission.CanSubmit {
+				t.Fatal("not eligible", checked, e)
+			}
+			apply := domain.IntegrationCommand{Action: "SUBMIT", RequirementVersion: approved.Version, Expected: new(uint64),
+				Basis: checked.Admission.Basis, Reason: "freight reviewed"}
+			pending, e := initial.DecideIntegration(ctx, projectID, id, editor, fresh(editor), apply, "apply")
+			if e != nil || pending.Version != 1 {
+				t.Fatal("submit integration application", e)
+			}
+			reopened, e := devopspostgres.NewControlPlaneRepository(pool)
+			if e != nil {
+				t.Fatal(e)
+			}
+			restored := mainline.Ledger{Store: reopened, IntegrationReader: probe}
+			current := func() domain.IntegrationStage {
+				v, e := restored.Integration(ctx, projectID, id, approved.Version, reviewer, fresh(reviewer))
+				if e != nil || v.Admission == nil || v.Admission.Last == nil {
+					t.Fatal("lost durable application", e)
+				}
+				return *v.Admission
+			}
+			if v := current(); *v.Last != pending || v.Status != "WAITING_REVIEW" {
+				t.Fatal("application not restored", v)
+			}
+			probe.Base = strings.Repeat("f", 40)
+			restored.IntegrationReader = probe
+			if v := current(); *v.Last != pending || v.Status != "CHANGED" || v.CanSubmit {
+				t.Fatal("prior evidence reused", v)
+			}
+			do := func(a port.Authorization, action, key string) (domain.IntegrationDecision, error) {
+				cmd := domain.IntegrationCommand{Action: action, RequirementVersion: approved.Version, Expected: &pending.Version, Basis: pending.Basis, Reason: "source unavailable"}
+				return restored.DecideIntegration(ctx, projectID, id, a, fresh(a), cmd, key)
+			}
+			if _, e := do(reviewer, "APPROVE", "stale"); !errors.Is(e, domain.ErrRequirementConflict) {
+				t.Fatal("accepted obsolete application", e)
+			}
+			if _, e := do(editor, "RETURN", "self"); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("self review", e)
+			}
+			restored.IntegrationReader = nil
+			results := make(chan error, 2)
+			go func() { _, e := do(reviewer, "RETURN", "return"); results <- e }()
+			go func() { _, e := do(editor, "CANCEL", "cancel"); results <- e }()
+			first, second := <-results, <-results
+			if first == nil {
+				first, second = second, first
+			}
+			if second != nil || (!errors.Is(first, mainline.ErrStale) && !errors.Is(first, domain.ErrRequirementConflict)) {
+				t.Fatalf("racing decisions: %v / %v", first, second)
+			}
+			saved := current()
+			who, key := reviewer, "return"
+			if saved.Status == "CANCELLED" {
+				who, key = editor, "cancel"
+			} else if saved.Status != "RETURNED" {
+				t.Fatal("lost decision", saved)
+			}
+			if d, e := do(who, saved.Last.Action, key); e != nil || d != *saved.Last || d.Version != 2 || d.Entry != 1 {
+				t.Fatal("lost idempotency after reconnect", d, e)
+			}
+			if _, e := do(who, "SUBMIT", key); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("key accepted new intent", e)
+			}
+			probe.Base = r.Input.Change.TrustedBaseCommit
+			restored.IntegrationReader = probe
+			apply.Expected = &saved.Last.Version
+			pending, e = restored.DecideIntegration(ctx, projectID, id, editor, fresh(editor), apply, "apply-again")
+			if e != nil || pending.Version != 3 || pending.Entry != 3 {
+				t.Fatal("reapply", pending, e)
+			}
+			if receipt, e := do(reviewer, "APPROVE", "approve"); e != nil || receipt.Version != 4 || receipt.Entry != 3 || current().Status != "APPROVED" {
+				t.Fatal("approve", e)
+			}
+			if replay, e := do(reviewer, "APPROVE", "approve"); e != nil || replay != *current().Last {
+				t.Fatal("replay", e)
+			}
+			foreign := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+			if e := reopened.WithinMainline(ctx, foreign, func(tx mainline.Transaction, _ time.Time) error {
+				other := approved.Requirement
+				other.Scope.TenantID = foreign.TenantID
+				record, e := tx.IntegrationRecord(ctx, other, "")
+				if record.Decision.Version != 0 {
+					return errors.New("foreign decision")
+				}
+				return e
+			}); e != nil {
+				t.Fatal(e)
+			}
+			for _, stmt := range []string{`DELETE FROM delivery.integration_decisions`, `UPDATE delivery.integration_decisions SET actor_id='nobody'`} {
+				assertDenied(t, func() error { _, e := pool.Exec(ctx, stmt); return e })
+			}
+		})
 	})
 
+}
+
+type integrationProbe domain.MergeObservation
+
+func (o integrationProbe) ObserveMerge(context.Context, domain.MergeProbe) (domain.MergeObservation, error) {
+	return domain.MergeObservation(o), nil
 }
 
 func graphFixtureExec(t *testing.T, ctx context.Context, admin *pgx.Conn, query string, args ...any) {

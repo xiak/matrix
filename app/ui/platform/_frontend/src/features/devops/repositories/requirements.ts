@@ -22,9 +22,20 @@ type IntegrationItem = ChangeReference & Pick<ProjectChange, "repositoryBindingI
   baseCommit: string; status: typeof integrationStates[number];
   currentHead?: string; currentBase?: string; mergeable?: boolean; mergeCommit?: string;
 };
+export type AdmissionAction = "SUBMIT" | "APPROVE" | "RETURN" | "CANCEL";
+type AdmissionReceipt = ProjectScope & {
+  requirementId: string; requirementVersion: number; release: string; definitionVersion: 1;
+  version: number; entry: number; basisDigest: string; requestedBy: string; submittedAt: string; expiresAt: string;
+  actor: string; action: AdmissionAction; reason: string; recordedAt: string;
+};
+type Admission = {
+  status: "READY" | "BLOCKED" | "WAITING_EXTERNAL" | "WAITING_REVIEW" | "APPROVED" | "RETURNED" |
+    "CANCELLED" | "EXPIRED" | "CHANGED" | "PARTIAL" | "MERGED";
+  basisDigest: string; canSubmit: boolean; last?: AdmissionReceipt;
+};
 export type IntegrationReview = ProjectScope & {
   requirementId: string; version: number; observedAt: string;
-  status: "BLOCKED" | "CHECKED" | "PARTIAL" | "MERGED"; items: IntegrationItem[];
+  status: "BLOCKED" | "CHECKED" | "PARTIAL" | "MERGED"; items: IntegrationItem[]; admission?: Admission;
 };
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
@@ -63,8 +74,79 @@ function checkIntegrationItem(row: IntegrationItem, ref: ChangeReference) {
     if (row.checkState !== "SUCCEEDED" || !remoteCommit(row.mergeCommit) || live) reject();
   } else if (row.mergeCommit !== undefined) reject();
   // A signed push can invalidate a check even after the branch returns to its old commit.
-  if (row.status === "CHECKED" && (row.checkState !== "SUCCEEDED" || row.currentHead !== row.headCommit ||
+  if ((row.status === "CHECKED" || row.status === "REVIEW_REQUIRED") && (row.checkState !== "SUCCEEDED" || row.currentHead !== row.headCommit ||
       row.currentBase !== row.baseCommit || row.mergeable !== true)) reject();
+}
+
+const digest = (s: string) => typeof s === "string" && /^sha256:[a-f0-9]{64}$/.test(s);
+// Compare the fractional UTC part too. A PostgreSQL timestamp can differ
+// from the deadline by less than the millisecond retained by Date.parse.
+function instant(value: string) {
+  const fraction = value.slice(19, -1).replace(/^\./, "");
+  if (fraction.length > 9) reject();
+  return value.slice(0, 19) + fraction.padEnd(9, "0");
+}
+function checkReceipt(item: Requirement, d: AdmissionReceipt) {
+  if (d?.scope?.tenantId !== item.scope.tenantId || d.projectId !== item.projectId || d.requirementId !== item.id ||
+      d.requirementVersion !== item.version || d.release !== item.release || d.definitionVersion !== 1 ||
+      !positive(d.version) || !positive(d.entry) || !principal(d.actor) || !principal(d.requestedBy) ||
+      !digest(d.basisDigest) || !validText("reason", d.reason) || !isUTCInstant(d.recordedAt) ||
+      !isUTCInstant(d.submittedAt) || !isUTCInstant(d.expiresAt) ||
+      Date.parse(d.expiresAt) - Date.parse(d.submittedAt) !== 86400000 ||
+      instant(d.expiresAt).slice(19) !== instant(d.submittedAt).slice(19) ||
+      instant(d.recordedAt) < instant(d.submittedAt) || instant(d.recordedAt) >= instant(d.expiresAt)) reject();
+  const self = d.actor === d.requestedBy;
+  switch (d.action) {
+    case "SUBMIT":
+      if (!self || d.version !== d.entry || d.recordedAt !== d.submittedAt) reject();
+      break;
+    case "APPROVE": case "RETURN":
+      if (self || d.actor === item.owner || d.version !== d.entry + 1) reject();
+      break;
+    case "CANCEL":
+      if (!self || ![1, 2].includes(d.version - d.entry)) reject();
+      break;
+    default: reject();
+  }
+}
+
+// Check the admission against the same observation, never the browser clock.
+function checkAdmission(item: Requirement, report: IntegrationReview) {
+  const stage = report.admission;
+  if (item.state !== "REVIEWED") {
+    if (stage !== undefined) reject();
+    return;
+  }
+  if (!stage || !digest(stage.basisDigest)) reject();
+  const { last } = stage;
+  if (last !== undefined) {
+    checkReceipt(item, last);
+    if (instant(last.recordedAt) > instant(report.observedAt)) reject();
+  }
+  const eligible = report.items.every(row => row.status === "CHECKED" || row.status === "REVIEW_REQUIRED");
+  let expected: Admission["status"];
+  if (report.status === "MERGED" || report.status === "PARTIAL") expected = report.status;
+  else if (!last) expected = eligible ? "READY" : "BLOCKED";
+  else if (last.action === "CANCEL") expected = "CANCELLED";
+  else if (last.action === "RETURN") expected = "RETURNED";
+  else if (instant(report.observedAt) >= instant(last.expiresAt)) expected = "EXPIRED";
+  else if (last.basisDigest !== stage.basisDigest ||
+    report.items.some(row => ["HEAD_CHANGED", "BASE_CHANGED", "CONFIG_CHANGED", "CLOSED"].includes(row.status))) expected = "CHANGED";
+  else if (!eligible) expected = "BLOCKED";
+  else if (report.status !== "CHECKED") expected = "WAITING_EXTERNAL";
+  else expected = last.action === "SUBMIT" ? "WAITING_REVIEW" : "APPROVED";
+  if (stage.status !== expected ||
+      stage.canSubmit !== (eligible && ["READY", "CANCELLED", "RETURNED", "EXPIRED"].includes(expected))) reject();
+}
+
+export function admissionActions(item: Requirement, stage: Admission, actor: string): AdmissionAction[] {
+  if (!principal(actor)) return [];
+  if (stage.canSubmit) return ["SUBMIT"];
+  const { last, status } = stage;
+  if (!last || ["EXPIRED", "PARTIAL", "MERGED"].includes(status)) return [];
+  if (last.requestedBy === actor && (last.action === "SUBMIT" || last.action === "APPROVE")) return ["CANCEL"];
+  if (actor === item.owner || last.action !== "SUBMIT") return [];
+  return status === "WAITING_REVIEW" ? ["APPROVE", "RETURN"] : ["RETURN"];
 }
 
 export function requirementsClient(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
@@ -145,6 +227,27 @@ export function requirementsClient(tenant: string, project: string, credential: 
       const expected = merged === body.items.length ? "MERGED" : merged ? "PARTIAL" :
         item.state === "REVIEWED" && body.items.every((row) => row.status === "CHECKED") ? "CHECKED" : "BLOCKED";
       if (body.status !== expected) reject();
+      checkAdmission(item, body);
+      return body;
+    },
+    async decideIntegration(item: Requirement, stage: Admission, actor: string, action: AdmissionAction,
+      reason: string, key: string, signal: AbortSignal) {
+      checkProject();
+      detail(item, item.id);
+      if (!key || !item.changes.length || item.state !== "REVIEWED" || !validText("reason", reason) ||
+          !admissionActions(item, stage, actor).includes(action)) reject();
+      const { last } = stage;
+      const expectedVersion = last?.version ?? 0;
+      const basisDigest = action === "SUBMIT" ? stage.basisDigest : last?.basisDigest;
+      const { body, status } = await requestJSONResponse<AdmissionReceipt>(root + "/" + item.id + "/integration", {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ action, expectedVersion, basisDigest, requirementVersion: item.version, reason })
+      });
+      checkReceipt(item, body);
+      if (status !== 200 || body.version !== expectedVersion + 1 || body.actor !== actor || body.action !== action ||
+          body.reason !== reason || body.basisDigest !== basisDigest ||
+          (action !== "SUBMIT" && (!last || body.entry !== last.entry || body.requestedBy !== last.requestedBy ||
+            body.submittedAt !== last.submittedAt || body.expiresAt !== last.expiresAt))) reject();
       return body;
     },
     async submit(id: string, command: RequirementCommand, key: string, signal: AbortSignal) {
