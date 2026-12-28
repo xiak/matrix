@@ -5,6 +5,7 @@ matrix_go_library(
     name = "mainline",
     srcs = [
         "changes.go",
+        "check_metrics.go",
         "executor.go",
         "fleet.go",
         "integration.go",

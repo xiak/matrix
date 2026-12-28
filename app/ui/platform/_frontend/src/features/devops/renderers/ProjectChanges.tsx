@@ -2,9 +2,10 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
+import { ChartNoAxesCombined, GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
 import { Alert, Button, ContentPage, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
 import { SupplyChainDialog } from "./SupplyChain";
+import { CheckMetricsDialog } from "./CheckMetrics";
 import { ChangeTimingDialog } from "./ChangeTiming";
 import { useProjectRead } from "./useProjectRead";
 import {
@@ -31,12 +32,14 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const { q, pipelineId, status } = filters;
   const after = cursors.at(-1);
   const [revision, reload] = useState(0);
+  const [metrics, setMetrics] = useState(false);
   const [cursorReset, setCursorReset] = useState(false);
   const client = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
   const request = useMemo(() => (signal: AbortSignal) =>
     client.changes(project, { q, pipelineId, status }, after, signal),
   [client, project, q, pipelineId, status, after]);
   const result = useProjectRead<ChangePage>(request, onExpired, ({ data, error }) => {
+    if (error) setMetrics(false);
     if (error === "changed" && after) {
       setCursorReset(true);
       visit({ ...location, cursors: [] });
@@ -94,8 +97,12 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
         onChange={(e) => visit(projectChanges(e.currentTarget.value), true)}>
         {directory.projects.map((p) => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
       </NativeSelect>
-      <Button iconOnly data-action="refresh-changes" variant="ghost" onClick={refresh} disabled={!result || invalid}
-        aria-label={labels("refresh")} title={labels("refresh")}><RefreshCw aria-hidden /></Button>
+      <div className={styles.projectActions}>
+        <Button variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
+          title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>
+        <Button iconOnly data-action="refresh-changes" variant="ghost" onClick={refresh} disabled={!result || invalid}
+          aria-label={labels("refresh")} title={labels("refresh")}><RefreshCw aria-hidden /></Button>
+      </div>
     </div>
     <div className={styles.board}>
       <div className={styles.filters}>
@@ -153,6 +160,9 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
         </div>}
     </div>
+    {metrics && <CheckMetricsDialog key={project + "/" + pipelineId} project={project} tenant={tenant}
+      pipelineId={pipelineId} routes={routes} credential={credential} anchor={rows[0]?.startedAt}
+      close={() => setMetrics(false)} onExpired={onExpired} />}
   </section>;
 }
 

@@ -1645,6 +1645,57 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			seen[row.RunID] = true
 			previous = row
 		}
+		t.Run("recompute authorized checks across pages", func(t *testing.T) {
+			window := domain.CheckWindow{From: previous.StartedAt.Truncate(time.Second), Until: first.Items[0].StartedAt.Truncate(time.Second).Add(time.Second)}
+			var excluded devopsv1.ResourceID
+			read := func(w domain.CheckWindow) domain.CheckMetrics {
+				t.Helper()
+				view, e := ledger.CheckMetrics(ctx, projectID, project, collection, w, func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					if id == hide || id == excluded {
+						return port.Authorization{}, port.ErrPermissionDenied
+					}
+					return auth(action, kind, id), nil
+				})
+				if e != nil || view.Status != "READY" || view.Digest == "" || view.Summary == nil || view.ProjectID != projectID || view.Scope != first.Scope || view.Window != w {
+					t.Fatalf("metrics read failed: %v %s", e, view.Status)
+				}
+				return view
+			}
+			start := time.Now()
+			full := read(window)
+			if len(full.Items) != 32 || full.Digest != read(window).Digest || full.Summary.Open < 30 {
+				t.Fatalf("all authorized checks: %d %+v", len(full.Items), full.Summary)
+			}
+			for _, item := range full.Items {
+				if !seen[item.RunID] {
+					t.Fatal("unknown admission")
+				}
+			}
+			t.Logf("recomputed 32 authorized checks twice in %s (database, excluding IAM transport)", time.Since(start))
+			hide = first.Items[0].PipelineID
+			part := read(window)
+			if len(part.Items) != 16 || part.Digest == full.Digest {
+				t.Fatal("pipeline grants")
+			}
+			excluded = part.Items[0].RunID
+			part = read(window)
+			if len(part.Items) != 15 || part.Items[0].RunID == excluded {
+				t.Fatal("run grant")
+			}
+			window.PipelineID = hide
+			if denied := read(window); len(denied.Items) != 0 || denied.Summary.Elapsed.Samples != 0 || denied.Summary.Elapsed.P50 != nil {
+				t.Fatal("denied data in report")
+			}
+			hide, excluded = "", ""
+			if len(read(window).Items) != 16 {
+				t.Fatal("pipeline filter")
+			}
+			window.Until = window.From
+			window.From = window.Until.Add(-time.Second)
+			if len(read(window).Items) != 0 {
+				t.Fatal("end must be exclusive")
+			}
+		})
 		hide = first.Items[19].PipelineID
 		if page, e := lookup(next); !errors.Is(e, mainline.ErrStale) || len(page.Items) > 0 {
 			t.Fatalf("cursor survived revoked pipeline: %v", e)
@@ -2382,6 +2433,23 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 		t.Logf("check timing: three reclaimed commands, single read %v excluding IAM", time.Since(during))
+		projectAuth := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		pipelineList := auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, "collection")
+		pipelineList.List = true
+		window := domain.CheckWindow{From: r.CreatedAt.Truncate(time.Second), Until: r.CreatedAt.Truncate(time.Second).Add(time.Second), PipelineID: r.PipelineID}
+		reader := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if kind == iamv1.ResourcePipelineRun && id != r.ID {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return auth(action, kind, id), nil
+		}
+		report, e := ledger.CheckMetrics(ctx, projectID, projectAuth, pipelineList, window, reader)
+		if e != nil || len(report.Items) != 1 || report.Items[0].RunID != r.ID || report.Summary == nil || report.Summary.Partial != 1 ||
+			report.Summary.Reclaimed != 3 || report.Summary.Attempts != 3 || report.Summary.Retried != 0 ||
+			report.Summary.Elapsed.Samples != 1 || *report.Summary.Elapsed.P95 != *measured.ElapsedUs ||
+			report.Summary.Tasks.Samples != 0 || report.Summary.Tasks.P50 != nil {
+			t.Fatalf("report lost the original receipt or estimated missing spans: %+v %v", report.Summary, e)
+		}
 		assertTimingIsolation(t, ctx, ledger, r)
 		key := map[devopsv1.ResourceID]ed25519.PrivateKey{pipelineID: primaryKey, secondaryPipelineID: secondaryKey}[r.PipelineID]
 		if len(key) == 0 {

@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
@@ -88,4 +90,55 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDelivery(w, r, page, e)
+}
+
+func (v *handler) checkMetrics(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	window, ok := checkWindow(r.URL.RawQuery)
+	if !ok {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid check window", "supply UTC from and until with whole seconds, at most 31 days apart, and an optional pipelineId", false)
+		return
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	collection, ok := v.authorizeResource(w, r, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	result, err := v.config.Mainline.CheckMetrics(r.Context(), project, a, collection, window, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, collection, action, kind, id)
+	})
+	if errors.Is(err, port.ErrUnauthenticated) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	writeDelivery(w, r, result, err)
+}
+
+func checkWindow(raw string) (domain.CheckWindow, bool) {
+	q, err := url.ParseQuery(raw)
+	if err != nil || strings.Count(raw, "&")+1 != len(q) {
+		return domain.CheckWindow{}, false
+	}
+	for k, v := range q {
+		if len(v) != 1 || v[0] == "" || (k != "from" && k != "until" && k != "pipelineId") {
+			return domain.CheckWindow{}, false
+		}
+	}
+	from, e1 := time.Parse(time.RFC3339, q.Get("from"))
+	until, e2 := time.Parse(time.RFC3339, q.Get("until"))
+	w := domain.CheckWindow{From: from, Until: until, PipelineID: devops.ResourceID(q.Get("pipelineId"))}
+	return w, e1 == nil && e2 == nil && from.UTC().Format(time.RFC3339) == q.Get("from") && until.UTC().Format(time.RFC3339) == q.Get("until") && w.Valid()
 }

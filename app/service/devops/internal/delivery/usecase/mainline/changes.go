@@ -110,12 +110,15 @@ func (q ChangeFilter) cursor(a port.Authorization, row ProjectChange) string {
 	return string(row.RunID) + "." + strings.TrimPrefix(domain.ContentDigest([]byte(binding)), "sha256:")
 }
 
+func canListChanges(project devops.ResourceID, a, collection port.Authorization) bool {
+	return port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) == nil &&
+		collection.List && collection.Resource == (iam.ResourceReference{Kind: iam.ResourcePipeline, ID: "collection"}) &&
+		collection.Action == iam.ActionDevOpsPipelineRead && port.ValidateAuthorization(collection) == nil && sameReader(a, collection)
+}
+
 func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, collection port.Authorization, q ChangeFilter,
 	authorize func(devops.ResourceID) (port.Authorization, error)) (ChangePage, error) {
-	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil ||
-		!collection.List || collection.Resource != (iam.ResourceReference{Kind: iam.ResourcePipeline, ID: "collection"}) ||
-		collection.Action != iam.ActionDevOpsPipelineRead || port.ValidateAuthorization(collection) != nil ||
-		!sameReader(a, collection) || !q.Valid() || authorize == nil {
+	if !canListChanges(project, a, collection) || !q.Valid() || authorize == nil {
 		return ChangePage{}, domain.ErrPublicationDenied
 	}
 	page := ChangePage{Scope: devops.ResourceScope{TenantID: a.TenantID}, ProjectID: project, Items: []ProjectChange{}}

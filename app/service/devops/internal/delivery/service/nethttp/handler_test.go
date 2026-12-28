@@ -1092,6 +1092,118 @@ func (workspaceRows) FlowEvidence(context.Context, []devopsv1.ResourceID, []devo
 	return nil, nil
 }
 
+type checkDirectory struct {
+	mainline.Transaction
+	keys       []mainline.CheckKey
+	inSnapshot bool
+	changed    bool
+	reads      int
+}
+
+func (d *checkDirectory) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	d.inSnapshot = true
+	defer func() { d.inSnapshot = false }()
+	return fn(d, time.Now().UTC())
+}
+func (d *checkDirectory) CheckIndex(_ context.Context, _ domain.CheckWindow, after mainline.CheckKey, n int) ([]mainline.CheckKey, error) {
+	d.reads++
+	if d.changed && d.reads > 1 {
+		return nil, nil
+	}
+	var result []mainline.CheckKey
+	for _, k := range d.keys {
+		if after.RunID != "" && k.RunID >= after.RunID {
+			continue
+		}
+		result = append(result, k)
+		if len(result) == n {
+			break
+		}
+	}
+	return result, nil
+}
+
+type checkReader struct {
+	workspaceIAM
+	d        *checkDirectory
+	runError error
+}
+
+func (a *checkReader) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	if a.d.inSnapshot {
+		return port.Authorization{}, port.ErrAuthorizationUnavailable
+	}
+	if r.Action == iamv1.ActionDevOpsRunRead && a.runError != nil {
+		return port.Authorization{}, a.runError
+	}
+	return a.workspaceIAM.Authorize(ctx, r)
+}
+
+func TestCheckMetricsHTTPFiltersBeforeTheLimitAndDiscardsStaleReads(t *testing.T) {
+	d := &checkDirectory{}
+	a := &checkReader{d: d}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: d},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "/v1/projects/shop/check-metrics"
+	const q = "?from=2026-01-01T00:00:00Z&until=2026-02-01T00:00:00Z"
+	get := func(query string, status int) domain.CheckMetrics {
+		t.Helper()
+		d.reads = 0
+		req := httptest.NewRequest("GET", base+query, nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var result domain.CheckMetrics
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "pipeline-run-") ||
+			status == 200 && json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("check metrics %d: %s", w.Code, w.Body)
+		}
+		return result
+	}
+	for _, query := range []string{"", q + "&pipelineId=", q + "&from=x", q + "&q=foo", q + "&tenantId=x", q + "&&pipelineId=x", q + "&pipelineId=x/y", strings.Replace(q, "02-01", "02-02", 1), strings.Replace(q, "01-01", "02-01", 1), strings.Replace(q, "Z", ".0Z", 1), strings.Replace(q, "Z", "%2B00:00", 1)} {
+		get(query, 400)
+	}
+	if a.calls != 0 {
+		t.Fatal("invalid window reached IAM")
+	}
+	a.denyAt = 2
+	get(q, 403)
+	r := get(q+"&pipelineId=visible", 200)
+	if r.Status != "READY" || r.Items == nil || len(r.Items) != 0 || r.Summary == nil || r.Window.PipelineID != "visible" || r.ProjectID != "shop" || r.Digest == "" {
+		t.Fatal("empty report", r)
+	}
+	empty := get(q, 200)
+	for i := 129; i >= 1; i-- {
+		pipe := devopsv1.ResourceID("visible")
+		if i > 65 {
+			pipe = "hidden"
+		}
+		hex := strconv.FormatInt(int64(i), 16)
+		d.keys = append(d.keys, mainline.CheckKey{PipelineID: pipe, RunID: devopsv1.ResourceID("pipeline-run-" + strings.Repeat("0", 48-len(hex)) + hex), StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	}
+	r = get(q, 200)
+	if r.Status != "LIMIT" || r.Summary != nil || r.Digest != "" || r.Items == nil || len(r.Items) != 0 || d.reads != 3 {
+		t.Fatal("limit counted invisible runs or emitted partial data")
+	}
+	a.runError = port.ErrAuthorizationUnavailable
+	get(q, 503)
+	a.runError = port.ErrUnauthenticated
+	get(q, 401)
+	a.runError = port.ErrPermissionDenied
+	r = get(q, 200)
+	if r.Status != "READY" || len(r.Items) != 0 || r.Summary == nil || r.Summary.Open != 0 || r.Digest != empty.Digest {
+		t.Fatal("denied run disclosed")
+	}
+	d.keys = d.keys[len(d.keys)-1:]
+	d.changed = true
+	get(q, 409)
+}
+
 func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	a := &workspaceIAM{}
 	h, err := NewHandler(a, newFakeWorkflow(t), Config{

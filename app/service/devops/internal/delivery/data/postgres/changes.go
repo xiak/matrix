@@ -57,6 +57,57 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 	return out, rows.Err()
 }
 
+func (t mainlineTx) CheckIndex(ctx context.Context, window domain.CheckWindow, after mainline.CheckKey, limit int) ([]mainline.CheckKey, error) {
+	sql := `SELECT pipeline_id,id,created_at FROM delivery.pipeline_runs
+		WHERE tenant_id=$1 AND project_id=$2 AND created_at >= $3 AND created_at < $4
+		AND ($5='' OR pipeline_id=$5)`
+	args := []any{t.auth.TenantID, t.auth.Resource.ID, window.From, window.Until, window.PipelineID, limit}
+	if after.RunID != "" {
+		sql += " AND (created_at,id)<($7,$8)"
+		args = append(args, after.StartedAt, after.RunID)
+	}
+	rows, err := t.tx.Query(ctx, sql+" ORDER BY created_at DESC,id DESC LIMIT $6", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []mainline.CheckKey
+	for rows.Next() {
+		var k mainline.CheckKey
+		if err := rows.Scan(&k.PipelineID, &k.RunID, &k.StartedAt); err != nil {
+			return nil, err
+		}
+		k.StartedAt = k.StartedAt.UTC()
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (t mainlineTx) CheckEvidence(ctx context.Context, ids []devops.ResourceID) ([]mainline.CheckRecord, error) {
+	rows, err := t.tx.Query(ctx, `SELECT e.run_document,e.task_windows
+		FROM delivery.pipeline_runs r
+		CROSS JOIN LATERAL delivery.read_check_windows(r.project_id,r.pipeline_id,r.id) e
+		WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.id=ANY($3::text[])
+		ORDER BY r.created_at DESC,r.id DESC`, t.auth.TenantID, t.auth.Resource.ID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]mainline.CheckRecord, 0, len(ids))
+	for rows.Next() {
+		var run, tasks []byte
+		if err := rows.Scan(&run, &tasks); err != nil {
+			return nil, err
+		}
+		r, windows, err := decodeCheckEvidence(run, tasks)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, mainline.CheckRecord{Run: r, Tasks: windows})
+	}
+	return out, rows.Err()
+}
+
 // Reattach historical evidence to the original binding, never to the
 // current draft or branch. The two independent provider events must match
 // the signed merge and must have followed both enrollment and the check.

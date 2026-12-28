@@ -1,0 +1,187 @@
+package domain
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+)
+
+const MaxCheckSamples = 64
+
+// A check belongs to exactly one adjacent admission window, even if the
+// last task completed later. Reporting never changes a run or its receipts.
+type CheckWindow struct {
+	From       time.Time         `json:"from"`
+	Until      time.Time         `json:"until"`
+	PipelineID devops.ResourceID `json:"pipelineId,omitempty"`
+}
+
+func (w CheckWindow) Valid() bool {
+	return !w.From.IsZero() && w.From.Year() >= 1 && w.Until.Year() <= 9999 &&
+		w.From.Location() == time.UTC && w.Until.Location() == time.UTC &&
+		w.From.Nanosecond() == 0 && w.Until.Nanosecond() == 0 && w.Until.After(w.From) && w.Until.Sub(w.From) <= 31*24*time.Hour &&
+		(w.PipelineID == "" || devops.ValidateID("pipelineId", string(w.PipelineID)) == nil)
+}
+
+type CheckSample struct {
+	RunID        devops.ResourceID        `json:"runId"`
+	PipelineID   devops.ResourceID        `json:"pipelineId"`
+	BindingID    devops.ResourceID        `json:"repositoryBindingId"`
+	Revision     string                   `json:"revisionDigest"`
+	InputDigest  string                   `json:"inputDigest"`
+	Number       uint64                   `json:"changeNumber"`
+	Replay       bool                     `json:"replay"`
+	State        devops.PipelineRunState  `json:"checkState"`
+	Reason       devops.PipelineRunReason `json:"reason,omitempty"`
+	StartedAt    time.Time                `json:"startedAt"`
+	CompletedAt  *time.Time               `json:"completedAt,omitempty"`
+	Coverage     string                   `json:"coverage"`
+	ElapsedUs    *int64                   `json:"elapsedUs,omitempty"`
+	FirstClaimUs *int64                   `json:"firstClaimUs,omitempty"`
+	TaskUs       *int64                   `json:"taskUs,omitempty"`
+	Attempts     int                      `json:"attempts"`
+	Retried      int                      `json:"retriedAttempts"`
+	Reclaimed    int                      `json:"reclaimedAttempts"`
+}
+
+// Count observed commands, not the largest attempt or lease number. The
+// same attempt may be both a retry and a takeover.
+func SampleCheck(r devops.PipelineRun, tasks []CheckTaskWindow) (CheckSample, error) {
+	m, err := MeasureCheck(r, tasks)
+	if err != nil {
+		return CheckSample{}, err
+	}
+	out := CheckSample{
+		RunID: m.RunID, PipelineID: m.PipelineID, BindingID: r.Input.RepositoryBindingID, Revision: r.Input.PipelineRevisionDigest,
+		InputDigest: m.InputDigest, Number: r.Input.Change.Number, Replay: r.Replay != nil, State: m.CheckState, Reason: r.Status.Reason,
+		StartedAt: m.StartedAt, CompletedAt: m.CompletedAt, Coverage: m.Coverage, ElapsedUs: m.ElapsedUs, FirstClaimUs: m.FirstClaimUs, TaskUs: m.TaskUs,
+		Attempts: len(m.Tasks),
+	}
+	for _, v := range m.Tasks {
+		if v.Attempt > 1 {
+			out.Retried++
+		}
+		if v.Reclaimed {
+			out.Reclaimed++
+		}
+	}
+	return out, nil
+}
+
+type CheckPercentiles struct {
+	Samples int    `json:"samples"`
+	P50     *int64 `json:"p50Us,omitempty"`
+	P95     *int64 `json:"p95Us,omitempty"`
+	P99     *int64 `json:"p99Us,omitempty"`
+}
+
+// Nearest rank on individual runs. Missing spans never contribute a zero.
+func percentiles(values []int64) CheckPercentiles {
+	n := len(values)
+	if n == 0 {
+		return CheckPercentiles{}
+	}
+	slices.Sort(values)
+	rank := func(p int) *int64 { return &values[(n*p-1)/100] }
+	return CheckPercentiles{Samples: n, P50: rank(50), P95: rank(95), P99: rank(99)}
+}
+
+type CheckSummary struct {
+	Succeeded  int              `json:"succeeded"`
+	Failed     int              `json:"failed"`
+	Cancelled  int              `json:"cancelled"`
+	Manual     int              `json:"manual"`
+	Open       int              `json:"open"`
+	Replays    int              `json:"replays"`
+	Complete   int              `json:"complete"`
+	Partial    int              `json:"partial"`
+	Missing    int              `json:"missing"`
+	Attempts   int              `json:"attempts"`
+	Retried    int              `json:"retriedAttempts"`
+	Reclaimed  int              `json:"reclaimedAttempts"`
+	Elapsed    CheckPercentiles `json:"elapsed"`
+	FirstClaim CheckPercentiles `json:"firstClaim"`
+	Tasks      CheckPercentiles `json:"tasks"`
+}
+
+type CheckMetrics struct {
+	Scope      devops.ResourceScope `json:"scope"`
+	ProjectID  devops.ResourceID    `json:"projectId"`
+	Window     CheckWindow          `json:"window"`
+	ObservedAt time.Time            `json:"observedAt"`
+	Status     string               `json:"status"`
+	Items      []CheckSample        `json:"items"`
+	Summary    *CheckSummary        `json:"summary,omitempty"`
+	Digest     string               `json:"evidenceDigest,omitempty"`
+}
+
+// Report identity covers the authorized facts in admission order, never
+// the observation clock. Re-reading the same evidence yields the same ID.
+func SummarizeChecks(scope devops.ResourceScope, project devops.ResourceID, window CheckWindow, at time.Time, rows []CheckSample) (CheckMetrics, error) {
+	report := CheckMetrics{Scope: scope, ProjectID: project, Window: window, ObservedAt: at, Status: "READY", Items: rows}
+	if report.Items == nil {
+		report.Items = []CheckSample{}
+	}
+	if len(rows) > MaxCheckSamples || !window.Valid() || at.IsZero() {
+		return CheckMetrics{}, errCheckClock
+	}
+	var totals CheckSummary
+	var elapsed, wait, tasks []int64
+	seen := make(map[devops.ResourceID]bool, len(rows))
+	for i, r := range rows {
+		if seen[r.RunID] || r.StartedAt.Before(window.From) || !r.StartedAt.Before(window.Until) ||
+			(window.PipelineID != "" && window.PipelineID != r.PipelineID) ||
+			i > 0 && (r.StartedAt.After(rows[i-1].StartedAt) || r.StartedAt.Equal(rows[i-1].StartedAt) && r.RunID >= rows[i-1].RunID) {
+			return CheckMetrics{}, errCheckClock
+		}
+		seen[r.RunID] = true
+		switch r.State {
+		case devops.PipelineRunSucceeded:
+			totals.Succeeded++
+		case devops.PipelineRunFailed:
+			totals.Failed++
+		case devops.PipelineRunCancelled:
+			totals.Cancelled++
+		case devops.PipelineRunManualIntervention:
+			totals.Manual++
+		default:
+			totals.Open++
+		}
+		switch r.Coverage {
+		case "COMPLETE":
+			totals.Complete++
+		case "PARTIAL":
+			totals.Partial++
+		case "MISSING":
+			totals.Missing++
+		case "OPEN":
+		default:
+			return CheckMetrics{}, errCheckClock
+		}
+		if r.Replay {
+			totals.Replays++
+		}
+		totals.Attempts += r.Attempts
+		totals.Retried += r.Retried
+		totals.Reclaimed += r.Reclaimed
+		if r.ElapsedUs != nil {
+			elapsed = append(elapsed, *r.ElapsedUs)
+		}
+		if r.FirstClaimUs != nil {
+			wait = append(wait, *r.FirstClaimUs)
+		}
+		if r.TaskUs != nil {
+			tasks = append(tasks, *r.TaskUs)
+		}
+	}
+	totals.Elapsed, totals.FirstClaim, totals.Tasks = percentiles(elapsed), percentiles(wait), percentiles(tasks)
+	raw, err := json.Marshal([]any{"matrix.check-metrics.v1", scope, project, window, report.Items})
+	if err != nil {
+		return CheckMetrics{}, err
+	}
+	report.Digest = ContentDigest(raw)
+	report.Summary = &totals
+	return report, nil
+}
