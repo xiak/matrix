@@ -496,7 +496,8 @@ func (r *releaseFence) Append(_ context.Context, d domain.Delivery, signed domai
 // Use the same signed run as the workbench. Isolate the authorization
 // boundary after the graph has already selected its approval path.
 type releaseChecks struct {
-	heads []domain.Requirement
+	limits domain.PlanLimits
+	heads  []domain.Requirement
 	releaseFence
 	sources  map[devops.ResourceID]ReleaseSource
 	proof    iam.ProjectReview
@@ -505,6 +506,13 @@ type releaseChecks struct {
 
 func (r *releaseChecks) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
 	return fn(r, time.Now().UTC())
+}
+func (r *releaseChecks) PlanPolicy(_ context.Context, project devops.ResourceID, version *uint64, key string) (PlanPolicyRecord, error) {
+	if project != r.gate.Project || version != nil || key != "" || len(r.heads) == 0 {
+		return PlanPolicyRecord{}, domain.ErrPublicationDenied
+	}
+	p := domain.NewPlanPolicy(r.heads[0].Scope.TenantID, project, 1, r.limits)
+	return PlanPolicyRecord{Revision: PlanPolicyRevision{Scope: r.heads[0].Scope, Project: project, PlanPolicy: p}}, nil
 }
 func (r *releaseChecks) ReleaseRequirements(_ context.Context, project devops.ResourceID, label string) ([]domain.Requirement, error) {
 	if project != r.gate.Project || label != "checkout-1" {
@@ -1136,6 +1144,9 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 		if planned && step.command.Action == "START" {
 			apply(step.command, domain.ErrFlowConflict)
 			step.command.Plan = plan
+			r.limits = domain.PlanLimits{MaxRequirements: 2, MaxWindowMinutes: 60}
+			apply(step.command, domain.ErrFlowConflict)
+			r.limits.MaxWindowMinutes = 61
 			ref := r.heads[1].Changes[0]
 			r.heads[1].Changes[0].InputDigest = domain.ContentDigest([]byte("old"))
 			apply(step.command, domain.ErrFlowConflict)
@@ -1147,6 +1158,14 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 			r.heads[1].Scope.TenantID = viewer.TenantID
 		}
 		apply(step.command, nil)
+	}
+	if planned {
+		if r.gate.PlanPolicy == nil || r.gate.PlanPolicy.Version != 1 || r.gate.PlanPolicy.Limits != r.limits {
+			t.Fatal("policy snapshot not captured at START")
+		}
+		r.limits.MaxRequirements = 1
+	} else if r.gate.PlanPolicy != nil {
+		t.Fatal("plan policy used on an unplanned workflow")
 	}
 	if r.writes != 3 || r.gate.State != "WAITING_APPROVAL" {
 		t.Fatal("failed to freeze both candidates")

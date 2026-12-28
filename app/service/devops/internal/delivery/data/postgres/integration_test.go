@@ -94,6 +94,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	// verifier against real permission drift in a rollback-only transaction.
 	for _, change := range []string{
 		"GRANT SELECT (proof) ON delivery.hosting_observations TO matrix_devops_worker",
+		"GRANT UPDATE (document) ON delivery.plan_policy_revisions TO matrix_devops_api",
 		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
 		"GRANT UPDATE (hosting_binding) ON delivery.delivery_executors TO matrix_devops_source_fetcher",
 		"REVOKE UPDATE (hosting_target) ON delivery.delivery_executors FROM matrix_devops_api",
@@ -1001,15 +1002,115 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	act := func(action string, v uint64) domain.RequirementCommand {
 		return domain.RequirementCommand{Action: action, Expected: &v, Reason: "weighed the basket"}
 	}
+	// Both the configuration and scheduling tests share same-named projects.
+	if _, e := usecase.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
+		Authorization: authForTenant("other-tenant", iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
+		Request:       projectRequest, IdempotencyKey: "create-project-integration",
+	}); e != nil {
+		t.Fatal(e)
+	}
+	t.Run("planned release limits isolate revisions and require a second decision", func(t *testing.T) {
+		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		foreign := authForTenant("other-tenant", project.Action, project.Resource.Kind, projectID)
+		read := func(a port.Authorization, v *uint64) mainline.PlanPolicyRevision {
+			t.Helper()
+			out, err := ledger.PlanPolicy(ctx, projectID, a, v, nil, "", nil)
+			if err != nil || out.Scope.TenantID != a.TenantID || out.Project != projectID || !out.ValidFor(a.TenantID, projectID) {
+				t.Fatal("read policy", err)
+			}
+			return out
+		}
+		base := read(project, nil)
+		if base.Version != 0 || base.Source != "PLATFORM" || base.Limits != domain.PlatformPlanLimits() || base.Digest == read(foreign, nil).Digest {
+			t.Fatal("invalid platform policy")
+		}
+		absent := uint64(1)
+		if _, err := ledger.PlanPolicy(ctx, projectID, project, &absent, nil, "", nil); !errors.Is(err, domain.ErrPlanPolicyMissing) {
+			t.Fatal("absent revision", err)
+		}
+		act := domain.PlanPolicyCommand{Action: "ACTIVATE", Expected: &base.Version, ExpectedDigest: base.Digest, Limits: &domain.PlanLimits{MaxRequirements: 3, MaxWindowMinutes: 90}, Reason: "Three reviewed requirements"}
+		for _, grant := range []mainline.ProjectAuthorization{nil, permit(foreign), func(_ iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			return permit(project)(iamv1.ActionDevOpsPipelineActivate, k, id)
+		}} {
+			if _, e := ledger.PlanPolicy(ctx, projectID, project, nil, &act, "activate", grant); e == nil {
+				t.Fatal("wrong activation accepted")
+			}
+		}
+		closed := ledger
+		closed.SalesClosed = true
+		if _, e := closed.PlanPolicy(ctx, projectID, project, nil, &act, "activate", permit(project)); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("sales closed", e)
+		}
+		type result struct {
+			writer port.Authorization
+			value  mainline.PlanPolicyRevision
+			err    error
+		}
+		ch := make(chan result, 2)
+		other := project
+		other.Subject.ID = "second-editor"
+		for _, a := range []port.Authorization{project, other} {
+			go func() {
+				v, e := ledger.PlanPolicy(ctx, projectID, a, nil, &act, "activate", permit(a))
+				ch <- result{a, v, e}
+			}()
+		}
+		won, lost := <-ch, <-ch
+		if won.err != nil {
+			won, lost = lost, won
+		}
+		if won.err != nil || !errors.Is(lost.err, mainline.ErrStale) && !errors.Is(lost.err, domain.ErrPlanPolicyConflict) {
+			t.Fatal("concurrent activation", won.err, lost.err)
+		}
+		v1 := read(project, nil)
+		if v1.Version != 1 || v1.Source != "PROJECT" || v1.Digest != won.value.Digest || v1.Limits != *act.Limits || v1.ActivatedAt.IsZero() || v1.Reason != act.Reason {
+			t.Fatal("wrong persisted limits")
+		}
+		if read(foreign, nil).Version != 0 || read(project, &base.Version).Digest != base.Digest {
+			t.Fatal("project or platform state leak")
+		}
+		write := func(c domain.PlanPolicyCommand, key string, want error) mainline.PlanPolicyRevision {
+			t.Helper()
+			v, e := ledger.PlanPolicy(ctx, projectID, won.writer, nil, &c, key, permit(won.writer))
+			if !errors.Is(e, want) {
+				t.Fatalf("write %s: %v want %v", key, e, want)
+			}
+			return v
+		}
+		bad := act
+		bad.Reason = "Unrelated edit"
+		write(bad, "activate", domain.ErrPlanPolicyConflict)
+		bad.Expected = &v1.Version
+		write(bad, "stale-digest", domain.ErrPlanPolicyConflict)
+		bad.ExpectedDigest = v1.Digest
+		write(bad, "unchanged", domain.ErrPlanPolicyConflict)
+		restore := domain.PlanPolicyCommand{Action: "RESTORE", Expected: &v1.Version, ExpectedDigest: v1.Digest, Restore: &base.Version, Reason: "Resume default window"}
+		v2 := write(restore, "restore", nil)
+		if v2.Version != 2 || v2.RestoredFrom == nil || *v2.RestoredFrom != 0 || v2.Limits != base.Limits || v2.Digest == base.Digest {
+			t.Fatal("restore failed")
+		}
+		if write(act, "activate", nil).Digest != v1.Digest || read(project, &v1.Version).Digest != v1.Digest || read(project, nil).Digest != v2.Digest {
+			t.Fatal("retry overwrote current policy")
+		}
+		if _, e := ledger.PlanPolicy(ctx, projectID, won.writer, nil, &act, "activate", nil); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("retry after revocation", e)
+		}
+		restore.Expected, restore.ExpectedDigest, restore.Restore = &v2.Version, v2.Digest, &v1.Version
+		v3 := write(restore, "old-revision", nil)
+		if v3.Version != 3 || v3.Limits != v1.Limits || v3.Digest == v1.Digest {
+			t.Fatal("restoring project settings rewrote history")
+		}
+		restore.Expected, restore.ExpectedDigest, restore.Restore = &v3.Version, v3.Digest, &base.Version
+		write(restore, "restore-again", nil)
+		assertDenied(t, func() error {
+			_, e := pool.Exec(ctx, "UPDATE delivery.plan_policy_revisions SET version=1 WHERE false")
+			return e
+		})
+		assertDenied(t, func() error { _, e := workerPool.Exec(ctx, "SELECT * FROM delivery.plan_policy_revisions"); return e })
+	})
 	t.Run("requirement revisions isolate tenants and conflicting decisions", func(t *testing.T) {
 		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
 		foreign := authForTenant("other-tenant", project.Action, project.Resource.Kind, projectID)
-		if _, e := usecase.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
-			Authorization: authForTenant(foreign.TenantID, iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
-			Request:       projectRequest, IdempotencyKey: "create-project-integration",
-		}); e != nil {
-			t.Fatal(e)
-		}
 		assertDenied(t, func() error {
 			_, err := workerPool.Exec(ctx, "SELECT * FROM delivery.requirement_revisions")
 			return err
@@ -1325,7 +1426,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		// Probe the storage boundary with the API role and abort even the
 		// successful sequence. No synthetic batch may survive in this project.
-		for _, probe := range []string{"valid", "downgrade", "omit", "shift", "expire", "early"} {
+		for _, probe := range []string{"valid", "downgrade", "omit", "shift", "expire", "early", "noPolicy", "differentPolicy", "shiftPolicy", "overWindow"} {
 			var attempted string
 			e := ledger.Store.WithinMainline(ctx, project, func(tx mainline.Transaction, now time.Time) error {
 				f, _, e := tx.ReleaseFlow(ctx, projectID, "")
@@ -1355,8 +1456,24 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if probe != "omit" {
 					f.Plan = &domain.ReleasePlan{Release: "checkout-1", OpensAt: opens, ClosesAt: f.Expires, Requirements: []domain.PlannedRequirement{{ID: "pricing", Version: 2}}}
 				}
+				if f.Plan != nil && probe != "noPolicy" {
+					record, err := tx.PlanPolicy(ctx, projectID, nil, "")
+					if err != nil {
+						return err
+					}
+					f.PlanPolicy = &record.Revision.PlanPolicy
+					if probe == "differentPolicy" {
+						f.PlanPolicy.Version++
+					}
+					if probe == "overWindow" {
+						f.Plan.ClosesAt = opens.Add(24*time.Hour + time.Second)
+					}
+				}
 				if e = write("START", "WAITING_APPROVAL"); e != nil {
 					return e
+				}
+				if probe == "shiftPolicy" {
+					f.PlanPolicy = nil
 				}
 				if probe == "shift" {
 					f.Plan.Requirements[0].Version++
@@ -1373,7 +1490,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if probe == "valid" {
 				want = rolledBack
 			}
-			expectedStep := map[string]string{"valid": "RELEASE", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE"}
+			expectedStep := map[string]string{"valid": "RELEASE", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE", "noPolicy": "START", "differentPolicy": "START", "shiftPolicy": "APPROVE", "overWindow": "START"}
 			if attempted != expectedStep[probe] || !errors.Is(e, want) {
 				t.Fatalf("release storage %s at %s: %v, want %v", probe, attempted, e, want)
 			}

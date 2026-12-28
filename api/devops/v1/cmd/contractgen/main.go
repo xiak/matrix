@@ -207,6 +207,10 @@ func buildPaths() object {
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
 		"/v1/projects/{projectId}/release-review": object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
+		"/v1/projects/{projectId}/plan-policy": object{
+			"get":  deliveryOperation("getPlanPolicy", "Read release plan limits for an authorized project or a specific revision", "", "PlanPolicyRevision"),
+			"post": deliveryOperation("revisePlanPolicy", "Activate or restore the project's release plan limits", "PlanPolicyCommand", "PlanPolicyRevision"),
+		},
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
@@ -817,11 +821,17 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+	if output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
+	}
+	if output == "PlanPolicyRevision" {
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+		if input == "" {
+			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
+		}
 	}
 	if output == "DeliveryRead" {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
@@ -855,6 +865,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
+	}
+	if input == "PlanPolicyCommand" {
+		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
 	}
 	if input == "ReleaseCommand" || input == "EnforceReleasePermissions" {
 		op["description"] = "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view."
@@ -1102,6 +1115,18 @@ func deliverySchemas(s object) {
 	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
 	closed("ReleaseInput", object{"pipelineId": id, "runId": run})
 	reason := object{"type": "string", "minLength": 1, "maxLength": 240}
+	closed("PlanLimits", object{
+		"maxRequirements":  object{"type": "integer", "minimum": 1, "maximum": 20},
+		"maxWindowMinutes": object{"type": "integer", "minimum": 1, "maximum": 1440},
+	})
+	closed("PlanPolicy", object{"version": n, "digest": digest, "limits": ref("PlanLimits")})
+	closed("PlanPolicyRevision", object{
+		"scope": ref("ResourceScope"), "projectId": id, "version": n, "digest": digest, "limits": ref("PlanLimits"), "source": enum("PLATFORM", "PROJECT"),
+		"platformLimits": ref("PlanLimits"), "activatedAt": stamp, "reason": reason, "restoredFrom": n,
+	}, "activatedAt", "reason", "restoredFrom")
+	closed("ActivatePlanPolicy", object{"action": enum("ACTIVATE"), "expectedVersion": n, "expectedDigest": digest, "limits": ref("PlanLimits"), "reason": reason})
+	closed("RestorePlanPolicy", object{"action": enum("RESTORE"), "expectedVersion": n, "expectedDigest": digest, "restoreVersion": n, "reason": reason})
+	s["PlanPolicyCommand"] = object{"oneOf": []any{ref("ActivatePlanPolicy"), ref("RestorePlanPolicy")}}
 	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "plan", "graph", "inputs", "digest", "reason")
 	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
 	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n, "component": id, "resourceVersion": n, "handoff": ref("ApplicationHandoff")}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation", "component", "resourceVersion", "handoff")
@@ -1156,7 +1181,7 @@ func deliverySchemas(s object) {
 	}
 	closed("SoftwareReleaseView", software, "actors")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
-	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
 	closed("ProjectChange", object{
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,

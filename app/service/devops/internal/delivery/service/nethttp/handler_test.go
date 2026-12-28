@@ -1461,6 +1461,105 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 	request("/rate", save, 503)
 }
 
+type planPolicies struct {
+	workspaceRows
+	head mainline.PlanPolicyRevision
+}
+
+func (p *planPolicies) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(p, time.Date(2027, 1, 10, 1, 0, 0, 0, time.UTC))
+}
+func (p *planPolicies) PlanPolicy(_ context.Context, project devopsv1.ResourceID, v *uint64, _ string) (mainline.PlanPolicyRecord, error) {
+	r := p.head
+	if v != nil && *v == 0 || r.Version == 0 {
+		r = mainline.PlanPolicyRevision{Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: project, Source: "PLATFORM", Platform: domain.PlatformPlanLimits(), PlanPolicy: domain.NewPlanPolicy("tenant-authorized", project, 0, domain.PlatformPlanLimits())}
+	}
+	if v != nil && *v != r.Version {
+		return mainline.PlanPolicyRecord{}, domain.ErrPlanPolicyMissing
+	}
+	return mainline.PlanPolicyRecord{Revision: r}, nil
+}
+func (p *planPolicies) SavePlanPolicy(_ context.Context, rec mainline.PlanPolicyRecord) error {
+	p.head = rec.Revision
+	return nil
+}
+func TestProjectPlanPolicySeparatesReadAndActivation(t *testing.T) {
+	viewer := &permissionViewer{}
+	store := &planPolicies{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: store},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(query, body string, want int) mainline.PlanPolicyRevision {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, "/v1/projects/shop/plan-policy"+query, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "limit-window-"+strconv.Itoa(viewer.calls))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var out mainline.PlanPolicyRevision
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || want != 200 && strings.Contains(w.Body.String(), "review limit") ||
+			want == 200 && (json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.ValidFor("tenant-authorized", "shop")) {
+			t.Fatalf("%s status=%d want=%d body=%s", query, w.Code, want, w.Body.String())
+		}
+		return out
+	}
+	for _, q := range []string{"?", "?projectId=elsewhere", "?version=-1", "?version=00", "?version=9007199254740992", "?version=1&version=1", "?version=%31", "?version="} {
+		request(q, "", 400)
+	}
+	digest := domain.NewPlanPolicy("tenant-authorized", "shop", 0, domain.PlatformPlanLimits()).Digest
+	act := `{"action":"ACTIVATE","expectedVersion":0,"expectedDigest":"` + digest + `","reason":"review limit","limits":{"maxRequirements":10,"maxWindowMinutes":60}}`
+	request("?version=0", act, 400)
+	for _, bad := range []string{act[:len(act)-1] + `,"actor":"other"}`, act[:len(act)-1] + `,"restoreVersion":null}`, act[:len(act)-1] + `,"action":"ACTIVATE"}`, strings.Replace(act, ":60}", ":1441}", 1), strings.Replace(act, "maxRequirements", "MAXREQUIREMENTS", 1), strings.Replace(act, `"maxRequirements":10`, `"maxRequirements":10,"maxRequirements":2`, 1)} {
+		request("", bad, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid request reached IAM")
+	}
+	if r := request("", "", 200); r.Version != 0 || r.Source != "PLATFORM" || r.Digest != digest || viewer.calls != 1 || viewer.request.Action != iamv1.ActionDevOpsProjectRead {
+		t.Fatal("project read did not return the default")
+	}
+	request("?version=1", "", 404)
+	canActivate := false
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+			t.Fatal("wrong authorization resource")
+		}
+		if q.Action == iamv1.ActionDevOpsProjectRead {
+			return nil
+		}
+		if q.Action != iamv1.ActionDevOpsReleaseActivate || !canActivate {
+			return port.ErrActionDenied
+		}
+		d.DecisionID = "allow-activation"
+		return nil
+	}
+	request("", act, 403)
+	canActivate = true
+	v := request("", act, 200)
+	if v.Version != 1 || v.ActivatedAt.IsZero() || v.Limits.MaxRequirements != 10 || v.Source != "PROJECT" {
+		t.Fatal("activation not returned")
+	}
+	request("", act, 409)
+	if request("?version=0", "", 200).Digest != digest || request("?version=1", "", 200).Digest != v.Digest {
+		t.Fatal("revisions mixed")
+	}
+	restore := `{"action":"RESTORE","expectedVersion":1,"expectedDigest":"` + v.Digest + `","reason":"undo review limit","restoreVersion":0}`
+	if r := request("", restore, 200); r.Version != 2 || r.RestoredFrom == nil || *r.RestoredFrom != 0 || r.Limits != r.Platform {
+		t.Fatal("wrong restore receipt")
+	}
+}
+
 func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
 	viewer := &permissionViewer{}
 	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 7, State: "DRAFT", Graph: &domain.ReleaseGraph{

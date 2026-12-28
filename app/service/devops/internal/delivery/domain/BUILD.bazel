@@ -12,6 +12,7 @@ matrix_go_library(
         "pipeline.go",
         "publication.go",
         "registration.go",
+        "plan_policy.go",
         "release_flow.go",
         "requirement.go",
         "run_lifecycle.go",

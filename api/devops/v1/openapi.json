@@ -58,6 +58,42 @@
       }
     },
     "schemas": {
+      "ActivatePlanPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ACTIVATE"
+            ],
+            "type": "string"
+          },
+          "expectedDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedDigest",
+          "expectedVersion",
+          "limits",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ApplicationHandoff": {
         "additionalProperties": false,
         "properties": {
@@ -2654,6 +2690,115 @@
         ],
         "type": "object"
       },
+      "PlanLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "maxRequirements": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxWindowMinutes": {
+            "maximum": 1440,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maxRequirements",
+          "maxWindowMinutes"
+        ],
+        "type": "object"
+      },
+      "PlanPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PlanPolicyCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ActivatePlanPolicy"
+          },
+          {
+            "$ref": "#/components/schemas/RestorePlanPolicy"
+          }
+        ]
+      },
+      "PlanPolicyRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "activatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "platformLimits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "restoredFrom": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "source": {
+            "enum": [
+              "PLATFORM",
+              "PROJECT"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "platformLimits",
+          "projectId",
+          "scope",
+          "source",
+          "version"
+        ],
+        "type": "object"
+      },
       "PlannedRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -4540,6 +4685,9 @@
           "plan": {
             "$ref": "#/components/schemas/ReleasePlan"
           },
+          "planPolicy": {
+            "$ref": "#/components/schemas/PlanPolicy"
+          },
           "planStatus": {
             "enum": [
               "UPCOMING",
@@ -5088,6 +5236,44 @@
         },
         "required": [
           "tenantId"
+        ],
+        "type": "object"
+      },
+      "RestorePlanPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "RESTORE"
+            ],
+            "type": "string"
+          },
+          "expectedDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "restoreVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "expectedDigest",
+          "expectedVersion",
+          "reason",
+          "restoreVersion"
         ],
         "type": "object"
       },
@@ -10703,6 +10889,150 @@
           }
         },
         "summary": "Save a draft or publish its frozen release notes and OCI reference without deploying"
+      }
+    },
+    "/v1/projects/{projectId}/plan-policy": {
+      "get": {
+        "operationId": "getPlanPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Omit for the active revision. Zero returns the platform defaults.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPolicyRevision"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read release plan limits for an authorized project or a specific revision"
+      },
+      "post": {
+        "description": "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only.",
+        "operationId": "revisePlanPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanPolicyCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPolicyRevision"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Activate or restore the project's release plan limits"
       }
     },
     "/v1/projects/{projectId}/release-flow": {

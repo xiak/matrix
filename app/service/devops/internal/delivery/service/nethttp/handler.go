@@ -93,6 +93,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/supply-chain", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/sbom", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/release-review", value.releaseReview)
+	routes.HandleFunc("/v1/projects/{projectId}/plan-policy", value.planPolicy)
 	routes.HandleFunc("/v1/projects/{projectId}/release-permissions", value.releasePermissions)
 	routes.HandleFunc("/v1/projects/{projectId}/release-flow", value.releaseFlow)
 	routes.HandleFunc("/v1/source-connections", value.sourceConnections)

@@ -1713,6 +1713,67 @@ CREATE TABLE IF NOT EXISTS delivery.release_permission_policies (
 ALTER TABLE delivery.release_permission_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.release_permission_policies FORCE ROW LEVEL SECURITY;
 
+-- A policy revision targets the next planned START. Older batches retain
+-- the policy included in their approval digest. No runner reads this table.
+CREATE TABLE IF NOT EXISTS delivery.plan_policy_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    read_decision text NOT NULL CHECK (read_decision <> ''),
+    activation_decision text NOT NULL CHECK (activation_decision <> '' AND activation_decision <> read_decision),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,version),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND (document->>'version')::bigint=version AND document->>'source'='PROJECT'
+        AND document->>'digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND document->'platformLimits'='{"maxRequirements":20,"maxWindowMinutes":1440}'::jsonb
+        AND (document#>>'{limits,maxRequirements}')::integer BETWEEN 1 AND 20
+        AND (document#>>'{limits,maxWindowMinutes}')::integer BETWEEN 1 AND 1440
+        AND length(document->>'reason') BETWEEN 1 AND 240
+        AND (document->>'activatedAt')::timestamptz=recorded_at
+        AND (NOT (document ? 'restoredFrom') OR (document->>'restoredFrom')::bigint BETWEEN 0 AND version-2)) IS TRUE)
+);
+ALTER TABLE delivery.plan_policy_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.plan_policy_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_plan_policy_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    previous_version bigint;
+    previous_limits jsonb;
+    restored_limits jsonb;
+BEGIN
+    SELECT version,document->'limits' INTO previous_version,previous_limits
+      FROM delivery.plan_policy_revisions WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
+      ORDER BY version DESC LIMIT 1;
+    IF NEW.version<>coalesce(previous_version,0)+1
+       OR NEW.document->'limits'=coalesce(previous_limits,NEW.document->'platformLimits') THEN
+        RAISE EXCEPTION 'plan policy revision conflict' USING ERRCODE='40001';
+    END IF;
+    IF NEW.document ? 'restoredFrom' THEN
+        IF NEW.document->>'restoredFrom'='0' THEN
+            restored_limits:=NEW.document->'platformLimits';
+        ELSE
+            SELECT document->'limits' INTO restored_limits FROM delivery.plan_policy_revisions
+              WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND version=(NEW.document->>'restoredFrom')::bigint;
+        END IF;
+        IF restored_limits IS DISTINCT FROM NEW.document->'limits' THEN
+            RAISE EXCEPTION 'wrong plan policy source' USING ERRCODE='40001';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_plan_policy_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER plan_policy_revision BEFORE INSERT ON delivery.plan_policy_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_plan_policy_revision();
+
 CREATE TABLE IF NOT EXISTS delivery.requirement_revisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -1867,6 +1928,7 @@ DECLARE
     checked boolean;
     required_action text;
     prior jsonb;
+    active_limits jsonb;
     instant timestamptz;
 BEGIN
     IF TG_TABLE_NAME='release_flow_versions' THEN
@@ -1877,6 +1939,28 @@ BEGIN
         SELECT document INTO prior FROM delivery.release_flow_versions
           WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
           ORDER BY version DESC LIMIT 1;
+        IF NEW.action='START' AND NEW.document ? 'plan' THEN
+            SELECT document INTO active_limits FROM delivery.plan_policy_revisions
+              WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id ORDER BY version DESC LIMIT 1;
+            IF active_limits IS NULL THEN
+                -- A fresh project has no row. Only the inherited bounds are valid.
+                IF (NEW.document#>'{planPolicy,version}'='0'::jsonb
+                    AND NEW.document#>>'{planPolicy,digest}' ~ '^sha256:[a-f0-9]{64}$'
+                    AND NEW.document#>'{planPolicy,limits}'='{"maxRequirements":20,"maxWindowMinutes":1440}'::jsonb) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'missing platform plan limits' USING ERRCODE='40001';
+                END IF;
+            ELSIF NEW.document->'planPolicy' IS DISTINCT FROM jsonb_build_object('version',active_limits->'version',
+                    'digest',active_limits->'digest','limits',active_limits->'limits') THEN
+                RAISE EXCEPTION 'wrong project plan limits' USING ERRCODE='40001';
+            END IF;
+            IF (jsonb_array_length(NEW.document#>'{plan,requirements}') BETWEEN 1 AND
+                    (NEW.document#>>'{planPolicy,limits,maxRequirements}')::integer
+                AND (NEW.document#>>'{plan,opensAt}')::timestamptz < (NEW.document#>>'{plan,closesAt}')::timestamptz
+                AND (NEW.document#>>'{plan,closesAt}')::timestamptz - (NEW.document#>>'{plan,opensAt}')::timestamptz
+                    <= make_interval(mins => (NEW.document#>>'{planPolicy,limits,maxWindowMinutes}')::integer)) IS NOT TRUE THEN
+                RAISE EXCEPTION 'active plan limits not honored' USING ERRCODE='40001';
+            END IF;
+        END IF;
         IF prior#>>'{graph,planRequired}'='true' OR NEW.document#>>'{graph,planRequired}'='true'
            OR NEW.document ? 'plan' THEN
             IF NEW.version<>COALESCE((prior->>'version')::bigint,0)+1
@@ -1889,6 +1973,7 @@ BEGIN
             END IF;
             IF NEW.action IN ('APPROVE','REJECT','RELEASE','CANCEL') AND
                 (NEW.document->'plan' IS DISTINCT FROM prior->'plan'
+                 OR NEW.document->'planPolicy' IS DISTINCT FROM prior->'planPolicy'
                  OR NEW.document->'members' IS DISTINCT FROM prior->'members'
                  OR NEW.document->'digest' IS DISTINCT FROM prior->'digest'
                  OR NEW.document->'expiresAt' IS DISTINCT FROM prior->'expiresAt') THEN
@@ -2159,7 +2244,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'requirement_revisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -9277,6 +9362,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
