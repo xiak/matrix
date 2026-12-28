@@ -40,20 +40,20 @@
 }
 .index { font-variant-numeric: tabular-nums; }
 @container authorization-ownership-flow (min-width: 29rem) {
-  .stages:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stages:not(:has(> :nth-child(4))) li { grid-template-columns: auto minmax(0, 1fr) minmax(0, 30%); }
-  .stages:not(:has(> :nth-child(4))) li > :last-child { grid-column: 3; justify-self: end; }
+  .stages[data-columns="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stages[data-columns="3"] li { grid-template-columns: auto minmax(0, 1fr) minmax(0, 30%); }
+  .stages[data-columns="3"] li > :last-child { grid-column: 3; justify-self: end; }
 }
 @container authorization-ownership-flow (min-width: 40rem) {
-  .stages:not(:has(> :nth-child(4))) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .stages:not(:has(> :nth-child(4))) li { grid-template-columns: auto minmax(0, 1fr); }
-  .stages:not(:has(> :nth-child(4))) li > :last-child { grid-column: 2; justify-self: start; }
+  .stages[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stages[data-columns="3"] li { grid-template-columns: auto minmax(0, 1fr); }
+  .stages[data-columns="3"] li > :last-child { grid-column: 2; justify-self: start; }
 }
 @container authorization-ownership-flow (min-width: 48rem) {
-  .stages:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .stages[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @supports (grid-template-rows: subgrid) {
-  .stages:has(> :nth-child(4)) li { grid-template-rows: subgrid; grid-row: span 2; row-gap: var(--xiak-space-8); }
+  .stages[data-columns="4"] li { grid-template-rows: subgrid; grid-row: span 2; row-gap: var(--xiak-space-8); }
   @container authorization-ownership-flow (min-width: 40rem) {
     .stages li { grid-template-rows: subgrid; grid-row: span 2; row-gap: var(--xiak-space-8); }
   }

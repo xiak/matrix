@@ -35,7 +35,7 @@ export function AuthorizationOwnershipFlow({ title, hint, steps, heading: Headin
       </div>
       <p>{hint}</p>
     </div>
-    <ol className={styles.stages}>
+    <ol className={styles.stages} data-columns={steps.length >= 4 ? 4 : 3}>
       {steps.map((step, index) => <li key={step.id}>
         <span className={styles.index} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
         <div className={styles.copy}>

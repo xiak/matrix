@@ -1,14 +1,14 @@
 .shellContainer {
   container-name: matrix-control-shell;
   container-type: inline-size;
-}
-
-.host, .shellBase {
-  isolation: isolate;
   --console-divider: color-mix(in srgb, var(--xiak-color-text-strong) 9%, transparent);
   --xiak-color-bg-content: var(--xiak-color-bg-panel);
   --xiak-color-header-divider: var(--console-divider);
   --xiak-border-subtle: var(--xiak-border-width) solid var(--console-divider);
+}
+
+.host, .shellBase {
+  isolation: isolate;
   --console-brand-width: var(--xiak-layout-sider-width);
   --xiak-sider-icon-width: 56px;
   --xiak-sider-target: 36px;

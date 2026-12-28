@@ -64,13 +64,13 @@
 .brand:hover { background: var(--xiak-color-header-hover); }
 .brand:active { background: var(--xiak-color-header-pressed); }
 .brand:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
-:global([data-popover-root]):has(> [data-rail-only], > [data-collapsed]) .brand,
+:global([data-app-base]):has(> [data-rail-only], > [data-collapsed]) .brand,
 :global([data-rail-only]) .brand, :global([data-collapsed]) .brand {
   justify-content: center;
   padding: 0;
   background: transparent;
 }
-:global([data-popover-root]):has(> [data-rail-only], > [data-collapsed]) .wordmark,
+:global([data-app-base]):has(> [data-rail-only], > [data-collapsed]) .wordmark,
 :global([data-rail-only]) .wordmark, :global([data-collapsed]) .wordmark { display: none; }
 
 .previewChip {
@@ -123,9 +123,9 @@
   .wordmark { display: none; }
 }
 @container matrix-control-shell (max-width: 57.5rem) {
-  :global([data-popover-root]):has(> [data-sidebar-overlay-open]:not([data-single])) .brand,
+  :global([data-app-base]):has(> [data-sidebar-overlay-open]:not([data-single])) .brand,
   :global([data-sidebar-overlay-open]:not([data-single])) .brand { justify-content: center; padding: 0; background: transparent; }
-  :global([data-popover-root]):has(> [data-sidebar-overlay-open]:not([data-single])) .wordmark,
+  :global([data-app-base]):has(> [data-sidebar-overlay-open]:not([data-single])) .wordmark,
   :global([data-sidebar-overlay-open]:not([data-single])) .wordmark { display: none; }
 }
 @container matrix-control-shell (min-width: 35rem) {
