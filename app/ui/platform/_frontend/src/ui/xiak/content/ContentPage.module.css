@@ -88,6 +88,32 @@
 .title { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-page-context); font-weight: var(--xiak-font-weight-semibold); outline: none; }
 .standaloneHeading { container: matrix-content-frame / inline-size; display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: var(--xiak-spacing-default); }
 
+/* A named return is navigation. Keep the page title and its actions on their own row. */
+.header[data-return-above], .standaloneHeading[data-return-above] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: var(--xiak-spacing-narrow);
+}
+:is(.header, .standaloneHeading) .returnLink {
+  grid-column: 1 / -1;
+  justify-self: start;
+  max-width: 100%;
+  margin-inline-start: calc(-1 * var(--xiak-spacing-compact));
+  padding-inline: var(--xiak-spacing-micro) var(--xiak-spacing-compact);
+  gap: var(--xiak-spacing-micro);
+  font-size: var(--xiak-font-size-small);
+  font-weight: var(--xiak-font-weight-medium);
+  color: var(--xiak-color-text-muted);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.returnLink > svg {
+  width: var(--xiak-space-16);
+  height: var(--xiak-space-16);
+  stroke-width: 2;
+}
+.returnLink:hover:enabled, .returnLink:focus-visible { color: var(--xiak-color-text-strong); }
+
 .body {
   --xiak-scroll-inset: var(--xiak-space-24);
   container-name: matrix-page-content;

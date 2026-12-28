@@ -745,6 +745,8 @@
     "lastUpdated": "Last updated"
   },
   "ProjectRepositories": {
+    "back": "Back to project workspace",
+    "project": "Project",
     "title": "Repositories",
     "scope": "Rechecking verifies identity and access without granting delivery permissions.",
     "closed": "Sales have ended. Previous observations are read-only.",

@@ -37,6 +37,34 @@ describe("ContentPage context heading", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
+  it("names the real return destination independently of the module and keeps it current after a refresh", async () => {
+    const user = userEvent.setup();
+    const original = vi.fn(), current = vi.fn(), refresh = vi.fn();
+    const page = (onClick: () => void, pending = false) => <ContentPage parentLabel="DevOps" pending={pending}>
+      <ContentPage.Header title="DevOps" moduleTitle="DevOps" />
+      <ContentPage.Body>
+        <ContentPage.Heading title="Repositories" focus
+          back={{ label: "Back to project workspace", placement: "above", onClick }}
+          refresh={{ label: "Refresh repositories", onClick: refresh }} />
+      </ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(original));
+    const title = screen.getByRole("heading", { name: "Repositories", level: 1 });
+    expect(document.activeElement).toBe(title);
+    const link = screen.getByRole("button", { name: "Back to project workspace" });
+    expect(link.textContent).toBe("Back to project workspace");
+    expect(screen.queryByText("DevOps")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Refresh repositories" }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    view.rerender(page(current));
+    link.focus();
+    await user.keyboard("{Enter}");
+    expect(current).toHaveBeenCalledTimes(1);
+    expect(original).not.toHaveBeenCalled();
+    view.rerender(page(current, true));
+    expect(screen.queryByRole("button", { name: "Back to project workspace" })).toBeNull();
+  });
+
   it("uses the local filters for refresh, falling back to the module only when there is no toolbar", () => {
     const banner = document.createElement("div");
     const reload = vi.fn();

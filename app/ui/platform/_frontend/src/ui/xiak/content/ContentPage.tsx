@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Button } from "../button/Button";
 import { Card } from "../card/Card";
 import { ContentLayout } from "./ContentLayout";
@@ -11,7 +11,7 @@ import { TableActions } from "../table/TableActions";
 import { classNames } from "../utils";
 import styles from "./ContentPage.module.css";
 
-type BackAction = { action?: string; label: string; parentLabel?: string; disabled?: boolean; onClick(): void };
+type BackAction = { action?: string; label: string; placement?: "above"; parentLabel?: string; disabled?: boolean; onClick(): void };
 export type PageCommand = ActionMenuItem & { variant?: "primary" | "secondary" | "ghost"; icon?: ReactNode; overflowOnly?: boolean; refreshing?: boolean };
 type HeaderUtility = ActionMenuItem & { icon: ReactNode };
 export type PageCommandsHandle = { focus(actionId?: string): void };
@@ -57,6 +57,13 @@ function ContentPageRoot({ className, children, parentLabel, utility, pending = 
     </ActionSlotContext.Provider>
   </ScrollPositionContext.Provider></HeaderStateContext.Provider></HeadingSlotContext.Provider></RecheckContext.Provider>;
 }
+function ReturnLink({ back }: { back: BackAction }) {
+  return <Button data-action={back.action} className={styles.returnLink} disabled={back.disabled}
+    onClick={back.onClick} variant="ghost" size="small">
+    <ChevronLeft aria-hidden="true" /><span>{back.label}</span>
+  </Button>;
+}
+
 function HeadingIdentity({ title, back, focus, headingRef }: Omit<PageHeading, "title"> & { title: ReactNode; headingRef?: Ref<HTMLHeadingElement> }) {
   return <div className={styles.identity}>
     {back ? <><Button data-action={back.action} aria-label={back.label} className={styles.parentLink} disabled={back.disabled} onClick={back.onClick} variant="ghost" size="small"><ArrowLeft aria-hidden="true" /><span data-page-parent="">{back.parentLabel ?? back.label}</span></Button><ChevronRight className={styles.separator} aria-hidden="true" /></> : null}
@@ -89,7 +96,8 @@ function Header({ className, moduleTitle, moduleTools, title, back, leading, tra
   const pageTitle = heading?.title ?? title;
   // Keep one stable, focusable H1 in main even when the banner already
   // displays this title. Back links and more specific headings stay local.
-  const inBanner = Boolean(moduleTitle && (moduleTitle === pageTitle || (!safeBack && state?.actionSlot && pageTitle === title)));
+  const above = safeBack?.placement === "above";
+  const inBanner = !above && Boolean(moduleTitle && (moduleTitle === pageTitle || (!safeBack && state?.actionSlot && pageTitle === title)));
   useLayoutEffect(() => { if (navigationFocusKey) titleRef.current?.focus({ preventScroll: true }); }, [navigationFocusKey]);
   useLayoutEffect(() => { if (focus) titleRef.current?.focus({ preventScroll: true }); }, [owner, focus]);
   // The collection owns its toolbar. A lone module utility can live beside
@@ -105,10 +113,11 @@ function Header({ className, moduleTitle, moduleTools, title, back, leading, tra
         title={utility.disabledReason ?? utility.label} loading={rechecking && "rotate"} preparing={pending} disabled={!commandEnabled(utility)}
         aria-controls={utility.controls} aria-expanded={utility.expanded} onClick={utility.onSelect}>{utility.icon}</Button> : null}
     </div>;
-  return <header className={classNames(styles.header, className)} data-module-heading={inBanner || undefined} {...props}>
+  return <header className={classNames(styles.header, className)} data-module-heading={inBanner || undefined} data-return-above={above || undefined} {...props}>
+    {above && <ReturnLink back={safeBack} />}
     <div className={styles.headerContent}>
       {leading}
-      <HeadingIdentity title={pageTitle} back={safeBack} focus={focus || Boolean(navigationFocusKey)} headingRef={titleRef} />
+      <HeadingIdentity title={pageTitle} back={above ? undefined : safeBack} focus={focus || Boolean(navigationFocusKey)} headingRef={titleRef} />
     </div>
     {destination ? createPortal(controls, destination) : controls}
   </header>;
@@ -122,6 +131,7 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey }: Pa
   const target = slot?.target;
   const parentLabel = back?.parentLabel ?? slot?.parentLabel;
   const action = back?.action;
+  const placement = back?.placement;
   const backLabel = back?.label;
   const backDisabled = back?.disabled;
   const onBack = back?.onClick;
@@ -142,11 +152,18 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey }: Pa
   useLayoutEffect(() => () => remove?.(owner), [remove, owner]);
   useLayoutEffect(() => {
     update?.({ owner, title, focus, scrollKey, hasActions,
-      back: hasBack && backLabel ? { action, label: backLabel, parentLabel, disabled: backDisabled, onClick: invokeBack } : undefined,
+      back: hasBack && backLabel ? { action, label: backLabel, placement, parentLabel, disabled: backDisabled, onClick: invokeBack } : undefined,
       refresh: refreshLabel ? { action: refreshAction, label: refreshLabel, loading: refreshLoading, refreshing, onClick: invokeRefresh } : undefined });
-  }, [update, owner, title, focus, scrollKey, hasActions, action, backLabel, parentLabel, backDisabled, hasBack, invokeBack, refreshAction, refreshLabel, refreshLoading, refreshing, invokeRefresh]);
+  }, [update, owner, title, focus, scrollKey, hasActions, action, backLabel, placement, parentLabel, backDisabled, hasBack, invokeBack, refreshAction, refreshLabel, refreshLoading, refreshing, invokeRefresh]);
   useLayoutEffect(() => { if (!update && focus) heading.current?.focus({ preventScroll: true }); }, [update, focus]);
-  if (!slot) return <header className={styles.standaloneHeading}><HeadingIdentity title={title} back={back} focus={focus} headingRef={heading} />{actions || refresh ? <div className={styles.headerActions}>{actions}{refresh && <Refresh {...refresh} />}</div> : null}</header>;
+  if (!slot) {
+    const above = back?.placement === "above";
+    return <header className={styles.standaloneHeading} data-return-above={above || undefined}>
+      {above && <ReturnLink back={back} />}
+      <HeadingIdentity title={title} back={above ? undefined : back} focus={focus} headingRef={heading} />
+      {actions || refresh ? <div className={styles.headerActions}>{actions}{refresh && <Refresh {...refresh} />}</div> : null}
+    </header>;
+  }
   return target && actions ? createPortal(<CommandUtilityContext.Provider value={slot}>{actions}</CommandUtilityContext.Provider>, target) : null;
 }
 

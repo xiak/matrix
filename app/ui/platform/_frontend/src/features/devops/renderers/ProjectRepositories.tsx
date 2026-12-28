@@ -64,10 +64,10 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
 
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
     <ContentPage.Heading title={t("title")} scrollKey="project-repositories" focus
-      back={{ action: "back", label: pager("back"), parentLabel: "DevOps", onClick: onBack }}
+      back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
       refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }} />
     <div className={styles.summary}>
-      <strong>{project.name}{project.id !== project.name && " · " + project.id}</strong>
+      <span>{t("project")} <strong><bdi>{project.name}</bdi>{project.id !== project.name && <> · <bdi>{project.id}</bdi></>}</strong></span>
       <span>{t(salesClosed ? "closed" : "scope")}</span>
     </div>
     <ContentPage.Directory>
@@ -80,10 +80,11 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
             page?.items.map(item => {
               const { metadata, spec, status } = item;
               const label = spec.sourceConnectionId + " · " + spec.repositoryPath;
+              const nameStart = spec.repositoryPath.lastIndexOf("/") + 1;
               return <Table.Row key={metadata.id} data-repository-binding={metadata.id} data-health={status.health}
                 detailLabel={t("details") + " · " + label}>
                 <td data-label={labels[0]}>
-                  <strong>{spec.repositoryPath}</strong>
+                  <strong>{spec.repositoryPath.slice(0, nameStart)}<wbr />{spec.repositoryPath.slice(nameStart)}</strong>
                   <small>{t("connection")} · {spec.sourceConnectionId}</small>
                 </td>
                 <td data-label={labels[1]}>
