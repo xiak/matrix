@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { CalendarDays, ChevronLeft, ChevronRight, List, Search, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, GitMerge, List, Search, X } from "lucide-react";
 import { Button, Input, Table } from "@ui/xiak";
 import { validText, type RequirementState } from "../domain/requirement";
 import type { RequirementSummary } from "../repositories/requirements";
@@ -10,7 +10,8 @@ import styles from "./ProjectRequirements.module.css";
 
 export type ScheduleView = { release?: string; calendar?: boolean; month?: string; day?: string };
 
-export function ScheduleTools({ view, update, search }: {
+export function ScheduleTools({ view, update, search, inspect }: {
+  inspect?(): void;
   view: ScheduleView; update(view: ScheduleView): void; search(release?: string): void;
 }) {
   const t = useTranslations("VersionCalendar");
@@ -32,6 +33,9 @@ export function ScheduleTools({ view, update, search }: {
         onClick={() => update({ ...view, calendar: false })}><List aria-hidden />{t("list")}</Button>
       <Button size="small" variant="ghost" data-action="version-calendar" aria-pressed={!!view.calendar}
         onClick={() => update({ ...view, calendar: true })}><CalendarDays aria-hidden />{t("title")}</Button>
+      {view.release && text === view.release && inspect &&
+        <Button size="small" variant="secondary" data-action="release-integration" onClick={inspect}>
+          <GitMerge aria-hidden />{r("releaseIntegration.title")}</Button>}
     </div>
     {!valid && <p role="alert" id="release-filter-error">{r("textError", { count: 64 })}</p>}
     {view.release && view.release !== text && <p role="status">{t("applied", { release: view.release })}</p>}

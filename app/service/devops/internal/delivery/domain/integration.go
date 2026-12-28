@@ -38,6 +38,9 @@ type MergeObservation struct {
 // Facts captured together under a tenant transaction. A successful replay
 // can be viewed but cannot supersede an original MR check.
 type IntegrationInput struct {
+	// SourceOrigin identifies an installation across separately authorized connections.
+	// It is never sent to the client.
+	SourceOrigin                                 string
 	Trial                                        devops.MergeTrial
 	Change                                       RequirementChange
 	Probe                                        MergeProbe

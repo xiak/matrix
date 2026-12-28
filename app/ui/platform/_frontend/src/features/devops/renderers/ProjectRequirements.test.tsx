@@ -374,6 +374,102 @@ const matched = { ...base, requirementId: row.id, version: 2, observedAt: row.up
 const moved = { ...checked, status: "BASE_CHANGED", currentBase: "e".repeat(40), mergeable: false };
 const pair = { ...reviewed, changes: [change, second] };
 const trial = { status: "PREPARED", mergeBase: "8".repeat(40), archiveDigest: "sha256:" + "7".repeat(64) };
+const member = { id: row.id, title: row.title, version: 2, state: "REVIEWED", admission: "APPROVED",
+  basisDigest: ready.basisDigest, decisionVersion: 2, runIds: [change.runId] };
+const shared = { ...member, id: "reward", title: "Loyalty", runIds: [change.runId, second.runId] };
+const releaseReview = { ...base, release: row.release, observedAt: row.updatedAt,
+  policy: { version: 0, digest: change.inputDigest, limits: { maxRequirements: 20, maxWindowMinutes: 1440 } },
+  status: "READY", digest: change.inputDigest, members: [member, shared], conflicts: [],
+  items: [{ ...checked, mergeTrial: trial }, { ...checked, ...second, repositoryBindingId: "tax-source", mergeTrial: trial }] };
+const conflict = { firstRunId: change.runId, secondRunId: second.runId };
+async function selectVersion() {
+  render(entry());
+  await screen.findByText(row.title);
+  expect(btn("release-integration")).toBeNull();
+  fill("requirement-release", row.release);
+  click("filter-release");
+  await waitFor(() => expect(btn("release-integration")).toBeTruthy());
+}
+const releaseState = (value: string) => waitFor(() =>
+  expect(document.querySelector("[data-release-integration]")?.getAttribute("data-release-integration")).toBe(value));
+
+it("reads the whole version only on request, shares an MR across members and opens its exact historical revision", async () => {
+  const f = service(list, { ...list, nextAfter: row.id + "." + "d".repeat(64) }, releaseReview, reviewed);
+  await selectVersion();
+  click("version-calendar");
+  fill("requirement-release", "different");
+  expect(btn("release-integration")).toBeNull();
+  fill("requirement-release", row.release);
+  expect(f).toHaveBeenCalledTimes(2);
+  click("release-integration");
+  await releaseState("READY");
+  expect(document.querySelectorAll("[data-integration-member]")).toHaveLength(2);
+  expect(document.querySelectorAll("[data-integration-run]")).toHaveLength(2);
+  expect(f.mock.calls[2]?.[0]).toBe(installedRoutes.devops + "projects/sales/release-integration?release=2027.2");
+  click("open-member-version");
+  await state("REVIEWED");
+  expect(document.querySelector("[data-history=true]")).toBeTruthy();
+  expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + root + "/freight?version=2");
+  expect(f.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+});
+
+it("distinguishes competing changes and missing trial snapshots, discarding stale and forbidden reports", async () => {
+  const blocked = { ...releaseReview, status: "BLOCKED" };
+  const f = service(list, list, { ...blocked, conflicts: [conflict] }, { ...blocked, items: [checked, releaseReview.items[1]] }, 409, 403);
+  await selectVersion();
+  click("release-integration");
+  await releaseState("BLOCKED");
+  expect(document.querySelector("[data-branch-conflict]")).toBeTruthy();
+  click("refresh-release-integration");
+  await waitFor(() => expect(document.querySelector('[data-merge-trial="NONE"]')).toBeTruthy());
+  expect(document.querySelector("[data-branch-conflict]")).toBeNull();
+  click("refresh-release-integration");
+  await releaseState("changed");
+  expect(document.querySelector("[data-integration-member]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+  click("refresh-release-integration");
+  await waitFor(() => expect(document.querySelector("dialog[open]")).toBeNull());
+  expect(document.body.textContent).not.toContain(row.title);
+  expect(f).toHaveBeenCalledTimes(6);
+});
+
+it("accepts bounded empty results, partial or completed merges and preserves distinct runs with identical MR numbers", async () => {
+  const empty = { ...releaseReview, members: [], items: [], digest: undefined };
+  const one = { ...member, admission: "MERGED" };
+  const two = { ...shared, admission: "MERGED" };
+  const both = [{ ...merged, ...change }, merged];
+  const release = "仓库 + ship/1.4";
+  const variants = [{ ...empty, status: "EMPTY" }, { ...empty, status: "LIMIT" }, releaseReview,
+    { ...releaseReview, status: "PARTIAL", members: [member, { ...shared, admission: "PARTIAL" }],
+      items: [releaseReview.items[0], merged] },
+    { ...releaseReview, status: "MERGED", members: [one, two], items: both }];
+  const f = service(...variants.map(v => ({ ...v, release })));
+  const client = requirementsClient("store", project.id, "session", { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  for (const v of variants) {
+    const actual = await client.releaseIntegration(release, new AbortController().signal);
+    expect(actual.status).toBe(v.status);
+  }
+  expect(f.mock.calls[0]?.[0]).toBe("/api/devops/v1/projects/sales/release-integration?" + new URLSearchParams({ release }));
+});
+
+it("rejects an inconsistent release even with a favorable summary or a plausible partial page", async () => {
+  const { items } = releaseReview;
+  const invalid = [{ scope: { tenantId: "other" } }, { projectId: "other" }, { release: "other" }, { digest: "" },
+    { status: "LIMIT" }, { status: "MERGED" }, { policy: { ...releaseReview.policy, version: -1 } },
+    { members: [shared, member] }, { members: [member] }, { members: [member, member] },
+    { members: [{ ...member, state: "DRAFT" }, shared] }, { members: [{ ...member, decisionVersion: 1 }, shared] },
+    { members: [{ ...member, runIds: [] }, shared] }, { members: [{ ...member, runIds: [change.runId, change.runId] }, shared] },
+    { items: [items[1], items[0]] }, { items: [items[0]] }, { items: [checked, items[1]] },
+    { items: [items[0], { ...items[1], mergeable: false }] }, { conflicts: [conflict] },
+    { status: "BLOCKED", conflicts: [conflict, conflict] },
+    { status: "BLOCKED", conflicts: [{ ...conflict, secondRunId: change.runId }] }];
+  service(...invalid.map(x => ({ ...releaseReview, ...x })));
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  for (const v of invalid) {
+    await expect(client.releaseIntegration(row.release, new AbortController().signal), JSON.stringify(v)).rejects.toThrow();
+  }
+});
+
 const partial = { ...matched, status: "PARTIAL", items: [{ ...moved, mergeTrial: trial }, merged],
   admission: { ...ready, canSubmit: false, status: "PARTIAL" } };
 const report = (status: string) => waitFor(() =>

@@ -1259,6 +1259,24 @@
         ],
         "type": "object"
       },
+      "CompetingChanges": {
+        "additionalProperties": false,
+        "properties": {
+          "firstRunId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "secondRunId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "firstRunId",
+          "secondRunId"
+        ],
+        "type": "object"
+      },
       "CreateDevOpsProjectRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2405,6 +2423,74 @@
           "repositoryBindingId",
           "runId",
           "status"
+        ],
+        "type": "object"
+      },
+      "IntegrationMember": {
+        "additionalProperties": false,
+        "properties": {
+          "admission": {
+            "enum": [
+              "BLOCKED",
+              "READY",
+              "CANCELLED",
+              "RETURNED",
+              "MERGED",
+              "PARTIAL",
+              "EXPIRED",
+              "CHANGED",
+              "WAITING_EXTERNAL",
+              "WAITING_REVIEW",
+              "APPROVED"
+            ],
+            "type": "string"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "decisionVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "runIds": {
+            "items": {
+              "pattern": "^pipeline-run-[a-f0-9]{48}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "REVIEWED",
+              "RETURNED",
+              "DEFERRED",
+              "ACCEPTED",
+              "DEFECT"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "id",
+          "runIds",
+          "state",
+          "title",
+          "version"
         ],
         "type": "object"
       },
@@ -5784,6 +5870,79 @@
         "required": [
           "pipelineId",
           "runId"
+        ],
+        "type": "object"
+      },
+      "ReleaseIntegration": {
+        "additionalProperties": false,
+        "properties": {
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/CompetingChanges"
+            },
+            "maxItems": 28,
+            "minItems": 0,
+            "type": "array"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrationItem"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrationMember"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PlanPolicy"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "status": {
+            "enum": [
+              "EMPTY",
+              "LIMIT",
+              "READY",
+              "BLOCKED",
+              "PARTIAL",
+              "MERGED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "conflicts",
+          "items",
+          "members",
+          "observedAt",
+          "policy",
+          "projectId",
+          "release",
+          "scope",
+          "status"
         ],
         "type": "object"
       },
@@ -12906,6 +13065,71 @@
           }
         },
         "summary": "Edit or advance a versioned project release"
+      }
+    },
+    "/v1/projects/{projectId}/release-integration": {
+      "get": {
+        "operationId": "reviewReleaseIntegration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseIntegration"
+                }
+              }
+            },
+            "description": "Current complete version, or empty lists without a digest when empty or over limit. Read only, never a merge or release grant."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Check the current requirements, distinct trial inputs and competing targets for one release"
       }
     },
     "/v1/projects/{projectId}/release-permissions": {

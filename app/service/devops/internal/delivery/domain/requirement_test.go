@@ -230,3 +230,115 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 		t.Fatal("obsolete approval reused")
 	}
 }
+
+func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.T) {
+	at := time.Date(2026, 12, 11, 11, 12, 13, 0, time.UTC)
+	set := IntegrationSet{Scope: devops.ResourceScope{TenantID: "shop"}, Project: "cart", Release: "spring",
+		Policy: NewPlanPolicy("shop", "cart", 0, PlatformPlanLimits()), Decisions: make([]IntegrationDecision, 2)}
+	yes := true
+	var current []MergeObservation
+	for i, n := range []string{"freight", "packing", "tax"} {
+		link := RequirementChange{Pipeline: devops.ResourceID(n), Run: devops.ResourceID("run-" + n), InputDigest: ContentDigest([]byte(n))}
+		q := IntegrationInput{SourceOrigin: "provider-" + n, Change: link, Binding: link.Pipeline, Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Check: devops.PipelineRunSucceeded, Ready: true, Current: true,
+			Probe: MergeProbe{Number: uint64(i + 1), Scope: set.Scope, ConnectionDigest: ContentDigest([]byte(n)), Binding: devops.RepositoryBindingSpec{SourceConnectionID: link.Pipeline, ExternalRepositoryID: "1", TrustedDefaultBranch: "main"}},
+			Trial: devops.MergeTrial{Status: "PREPARED", MergeBase: strings.Repeat("c", 40), ArchiveDigest: ContentDigest([]byte(n + " tree"))}}
+		set.Inputs = append(set.Inputs, q)
+		current = append(current, MergeObservation{Head: q.Head, Base: q.Base, State: "OPEN", Mergeable: &yes, ReviewsSatisfied: true})
+	}
+	for i, n := range []string{"checkout", "invoice"} {
+		set.Members = append(set.Members, Requirement{Scope: set.Scope, Project: set.Project, Owner: "author",
+			RequirementSummary: RequirementSummary{ID: n, Title: n, Release: set.Release, Version: 2, State: "REVIEWED"},
+			Changes:            []RequirementChange{set.Inputs[i].Change, set.Inputs[i+1].Change}})
+	}
+	check := func(want string, when time.Time) ReleaseIntegration {
+		t.Helper()
+		var rows []IntegrationItem
+		for i, q := range set.Inputs {
+			rows = append(rows, q.Assess(current[i]))
+		}
+		report, err := set.Assess(rows, when)
+		if err != nil || report.Status != want || report.Digest == "" || len(report.Items) != 3 || len(report.Members) != 2 || report.Members[0].Runs[1] != report.Members[1].Runs[0] {
+			t.Fatalf("expected %s: %+v %v", want, report, err)
+		}
+		return report
+	}
+	ready := check("BLOCKED", at)
+	for i, m := range ready.Members {
+		if m.Admission != "READY" {
+			t.Fatal(m)
+		}
+		set.Decisions[i] = IntegrationDecision{Scope: set.Scope, Project: set.Project, ID: m.ID, RequirementVersion: m.Version, Release: set.Release, Definition: 1,
+			Entry: 1, Version: 2, Action: "APPROVE", Requester: "author", Actor: "reviewer", Reason: "checked", SubmittedAt: at, RecordedAt: at, ExpiresAt: at.Add(24 * time.Hour), Basis: m.Basis}
+		if i == 0 {
+			check("BLOCKED", at)
+		}
+	}
+	baseline := check("READY", at)
+	if check("READY", at.Add(time.Hour)).Digest != baseline.Digest || check("BLOCKED", at.Add(24*time.Hour)).Members[1].Admission != "EXPIRED" {
+		t.Fatal("clock changed a stable digest or extended the approval")
+	}
+	// Different installations can both assign repository 1. An alias for
+	// the same installation and branch must not mask two different MRs.
+	old := set.Inputs[1]
+	set.Inputs[1].SourceOrigin = set.Inputs[0].SourceOrigin
+	if c := check("BLOCKED", at).Conflicts; len(c) != 1 || c[0].First != "run-freight" || c[0].Second != "run-packing" {
+		t.Fatal(c)
+	}
+	set.Inputs[1].Probe.Binding.TrustedDefaultBranch = "different"
+	check("READY", at)
+	set.Inputs[1] = old
+	current[1].Base = strings.Repeat("e", 40)
+	stale := check("BLOCKED", at)
+	if stale.Digest == baseline.Digest || stale.Members[0].Admission != "CHANGED" || stale.Members[1].Admission != "CHANGED" || stale.Items[2].Status != "CHECKED" {
+		t.Fatal("base drift did not follow the shared input")
+	}
+	current[1].Base = old.Base
+	set.Inputs[1].Trial = devops.MergeTrial{}
+	headOnly := check("BLOCKED", at)
+	for i, m := range headOnly.Members {
+		set.Decisions[i].Basis = m.Basis
+	}
+	if check("BLOCKED", at).Members[0].Admission != "APPROVED" {
+		t.Fatal("missing trial must block even after approval")
+	}
+	set.Inputs[1] = old
+	for i := range set.Inputs {
+		set.Inputs[i].Commit = strings.Repeat("d", 40)
+		if i < 2 {
+			check("PARTIAL", at)
+		}
+	}
+	check("MERGED", at)
+	set.Members[1].Changes = []RequirementChange{}
+	set.Members[1].State = "DEFERRED"
+	set.Decisions[1] = IntegrationDecision{}
+	set.Inputs = set.Inputs[:2]
+	r, e := set.Assess([]IntegrationItem{set.Inputs[0].Item(), set.Inputs[1].Item()}, at)
+	if e != nil || r.Status != "PARTIAL" || r.Members[1].State != "DEFERRED" {
+		t.Fatal("deferred member lost", r, e)
+	}
+}
+
+func TestReleaseIntegrationNeverEvaluatesAPrefix(t *testing.T) {
+	s := IntegrationSet{Scope: devops.ResourceScope{TenantID: "tenant"}, Project: "p", Release: "R", Policy: NewPlanPolicy("tenant", "p", 0, PlatformPlanLimits())}
+	check := func(want string) {
+		t.Helper()
+		got, e := s.Assess(nil, time.Now())
+		if e != nil || got.Status != want || got.Digest != "" || got.Items == nil || got.Members == nil || got.Conflicts == nil || len(got.Items)+len(got.Members)+len(got.Conflicts) != 0 {
+			t.Fatal(want, got, e)
+		}
+	}
+	check("EMPTY")
+	for _, c := range "abcdefghi" {
+		key := devops.ResourceID(string(c))
+		s.Members = append(s.Members, Requirement{Scope: s.Scope, Project: s.Project, RequirementSummary: RequirementSummary{ID: string(c), Title: "cart", State: "DRAFT", Release: "R", Version: 1}, Changes: []RequirementChange{{Pipeline: key, Run: key}}})
+	}
+	check("LIMIT")
+	s.Members = s.Members[:2]
+	s.Members[1].Changes[0].Run = "a"
+	if _, _, e := s.Selection(); !errors.Is(e, ErrRequirementConflict) {
+		t.Fatal("contradictory links accepted")
+	}
+	s.Policy = NewPlanPolicy("tenant", "p", 3, PlanLimits{MaxRequirements: 1, MaxWindowMinutes: 15})
+	check("LIMIT")
+}

@@ -18,6 +18,7 @@ matrix_go_library(
         "registration.go",
         "release.go",
         "release_flow.go",
+        "release_integration.go",
         "requirement.go",
         "route_build.go",
         "route_delegation.go",

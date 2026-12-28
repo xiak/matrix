@@ -156,6 +156,7 @@ type PlannedRequirement struct {
 }
 
 const MaximumPlannedRequirements = 20
+const MaximumReleaseInputs = 8
 
 func validPlanTime(t time.Time) bool {
 	return t.Location() == time.UTC && t.Nanosecond() == 0 && t.Year() >= 2000 && t.Year() <= 9999
@@ -264,7 +265,7 @@ func (c ReleaseCommand) Validate() error {
 		}
 	case "ACTIVATE", "DEACTIVATE", "RESET":
 	case "START":
-		if len(c.Inputs) < 2 || len(c.Inputs) > 8 {
+		if len(c.Inputs) < 2 || len(c.Inputs) > MaximumReleaseInputs {
 			return ErrInvalidFlow
 		}
 		for _, v := range c.Inputs {

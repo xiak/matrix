@@ -182,7 +182,7 @@ function AdmissionPrompt({ item, action, busy, close, confirm }: {
   </Dialog>;
 }
 
-function IntegrationRow({ row }: { row: IntegrationReview["items"][number] }) {
+export function IntegrationRow({ row, noTrial }: { row: IntegrationReview["items"][number]; noTrial?: string }) {
   const t = useTranslations("Requirements.integration");
   const pipeline = useTranslations("PipelineConsole");
   const labels = useTranslations("ProjectChanges");
@@ -198,6 +198,7 @@ function IntegrationRow({ row }: { row: IntegrationReview["items"][number] }) {
           ? <Badge status={row.checkState === "FAILED" ? "danger" : "warning"}>{pipeline(row.checkState)}</Badge>
           : <Badge status={merged ? "success" : row.status === "CHECKED" ? "info" : "warning"}>{t(`item.${row.status}`)}</Badge>}
         {row.mergeTrial && <span data-merge-trial={row.mergeTrial.status}>{t(`trial.${row.mergeTrial.status}`)}</span>}
+        {!row.mergeTrial && noTrial && <span data-merge-trial="NONE">{noTrial}</span>}
         {row.mergeCommit && <code>{row.mergeCommit.slice(0, 8)}</code>}
         {row.mergeable === false && <span>{t("noAutoMerge")}</span>}
       </span>

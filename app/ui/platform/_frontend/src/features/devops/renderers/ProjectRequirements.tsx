@@ -15,6 +15,7 @@ import {
 } from "../repositories/requirements";
 import { RunDetails } from "./DeliveryWorkbench";
 import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
+import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { useProjectRead } from "./useProjectRead";
@@ -89,6 +90,7 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
   const t = useTranslations("Requirements");
   const labels = useTranslations("ProjectChanges");
   const after = pages.at(-1);
+  const [inspecting, inspect] = useState(false);
   const read = useMemo(() => (signal: AbortSignal) => client.list(after, linked, signal, view.release),
     [client, after, linked, view.release]);
   const result = useProjectRead<RequirementPage>(read, source.onExpired, ({ error }) => {
@@ -103,7 +105,11 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
   return <>
     {linked && <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
       <Table.Identifier value={linked.runId} /></div>}
-    <ScheduleTools view={view} update={update} search={search} />
+    <ScheduleTools view={view} update={update} search={search}
+      inspect={!linked && result?.data ? () => inspect(true) : undefined} />
+    {inspecting && !linked && view.release && <ReleaseIntegrationDialog client={client} release={view.release}
+      onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
+      openMember={({ id, version }) => open({ id, version, latest: version })} />}
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}
     <div>
       {view.calendar ? !result ? <Spinner /> : items?.length ? <VersionCalendar items={items}
