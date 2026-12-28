@@ -44,6 +44,11 @@
 .header[data-module-heading]:not(:has(.returnLink, .refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
   padding-block: 0;
   border-bottom: none;
+
+  /* A collapsed heading leaves the scrollable content against the banner. */
+  & + .stage > .body, & + .body {
+    padding-block-start: max(var(--xiak-space-16), var(--xiak-scroll-inset));
+  }
 }
 .header[data-module-heading]:not(:has(.returnLink)) .headerContent { flex: none; }
 .header[data-module-heading]:not(:has(.returnLink)) .headerContent:has(> .identity:only-child) { display: contents; }
