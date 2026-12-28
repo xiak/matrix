@@ -143,6 +143,107 @@ func (repository *BuildExecutionRepository) Claim(
 	return command, true, nil
 }
 
+// ReconcileNodes commits the exact subset of newly dispatchable work. All
+// external calls happen outside this transaction. Lost commit acknowledgements
+// are resolved by observing the same node commands, never by resubmitting them.
+func (repository *BuildExecutionRepository) ReconcileNodes(ctx context.Context, command buildexecution.Command, completed *buildexecution.NodeExecution) (buildexecution.NodeDecision, error) {
+	var empty buildexecution.NodeDecision
+	if repository == nil || repository.pool == nil || ctx == nil || command.Revision.Spec.VerificationGraph == nil || buildexecution.ValidateCommand(command) != nil {
+		return empty, buildexecution.ErrInvalidCommand
+	}
+	lease, src := command.Lease, command.Archive
+	run := lease.Run
+	guard := map[string]any{
+		"tenantId": lease.TenantID, "runId": run.ID, "commandId": lease.Intent.CommandID, "inputDigest": run.InputDigest,
+		"version": run.Status.ResourceVersion, "worker": lease.WorkerID, "fence": lease.FencingToken,
+		"cancelling": run.Status.CancellationRequestedAt != nil, "revision": command.Revision.ContentDigest,
+		"source": src.ArchiveDigest, "bytes": src.ArchiveBytes, "expanded": src.ExpandedBytes, "paths": src.PathCount,
+		"runnerSet": command.RunnerSet, "startedAt": command.StartedAt,
+	}
+	var settled any
+	if completed != nil {
+		q, result := completed.Request, completed.Observation
+		if result == nil || q.Node.Task.ID == "" || devopsbuildv1.ValidateObservation(q, *result) != nil ||
+			(result.State != devopsbuildv1.ExecutionTerminal && result.State != devopsbuildv1.ExecutionCancelled) {
+			return empty, buildexecution.ErrInvalidReceipt
+		}
+		settled = map[string]any{"id": q.Node.Task.ID, "observation": result}
+	}
+	tx, err := repository.pool.Begin(ctx)
+	if err != nil {
+		return empty, fmt.Errorf("begin verification turn: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	const turn = `SELECT nodes,conclusion,joined_at,added FROM delivery.verification_turn($1,$2,$3,$4)`
+	var reservations map[string]buildexecution.Reservation
+	var verdict *devopsbuildv1.Conclusion
+	var joinedAt *time.Time
+	var added []string
+	if err = tx.QueryRow(ctx, turn, guard, settled, nil, nil).Scan(&reservations, &verdict, &joinedAt, &added); err != nil {
+		return empty, mapRunLifecycleError("lock verification nodes", err)
+	}
+	if completed != nil {
+		q := completed.Request
+		item := reservations[q.Node.Task.ID]
+		digest, e := devopsbuildv1.DigestRequest(q)
+		if e != nil || item.RequestDigest != digest || item.Observation == nil || !sameObservation(*completed.Observation, *item.Observation) {
+			return empty, buildexecution.ErrInvalidReceipt
+		}
+	}
+	decision, err := buildexecution.Schedule(command, reservations)
+	if err != nil {
+		return empty, err
+	}
+	if verdict != nil {
+		if joinedAt == nil || decision.Conclusion != *verdict {
+			return empty, buildexecution.ErrInvalidReceipt
+		}
+	} else if decision.Conclusion != "" || len(decision.Ready) > 0 {
+		var conclusion any
+		if decision.Conclusion != "" {
+			conclusion = decision.Conclusion
+		}
+		candidates := make([]map[string]string, 0, len(decision.Ready))
+		for _, q := range decision.Ready {
+			digest, e := devopsbuildv1.DigestRequest(q)
+			if e != nil {
+				return empty, e
+			}
+			candidates = append(candidates, map[string]string{"id": q.Node.Task.ID, "requestDigest": digest})
+		}
+		if err = tx.QueryRow(ctx, turn, guard, nil, candidates, conclusion).Scan(nil, &verdict, &joinedAt, &added); err != nil {
+			return empty, mapRunLifecycleError("reserve verification nodes", err)
+		}
+		if len(added) > len(decision.Ready) {
+			return empty, buildexecution.ErrInvalidCommand
+		}
+		for i, id := range added {
+			if id != decision.Ready[i].Node.Task.ID {
+				return empty, buildexecution.ErrInvalidCommand
+			}
+		}
+		decision.Ready = decision.Ready[:len(added):len(added)]
+		decision.Joined = joinedAt != nil
+	}
+	if joinedAt != nil {
+		decision.JoinedAt = joinedAt.UTC()
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return empty, mapRunLifecycleError("commit verification turn", err)
+	}
+	return decision, nil
+}
+
+func sameObservation(a, b devopsbuildv1.Observation) bool {
+	if a.Receipt != nil && b.Receipt != nil {
+		if *a.Receipt != *b.Receipt {
+			return false
+		}
+		a.Receipt, b.Receipt = nil, nil
+	}
+	return a == b
+}
+
 func (repository *BuildExecutionRepository) Renew(
 	ctx context.Context,
 	guard runlifecycle.LeaseGuard,

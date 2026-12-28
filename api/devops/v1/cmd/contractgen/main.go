@@ -1354,11 +1354,12 @@ func applySemanticOverlays(schemas object) {
 	limits["maxLogBytes"] = object{"const": devopsv1.FixedMaxLogBytes}
 
 	revision := schemas["PipelineRevisionSpec"].(object)["properties"].(object)
-	revision["verificationProfile"] = object{"const": string(devopsv1.VerificationGo126OfflineV1)}
-	draft := schemas["PipelineDraftSpec"].(object)
-	draft["if"] = object{"properties": object{"verificationProfile": object{"const": string(devopsv1.VerificationGo126OfflineDAGV1)}}}
-	draft["then"] = object{"required": []string{"verificationGraph"}}
-	draft["else"] = object{"properties": object{"verificationGraph": false}}
+	for _, name := range []string{"PipelineDraftSpec", "PipelineRevisionSpec"} {
+		spec := schemas[name].(object)
+		spec["if"] = object{"properties": object{"verificationProfile": object{"const": string(devopsv1.VerificationGo126OfflineDAGV1)}}}
+		spec["then"] = object{"required": []string{"verificationGraph"}}
+		spec["else"] = object{"properties": object{"verificationGraph": false}}
+	}
 	task := schemas["TaskVersion"].(object)["properties"].(object)
 	task["id"] = openapi31.Ref("VerificationStepKind")
 	task["version"] = object{"const": 1}

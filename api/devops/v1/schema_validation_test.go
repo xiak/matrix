@@ -170,6 +170,7 @@ func TestDevOpsSchemasRejectAuthorityAndTrustedProfileDrift(t *testing.T) {
 func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 	doc := loadDevOpsOpenAPI(t)
 	schema := compileDevOpsOpenAPISchema(t, doc, "PipelineDraftSpec")
+	revisionSchema := compileDevOpsOpenAPISchema(t, doc, "PipelineRevisionSpec")
 	test, vet := SourceTaskVersions()[0], SourceTaskVersions()[1]
 	node := func(task TaskVersion, needs ...string) VerificationNode {
 		return VerificationNode{Task: task, Needs: append([]string{}, needs...)}
@@ -197,6 +198,18 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 		if e := schema.Validate(raw); (e == nil) != valid {
 			t.Fatalf("contract %v: %s", e, encoded)
 		}
+		r := validRevisionSpec()
+		r.VerificationProfile, r.VerificationGraph = d.VerificationProfile, d.VerificationGraph
+		encoded, err = json.Marshal(r)
+		if err != nil || json.Unmarshal(encoded, &raw) != nil {
+			t.Fatal("encode revision")
+		}
+		if e := ValidatePipelineRevisionSpec(r); (e == nil) != valid {
+			t.Fatalf("revision validation %v: %s", e, encoded)
+		}
+		if e := revisionSchema.Validate(raw); (e == nil) != valid {
+			t.Fatalf("revision schema %v: %s", e, encoded)
+		}
 	}
 	parallel := makeDraft(a, b)
 	reversed := makeDraft(b, a)
@@ -213,6 +226,24 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 		makeDraft(node(test, test.ID), b), makeDraft(a, node(vet, "MISSING")), makeDraft(a, node(vet, test.ID, test.ID)), makeDraft(node(test, vet.ID), node(vet, test.ID)),
 		makeDraft(VerificationNode{Task: test}, b), makeDraft(node(TaskVersion{ID: test.ID, Version: 2}), b), makeDraft(a, node(TaskVersion{ID: "PLAN_REVIEW", Version: 1}))} {
 		check(d, false)
+	}
+	activation := validPipelineActivation(t)
+	r := &activation.Revision
+	r.Spec.VerificationProfile, r.Spec.VerificationGraph = parallel.VerificationProfile, parallel.VerificationGraph
+	r.ContentDigest = PipelineRevisionSpecDigest(r.Spec)
+	r.ID, _ = PipelineRevisionID(r.Scope, r.PipelineID, r.Revision, r.ContentDigest)
+	activation.Pipeline.ActiveRevision.ID, activation.Pipeline.ActiveRevision.ContentDigest = r.ID, r.ContentDigest
+	activation.Pipeline.Draft = PipelineDraft{Spec: reversed, ContentDigest: PipelineDraftSpecDigest(reversed)}
+	if err := ValidatePipelineActivation(activation); err != nil {
+		t.Fatal(err)
+	}
+	activation.Pipeline.Draft = PipelineDraft{Spec: serial, ContentDigest: PipelineDraftSpecDigest(serial)}
+	if ValidatePipelineActivation(activation) == nil || ValidateActiveRevision(activation.Pipeline, *r) != nil {
+		t.Fatal("a later draft may differ, an activation cannot")
+	}
+	r.Spec.VerificationGraph = serial.VerificationGraph
+	if ValidatePipelineRevision(*r) == nil {
+		t.Fatal("dependency change retained revision identity")
 	}
 	plans := map[string]bool{}
 	drafts := map[string]bool{}

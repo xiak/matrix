@@ -752,6 +752,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				t.Fatalf("task grants %d/%d, sessions %d, correlations %d: %v", claims, receipts, sessions, decisions, err)
 			}
 			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
+			if environment == signedSlotDSN {
+				installation.signed.verifyGraph(t, ctx, admin)
+			}
 
 		}
 		if sandbox || environment == heartbeatProcessDSN || environment == signedSlotDSN {
@@ -2269,6 +2272,17 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 		}
 		assertVerificationResult(t, check, "CANCELLED", "CANCELLED", "NOT_RUN")
 		finishRoute(actor)
+		// The previous grant was revoked in flight. Give the graph the same
+		// pool but require a new exact authorization, then sign out again.
+		operator = actor
+		bindAgain := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: claim.Template.ContentDigest}
+		call(http.MethodPost, path+"/pool-claim", actor, bindAgain, 409)
+		call(http.MethodPost, path+"/pool-claim", actor, recoveryAttempt{bindAgain, "new-graph-claim"}, 200)
+		if rebound := planFor("/pool-claim", actor, iamv1.ActionDevOpsExecutorPoolClaim, "ACTIVE"); rebound.Binding == claim.Binding {
+			t.Fatal("graph reused a revoked claim")
+		}
+		advertise()
+		call(http.MethodPost, iamAPI+"/v1/auth/logout", actor, map[string]string{"requestId": "graph-owner-exit"}, 200)
 		return
 	}
 	var plan mainline.PoolDelegationPlan

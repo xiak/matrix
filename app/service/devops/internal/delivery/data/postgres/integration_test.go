@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	// Background logins may not grant themselves build or publication rights. Test the installed
 	// verifier against real permission drift in a rollback-only transaction.
 	for _, change := range []string{
+		"GRANT EXECUTE ON FUNCTION delivery.verification_turn(jsonb,jsonb,jsonb,text) TO matrix_devops_api",
+		"GRANT EXECUTE ON FUNCTION delivery.approve_verification_node(jsonb,bigint,bigint,bigint,jsonb) TO matrix_devops_worker",
+		"GRANT UPDATE (verification_nodes) ON delivery.pipeline_run_tasks TO matrix_devops_worker",
 		"GRANT SELECT (proof) ON delivery.hosting_observations TO matrix_devops_worker",
 		"GRANT UPDATE (document) ON delivery.plan_policy_revisions TO matrix_devops_api",
 		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
@@ -2740,7 +2744,398 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("concurrent edit was lost or combined")
 		}
 	})
+	t.Run("durable graph reservations and authenticated join", func(t *testing.T) {
+		assertDurableVerification(t, ctx, admin, repository, buildRepository, secondaryPipelineID)
+	})
 
+}
+
+func graphFixtureExec(t *testing.T, ctx context.Context, admin *pgx.Conn, query string, args ...any) {
+	t.Helper()
+	tag, e := admin.Exec(ctx, query, args...)
+	if e != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("prepare isolated graph fixture: %v rows=%d", e, tag.RowsAffected())
+	}
+}
+
+// Graph activation is still closed. Seed only the immutable revision, run,
+// archive and assignment in the disposable database. Claim, fence, approval,
+// cancellation, pool accounting and join use their deployed roles.
+func prepareGraphClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *devopspostgres.BuildExecutionRepository,
+	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool) buildexecution.Command) {
+	t.Helper()
+	var pipeline devopsv1.Pipeline
+	var revision devopsv1.PipelineRevision
+	var event devopsv1.SourceEvent
+	var pool domain.PoolWorkload
+	var original string
+	err := admin.QueryRow(ctx, `SELECT p.document,r.document,s.document,a.executor_id,c.tenant_id,c.connection_id,c.principal,b.pool_id,c.public_key
+		FROM delivery.executor_assignments a
+		JOIN delivery.pipelines p ON p.tenant_id=a.tenant_id AND p.id=a.pipeline_id
+		JOIN delivery.pipeline_revisions r ON r.tenant_id=p.tenant_id AND r.pipeline_id=p.id AND r.content_digest=a.revision_digest
+		JOIN delivery.source_events s ON s.tenant_id=r.tenant_id AND s.repository_binding_id=r.repository_binding_id
+		 AND s.repository_binding_digest=r.repository_binding_digest AND s.received_at>=r.activated_at
+		JOIN delivery.executor_registrations e ON e.tenant_id=a.tenant_id AND e.executor_id=a.executor_id
+		JOIN delivery.executor_capacity c ON c.tenant_id=e.tenant_id AND c.connection_id=e.connection_id AND c.principal=e.principal
+		JOIN delivery.executor_pools b ON b.tenant_id=c.tenant_id AND b.connection_id=c.connection_id AND b.principal=c.principal
+		WHERE a.tenant_id=$1 AND a.pipeline_id=$2 AND a.version=1
+		 AND ($3::text='' OR EXISTS (SELECT FROM delivery.pipeline_runs v WHERE v.tenant_id=s.tenant_id AND v.id=$3
+		      AND v.source_event_id=s.id AND v.pipeline_revision_id=r.id))
+		 ORDER BY s.received_at,s.id LIMIT 1`, tenant, pipelineID, sourceRun).Scan(
+		&pipeline, &revision, &event, &original, &pool.Tenant, &pool.Connection, &pool.Owner, &pool.Pool, &pool.Signer)
+	if err != nil {
+		t.Fatal("read existing signed pool and source", err)
+	}
+	sequence := 100
+	configured := map[string]bool{}
+	start := func(serial bool) buildexecution.Command {
+		t.Helper()
+		sequence++
+		r := revision
+		r.Revision = uint64(sequence)
+		tasks := devopsv1.SourceTaskVersions()
+		graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}}}}
+		if serial {
+			graph.Nodes[0].Needs = []string{tasks[1].ID}
+		}
+		r.Spec.VerificationGraph = &graph
+		r.Spec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+		r.ContentDigest = devopsv1.PipelineRevisionSpecDigest(r.Spec)
+		r.ID, err = devopsv1.PipelineRevisionID(r.Scope, r.PipelineID, r.Revision, r.ContentDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := pipeline
+		p.ActiveRevision = &devopsv1.PipelineRevisionReference{ID: r.ID, Revision: r.Revision, ContentDigest: r.ContentDigest}
+		run, e := domain.NewPipelineRun(event, p, r)
+		if e != nil {
+			t.Fatal("admit graph", e)
+		}
+		for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying} {
+			run, e = domain.AdvancePipelineRun(run, state, "", run.UpdatedAt.Add(time.Microsecond))
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
+		graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.pipeline_revisions (tenant_id,id,pipeline_id,project_id,repository_binding_id,repository_binding_digest,revision,content_digest,activated_at,document)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, tenant, r.ID, r.PipelineID, r.ProjectID, r.Spec.RepositoryBindingID, r.Spec.RepositoryBindingDigest, r.Revision, r.ContentDigest, r.ActivatedAt, r)
+		if !configured[r.ContentDigest] {
+			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.mainline_enrollments(tenant_id,pipeline_id,revision_digest,document,decision_id)
+			SELECT tenant_id,pipeline_id,$4,jsonb_set(document,'{destination,revisionDigest}',to_jsonb($4::text)),decision_id
+			FROM delivery.mainline_enrollments WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3`, tenant, pipelineID, revision.ContentDigest, r.ContentDigest)
+			slot := fmt.Sprintf("node-%d", sequence)
+			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.delivery_executors(tenant_id,id,connection_id,principal,profile,decision_id,seen_at,ready_for)
+			SELECT tenant_id,$3,connection_id,principal,jsonb_set(profile,'{id}',to_jsonb($3::text)),decision_id,seen_at,''
+			FROM delivery.delivery_executors WHERE tenant_id=$1 AND id=$2`, tenant, original, slot)
+			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.executor_registrations(tenant_id,connection_id,principal,executor_id,document,decision_id,request_id)
+			SELECT tenant_id,connection_id,principal,$3,jsonb_set(jsonb_set(document,'{id}',to_jsonb($3::text)),'{repository}',to_jsonb('team/'||$3::text)),decision_id,request_id
+			FROM delivery.executor_registrations WHERE tenant_id=$1 AND executor_id=$2`, tenant, original, slot)
+			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.executor_assignments(tenant_id,executor_id,pipeline_id,revision_digest,version,paused,document,decision_id,request_id)
+			SELECT tenant_id,$3,pipeline_id,$4,version,paused,jsonb_set(jsonb_set(document,'{command,executorId}',to_jsonb($3::text)),
+			   '{command,revisionDigest}',to_jsonb($4::text)),decision_id,request_id
+			FROM delivery.executor_assignments WHERE tenant_id=$1 AND executor_id=$2 AND version=1`, tenant, original, slot, r.ContentDigest)
+			configured[r.ContentDigest] = true
+		}
+		input := run.Input
+		graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.audit_operations (tenant_id,id,operation_kind,target_kind,target_id,created_at)
+			VALUES($1,$2,'PIPELINE_RUN_CREATION','PIPELINE_RUN',$2,$3)`, tenant, run.ID, run.CreatedAt)
+		graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.pipeline_runs(tenant_id,id,input_digest,source_event_id,source_event_digest,pipeline_id,project_id,
+			pipeline_revision_id,pipeline_revision_digest,repository_binding_id,repository_binding_digest,creation_operation_id,
+			state,stage,resource_version,created_at,updated_at,document)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$2,'VERIFYING','VERIFY',$12,$13,$14,$15)`,
+			tenant, run.ID, run.InputDigest, input.SourceEventID, input.SourceEventDigest, r.PipelineID, r.ProjectID, r.ID, r.ContentDigest,
+			input.RepositoryBindingID, input.RepositoryBindingDigest, run.Status.ResourceVersion, run.CreatedAt, run.UpdatedAt, run)
+		if sourceRun != "" {
+			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.source_archives(tenant_id,run_id,command_id,input_digest,archive_digest,archive_bytes,expanded_bytes,
+				path_count,head_commit,trusted_base_commit,media_type,created_at)
+				SELECT tenant_id,$3,$4,$5,archive_digest,archive_bytes,expanded_bytes,path_count,head_commit,trusted_base_commit,media_type,$6
+				FROM delivery.source_archives WHERE tenant_id=$1 AND run_id=$2`, tenant, sourceRun, run.ID, string(run.ID)+":fetch:1", run.InputDigest, run.UpdatedAt)
+		} else {
+			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.source_archives(tenant_id,run_id,command_id,input_digest,archive_digest,archive_bytes,expanded_bytes,
+			path_count,head_commit,trusted_base_commit,media_type,created_at)
+			VALUES ($1,$2,$3,$4,$5,1024,4096,2,$6,$7,$8,$9)`, tenant, run.ID, string(run.ID)+":fetch:1", run.InputDigest,
+				domain.ContentDigest([]byte(run.ID)), input.Change.HeadCommit, input.Change.TrustedBaseCommit, sourcearchive.MediaType, run.UpdatedAt)
+		}
+		return claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
+	}
+	return pool, start
+}
+
+func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Conn, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.BuildExecutionRepository, pipelineID devopsv1.ResourceID) {
+	t.Helper()
+	const tenant devopsv1.TenantID = "tenant-one"
+	pool, start := prepareGraphClaims(t, ctx, admin, worker, tenant, pipelineID, "")
+	prefix := devopsv1.PoolRunnerPrefix(tenant)
+	roster := prefix + strings.Repeat("a", 64) + "," + prefix + strings.Repeat("b", 64) + "," + prefix + strings.Repeat("c", 64)
+	resize := func(slots int) {
+		graphFixtureExec(t, ctx, admin, `UPDATE delivery.executor_pools SET runner_set=$4,min_nodes=1,parallelism=$5,paused=false
+			WHERE tenant_id=$1 AND connection_id=$2 AND principal=$3`, tenant, pool.Connection, pool.Owner, roster, slots)
+	}
+	resize(2)
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.executor_capacity SET seen_at=clock_timestamp() WHERE tenant_id=$1 AND connection_id=$2 AND principal=$3`, tenant, pool.Connection, pool.Owner)
+	poolID, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Truncate(time.Microsecond)
+	for i, action := range []iamv1.Action{iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolReceipt} {
+		role, ok := port.WorkloadRole(action)
+		if !ok {
+			t.Fatal(action)
+		}
+		binding := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat(fmt.Sprint(i+1), 64)), AccountID: iamv1.AccountID(tenant), RoleID: "verify",
+			Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDevOpsExecutorPool, ID: poolID},
+			Template: iamv1.ServiceRoleTemplateReference{ID: role.Template, Version: role.CurrentVersion(), ContentDigest: domain.ContentDigest([]byte(action))},
+			Status:   iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: stamp, UpdatedAt: stamp}
+		if err := api.RecordVerificationGrant(ctx, pool, binding, action); err != nil {
+			t.Fatal("install pool binding", err)
+		}
+	}
+	sign := func(c buildexecution.Command, q devopsbuildv1.Request, result devopsbuildv1.Conclusion, fence uint64) (buildexecution.NodeExecution, domain.VerificationAccess) {
+		t.Helper()
+		pub, key, e := ed25519.GenerateKey(nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		der, e := x509.MarshalPKIXPublicKey(pub)
+		if e != nil {
+			t.Fatal(e)
+		}
+		id, e := devopsbuildv1.ExecutionID(q)
+		if e != nil {
+			t.Fatal(e)
+		}
+		r := *buildReceipt(c, result)
+		r.Node, r.CommandID, r.ExecutorID = q.Node, q.CommandID, strings.Split(roster, ",")[q.Steps[0].Ordinal-1]
+		r.Steps = devopsbuildv1.Steps[devopsbuildv1.StepReceipt]{{Ordinal: q.Steps[0].Ordinal, Kind: q.Steps[0].Kind, Conclusion: devopsbuildv1.StepConclusion(result)}}
+		r.ContentDigest = devopsbuildv1.DigestReceipt(r)
+		completion := devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: id, FencingToken: fence, Receipt: r}
+		msg, e := devopsbuildv1.CompletionSigningBytes(q, completion)
+		if e != nil {
+			t.Fatal(e)
+		}
+		signed, e := devopsbuildv1.AttestReceipt(q, r, fence, der, ed25519.Sign(key, msg))
+		if e != nil {
+			t.Fatal(e)
+		}
+		access := domain.VerificationAccess{Tenant: q.TenantID, Run: q.RunID, Command: q.CommandID, Input: q.InputDigest, Source: q.SourceArchiveDigest, Revision: q.PipelineRevisionDigest,
+			Nodes: q.RunnerSet, Runner: r.ExecutorID, Key: domain.ContentDigest(der), Fence: fence, Request: signed.RunnerProof.RequestDigest, Effect: "RECEIPT", Evidence: r.ContentDigest, Nonce: domain.ContentDigest(msg)}
+		if result == devopsbuildv1.ConclusionCancelled {
+			access.Effect = "CANCELLED"
+		}
+		return buildexecution.NodeExecution{Request: q, Observation: &devopsbuildv1.Observation{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.ObservationKind, ExecutionID: id, State: devopsbuildv1.ExecutionTerminal, Receipt: &signed}}, access
+	}
+	approve := func(v domain.VerificationAccess) {
+		t.Helper()
+		g, e := api.LiveVerification(ctx, v)
+		if e != nil || !g.Node || g.Pool != pool {
+			t.Fatalf("live permission for %s: %v", v.Command, e)
+		}
+		if e = api.ApproveVerificationNode(ctx, v, g); e != nil {
+			t.Fatalf("approve %s: %v", v.Command, e)
+		}
+	}
+	deny := func(v domain.VerificationAccess) {
+		t.Helper()
+		if !v.Valid() {
+			t.Fatal("invalid negative control")
+		}
+		if _, e := api.LiveVerification(ctx, v); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatalf("unexpected live permission: %v", e)
+		}
+	}
+	turn := func(c buildexecution.Command, item *buildexecution.NodeExecution) buildexecution.NodeDecision {
+		t.Helper()
+		result, e := worker.ReconcileNodes(ctx, c, item)
+		if e != nil {
+			t.Fatal("reconcile nodes", e)
+		}
+		return result
+	}
+	// Two independent connections race the same lease. The loser must see
+	// the committed intent, even if neither command has reached the gateway.
+	race := func(left, right buildexecution.Command, first, second *buildexecution.NodeExecution) (buildexecution.NodeDecision, buildexecution.NodeDecision) {
+		t.Helper()
+		type outcome struct {
+			d   buildexecution.NodeDecision
+			err error
+		}
+		ch := make(chan outcome, 2)
+		goNow := make(chan struct{})
+		for i, c := range []buildexecution.Command{left, right} {
+			item := []*buildexecution.NodeExecution{first, second}[i]
+			go func() { <-goNow; d, e := worker.ReconcileNodes(ctx, c, item); ch <- outcome{d, e} }()
+		}
+		close(goNow)
+		a, b := <-ch, <-ch
+		if a.err != nil || b.err != nil {
+			t.Fatalf("concurrent turns: %v / %v", a.err, b.err)
+		}
+		return a.d, b.d
+	}
+	c := start(false)
+	a, b := race(c, c, nil, nil)
+	if len(a.Ready) == 0 {
+		a, b = b, a
+	}
+	if len(a.Ready) != 2 || len(b.Ready) != 0 || !reflect.DeepEqual(b.Observe, a.Ready) {
+		t.Fatal("reservation lost or dispatched twice")
+	}
+	first, one := sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, 2)
+	second, two := sign(c, a.Ready[1], devopsbuildv1.ConclusionPassed, 1)
+	claim := one
+	claim.Effect, claim.Evidence = "CLAIM", ""
+	if g, e := api.LiveVerification(ctx, claim); e != nil || !g.Node {
+		t.Fatal("node claim", e)
+	}
+	claim.Command = c.Lease.Intent.CommandID
+	deny(claim)
+	claim.Command = two.Command
+	deny(claim)
+	claim.Command = one.Command
+	claim.Tenant = "tenant-two"
+	claim.Runner = devopsv1.PoolRunnerPrefix(claim.Tenant) + strings.Repeat("a", 64)
+	claim.Nodes = claim.Runner
+	deny(claim)
+	if _, e := worker.ReconcileNodes(ctx, c, &first); e == nil {
+		t.Fatal("signature alone authorized receipt")
+	}
+	approve(one)
+	approve(two)
+	// The correct signature for another TLS peer and an older valid lease
+	// are both unusable. A rejected turn rolls back its tentative write.
+	for _, fence := range []uint64{1, 2} {
+		foreign, wrong := sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, fence)
+		grant, e := api.LiveVerification(ctx, wrong)
+		if e != nil || !errors.Is(api.ApproveVerificationNode(ctx, wrong, grant), port.ErrPermissionDenied) {
+			t.Fatal("conflicting approval", e)
+		}
+		if _, e = worker.ReconcileNodes(ctx, c, &foreign); e == nil {
+			t.Fatal("wrong key or fence was accepted")
+		}
+	}
+	makeRunTaskDue(t, ctx, admin, c.Lease.Intent.CommandID)
+	recovered := claimExpectedBuild(t, ctx, worker, c.Lease.Run.ID, runlifecycle.ClaimObserve)
+	if _, e := worker.ReconcileNodes(ctx, c, &first); !errors.Is(e, runlifecycle.ErrStaleLease) {
+		t.Fatal("stale lease settled", e)
+	}
+	again := turn(recovered, nil)
+	if len(again.Ready) != 0 || !reflect.DeepEqual(a.Ready, again.Observe) {
+		t.Fatal("restart did not recover both original identities")
+	}
+	a, b = race(recovered, recovered, &first, &second)
+	if !a.Joined {
+		a, b = b, a
+	}
+	if !a.Joined || a.Conclusion != devopsbuildv1.ConclusionPassed || a.JoinedAt.IsZero() || b.Joined || b.Conclusion != "" || len(b.Observe) != 1 {
+		t.Fatal("expected exactly one join")
+	}
+	again = turn(recovered, &first)
+	if again.Joined || again.Conclusion != a.Conclusion || !again.JoinedAt.Equal(a.JoinedAt) || len(again.Ready) > 0 {
+		t.Fatal("replay produced a second join")
+	}
+	deny(one)
+	deny(two)
+	resize(1)
+	c = start(false)
+	a = turn(c, nil)
+	if len(a.Ready) != 1 || len(turn(c, nil).Ready) != 0 {
+		t.Fatal("overbooked last pool slot")
+	}
+	first, one = sign(c, a.Ready[0], devopsbuildv1.ConclusionFailed, 1)
+	approve(one)
+	b = turn(c, &first)
+	if len(b.Ready) != 1 || b.Ready[0].CommandID == one.Command || b.Conclusion != "" {
+		t.Fatal("independent task lost after slot release")
+	}
+	second, two = sign(c, b.Ready[0], devopsbuildv1.ConclusionPassed, 1)
+	approve(two)
+	if d := turn(c, &second); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionFailed {
+		t.Fatal("independent failure lost")
+	}
+	c = start(true)
+	a = turn(c, nil)
+	if len(a.Ready) != 1 || a.Ready[0].Node.Task.ID != "GO_VET" {
+		t.Fatal("serial predecessor bypassed")
+	}
+	first, one = sign(c, a.Ready[0], devopsbuildv1.ConclusionFailed, 1)
+	approve(one)
+	if d := turn(c, &first); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionFailed || len(d.Ready) > 0 {
+		t.Fatal("failed predecessor released its dependent")
+	}
+	c = start(true)
+	a = turn(c, nil)
+	first, one = sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, 1)
+	approve(one)
+	b = turn(c, &first)
+	if len(b.Ready) != 1 || b.Ready[0].Node.Task.ID != "GO_TEST" {
+		t.Fatal("signed pass did not release its dependent")
+	}
+	second, two = sign(c, b.Ready[0], devopsbuildv1.ConclusionPassed, 1)
+	controller, e := runcontrol.NewService(api, runcontrol.Config{MaxTransactionAttempts: 5})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = controller.Cancel(ctx, runcontrol.CancelCommand{Authorization: auth(iamv1.ActionDevOpsRunCancel, iamv1.ResourcePipelineRun, c.Lease.Run.ID),
+		RunID: c.Lease.Run.ID, ExpectedResourceVersion: c.Lease.Run.Status.ResourceVersion, IdempotencyKey: "cancel-graph-node"}); e != nil {
+		t.Fatal(e)
+	}
+	deny(two)
+	if _, e = worker.ReconcileNodes(ctx, c, &second); !errors.Is(e, runlifecycle.ErrStaleLease) {
+		t.Fatal("cancel did not fence success", e)
+	}
+	c = claimExpectedBuild(t, ctx, worker, c.Lease.Run.ID, runlifecycle.ClaimObserve)
+	stop := turn(c, nil)
+	if len(stop.Cancel) != 1 || stop.Cancel[0] != b.Ready[0] || len(stop.Ready) > 0 {
+		t.Fatal("cancellation changed work")
+	}
+	second, two = sign(c, stop.Cancel[0], devopsbuildv1.ConclusionCancelled, 2)
+	approve(two)
+	if d := turn(c, &second); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionCancelled {
+		t.Fatal("cancelled run joined as success")
+	}
+
+	// Each of two DIFFERENT VERIFY leases holds one slot. They contend
+	// for a single remaining slot under the same pool row lock.
+	resize(3)
+	left, right := start(false), start(false)
+	a, b = race(left, right, nil, nil)
+	if len(a.Ready) == 1 {
+		a, b = b, a
+	}
+	if len(a.Ready) != 2 || len(b.Ready) != 1 {
+		t.Fatalf("shared pool overbooked or idle: %d+%d", len(a.Ready), len(b.Ready))
+	}
+	if left.Lease.Run.ID == b.Ready[0].RunID {
+		left, right = right, left
+	}
+	if len(turn(right, nil).Ready) != 0 {
+		t.Fatal("fourth slot was issued")
+	}
+	complete := func(c buildexecution.Command, q devopsbuildv1.Request) buildexecution.NodeDecision {
+		t.Helper()
+		node, effect := sign(c, q, devopsbuildv1.ConclusionPassed, 1)
+		approve(effect)
+		return turn(c, &node)
+	}
+	if d := complete(left, a.Ready[0]); d.Joined || len(d.Observe) != 1 {
+		t.Fatal("premature join on partial completion")
+	}
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.executor_pools SET paused=true WHERE tenant_id=$1 AND connection_id=$2 AND principal=$3`, tenant, pool.Connection, pool.Owner)
+	if len(turn(right, nil).Ready) != 0 {
+		t.Fatal("paused pool issued a new slot")
+	}
+	if !complete(left, a.Ready[1]).Joined {
+		t.Fatal("pause prevented in-flight reconciliation")
+	}
+	resize(3)
+	released := turn(right, nil)
+	if len(released.Ready) != 1 || len(released.Observe) != 1 || released.Observe[0] != b.Ready[0] {
+		t.Fatal("failed to consume a released slot")
+	}
+	if complete(right, b.Ready[0]).Joined || !complete(right, released.Ready[0]).Joined {
+		t.Fatal("shared slots lost join")
+	}
 }
 
 func assertVerificationResult(t *testing.T, timing domain.CheckTiming, outcome, test, vet string) {

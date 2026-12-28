@@ -2151,6 +2151,18 @@
       },
       "PipelineRevisionSpec": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "verificationGraph": false
+          }
+        },
+        "if": {
+          "properties": {
+            "verificationProfile": {
+              "const": "GO_1_26_OFFLINE_DAG_V1"
+            }
+          }
+        },
         "properties": {
           "dependencyEgress": {
             "$ref": "#/components/schemas/DependencyEgressPolicy"
@@ -2217,8 +2229,11 @@
           "triggerPolicy": {
             "$ref": "#/components/schemas/TriggerPolicy"
           },
+          "verificationGraph": {
+            "$ref": "#/components/schemas/VerificationGraph"
+          },
           "verificationProfile": {
-            "const": "GO_1_26_OFFLINE_V1"
+            "$ref": "#/components/schemas/VerificationProfile"
           }
         },
         "required": [
@@ -2233,6 +2248,11 @@
           "triggerPolicy",
           "verificationProfile"
         ],
+        "then": {
+          "required": [
+            "verificationGraph"
+          ]
+        },
         "type": "object"
       },
       "PipelineRun": {

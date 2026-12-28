@@ -28,14 +28,20 @@ func PipelineDraftSpecDigest(value PipelineDraftSpec) string {
 	writeString(digest, string(value.VerificationProfile))
 	writeString(digest, string(value.DependencyEgress))
 	writeString(digest, string(value.ReporterPolicy))
-	if value.VerificationGraph != nil {
-		graph := *value.VerificationGraph
-		if plan, err := CompileVerificationGraph(graph); err == nil {
-			graph = plan.Graph
-		}
-		writeVerificationGraph(digest, graph)
-	}
+	writeOptionalGraph(digest, value.VerificationGraph)
 	return digest.sum()
+}
+
+// The original sequential profile has no graph bytes in either digest.
+func writeOptionalGraph(digest *contractDigest, value *VerificationGraph) {
+	if value == nil {
+		return
+	}
+	graph := *value
+	if plan, err := CompileVerificationGraph(graph); err == nil {
+		graph = plan.Graph
+	}
+	writeVerificationGraph(digest, graph)
 }
 
 // PipelineRevisionSpecDigest seals the resolved immutable execution contract.
@@ -55,6 +61,7 @@ func PipelineRevisionSpecDigest(value PipelineRevisionSpec) string {
 		writeString(digest, string(step.Kind))
 	}
 	writeVerificationLimits(digest, value.Limits)
+	writeOptionalGraph(digest, value.VerificationGraph)
 	return digest.sum()
 }
 

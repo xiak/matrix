@@ -192,6 +192,7 @@ type PipelineRevisionSpec struct {
 	RepositoryBindingDigest string                 `json:"repositoryBindingDigest"`
 	TriggerPolicy           TriggerPolicy          `json:"triggerPolicy"`
 	VerificationProfile     VerificationProfile    `json:"verificationProfile"`
+	VerificationGraph       *VerificationGraph     `json:"verificationGraph,omitempty"`
 	ExecutorProfile         ExecutorProfile        `json:"executorProfile"`
 	ToolchainImageDigest    string                 `json:"toolchainImageDigest"`
 	DependencyEgress        DependencyEgressPolicy `json:"dependencyEgress"`

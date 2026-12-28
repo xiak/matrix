@@ -4346,6 +4346,13 @@ GRANT EXECUTE ON FUNCTION delivery.commit_run_admission(jsonb, jsonb, jsonb)
 -- durable task intent and signed lease are the claims. Reconciliation never
 -- needs a second slot. The write to the pool row fences stale snapshots of
 -- serializable API clients as well as concurrent read-committed workers.
+-- One VERIFY lease still owns the run. Its two bounded source checks have
+-- independent reservations. NULL means the first slot is held by the parent.
+ALTER TABLE delivery.pipeline_run_tasks
+    ADD COLUMN IF NOT EXISTS verification_nodes jsonb,
+    ADD COLUMN IF NOT EXISTS verification_verdict text,
+    ADD COLUMN IF NOT EXISTS verification_joined_at timestamptz(6);
+
 CREATE OR REPLACE FUNCTION delivery.executor_room(t text,p text,rev text,reserve boolean)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp AS $room$
@@ -4373,7 +4380,11 @@ BEGIN
           FROM routes r JOIN delivery.mainline_history h USING (tenant_id,pipeline_id,revision_digest)
          ORDER BY h.pipeline_id,h.run_id,h.version DESC
     )
-    SELECT (SELECT count(*) FROM routes r
+    SELECT (SELECT COALESCE(sum(CASE WHEN k.verification_verdict IS NOT NULL THEN 0
+                 WHEN k.verification_nodes IS NULL THEN 1
+                 ELSE (SELECT count(*) FROM jsonb_each(k.verification_nodes) n
+                       WHERE NOT n.value ? 'observation') END),0)
+              FROM routes r
               JOIN delivery.pipeline_runs v ON v.tenant_id=t AND v.pipeline_id=r.pipeline_id AND v.pipeline_revision_digest=r.revision_digest
               JOIN delivery.pipeline_run_tasks k ON k.tenant_id=t AND k.run_id=v.id
              WHERE k.stage='VERIFY' AND k.status='INTENT' AND k.fencing_token>0)
@@ -4826,16 +4837,21 @@ GRANT EXECUTE ON FUNCTION delivery.claim_source_fetch_task(text, integer)
 ALTER TABLE delivery.pipeline_run_tasks ADD COLUMN IF NOT EXISTS runner_set text NOT NULL DEFAULT '';
 -- A fixed tenant and exact input are required. The product API cannot
 -- list worker tasks, open archives or change the worker lease.
+DROP FUNCTION IF EXISTS delivery.live_verification(text,text,text,text,text,text,text);
 CREATE OR REPLACE FUNCTION delivery.live_verification(
     requested_run text, requested_command text, requested_input text,
-    requested_source text, requested_revision text, requested_nodes text, requested_effect text
+    requested_source text, requested_revision text, requested_nodes text, requested_effect text,
+    requested_digest text
 ) RETURNS TABLE (
     connection_id text, principal jsonb, pool_id text, public_key text,
-    pool_version bigint, assignment_version bigint, worker_fence bigint, cancelling boolean, binding jsonb
+    pool_version bigint, assignment_version bigint, worker_fence bigint, cancelling boolean, binding jsonb, node boolean
 ) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $verify$
     SELECT p.connection_id, p.principal, p.pool_id, c.public_key, p.version, a.version, k.fencing_token,
-           v.cancellation_requested_at IS NOT NULL, CASE WHEN requested_effect IN ('RECEIPT','CANCELLED') THEN c.mr_receipt_binding ELSE c.mr_claim_binding END
+           v.cancellation_requested_at IS NOT NULL, CASE WHEN requested_effect IN ('RECEIPT','CANCELLED') THEN c.mr_receipt_binding ELSE c.mr_claim_binding END,
+           revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_DAG_V1'
       FROM delivery.pipeline_runs v
+      JOIN delivery.pipeline_revisions revision ON revision.tenant_id=v.tenant_id AND revision.id=v.pipeline_revision_id
+           AND revision.content_digest=v.pipeline_revision_digest
       JOIN delivery.pipeline_run_tasks k ON k.tenant_id=v.tenant_id AND k.run_id=v.id AND k.input_digest=v.input_digest
       JOIN delivery.source_archives s ON s.tenant_id=v.tenant_id AND s.run_id=v.id AND s.input_digest=v.input_digest
       JOIN LATERAL (
@@ -4848,7 +4864,15 @@ CREATE OR REPLACE FUNCTION delivery.live_verification(
       JOIN delivery.executor_capacity c ON c.tenant_id=p.tenant_id AND c.connection_id=p.connection_id AND c.principal=p.principal
      WHERE v.tenant_id=delivery.current_tenant_id() AND v.id=requested_run AND v.input_digest=requested_input
        AND v.pipeline_revision_digest=requested_revision AND v.state='VERIFYING' AND v.stage='VERIFY'
-       AND k.status='INTENT' AND k.stage='VERIFY' AND k.command_id=requested_command
+       AND k.status='INTENT' AND k.stage='VERIFY' AND k.verification_verdict IS NULL
+       AND CASE revision.document#>>'{spec,verificationProfile}'
+           WHEN 'GO_1_26_OFFLINE_V1' THEN k.command_id=requested_command
+           WHEN 'GO_1_26_OFFLINE_DAG_V1' THEN EXISTS (
+               SELECT FROM jsonb_each(k.verification_nodes) n
+                WHERE n.value->>'commandId'=requested_command
+                  AND n.value->>'requestDigest'=requested_digest
+                  AND NOT n.value ? 'observation')
+           ELSE false END
        AND k.lease_owner IS NOT NULL
        AND k.runner_set<>'' AND k.runner_set=requested_nodes AND p.runner_set=k.runner_set
        AND s.archive_digest=requested_source
@@ -4858,8 +4882,48 @@ CREATE OR REPLACE FUNCTION delivery.live_verification(
              (requested_effect='CLAIM' AND NOT a.paused AND NOT p.paused
                 AND c.seen_at>statement_timestamp()-interval '45 seconds'))))
 $verify$;
-REVOKE ALL ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text) TO matrix_devops_api;
+REVOKE ALL ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text,text) TO matrix_devops_api;
+
+-- Only the gateway-facing API may pin the authenticated slot and evidence,
+-- after its IAM round trip. This is not completion: the gateway may still
+-- lose its fence before persisting the observation.
+CREATE OR REPLACE FUNCTION delivery.approve_verification_node(
+    v jsonb, worker bigint, pool bigint, assignment bigint, approved_binding jsonb
+) RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $approve$
+DECLARE
+    t text := delivery.current_tenant_id();
+    id text := split_part(v->>'commandId',':',4);
+    k delivery.pipeline_run_tasks%ROWTYPE;
+    previous jsonb;
+BEGIN
+    IF t IS NULL OR v->>'tenantId' IS DISTINCT FROM t OR id NOT IN ('GO_TEST','GO_VET')
+       OR (v->>'effect' IN ('RECEIPT','CANCELLED') AND (v->>'evidenceDigest') ~ '^sha256:[0-9a-f]{64}$'
+           AND (v->>'runnerKeyDigest') ~ '^sha256:[0-9a-f]{64}$' AND (v->>'fencingToken')::bigint>0
+           AND approved_binding->>'status'='ACTIVE' AND octet_length(v::text)<4096) IS NOT TRUE THEN
+        RETURN false;
+    END IF;
+    SELECT task.* INTO k FROM delivery.pipeline_runs run
+      JOIN delivery.pipeline_run_tasks task ON task.tenant_id=run.tenant_id AND task.run_id=run.id
+     WHERE run.tenant_id=t AND run.id=v->>'runId' AND task.stage='VERIFY' AND task.status='INTENT'
+       AND task.fencing_token=worker
+     FOR UPDATE OF run,task;
+    IF NOT FOUND OR NOT EXISTS (SELECT FROM delivery.live_verification(v->>'runId',v->>'commandId',
+         v->>'inputDigest',v->>'sourceDigest',v->>'revisionDigest',v->>'runnerSet',v->>'effect',v->>'requestDigest') g
+         WHERE g.node AND g.worker_fence=worker AND g.pool_version=pool AND g.assignment_version=assignment
+           AND g.binding=approved_binding) THEN RETURN false; END IF;
+    previous := k.verification_nodes->id->'approval';
+    IF previous IS NOT NULL AND ((previous->>'fencingToken')::bigint > (v->>'fencingToken')::bigint OR
+        (previous->>'fencingToken'=v->>'fencingToken' AND (previous-'nonce')<>(v-'nonce'))) THEN RETURN false; END IF;
+    UPDATE delivery.pipeline_run_tasks
+       SET verification_nodes=jsonb_set(k.verification_nodes,ARRAY[id,'approval'],v)
+     WHERE tenant_id=t AND command_id=k.command_id;
+    RETURN true;
+END
+$approve$;
+REVOKE ALL ON FUNCTION delivery.approve_verification_node(jsonb,bigint,bigint,bigint,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.approve_verification_node(jsonb,bigint,bigint,bigint,jsonb) TO matrix_devops_api;
 
 DROP FUNCTION IF EXISTS delivery.claim_build_task(text,integer);
 CREATE OR REPLACE FUNCTION delivery.claim_build_task(
@@ -4986,6 +5050,148 @@ REVOKE ALL ON FUNCTION delivery.claim_build_task(text, integer)
          matrix_devops_source_observer;
 GRANT EXECUTE ON FUNCTION delivery.claim_build_task(text, integer)
     TO matrix_devops_worker;
+
+-- The worker calls this under one transaction, first applying at most
+-- one gateway observation, then committing the derived readiness or join.
+-- A lease replacement must not turn an old reservation into a new dispatch.
+CREATE OR REPLACE FUNCTION delivery.verification_turn(
+    guard jsonb, settled jsonb, candidates jsonb, verdict text
+) RETURNS TABLE(nodes jsonb, conclusion text, joined_at timestamptz, added text[])
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $turn$
+DECLARE
+    k record;
+    p text;
+    rev text;
+    graph jsonb;
+    cancelling boolean;
+    id text;
+    item jsonb;
+    slot jsonb;
+    receipt jsonb;
+    approval jsonb;
+    spec jsonb;
+    status text;
+BEGIN
+    SELECT task.*, v.pipeline_id, v.pipeline_revision_digest,
+           r.document#>'{spec,verificationGraph,nodes}' AS graph, v.cancellation_requested_at IS NOT NULL AS cancelling
+      INTO k
+      FROM delivery.pipeline_runs v
+      JOIN delivery.pipeline_run_tasks task ON task.tenant_id=v.tenant_id AND task.run_id=v.id
+      JOIN delivery.pipeline_revisions r ON r.tenant_id=v.tenant_id AND r.id=v.pipeline_revision_id
+      JOIN delivery.source_archives s ON s.tenant_id=v.tenant_id AND s.run_id=v.id AND s.input_digest=v.input_digest
+     WHERE v.tenant_id=guard->>'tenantId' AND v.id=guard->>'runId'
+       AND v.state='VERIFYING' AND v.stage='VERIFY' AND v.input_digest=guard->>'inputDigest'
+       AND v.resource_version=(guard->>'version')::bigint
+       AND (v.cancellation_requested_at IS NOT NULL)=(guard->>'cancelling')::boolean
+       AND r.content_digest=guard->>'revision' AND r.content_digest=v.pipeline_revision_digest
+       AND r.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_DAG_V1'
+       AND s.archive_digest=guard->>'source' AND s.archive_bytes=(guard->>'bytes')::bigint
+       AND s.expanded_bytes=(guard->>'expanded')::bigint AND s.path_count=(guard->>'paths')::bigint
+       AND task.stage='VERIFY' AND task.status='INTENT' AND task.command_id=guard->>'commandId'
+       AND task.runner_set<>'' AND task.runner_set=guard->>'runnerSet'
+       AND task.created_at=(guard->>'startedAt')::timestamptz
+       AND task.lease_owner=guard->>'worker' AND task.fencing_token=(guard->>'fence')::bigint
+     FOR UPDATE OF v,task;
+    IF NOT FOUND OR k.lease_expires_at IS NULL OR k.lease_expires_at<=clock_timestamp() THEN
+        RAISE EXCEPTION USING ERRCODE='MX412', MESSAGE='verification lease is stale';
+    END IF;
+    p:=k.pipeline_id; rev:=k.pipeline_revision_digest; graph:=k.graph; cancelling:=k.cancelling;
+    nodes:=coalesce(k.verification_nodes,'{}'::jsonb);
+    conclusion:=k.verification_verdict;
+    joined_at:=k.verification_joined_at;
+    added:=ARRAY[]::text[];
+    IF settled IS NOT NULL THEN
+        id:=settled->>'id';
+        slot:=nodes->id;
+        item:=settled->'observation';
+        receipt:=item->'receipt';
+        approval:=slot->'approval';
+        IF slot IS NULL OR item IS NULL OR octet_length(item::text)>16384
+           OR (slot ? 'observation' AND slot->'observation'<>item) THEN
+            RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unknown or conflicting node observation';
+        END IF;
+        IF NOT slot ? 'observation' THEN
+            IF conclusion IS NOT NULL OR (CASE item->>'state'
+              WHEN 'TERMINAL' THEN NOT coalesce(
+                receipt->>'commandId'=slot->>'commandId' AND receipt->>'runId'=k.run_id
+                AND receipt->>'tenantId'=k.tenant_id AND receipt->>'inputDigest'=k.input_digest
+                AND receipt#>>'{node,task,id}'=id AND receipt#>>'{node,task,version}'='1'
+                AND receipt->>'executorId'=approval->>'runnerId'
+                AND receipt#>>'{runnerProof,requestDigest}'=slot->>'requestDigest'
+                AND receipt#>>'{runnerProof,fencingToken}'=approval->>'fencingToken'
+                AND receipt->>'conclusion' IN ('PASSED','FAILED','CANCELLED')
+                AND (receipt->>'conclusion'='CANCELLED')=(approval->>'effect'='CANCELLED'), false)
+              WHEN 'CANCELLED' THEN NOT (cancelling AND approval IS NULL AND receipt IS NOT DISTINCT FROM 'null'::jsonb)
+              ELSE true END) THEN
+                RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unapproved verification result';
+            END IF;
+            nodes:=jsonb_set(nodes,ARRAY[id,'observation'],item);
+            UPDATE delivery.pipeline_run_tasks SET verification_nodes=nodes
+             WHERE tenant_id=k.tenant_id AND command_id=k.command_id;
+        END IF;
+    END IF;
+    IF conclusion IS NOT NULL THEN
+        RETURN NEXT; RETURN;
+    END IF;
+    IF candidates IS NOT NULL AND jsonb_array_length(candidates)>0 THEN
+        IF cancelling OR verdict IS NOT NULL OR jsonb_array_length(candidates)>2 THEN
+            RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='invalid verification reservation';
+        END IF;
+        -- Serialize with pool resize, pause and mainline lease acquisition.
+        PERFORM 1 FROM delivery.executor_assignments a
+          JOIN delivery.executor_registrations e USING(tenant_id,executor_id)
+          JOIN delivery.executor_pools pool USING(tenant_id,connection_id,principal)
+         WHERE a.tenant_id=k.tenant_id AND a.pipeline_id=p AND a.revision_digest=rev
+           AND pool.runner_set=k.runner_set AND NOT pool.paused AND NOT a.paused
+           AND NOT EXISTS (SELECT FROM delivery.executor_assignments b
+               WHERE b.tenant_id=a.tenant_id AND b.pipeline_id=p AND b.revision_digest=rev AND b.version>a.version)
+         FOR UPDATE OF pool;
+        IF NOT FOUND OR clock_timestamp() >= k.created_at+interval '20 minutes' THEN RETURN NEXT; RETURN; END IF;
+        FOR item IN SELECT value FROM jsonb_array_elements(candidates) LOOP
+            id:=item->>'id';
+            SELECT value INTO spec FROM jsonb_array_elements(graph) WHERE value#>>'{task,id}'=id;
+            IF NOT FOUND OR id NOT IN ('GO_TEST','GO_VET') OR nodes ? id
+               OR spec#>>'{task,version}' IS DISTINCT FROM '1'
+               OR (item->>'requestDigest' ~ '^sha256:[0-9a-f]{64}$') IS NOT TRUE
+               OR EXISTS (SELECT FROM jsonb_array_elements_text(spec->'needs') need
+                  WHERE nodes->need->'observation'->'receipt'->>'conclusion' IS DISTINCT FROM 'PASSED') THEN
+                RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='node is not ready';
+            END IF;
+            EXIT WHEN nodes<>'{}'::jsonb AND NOT delivery.executor_room(k.tenant_id,p,rev,true);
+            nodes:=nodes || jsonb_build_object(id,jsonb_build_object(
+                'commandId',k.command_id||':'||id||':1','requestDigest',item->>'requestDigest'));
+            added:=array_append(added,id);
+            UPDATE delivery.pipeline_run_tasks SET verification_nodes=nodes
+             WHERE tenant_id=k.tenant_id AND command_id=k.command_id;
+        END LOOP;
+    END IF;
+    IF verdict IS NOT NULL THEN
+        IF EXISTS (SELECT FROM jsonb_each(nodes) n WHERE NOT n.value ? 'observation') THEN
+            RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unfinished verification node';
+        END IF;
+        SELECT CASE WHEN cancelling OR bool_or(n.value#>>'{observation,receipt,conclusion}'='CANCELLED') THEN 'CANCELLED'
+                    WHEN bool_or(n.value#>>'{observation,receipt,conclusion}'='FAILED')
+                        AND NOT EXISTS (SELECT FROM jsonb_array_elements(graph) spec_node
+                            WHERE NOT nodes ? (spec_node#>>'{task,id}') AND jsonb_array_length(spec_node->'needs')=0)
+                        THEN 'FAILED'
+                    WHEN count(*)=2 AND bool_and(n.value#>>'{observation,receipt,conclusion}'='PASSED') THEN 'PASSED'
+               END INTO status FROM jsonb_each(nodes) n;
+        IF verdict IS DISTINCT FROM status THEN
+            RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='invalid verification join';
+        END IF;
+        joined_at:=clock_timestamp();
+        conclusion:=verdict;
+        UPDATE delivery.pipeline_run_tasks SET verification_verdict=verdict, verification_joined_at=joined_at
+         WHERE tenant_id=k.tenant_id AND command_id=k.command_id;
+    END IF;
+    IF k.lease_expires_at<=clock_timestamp() THEN
+        RAISE EXCEPTION USING ERRCODE='MX412', MESSAGE='verification lease expired';
+    END IF;
+    RETURN NEXT;
+END
+$turn$;
+REVOKE ALL ON FUNCTION delivery.verification_turn(jsonb,jsonb,jsonb,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.verification_turn(jsonb,jsonb,jsonb,text) TO matrix_devops_worker;
 
 CREATE OR REPLACE FUNCTION delivery.claim_check_report_task(
     requested_worker_id text,
@@ -6588,6 +6794,7 @@ BEGIN
         ON revision.tenant_id = run.tenant_id
        AND revision.id = run.pipeline_revision_id
        AND revision.content_digest = run.pipeline_revision_digest
+       AND revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_V1'
      WHERE run.tenant_id = requested_tenant_id
        AND run.id = requested_run_id
      FOR UPDATE OF run, task;

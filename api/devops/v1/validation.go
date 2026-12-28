@@ -235,25 +235,31 @@ func ValidateUpdateRepositoryBindingRequest(value UpdateRepositoryBindingRequest
 	return ValidateRepositoryBindingSpec(value.Spec)
 }
 
+func validateVerificationProfile(profile VerificationProfile, graph *VerificationGraph) error {
+	switch profile {
+	case VerificationGo126OfflineV1:
+		if graph != nil {
+			return errors.New("only a graph profile can carry dependencies")
+		}
+		return nil
+	case VerificationGo126OfflineDAGV1:
+		if graph == nil {
+			return errors.New("verification graph is required")
+		}
+		_, err := CompileVerificationGraph(*graph)
+		return err
+	default:
+		return errors.New("verificationProfile is not supported")
+	}
+}
+
 func ValidatePipelineDraftSpec(value PipelineDraftSpec) error {
 	var problems []error
 	problems = append(problems, ValidateID("repositoryBindingId", string(value.RepositoryBindingID)))
 	if !contains(TriggerPolicies(), value.TriggerPolicy) {
 		problems = append(problems, errors.New("triggerPolicy is not supported"))
 	}
-	if !contains(VerificationProfiles(), value.VerificationProfile) {
-		problems = append(problems, errors.New("verificationProfile is not supported"))
-	}
-	if value.VerificationProfile == VerificationGo126OfflineDAGV1 {
-		if value.VerificationGraph == nil {
-			problems = append(problems, errors.New("verification graph is required"))
-		} else {
-			_, err := CompileVerificationGraph(*value.VerificationGraph)
-			problems = append(problems, err)
-		}
-	} else if value.VerificationGraph != nil {
-		problems = append(problems, errors.New("only a graph profile can carry dependencies"))
-	}
+	problems = append(problems, validateVerificationProfile(value.VerificationProfile, value.VerificationGraph))
 	if !contains(DependencyEgressPolicies(), value.DependencyEgress) {
 		problems = append(problems, errors.New("dependencyEgress is not supported"))
 	}
@@ -329,9 +335,9 @@ func ValidatePipelineRevisionSpec(value PipelineRevisionSpec) error {
 		ValidateDigest("spec.repositoryBindingDigest", value.RepositoryBindingDigest),
 		ValidateDigest("spec.toolchainImageDigest", value.ToolchainImageDigest),
 		ValidateVerificationLimits(value.Limits),
+		validateVerificationProfile(value.VerificationProfile, value.VerificationGraph),
 	)
 	if value.TriggerPolicy != TriggerChange ||
-		value.VerificationProfile != VerificationGo126OfflineV1 ||
 		value.ExecutorProfile != ExecutorMatrixNativeIsolatedV1 ||
 		value.ToolchainImageDigest != Go126OfflineToolchainImageDigest ||
 		value.DependencyEgress != DependencyEgressNone ||
@@ -385,8 +391,11 @@ func ValidatePipelineActivation(value PipelineActivation) error {
 	if value.APIVersion != APIVersion || value.Kind != "PipelineActivation" {
 		problems = append(problems, errors.New("Pipeline activation type metadata is invalid"))
 	}
-	if value.Pipeline.Draft.Spec.VerificationProfile != value.Revision.Spec.VerificationProfile ||
-		value.Pipeline.Draft.Spec.RepositoryBindingID != value.Revision.Spec.RepositoryBindingID {
+	spec := value.Revision.Spec
+	resolved := PipelineDraftSpec{RepositoryBindingID: spec.RepositoryBindingID, TriggerPolicy: spec.TriggerPolicy,
+		VerificationProfile: spec.VerificationProfile, VerificationGraph: spec.VerificationGraph,
+		DependencyEgress: spec.DependencyEgress, ReporterPolicy: spec.ReporterPolicy}
+	if value.Pipeline.Draft.ContentDigest != PipelineDraftSpecDigest(resolved) {
 		problems = append(problems, errors.New("activation must resolve its submitted draft"))
 	}
 	return errors.Join(append(problems, ValidateActiveRevision(value.Pipeline, value.Revision))...)
