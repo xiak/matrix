@@ -34,6 +34,24 @@
 .headerContent { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--xiak-spacing-default); }
 .headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-spacing-tight); }
 .headerControls:not(:has(> .refresh, > .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
+.header[data-module-heading] .title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.header[data-module-heading] .separator, .headerSearch:empty { display: none; }
+.header[data-module-heading] .identity:not(:has(.parentLink)) { position: absolute; }
+.headerSearch {
+  --xiak-control-height: max(1.8rem, var(--xiak-control-height-small));
+  min-width: 0;
+  width: min(100%, var(--xiak-directory-search-width, 16rem));
+}
+.header[data-module-heading]:has(.headerSearch:empty):not(:has(.refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
+  min-height: 0;
+  padding-block: 0;
+  border-bottom: none;
+}
 .headerActions {
   display: flex;
   min-width: 0;
@@ -164,6 +182,8 @@
   /* Let the entire action group move to its own row before wrapping a label. */
   .header { flex-wrap: wrap; row-gap: var(--xiak-spacing-narrow); padding-block: var(--xiak-spacing-narrow); }
   .headerContent { flex-basis: auto; max-width: 100%; }
+  .header[data-module-heading]:has(.headerSearch:not(:empty)) .headerContent { display: contents; }
+  .headerSearch { order: 1; width: 100%; margin-block: var(--xiak-spacing-narrow); }
   .headerControls { margin-inline-start: auto; }
   .headerControls:has(.headerActions:not([hidden]) .commandBar[data-fold-utility="true"]) > .utilityCommand { display: none; }
   .parentLink { width: var(--xiak-control-height-small); padding-inline: 0; }

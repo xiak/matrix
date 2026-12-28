@@ -28,6 +28,8 @@ export type FrameLink = {
   visit?(): void;
 };
 
+export type FrameHeader = (current?: FrameLink) => ReactNode;
+
 export function ShellFrame({ children }: { children: React.ReactNode }) {
   return (
     <App.Frame className={styles.shellContainer}>
@@ -62,19 +64,17 @@ function SettingsNavigationFallback({ item, onAccepted, compact }: { item: Frame
   </Link>;
 }
 
-function SettingsNavigationBranch({ item, onAccepted, pendingHref, compact }: { item: FrameLink; onAccepted(): void; pendingHref: string | null; compact: boolean }) {
+function SettingsNavigationBranch({ item, onAccepted, selectedSection, compact }: { item: FrameLink; onAccepted(): void; selectedSection?: AccountSettingsSection; compact: boolean }) {
   const query = useSearchParams();
   const navigationText = useTranslations("ServiceNavigation");
   const accountText = useTranslations("AccountAccess");
   const [expanded, setExpanded] = useState(item.selected);
-  const requested = item.selected
-    ? pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams.get("section") : query.get("section")
-    : null;
-  const selectedSection = accountSettingsSection(requested);
+  // The standalone preview router only provides a pathname.
+  const sectionInView = selectedSection ?? accountSettingsSection(query.get("section"));
   const label = navigationText("items.settings.label");
   const icon = <><span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{label}</span></>;
   const links = (item.settings ?? accountSettingsSections).map(section => {
-    const active = item.selected && selectedSection === section;
+    const active = item.selected && sectionInView === section;
     const text = accountText(settingsSectionMessages[section]);
     return <Link aria-current={active ? "page" : undefined} className={styles.settingsChild} data-selected={active ? "true" : undefined}
       href={`/console/access/settings/?section=${section}`} key={section} onAccepted={onAccepted} title={text}>{text}</Link>;
@@ -219,8 +219,8 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
 
 // Product reads rebuild the projection array. Compare only the visible
 // fields consumed by this menu so unrelated metrics do not repaint its links.
-const NavigationItems = memo(function NavigationItems({ items, closeSidebar, pendingHref, compact }: {
-  items: FrameLink[]; compact: boolean; closeSidebar(): void; pendingHref: string | null;
+const NavigationItems = memo(function NavigationItems({ items, closeSidebar, selectedSection, compact }: {
+  items: FrameLink[]; compact: boolean; closeSidebar(): void; selectedSection?: AccountSettingsSection;
 }) {
   const t = useTranslations("Console");
   return <nav aria-label={t("navigation")} className={styles.contextNavigation}
@@ -236,7 +236,7 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, pen
         <Fragment key={item.id}>
           {item.group && item.group !== items[index - 1]?.group ? <p>{item.group}</p> : null}
           {item.id === "settings" && item.settings?.length !== 1 ? <Suspense fallback={<SettingsNavigationFallback compact={compact} item={item} onAccepted={closeSidebar} />}>
-            <SettingsNavigationBranch compact={compact} item={item} key={item.selected ? "selected" : "idle"} onAccepted={closeSidebar} pendingHref={pendingHref} />
+            <SettingsNavigationBranch compact={compact} item={item} key={item.selected ? "selected" : "idle"} onAccepted={closeSidebar} selectedSection={selectedSection} />
           </Suspense> : <Link aria-current={item.selected ? "page" : undefined} aria-description={item.hint} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={item.href} onAccepted={closeSidebar} title={compact ? undefined : item.hint}>
             <span className={styles.contextIcon}><Icon aria-hidden="true" /></span><span className={styles.contextLabel}>{item.label}</span>{typeof item.count === "number" ? <em>{item.count}</em> : null}
           </Link>}
@@ -244,7 +244,7 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, pen
       );
     })}
   </nav>;
-}, (a, b) => a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.pendingHref === b.pendingHref &&
+}, (a, b) => a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.selectedSection === b.selectedSection &&
   a.items.length === b.items.length && a.items.every((item, i) => {
     const other = b.items[i];
     return other && item.id === other.id && item.icon === other.icon && item.href === other.href &&
@@ -253,7 +253,7 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, pen
   }));
 
 type ConsoleFrameProps = {
-  header: ReactNode;
+  header: ReactNode | FrameHeader;
   home: string;
   atHome: boolean;
   preview?: boolean;
@@ -282,6 +282,17 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
   const navigation = useConsoleNavigation();
   const { pendingSelection } = navigation;
   const persistent = usePersistentHeader();
+  // Resolve both surfaces from the same authorized links, including direct
+  // visits and history navigation. A detail can own a different page heading.
+  const accountText = useTranslations("AccountAccess");
+  const selected = items.find(item => item.selected);
+  const location = navigation.pendingHref ?? (persistent ? navigation.currentHref : undefined);
+  const selectedSection = location && selected?.id === "settings" && selected.settings?.length !== 1
+    ? accountSettingsSection(new URL(location, "https://matrix.invalid").searchParams.get("section"))
+    : undefined;
+  const current = selected && selectedSection && (selected.settings ?? accountSettingsSections).includes(selectedSection)
+    ? { ...selected, label: accountText(settingsSectionMessages[selectedSection]) } : selected;
+  const moduleTitle = typeof header === "function" ? current?.label : undefined;
   // When the context already contains every shortcut, one navigation region
   // is sufficient. Keep the focused editor, favorites and cross-product rail.
   const single = !railOnly && !preview && rail.every(link => items.some(item => item.href === link.href));
@@ -331,7 +342,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
   const body = <div className={styles.shellBase} data-single={single || undefined} data-collapsed={single && collapsed || undefined}
     data-console-pending={restoring ? "true" : undefined} data-prerender={restoring?.initial || undefined} data-optional-back={restoring?.optionalBack || undefined}
     data-rail-only={railOnly || undefined} data-continuous={continuous || undefined} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"}>
-    {header}
+    {typeof header === "function" ? header(current) : header}
 
     <ServiceLayout>
       <Sider className={styles.sider} inert={Boolean(restoring)} aria-hidden={restoring ? true : undefined}>
@@ -373,7 +384,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
                 <strong title={productName}>{productName}</strong>
                 <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebar} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
               </div>
-              <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} pendingHref={navigation.pendingHref} />
+              <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} selectedSection={selectedSection} />
               {single && <Sider.Toggle className={styles.collapseButton} controls="console-product-navigation"
                 collapsed={collapsed} label={t(collapsed ? "expandNavigation" : "collapseNavigation")} onChange={collapse} />}
             </Sider.ContextMenu>
@@ -386,7 +397,7 @@ export function ConsoleFrame({ header, home, atHome, preview, rail, productIcon:
         <ContentPage parentLabel={pageTitle} utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
           {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle || <span aria-hidden="true" className={styles.placeholderTitle} />} back={restoring.back}
             leading={<span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
-          <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={pageTitle} />}><ConsolePageHeader title={pageTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
+          <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={pageTitle} moduleTitle={moduleTitle} />}><ConsolePageHeader title={pageTitle} moduleTitle={moduleTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
             leading={!railOnly && <Button aria-controls="console-product-navigation" aria-expanded={sidebarOverlayOpen}
               aria-label={t("openNavigation")} title={t("openNavigation")} className={styles.mobileMenuButton}
               onClick={openSidebar} iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>}

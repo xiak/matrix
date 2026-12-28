@@ -35,7 +35,7 @@ import { managedServiceProducts } from "../domain/managedServiceProduct";
 import type { ControlPlaneRouteSelection } from "../domain/selection";
 import type { ControlPlaneRepository } from "../repositories/controlPlaneRepository";
 import { AccessContent } from "../renderers/AccessContent";
-import { ConsoleFrame, PendingConsoleFrame, PersistentConsoleFrame, type FrameLink } from "../renderers/ConsoleFrame";
+import { ConsoleFrame, PendingConsoleFrame, PersistentConsoleFrame, type FrameHeader, type FrameLink } from "../renderers/ConsoleFrame";
 import { ConsoleOverview, type ConsoleProduct } from "../renderers/ConsoleOverview";
 import { InstalledServices, useInstalledServices } from "../renderers/InstalledServices";
 import { PersonalInbox } from "../renderers/PersonalInbox";
@@ -48,7 +48,7 @@ import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 export type CombinedProducts = {
   repository: ControlPlaneRepository;
   href(selection: ControlPlaneRouteSelection): string;
-  render(selection: ControlPlaneRouteSelection, frame: { header: ReactNode; rail: FrameLink[]; home: string }): ReactNode;
+  render(selection: ControlPlaneRouteSelection, frame: { header: FrameHeader; rail: FrameLink[]; home: string }): ReactNode;
 };
 
 const home = "/console/";
@@ -251,7 +251,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
     id: "messages", label: messages.Notifications.title, icon: Mail, href: "/console/messages/"
   }];
   const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
-  const header = <ScopeHeader platform={platform}
+  const header: FrameHeader = current => <ScopeHeader current={current} platform={platform}
     onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={directoryLinks} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
@@ -305,7 +305,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   if (combined && productPage && admitted && role.mode !== "BLOCKED")
     return combined.render(navigation.selection, { header, rail, home });
   if (combined && productPage && loading && role.mode !== "BLOCKED")
-    return <PendingConsoleFrame header={header} selection={navigation.selection} query={query} label={t("loading")} />;
+    return <PendingConsoleFrame header={header()} selection={navigation.selection} query={query} label={t("loading")} />;
 
   const blocked = <EmptyState title={t("restricted")} description={t("restrictedHint")} action={<Button asChild variant="secondary"><ConsoleLink href={home}>{t("back")}</ConsoleLink></Button>} />;
   const waiting = <RegionSpinner label={t("loading")} />;

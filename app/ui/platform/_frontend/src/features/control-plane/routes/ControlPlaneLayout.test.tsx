@@ -1083,11 +1083,15 @@ describe("live console authority and navigation", () => {
     window.history.replaceState(null, "", "/console/access/tenants/");
     const screenView = render(app(), { reactStrictMode: true });
     await screen.findByRole("button", { name: "North tenant" });
+    const banner = screen.getByLabelText("全局导航");
+    expect(within(banner).getByText("租户管理")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     await screen.findByRole("button", { name: "South tenant" });
     window.history.replaceState(null, "", "/console/?view=enterprises");
     screenView.rerender(app());
     await screen.findByRole("heading", { level: 1, name: "企业管理" });
+    expect(within(banner).getByText("企业管理")).toBeTruthy();
+    expect(within(banner).queryByText("租户管理")).toBeNull();
     let finish!: () => void;
     list.mockImplementationOnce(() => new Promise(resolve => {
       finish = () => resolve({ items: [tenant("south", "South revised")], nextAfter: null });
@@ -1218,6 +1222,22 @@ describe("live console authority and navigation", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(screen.queryByRole("menu", { name: "用户设置" })).toBeNull();
     fireEvent.click(toggle);
+  });
+
+  it("shows the authorized settings child in the banner on direct visits and history navigation", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.alias-set")
+    ]));
+    window.history.replaceState(null, "", "/console/access/settings/?section=sign-in");
+    const view = render(app());
+    const banner = screen.getByLabelText("全局导航");
+    await within(banner).findByText("登录与账号");
+    expect(menu().getByRole("link", { name: "登录与账号" }).getAttribute("aria-current")).toBe("page");
+    window.history.replaceState(null, "", "/console/access/settings/?section=personal-security");
+    view.rerender(app());
+    expect(within(banner).getByText("本人安全")).toBeTruthy();
+    expect(within(banner).queryByText("登录与账号")).toBeNull();
+    expect(menu().getByRole("link", { name: "本人安全" }).getAttribute("aria-current")).toBe("page");
   });
 
   it("keeps the verified audit menu link across list windows and drops it on denial", async () => {
@@ -1598,6 +1618,9 @@ describe("live console authority and navigation", () => {
     fireEvent.click(screen.getByRole("link", { name: "North 20" }));
     page.rerender(app());
     await screen.findByRole("heading", { level: 1, name: "企业详情" });
+    const banner = screen.getByLabelText("全局导航");
+    expect(within(banner).getByText("企业管理")).toBeTruthy();
+    expect(within(banner).queryByText("企业详情")).toBeNull();
     vi.mocked(enterprises.listEnterprises).mockResolvedValue([...rows, { ...rows[0]!, id: "north-21", displayName: "North 21" }]);
     fireEvent.click(screen.getByRole("button", { name: "返回企业列表" }));
     page.rerender(app());

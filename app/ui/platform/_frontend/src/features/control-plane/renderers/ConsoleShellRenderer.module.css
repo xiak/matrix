@@ -483,6 +483,7 @@
 
 @container matrix-control-shell (max-width: 57.5rem) {
   .shellBase { --console-menu-display: grid; }
+  .pageHeader[data-module-heading] .mobileMenuButton { margin-block: var(--xiak-spacing-narrow); }
   .host:has(> [data-sidebar-overlay-open]:not([data-single])), .shellBase:not([data-single]) { --console-brand-width: var(--xiak-layout-rail-width); }
   .sider {
     width: var(--xiak-layout-rail-width);
