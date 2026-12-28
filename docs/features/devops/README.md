@@ -18,6 +18,7 @@
   - [动态选测与效能](FEAT-015-design.md#4-动态选测缓存和效能)
   - [版本与生产交付](FEAT-015-design.md#5-版本集成与发布)
   - [用例、权限与工作台](FEAT-015-design.md#6-接口数据和操作体验)
+    - [项目管理与仓库接入](FEAT-015-design.md#项目管理与仓库接入)
 - [05　评审决策、任务拆解与验收 · FEAT-015](FEAT-015-delivery.md)
   - [已评审的决策](FEAT-015-delivery.md#1-已评审的决策)
   - [实施任务](FEAT-015-delivery.md#3-实施任务)
