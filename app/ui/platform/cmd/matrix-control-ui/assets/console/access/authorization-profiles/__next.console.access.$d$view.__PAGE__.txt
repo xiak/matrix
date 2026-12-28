@@ -1,7 +1,7 @@
 1:"$Sreact.fragment"
 2:"/_next/static/chunks/41p-53e2odxp-.js"
-3:"/_next/static/chunks/0rg-if9wj_xrs.js"
-4:"/_next/static/chunks/2jtejn7invcxd.js"
+3:"/_next/static/chunks/2l73nhst5tn2h.js"
+4:"/_next/static/chunks/36anq8d7-u5vt.js"
 5:"ApplicationProviders"
 6:I[83892,["$2","$3","$4"],"$5"]
 7:I[39756,["$2","$3","$4"],"default"]
@@ -12,8 +12,8 @@ b:"/_next/static/chunks/3lr9bycwctcsd.js"
 c:I[2651,["$2","$3","$4","$b"],"default"]
 10:"ClientSegmentRoot"
 11:I[92825,["$2","$3","$4"],"$10"]
-12:"/_next/static/chunks/1beavsdh__hq3.js"
-13:"/_next/static/chunks/23qt00yo4n2u_.js"
+12:"/_next/static/chunks/3zl80h2mrg6qx.js"
+13:"/_next/static/chunks/0a3qoq33qfxuc.js"
 14:"/_next/static/chunks/0g9_iii22cstw.js"
 15:I[42418,["$2","$3","$4","$12","$13","$14"],"default"]
 16:"/_next/static/chunks/1kd-me_o6pxi6.js"
@@ -25,20 +25,22 @@ c:I[2651,["$2","$3","$4","$b"],"default"]
 26:"MetadataBoundary"
 27:I[97367,["$2","$3","$4"],"$26"]
 28:I[27201,["$2","$3","$4"],"IconMark"]
-:HL["/_next/static/chunks/02p9czo6v3qzg.css","style"]
+:HL["/_next/static/chunks/12_e7e82c8ojk.css","style"]
+:HL["/_next/static/chunks/0y7t__rtgffwu.css","style"]
+:HL["/_next/static/chunks/329_qd0em3g8s.css","style"]
 :HL["/_next/static/chunks/0kygm-wiraqrm.css","style"]
 :HL["/fonts/InterVariable.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
 :HL["/_next/static/chunks/1l72baeji9gkp.css","style"]
-:HL["/_next/static/chunks/3v5mc0y21l-7o.css","style"]
-:HL["/_next/static/chunks/3cb_rgcda71ag.css","style"]
+:HL["/_next/static/chunks/1daegn2w_ajh4.css","style"]
+:HL["/_next/static/chunks/27r0p7uus45m-.css","style"]
 e:X
 1c:X
 1c:C
 1f:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[null,null,["$","$L20",null,{"children":["$","$21",null,{"name":"Next.MetadataOutlet","children":"$@22"}]}]]}],"p":"$@23","v":null,"s":"$e"}}]]
 1d:[["children",{"s":{"n":"view","t":"d","k":"authorization-profiles","s":[]},"h":65632,"d":{"r":["$","$1","c",{"children":[null,["$","$L7",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@1e","v":"$1c","s":"$e"},"c":"$Q1f"}]]
 1a:[["children",{"s":"access","h":131168,"d":{"r":["$","$1","c",{"children":[null,["$","$L7",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@1b","v":"$1c","s":"$e"},"c":"$Q1d"}]]
-f:[["children",{"s":"console","h":131168,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/1l72baeji9gkp.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/3v5mc0y21l-7o.css","precedence":"next"}],["$","link","2",{"rel":"stylesheet","href":"/_next/static/chunks/3cb_rgcda71ag.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/1beavsdh__hq3.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/23qt00yo4n2u_.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/0g9_iii22cstw.js","async":true}]],["$","$L11",null,{"Component":"$15","slots":{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$17","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/1kd-me_o6pxi6.js","async":true}]],"template":["$","$La",null,{}]}]},"serverProvidedParams":{"params":{},"promises":["$@18"]}}]]}],"p":"$@19","v":null,"s":"$e"},"c":"$Q1a"}]]
-0:{"t":{"t":{"s":"","h":131152,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/02p9czo6v3qzg.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/0kygm-wiraqrm.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/41p-53e2odxp-.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/0rg-if9wj_xrs.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/2jtejn7invcxd.js","async":true}]],["$","html",null,{"data-theme":"dark","lang":"zh-CN","suppressHydrationWarning":true,"children":[["$","head",null,{"children":["$","link",null,{"rel":"preload","href":"/fonts/InterVariable.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}]}],["$","body",null,{"children":["$","$L6",null,{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$9","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/0u9mipww30n3k.js","async":true}]],"template":["$","$La",null,{}],"notFound":[["$","$Lc",null,{}],[]]}]}]}]]}]]}],"p":"$@d","v":null,"s":"$e"},"c":"$Qf"},"h":{"r":["$","$1","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}],["$","meta","2",{"name":"color-scheme","content":"dark light"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$21",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Matrix Cloud · Matrix Control Plane"}],["$","meta","1",{"name":"description","content":"Matrix Cloud 统一云控制台"}],["$","meta","2",{"name":"application-name","content":"Matrix Cloud"}],["$","link","3",{"rel":"icon","href":"/favicon.ico","type":"image/x-icon","sizes":"16x16 32x32 48x48 256x256"}],["$","link","4",{"rel":"icon","href":"/favicon.svg","type":"image/svg+xml","sizes":"any"}],["$","link","5",{"rel":"apple-touch-icon","href":"/brand/apple-touch-icon.png"}],["$","$L28","6",{}]]}]}],null]}],null]}],"p":"$@29","v":null,"s":"$e"}},"a":"$@2a","u":"$@2b","b":"matrix-3eb5948e386cd3a67d7f"}
+f:[["children",{"s":"console","h":131168,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/1l72baeji9gkp.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/1daegn2w_ajh4.css","precedence":"next"}],["$","link","2",{"rel":"stylesheet","href":"/_next/static/chunks/27r0p7uus45m-.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/3zl80h2mrg6qx.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/0a3qoq33qfxuc.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/0g9_iii22cstw.js","async":true}]],["$","$L11",null,{"Component":"$15","slots":{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$17","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/1kd-me_o6pxi6.js","async":true}]],"template":["$","$La",null,{}]}]},"serverProvidedParams":{"params":{},"promises":["$@18"]}}]]}],"p":"$@19","v":null,"s":"$e"},"c":"$Q1a"}]]
+0:{"t":{"t":{"s":"","h":131152,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/12_e7e82c8ojk.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/0y7t__rtgffwu.css","precedence":"next"}],["$","link","2",{"rel":"stylesheet","href":"/_next/static/chunks/329_qd0em3g8s.css","precedence":"next"}],["$","link","3",{"rel":"stylesheet","href":"/_next/static/chunks/0kygm-wiraqrm.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/41p-53e2odxp-.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/2l73nhst5tn2h.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/36anq8d7-u5vt.js","async":true}]],["$","html",null,{"data-theme":"dark","lang":"zh-CN","suppressHydrationWarning":true,"children":[["$","head",null,{"children":["$","link",null,{"rel":"preload","href":"/fonts/InterVariable.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}]}],["$","body",null,{"children":["$","$L6",null,{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$9","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/0u9mipww30n3k.js","async":true}]],"template":["$","$La",null,{}],"notFound":[["$","$Lc",null,{}],[]]}]}]}]]}]]}],"p":"$@d","v":null,"s":"$e"},"c":"$Qf"},"h":{"r":["$","$1","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}],["$","meta","2",{"name":"color-scheme","content":"dark light"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$21",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Matrix Cloud · Matrix Control Plane"}],["$","meta","1",{"name":"description","content":"Matrix Cloud 统一云控制台"}],["$","meta","2",{"name":"application-name","content":"Matrix Cloud"}],["$","link","3",{"rel":"icon","href":"/favicon.ico","type":"image/x-icon","sizes":"16x16 32x32 48x48 256x256"}],["$","link","4",{"rel":"icon","href":"/favicon.svg","type":"image/svg+xml","sizes":"any"}],["$","link","5",{"rel":"apple-touch-icon","href":"/brand/apple-touch-icon.png"}],["$","$L28","6",{}]]}]}],null]}],null]}],"p":"$@29","v":null,"s":"$e"}},"a":"$@2a","u":"$@2b","b":"matrix-a68406c9e1b890bac844"}
 18:"$f:0:1:d:r:props:children:1:props:serverProvidedParams:params"
 22:null
 e:300
