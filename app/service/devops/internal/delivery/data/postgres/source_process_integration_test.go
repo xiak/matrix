@@ -572,7 +572,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, run: completed,
 			}
 			if environment == deliveryPublicationDSN {
-				g.publication = &publicationFault{}
+				g.publication = &publicationFault{moveTag: func(tag, commit string) {
+					moveFreightTag(t, upstream, repository, tag, commit, change.HeadCommit)
+				}}
 			}
 			installation.signed = g
 			if sandbox {
@@ -583,17 +585,18 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					defer cancel()
 					current, head := completed, change
 					if !reject {
+						if delivery {
+							installFreightHook(t, upstream, repository, webhookEndpoint)
+						}
 						head = correctFreightThreshold(t, upstream, repository, change, delivery)
-						payload := sourceProcessWebhookBody(t, provider.URL, repository, head, "synchronized")
-						for range 2 {
-							postSourceProcessWebhook(t, buildCtx, webhookEndpoint, "123e4567-e89b-42d3-a456-000000000703", payload,
-								sourceProcessSignature(payload, sourceProcessWebhookSecret), http.StatusNoContent)
+						if !delivery {
+							payload := sourceProcessWebhookBody(t, provider.URL, repository, head, "synchronized")
+							for range 2 {
+								postSourceProcessWebhook(t, buildCtx, webhookEndpoint, "123e4567-e89b-42d3-a456-000000000703", payload,
+									sourceProcessSignature(payload, sourceProcessWebhookSecret), http.StatusNoContent)
+							}
 						}
-						var id devopsv1.ResourceID
-						var count int
-						if err := admin.QueryRow(buildCtx, `SELECT id,count(*) OVER() FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id<>$2`, run.Scope.TenantID, run.ID).Scan(&id, &count); err != nil || count != 1 {
-							t.Fatalf("expected one fresh run on redelivery, got %d: %v", count, err)
-						}
+						id := waitForCorrectedFreight(t, buildCtx, admin, run, head)
 						fetcher := start(fetcherBinary, secondFetcherEnvironment)
 						defer fetcher.stop()
 						current = waitSourceProcessVerifying(t, buildCtx, runController, id, fetcher)
@@ -678,7 +681,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					}
 					t.Logf("Gitea MR #%d head %.10s status %d, %s/%s, %s to verified report %s", head.Number, head.HeadCommit, statusID, terminal.Status.State, terminal.Status.Reason, from, time.Since(started))
 					if delivery && !reject {
-						commit := mergeReviewedFreight(t, ctx, upstream, repository, head, webhookEndpoint)
+						commit := mergeReviewedFreight(t, ctx, upstream, repository, head)
 						awaitMainlineBuild(t, ctx, admin, terminal, commit, live)
 					}
 				}
@@ -753,6 +756,21 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		}
 		if sandbox || environment == heartbeatProcessDSN || environment == signedSlotDSN {
 			if environment == deliveryPublicationDSN {
+				var drafts, issued, people, history, hosted, runs int
+				err := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE version=1 AND authority='devops.distribution.edit'),
+                    count(*) FILTER(WHERE version=2 AND authority='devops.distribution.publish'),
+                    count(DISTINCT actor_id),(SELECT count(*) FROM delivery.mainline_history),
+                    (SELECT count(hosting_evidence) FROM delivery.mainline_history),
+                    (SELECT count(*) FROM delivery.pipeline_runs)
+                    FROM delivery.software_release_revisions s
+                    WHERE s.tag='v1.0.0' AND 5=(SELECT count(DISTINCT d.action_name) FROM iam.authorization_decisions d
+                      WHERE d.tenant_id=s.tenant_id AND d.id=ANY(s.decision_ids) AND d.allowed
+                        AND d.document->>'requestId'=s.request_id AND d.document#>>'{subject,id}'=s.actor_id
+                        AND d.action_name IN ('devops.project.read','devops.distribution.read','devops.pipeline.read','devops.run.read',s.authority))`).
+					Scan(&drafts, &issued, &people, &history, &hosted, &runs)
+				if err != nil || drafts != 1 || issued != 1 || people != 2 || history != 4 || hosted != 0 || runs != 2 {
+					t.Fatalf("independent issuance: drafts=%d published=%d actors=%d transitions=%d hosted=%d runs=%d: %v", drafts, issued, people, history, hosted, runs, err)
+				}
 				var n, sessions, stored int
 				if err := admin.QueryRow(ctx, `SELECT count(*),count(DISTINCT d.document#>>'{subject,roleSession,sessionId}'),(SELECT count(*) FROM delivery.artifact_versions)
  FROM delivery.mainline_history h JOIN iam.authorization_decisions d ON h.tenant_id=d.tenant_id AND h.decision_id=d.id
@@ -1314,7 +1332,31 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	)
 	operator := login(readerName, readerPassword, "proof-operator")
 	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
+	if installation != nil && installation.signed != nil && installation.signed.publication != nil {
+		f := installation.signed.publication
+		v := f.confirmed
+		if v.RunID == run.ID || v.Destination.ProjectID != run.ProjectID || v.Destination.PipelineID != run.PipelineID || v.Destination.Scope != run.Scope {
+			t.Fatal("unexpected publication source")
+		}
+		editor := login(readerName, readerPassword, "proof-edit-edition")
+		base := api + "/v1/projects/" + string(run.ProjectID) + "/pipelines/" + string(run.PipelineID) + "/releases"
+		call(http.MethodGet, base, editor, nil, 403)
+		call(http.MethodGet, base, shipper, nil, 403)
+		proof := iamv1.PolicyStatement{SID: "artifact-run", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunRead}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(v.RunID)}}}
+		grant("freight-edition-editor", exactProject("edit", iamv1.ActionDevOpsDistributionRead, iamv1.ActionDevOpsDistributionEdit), proof)
+		publisher := grantTo(string(releaseUser.ID), "freight-edition-publisher", exactProject("publish", iamv1.ActionDevOpsDistributionRead, iamv1.ActionDevOpsDistributionPublish))
+		f.verifyDistribution(t, api, base, editor, shipper, other, user, releaseUser, call, func() {
+			grantTo(string(releaseUser.ID), "freight-edition-run", proof)
+		}, func() {
+			call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(publisher.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{ResourceVersion: publisher.ResourceVersion, RequestID: "proof-revoke-distribution"}, 200)
+		})
+	}
 	t.Logf("real Gitea MR #%d head %.10s state %s -> list %s; detail %s (includes IAM)", view.Flow.Number, view.Flow.Head, view.Flow.CheckState, listDuration, detailDuration)
+}
+
+func currentProcessTemplate(action iamv1.Action, ref iamv1.ServiceRoleTemplateReference) bool {
+	spec, ok := port.WorkloadRole(action)
+	return ok && ref.ID == spec.Template && ref.Version == spec.CurrentVersion() && devopsv1.ValidateDigest("template", ref.ContentDigest) == nil
 }
 
 // A separate real-runtime gate keeps the observer-only age-out assertion
@@ -1331,7 +1373,7 @@ func verifyRenewal(t *testing.T, ctx context.Context, live *nodeProbeProcesses, 
 		var plan mainline.PoolDelegationPlan
 		raw := call(http.MethodGet, endpoint(), operator, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Workload != id || plan.Permission != iamv1.ActionDevOpsExecutorPoolHeartbeat ||
-			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || plan.Template.Version != 9 || plan.State != state ||
+			plan.Seconds != 60 || plan.Template.ID != "devops.executor-pool-heartbeat" || !currentProcessTemplate(plan.Permission, plan.Template) || plan.State != state ||
 			plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatalf("heartbeat expected %s got %s", state, plan.State)
 		}
@@ -1522,7 +1564,7 @@ func verifyRouteDelegation(t *testing.T, ctx context.Context, iamAPI, pipelinePa
 			plan.Connection != sourceProcessConnectionID || plan.Executor != assignment.ExecutorID || plan.Profile != assignment.ProfileDigest ||
 			plan.Revision != assignment.Revision || plan.Version != version || plan.Repository != "team/freight" || plan.Package != "" || !bytes.Contains(raw, []byte(`"package":""`)) ||
 			plan.Target != target || target.Deployment == "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsRouteDiscover ||
-			plan.Template.ID != "devops.delivery-route-observer" || plan.Template.Version != 6 || !strings.HasPrefix(plan.Workload, "route-") ||
+			plan.Template.ID != "devops.delivery-route-observer" || !currentProcessTemplate(plan.Permission, plan.Template) || !strings.HasPrefix(plan.Workload, "route-") ||
 			(state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected delivery plan", state, version)
 		}
@@ -1667,13 +1709,11 @@ func verifyTaskGrants(t *testing.T, path, actor, foreign string, route domain.De
 		name                 string
 		effect, bind, unbind iamv1.Action
 	}
-	version := uint64(4)
 	roles := []purpose{
 		{"claim", iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
 		{"receipt", iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
 	}
 	if family == "publication" {
-		version = 3
 		roles = []purpose{
 			{"read", iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
 			{"write", iamv1.ActionDevOpsRoutePublicationWrite, iamv1.ActionDevOpsRoutePublicationWriteBind, iamv1.ActionDevOpsRoutePublicationWriteUnbind},
@@ -1685,7 +1725,7 @@ func verifyTaskGrants(t *testing.T, path, actor, foreign string, route domain.De
 			var plan mainline.RouteDelegationPlan
 			raw := call(http.MethodGet, endpoint, actor, nil, 200)
 			if json.Unmarshal(raw, &plan) != nil || plan.Status != status || plan.Workload != id || plan.Permission != item.effect || plan.Version != route.Assignment.Version ||
-				plan.Pipeline != route.Assignment.Pipeline || plan.Template.Version != version || plan.Seconds != 60 || plan.State != "" || bytes.Contains(raw, []byte("credential")) {
+				plan.Pipeline != route.Assignment.Pipeline || !currentProcessTemplate(item.effect, plan.Template) || plan.Seconds != 60 || plan.State != "" || bytes.Contains(raw, []byte("credential")) {
 				t.Fatal("unexpected task consent", family, item.name)
 			}
 			return plan
@@ -1777,7 +1817,7 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 		var plan mainline.RouteDelegationPlan
 		raw := call(http.MethodGet, endpoint, actor, nil, 200)
 		if json.Unmarshal(raw, &plan) != nil || plan.Version != version || plan.Pipeline != sourceProcessPipelineID || plan.Profile != profile.Digest() || plan.Repository != profile.Repository ||
-			plan.Template.ID != "devops.delivery-route-heartbeat" || plan.Template.Version != 5 || plan.Seconds != 60 ||
+			plan.Template.ID != "devops.delivery-route-heartbeat" || !currentProcessTemplate(plan.Permission, plan.Template) || plan.Seconds != 60 ||
 			plan.Permission != iamv1.ActionDevOpsRouteHeartbeat || plan.State != state || plan.Status == "ACTIVE" != (state != "INACTIVE") ||
 			(plan.Binding != "") != (plan.Status == "ACTIVE") || plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
 			t.Fatal("unexpected ready state", plan.Status, plan.State, plan.Version, state, version)
@@ -1959,7 +1999,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			var plan mainline.PoolDelegationPlan
 			raw := call(http.MethodGet, path+route, actor, nil, 200)
 			if json.Unmarshal(raw, &plan) != nil || plan.Status != state || plan.Workload != id || plan.Permission != action ||
-				plan.Pool != pool.Pool || plan.Seconds != 60 || (state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
+				!currentProcessTemplate(action, plan.Template) || plan.Pool != pool.Pool || plan.Seconds != 60 || (state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
 				t.Fatal("unexpected task delegation plan", route, state)
 			}
 			return plan
@@ -2124,7 +2164,7 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 	var plan mainline.PoolDelegationPlan
 	id, err := pool.ID()
 	if err != nil || json.Unmarshal(call(http.MethodGet, delegation, operator, nil, 200), &plan) != nil || plan.Pool != pool.Pool || plan.Workload != id ||
-		plan.Status != "UNBOUND" || plan.Binding != "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsExecutorPoolDiscover {
+		plan.Status != "UNBOUND" || plan.Binding != "" || plan.Seconds != 60 || plan.Permission != iamv1.ActionDevOpsExecutorPoolDiscover || !currentProcessTemplate(plan.Permission, plan.Template) {
 		t.Fatal("mismatched consent plan", err)
 	}
 	bind := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: plan.Template.ContentDigest}
@@ -3101,10 +3141,65 @@ go 1.26.0
 	}
 }
 
+// Only the owner of the disposable fixture creates a Git tag. A name collision
+// and a subsequent move must not retarget the already issued MATRIX release.
+func moveFreightTag(t *testing.T, upstream *url.URL, repo sourceProcessRepository, tag, released, rejected string) {
+	t.Helper()
+	if !sourceProcessSHA1(released) || !sourceProcessSHA1(rejected) || released == rejected || !domain.ValidReleaseTag(tag) {
+		t.Fatal("invalid source tag fixture")
+	}
+	path := "/api/v1/repos/" + repo.FullName + "/tags"
+	create := func(commit string) {
+		t.Helper()
+		sourceProcessFixtureRequest(t, upstream, http.MethodPost, path, map[string]string{"tag_name": tag, "target": commit}, http.StatusCreated, nil)
+		var got struct {
+			Name   string
+			Commit struct{ SHA string }
+		}
+		sourceProcessFixtureRequest(t, upstream, http.MethodGet, path+"/"+tag, nil, http.StatusOK, &got)
+		if got.Name != tag || got.Commit.SHA != commit {
+			t.Fatal("unverified Gitea tag")
+		}
+	}
+	create(released)
+	sourceProcessFixtureRequest(t, upstream, http.MethodDelete, path+"/"+tag, nil, http.StatusNoContent, nil)
+	create(rejected)
+	t.Logf("moved independent Git tag %s from %.10s to rejected head %.10s", tag, released, rejected)
+}
+
+// The delivery gate observes the correction, protected merge and push through
+// the same Gitea subscription and branch filter as a registered repository.
+func installFreightHook(t *testing.T, upstream *url.URL, repo sourceProcessRepository, hook string) {
+	t.Helper()
+	sourceProcessFixtureRequest(t, upstream, http.MethodPost, "/api/v1/repos/"+repo.FullName+"/hooks", map[string]any{
+		"type": "gitea", "active": true, "branch_filter": "main", "events": []string{"push", "pull_request"},
+		"config": map[string]string{"url": hook, "content_type": "json", "secret": sourceProcessWebhookSecret},
+	}, http.StatusCreated, nil)
+}
+
+func waitForCorrectedFreight(t *testing.T, ctx context.Context, admin *pgx.Conn, prior devopsv1.PipelineRun, head sourceProcessChange) devopsv1.ResourceID {
+	t.Helper()
+	start := time.Now()
+	for {
+		var id devopsv1.ResourceID
+		var count int
+		var commit string
+		err := admin.QueryRow(ctx, `SELECT id,count(*) OVER(),document#>>'{input,change,headCommit}' FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id<>$2`, prior.Scope.TenantID, prior.ID).Scan(&id, &count, &commit)
+		if err == nil && count == 1 && commit == head.HeadCommit {
+			t.Logf("corrected MR #%d %.10s observed once in %s", head.Number, commit, time.Since(start))
+			return id
+		}
+		if !errors.Is(err, pgx.ErrNoRows) || time.Since(start) > 20*time.Second {
+			t.Fatalf("expected one new run for corrected MR, got %d: %v", count, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // Real independent Gitea review, protected two-parent merge and native
 // push/closed deliveries. Unlike the MR redelivery exercises this does
 // not construct any event, signature, candidate or result in the test.
-func mergeReviewedFreight(t *testing.T, ctx context.Context, upstream *url.URL, repo sourceProcessRepository, head sourceProcessChange, hook string) string {
+func mergeReviewedFreight(t *testing.T, ctx context.Context, upstream *url.URL, repo sourceProcessRepository, head sourceProcessChange) string {
 	t.Helper()
 	prefix := "/api/v1/repos/" + repo.FullName
 	call := func(method, path string, body any, code int, out any) {
@@ -3114,7 +3209,6 @@ func mergeReviewedFreight(t *testing.T, ctx context.Context, upstream *url.URL, 
 	call(http.MethodPost, "/branch_protections", map[string]any{"rule_name": "main", "enable_push": false, "required_approvals": 1, "dismiss_stale_approvals": true}, 201, nil)
 	pull := "/pulls/" + strconv.FormatUint(head.Number, 10)
 	call(http.MethodPost, pull+"/reviews", map[string]any{"event": "APPROVED", "body": "Checked both sides of the freight threshold", "commit_id": head.HeadCommit}, 200, nil)
-	call(http.MethodPost, "/hooks", map[string]any{"type": "gitea", "active": true, "events": []string{"push", "pull_request"}, "config": map[string]string{"url": hook, "content_type": "json", "secret": sourceProcessWebhookSecret}}, 201, nil)
 	var pr struct {
 		Merged bool   `json:"merged"`
 		Merge  string `json:"merge_commit_sha"`

@@ -32,6 +32,8 @@ type publicationFault struct {
 	puts, writes, reads atomic.Int32
 	hidden              atomic.Bool
 	release             atomic.Bool
+	confirmed           domain.ArtifactVersion
+	moveTag             func(tag, commit string)
 }
 
 func (f *publicationFault) start(t *testing.T, crt, key []byte) {
@@ -178,5 +180,107 @@ func (f *publicationFault) exercise(t *testing.T, ctx context.Context, root stri
 		t.Fatal("revocation hid history")
 	}
 	t.Logf("read-only reconciliation %s, %d authenticated reads, one manifest and one artifact", time.Since(recovery), f.reads.Load())
-	return *d.Artifact
+	f.confirmed = *d.Artifact
+	return f.confirmed
+}
+
+// Verify issuance after Zot lost its acknowledgement and both registry
+// delegations were revoked. Neither user can cause another push or deploy.
+func (f *publicationFault) verifyDistribution(t *testing.T, api, base, editor, publisher, foreign string, author, issuer iam.User,
+	call func(string, string, string, any, int) []byte, grantRun, revokePublish func()) {
+	t.Helper()
+	v := f.confirmed
+	writes := f.writes.Load()
+	const tag = "v1.0.0"
+	path := base + "/" + tag
+	save := map[string]any{"action": "SAVE", "expectedVersion": 0, "runId": v.RunID, "inputDigest": v.InputDigest, "manifestDigest": v.ManifestDigest,
+		"title": "Checkout freight", "notes": "Free delivery now includes orders of exactly 5000 cents.", "prerelease": false}
+	var draft mainline.SoftwareReleaseView
+	start := time.Now()
+	if json.Unmarshal(call(http.MethodPost, path, editor, save, http.StatusOK), &draft) != nil || draft.State != "DRAFT" || draft.Version != 1 || draft.Tag != tag || draft.Author != string(author.ID) || draft.VerifyArtifact(v, "VERIFIED") != nil {
+		t.Fatal("issuance draft does not describe the recovered artifact")
+	}
+	saved := time.Since(start)
+	publish := map[string]any{"action": "PUBLISH", "expectedVersion": draft.Version, "manifestDigest": draft.ManifestDigest}
+	call(http.MethodPost, path, editor, publish, 403)
+	call(http.MethodGet, path, foreign, nil, 403)
+	call(http.MethodGet, path, publisher, nil, 403)
+	call(http.MethodPost, path, publisher, publish, 403)
+	grantRun()
+	call(http.MethodPost, path, publisher, save, 403)
+	start = time.Now()
+	var issued mainline.SoftwareReleaseView
+	raw := call(http.MethodPost, path, publisher, publish, 200)
+	if json.Unmarshal(raw, &issued) != nil || issued.State != "PUBLISHED" || issued.Version != 2 || issued.Tag != tag ||
+		issued.Author != draft.Author || issued.Actor != string(issuer.ID) || issued.Notes != draft.Notes || issued.Title != draft.Title || issued.Prerelease || issued.VerifyArtifact(v, "VERIFIED") != nil {
+		t.Fatal("issued a different draft")
+	}
+	elapsed := time.Since(start)
+	names := map[string]string{}
+	for _, person := range issued.Actors {
+		names[person.ID] = person.Username
+	}
+	if len(issued.Actors) != 2 || names[issued.Author] != author.LoginName || names[issued.Actor] != issuer.LoginName {
+		t.Fatal("issuer identity mismatch")
+	}
+	check := func(data []byte) {
+		t.Helper()
+		var view mainline.SoftwareReleaseView
+		if json.Unmarshal(data, &view) != nil || view.SoftwareRelease != issued.SoftwareRelease {
+			t.Fatal("published evidence changed")
+		}
+	}
+	f.moveTag(tag, issued.MergeCommit)
+	check(call(http.MethodGet, path, publisher, nil, 200))
+	check(call(http.MethodPost, path, publisher, publish, 200))
+	save["expectedVersion"] = issued.Version
+	call(http.MethodPost, path, editor, save, 409)
+	call(http.MethodGet, path, foreign, nil, 403)
+	revokePublish()
+	call(http.MethodPost, path, publisher, publish, 403)
+	check(call(http.MethodGet, path, editor, nil, 200))
+	evidence := api + "/v1/projects/" + string(issued.Project) + "/changes/" + string(issued.Run)
+	query := "?pipelineId=" + string(issued.Pipeline)
+	var proof struct {
+		mainline.SupplyChain
+		SBOMDigest string
+	}
+	if json.Unmarshal(call(http.MethodGet, evidence+"/supply-chain"+query, editor, nil, 200), &proof) != nil ||
+		proof.Inventory == nil || proof.RunID != issued.Run || proof.ProjectID != issued.Project || proof.PipelineID != issued.Pipeline ||
+		proof.ManifestDigest != issued.ManifestDigest || proof.ArtifactID != issued.ArtifactID || proof.SourceDigest != v.SourceDigest ||
+		proof.MergeCommit != v.MergeCommit || proof.InputDigest != v.InputDigest || proof.InventoryStatus != "VERIFIED" {
+		t.Fatal("missing attested release evidence")
+	}
+	sbom := call(http.MethodGet, evidence+"/sbom"+query, editor, nil, 200)
+	var doc struct {
+		BomFormat, SpecVersion string
+		Metadata               struct {
+			Component struct{ Name, Version string }
+		}
+		Components []struct {
+			Type, Name, Version string
+			Hashes              []struct{ Alg, Content string }
+		}
+	}
+	if domain.ContentDigest(sbom) != proof.SBOMDigest || json.Unmarshal(sbom, &doc) != nil ||
+		doc.BomFormat != "CycloneDX" || doc.SpecVersion != "1.6" || doc.Metadata.Component.Name != v.ID || doc.Metadata.Component.Version != v.ManifestDigest {
+		t.Fatal("downloaded SBOM did not match the issued container")
+	}
+	var apps int
+	for _, c := range doc.Components {
+		if c.Type != "application" {
+			continue
+		}
+		apps++
+		if c.Name != proof.Inventory.Module || c.Version != v.MergeCommit || len(c.Hashes) != 1 || c.Hashes[0].Alg != "SHA-256" || "sha256:"+c.Hashes[0].Content != proof.Inventory.BinaryDigest {
+			t.Fatal("SBOM application does not match the signed binary")
+		}
+	}
+	if apps != 1 {
+		t.Fatal("expected exactly one application")
+	}
+	if f.puts.Load() != 1 || f.writes.Load() != writes {
+		t.Fatal("distribution repeated a registry write")
+	}
+	t.Logf("issue %s merge=%.10s manifest=%.19s binary=%.19s SBOM=%d draft=%s publish=%s", tag, issued.MergeCommit, issued.ManifestDigest, proof.Inventory.BinaryDigest, len(sbom), saved, elapsed)
 }
