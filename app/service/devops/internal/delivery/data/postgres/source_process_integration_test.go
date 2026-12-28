@@ -107,8 +107,9 @@ func TestSignedGiteaChangeRecoversThroughSourceFetcherProcess(t *testing.T) {
 
 const signedSlotDSN = "MATRIX_DEVOPS_SIGNED_SLOT_PROCESS_TEST_DSN"
 
-// A real change is cancelled via the tenant API after a fenced handover.
-// This proves claim and signed cancellation, never a successful sandbox build.
+// A tenant cancels a real change after a fenced handover. On the same
+// source, the graph exercises node takeover and a lost provider response.
+// The mTLS clients sign controlled results without running a sandbox.
 func TestSignedPoolTakeoverWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, signedSlotDSN)
 }
@@ -760,17 +761,36 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				checked := waitSourceProcessVerifying(t, ctx, runController, queued.ID, fetcher)
 				fetcher.stop()
 				installation.signed.verifyGraph(t, ctx, admin, checked)
-				prior := providerCalls.statusCreates.Load()
+				creates, reads := providerCalls.statusCreates.Load(), providerCalls.statusReads.Load()
+				providerCalls.dropStatusResponse.Store(true)
 				reporter := start(reporterBinary, sourceProcessReporterEnvironmentValues(
 					reporterDSNPath, reportRoot, trustRoot, "source-reporter-graph", firstRecoveryReporterAddress))
 				defer reporter.stop()
-				terminal := waitSourceProcessReported(t, ctx, runController, checked.ID, reporter, true)
-				status := assertSourceProcessProviderStatus(t, upstream, repository, change, terminal)
-				if providerCalls.statusCreates.Load() != prior+1 || terminal.Input != checked.Input || terminal.InputDigest != checked.InputDigest {
-					t.Fatal("incorrect graph report identity or count")
+				waitGraphReportUncertain(t, ctx, admin, checked, reporter)
+				reporter.crash(t)
+				if providerCalls.dropStatusResponse.Load() || providerCalls.statusCreates.Load() != creates+1 ||
+					providerCalls.statusReads.Load() != reads {
+					t.Fatal("expected one graph write without a response before recovery")
 				}
-				reporter.stop()
-				t.Logf("single graph failure reported to Gitea MR #%d at %.10s, status %d", change.Number, change.HeadCommit, status)
+				recovery := start(reporterBinary, sourceProcessReporterEnvironmentValues(
+					reporterDSNPath, reportRoot, trustRoot, "source-reporter-graph-recovery", secondRecoveryReporterAddress))
+				defer recovery.stop()
+				terminal := waitSourceProcessReported(t, ctx, runController, checked.ID, recovery, true)
+				recovery.stop()
+				status := assertSourceProcessProviderStatus(t, upstream, repository, change, terminal)
+				if providerCalls.statusCreates.Load() != creates+1 || providerCalls.statusReads.Load() != reads+1 ||
+					terminal.Input != checked.Input || terminal.InputDigest != checked.InputDigest {
+					t.Fatal("graph recovery must only observe the original check")
+				}
+				var digest string
+				var document []byte
+				if err := admin.QueryRow(ctx, `SELECT b.content_digest, c.document FROM delivery.build_receipts b
+					JOIN delivery.check_receipts c USING(tenant_id,run_id)
+					WHERE b.tenant_id=$1 AND b.run_id=$2`, checked.Scope.TenantID, checked.ID).Scan(&digest, &document); err != nil {
+					t.Fatal(err)
+				}
+				assertReportedChange(t, terminal, digest, status, document)
+				t.Logf("recovered graph failure on Gitea MR #%d at %.10s, status %d, one POST and one GET", change.Number, change.HeadCommit, status)
 				installation.signed.readGraphLogs(checked.ID)
 			}
 
@@ -2638,9 +2658,10 @@ type sourceProcessToken struct {
 }
 
 type sourceProcessProviderCalls struct {
-	uploadPacks   atomic.Int64
-	statusCreates atomic.Int64
-	statusReads   atomic.Int64
+	uploadPacks        atomic.Int64
+	statusCreates      atomic.Int64
+	statusReads        atomic.Int64
+	dropStatusResponse atomic.Bool
 }
 
 func assertCleanSourceProcessDatabase(
@@ -2966,21 +2987,29 @@ func newSourceProcessProvider(
 		request.Header.Set("X-Forwarded-Host", incomingHost)
 		request.Header.Set("X-Forwarded-Proto", "https")
 	}
+	statusCreate := func(r *http.Request) bool {
+		return r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/statuses/")
+	}
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.StatusCode == http.StatusCreated && statusCreate(r.Request) && calls.dropStatusResponse.Swap(false) {
+			// Gitea has committed the status. Terminate this exchange without
+			// forwarding its headers or synthesizing a provider rejection.
+			_ = r.Body.Close()
+			panic(http.ErrAbortHandler)
+		}
+		return nil
+	}
 	handler := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		statusCreate := request.Method == http.MethodPost &&
-			strings.Contains(request.URL.Path, "/statuses/")
-		statusRead := request.Method == http.MethodGet &&
-			strings.Contains(request.URL.Path, "/statuses/")
 		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/git-upload-pack") {
 			calls.uploadPacks.Add(1)
 		}
+		if statusCreate(request) {
+			defer calls.statusCreates.Add(1)
+		}
+		if request.Method == http.MethodGet && strings.Contains(request.URL.Path, "/statuses/") {
+			defer calls.statusReads.Add(1)
+		}
 		proxy.ServeHTTP(response, request)
-		if statusCreate {
-			calls.statusCreates.Add(1)
-		}
-		if statusRead {
-			calls.statusReads.Add(1)
-		}
 	})
 	server := httptest.NewUnstartedServer(handler)
 	if err := server.Listener.Close(); err != nil {
@@ -4029,6 +4058,30 @@ func waitSourceProcessVerifying(
 	}
 }
 
+func waitGraphReportUncertain(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, reporter *executionProcessChild) {
+	t.Helper()
+	for {
+		if exited, err := reporter.poll(); exited {
+			t.Fatalf("graph reporter exited before persisting uncertainty: %v", err)
+		}
+		var state string
+		var retained bool
+		err := admin.QueryRow(ctx, `SELECT r.state, r.state='RECONCILING' AND r.reason='EXTERNAL_EFFECT_UNCERTAIN' AND r.stage='REPORT'
+			AND t.status='INTENT' AND t.command_id=r.id||':report:1' AND t.fencing_token=1 AND t.lease_owner IS NULL
+			AND NOT EXISTS(SELECT FROM delivery.check_receipts WHERE tenant_id=r.tenant_id AND run_id=r.id)
+			FROM delivery.pipeline_runs r LEFT JOIN delivery.pipeline_run_tasks t
+			ON t.tenant_id=r.tenant_id AND t.run_id=r.id AND t.stage='REPORT'
+			WHERE r.tenant_id=$1 AND r.id=$2`, run.Scope.TenantID, run.ID).Scan(&state, &retained)
+		if err != nil || (state != "REPORTING" && (state != "RECONCILING" || !retained)) {
+			t.Fatalf("expected pending graph reconciliation with no local receipt, state=%s retained=%t: %v", state, retained, err)
+		}
+		if state == "RECONCILING" {
+			return
+		}
+		waitExecutionProcessPoll(t, ctx)
+	}
+}
+
 func waitSourceProcessProviderStatusCreate(
 	t *testing.T,
 	ctx context.Context,
@@ -4203,10 +4256,10 @@ func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run de
 	} else if result.Steps[0].Conclusion != devopsbuildv1.StepConclusionPassed || result.Steps[1].Conclusion != devopsbuildv1.StepConclusionPassed {
 		t.Fatal("both required checks must succeed")
 	}
-	assertReportedChange(t, run, result, statusID, checkDoc)
+	assertReportedChange(t, run, result.ContentDigest, statusID, checkDoc)
 }
 
-func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, buildReceipt devopsbuildv1.Receipt, providerStatusID uint64, checkDocument []byte) {
+func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, buildDigest string, providerStatusID uint64, checkDocument []byte) {
 	t.Helper()
 	var checkReceipt checkreporting.Receipt
 	if json.Unmarshal(checkDocument, &checkReceipt) != nil ||
@@ -4219,7 +4272,7 @@ func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, buildReceipt d
 		checkReceipt.HeadCommit != run.Input.Change.HeadCommit ||
 		checkReceipt.PipelineRevisionID != run.Input.PipelineRevisionID ||
 		checkReceipt.PipelineRevisionDigest != run.Input.PipelineRevisionDigest ||
-		checkReceipt.BuildReceiptDigest != buildReceipt.ContentDigest ||
+		checkReceipt.BuildReceiptDigest != buildDigest ||
 		checkReceipt.ProviderStatusID != providerStatusID ||
 		devopsv1.ValidateDigest("checkReceipt.requestDigest", checkReceipt.RequestDigest) != nil ||
 		checkReceipt.ContentDigest != checkreporting.DigestReceipt(checkReceipt) {
@@ -4705,7 +4758,7 @@ func assertSourceProcessEvidence(
 		buildReceipt.Conclusion != devopsbuildv1.ConclusionPassed {
 		t.Fatalf("source process build receipt=%s", buildDocument)
 	}
-	assertReportedChange(t, run, buildReceipt, providerStatusID, checkDocument)
+	assertReportedChange(t, run, buildReceipt.ContentDigest, providerStatusID, checkDocument)
 
 	var sourceEvents, pipelineRuns, admittedFacts, createdFacts, completedFacts, terminalOperations int
 	err = admin.QueryRow(
