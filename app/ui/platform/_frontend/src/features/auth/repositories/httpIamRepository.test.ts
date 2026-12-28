@@ -3066,7 +3066,7 @@ describe("IAM HTTP account boundary", () => {
     }
   };
 
-  const routeAction = (purpose: "build.claim" | "build.receipt" | "publication.read" | "publication.write" | "hosting.observe") => {
+  const routeAction = (purpose: "build.claim" | "build.receipt" | "publication.read" | "publication.write" | "hosting.observe" | "hosting.release" | "hosting.rollback") => {
     const suffix = purpose === "hosting.observe" ? "hosting-observer" : purpose.replace(".", "-");
     return {
       ...serviceRoleTemplate("devops.delivery-route-" + suffix),
@@ -3102,16 +3102,17 @@ describe("IAM HTTP account boundary", () => {
           unbindAction: `devops.executor-pool.${purpose}.unbind` }]
       }
     });
-    const builtIns = [{ ...routeAction("build.claim"), version: 3 }, { ...routeAction("build.receipt"), version: 3 },
-      { ...routeHeartbeat, version: 4 }, routeAction("hosting.observe"), { ...routeObserver, version: 5 },
-      { ...routeAction("publication.read"), version: 2 }, { ...routeAction("publication.write"), version: 2 },
-      { ...verification("claim"), version: 7 }, { ...heartbeat, version: 8 }, { ...observer, version: 9 },
-      { ...verification("receipt"), version: 7 }, serviceRoleTemplate(), currentObserver, deploymentAction("release"), deploymentAction("rollback")];
+    const builtIns = [{ ...routeAction("build.claim"), version: 4 }, { ...routeAction("build.receipt"), version: 4 },
+      { ...routeHeartbeat, version: 5 }, { ...routeAction("hosting.observe"), version: 2 },
+      routeAction("hosting.release"), routeAction("hosting.rollback"), { ...routeObserver, version: 6 },
+      { ...routeAction("publication.read"), version: 3 }, { ...routeAction("publication.write"), version: 3 },
+      { ...verification("claim"), version: 8 }, { ...heartbeat, version: 9 }, { ...observer, version: 10 },
+      { ...verification("receipt"), version: 8 }, serviceRoleTemplate(), currentObserver, deploymentAction("release"), deploymentAction("rollback")];
     const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
     const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
-    expect(templates.items).toHaveLength(114);
+    expect(templates.items).toHaveLength(116);
     expect(templates.items.slice(0, builtIns.length).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
     reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
     await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
@@ -3144,6 +3145,8 @@ describe("IAM HTTP account boundary", () => {
     { revision: 10, source: routeAction("publication.read"), serviceAction: "devops.delivery-route.publication.read" },
     { revision: 10, source: routeAction("publication.write"), serviceAction: "devops.delivery-route.publication.write" },
     { revision: 11, source: routeAction("hosting.observe"), serviceAction: "devops.delivery-route.hosting.observe" },
+    { revision: 12, source: routeAction("hosting.release"), serviceAction: "devops.delivery-route.hosting.release" },
+    { revision: 12, source: routeAction("hosting.rollback"), serviceAction: "devops.delivery-route.hosting.rollback" },
     { revision: 16, source: deploymentObserver, serviceAction: "paas.deployment.delivery.observe" },
     { revision: 17, source: currentObserver, serviceAction: "paas.deployment.delivery.observe" },
     { revision: 17, source: deploymentAction("release"), serviceAction: "paas.deployment.delivery.release" },
@@ -3181,6 +3184,8 @@ describe("IAM HTTP account boundary", () => {
 
   it.each([
     { definition: observer, workload: { kind: "DEVOPS_EXECUTOR_POOL", id: "commerce" } },
+    ...[routeAction("hosting.release"), routeAction("hosting.rollback")].map(definition =>
+      ({ definition, workload: { kind: "DEVOPS_DELIVERY_ROUTE", id: "route-" + "e".repeat(64) } })),
     ...[deploymentObserver, currentObserver, deploymentAction("release"), deploymentAction("rollback")].map(definition =>
       ({ definition, workload: { kind: "DEPLOYMENT", id: "freight-live" } }))
   ])("reads the exact $workload.kind binding and 60-second service session without a user source", async ({ definition, workload }) => {
