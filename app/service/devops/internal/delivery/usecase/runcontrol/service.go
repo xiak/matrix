@@ -53,11 +53,33 @@ func (service *Service) Get(ctx context.Context, query GetQuery) (devopsv1.Pipel
 }
 
 func (service *Service) Logs(ctx context.Context, query LogQuery) (devopsv1.PipelineRunLogPage, error) {
+	snapshot, err := service.readLogs(ctx, query, nil)
+	return snapshot.Page, err
+}
+
+// LogSnapshot couples the MR state and the audited page in one database snapshot.
+// An empty last page cannot race a transition to a terminal state.
+type LogSnapshot struct {
+	Page   devopsv1.PipelineRunLogPage
+	Status devopsv1.PipelineRunStatus
+}
+
+func (service *Service) ObserveLogs(ctx context.Context, query LogQuery, runRead port.Authorization) (LogSnapshot, error) {
+	if port.ValidateAuthorizationForRequest(runRead, iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, query.RunID) != nil ||
+		runRead.TenantID != query.Authorization.TenantID || runRead.Subject != query.Authorization.Subject ||
+		runRead.RequestID != query.Authorization.RequestID || runRead.CorrelationID != query.Authorization.CorrelationID ||
+		runRead.TraceParent != query.Authorization.TraceParent {
+		return LogSnapshot{}, ErrInvalidArgument
+	}
+	return service.readLogs(ctx, query, &runRead)
+}
+
+func (service *Service) readLogs(ctx context.Context, query LogQuery, runRead *port.Authorization) (LogSnapshot, error) {
 	if service == nil || service.repository == nil {
-		return devopsv1.PipelineRunLogPage{}, errors.New("PipelineRun control service is nil")
+		return LogSnapshot{}, errors.New("PipelineRun control service is nil")
 	}
 	if ctx == nil {
-		return devopsv1.PipelineRunLogPage{}, errors.New("PipelineRun log read context is nil")
+		return LogSnapshot{}, errors.New("PipelineRun log read context is nil")
 	}
 	if err := errors.Join(
 		devopsv1.ValidatePipelineRunID("runId", query.RunID),
@@ -66,11 +88,24 @@ func (service *Service) Logs(ctx context.Context, query LogQuery) (devopsv1.Pipe
 		),
 		validateLogCursor(query.AfterSequence),
 	); err != nil {
-		return devopsv1.PipelineRunLogPage{}, formatInvalid(err)
+		return LogSnapshot{}, formatInvalid(err)
 	}
 
-	var result devopsv1.PipelineRunLogPage
+	var result LogSnapshot
 	err := service.retry(ctx, query.Authorization.TenantID, func(txCtx context.Context, tx Transaction) error {
+		if runRead != nil {
+			run, found, err := tx.LoadPipelineRun(txCtx, query.RunID)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return ErrNotFound
+			}
+			if run.ID != query.RunID || run.Scope.TenantID != runRead.TenantID || devopsv1.ValidatePipelineRun(run) != nil {
+				return errors.New("stored PipelineRun differs from the requested log stream")
+			}
+			result.Status = run.Status
+		}
 		now, err := tx.TransactionTime(txCtx)
 		if err != nil {
 			return err
@@ -96,10 +131,13 @@ func (service *Service) Logs(ctx context.Context, query LogQuery) (devopsv1.Pipe
 			!page.ReadAt.Equal(now) {
 			return errors.New("stored PipelineRun log page is invalid")
 		}
-		result = page
+		result.Page = page
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return LogSnapshot{}, err
+	}
+	return result, nil
 }
 
 func (service *Service) Cancel(ctx context.Context, command CancelCommand) (Result, error) {

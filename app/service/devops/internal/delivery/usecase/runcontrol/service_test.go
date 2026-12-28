@@ -80,6 +80,25 @@ func TestRunControlReadsBoundedNormalizedLogsAndCommitsSanitizedAudit(t *testing
 		t.Fatalf("log implementation data crossed the Audit fact: %s", auditDocument)
 	}
 
+	reader := controlAuthorization(iamv1.ActionDevOpsRunRead, run.ID)
+	logRead := LogQuery{Authorization: controlAuthorization(iamv1.ActionDevOpsLogRead, run.ID), RunID: run.ID}
+	observation, err := service.ObserveLogs(context.Background(), logRead, reader)
+	if err != nil || observation.Page.NextSequence != 1 || observation.Status.State != run.Status.State || tx.logReadCalls != 2 {
+		t.Fatalf("stream snapshot=%#v err=%v", observation, err)
+	}
+	for _, change := range []func(*port.Authorization){
+		func(a *port.Authorization) { a.Subject.ID = "other" },
+		func(a *port.Authorization) { a.TenantID = "other" },
+		func(a *port.Authorization) { a.Action = iamv1.ActionDevOpsLogRead },
+		func(a *port.Authorization) { a.RequestID = "other" },
+	} {
+		foreign := reader
+		change(&foreign)
+		if _, err := service.ObserveLogs(context.Background(), logRead, foreign); !errors.Is(err, ErrInvalidArgument) || tx.logReadCalls != 2 {
+			t.Fatalf("unrelated decision allowed into stream: %v", err)
+		}
+	}
+
 	page.AfterSequence = 1
 	page.NextSequence = 1
 	page.Chunks = []devopsv1.PipelineRunLogChunk{}

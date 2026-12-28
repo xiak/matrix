@@ -1206,6 +1206,70 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 	t.Logf("real MR timing: %v including IAM, first claim %dus, recovered FETCH span %dus, coverage=%s",
 		time.Since(start), *measured.FirstClaimUs, *measured.Tasks[0].ElapsedUs, measured.Coverage)
 
+	streamURL := api + "/v1/runs/" + string(run.ID) + "/log-stream?afterSequence=0&lang=zh-CN"
+	call(http.MethodGet, streamURL, credential, nil, http.StatusForbidden)
+	if run.Status.State == devopsv1.PipelineRunVerifying {
+		logAccess := grant("proof-follow", iamv1.PolicyStatement{SID: "logs", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsLogRead},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(run.ID)}}})
+		streamCtx, stop := context.WithTimeout(ctx, 12*time.Second)
+		defer stop()
+		req, e := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Authorization", "Bearer "+credential)
+		started := time.Now()
+		res, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/x-ndjson" {
+			t.Fatalf("log stream status %d", res.StatusCode)
+		}
+		decoder := json.NewDecoder(io.LimitReader(res.Body, 128<<10))
+		var first struct {
+			Type string
+			Page devopsv1.PipelineRunLogPage
+		}
+		var insight struct {
+			Type, Source, Markdown, Format string
+			RunID                          devopsv1.ResourceID
+			State                          devopsv1.PipelineRunState
+			ObservedAt                     time.Time
+		}
+		readPair := func() {
+			t.Helper()
+			if decoder.Decode(&first) != nil || first.Type != "PAGE" || devopsv1.ValidatePipelineRunLogPage(first.Page) != nil ||
+				first.Page.RunID != run.ID || first.Page.NextSequence != 0 || len(first.Page.Chunks) != 0 || decoder.Decode(&insight) != nil ||
+				insight.Type != "INSIGHT" || insight.RunID != run.ID || insight.State != run.Status.State || insight.Source != "MATRIX" ||
+				insight.Format != "MARKDOWN" || !strings.HasPrefix(insight.Markdown, "### MR") || !first.Page.ReadAt.Equal(insight.ObservedAt) {
+				t.Fatal("open verification emitted invented or foreign evidence")
+			}
+		}
+		readPair()
+		firstPair := time.Since(started)
+		initial := first.Page.ReadAt
+		readPair()
+		if !first.Page.ReadAt.After(initial) {
+			t.Fatal("reused authorized page")
+		}
+		call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(logAccess.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
+			ResourceVersion: logAccess.ResourceVersion, RequestID: "proof-follow-revoke",
+		}, http.StatusOK)
+		var end struct {
+			Type, Reason string
+			RunID        devopsv1.ResourceID
+		}
+		if decoder.Decode(&end) != nil || end.Type != "END" || end.RunID != run.ID || end.Reason != "DENIED" || decoder.Decode(&first) != io.EOF {
+			t.Fatal("open log stream continued past IAM revocation")
+		}
+		res.Body.Close()
+		stop()
+		call(http.MethodGet, streamURL, credential, nil, http.StatusForbidden)
+		t.Logf("real MR log stream first pair in %s including IAM, two independent reads; in-flight revocation DENIED after %s", firstPair, time.Since(started))
+	}
+
 	var view mainline.ChangeDetail
 	var result mainline.ChangePage
 	if json.Unmarshal(page, &result) != nil || len(result.Items) != 1 || result.Items[0].RunID != run.ID || result.Items[0].Head != run.Input.Change.HeadCommit || result.Items[0].InputDigest != run.InputDigest ||

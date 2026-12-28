@@ -11768,6 +11768,182 @@
         "summary": "Request PipelineRun cancellation"
       }
     },
+    "/v1/runs/{runId}/log-stream": {
+      "get": {
+        "description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Resume a CONTINUE from nextSequence. COMPLETE means terminal and drained, including failed runs. DENIED invalidates prior content. The required query order is afterSequence then lang.",
+        "operationId": "streamPipelineRunLogs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "afterSequence",
+            "required": true,
+            "schema": {
+              "maximum": 8388608,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lang",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zh-CN",
+                "en"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "page": {
+                          "$ref": "#/components/schemas/PipelineRunLogPage"
+                        },
+                        "type": {
+                          "const": "PAGE",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "page",
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "format": {
+                          "const": "MARKDOWN"
+                        },
+                        "markdown": {
+                          "description": "Bounded plain Markdown from verified fields. No HTML, actions or embedded resources.",
+                          "maxLength": 8192,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "observedAt": {
+                          "$ref": "#/components/schemas/Timestamp"
+                        },
+                        "runId": {
+                          "pattern": "^pipeline-run-[a-f0-9]{48}$",
+                          "type": "string"
+                        },
+                        "source": {
+                          "const": "MATRIX"
+                        },
+                        "stage": {
+                          "const": "VERIFY"
+                        },
+                        "state": {
+                          "$ref": "#/components/schemas/PipelineRunState"
+                        },
+                        "throughSequence": {
+                          "maximum": 8388608,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "type": {
+                          "const": "INSIGHT",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "format",
+                        "markdown",
+                        "observedAt",
+                        "runId",
+                        "source",
+                        "stage",
+                        "state",
+                        "throughSequence",
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "nextSequence": {
+                          "maximum": 8388608,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "enum": [
+                            "CONTINUE",
+                            "COMPLETE",
+                            "DENIED",
+                            "UNAVAILABLE"
+                          ],
+                          "type": "string"
+                        },
+                        "runId": {
+                          "pattern": "^pipeline-run-[a-f0-9]{48}$",
+                          "type": "string"
+                        },
+                        "type": {
+                          "const": "END",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "nextSequence",
+                        "reason",
+                        "runId",
+                        "type"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Follow confirmed MR verification output and independent Markdown observations"
+      }
+    },
     "/v1/runs/{runId}/logs": {
       "get": {
         "description": "Authorization is evaluated against the exact PipelineRun. The fixed page contains no executor identity, native output, command, environment, credential, digest, or host path; each successful read commits one sanitized Audit fact.",

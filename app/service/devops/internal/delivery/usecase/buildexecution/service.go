@@ -136,6 +136,7 @@ func (service *Service) runClaim(ctx context.Context, command Command) (Result, 
 				}
 				return devopsbuildv1.Receipt{}, false, ErrArchiveUnavailable
 			}
+			stopFollowing := service.followVerifiedStep(effectContext, command, request)
 			receipt, executeErr := service.executor.Execute(effectContext, request, archive)
 			closeErr := archive.Close()
 			retained := executeErr == nil
@@ -143,14 +144,15 @@ func (service *Service) runClaim(ctx context.Context, command Command) (Result, 
 				executeErr = errors.Join(executeErr, port.ErrBuildOutcomeUnknown)
 			}
 			return service.drainAfterOperation(
-				effectContext, command, request, receipt, retained, executeErr,
+				effectContext, command, request, receipt, retained, executeErr, stopFollowing(),
 			)
 		}
 	case runlifecycle.ClaimObserve:
 		operation = func(effectContext context.Context) (devopsbuildv1.Receipt, bool, error) {
+			stopFollowing := service.followVerifiedStep(effectContext, command, request)
 			receipt, retained, observeErr := service.executor.Observe(effectContext, request)
 			return service.drainAfterOperation(
-				effectContext, command, request, receipt, retained, observeErr,
+				effectContext, command, request, receipt, retained, observeErr, stopFollowing(),
 			)
 		}
 	default:
@@ -313,7 +315,7 @@ func (service *Service) cancelWithRenewal(
 		func(effectContext context.Context) (devopsbuildv1.Receipt, bool, error) {
 			receipt, retained, cancelErr := service.executor.Cancel(effectContext, request)
 			return service.drainAfterOperation(
-				effectContext, command, request, receipt, retained, cancelErr,
+				effectContext, command, request, receipt, retained, cancelErr, "",
 			)
 		},
 	)
@@ -325,14 +327,14 @@ func (service *Service) drainAfterOperation(
 	request devopsbuildv1.Request,
 	receipt devopsbuildv1.Receipt,
 	retained bool,
-	operationErr error,
+	operationErr error, earlyDigest string,
 ) (devopsbuildv1.Receipt, bool, error) {
-	if !retained && (errors.Is(operationErr, port.ErrBuildUnavailable) ||
+	if earlyDigest == "" && !retained && (errors.Is(operationErr, port.ErrBuildUnavailable) ||
 		errors.Is(operationErr, port.ErrBuildConflict) ||
 		errors.Is(operationErr, ErrArchiveUnavailable)) {
 		return receipt, retained, operationErr
 	}
-	if err := service.drainLogs(ctx, command, request); err != nil {
+	if err := service.drainLogs(ctx, command, request, earlyDigest); err != nil {
 		if errors.Is(err, runlifecycle.ErrStaleLease) {
 			return receipt, retained, runlifecycle.ErrStaleLease
 		}
@@ -344,10 +346,48 @@ func (service *Service) drainAfterOperation(
 	return receipt, retained, operationErr
 }
 
+// A fixed runner can seal GO_TEST while GO_VET is still executing. Never
+// expose a candidate owner's output in a runner set. Stop and join the
+// observer before the authoritative drain rechecks the prefix from zero.
+func (service *Service) followVerifiedStep(ctx context.Context, command Command, request devopsbuildv1.Request) func() string {
+	if request.RunnerSet != "" {
+		return func() string { return "" }
+	}
+	watch, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var digest string
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watch.Done():
+				return
+			case <-ticker.C:
+				batch, found, err := service.logs.ReadLogs(watch, request, 0)
+				if err != nil || !found {
+					continue
+				}
+				if batch.Step != request.Steps[0] || batch.Previous != (devopsbuildv1.LogProgress{}) ||
+					devopsbuildv1.ValidateLogBatch(request, batch) != nil || ValidateLogAppend(command, batch) != nil {
+					return
+				}
+				// A cancellation can race a committed append. Require the same
+				// prefix on final read even when the early write was uncertain.
+				digest = batch.ContentDigest
+				_ = service.repository.AppendLogs(watch, command, batch)
+				return
+			}
+		}
+	}()
+	return func() string { stop(); <-done; return digest }
+}
+
 func (service *Service) drainLogs(
 	ctx context.Context,
 	command Command,
-	request devopsbuildv1.Request,
+	request devopsbuildv1.Request, earlyDigest string,
 ) error {
 	progress := devopsbuildv1.LogProgress{}
 	var previousStep uint32
@@ -357,6 +397,9 @@ func (service *Service) drainLogs(
 		)
 		if err != nil {
 			return ErrExecutionUncertain
+		}
+		if count == 0 && earlyDigest != "" && (!found || batch.ContentDigest != earlyDigest) {
+			return ErrInvalidLogs
 		}
 		if !found {
 			return nil

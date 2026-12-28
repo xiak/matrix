@@ -308,6 +308,7 @@ func buildPaths() object {
 		"/v1/runs/{runId}/logs": object{
 			"get": readPipelineRunLogsOperation(),
 		},
+		"/v1/runs/{runId}/log-stream": object{"get": streamPipelineRunLogsOperation()},
 		"/v1/runs/{runId}/cancel": object{
 			"post": cancelPipelineRunOperation(),
 		},
@@ -403,6 +404,33 @@ func readPipelineRunLogsOperation() object {
 		},
 		"responses": responses,
 	}
+}
+
+func streamPipelineRunLogsOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "500", "503")
+	seq := object{"type": "integer", "minimum": 0, "maximum": devopsv1.FixedMaxLogBytes}
+	id := object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$"}
+	frame := func(kind string, fields object) object {
+		fields["type"] = object{"type": "string", "const": kind}
+		names := make([]string, 0, len(fields))
+		for n := range fields {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		return object{"type": "object", "additionalProperties": false, "properties": fields, "required": names}
+	}
+	responses["200"] = object{"description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption.",
+		"content": object{"application/x-ndjson": object{"schema": object{"oneOf": []any{
+			frame("PAGE", object{"page": openapi31.Ref("PipelineRunLogPage")}),
+			frame("INSIGHT", object{"runId": id, "stage": object{"const": "VERIFY"}, "format": object{"const": "MARKDOWN"}, "source": object{"const": "MATRIX"},
+				"throughSequence": seq, "observedAt": openapi31.Ref("Timestamp"), "state": openapi31.Ref("PipelineRunState"),
+				"markdown": object{"type": "string", "minLength": 1, "maxLength": 8192, "description": "Bounded plain Markdown from verified fields. No HTML, actions or embedded resources."}}),
+			frame("END", object{"runId": id, "nextSequence": seq, "reason": object{"type": "string", "enum": []string{"CONTINUE", "COMPLETE", "DENIED", "UNAVAILABLE"}}}),
+		}}}}}
+	return object{"operationId": "streamPipelineRunLogs", "summary": "Follow confirmed MR verification output and independent Markdown observations",
+		"description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Resume a CONTINUE from nextSequence. COMPLETE means terminal and drained, including failed runs. DENIED invalidates prior content. The required query order is afterSequence then lang.",
+		"parameters":  []any{pipelineRunIDParameter(), object{"name": "afterSequence", "in": "query", "required": true, "schema": seq}, object{"name": "lang", "in": "query", "required": true, "schema": object{"type": "string", "enum": []string{"zh-CN", "en"}}}},
+		"responses":   responses}
 }
 
 func updateDraftOperation() object {

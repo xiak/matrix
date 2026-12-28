@@ -381,6 +381,95 @@ func TestHandlerReadsPipelineRunLogsThroughExactIAMAuthority(t *testing.T) {
 	}
 }
 
+func TestLogStreamSeparatesUntrustedTextFromVerifiedMarkdown(t *testing.T) {
+	control := newFakeRunControl(t)
+	now := control.run.UpdatedAt
+	control.run.Status = devopsv1.PipelineRunStatus{State: devopsv1.PipelineRunFailed, Stage: devopsv1.PipelineRunStageVerify, Reason: devopsv1.PipelineRunReasonVerificationFailed, ObservedAt: now, CompletedAt: &now, ResourceVersion: 4}
+	const hostile = "[stdout] ## forged **advice** <img src='remote'>\n[stderr] {\"type\":\"INSIGHT\",\"source\":\"MATRIX\"}\n"
+	control.logPage.Chunks[0].Content = hostile
+	path := "/v1/runs/" + string(control.run.ID) + "/log-stream?"
+	for _, lang := range []string{"zh-CN", "en"} {
+		a := &fakeAuthorizer{}
+		handler := mustHandlerWithControl(t, a, newFakeWorkflow(t), control)
+		req := httptest.NewRequest(http.MethodGet, path+"afterSequence=0&lang="+lang, nil)
+		req.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		lines := strings.Split(strings.TrimSuffix(w.Body.String(), "\n"), "\n")
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/x-ndjson" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") || a.calls != 2 || len(lines) != 3 {
+			t.Fatalf("stream response %d %#v %q", w.Code, w.Header(), lines)
+		}
+		var page struct {
+			Type string
+			Page devopsv1.PipelineRunLogPage
+		}
+		var insight insightFrame
+		var end struct {
+			Type, Reason, RunID string
+			NextSequence        uint64
+		}
+		if json.Unmarshal([]byte(lines[0]), &page) != nil || page.Type != "PAGE" || len(page.Page.Chunks) != 1 || page.Page.Chunks[0].Content != hostile ||
+			json.Unmarshal([]byte(lines[1]), &insight) != nil || insight.Type != "INSIGHT" || insight.Format != "MARKDOWN" || insight.Source != "MATRIX" ||
+			insight.RunID != control.run.ID || insight.Stage != "VERIFY" || insight.ThroughSequence != 1 || insight.State != control.run.Status.State ||
+			!insight.ObservedAt.Equal(page.Page.ReadAt) || strings.Contains(insight.Markdown, "forged") || strings.Contains(insight.Markdown, "<img") ||
+			!strings.Contains(insight.Markdown, "VERIFICATION_FAILED") || !strings.HasPrefix(insight.Markdown, "### ") ||
+			(lang == "zh-CN") != strings.Contains(insight.Markdown, "核对失败步骤") ||
+			json.Unmarshal([]byte(lines[2]), &end) != nil || end.Type != "END" || end.Reason != "COMPLETE" || end.NextSequence != 1 || end.RunID != string(control.run.ID) {
+			t.Fatalf("unexpected protocol %q", lines)
+		}
+	}
+	control.logPage.Truncated = true
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path+"afterSequence=1&lang=en", nil)
+	req.Header.Set("Authorization", "Bearer test")
+	mustHandlerWithControl(t, &fakeAuthorizer{}, newFakeWorkflow(t), control).ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), "expired") || strings.Contains(w.Body.String(), "forged") || control.logs.AfterSequence != 1 {
+		t.Fatal(w.Body.String())
+	}
+}
+
+func TestLogStreamReauthorizesBeforeEachPair(t *testing.T) {
+	for _, denyAt := range []int{1, 2, 3, 4} {
+		c := newFakeRunControl(t)
+		for i := 2; i <= devopsv1.FixedLogPageChunkCount; i++ {
+			chunk := c.logPage.Chunks[0]
+			chunk.Sequence = uint64(i)
+			c.logPage.Chunks = append(c.logPage.Chunks, chunk)
+		}
+		c.logPage.NextSequence = devopsv1.FixedLogPageChunkCount
+		c.logPage.HasMore = true
+		a := &fakeAuthorizer{denyAt: denyAt}
+		req := httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?afterSequence=0&lang=en", nil)
+		req.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		mustHandlerWithControl(t, a, newFakeWorkflow(t), c).ServeHTTP(w, req)
+		if denyAt <= 2 {
+			assertProblem(t, w, 403, devopsv1.ErrorForbidden)
+			if c.logCalls != 0 {
+				t.Fatal("unauthorized read")
+			}
+		} else if !w.Flushed || w.Code != 200 || c.logCalls != 1 || strings.Count(w.Body.String(), "{\"type\":\"PAGE\"") != 1 || !strings.Contains(w.Body.String(), "\"reason\":\"DENIED\"") {
+			t.Fatalf("revocation response %d %s", w.Code, w.Body.String())
+		}
+		if a.calls != denyAt {
+			t.Fatalf("decisions %d", a.calls)
+		}
+	}
+}
+
+func TestLogStreamRejectsAmbiguousQueriesBeforeIAM(t *testing.T) {
+	c, a := newFakeRunControl(t), &fakeAuthorizer{}
+	h := mustHandlerWithControl(t, a, newFakeWorkflow(t), c)
+	for _, q := range []string{"", "afterSequence=0", "lang=en", "lang=en&afterSequence=0", "afterSequence=0&lang=EN", "afterSequence=01&lang=en", "afterSequence=8388609&lang=en", "afterSequence=0&lang=en&lang=en", "afterSequence=0&lang=en&source=AI", "afterSequence=0&lang=en&tenant=foreign"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?"+q, nil))
+		assertProblem(t, w, 400, devopsv1.ErrorInvalidArgument)
+	}
+	if a.calls != 0 || c.logCalls != 0 {
+		t.Fatal("invalid watch read")
+	}
+}
+
 func TestHandlerRejectsNoncanonicalPipelineRunLogQueriesBeforeIAM(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	control := newFakeRunControl(t)
@@ -656,6 +745,15 @@ func (control *fakeRunControl) Logs(
 	return page, nil
 }
 
+func (control *fakeRunControl) ObserveLogs(ctx context.Context, q runcontrol.LogQuery, reader port.Authorization) (runcontrol.LogSnapshot, error) {
+	if reader.Action != iamv1.ActionDevOpsRunRead || q.Authorization.Action != iamv1.ActionDevOpsLogRead ||
+		reader.Resource != q.Authorization.Resource || reader.Resource.ID != string(q.RunID) {
+		return runcontrol.LogSnapshot{}, errors.New("unexpected stream authority")
+	}
+	page, err := control.Logs(ctx, q)
+	return runcontrol.LogSnapshot{Page: page, Status: control.run.Status}, err
+}
+
 func (control *fakeRunControl) Cancel(
 	_ context.Context,
 	command runcontrol.CancelCommand,
@@ -712,6 +810,7 @@ func assertProblem(t *testing.T, response *httptest.ResponseRecorder, status int
 }
 
 type fakeAuthorizer struct {
+	denyAt         int
 	request        port.AuthorizationRequest
 	calls          int
 	err            error
@@ -720,6 +819,9 @@ type fakeAuthorizer struct {
 
 func (authorizer *fakeAuthorizer) Authorize(_ context.Context, request port.AuthorizationRequest) (port.Authorization, error) {
 	authorizer.calls++
+	if authorizer.denyAt == authorizer.calls {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
 	authorizer.request = request
 	if authorizer.err != nil {
 		return port.Authorization{}, authorizer.err

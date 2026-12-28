@@ -154,13 +154,18 @@ func pipelineRunLogCursor(
 			devopsv1.ErrorInvalidArgument, "Invalid argument", "afterSequence is invalid", false)
 		return 0, false
 	}
-	parsed, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || parsed > uint64(devopsv1.FixedMaxLogBytes) || strconv.FormatUint(parsed, 10) != value {
+	parsed, valid := parseLogSequence(value)
+	if !valid {
 		writeProblem(response, requestID(request), http.StatusBadRequest,
 			devopsv1.ErrorInvalidArgument, "Invalid argument", "afterSequence is invalid", false)
 		return 0, false
 	}
 	return parsed, true
+}
+
+func parseLogSequence(value string) (uint64, bool) {
+	parsed, err := strconv.ParseUint(value, 10, 64)
+	return parsed, err == nil && parsed <= uint64(devopsv1.FixedMaxLogBytes) && strconv.FormatUint(parsed, 10) == value
 }
 
 func writePipelineRunLogPage(
