@@ -317,7 +317,7 @@
   .composer[data-review-status] .candidate { gap: .25rem; }
   .composer[data-review-status] .candidate > span:nth-child(3) { font-size: var(--xiak-font-size-caption); }
   .reviewActions .line { width: 100%; }
-  .reviewActions button { min-height: 2.5rem; flex: 1; }
+  .reviewActions button { min-height: var(--xiak-touch-target); flex: 1; }
   .people { gap: .25rem .75rem; }
   .people > div { flex-direction: column; align-items: flex-start; gap: 0; }
   .reason { flex-direction: column; gap: .25rem; }

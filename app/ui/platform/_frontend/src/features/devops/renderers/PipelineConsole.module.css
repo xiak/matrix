@@ -375,8 +375,7 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: .375rem;
   }
-  .projectActions button { padding-inline: .25rem; min-height: 2.5rem; line-height: 1.25; text-wrap: balance; }
-  .projectActions [data-action="plan-policy"]:last-child { grid-column: 1 / -1; }
+  .projectActions button { padding-inline: .25rem; min-height: var(--xiak-touch-target); line-height: 1.25; text-wrap: balance; }
 }
 @container (max-width: 36rem) {
   .projectActions button svg { display: none; }
@@ -387,6 +386,7 @@
 }
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }
+  .panel > .header .lookup button { min-width: var(--xiak-touch-target); }
   .compact { display: inline; }
   .project .line { flex-shrink: 0; }
   .project > div:first-child { flex-basis: 0; }
@@ -395,6 +395,9 @@
   .executor button { padding-inline: .375rem; }
   .workspace .panel > .header .lookup > :first-child { flex: 1 1 0; }
   .workspace .panel > .header .actions, .executor { width: 100%; justify-content: space-between; }
+}
+@media (max-width: 46.875em) {
+  .masthead .project .line button { min-width: var(--xiak-touch-target); }
 }
 
 .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }

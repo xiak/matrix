@@ -203,7 +203,7 @@
 @container (max-width: 38rem) {
   .toolbar { grid-template-columns: minmax(0, 1fr) minmax(7rem, 36%); }
   .toolbar .caption { grid-column: 1 / -1; }
-  .toolbar input, .toolbar select { min-height: 2.5rem; }
+  .toolbar input, .toolbar select { min-height: var(--xiak-touch-target); }
   .board .stages { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem 1px; }
   .stages li:nth-child(4)::before { display: none; }
   .stages .stage { gap: .35rem; padding-bottom: .125rem; }

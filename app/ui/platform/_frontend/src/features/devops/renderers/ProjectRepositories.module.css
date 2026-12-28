@@ -47,6 +47,3 @@
 @container xiak-table (max-width: 52rem) {
   .table [data-action="recheck-repository"] { padding-inline: var(--xiak-space-8); }
 }
-@media (pointer: coarse) {
-  .table [data-action="recheck-repository"] { min-height: 2.5rem; }
-}

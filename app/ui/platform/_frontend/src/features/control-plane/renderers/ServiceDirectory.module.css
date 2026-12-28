@@ -136,6 +136,9 @@
 .directory .serviceDescription { line-height: var(--xiak-line-height-caption); }
 .directory .favorite { width: var(--xiak-control-height); height: var(--xiak-control-height); }
 .favorite svg { width: 0.875rem; height: 0.875rem; }
+@media (max-width: 46.875em) {
+  .favorite { min-width: var(--xiak-touch-target); }
+}
 .favorite[aria-pressed="true"] { color: var(--xiak-color-accent-text); }
 .favorite[aria-pressed="true"] svg { fill: currentColor; }
 .favorite, .serviceLink { transition: color var(--xiak-motion-fast), background-color var(--xiak-motion-fast); }

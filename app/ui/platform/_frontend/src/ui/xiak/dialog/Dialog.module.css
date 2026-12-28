@@ -34,6 +34,9 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
 @media (max-width: 46.875em) {
   .dialog, .dialog[data-size="wide"] { width: calc(100vw - var(--xiak-spacing-tight) * 2); max-height: calc(100dvh - var(--xiak-spacing-tight) * 2); }
   .header, .body, .footer { padding-inline: var(--xiak-spacing-comfortable); }
+  .header { padding-block: var(--xiak-spacing-narrow); gap: var(--xiak-space-8); }
+  .header h2 { min-width: 0; text-wrap: balance; overflow-wrap: anywhere; }
+  .footer { gap: var(--xiak-space-8); padding-block: var(--xiak-spacing-tight); }
 }
 @media (max-width: 35em) {
   /* Keep one or two actions aligned with the body, including while a spinner is present.
@@ -42,14 +45,6 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
-    gap: var(--xiak-space-8);
-    padding-block: var(--xiak-spacing-tight);
-    & > [data-button-variant] {
-      min-height: 2.2rem;
-      padding-inline: var(--xiak-space-8);
-      text-wrap: balance;
-      overflow-wrap: anywhere;
-    }
     & > [data-button-variant="secondary"]:enabled { border-color: var(--xiak-color-border-control); }
   }
 }
