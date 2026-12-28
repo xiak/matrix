@@ -134,7 +134,7 @@ const prepareStaticFrame = `(()=>{
   const d=JSON.parse(english?s.dataset.en:s.dataset.zh);
   if(english){
     document.documentElement.lang="en";
-    const h=f.closest("[data-popover-root]")||f;
+    const h=f.closest("[data-app-base]")||f;
     const label=h.querySelector("[data-header-label]"), lang=h.querySelector("[data-header-language]");
     if(label)label.textContent=d.products;
     const notifications=h.querySelector("[data-notification-label]");

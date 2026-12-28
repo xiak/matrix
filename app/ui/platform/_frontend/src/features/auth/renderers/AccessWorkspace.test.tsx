@@ -424,6 +424,9 @@ describe("selection-driven user directory", () => {
     const search = screen.getByRole("searchbox", { name: "搜索用户" });
     const filter = (value: string) => fireEvent.change(search, { target: { value } });
     expect(rows()).toHaveLength(50);
+    const lastDisclosure = within(rows()[49]!).getByRole("button", { name: "operator-149 的详细信息" });
+    fireEvent.click(lastDisclosure);
+    expect(lastDisclosure.getAttribute("aria-expanded")).toBe("true");
     const summary = rows()[0]!.querySelector("summary")!;
     fireEvent.click(summary);
     expect(summary.closest("details")!.open).toBe(true);
@@ -432,6 +435,7 @@ describe("selection-driven user directory", () => {
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     filter("operator-154");
     expect(disclosure.isConnected).toBe(false);
+    expect(lastDisclosure.isConnected).toBe(false);
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(rows()[0]!.textContent).toContain("operator-154");
     expect(screen.queryByText("operator-100")).toBeNull();
@@ -443,6 +447,7 @@ describe("selection-driven user directory", () => {
     expect(child().disabled).toBe(false);
     expect(rows()[0]!.querySelector("details[open]")).toBeNull();
     expect(within(rows()[0]!).getByRole("button", { name: "operator-100 的详细信息" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(rows()[49]!).getByRole("button", { name: "operator-149 的详细信息" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("operator-154")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一页" }));
     expect(rows()).toHaveLength(5);

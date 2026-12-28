@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ActionMenu, Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect, RadioGroup, SearchInput, Select, Table, TablePagination, useCursorPagination, TableActions, TableSelectionCell, TagEditor, TextArea, TableHistoryProvider, useTableHistory } from "../index";
+import { ActionMenu, Alert, App, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect, RadioGroup, SearchInput, Select, Table, TablePagination, useCursorPagination, TableActions, TableSelectionCell, TagEditor, TextArea, TableHistoryProvider, useTableHistory } from "../index";
 
 afterEach(cleanup);
 describe("shared themed controls", () => {
@@ -210,17 +210,26 @@ describe("shared themed controls", () => {
     expect(screen.getByRole("link", { name: "Reader" }).getAttribute("href")).toBe("/policies/reader");
   });
   it("pages a controlled collection and preserves the caller's size change contract", async () => {
-    const user = userEvent.setup(), size = vi.fn();
+    const user = userEvent.setup(), size = vi.fn(), prepare = vi.fn();
     function Pages() {
       const [page, setPage] = useState(1);
-      return <Table.Footer><TablePagination page={page} pages={2} pageSize={10} onPageChange={setPage} onPageSizeChange={size} labels={{ summary: `Page ${page} of 2`, pageSize: "Page size", previous: "Previous page", next: "Next page" }} /></Table.Footer>;
+      return <Table.Footer><TablePagination page={page} pages={2} pageSize={10} pageSizes={[10, 40, 20]}
+        onPageChange={setPage} onPageSizeChange={size} onPageSizeFocus={prepare}
+        labels={{ summary: `Page ${page} of 2`, pageSize: "Page size", previous: "Previous page", next: "Next page" }} /></Table.Footer>;
     }
     render(<Pages />);
     expect((screen.getByRole("button", { name: "Previous page" }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Next page" }));
     expect(screen.getByRole("status").textContent).toBe("Page 2 of 2");
     expect((screen.getByRole("button", { name: "Next page" }) as HTMLButtonElement).disabled).toBe(true);
-    await user.click(screen.getByRole("combobox", { name: "Page size" }));
+    expect(prepare).not.toHaveBeenCalled();
+    const picker = screen.getByRole("combobox", { name: "Page size" });
+    await user.click(picker);
+    expect(prepare).toHaveBeenCalledWith(40);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(picker);
+    expect(size).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowDown}");
     await user.click(screen.getByRole("option", { name: "20" }));
     expect(size).toHaveBeenCalledWith(20);
   });
@@ -427,10 +436,14 @@ describe("shared themed controls", () => {
     const options = Array.from({ length: 136 }, (_, index) => ({
       value: String(index), label: `Read application ${index}`, disabled: index === 135
     }));
-    const view = (count: number) => <Select aria-label="Policy" value="0" onValueChange={commit} options={options.slice(0, count)} />;
+    const view = (count: number) => <App role="region" aria-label="Console"><App.Base role="main">
+      <Select aria-label="Policy" value="0" onValueChange={commit} options={options.slice(0, count)} />
+    </App.Base></App>;
     const { rerender } = render(view(options.length));
     const picker = screen.getByRole("combobox", { name: "Policy" });
     await user.click(picker);
+    expect(within(screen.getByRole("region", { name: "Console" })).getByRole("listbox")).toBeTruthy();
+    expect(within(screen.getByRole("main")).queryByRole("listbox")).toBeNull();
     await user.keyboard("{End}");
     expect(document.activeElement?.textContent).toBe("Read application 134");
     await user.keyboard("{Escape}");
@@ -506,9 +519,9 @@ describe("shared themed controls", () => {
   it("keeps a dropdown inside a native dialog and dismisses only that dropdown", async () => {
     const user = userEvent.setup();
     const close = vi.fn();
-    render(<Dialog open title="Create user" closeLabel="Close form" onClose={close}>
+    render(<App><App.Base><Dialog open title="Create user" closeLabel="Close form" onClose={close}>
       <div data-surface="shell"><Select aria-label="Role" defaultValue="" options={[{ value: "", label: "No grant" }, { value: "reader", label: "Reader" }]} /></div>
-    </Dialog>);
+    </Dialog></App.Base></App>);
     const trigger = screen.getByRole("combobox", { name: "Role" });
     await user.click(trigger);
     const list = screen.getByRole("listbox");

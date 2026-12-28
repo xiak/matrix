@@ -279,8 +279,16 @@ covers navigation in both installed-product layouts.
 At the initial baseline the inventory covered 186 TSX files with render
 sites. The public controls now include `NativeSelect` for native option
 collections and `Spinner` for localized busy states. The selected theme
-and surface are checked across 360 color pairs. Both static distributions
+and surface are checked across 552 color pairs. Both static distributions
 passed exact embed comparison locally.
+
+Page menus share the application theme and render beside the console layout.
+Opening a list must preserve its trigger's theme and leave the navigation
+layout untouched. A dialog or drawer keeps its own menu inside its focus
+boundary. Escape closes the menu first and returns focus to its trigger.
+Keyboard navigation must scroll the last option into view. Authorization
+steps choose their column count from the number of steps so that opening
+an unrelated list does not force the browser to recount descendants.
 
 The isolated Chromium preview exercised all 75 exported index paths including
 the two error routes at 1440 and 390 CSS pixels. The IAM users journey
@@ -328,10 +336,17 @@ button can become disabled and force layout. Only the visible result enters
 the document, keyboard order and accessibility tree. Leaving a page closes
 its details. Selection resets on page size, page and filter changes. A new
 scene, scope, cursor or failed read cannot reuse the retained body. Search
-on the ten-row page remains synchronous. Larger searches and clears keep
-the interruptible result update. Selection and batch actions are disabled
-on visible stale results. Detached rows retain their permission state without
-toggling every checkbox during the pending input.
+on the ten-row page remains synchronous. When the complete first page is
+already mounted, a search replaces that page directly. This avoids changing
+the disabled state of every checkbox just before its row leaves the table.
+When a different result is still waiting for the next frame, its visible
+stale rows and batch actions remain disabled. A newer search supersedes the
+pending update. Detached rows retain the authority of their own snapshot.
+
+A divider separates the first ten rows from any additional rows. The last
+visible row has no divider. Dismissing the size picker leaves the visible
+row count unchanged. A cursor-backed directory uses only its authorized
+window.
 
 #### Directory performance budget
 

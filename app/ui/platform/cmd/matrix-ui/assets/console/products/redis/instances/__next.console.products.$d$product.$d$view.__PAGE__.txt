@@ -1,7 +1,7 @@
 1:"$Sreact.fragment"
 2:"/_next/static/chunks/3y2mc19wl9enp.js"
 3:"/_next/static/chunks/06bhcydtuqm35.js"
-4:"/_next/static/chunks/3qi7h2x1loost.js"
+4:"/_next/static/chunks/0l0cdacd9ujvm.js"
 5:"ApplicationProviders"
 6:I[44636,["$2","$3","$4"],"$5"]
 7:I[39756,["$2","$3","$4"],"default"]
@@ -11,7 +11,7 @@ a:I[37457,["$2","$3","$4"],"default"]
 b:"/_next/static/chunks/39tmj1p-n6enj.js"
 c:I[29306,["$2","$3","$4","$b"],"default"]
 10:"/_next/static/chunks/3jffjifxzxy74.js"
-11:"/_next/static/chunks/2dqe_-p3t2dxc.js"
+11:"/_next/static/chunks/0e1g8sihle56l.js"
 12:"/_next/static/chunks/2_tgd-n_oqezx.js"
 13:"ConsoleRouteLayout"
 14:I[17606,["$2","$3","$4","$10","$11","$12"],"$13"]
@@ -24,12 +24,12 @@ c:I[29306,["$2","$3","$4","$b"],"default"]
 26:"MetadataBoundary"
 27:I[97367,["$2","$3","$4"],"$26"]
 28:I[27201,["$2","$3","$4"],"IconMark"]
-:HL["/_next/static/chunks/1zxl_wllki83s.css","style"]
+:HL["/_next/static/chunks/0xbtwsho2s270.css","style"]
 :HL["/_next/static/chunks/0kygm-wiraqrm.css","style"]
 :HL["/fonts/InterVariable.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
-:HL["/_next/static/chunks/0e07dvaxgw5v5.css","style"]
-:HL["/_next/static/chunks/3qbym-gllu5_m.css","style"]
-:HL["/_next/static/chunks/3htwxdo7-d91z.css","style"]
+:HL["/_next/static/chunks/0p36r1lt6wux8.css","style"]
+:HL["/_next/static/chunks/1zd-c5yxv8js5.css","style"]
+:HL["/_next/static/chunks/0djz2obxdk9uc.css","style"]
 e:X
 1a:X
 1a:C
@@ -37,8 +37,8 @@ e:X
 1d:[["children",{"s":{"n":"view","t":"d","k":"instances","s":[]},"h":65632,"d":{"r":["$","$1","c",{"children":[null,["$","$L7",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@1e","v":"$1a","s":"$e"},"c":"$Q1f"}]]
 1b:[["children",{"s":{"n":"product","t":"d","k":"redis","s":[]},"h":196704,"d":{"r":["$","$1","c",{"children":[null,["$","$L7",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@1c","v":"$1a","s":"$e"},"c":"$Q1d"}]]
 18:[["children",{"s":"products","h":131168,"d":{"r":["$","$1","c",{"children":[null,["$","$L7",null,{"parallelRouterKey":"children","template":["$","$La",null,{}]}]]}],"p":"$@19","v":"$1a","s":"$e"},"c":"$Q1b"}]]
-f:[["children",{"s":"console","h":131168,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/0e07dvaxgw5v5.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/3qbym-gllu5_m.css","precedence":"next"}],["$","link","2",{"rel":"stylesheet","href":"/_next/static/chunks/3htwxdo7-d91z.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/3jffjifxzxy74.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/2dqe_-p3t2dxc.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/2_tgd-n_oqezx.js","async":true}]],["$","$L14",null,{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$16","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/02zui_i-qh_3v.js","async":true}]],"template":["$","$La",null,{}]}]}]]}],"p":"$@17","v":null,"s":"$e"},"c":"$Q18"}]]
-0:{"t":{"t":{"s":"","h":131152,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/1zxl_wllki83s.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/0kygm-wiraqrm.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/3y2mc19wl9enp.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/06bhcydtuqm35.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/3qi7h2x1loost.js","async":true}]],["$","html",null,{"data-theme":"dark","lang":"zh-CN","suppressHydrationWarning":true,"children":[["$","head",null,{"children":["$","link",null,{"rel":"preload","href":"/fonts/InterVariable.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}]}],["$","body",null,{"children":["$","$L6",null,{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$9","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/08o1rc8bol79h.js","async":true}]],"template":["$","$La",null,{}],"notFound":[["$","$Lc",null,{}],[]]}]}]}]]}]]}],"p":"$@d","v":null,"s":"$e"},"c":"$Qf"},"h":{"r":["$","$1","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}],["$","meta","2",{"name":"color-scheme","content":"dark light"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$21",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Matrix Cloud · Matrix Control Plane"}],["$","meta","1",{"name":"description","content":"Matrix Cloud 统一云控制台"}],["$","meta","2",{"name":"application-name","content":"Matrix Cloud"}],["$","link","3",{"rel":"icon","href":"/favicon.ico","type":"image/x-icon","sizes":"16x16 32x32 48x48 256x256"}],["$","link","4",{"rel":"icon","href":"/favicon.svg","type":"image/svg+xml","sizes":"any"}],["$","link","5",{"rel":"apple-touch-icon","href":"/brand/apple-touch-icon.png"}],["$","$L28","6",{}]]}]}],null]}],null]}],"p":"$@29","v":null,"s":"$e"}},"a":"$@2a","u":"$@2b","b":"matrix-ea714382d2894de08a6b"}
+f:[["children",{"s":"console","h":131168,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/0p36r1lt6wux8.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/1zd-c5yxv8js5.css","precedence":"next"}],["$","link","2",{"rel":"stylesheet","href":"/_next/static/chunks/0djz2obxdk9uc.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/3jffjifxzxy74.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/0e1g8sihle56l.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/2_tgd-n_oqezx.js","async":true}]],["$","$L14",null,{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$16","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/02zui_i-qh_3v.js","async":true}]],"template":["$","$La",null,{}]}]}]]}],"p":"$@17","v":null,"s":"$e"},"c":"$Q18"}]]
+0:{"t":{"t":{"s":"","h":131152,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/0xbtwsho2s270.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/0kygm-wiraqrm.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/3y2mc19wl9enp.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/06bhcydtuqm35.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/0l0cdacd9ujvm.js","async":true}]],["$","html",null,{"data-theme":"dark","lang":"zh-CN","suppressHydrationWarning":true,"children":[["$","head",null,{"children":["$","link",null,{"rel":"preload","href":"/fonts/InterVariable.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}]}],["$","body",null,{"children":["$","$L6",null,{"children":["$","$L7",null,{"parallelRouterKey":"children","error":"$9","errorStyles":[],"errorScripts":[["$","script","script-0",{"src":"/_next/static/chunks/08o1rc8bol79h.js","async":true}]],"template":["$","$La",null,{}],"notFound":[["$","$Lc",null,{}],[]]}]}]}]]}]]}],"p":"$@d","v":null,"s":"$e"},"c":"$Qf"},"h":{"r":["$","$1","h",{"children":[null,["$","$L25",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}],["$","meta","2",{"name":"color-scheme","content":"dark light"}]]}],["$","$L27",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$21",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Matrix Cloud · Matrix Control Plane"}],["$","meta","1",{"name":"description","content":"Matrix Cloud 统一云控制台"}],["$","meta","2",{"name":"application-name","content":"Matrix Cloud"}],["$","link","3",{"rel":"icon","href":"/favicon.ico","type":"image/x-icon","sizes":"16x16 32x32 48x48 256x256"}],["$","link","4",{"rel":"icon","href":"/favicon.svg","type":"image/svg+xml","sizes":"any"}],["$","link","5",{"rel":"apple-touch-icon","href":"/brand/apple-touch-icon.png"}],["$","$L28","6",{}]]}]}],null]}],null]}],"p":"$@29","v":null,"s":"$e"}},"a":"$@2a","u":"$@2b","b":"matrix-1fa56c03b87ab0ce3294"}
 22:null
 e:300
 2b:true

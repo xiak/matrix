@@ -24,6 +24,7 @@ type PagePagination = {
   page: number;
   pages: number;
   onPageChange(page: number): void;
+  onPageSizeFocus?(largestSize: number): void;
 };
 
 type CursorPagination = {
@@ -40,6 +41,8 @@ export type CursorPageControls = CursorPagination & Pick<PaginationControls, "pa
 
 export const defaultTablePageSize = 10;
 const defaultSizes = [defaultTablePageSize, 20, 50];
+const sizeOptions = (sizes: readonly number[]) => sizes.map((size) => ({ value: String(size), label: String(size) }));
+const defaultOptions = sizeOptions(defaultSizes);
 
 // Fixed-size APIs supply authorized windows, sometimes empty or partially
 // filled. Only the owner knows how to cross a window boundary. Keep local
@@ -101,7 +104,8 @@ export function TablePagination(props: TablePaginationProps) {
     <div className={styles.paginationControls}>
       {props.pageSize !== undefined && <div className={styles.pageSize} data-wide={pageSizes.some((size) => size >= 100) || undefined}>
         <Select controlSize="small" aria-label={props.labels.pageSize} aria-busy={step === "size" || undefined} disabled={disabled} value={String(pageSize)}
-          onValueChange={(value) => props.onPageSizeChange(Number(value))} options={pageSizes.map((size) => ({ value: String(size), label: String(size) }))} />
+          onFocus={props.mode === "cursor" || disabled || !props.onPageSizeFocus ? undefined : () => props.onPageSizeFocus?.(Math.max(...pageSizes))}
+          onValueChange={(value) => props.onPageSizeChange(Number(value))} options={pageSizes === defaultSizes ? defaultOptions : sizeOptions(pageSizes)} />
       </div>}
       <Button className={styles.pageStep} variant="ghost" size="small" iconOnly disabled={disabled || !previous}
         aria-busy={step === "previous" || undefined} aria-label={labels.previous} onClick={previous}>

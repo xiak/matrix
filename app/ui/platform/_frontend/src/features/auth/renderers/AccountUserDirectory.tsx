@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
@@ -140,6 +140,7 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
     current.scene === scene && !current.ids.length ? current : { scene, ids: [] });
   const pager = useAccountDirectoryPagination(scene?.nextUserPage, access.usersPage, () => { clearSelection(); setPage(1); }, position);
   const { pageSize } = pager;
+  const [prepareSize, setPrepareSize] = useState(0);
   const [deleting, setDeleting] = useState<DirectoryUser | null>(null);
   const [deleted, setDeleted] = useState<DirectoryUser | null>(null);
   const deletionNavigationStarted = useRef(false);
@@ -236,7 +237,8 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
   const cursor = cursorMode ? pager.paginate(filtered) : null;
-  const visible = cursor?.rows ?? filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const visible = useMemo(() => cursor?.rows ?? filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [cursor, currentPage, filtered, pageSize]);
   const restored = !scene && !access.error && position && query === position.query && role === position.role && state === position.state
     ? history.display : undefined;
   const owner = scene ?? restored;
@@ -256,16 +258,19 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
     }
   }, [access.busy, access.loading, currentPage, cursorMode, directoryFailed, entityId, filtered.length, filtering, history, linked,
     pageSize, pager.anchors, pager.offsets, pages, query, role, scene, state, summaryPage, users.length, visible, workspace]);
-  // Keep one first-page body for this complete, authorized directory. Growing
-  // the page reconciles only the new rows. Returning from a later page or a
-  // search can reuse it, but never across a change of scope or authority.
+  // Only a complete, authorized snapshot may prepare more rows on page-size
+  // focus. The extra rows stay detached until a larger page is confirmed.
   const firstBody = useMemo(() => !history.display && pageSource && typeof document !== "undefined" ? document.createElement("tbody") : null, [history, pageSource]);
   const firstPage = useMemo(() => pageSource?.users.slice(0, pageSize), [pageSource, pageSize]);
+  const extraBody = useMemo(() => firstBody && pageSource && pageSource.users.length > defaultTablePageSize
+    ? document.createElement("tbody") : null, [firstBody, pageSource]);
+  const extraEnd = pageSize === defaultTablePageSize && !searching && currentPage === 1 ? prepareSize : pageSize;
   // Mount the destination off-document before changing the enabled state
   // of the focused paginator. Otherwise disabling it forces a full table layout.
   const otherBody = useMemo(() => firstBody && currentPage > 1 ? document.createElement("tbody") : null, [firstBody, currentPage]);
   const activeBody = firstPage && currentPage === 1 && (!searching || (visible.length === firstPage.length &&
     visible.every((user, index) => user === firstPage[index]))) ? firstBody : otherBody;
+  const expandedBody = activeBody === firstBody && pageSize > defaultTablePageSize ? extraBody : null;
   const changeSearch = (value: string) => changeFilter(() => {
     // Swap the complete first page out as one body. Disabling every row
     // just before detaching it would force a second full-table style pass.
@@ -278,11 +283,15 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   const attachBody = useCallback((head: HTMLTableSectionElement | null) => {
     if (!head || !activeBody) return;
     head.after(activeBody);
+    if (expandedBody) activeBody.after(expandedBody);
     return () => {
-      activeBody.remove();
-      Table.collapseRows(activeBody);
+      for (const body of [activeBody, expandedBody]) {
+        if (!body) continue;
+        body.remove();
+        Table.collapseRows(body);
+      }
     };
-  }, [activeBody]);
+  }, [activeBody, expandedBody]);
   const checkedUsers = checkedIds.size ? filtered.filter((user) => checkedIds.has(user.id)) : [];
   const visibleCheckedUsers = checkedIds.size ? visible.filter((user) => checkedIds.has(user.id)) : [];
   const allChecked = visible.length > 0 && visibleCheckedUsers.length === visible.length;
@@ -299,7 +308,10 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
   [access.supportsUserBatch, associations, atLimit, cells, checkedIds, onOpen, owner?.currentUserId, selectUser, workspace]);
   const renderUser = (user: DirectoryUser | ReturnType<typeof userSummary>) => userRow(user, blocked);
   const renderFirstUser = useCallback((user: DirectoryUser) => userRow(user, firstDisabled), [firstDisabled, userRow]);
-  const firstPageRows = useMemo(() => firstBody && firstPage && createPortal(firstPage.map(renderFirstUser), firstBody), [firstBody, firstPage, renderFirstUser]);
+  const firstPageRows = useMemo(() => firstBody && pageSource &&
+    createPortal(pageSource.users.slice(0, defaultTablePageSize).map(renderFirstUser), firstBody), [firstBody, pageSource, renderFirstUser]);
+  const extraRows = useMemo(() => extraBody && pageSource && extraEnd > defaultTablePageSize &&
+    createPortal(pageSource.users.slice(defaultTablePageSize, extraEnd).map(renderFirstUser), extraBody), [extraBody, extraEnd, pageSource, renderFirstUser]);
   const batchContext = { canListUsers: !!scene?.canListUsers, supported: access.supportsUserBatch, rootId: scene?.accountOwner.id ?? "", actorId: scene?.currentUserId ?? "", targets: checkedUsers.map((user) => ({ id: user.id, enabled: user.enabled, canSetStatus: user.canSetStatus, canAttachPolicy: user.canAttachTenantPolicy, canDelete: user.canDelete, protected: user.protected })) };
   if (deleted && deleted.id === entityId) {
     const finishDeletion = () => {
@@ -357,6 +369,7 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
         } : undefined} />
       {access.supportsUserBatch && visible.length > userBatchLimit ? <Alert status="warning">{batch("limitHint", { limit: userBatchLimit })}</Alert> : null}
       {firstPageRows}
+      {extraRows}
       {otherBody && createPortal(visible.map(renderUser), otherBody)}
       <Table compact={userTracks} empty={directoryFailed ? <AccountDirectoryReadFailure kind="users" onRetry={() => { clearSelection(); pager.restart(); setPage(1); }} /> :
           owner && !(restored?.shown ?? filtered.length) && <EmptyState title={t(hasFilters ? "noMatchingUsers" : "noUsers")} description={t(hasFilters ? "noMatchingUsersHint" : "noUsersHint")} action={hasFilters ? <Button onClick={() => { clearFilters(); search.current?.focus(); }} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
@@ -372,7 +385,13 @@ export function AccountUserDirectory({ scene, prepareCreate, entityId, initialDe
           labels={{ summary: restored && !restored.cursor ? restored.shown ? w("page", { page: restored.summaryPage, pages: restored.pages }) : "" :
             w("cursorPage", { page: restored?.summaryPage ?? cursor.page }), pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} />
           : <TablePagination page={currentPage} pages={pages} pageSize={pageSize} disabled={access.busy || access.loading}
-            onPageChange={(nextPage) => { clearSelection(); setPage(nextPage); }} onPageSizeChange={pager.onPageSizeChange}
+            onPageSizeFocus={(size) => {
+              if (extraBody && activeBody === firstBody && !searching && pageSize === defaultTablePageSize) {
+                startTransition(() => setPrepareSize(size));
+              }
+            }}
+            onPageChange={(nextPage) => { clearSelection(); setPage(nextPage); }}
+            onPageSizeChange={(size) => { setPrepareSize(0); pager.onPageSizeChange(size); }}
             labels={{ summary: filtered.length ? w("page", { page: currentPage, pages }) : "", pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} />}
       </Table.Footer> : null}
     </Card>
