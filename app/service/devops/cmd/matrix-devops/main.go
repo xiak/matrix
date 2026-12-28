@@ -184,6 +184,16 @@ func run(ctx context.Context) error {
 	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
 		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Publisher: publishers, Publications: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
+	readers, readerPools, err := loadPoolRoutes("MATRIX_DEVOPS_INTEGRATION_READER_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	if len(readerPools) > 0 {
+		ledger.IntegrationReader, err = readers.IntegrationRoutes(readerPools)
+		if err != nil {
+			return err
+		}
+	}
 	signers, hostingPools, err := loadPoolRoutes("MATRIX_DEVOPS_DELIVERY_SIGNING_DIRECTORY", true)
 	if err != nil {
 		return err

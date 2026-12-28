@@ -124,3 +124,80 @@ func (t mainlineTx) SaveRequirement(ctx context.Context, rec mainline.Requiremen
 		t.auth.TenantID, t.auth.Resource.ID, r.ID, r.Version, t.auth.Subject.ID, r.Action, mainline.RequirementPermission(r.Action), rec.OwnerDecision, rec.Decisions, t.auth.RequestID, rec.KeyDigest, rec.RequestDigest, r, rec.Acceptance)
 	return err
 }
+
+// One bounded project read, in the order reviewed. Only an authenticated
+// merge AND push for the exact original MR, branch and parents can count.
+// Neither arrival order nor the latest run on another pipeline is authority.
+func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.RequirementChange) ([]domain.IntegrationInput, error) {
+	ids := make([]string, len(links))
+	for j, link := range links {
+		ids[j] = string(link.Run)
+	}
+	rows, err := t.tx.Query(ctx, `SELECT r.document,b.document,c.document,live.document#>>'{status,health}'='READY',
+ coalesce(p.active_revision_id=r.pipeline_revision_id AND p.active_revision_digest=r.pipeline_revision_digest
+ AND p.repository_binding_id=live.id AND live.content_digest=r.repository_binding_digest,false),
+ coalesce(merged.commit_id,''),merged.seen,
+ EXISTS (SELECT FROM delivery.mainline_events e WHERE e.tenant_id=r.tenant_id AND e.connection_id=src.source_connection_id
+     AND e.repository_id=src.external_repository_id AND e.branch=b.document#>>'{spec,trustedDefaultBranch}'
+     AND e.is_push AND e.prior_commit=r.document#>>'{input,change,trustedBaseCommit}' AND e.received_at>=src.received_at)
+ FROM unnest($3::text[]) WITH ORDINALITY selected(id,ord)
+ JOIN delivery.pipeline_runs r ON r.tenant_id=$1 AND r.project_id=$2 AND r.id=selected.id
+ JOIN delivery.pipelines p ON p.tenant_id=r.tenant_id AND p.project_id=r.project_id AND p.id=r.pipeline_id
+ JOIN delivery.source_events src ON src.tenant_id=r.tenant_id AND src.project_id=r.project_id
+   AND src.id=r.source_event_id AND src.content_digest=r.source_event_digest
+ JOIN delivery.repository_binding_revisions b ON b.tenant_id=r.tenant_id AND b.binding_id=r.repository_binding_id AND b.project_id=r.project_id
+    AND b.content_digest=r.repository_binding_digest AND b.source_connection_id=src.source_connection_id AND b.external_repository_id=src.external_repository_id
+ JOIN delivery.repository_bindings live ON live.tenant_id=b.tenant_id AND live.id=b.binding_id AND live.project_id=b.project_id
+ JOIN delivery.source_connections c ON c.tenant_id=b.tenant_id AND c.id=b.source_connection_id
+ CROSS JOIN LATERAL (
+    SELECT count(*)>0 AS seen,
+       CASE WHEN count(*)=1 AND bool_and(m.prior_commit=r.document#>>'{input,change,headCommit}'
+         AND r.completed_at<=m.received_at
+         AND EXISTS (SELECT FROM delivery.mainline_events push WHERE push.tenant_id=m.tenant_id AND push.connection_id=m.connection_id
+           AND push.repository_id=m.repository_id AND push.branch=m.branch AND push.commit_id=m.commit_id AND push.is_push
+           AND push.prior_commit=r.document#>>'{input,change,trustedBaseCommit}' AND push.received_at>=r.completed_at))
+       THEN min(m.commit_id) END AS commit_id
+    FROM delivery.mainline_events m
+    WHERE m.tenant_id=r.tenant_id AND m.connection_id=src.source_connection_id AND m.repository_id=src.external_repository_id
+       AND NOT m.is_push AND m.branch=b.document#>>'{spec,trustedDefaultBranch}' AND m.change_number=(r.document#>>'{input,change,number}')::bigint
+ ) merged
+ ORDER BY selected.ord`, t.auth.TenantID, t.auth.Resource.ID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.IntegrationInput, 0, len(links))
+	for rows.Next() {
+		var v domain.IntegrationInput
+		var run, binding, connection []byte
+		if err := rows.Scan(&run, &binding, &connection, &v.Ready, &v.Current, &v.Commit, &v.MergeSeen, &v.BaseMoved); err != nil {
+			return nil, err
+		}
+		var r devops.PipelineRun
+		var b devops.RepositoryBinding
+		var c devops.SourceConnection
+		if len(out) >= len(links) || decodeDocument("PipelineRun", run, &r) != nil || devops.ValidatePipelineRun(r) != nil ||
+			decodeDocument("RepositoryBinding", binding, &b) != nil || devops.ValidateRepositoryBinding(b) != nil ||
+			decodeDocument("SourceConnection", connection, &c) != nil || devops.ValidateSourceConnection(c) != nil ||
+			r.Scope.TenantID != t.auth.TenantID || string(r.ProjectID) != t.auth.Resource.ID || r.Scope != b.Metadata.Scope || r.Scope != c.Metadata.Scope ||
+			b.ProjectID != r.ProjectID || b.Metadata.ID != r.Input.RepositoryBindingID || c.Metadata.ID != b.Spec.SourceConnectionID {
+			return nil, domain.ErrPublicationDenied
+		}
+		v.Change = domain.RequirementChange{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}
+		if v.Change != links[len(out)] {
+			return nil, domain.ErrRequirementConflict
+		}
+		v.Binding, v.Check, v.Replay = b.Metadata.ID, r.Status.State, r.Replay != nil
+		v.Head, v.Base = r.Input.Change.HeadCommit, r.Input.Change.TrustedBaseCommit
+		v.Probe = domain.MergeProbe{Scope: r.Scope, ConnectionDigest: domain.SourceSpecDigest(c.Spec), Binding: b.Spec, Number: r.Input.Change.Number}
+		v.Ready = v.Ready && c.Status.Health == devops.SourceConnectionReady
+		out = append(out, v)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) != len(links) {
+		return nil, domain.ErrPublicationDenied
+	}
+	return out, nil
+}

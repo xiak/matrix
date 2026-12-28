@@ -157,12 +157,13 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/projects/{projectId}/requirements":                 object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/requirements/{requirementId}": object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
-		"/v1/projects/{projectId}/changes":                      object{"get": projectChangesOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/supply-chain": object{"get": supplyOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/sbom":         object{"get": supplyOperation(true)},
-		"/v1/projects/{projectId}/changes/{runId}":              object{"get": projectChangesOperation(true)},
+		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":                     object{"get": supplyOperation(true)},
+		"/v1/projects/{projectId}/changes/{runId}":                          object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
 			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
@@ -671,6 +672,13 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	return base
 }
 
+func integrationOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
+	responses["200"] = response("Read-only assessment of the exact current inputs. No merge or release is authorized.", "IntegrationReview", nil)
+	return object{"operationId": "reviewRequirementIntegration", "summary": "Check the MR heads, protected baselines and recorded merges for this requirement",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")}, object{"name": "version", "in": "query", "required": true, "schema": openapi31.Ref("RequirementVersion")}}, "responses": responses}
+}
+
 func requirementOperation(detail, write bool) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
 	params := []any{openapi31.PathIDParameter("projectId")}
@@ -1034,6 +1042,14 @@ func deliverySchemas(s object) {
 	s["RequirementID"] = pattern("^[a-z0-9][a-z0-9-]{0,47}$")
 	s["RequirementCursor"] = pattern("^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$")
 	s["RequirementVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	objectID := pattern("^([a-f0-9]{40}|[a-f0-9]{64})$")
+	closed("IntegrationItem", object{"pipelineId": id, "runId": run, "inputDigest": digest, "repositoryBindingId": id,
+		"changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "headCommit": objectID, "baseCommit": objectID, "checkState": ref("PipelineRunState"),
+		"status":      enum("MERGED", "MERGE_UNCONFIRMED", "CHECKED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED", "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED"),
+		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit},
+		"currentHead", "currentBase", "mergeable", "mergeCommit")
+	closed("IntegrationReview", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "version": ref("RequirementVersion"), "observedAt": stamp,
+		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8)})
 	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
 	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
 	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1486,4 +1487,81 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 	if got := check(draft, "", true, false, 200); strings.Contains(got, `"actors"`) || !strings.Contains(got, `"author":"user-authorized"`) {
 		t.Fatal("lost write receipt", got)
 	}
+}
+
+type integrationEvidence struct {
+	workspaceRows
+	input domain.IntegrationInput
+	probe func() (domain.MergeObservation, error)
+}
+
+func (s *integrationEvidence) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(s, time.Now())
+}
+func (s *integrationEvidence) Requirement(context.Context, string, uint64, string) (mainline.RequirementRecord, error) {
+	return mainline.RequirementRecord{Item: domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: "quote", Version: 3, State: "REVIEWED"}, Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: "shop", Changes: []domain.RequirementChange{s.input.Change}}}, nil
+}
+func (s *integrationEvidence) IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error) {
+	return []domain.IntegrationInput{s.input}, nil
+}
+func (s *integrationEvidence) ObserveMerge(context.Context, domain.MergeProbe) (domain.MergeObservation, error) {
+	return s.probe()
+}
+
+func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
+	viewer := &permissionViewer{}
+	evidence := &integrationEvidence{input: domain.IntegrationInput{
+		Change:  domain.RequirementChange{Pipeline: "freight", Run: "run-123", InputDigest: domain.ContentDigest([]byte("secret"))},
+		Probe:   domain.MergeProbe{Binding: devopsv1.RepositoryBindingSpec{SourceConnectionID: "source"}, Number: 1},
+		Binding: "repo-freight", Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Ready: true, Current: true, Check: devopsv1.PipelineRunSucceeded}}
+	ledger := &mainline.Ledger{Store: evidence}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func(suffix string, want int, item string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/requirements/quote/integration"+suffix, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		var out domain.IntegrationReview
+		if resp.Code != want || resp.Header().Get("Cache-Control") != "no-store" || (want != 200 && (strings.Contains(resp.Body.String(), "freight") || strings.Contains(resp.Body.String(), evidence.input.Head))) ||
+			(want == 200 && (json.Unmarshal(resp.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Status != item || (out.Status == "CHECKED") != (item == "CHECKED"))) {
+			t.Fatalf("%s expected %d %s, got %d: %s", suffix, want, item, resp.Code, resp.Body.String())
+		}
+	}
+	for _, bad := range []string{"", "?version=0", "?version=03", "?version=3&tenantId=other", "?version=3&version=3", "?version=3&url=other"} {
+		query(bad, 400, "")
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid selector reached IAM")
+	}
+	blocked := false
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "decision-" + strconv.Itoa(viewer.calls)
+		if q.Action == iamv1.ActionDevOpsSourceConnectionRead && blocked {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	query("?version=2", 409, "")
+	const latest = "?version=3"
+	query(latest, 200, "UNVERIFIED")
+	ledger.IntegrationReader = evidence
+	yes := true
+	live := domain.MergeObservation{Head: evidence.input.Head, Base: evidence.input.Base, State: "OPEN", Mergeable: &yes, ReviewsSatisfied: true}
+	blocked = true
+	evidence.probe = func() (domain.MergeObservation, error) { t.Error("probe before authorization"); return live, nil }
+	query(latest, 403, "")
+	blocked = false
+	evidence.probe = func() (domain.MergeObservation, error) { blocked = true; return live, nil }
+	query(latest, 403, "")
+	blocked = false
+	evidence.probe = func() (domain.MergeObservation, error) { return live, context.DeadlineExceeded }
+	query(latest, 200, "UNVERIFIED")
+	evidence.probe = func() (domain.MergeObservation, error) { return live, nil }
+	query(latest, 200, "CHECKED")
+	evidence.probe = func() (domain.MergeObservation, error) { evidence.input.BaseMoved = true; return live, nil }
+	query(latest, 409, "")
 }

@@ -1144,6 +1144,26 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if v, e := recordRequirement(project, id, "revise", linked); e != nil || v.State != "DRAFT" {
 			t.Fatal("revised input retained old approval", e)
 		}
+		if got, e := ledger.Integration(ctx, projectID, id, 5, project, permit(project)); e != nil || got.Status != "BLOCKED" || len(got.Items) != 1 || got.Items[0].Run != r {
+			t.Fatal("integration must assess the selected run only", got, e)
+		}
+		if _, e := ledger.Integration(ctx, projectID, id, 4, project, permit(project)); !errors.Is(e, domain.ErrRequirementConflict) {
+			t.Fatal("superseded inputs", e)
+		}
+		if _, e := ledger.Integration(ctx, projectID, id, 5, foreign, permit(foreign)); !errors.Is(e, domain.ErrRequirementConflict) {
+			t.Fatal("foreign requirement version", e)
+		}
+		for _, blocked := range []iamv1.Action{iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsPipelineRead, iamv1.ActionDevOpsRunRead, iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ActionDevOpsSourceConnectionRead} {
+			deny := func(action iamv1.Action, kind iamv1.ResourceKind, target devopsv1.ResourceID) (port.Authorization, error) {
+				if action == blocked {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+				return permit(project)(action, kind, target)
+			}
+			if got, e := ledger.Integration(ctx, projectID, id, 5, project, deny); !errors.Is(e, domain.ErrPublicationDenied) || len(got.Items) > 0 {
+				t.Fatal("missing read exposed assessment", blocked, e)
+			}
+		}
 		checkHeads(project, "march", 21, "rate-01")
 		checkHeads(project, linked.Release, 1, id)
 		checkHeads(foreign, "march", 1, id)
@@ -2257,6 +2277,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if _, e := recordRequirement(reviewer, id, "review", act("APPROVE", 1)); e != nil {
 					t.Fatal(e)
 				}
+			}
+			if got, e := ledger.Integration(ctx, projectID, "quote", 2, reviewer, permit(reviewer)); e != nil || got.Status != "MERGED" || len(got.Items) != 1 || got.Items[0].Commit != candidate.Commit {
+				t.Fatal("paired merge and push must confirm the reviewed input", got, e)
 			}
 			accept := func(id string) (mainline.RequirementView, error) {
 				return recordRequirement(reviewer, id, "confirm", act("ACCEPT", 2))

@@ -1237,6 +1237,132 @@
         ],
         "type": "object"
       },
+      "IntegrationItem": {
+        "additionalProperties": false,
+        "properties": {
+          "baseCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "checkState": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "currentBase": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "currentHead": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "mergeable": {
+            "type": "boolean"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "MERGED",
+              "MERGE_UNCONFIRMED",
+              "CHECKED",
+              "CHECK_INCOMPLETE",
+              "REPLAY",
+              "CONFIG_CHANGED",
+              "HEAD_CHANGED",
+              "BASE_CHANGED",
+              "NOT_MERGEABLE",
+              "CLOSED",
+              "REVIEW_REQUIRED",
+              "UNVERIFIED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "changeNumber",
+          "checkState",
+          "headCommit",
+          "inputDigest",
+          "pipelineId",
+          "repositoryBindingId",
+          "runId",
+          "status"
+        ],
+        "type": "object"
+      },
+      "IntegrationReview": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrationItem"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "requirementId": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "status": {
+            "enum": [
+              "BLOCKED",
+              "CHECKED",
+              "PARTIAL",
+              "MERGED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "items",
+          "observedAt",
+          "projectId",
+          "requirementId",
+          "scope",
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
       "MainlineCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -10325,6 +10451,77 @@
           }
         },
         "summary": "Create or revise a requirement, review its design or record explicit business acceptance"
+      }
+    },
+    "/v1/projects/{projectId}/requirements/{requirementId}/integration": {
+      "get": {
+        "operationId": "reviewRequirementIntegration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirementId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementID"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementVersion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationReview"
+                }
+              }
+            },
+            "description": "Read-only assessment of the exact current inputs. No merge or release is authorized."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Check the MR heads, protected baselines and recorded merges for this requirement"
       }
     },
     "/v1/repository-bindings": {

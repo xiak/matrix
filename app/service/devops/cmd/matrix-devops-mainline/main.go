@@ -185,24 +185,43 @@ func (o operator) source(ctx context.Context, grant request, a mainline.Approval
 	}
 	return a, s, nil
 }
-func (o operator) fetch(ctx context.Context, s domain.MainlineSource, commit string) ([]byte, error) {
+func (o operator) withSource(origin string, work func(*http.Client, []byte) error) error {
 	cert, err := o.read("git.crt")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	roots, err := sourcetrust.EndpointPool(s.Connection.Spec.EndpointOrigin, cert, time.Now().UTC())
+	roots, err := sourcetrust.EndpointPool(origin, cert, time.Now().UTC())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	secret, err := o.read("fetch")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer clear(secret)
 	c := client(roots)
 	defer c.CloseIdleConnections()
+	return work(c, secret)
+}
+
+func (o operator) inspectMerge(ctx context.Context, env environment, q domain.MergeProbe) (domain.MergeObservation, error) {
+	var answer domain.MergeObservation
+	if !q.Matches(env.Scope, env.Connection, env.Source) {
+		return answer, domain.ErrPublicationDenied
+	}
+	err := o.withSource(env.Source.EndpointOrigin, func(c *http.Client, secret []byte) error {
+		var e error
+		answer, e = gitea.ObserveMerge(ctx, c, secret, env.Source, q)
+		return e
+	})
+	return answer, err
+}
+
+func (o operator) fetch(ctx context.Context, s domain.MainlineSource, commit string) ([]byte, error) {
 	var archive bytes.Buffer
-	if err := gitea.FetchMerge(ctx, c, secret, s.Run, s.Binding, s.Connection, commit, &archive); err != nil {
+	if err := o.withSource(s.Connection.Spec.EndpointOrigin, func(c *http.Client, secret []byte) error {
+		return gitea.FetchMerge(ctx, c, secret, s.Run, s.Binding, s.Connection, commit, &archive)
+	}); err != nil {
 		return nil, err
 	}
 	return archive.Bytes(), nil

@@ -17,8 +17,16 @@ import (
 )
 
 func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
+	v.requirementQuery(w, r, false)
+}
+
+func (v *handler) integration(w http.ResponseWriter, r *http.Request) {
+	v.requirementQuery(w, r, true)
+}
+
+func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integration bool) {
 	id := r.PathValue("requirementId")
-	write := id != "" && r.Method == http.MethodPost
+	write := !integration && id != "" && r.Method == http.MethodPost
 	if write {
 		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
 			return
@@ -56,6 +64,10 @@ func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if integration && version == 0 {
+		invalid()
+		return
 	}
 	var command *domain.RequirementCommand
 	var key string
@@ -95,6 +107,8 @@ func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		filter := mainline.RequirementFilter{Release: q.Get("release"), Pipeline: devops.ResourceID(q.Get("pipelineId")), Run: devops.ResourceID(q.Get("runId")), After: q.Get("after")}
 		result, err = v.config.Mainline.Requirements(r.Context(), project, a, filter, check)
+	} else if integration {
+		result, err = v.config.Mainline.Integration(r.Context(), project, id, version, a, check)
 	} else {
 		result, err = v.config.Mainline.Requirement(r.Context(), r.Header.Get("Authorization"), project, id, version, a, command, key, check)
 	}

@@ -75,3 +75,62 @@ func TestRequirementTracksDesignDeferralAndAcceptanceSeparately(t *testing.T) {
 		}
 	}
 }
+
+func TestRequirementIntegrationKeepsLiveAssessmentSeparateFromMergeHistory(t *testing.T) {
+	at := time.Now()
+	freight := RequirementChange{Pipeline: "freight", Run: "run-freight", InputDigest: ContentDigest([]byte("freight"))}
+	packing := RequirementChange{Pipeline: "packing", Run: "run-packing", InputDigest: ContentDigest([]byte("packing"))}
+	r := Requirement{RequirementSummary: RequirementSummary{ID: "cart", State: "REVIEWED", Version: 7}, Changes: []RequirementChange{freight, packing}}
+	head, base, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	yes, no := true, false
+	v := IntegrationInput{Change: freight, Probe: MergeProbe{Number: 1}, Ready: true, Current: true, Check: devops.PipelineRunSucceeded, Head: head, Base: base}
+	open := MergeObservation{Head: head, Base: base, State: "OPEN", Mergeable: &yes, ReviewsSatisfied: true}
+	for _, tc := range []struct {
+		want  string
+		alter func(*IntegrationInput, *MergeObservation)
+	}{
+		{"CHECKED", func(*IntegrationInput, *MergeObservation) {}},
+		{"HEAD_CHANGED", func(_ *IntegrationInput, o *MergeObservation) { o.Head = next }},
+		{"BASE_CHANGED", func(_ *IntegrationInput, o *MergeObservation) { o.Base = next; o.Mergeable = &no }},
+		{"BASE_CHANGED", func(i *IntegrationInput, _ *MergeObservation) { i.BaseMoved = true }},
+		{"UNVERIFIED", func(_ *IntegrationInput, o *MergeObservation) { o.Base = strings.Repeat("0", 40) }},
+		{"UNVERIFIED", func(_ *IntegrationInput, o *MergeObservation) { o.Mergeable = nil }},
+		{"NOT_MERGEABLE", func(_ *IntegrationInput, o *MergeObservation) { o.Mergeable = &no }},
+		{"REVIEW_REQUIRED", func(_ *IntegrationInput, o *MergeObservation) { o.ReviewsSatisfied = false }},
+		{"CLOSED", func(_ *IntegrationInput, o *MergeObservation) { o.State = "CLOSED" }},
+		{"MERGE_UNCONFIRMED", func(_ *IntegrationInput, o *MergeObservation) { o.State = "MERGED" }},
+		{"CONFIG_CHANGED", func(i *IntegrationInput, _ *MergeObservation) { i.Current = false }},
+		{"CHECK_INCOMPLETE", func(i *IntegrationInput, _ *MergeObservation) { i.Check = devops.PipelineRunFailed }},
+		{"REPLAY", func(i *IntegrationInput, _ *MergeObservation) { i.Commit = next; i.Replay = true }},
+	} {
+		i, o := v, open
+		tc.alter(&i, &o)
+		got := i.Assess(o)
+		if got.Status != tc.want || got.Commit != "" {
+			t.Errorf("expected %s, got %+v", tc.want, got)
+		}
+	}
+	b := v
+	b.Change = packing
+	review := func(want string) {
+		t.Helper()
+		got, err := r.Integration([]IntegrationItem{v.Assess(open), b.Assess(open)}, at)
+		if err != nil || got.Status != want {
+			t.Fatalf("want %s, got %+v %v", want, got, err)
+		}
+	}
+	review("CHECKED")
+	r.State = "DRAFT"
+	review("BLOCKED")
+	r.State = "REVIEWED"
+	b.MergeSeen = true
+	review("BLOCKED")
+	v.Commit = next
+	v.Current = false
+	review("PARTIAL")
+	b.Commit = next
+	review("MERGED")
+	if _, err := r.Integration([]IntegrationItem{b.Assess(open), v.Assess(open)}, at); !errors.Is(err, ErrRequirementConflict) {
+		t.Fatal("accepted resequenced links")
+	}
+}

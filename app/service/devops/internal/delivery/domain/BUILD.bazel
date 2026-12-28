@@ -7,6 +7,7 @@ matrix_go_library(
         "admission.go",
         "doc.go",
         "executor.go",
+        "integration.go",
         "mainline.go",
         "pipeline.go",
         "publication.go",

@@ -394,6 +394,13 @@ func (o operator) serve(ctx context.Context) error {
 		}
 		defer stop()
 		a.workers = pool
+		if a.env.Workers.Integration != nil {
+			stopIntegration, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.MergeObservationPath, nil)
+			if err != nil {
+				return err
+			}
+			defer stopIntegration()
+		}
 		if a.env.Workers.Probe != nil {
 			stopProbes, err := a.operator.listenPoolEndpoint(a.env, key, executorgatewayhttp.NodeReportPath, builds)
 			if err != nil {

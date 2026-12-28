@@ -16,6 +16,48 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
+const MergeObservationPath = "/v1/pool/merge-observation"
+
+type sourceKey struct {
+	tenant     devops.TenantID
+	connection devops.ResourceID
+}
+
+// Each tenant/connection has one installation-selected route. Never pick
+// whichever pool responds first when the installation is ambiguous.
+type IntegrationRoutes struct {
+	pools   *PoolRoutes
+	sources map[sourceKey]string
+}
+
+func (p *PoolRoutes) IntegrationRoutes(pools []domain.PoolWorkload) (*IntegrationRoutes, error) {
+	r := &IntegrationRoutes{pools: p, sources: make(map[sourceKey]string)}
+	for _, w := range pools {
+		key := sourceKey{w.Tenant, w.Connection}
+		id, err := w.ID()
+		if err != nil || !p.Configured(id) || r.sources[key] != "" {
+			return nil, domain.ErrPublicationDenied
+		}
+		r.sources[key] = id
+	}
+	return r, nil
+}
+
+type MergeQuery struct {
+	Workload string            `json:"workloadId"`
+	Probe    domain.MergeProbe `json:"probe"`
+}
+
+func (r *IntegrationRoutes) ObserveMerge(ctx context.Context, q domain.MergeProbe) (domain.MergeObservation, error) {
+	var out domain.MergeObservation
+	id := r.sources[sourceKey{q.Scope.TenantID, q.Binding.SourceConnectionID}]
+	if id == "" {
+		return out, domain.ErrPublicationDenied
+	}
+	err := r.pools.request(ctx, id, MergeObservationPath, 1024, MergeQuery{Workload: id, Probe: q}, &out)
+	return out, err
+}
+
 const NodeReportPath = "/v1/pool/node-observation"
 
 // Probe destinations are provisioned with the service, never derived from a

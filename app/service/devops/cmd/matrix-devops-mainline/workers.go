@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
@@ -28,6 +29,7 @@ import (
 // Only the installation provisions addresses, trust anchors and slot
 // identities. A console user can select a subset, never a network target.
 type nodeListener struct {
+	Integration   *probeListener `json:"integration,omitempty"`
 	Publication   *probeListener `json:"publication,omitempty"`
 	Hosting       *probeListener `json:"hosting,omitempty"`
 	Build         *probeListener `json:"mainlineBuild,omitempty"`
@@ -174,6 +176,8 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 	var entry *probeListener
 	var caName string
 	switch path {
+	case executorgatewayhttp.MergeObservationPath:
+		entry, caName = config.Integration, "pool-integration-ca.pem"
 	case executorgatewayhttp.NodeReportPath:
 		entry, caName = config.Probe, "pool-observer-ca.pem"
 	case executorgatewayhttp.HeartbeatPath:
@@ -190,7 +194,7 @@ func (o operator) listenPoolEndpoint(env environment, key ed25519.PrivateKey, pa
 	if entry == nil {
 		return nil, domain.ErrPublicationDenied
 	}
-	for _, other := range []*probeListener{config.Probe, config.Heartbeat, config.Verification, config.Build, config.Publication, config.Hosting} {
+	for _, other := range []*probeListener{config.Integration, config.Probe, config.Heartbeat, config.Verification, config.Build, config.Publication, config.Hosting} {
 		if other != nil && other != entry && (other.ClientIdentity == entry.ClientIdentity || other.Owner != entry.Owner || other.Pool != entry.Pool) {
 			return nil, domain.ErrPublicationDenied
 		}
@@ -262,6 +266,24 @@ func (h *nodeProbeReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := executorgatewayhttp.PeerDeadline(r.TLS, time.Now()); err != nil {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if h.path == executorgatewayhttp.MergeObservationPath {
+		var q executorgatewayhttp.MergeQuery
+		pool, err := h.pool.ID()
+		if err != nil || devops.Decode(http.MaxBytesReader(w, r.Body, limit), &q) != nil || q.Workload != pool || !q.Probe.Matches(h.env.Scope, h.env.Connection, h.env.Source) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		window, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		defer cancel()
+		observation, err := h.inspectMerge(window, h.env, q.Probe)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(observation)
 		return
 	}
 	if h.path == executorgatewayhttp.RouteHostingPath {

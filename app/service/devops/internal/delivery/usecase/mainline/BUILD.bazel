@@ -7,6 +7,7 @@ matrix_go_library(
         "changes.go",
         "executor.go",
         "fleet.go",
+        "integration.go",
         "ledger.go",
         "machines.go",
         "pool_heartbeat.go",

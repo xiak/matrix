@@ -33,6 +33,7 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error)
 	Requirement(context.Context, string, uint64, string) (RequirementRecord, error)
 	ReleaseRequirements(context.Context, devops.ResourceID, string) ([]domain.Requirement, error)
 	Requirements(context.Context, string, RequirementFilter, int) ([]domain.RequirementSummary, error)
@@ -64,30 +65,31 @@ type Repository interface {
 }
 
 type Ledger struct {
-	Installation  string
-	Effects       HostingEffectStore
-	Writer        HostingWriter
-	Signer        HostingSigner
-	Hosting       HostingObserver
-	HostingStore  HostingObservationStore
-	Publications  RoutePublicationStore
-	Publisher     RoutePublisher
-	BuildRoutes   RouteBuildStore
-	Builder       RouteBuilder
-	Readiness     RouteReadinessStore
-	Attestations  RouteReadinessGateway
-	RouteReader   RouteObservationReader
-	Verifications VerificationStore
-	Windows       VerificationScheduler
-	Renewals      HeartbeatStore
-	Heartbeats    HeartbeatGateway
-	NodeReports   NodeReports
-	Delegations   port.WorkloadDelegations
-	PoolReader    PoolObservationReader
-	Actors        port.ProjectActors
-	Reviews       port.ProjectReviews
-	Store         Repository
-	SalesClosed   bool
+	IntegrationReader IntegrationReader
+	Installation      string
+	Effects           HostingEffectStore
+	Writer            HostingWriter
+	Signer            HostingSigner
+	Hosting           HostingObserver
+	HostingStore      HostingObservationStore
+	Publications      RoutePublicationStore
+	Publisher         RoutePublisher
+	BuildRoutes       RouteBuildStore
+	Builder           RouteBuilder
+	Readiness         RouteReadinessStore
+	Attestations      RouteReadinessGateway
+	RouteReader       RouteObservationReader
+	Verifications     VerificationStore
+	Windows           VerificationScheduler
+	Renewals          HeartbeatStore
+	Heartbeats        HeartbeatGateway
+	NodeReports       NodeReports
+	Delegations       port.WorkloadDelegations
+	PoolReader        PoolObservationReader
+	Actors            port.ProjectActors
+	Reviews           port.ProjectReviews
+	Store             Repository
+	SalesClosed       bool
 }
 
 var ErrStale = errors.New("mainline state changed")
