@@ -35,6 +35,7 @@ const (
 	deliveryPublicationDSN = "MATRIX_DEVOPS_DELIVERY_PUBLICATION_PROCESS_TEST_DSN"
 	deliveryBuildDSN       = "MATRIX_DEVOPS_DELIVERY_BUILD_PROCESS_TEST_DSN"
 	idleSlotDSN            = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
+	rotationSlotDSN        = "MATRIX_DEVOPS_GRAPH_ROTATION_PROCESS_TEST_DSN"
 	graphSlotDSN           = "MATRIX_DEVOPS_GRAPH_PROCESS_TEST_DSN"
 	repairSlotDSN          = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
 	lostSlotDSN            = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
@@ -96,10 +97,13 @@ type signedSlotGate struct {
 	workerReady                 string
 	restartGateway              func() *executionProcessChild
 
-	socket       string
-	launchWorker func() *executionProcessChild
-	gateway      *executionProcessChild
-	build        func(*nodeProbeProcesses, *executionProcessChild, bool)
+	socket                string
+	compete               func(*nodeProbeProcesses)
+	competingChecks       []tenantCheck
+	launchCompetingWorker func() *executionProcessChild
+	launchWorker          func() *executionProcessChild
+	gateway               *executionProcessChild
+	build                 func(*nodeProbeProcesses, *executionProcessChild, bool)
 
 	verificationRoute      string
 	readGraphLogs          func(devops.ResourceID)
@@ -181,6 +185,19 @@ func (g *signedSlotGate) launch(t *testing.T, ctx context.Context) string {
 		return child
 	}
 	g.restartGateway = func() *executionProcessChild { return launch(executionProcessGatewayEnvironment, gatewayEnv, ready) }
+	g.launchCompetingWorker = func() *executionProcessChild {
+		peer := slices.Clone(workerEnv)
+		listen := reserveExecutionProcessAddress(t)
+		for i, entry := range peer {
+			if strings.HasPrefix(entry, "MATRIX_DEVOPS_BUILD_WORKER_ID=") {
+				peer[i] = entry + "-peer"
+			}
+			if strings.HasPrefix(entry, "MATRIX_DEVOPS_BUILD_WORKER_LISTEN_ADDRESS=") {
+				peer[i] = "MATRIX_DEVOPS_BUILD_WORKER_LISTEN_ADDRESS=" + listen
+			}
+		}
+		return launch(executionProcessBuildWorkerEnvironment, peer, listen)
+	}
 	g.workerReady = workerReady
 	g.gateway = g.restartGateway()
 	g.launchWorker = func() *executionProcessChild {
@@ -580,7 +597,13 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	runnerAddress, serverName, runnerRoots := "127.0.0.1:18447", "127.0.0.1", serverRoots
 	if slot != nil {
 		slot.pki = newExecutionProcessPKI(t)
-		slot.pki.runnerCA = nodeRoots
+		if slot.compete != nil {
+			// Accept both a standard runner and the explicitly enrolled pool
+			// at one gateway. Their work must remain disjoint.
+			slot.pki.runnerCA = append(slot.pki.runnerCA, nodeRoots...)
+		} else {
+			slot.pki.runnerCA = nodeRoots
+		}
 		runnerAddress = slot.launch(t, ctx)
 		serverName, runnerRoots = executionProcessGatewayName, slot.pki.serverCA
 	}

@@ -71,6 +71,7 @@ go_test(
         "pool_nodes_integration_test.go",
         "route_publication_integration_test.go",
         "source_process_integration_test.go",
+        "tenant_execution_integration_test.go",
     ],
     deps = [
         ":postgres",
