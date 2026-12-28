@@ -108,6 +108,7 @@ export function Dialog({ open, title, closeLabel, onClose, busy = false, loading
   }, [open, fallbackFocusRef]);
   return <dialog aria-labelledby={id} aria-busy={busy} className={styles.dialog} data-size={size} data-placement={placement} onCancel={(event) => {
     event.preventDefault();
+    event.stopPropagation();
     if (!busy) onClose();
   }} onKeyDown={(event) => {
     // Modal keyboard interaction must not invoke global console shortcuts.

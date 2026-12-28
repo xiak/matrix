@@ -74,6 +74,154 @@ it("correlates the MR with the immutable artifact and renders log output as text
   expect(screen.queryByText("<b>private output</b>")).toBeNull();
 });
 
+const chunks = (afterSequence: number, nextSequence: number, truncated = false) => ({
+  type: "PAGE", page: {
+    apiVersion: "devops.matrix.xiak.com/v1", kind: "PipelineRunLogPage", runId, readAt: observedAt,
+    afterSequence, nextSequence, truncated, hasMore: false,
+    chunks: nextSequence === afterSequence ? [] : [{
+      sequence: nextSequence, step: { ordinal: 1, kind: "GO_TEST" }, expiresAt: "2027-01-02T00:00:00Z",
+      content: "[stdout] **纯文本** <b>trace " + nextSequence + "</b>\n"
+    }]
+  }
+});
+const insight = (throughSequence: number) => ({
+  type: "INSIGHT", runId, throughSequence, stage: "VERIFY", state: "VERIFYING", observedAt,
+  source: "MATRIX", format: "MARKDOWN", markdown: "### 核验 " + throughSequence + "\n\n- **步骤** \x60GO_TEST\x60"
+});
+const endLog = (nextSequence: number, reason = "COMPLETE") => ({ type: "END", runId, nextSequence, reason });
+const line = (obj: unknown) => JSON.stringify(obj) + "\n";
+const stream = (body: BodyInit) => new Response(body, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } });
+const output = (...frames: unknown[]) => stream(frames.map(line).join(""));
+const logAction = (key: string) => document.querySelector<HTMLButtonElement>('[data-action="' + key + '-log"]')!;
+
+it("follows MR output on demand, pairs split UTF-8 frames, and renders only trusted Markdown as inert React nodes", async () => {
+  const markdown = insight(1).markdown + "\n\n~~~sh\nsample\n~~~\n\n[help](https://example.invalid) ![image](x)\n\n<div>unsafe</div>";
+  const encoded = new TextEncoder().encode(line(chunks(0, 1)) + line({ ...insight(1), markdown }) + line(endLog(1)));
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(stream(new ReadableStream({
+    start(controller) { for (const byte of encoded) controller.enqueue(Uint8Array.of(byte)); controller.close(); }
+  })));
+  vi.stubGlobal("fetch", fetcher);
+  render(view());
+  load();
+  await screen.findByRole("button", { name: /跟随输出|Follow output/ });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(logAction("read").textContent).toMatch(/MR/);
+  logAction("follow").focus();
+  fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(document.querySelector('[data-log-stream="complete"]')).toBeTruthy());
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/platform/devops/v1/runs/" + runId + "/log-stream?afterSequence=0&lang=zh-CN");
+  const raw = document.querySelector('[data-log-sequence="1"][data-log-step="GO_TEST"]')!;
+  expect(raw.textContent).toContain("**纯文本** <b>trace 1</b>");
+  expect(raw.querySelector("strong,b")).toBeNull();
+  const note = document.querySelector('[data-log-insight="MATRIX"][data-through-sequence="1"]')!;
+  expect(note.querySelector("h4")?.textContent).toBe("核验 1");
+  expect(note.querySelector("li strong")?.textContent).toBe("步骤");
+  expect(note.querySelector("li code")?.textContent).toBe("GO_TEST");
+  expect(note.querySelector("pre code")?.textContent).toBe("sample");
+  expect(note.querySelector("a,img,script,iframe,button")).toBeNull();
+  expect(note.textContent).not.toContain("unsafe");
+  fireEvent.click(logAction("close"));
+  expect(document.querySelector("[data-log-insight]")).toBeNull();
+  expect(document.activeElement).toBe(logAction("follow"));
+});
+
+it("retains only confirmed pairs on interruption, preserves gaps and restarts at the exact cursor", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 2, true), insight(2), chunks(2, 3)))
+    .mockResolvedValueOnce(output(chunks(2, 3), insight(3), endLog(3, "CONTINUE")))
+    .mockResolvedValueOnce(output(chunks(3, 4), insight(4), endLog(4)));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText(/部分日志已过期或缺失/);
+  expect(document.querySelector('[data-log-sequence="3"]')).toBeNull();
+  fireEvent.click(logAction("resume"));
+  await screen.findByText("核验 4");
+  expect(screen.queryByText("核验 2")).toBeNull();
+  expect(document.querySelectorAll("[data-log-sequence]")).toHaveLength(3);
+  expect(fetcher.mock.calls[2]?.[0]).toContain("afterSequence=2&");
+  expect(fetcher.mock.calls[3]?.[0]).toContain("afterSequence=3&");
+  expect(screen.getByText(/部分日志已过期或缺失/)).toBeTruthy();
+});
+
+it.each([401, 403, 404, "DENIED"])("clears the output and snapshot after access loss %s", async failure => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1, "UNAVAILABLE")))
+    .mockResolvedValueOnce(typeof failure === "number" ? new Response(null, { status: failure }) :
+      output(chunks(1, 2), insight(2), endLog(2, failure)));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText("核验 1");
+  fireEvent.click(logAction("resume"));
+  await waitFor(() => expect(document.querySelector("[data-log-insight]")).toBeNull());
+  expect(document.querySelector("[data-log-sequence]")).toBeNull();
+  expect(logAction("resume")).toBeNull();
+  expect(expire).toHaveBeenCalledTimes(failure === 401 ? 1 : 0);
+});
+
+it("cancels a pending stream on pause or identity change and never invents a line for an empty page", async () => {
+  const cancel = vi.fn();
+  const pending = () => stream(new ReadableStream({
+    start(ctrl) { ctrl.enqueue(new TextEncoder().encode(line(chunks(0, 0)) + line(insight(0)))); }, cancel
+  }));
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(pending()).mockResolvedValueOnce(pending());
+  vi.stubGlobal("fetch", fetcher);
+  const page = render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText("核验 0");
+  expect(document.querySelector("[data-log-sequence]")).toBeNull();
+  fireEvent.click(logAction("pause"));
+  expect(cancel).toHaveBeenCalledTimes(1);
+  fireEvent.click(logAction("resume"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  page.rerender(view("other"));
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(document.querySelector("[data-log-insight]")).toBeNull();
+});
+
+it.each([
+  line(chunks(0, 2)) + line(insight(2)),
+  line(chunks(0, 1)) + line(insight(2)),
+  line(chunks(0, 1)) + line({ ...insight(1), source: "runner" }),
+  line(chunks(0, 1)) + line({ ...insight(1), runId: "unrelated" }),
+  line(chunks(0, 1)) + line({ ...insight(1), format: "HTML" }),
+  line(chunks(0, 1)) + line({ ...insight(1), markdown: "重".repeat(2731) }),
+  line(chunks(0, 1)) + JSON.stringify(insight(1)),
+  "x".repeat(1740801)
+])("discards unpaired, out-of-scope or invalid frames %#", async bytes => {
+  const receive = vi.fn();
+  const fetcher = vi.fn().mockResolvedValueOnce(stream(bytes));
+  vi.stubGlobal("fetch", fetcher);
+  const client = deliveryClient("tenant", "mxb1.s." + "1".repeat(64), { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  await expect(client.log.follow(runId, 0, "en", new AbortController().signal, receive)).rejects.toThrow();
+  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/devops/v1/runs/" + runId + "/log-stream?afterSequence=0&lang=en");
+  expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ cache: "no-store", credentials: "same-origin",
+    headers: { "Matrix-Browser-Transport": "cookie", Accept: "application/x-ndjson" } });
+  expect(receive).not.toHaveBeenCalled();
+});
+
+it("stops while hidden and resumes from the confirmed cursor only when still following", async () => {
+  const changed = () => document.dispatchEvent(new Event("visibilitychange"));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 0), insight(0), endLog(0, "CONTINUE")))
+    .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1)));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    render(view()); load(); fireEvent.click(await screen.findByRole("button", { name: /跟随输出|Follow output/ }));
+    await screen.findByText("核验 0");
+    hidden.mockReturnValue(true);
+    act(() => { changed(); });
+    await screen.findByText("页面不可见，已暂停");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    hidden.mockReturnValue(false);
+    act(() => { changed(); });
+    await screen.findByText("核验 1");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls[2]?.[0]).toContain("afterSequence=0&");
+  } finally {
+    hidden.mockRestore();
+  }
+});
+
 const buildResult = {
   sourceDigest: "sha256:" + "1".repeat(64), binaryDigest: "sha256:" + "2".repeat(64),
   manifestDigest: "sha256:" + "3".repeat(64), toolchain: "sha256:" + "4".repeat(64)

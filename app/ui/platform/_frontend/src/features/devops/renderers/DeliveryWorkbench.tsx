@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
-  Minus, RotateCcw, SquareTerminal
+  Minus, Radio, RotateCcw, SquareTerminal
 } from "lucide-react";
 import { Alert, Badge, Button, Dialog, EmptyState, NativeSelect, SearchInput, Spinner, Table } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -13,6 +13,7 @@ import type { ChangeSelection } from "./changeNavigation";
 import styles from "./DeliveryWorkbench.module.css";
 
 type Delivery = Timeline["deliveries"][number];
+const RunLogDialog = lazy(() => import("./RunLogDialog"));
 type Stage = ChangeFlow["stages"][number];
 type Props = {
   entry?: ChangeSelection;
@@ -266,7 +267,7 @@ export function RunDetails(props: DetailProps) {
           {artifact && <><dt>{t("version")}</dt><dd><code>{artifact.id}</code></dd></>}
         </dl>
       </details>
-      {!pending && <RunLog runId={flow.runId} readLog={readLog} onExpired={onExpired} />}
+      {!pending && <RunLog key={flow.runId + locale} flow={flow} readLog={readLog} onExpired={onExpired} />}
     </div>
     {review?.openPipeline && <Button data-action="open-pipeline" size="small" variant="secondary"
       onClick={review.openPipeline}>{changes("openPipeline")}</Button>}
@@ -363,9 +364,10 @@ function Rollback({ handoff, target, online, confirm }: {
 }
 
 // Log reads have their own permission and lifetime. Unmount on run or identity change.
-function RunLog({ runId, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { runId: string }) {
+function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { flow: ChangeFlow }) {
   const t = useTranslations("PipelineConsole");
-  const [page, setPage] = useState<Awaited<ReturnType<typeof readLog>>>();
+  const [page, setPage] = useState<Awaited<ReturnType<typeof readLog.page>>>();
+  const [following, follow] = useState(false);
   const [error, setError] = useState<"denied" | "logUnavailable">();
   const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
@@ -382,33 +384,43 @@ function RunLog({ runId, readLog, onExpired }: Pick<Props, "readLog" | "onExpire
     }, 15000);
     controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     try {
-      const value = await readLog(runId, cursor, controller.signal);
+      const value = await readLog.page(flow.runId, cursor, controller.signal);
       if (!controller.signal.aborted) setPage(value);
     } catch (e) {
       if (controller.signal.aborted) return;
       setPage(undefined);
       if (e instanceof HttpProblem && e.status === 401) { onExpired(); return; }
-      setError(e instanceof HttpProblem && e.status === 403 ? "denied" : "logUnavailable");
+      setError(e instanceof HttpProblem && [403, 404].includes(e.status) ? "denied" : "logUnavailable");
     } finally {
       clearTimeout(timeout);
       if (!controller.signal.aborted) setLoading(false);
     }
   }
   const open = Boolean(page || loading || error);
-  return <div className={styles.log}>
-    <Button size="small" variant="ghost" aria-expanded={open} onClick={() => {
-      if (!open) return void read(0);
-      active.current?.abort();
-      setPage(undefined);
-      setError(undefined);
-      setLoading(false);
-    }}><SquareTerminal aria-hidden />{t("logs")}{loading && <Spinner />}</Button>
-    {error && <Alert status="warning">{t(error)}</Alert>}
-    {page && <>
-      {page.truncated && <p>{t("expired")}</p>}
-      <pre tabIndex={0} aria-label={t("logs")}>{page.content || t("noLog")}</pre>
-      {page.next !== null && <Button size="small" variant="secondary" disabled={loading}
-        onClick={() => void read(page.next ?? 0)}>{t("next")}</Button>}
-    </>}
-  </div>;
+  function clearPage() {
+    active.current?.abort();
+    setPage(undefined);
+    setError(undefined);
+    setLoading(false);
+  }
+  return <>
+    <div className={styles.log}>
+      <Button size="small" variant="ghost" aria-expanded={open} data-action="read-log"
+        onClick={() => open ? clearPage() : void read(0)}>
+        <SquareTerminal aria-hidden />{t("logs")}{loading && <Spinner />}</Button>
+      <Button size="small" variant="ghost" data-action="follow-log" aria-haspopup="dialog"
+        onClick={() => { clearPage(); follow(true); }}>
+        <Radio aria-hidden />{t("stream.follow")}</Button>
+      {error && <Alert status="warning">{t(error)}</Alert>}
+      {page && <>
+        {page.truncated && <p>{t("expired")}</p>}
+        <pre tabIndex={0} aria-label={t("logs")}>{page.content || t("noLog")}</pre>
+        {page.next !== null && <Button size="small" variant="secondary" disabled={loading}
+          onClick={() => void read(page.next ?? 0)}>{t("next")}</Button>}
+      </>}
+    </div>
+    {following && <Suspense fallback={<Spinner />}>
+      <RunLogDialog flow={flow} reader={readLog.follow} close={() => follow(false)} onExpired={onExpired} />
+    </Suspense>}
+  </>;
 }
