@@ -244,7 +244,7 @@
     "STOPPED": "Stopped"
   },
   "ChangeTiming": {
-    "title": "Check timing",
+    "title": "Check timing and results",
     "close": "Close check timing",
     "refresh": "Refresh check timing",
     "loading": "Loading check timing…",
@@ -263,6 +263,15 @@
     "recovery": "This attempt was claimed again. Its span starts at the first claim and includes waiting and recovery.",
     "unfinished": "End time missing",
     "scope": "Time from claim to receipt includes waiting. Runner execution time may be shorter.",
+    "steps": "Verification steps",
+    "missingSteps": "No step receipt is available for this attempt.",
+    "pendingSteps": "Waiting for the step receipt.",
+    "result": {
+      "PASSED": "Passed",
+      "FAILED": "Failed",
+      "CANCELLED": "Cancelled",
+      "NOT_RUN": "Not run"
+    },
     "coverage": {
       "COMPLETE": "Complete records",
       "PARTIAL": "Partial records",

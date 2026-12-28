@@ -35,6 +35,8 @@
 .panel summary .line { display: inline-flex; width: calc(100% - 1.375rem); vertical-align: middle; }
 .panel summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .panel details .range, .panel details p { padding-block: .25rem .5rem; }
+.steps { display: grid; gap: var(--xiak-space-8); padding-block: .25rem .75rem; }
+.steps dt { color: inherit; }
 @media (pointer: coarse) {
   .panel summary { min-height: 2.75rem; }
 }

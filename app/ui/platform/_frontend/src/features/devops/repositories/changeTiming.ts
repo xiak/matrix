@@ -4,7 +4,15 @@ import { isUTCInstant } from "./releaseImpact";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
-type Task = Span & { stage: typeof stages[number]; attempt: number; reclaimed: boolean };
+type Result = "PASSED" | "FAILED" | "CANCELLED";
+type Verification = {
+  conclusion: Result;
+  steps: [
+    { ordinal: 1; kind: "GO_TEST"; conclusion: Result },
+    { ordinal: 2; kind: "GO_VET"; conclusion: Result | "NOT_RUN" }
+  ];
+};
+type Task = Span & { stage: typeof stages[number]; attempt: number; reclaimed: boolean; verification?: Verification };
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
     coverage: "COMPLETE" | "PARTIAL" | "OPEN" | "MISSING";
@@ -29,6 +37,16 @@ function span({ startedAt, completedAt, elapsedUs }: Span) {
   const end = micros(completedAt);
   if (end - start !== BigInt(elapsedUs)) invalid();
   return { start, end };
+}
+
+function validVerification(value: Verification, next: Task | undefined, check: ChangeFlow["checkState"]) {
+  if (!value || !Array.isArray(value.steps) || value.steps.length !== 2 ||
+      !["PASSED", "FAILED", "CANCELLED"].includes(value.conclusion) || next?.stage === "VERIFY" ||
+      (check === "SUCCEEDED" && value.conclusion !== "PASSED") || (next && value.conclusion === "CANCELLED")) return false;
+  const [test, vet] = value.steps;
+  if (test?.ordinal !== 1 || test.kind !== "GO_TEST" || vet?.ordinal !== 2 || vet.kind !== "GO_VET") return false;
+  return test.conclusion === "PASSED" ? vet.conclusion === value.conclusion :
+    test.conclusion === value.conclusion && vet.conclusion === "NOT_RUN";
 }
 
 export async function changeTiming(routes: DeliveryRoutes, credential: string, detail: ChangeEvidence, signal: AbortSignal) {
@@ -58,6 +76,8 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
     const { stage, attempt, reclaimed } = task;
     const current = stages.indexOf(stage);
     const times = span(task);
+    if (task.verification !== undefined && (stage !== "VERIFY" || times.end === undefined ||
+        !validVerification(task.verification, tasks[index + 1], data.checkState))) invalid();
     if (current < 0 || current < priorStage || !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
         (current === priorStage && attempt <= priorAttempt) || typeof reclaimed !== "boolean" || times.start < last ||
         (end !== undefined && (times.end ?? times.start) > end) ||
