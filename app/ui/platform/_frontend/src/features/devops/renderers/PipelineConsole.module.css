@@ -356,7 +356,14 @@
   .workspace .tabs button { flex: 1 1 auto; padding-inline: var(--xiak-spacing-narrow); }
   .project { gap: .375rem; }
   .project > div:first-child { flex: 1 1 10rem; }
-  .project .line { justify-content: space-between; }
+  .masthead .project .line {
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 0;
+    /* Keep the glyph at the card edge and the rest of the hit area in the gutter. */
+    margin-inline-end: max(calc(-1 * var(--xiak-scroll-inset-inline)), calc((var(--xiak-icon-size) - var(--xiak-touch-target)) / 2));
+  }
+  .masthead .project .line button { min-width: var(--xiak-touch-target); }
   .executor { margin-inline-start: 0; }
   .executor button[aria-expanded] { padding-inline-start: 0; }
   .workspace .panel > .header > .lookup { flex-basis: 100%; max-width: none; }
@@ -396,8 +403,28 @@
   .workspace .panel > .header .lookup > :first-child { flex: 1 1 0; }
   .workspace .panel > .header .actions, .executor { width: 100%; justify-content: space-between; }
 }
-@media (max-width: 46.875em) {
-  .masthead .project .line button { min-width: var(--xiak-touch-target); }
+@media (forced-colors: none) {
+  /* Keep the native picker. Its built-in arrow ignores the inline padding. */
+  :is(.project, .panel > .header > .lookup) label:has(> .select) {
+    position: relative;
+    & > .select {
+      appearance: none;
+      padding-inline-end: calc(var(--xiak-control-chevron-size) + 2 * var(--xiak-control-padding-inline));
+      text-overflow: ellipsis;
+    }
+    &::after {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      inset-inline-end: .65rem;
+      inset-block-end: calc(var(--xiak-control-height) / 2 - .1rem);
+      width: .35rem;
+      height: .35rem;
+      border: solid var(--xiak-color-text-muted);
+      border-width: 0 .1rem .1rem 0;
+      transform: rotate(45deg);
+    }
+  }
 }
 
 .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
