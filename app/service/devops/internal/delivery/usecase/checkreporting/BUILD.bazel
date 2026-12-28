@@ -13,6 +13,7 @@ matrix_go_library(
         "//api/adapter/devopsbuild/v1:devopsbuild",
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/port",
         "//app/service/devops/internal/delivery/usecase/runlifecycle",
     ],
 )

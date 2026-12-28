@@ -58,6 +58,42 @@
       }
     },
     "schemas": {
+      "ActivatePlanPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ACTIVATE"
+            ],
+            "type": "string"
+          },
+          "expectedDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedDigest",
+          "expectedVersion",
+          "limits",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ApplicationHandoff": {
         "additionalProperties": false,
         "properties": {
@@ -290,6 +326,212 @@
             "sbomDigest"
           ]
         },
+        "type": "object"
+      },
+      "ChangeTiming": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "completedAt": [
+            "elapsedUs"
+          ],
+          "elapsedUs": [
+            "completedAt"
+          ]
+        },
+        "description": "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration.",
+        "oneOf": [
+          {
+            "properties": {
+              "completedAt": false,
+              "coverage": {
+                "const": "OPEN"
+              },
+              "gapUs": false,
+              "taskUs": false
+            }
+          },
+          {
+            "properties": {
+              "coverage": {
+                "const": "MISSING"
+              },
+              "firstClaimUs": false,
+              "gapUs": false,
+              "taskUs": false,
+              "tasks": {
+                "maxItems": 0
+              }
+            },
+            "required": [
+              "completedAt"
+            ]
+          },
+          {
+            "properties": {
+              "coverage": {
+                "const": "PARTIAL"
+              },
+              "gapUs": false,
+              "taskUs": false,
+              "tasks": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "completedAt"
+            ]
+          },
+          {
+            "properties": {
+              "coverage": {
+                "const": "COMPLETE"
+              },
+              "tasks": {
+                "items": {
+                  "properties": {
+                    "reclaimed": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "completedAt"
+                  ]
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "completedAt",
+              "firstClaimUs",
+              "taskUs",
+              "gapUs"
+            ]
+          }
+        ],
+        "properties": {
+          "checkState": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "coverage": {
+            "enum": [
+              "COMPLETE",
+              "PARTIAL",
+              "MISSING",
+              "OPEN"
+            ],
+            "type": "string"
+          },
+          "elapsedUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "firstClaimUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gapUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "taskUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckTaskTiming"
+            },
+            "maxItems": 300,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "checkState",
+          "coverage",
+          "inputDigest",
+          "pipelineId",
+          "projectId",
+          "runId",
+          "scope",
+          "startedAt",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "CheckTaskTiming": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "completedAt": [
+            "elapsedUs"
+          ],
+          "elapsedUs": [
+            "completedAt"
+          ]
+        },
+        "description": "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay.",
+        "properties": {
+          "attempt": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "elapsedUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reclaimed": {
+            "type": "boolean"
+          },
+          "stage": {
+            "enum": [
+              "FETCH",
+              "VERIFY",
+              "REPORT"
+            ],
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "attempt",
+          "reclaimed",
+          "stage",
+          "startedAt"
+        ],
         "type": "object"
       },
       "CreateDevOpsProjectRequest": {
@@ -2448,6 +2690,115 @@
         ],
         "type": "object"
       },
+      "PlanLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "maxRequirements": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxWindowMinutes": {
+            "maximum": 1440,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maxRequirements",
+          "maxWindowMinutes"
+        ],
+        "type": "object"
+      },
+      "PlanPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PlanPolicyCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ActivatePlanPolicy"
+          },
+          {
+            "$ref": "#/components/schemas/RestorePlanPolicy"
+          }
+        ]
+      },
+      "PlanPolicyRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "activatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "platformLimits": {
+            "$ref": "#/components/schemas/PlanLimits"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "restoredFrom": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "source": {
+            "enum": [
+              "PLATFORM",
+              "PROJECT"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "platformLimits",
+          "projectId",
+          "scope",
+          "source",
+          "version"
+        ],
+        "type": "object"
+      },
       "PlannedRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -4334,6 +4685,9 @@
           "plan": {
             "$ref": "#/components/schemas/ReleasePlan"
           },
+          "planPolicy": {
+            "$ref": "#/components/schemas/PlanPolicy"
+          },
           "planStatus": {
             "enum": [
               "UPCOMING",
@@ -4882,6 +5236,44 @@
         },
         "required": [
           "tenantId"
+        ],
+        "type": "object"
+      },
+      "RestorePlanPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "RESTORE"
+            ],
+            "type": "string"
+          },
+          "expectedDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "restoreVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "expectedDigest",
+          "expectedVersion",
+          "reason",
+          "restoreVersion"
         ],
         "type": "object"
       },
@@ -10179,6 +10571,75 @@
         "summary": "Reverify the signed publication of one exact authorized change"
       }
     },
+    "/v1/projects/{projectId}/changes/{runId}/timing": {
+      "get": {
+        "operationId": "getChangeTiming",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeTiming"
+                }
+              }
+            },
+            "description": "UTC evidence at microsecond precision. Command spans include waits and are not executor slot usage."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read check timing for the exact authorized run, independently of mainline delivery"
+      }
+    },
     "/v1/projects/{projectId}/pipelines/{pipelineId}/releases": {
       "get": {
         "operationId": "listSoftwareReleases",
@@ -10428,6 +10889,150 @@
           }
         },
         "summary": "Save a draft or publish its frozen release notes and OCI reference without deploying"
+      }
+    },
+    "/v1/projects/{projectId}/plan-policy": {
+      "get": {
+        "operationId": "getPlanPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Omit for the active revision. Zero returns the platform defaults.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPolicyRevision"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read release plan limits for an authorized project or a specific revision"
+      },
+      "post": {
+        "description": "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only.",
+        "operationId": "revisePlanPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanPolicyCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPolicyRevision"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Activate or restore the project's release plan limits"
       }
     },
     "/v1/projects/{projectId}/release-flow": {
@@ -11282,7 +11887,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Replace a repository binding specification"
+        "summary": "Update the path or trusted branch of the same remote repository and connection"
       }
     },
     "/v1/repository-bindings/{repositoryBindingId}/recheck": {
@@ -11491,6 +12096,182 @@
           }
         },
         "summary": "Request PipelineRun cancellation"
+      }
+    },
+    "/v1/runs/{runId}/log-stream": {
+      "get": {
+        "description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Resume a CONTINUE from nextSequence. COMPLETE means terminal and drained, including failed runs. DENIED invalidates prior content. The required query order is afterSequence then lang.",
+        "operationId": "streamPipelineRunLogs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "afterSequence",
+            "required": true,
+            "schema": {
+              "maximum": 8388608,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lang",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zh-CN",
+                "en"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "page": {
+                          "$ref": "#/components/schemas/PipelineRunLogPage"
+                        },
+                        "type": {
+                          "const": "PAGE",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "page",
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "format": {
+                          "const": "MARKDOWN"
+                        },
+                        "markdown": {
+                          "description": "Bounded plain Markdown from verified fields. No HTML, actions or embedded resources.",
+                          "maxLength": 8192,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "observedAt": {
+                          "$ref": "#/components/schemas/Timestamp"
+                        },
+                        "runId": {
+                          "pattern": "^pipeline-run-[a-f0-9]{48}$",
+                          "type": "string"
+                        },
+                        "source": {
+                          "const": "MATRIX"
+                        },
+                        "stage": {
+                          "const": "VERIFY"
+                        },
+                        "state": {
+                          "$ref": "#/components/schemas/PipelineRunState"
+                        },
+                        "throughSequence": {
+                          "maximum": 8388608,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "type": {
+                          "const": "INSIGHT",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "format",
+                        "markdown",
+                        "observedAt",
+                        "runId",
+                        "source",
+                        "stage",
+                        "state",
+                        "throughSequence",
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "nextSequence": {
+                          "maximum": 8388608,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "enum": [
+                            "CONTINUE",
+                            "COMPLETE",
+                            "DENIED",
+                            "UNAVAILABLE"
+                          ],
+                          "type": "string"
+                        },
+                        "runId": {
+                          "pattern": "^pipeline-run-[a-f0-9]{48}$",
+                          "type": "string"
+                        },
+                        "type": {
+                          "const": "END",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "nextSequence",
+                        "reason",
+                        "runId",
+                        "type"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Follow confirmed MR verification output and independent Markdown observations"
       }
     },
     "/v1/runs/{runId}/logs": {

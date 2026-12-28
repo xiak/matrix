@@ -14,6 +14,7 @@ matrix_go_library(
         "executor.go",
         "ingress_read.go",
         "mainline.go",
+        "plan_policy.go",
         "pool_heartbeat.go",
         "pool_verification.go",
         "read.go",

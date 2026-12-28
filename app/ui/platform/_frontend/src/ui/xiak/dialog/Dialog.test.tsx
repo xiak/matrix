@@ -5,6 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Button, Dialog, Drawer, Input, Select } from "../index";
 
 afterEach(cleanup);
+it("dismisses only the innermost dialog on a native cancel event", () => {
+  const parent = vi.fn(), child = vi.fn();
+  render(<Dialog open title="Stage" closeLabel="Close stage" onClose={parent}>
+    <Dialog open title="Log" closeLabel="Close log" onClose={child}>Output</Dialog>
+  </Dialog>);
+  fireEvent(screen.getByRole("dialog", { name: "Log" }), new Event("cancel", { cancelable: true }));
+  expect(child).toHaveBeenCalledOnce();
+  expect(parent).not.toHaveBeenCalled();
+});
+
 function Harness({ busy = false }: { busy?: boolean }) {
   const [open, setOpen] = useState(false);
   return <><Button onClick={() => setOpen(true)}>Open</Button><Input aria-label="Behind" />

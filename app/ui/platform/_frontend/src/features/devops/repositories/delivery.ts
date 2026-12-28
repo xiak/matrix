@@ -1,4 +1,5 @@
 import { requestJSON } from "@/infrastructure/http/jsonRequest";
+import { followRunLog, type LogPair } from "./runLogStream";
 
 export const pipelineID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const run = /^pipeline-run-[a-f0-9]{48}$/;
@@ -233,6 +234,15 @@ export type DeliveryRoutes =
   | { devops: "/api/devops/v1/"; hosting: "/api/paas/v1/" };
 export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v1/", hosting: "/api/platform/paas/v1/" };
 
+export function changeResource(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom" | "timing") {
+  if (!e.scope.tenantId || !pipelineID.test(e.projectId) || (resource !== "timing" && !e.delivery?.artifact) ||
+      !validReference({ pipelineId: e.pipelineId, runId: e.flow.runId, inputDigest: e.inputDigest })) {
+    throw new Error("INVALID_CHANGE_REFERENCE");
+  }
+  return routes.devops + "projects/" + e.projectId + "/changes/" + e.flow.runId + "/" + resource +
+    "?pipelineId=" + encodeURIComponent(e.pipelineId);
+}
+
 export function deliveryClient(tenant: string, credential: string, routes: DeliveryRoutes) {
   const read = <T,>(resource: string, signal: AbortSignal) =>
     requestJSON<T>(routes.devops + resource, { signal, headers: { Authorization: "Bearer " + credential } });
@@ -309,16 +319,22 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       checkFlow(flow, delivery, target);
       return detail;
     },
-    async log(runId: string, cursor: number, signal: AbortSignal) {
-      if (!run.test(runId) || !Number.isSafeInteger(cursor) || cursor < 0) reject();
-      const page = await read<{ runId: string; afterSequence: number; nextSequence: number; chunks: { content: string; sequence: number }[]; hasMore: boolean; truncated: boolean }>(
-        "runs/" + runId + "/logs?afterSequence=" + cursor, signal);
-      if (page.runId !== runId || page.afterSequence !== cursor || !Number.isSafeInteger(page.nextSequence) ||
-          page.nextSequence < cursor || (page.hasMore && page.nextSequence === cursor) ||
-          !Array.isArray(page.chunks) || typeof page.truncated !== "boolean" || typeof page.hasMore !== "boolean" ||
-          page.chunks.some((chunk) => !positive(chunk.sequence) || chunk.sequence <= cursor || chunk.sequence > page.nextSequence ||
-            typeof chunk.content !== "string")) reject();
-      return { content: page.chunks.map((chunk) => chunk.content).join(""), next: page.hasMore ? page.nextSequence : null, truncated: page.truncated };
+    log: {
+      async page(runId: string, cursor: number, signal: AbortSignal) {
+        if (!run.test(runId) || !Number.isSafeInteger(cursor) || cursor < 0) reject();
+        const page = await read<{ runId: string; afterSequence: number; nextSequence: number; chunks: { content: string; sequence: number }[]; hasMore: boolean; truncated: boolean }>(
+          "runs/" + runId + "/logs?afterSequence=" + cursor, signal);
+        if (page.runId !== runId || page.afterSequence !== cursor || !Number.isSafeInteger(page.nextSequence) ||
+            page.nextSequence < cursor || (page.hasMore && page.nextSequence === cursor) ||
+            !Array.isArray(page.chunks) || typeof page.truncated !== "boolean" || typeof page.hasMore !== "boolean" ||
+            page.chunks.some((chunk) => !positive(chunk.sequence) || chunk.sequence <= cursor || chunk.sequence > page.nextSequence ||
+              typeof chunk.content !== "string")) reject();
+        return { content: page.chunks.map((chunk) => chunk.content).join(""), next: page.hasMore ? page.nextSequence : null, truncated: page.truncated };
+      },
+      follow(runId: string, cursor: number, locale: string, signal: AbortSignal, receive: (pair: LogPair) => void) {
+        if (!tenant || !valid(run, runId)) reject();
+        return followRunLog({ prefix: routes.devops, credential, runId, cursor, locale, signal, receive, states });
+      }
     }
   };
 }

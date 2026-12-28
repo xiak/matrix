@@ -97,7 +97,6 @@ func run(ctx context.Context) error {
 	}
 	service, err := checkreporting.NewService(
 		repository,
-		reporter,
 		checkreporting.Config{
 			WorkerID:      config.workerID,
 			LeaseDuration: checkreporting.LeaseDuration,
@@ -105,6 +104,7 @@ func run(ctx context.Context) error {
 			RetryDelay:    checkreporting.ReconciliationDelay,
 			Now:           time.Now,
 		},
+		reporter,
 	)
 	if err != nil {
 		return err

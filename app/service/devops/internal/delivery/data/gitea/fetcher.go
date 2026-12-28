@@ -22,6 +22,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/storage/memory"
+	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceacquisition"
@@ -46,6 +47,8 @@ type Fetcher struct {
 	trust       TrustResolver
 	client      *http.Client
 }
+
+func (*Fetcher) ID() devopsv1.ResourceID { return AdapterID }
 
 var _ sourceacquisition.SourceFetcher = (*Fetcher)(nil)
 

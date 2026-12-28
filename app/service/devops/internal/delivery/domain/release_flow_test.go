@@ -69,6 +69,51 @@ func releaseWave(graph ReleaseGraph) ([]ReleaseMember, []ReleaseInput) {
 	return members, inputs
 }
 
+func TestPlanPolicyRevisionsAreScopedAndBounded(t *testing.T) {
+	p := NewPlanPolicy("tenant", "shop", 0, PlatformPlanLimits())
+	if !p.ValidFor("tenant", "shop") || p.ValidFor("other", "shop") || p.ValidFor("tenant", "other") {
+		t.Fatal("policy scope")
+	}
+	for _, limits := range []PlanLimits{{0, 1}, {21, 1}, {1, 0}, {1, 1441}} {
+		if limits.Valid() {
+			t.Errorf("unbounded limits: %+v", limits)
+		}
+	}
+	c := PlanPolicyCommand{Action: "ACTIVATE", Expected: &p.Version, ExpectedDigest: p.Digest, Limits: &PlanLimits{1, 1}, Reason: "small window"}
+	n, err := p.Revise("tenant", "shop", c, nil)
+	if err != nil || n.Version != 1 || !n.ValidFor("tenant", "shop") {
+		t.Fatalf("activate: %+v %v", n, err)
+	}
+	if _, err = n.Revise("tenant", "shop", c, nil); !errors.Is(err, ErrPlanPolicyConflict) {
+		t.Fatal("stale activation", err)
+	}
+	for _, edit := range []func(*PlanPolicyCommand){
+		func(c *PlanPolicyCommand) { c.Expected = nil },
+		func(c *PlanPolicyCommand) { c.ExpectedDigest = "bad" },
+		func(c *PlanPolicyCommand) { c.Reason = " " },
+		func(c *PlanPolicyCommand) { c.Reason = "multi\nline" },
+		func(c *PlanPolicyCommand) { c.Action = "IGNORE" },
+		func(c *PlanPolicyCommand) { c.Limits = nil },
+		func(c *PlanPolicyCommand) { c.Restore = &p.Version },
+	} {
+		bad := c
+		edit(&bad)
+		if !errors.Is(bad.Validate(), ErrInvalidPlanPolicy) {
+			t.Errorf("accepted invalid command %+v", bad)
+		}
+	}
+	c = PlanPolicyCommand{Action: "RESTORE", Expected: &n.Version, ExpectedDigest: n.Digest, Restore: &p.Version, Reason: "return to default"}
+	other := NewPlanPolicy("tenant", "other", 0, PlatformPlanLimits())
+	for _, source := range []*PlanPolicy{nil, &n, &other} {
+		if _, err = n.Revise("tenant", "shop", c, source); !errors.Is(err, ErrPlanPolicyConflict) {
+			t.Fatal("accepted foreign/wrong revision", err)
+		}
+	}
+	if restored, err := n.Revise("tenant", "shop", c, &p); err != nil || restored.Version != 2 || restored.Limits != p.Limits || restored.Digest == p.Digest {
+		t.Fatal("restore did not append", err)
+	}
+}
+
 func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 	opens := time.Date(2027, 1, 1, 13, 0, 0, 0, time.UTC)
 	closes := opens.Add(time.Hour)
@@ -128,6 +173,9 @@ func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 		change(&bad)
 		apply("START", &bad, ErrInvalidFlow)
 	}
+	apply("START", &plan, ErrFlowConflict) // New planned starts require the current trusted policy.
+	basePolicy := NewPlanPolicy(scope.TenantID, f.Project, 0, PlatformPlanLimits())
+	f.PlanPolicy = &basePolicy
 	apply("START", nil, ErrFlowConflict)
 	graph.PlanRequired = false
 	apply("START", &plan, ErrFlowConflict)
@@ -150,8 +198,30 @@ func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 		apply("START", &plan, ErrFlowConflict)
 		heads[1] = original
 	}
+	for _, limits := range []PlanLimits{{1, 60}, {2, 59}} {
+		restricted := NewPlanPolicy(scope.TenantID, f.Project, 1, limits)
+		f.PlanPolicy = &restricted
+		apply("START", &plan, ErrFlowConflict)
+	}
+	approved := NewPlanPolicy(scope.TenantID, f.Project, 1, PlanLimits{2, 60})
+	f.PlanPolicy = &approved
 	apply("START", &plan, nil)
 	plan.Requirements[0].Version++
+	approved.Limits.MaxRequirements = 1
+	changed := f
+	changed.PlanPolicy = &basePolicy
+	if changed.FrozenBatchMatches(scope.TenantID) {
+		t.Fatal("new limits substituted for the policy at start")
+	}
+	changed.PlanPolicy = nil
+	if changed.FrozenBatchMatches(scope.TenantID) {
+		t.Fatal("stripping the frozen policy preserved approval")
+	}
+	changed.Digest = ""
+	changed.Digest = changed.checksum(scope.TenantID)
+	if !changed.FrozenBatchMatches(scope.TenantID) {
+		t.Fatal("an existing batch without project limits lost its digest")
+	}
 	if !f.FrozenBatchMatches(scope.TenantID) || f.PlanStatus(f.State, now) != "UPCOMING" || !f.Expires.Equal(closes) {
 		t.Fatal("window or immutable plan not frozen")
 	}
@@ -187,7 +257,7 @@ func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 		t.Fatal("later acceptance changed deployment history")
 	}
 	apply("RESET", nil, nil)
-	if f.Plan != nil || f.Digest != "" || f.State != "ARMED" || !f.Graph.PlanRequired {
+	if f.Plan != nil || f.PlanPolicy != nil || f.Digest != "" || f.State != "ARMED" || !f.Graph.PlanRequired {
 		t.Fatal("reset changed policy or retained batch")
 	}
 }

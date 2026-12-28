@@ -17,7 +17,7 @@ import (
 // FetchMerge uses the operator's loopback route to the same pinned Git
 // instance. Only a successful Matrix check and an authoritative merged PR
 // with an unchanged default branch can select a commit.
-func FetchMerge(ctx context.Context, client *http.Client, token []byte, run devops.PipelineRun, binding devops.RepositoryBinding, connection devops.SourceConnection, expected string, out io.Writer) error {
+func (*Adapter) FetchMerge(ctx context.Context, client *http.Client, token []byte, run devops.PipelineRun, binding devops.RepositoryBinding, connection devops.SourceConnection, expected string, out io.Writer) error {
 	origin, managed := sourcetrust.PublicOrigin(connection.Spec.EndpointOrigin)
 	if !managed || connection.Spec.AdapterID != AdapterID || len(token) < 32 || client == nil || client.CheckRedirect == nil {
 		return domain.ErrPublicationDenied
@@ -86,7 +86,7 @@ func approvedPull(ctx context.Context, client *http.Client, token []byte, origin
 // ObserveMerge never fetches a tree or changes a ref. A second pull and
 // branch read fences head/base movement while we are collecting reviews.
 // No snapshot is suitable for bypassing provider-side merge checks.
-func ObserveMerge(ctx context.Context, client *http.Client, token []byte, source devops.SourceConnectionSpec, q domain.MergeProbe) (domain.MergeObservation, error) {
+func (*Adapter) ObserveMerge(ctx context.Context, client *http.Client, token []byte, source devops.SourceConnectionSpec, q domain.MergeProbe) (domain.MergeObservation, error) {
 	var none domain.MergeObservation
 	origin, managed := sourcetrust.PublicOrigin(source.EndpointOrigin)
 	b := q.Binding

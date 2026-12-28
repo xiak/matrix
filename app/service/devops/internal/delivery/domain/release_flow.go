@@ -158,8 +158,7 @@ type PlannedRequirement struct {
 const MaximumPlannedRequirements = 20
 
 func (p ReleasePlan) valid() bool {
-	if !ValidRequirementRelease(p.Release) || len(p.Requirements) == 0 || len(p.Requirements) > MaximumPlannedRequirements ||
-		!p.OpensAt.Before(p.ClosesAt) || p.ClosesAt.Sub(p.OpensAt) > 24*time.Hour {
+	if !ValidRequirementRelease(p.Release) || !PlatformPlanLimits().Allows(len(p.Requirements), p.OpensAt, p.ClosesAt) {
 		return false
 	}
 	for _, t := range []time.Time{p.OpensAt, p.ClosesAt} {
@@ -320,6 +319,7 @@ type ReleaseFlow struct {
 	Expires        time.Time         `json:"expiresAt,omitzero"`
 	Members        []ReleaseMember   `json:"members,omitempty"`
 	Plan           *ReleasePlan      `json:"plan,omitempty"`
+	PlanPolicy     *PlanPolicy       `json:"planPolicy,omitempty"`
 	// Never persisted. A fresh snapshot must establish this at every gate.
 	PlanVerified bool `json:"-"`
 }
@@ -431,6 +431,11 @@ func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
 		f.Graph.PlanRequired != (f.Plan != nil) || f.Plan != nil && (!f.Plan.valid() || !f.Expires.After(f.Plan.OpensAt) || f.Expires.After(f.Plan.ClosesAt)) {
 		return false
 	}
+	// Existing signed batches without a project policy keep their original digest.
+	if f.PlanPolicy != nil && (f.Plan == nil || !f.PlanPolicy.ValidFor(tenant, f.Project) ||
+		!f.PlanPolicy.Limits.Allows(len(f.Plan.Requirements), f.Plan.OpensAt, f.Plan.ClosesAt)) {
+		return false
+	}
 	digest := f.Digest
 	f.Digest = ""
 	return digest == f.checksum(tenant)
@@ -514,7 +519,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 				return fail(ErrFlowConflict)
 			}
 		}
-		if f.Graph.PlanRequired != (c.Plan != nil) {
+		if f.Graph.PlanRequired != (c.Plan != nil) || c.Plan == nil && f.PlanPolicy != nil {
 			return fail(ErrFlowConflict)
 		}
 		f.Members = slices.Clone(current)
@@ -522,9 +527,15 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 		f.Expires = now.UTC().Add(24 * time.Hour)
 		if c.Plan != nil {
 			p := *c.Plan
+			if f.PlanPolicy == nil || !f.PlanPolicy.ValidFor(tenant, f.Project) ||
+				!f.PlanPolicy.Limits.Allows(len(p.Requirements), p.OpensAt, p.ClosesAt) {
+				return fail(ErrFlowConflict)
+			}
 			if !now.Before(p.ClosesAt) || !p.OpensAt.Before(f.Expires) || !p.Current(tenant, f.Project, heads) || !p.covers(heads, current) {
 				return fail(ErrFlowConflict)
 			}
+			policy := *f.PlanPolicy
+			f.PlanPolicy = &policy
 			p.Requirements = slices.Clone(p.Requirements)
 			f.Plan, f.PlanVerified = &p, true
 			if p.ClosesAt.Before(f.Expires) {

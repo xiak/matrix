@@ -43,6 +43,8 @@ type Observer struct {
 	client  *http.Client
 }
 
+func (*Observer) ID() devopsv1.ResourceID { return AdapterID }
+
 var _ sourceobservation.Provider = (*Observer)(nil)
 
 func NewObserver(

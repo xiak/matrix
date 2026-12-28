@@ -103,13 +103,13 @@ func run(ctx context.Context) error {
 	}
 	fetcher, err := sourceacquisition.NewService(
 		repository,
-		provider,
 		archives,
 		sourceacquisition.Config{
 			WorkerID:      config.workerID,
 			LeaseDuration: sourceacquisition.LeaseDuration,
 			Deadline:      sourceacquisition.AcquisitionDeadline,
 		},
+		provider,
 	)
 	if err != nil {
 		return err

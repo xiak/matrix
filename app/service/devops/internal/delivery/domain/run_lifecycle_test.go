@@ -8,6 +8,79 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
+	run := lifecycleRunAtState(t, devopsv1.PipelineRunReporting)
+	at := func(us int) time.Time { return run.CreatedAt.Add(time.Duration(us) * time.Microsecond) }
+	run, err := AdvancePipelineRun(run, devopsv1.PipelineRunSucceeded, devopsv1.PipelineRunReasonCompleted, at(31))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := func(stage devopsv1.PipelineRunStage, attempt, start, end int) CheckTaskWindow {
+		result := CheckTaskWindow{Stage: stage, Attempt: attempt, StartedAt: at(start)}
+		if end > 0 {
+			done := at(end)
+			result.CompletedAt = &done
+		}
+		return result
+	}
+	fetch, verify, retry, report := task("FETCH", 1, 2, 4), task("VERIFY", 1, 5, 10), task("VERIFY", 2, 13, 20), task("REPORT", 1, 23, 31)
+	complete := []CheckTaskWindow{fetch, verify, retry, report}
+	out, err := MeasureCheck(run, complete)
+	if err != nil || out.Coverage != "COMPLETE" || len(out.Tasks) != 4 ||
+		*out.FirstClaimUs != 2 || *out.TaskUs != 22 || *out.GapUs != 7 || *out.ElapsedUs != 31 ||
+		*out.Tasks[2].ElapsedUs != 7 || out.Tasks[2].Attempt != 2 {
+		t.Fatalf("check waits or attempts miscounted: %+v %v", out, err)
+	}
+	recovered := verify
+	recovered.Reclaimed = true
+	for name, rows := range map[string][]CheckTaskWindow{
+		"reclaimed":           {fetch, recovered, report},
+		"missing stage":       {fetch, report},
+		"missing first claim": {verify, report},
+		"missing attempt":     {fetch, retry, report},
+		"unresolved":          {fetch, verify, task("REPORT", 1, 20, 0)},
+		"missing report":      {fetch, verify},
+		"unexplained tail":    {fetch, verify, task("REPORT", 1, 20, 30)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := MeasureCheck(run, rows)
+			if err != nil || result.Coverage != "PARTIAL" || *result.ElapsedUs != 31 ||
+				result.GapUs != nil || result.TaskUs != nil || len(result.Tasks) != len(rows) ||
+				(result.FirstClaimUs != nil) != (rows[0].Stage == "FETCH") {
+				t.Fatalf("guessed timing for incomplete evidence: %+v %v", result, err)
+			}
+		})
+	}
+	missing, err := MeasureCheck(run, nil)
+	if err != nil || missing.Coverage != "MISSING" || missing.Tasks == nil || missing.FirstClaimUs != nil ||
+		missing.TaskUs != nil || missing.GapUs != nil || *missing.ElapsedUs != 31 {
+		t.Fatalf("missing tasks lost the known duration: %+v %v", missing, err)
+	}
+	open := lifecycleRunAtState(t, devopsv1.PipelineRunVerifying)
+	pending, err := MeasureCheck(open, []CheckTaskWindow{fetch, task("VERIFY", 1, 5, 0)})
+	if err != nil || pending.Coverage != "OPEN" || pending.ElapsedUs != nil || pending.TaskUs != nil || pending.Tasks[1].ElapsedUs != nil {
+		t.Fatalf("pending command received a synthetic duration: %+v %v", pending, err)
+	}
+	for name, rows := range map[string][]CheckTaskWindow{
+		"duplicate":         {fetch, verify, task("VERIFY", 1, 13, 20), report},
+		"overlap":           {fetch, task("VERIFY", 1, 3, 10)},
+		"stage regression":  {verify, task("FETCH", 1, 11, 12)},
+		"clock regression":  {task("FETCH", 1, 2, 1)},
+		"before admission":  {task("FETCH", 1, -1, 3)},
+		"late completion":   {fetch, verify, task("REPORT", 1, 21, 32)},
+		"unknown stage":     {task("PUBLISH", 1, 2, 4)},
+		"invalid attempt":   {task("FETCH", 101, 2, 4)},
+		"two open commands": {task("FETCH", 1, 2, 0), task("VERIFY", 1, 5, 0)},
+		"sub-microsecond":   {{Stage: "FETCH", Attempt: 1, StartedAt: at(2).Add(time.Nanosecond)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := MeasureCheck(run, rows); err == nil || got.RunID != "" || len(got.Tasks) != 0 {
+				t.Fatal("inconsistent evidence was exposed")
+			}
+		})
+	}
+}
+
 func TestPipelineRunLifecycleSuccessAndReconciliationPaths(t *testing.T) {
 	run := lifecycleRun(t)
 	steps := []struct {

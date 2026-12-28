@@ -1,4 +1,4 @@
-// Package gitea implements the fixed Gitea 1.27.3 webhook protocol boundary.
+// Package gitea implements the pinned Gitea 1.27.3 source protocols.
 package gitea
 
 import (

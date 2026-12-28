@@ -94,6 +94,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	// verifier against real permission drift in a rollback-only transaction.
 	for _, change := range []string{
 		"GRANT SELECT (proof) ON delivery.hosting_observations TO matrix_devops_worker",
+		"GRANT UPDATE (document) ON delivery.plan_policy_revisions TO matrix_devops_api",
 		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
 		"GRANT UPDATE (hosting_binding) ON delivery.delivery_executors TO matrix_devops_source_fetcher",
 		"REVOKE UPDATE (hosting_target) ON delivery.delivery_executors FROM matrix_devops_api",
@@ -1001,15 +1002,115 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	act := func(action string, v uint64) domain.RequirementCommand {
 		return domain.RequirementCommand{Action: action, Expected: &v, Reason: "weighed the basket"}
 	}
+	// Both the configuration and scheduling tests share same-named projects.
+	if _, e := usecase.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
+		Authorization: authForTenant("other-tenant", iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
+		Request:       projectRequest, IdempotencyKey: "create-project-integration",
+	}); e != nil {
+		t.Fatal(e)
+	}
+	t.Run("planned release limits isolate revisions and require a second decision", func(t *testing.T) {
+		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		foreign := authForTenant("other-tenant", project.Action, project.Resource.Kind, projectID)
+		read := func(a port.Authorization, v *uint64) mainline.PlanPolicyRevision {
+			t.Helper()
+			out, err := ledger.PlanPolicy(ctx, projectID, a, v, nil, "", nil)
+			if err != nil || out.Scope.TenantID != a.TenantID || out.Project != projectID || !out.ValidFor(a.TenantID, projectID) {
+				t.Fatal("read policy", err)
+			}
+			return out
+		}
+		base := read(project, nil)
+		if base.Version != 0 || base.Source != "PLATFORM" || base.Limits != domain.PlatformPlanLimits() || base.Digest == read(foreign, nil).Digest {
+			t.Fatal("invalid platform policy")
+		}
+		absent := uint64(1)
+		if _, err := ledger.PlanPolicy(ctx, projectID, project, &absent, nil, "", nil); !errors.Is(err, domain.ErrPlanPolicyMissing) {
+			t.Fatal("absent revision", err)
+		}
+		act := domain.PlanPolicyCommand{Action: "ACTIVATE", Expected: &base.Version, ExpectedDigest: base.Digest, Limits: &domain.PlanLimits{MaxRequirements: 3, MaxWindowMinutes: 90}, Reason: "Three reviewed requirements"}
+		for _, grant := range []mainline.ProjectAuthorization{nil, permit(foreign), func(_ iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			return permit(project)(iamv1.ActionDevOpsPipelineActivate, k, id)
+		}} {
+			if _, e := ledger.PlanPolicy(ctx, projectID, project, nil, &act, "activate", grant); e == nil {
+				t.Fatal("wrong activation accepted")
+			}
+		}
+		closed := ledger
+		closed.SalesClosed = true
+		if _, e := closed.PlanPolicy(ctx, projectID, project, nil, &act, "activate", permit(project)); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("sales closed", e)
+		}
+		type result struct {
+			writer port.Authorization
+			value  mainline.PlanPolicyRevision
+			err    error
+		}
+		ch := make(chan result, 2)
+		other := project
+		other.Subject.ID = "second-editor"
+		for _, a := range []port.Authorization{project, other} {
+			go func() {
+				v, e := ledger.PlanPolicy(ctx, projectID, a, nil, &act, "activate", permit(a))
+				ch <- result{a, v, e}
+			}()
+		}
+		won, lost := <-ch, <-ch
+		if won.err != nil {
+			won, lost = lost, won
+		}
+		if won.err != nil || !errors.Is(lost.err, mainline.ErrStale) && !errors.Is(lost.err, domain.ErrPlanPolicyConflict) {
+			t.Fatal("concurrent activation", won.err, lost.err)
+		}
+		v1 := read(project, nil)
+		if v1.Version != 1 || v1.Source != "PROJECT" || v1.Digest != won.value.Digest || v1.Limits != *act.Limits || v1.ActivatedAt.IsZero() || v1.Reason != act.Reason {
+			t.Fatal("wrong persisted limits")
+		}
+		if read(foreign, nil).Version != 0 || read(project, &base.Version).Digest != base.Digest {
+			t.Fatal("project or platform state leak")
+		}
+		write := func(c domain.PlanPolicyCommand, key string, want error) mainline.PlanPolicyRevision {
+			t.Helper()
+			v, e := ledger.PlanPolicy(ctx, projectID, won.writer, nil, &c, key, permit(won.writer))
+			if !errors.Is(e, want) {
+				t.Fatalf("write %s: %v want %v", key, e, want)
+			}
+			return v
+		}
+		bad := act
+		bad.Reason = "Unrelated edit"
+		write(bad, "activate", domain.ErrPlanPolicyConflict)
+		bad.Expected = &v1.Version
+		write(bad, "stale-digest", domain.ErrPlanPolicyConflict)
+		bad.ExpectedDigest = v1.Digest
+		write(bad, "unchanged", domain.ErrPlanPolicyConflict)
+		restore := domain.PlanPolicyCommand{Action: "RESTORE", Expected: &v1.Version, ExpectedDigest: v1.Digest, Restore: &base.Version, Reason: "Resume default window"}
+		v2 := write(restore, "restore", nil)
+		if v2.Version != 2 || v2.RestoredFrom == nil || *v2.RestoredFrom != 0 || v2.Limits != base.Limits || v2.Digest == base.Digest {
+			t.Fatal("restore failed")
+		}
+		if write(act, "activate", nil).Digest != v1.Digest || read(project, &v1.Version).Digest != v1.Digest || read(project, nil).Digest != v2.Digest {
+			t.Fatal("retry overwrote current policy")
+		}
+		if _, e := ledger.PlanPolicy(ctx, projectID, won.writer, nil, &act, "activate", nil); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("retry after revocation", e)
+		}
+		restore.Expected, restore.ExpectedDigest, restore.Restore = &v2.Version, v2.Digest, &v1.Version
+		v3 := write(restore, "old-revision", nil)
+		if v3.Version != 3 || v3.Limits != v1.Limits || v3.Digest == v1.Digest {
+			t.Fatal("restoring project settings rewrote history")
+		}
+		restore.Expected, restore.ExpectedDigest, restore.Restore = &v3.Version, v3.Digest, &base.Version
+		write(restore, "restore-again", nil)
+		assertDenied(t, func() error {
+			_, e := pool.Exec(ctx, "UPDATE delivery.plan_policy_revisions SET version=1 WHERE false")
+			return e
+		})
+		assertDenied(t, func() error { _, e := workerPool.Exec(ctx, "SELECT * FROM delivery.plan_policy_revisions"); return e })
+	})
 	t.Run("requirement revisions isolate tenants and conflicting decisions", func(t *testing.T) {
 		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
 		foreign := authForTenant("other-tenant", project.Action, project.Resource.Kind, projectID)
-		if _, e := usecase.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
-			Authorization: authForTenant(foreign.TenantID, iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, projectID),
-			Request:       projectRequest, IdempotencyKey: "create-project-integration",
-		}); e != nil {
-			t.Fatal(e)
-		}
 		assertDenied(t, func() error {
 			_, err := workerPool.Exec(ctx, "SELECT * FROM delivery.requirement_revisions")
 			return err
@@ -1325,7 +1426,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		// Probe the storage boundary with the API role and abort even the
 		// successful sequence. No synthetic batch may survive in this project.
-		for _, probe := range []string{"valid", "downgrade", "omit", "shift", "expire", "early"} {
+		for _, probe := range []string{"valid", "downgrade", "omit", "shift", "expire", "early", "noPolicy", "differentPolicy", "shiftPolicy", "overWindow"} {
 			var attempted string
 			e := ledger.Store.WithinMainline(ctx, project, func(tx mainline.Transaction, now time.Time) error {
 				f, _, e := tx.ReleaseFlow(ctx, projectID, "")
@@ -1355,8 +1456,24 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if probe != "omit" {
 					f.Plan = &domain.ReleasePlan{Release: "checkout-1", OpensAt: opens, ClosesAt: f.Expires, Requirements: []domain.PlannedRequirement{{ID: "pricing", Version: 2}}}
 				}
+				if f.Plan != nil && probe != "noPolicy" {
+					record, err := tx.PlanPolicy(ctx, projectID, nil, "")
+					if err != nil {
+						return err
+					}
+					f.PlanPolicy = &record.Revision.PlanPolicy
+					if probe == "differentPolicy" {
+						f.PlanPolicy.Version++
+					}
+					if probe == "overWindow" {
+						f.Plan.ClosesAt = opens.Add(24*time.Hour + time.Second)
+					}
+				}
 				if e = write("START", "WAITING_APPROVAL"); e != nil {
 					return e
+				}
+				if probe == "shiftPolicy" {
+					f.PlanPolicy = nil
 				}
 				if probe == "shift" {
 					f.Plan.Requirements[0].Version++
@@ -1373,7 +1490,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if probe == "valid" {
 				want = rolledBack
 			}
-			expectedStep := map[string]string{"valid": "RELEASE", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE"}
+			expectedStep := map[string]string{"valid": "RELEASE", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE", "noPolicy": "START", "differentPolicy": "START", "shiftPolicy": "APPROVE", "overWindow": "START"}
 			if attempted != expectedStep[probe] || !errors.Is(e, want) {
 				t.Fatalf("release storage %s at %s: %v, want %v", probe, attempted, e, want)
 			}
@@ -1682,6 +1799,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	}); !errors.Is(err, runcontrol.ErrNotFound) {
 		t.Fatalf("cross-tenant PipelineRun read error=%v", err)
 	}
+	pendingTiming := readCheckTiming(t, ctx, ledger, queuedRun)
+	if pendingTiming.Coverage != "OPEN" || pendingTiming.ElapsedUs != nil || pendingTiming.FirstClaimUs != nil || len(pendingTiming.Tasks) != 0 {
+		t.Fatal("unclaimed run was assigned time")
+	}
 	queuedCancellation := runcontrol.CancelCommand{
 		Authorization: auth(iamv1.ActionDevOpsRunCancel, iamv1.ResourcePipelineRun, queuedRun.ID),
 		RunID:         queuedRun.ID, ExpectedResourceVersion: queuedRun.Status.ResourceVersion,
@@ -1693,6 +1814,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		cancelledQueued.Value.Status.CancellationRequestedAt == nil ||
 		cancelledQueued.Value.Status.CompletedAt == nil {
 		t.Fatalf("cancel queued PipelineRun=%#v err=%v", cancelledQueued, err)
+	}
+	cancelledTiming := readCheckTiming(t, ctx, ledger, cancelledQueued.Value)
+	if cancelledTiming.Coverage != "MISSING" || cancelledTiming.ElapsedUs == nil || cancelledTiming.TaskUs != nil ||
+		cancelledTiming.GapUs != nil || cancelledTiming.FirstClaimUs != nil || len(cancelledTiming.Tasks) != 0 {
+		t.Fatal("cancelled queue entry counted as zero-cost execution")
 	}
 	replayedQueued, err := runController.Cancel(ctx, queuedCancellation)
 	if err != nil || !replayedQueued.Replayed || !reflect.DeepEqual(replayedQueued.Value, cancelledQueued.Value) {
@@ -1881,6 +2007,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		_, err := pool.Exec(ctx, `SELECT count(*) FROM delivery.pipeline_run_tasks`)
 		return err
 	})
+	for _, other := range []*pgxpool.Pool{workerPool, checkReporterPool} {
+		assertDenied(t, func() error {
+			_, err := other.Exec(ctx, `SELECT * FROM delivery.read_check_windows($1,$2,$3)`, queuedRun.ProjectID, queuedRun.PipelineID, queuedRun.ID)
+			return err
+		})
+	}
 	assertRunLifecyclePersistenceAndFencing(
 		t, ctx, admin, pool, workerPool, checkReporterPool, sourceFetcher, buildRepository,
 		checkRepository, runController,
@@ -1983,6 +2115,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if _, err := buildRepository.Heartbeat(ctx, "build-worker-current"); err != nil {
 				t.Fatal(err)
 			}
+			resumed := readCheckTiming(t, ctx, ledger, result)
+			if resumed.Coverage != "PARTIAL" || len(resumed.Tasks) != 2 || !resumed.Tasks[1].Reclaimed ||
+				resumed.TaskUs != nil || resumed.GapUs != nil || resumed.ElapsedUs == nil ||
+				!reflect.DeepEqual(readCheckTiming(t, ctx, ledger, cancelledQueued.Value), cancelledTiming) {
+				t.Fatal("replay with identical input reused the cancelled parent or counted reclaimed time")
+			}
 			ready, err := buildRepository.Readiness(ctx)
 			if err != nil || ready.State != devopsv1.ReadinessReady {
 				t.Fatalf("cancelled execution receipt poisoned build readiness: %s %v", ready.State, err)
@@ -1993,6 +2131,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			Command: command, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable,
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if failedEarlierFetches == 0 {
+			timing := readCheckTiming(t, ctx, ledger, run)
+			if timing.Coverage != "COMPLETE" || timing.CheckState != devopsv1.PipelineRunFailed ||
+				len(timing.Tasks) != 1 || *timing.FirstClaimUs+*timing.TaskUs != *timing.ElapsedUs || *timing.GapUs != 0 {
+				t.Fatal("failed fetch lost its measured duration")
+			}
 		}
 		failedEarlierFetches++
 	}
@@ -2173,6 +2318,22 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if json.Unmarshal(raw, &r) != nil || devopsv1.ValidatePipelineRun(r) != nil {
 			t.Fatal("invalid terminal check")
 		}
+		during := time.Now()
+		measured := readCheckTiming(t, ctx, ledger, r)
+		if measured.Coverage != "PARTIAL" || len(measured.Tasks) != 3 || measured.TaskUs != nil || measured.GapUs != nil ||
+			measured.ElapsedUs == nil || *measured.ElapsedUs != r.Status.CompletedAt.Sub(r.CreatedAt).Microseconds() ||
+			measured.FirstClaimUs == nil || *measured.FirstClaimUs != measured.Tasks[0].StartedAt.Sub(r.CreatedAt).Microseconds() {
+			t.Fatalf("reclaimed check timing: %+v", measured)
+		}
+		for i, stage := range []devopsv1.PipelineRunStage{"FETCH", "VERIFY", "REPORT"} {
+			v := measured.Tasks[i]
+			if v.Stage != stage || !v.Reclaimed || v.Attempt != 1 || v.CompletedAt == nil ||
+				v.ElapsedUs == nil || *v.ElapsedUs != v.CompletedAt.Sub(v.StartedAt).Microseconds() {
+				t.Fatal("reclaim inflated the number of attempts or reported the last lease", i)
+			}
+		}
+		t.Logf("check timing: three reclaimed commands, single read %v excluding IAM", time.Since(during))
+		assertTimingIsolation(t, ctx, ledger, r)
 		key := map[devopsv1.ResourceID]ed25519.PrivateKey{pipelineID: primaryKey, secondaryPipelineID: secondaryKey}[r.PipelineID]
 		if len(key) == 0 {
 			t.Fatal("unexpected winning pipeline")
@@ -2338,6 +2499,130 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Fatal("disclosed distribution after a source event changed", e)
 		}
 	})
+	t.Run("one project isolates repositories by connection before any pipeline is attached", func(t *testing.T) {
+		otherID := devopsv1.ResourceID("second-gitea")
+		spec := connectionSpec
+		spec.EndpointOrigin = "https://git-b.example.com"
+		if _, err := usecase.CreateSourceConnection(ctx, pipelineconfiguration.CreateSourceConnectionCommand{
+			Authorization:  auth(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, otherID),
+			Request:        devopsv1.CreateSourceConnectionRequest{ID: otherID, Name: string(otherID), Spec: spec},
+			IdempotencyKey: "create-second-gitea",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		bind := func(id, source, external devopsv1.ResourceID, path string) (devopsv1.RepositoryBinding, error) {
+			req := bindingRequest(id, projectID, source, path)
+			req.Spec.ExternalRepositoryID = external
+			created, err := usecase.CreateRepositoryBinding(ctx, pipelineconfiguration.CreateRepositoryBindingCommand{
+				Authorization: auth(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, id),
+				Request:       req, IdempotencyKey: "register-" + string(id),
+			})
+			return created.Value, err
+		}
+		var records []devopsv1.RepositoryBinding
+		for _, item := range []struct {
+			id, source, external devopsv1.ResourceID
+			path                 string
+		}{
+			{"freight-a", connectionID, "8001", "shop/freight"},
+			{"packing-a", connectionID, "8002", "shop/packing"},
+			{"freight-b", otherID, "8001", "shop/freight"},
+		} {
+			record, err := bind(item.id, item.source, item.external, item.path)
+			if err != nil {
+				t.Fatalf("bind %s: %v", item.id, err)
+			}
+			records = append(records, record)
+		}
+		if records[0].ContentDigest == records[2].ContentDigest {
+			t.Fatal("colliding source identity")
+		}
+		if _, err := bind("renamed-b", otherID, "8001", "shop/renamed"); !errors.Is(err, pipelineconfiguration.ErrAlreadyExists) {
+			t.Fatalf("same source ID under a new path: %v", err)
+		}
+		original := records[0]
+		update := func(key string, spec devopsv1.RepositoryBindingSpec) (devopsv1.RepositoryBinding, error) {
+			updated, err := usecase.UpdateRepositoryBinding(ctx, pipelineconfiguration.UpdateRepositoryBindingCommand{
+				Authorization:       auth(iamv1.ActionDevOpsRepositoryBindingUpdate, iamv1.ResourceRepositoryBinding, original.Metadata.ID),
+				RepositoryBindingID: original.Metadata.ID, ExpectedResourceVersion: original.Metadata.ResourceVersion,
+				Request: devopsv1.UpdateRepositoryBindingRequest{Spec: spec}, IdempotencyKey: key,
+			})
+			return updated.Value, err
+		}
+		moved := original.Spec
+		moved.SourceConnectionID = otherID
+		if _, err := update("replace-source", moved); !errors.Is(err, pipelineconfiguration.ErrPreconditionFailed) {
+			t.Fatalf("substituted another connection: %v", err)
+		}
+		moved.SourceConnectionID = "unrelated-connection"
+		if _, err := update("absent-source", moved); !errors.Is(err, pipelineconfiguration.ErrPreconditionFailed) {
+			t.Fatalf("disclosed an unrelated connection: %v", err)
+		}
+		replacement := original.Spec
+		replacement.ExternalRepositoryID = "9900"
+		if _, err := update("replace-remote", replacement); !errors.Is(err, pipelineconfiguration.ErrPreconditionFailed) {
+			t.Fatalf("substituted another repository: %v", err)
+		}
+		renamed := original.Spec
+		renamed.RepositoryPath = "shop/freight-renamed"
+		next, err := update("rename-freight", renamed)
+		if err != nil || next.Spec != renamed || next.Status.Health != devopsv1.RepositoryBindingPending || next.ContentDigest == original.ContentDigest || next.Metadata.ResourceVersion != original.Metadata.ResourceVersion+1 {
+			t.Fatalf("rename should require a new verification: %v", err)
+		}
+		records[0] = next
+		for _, record := range records {
+			id := record.Metadata.ID
+			q := pipelineconfiguration.GetRepositoryBindingQuery{
+				Authorization: auth(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), RepositoryBindingID: id,
+			}
+			got, err := usecase.GetRepositoryBinding(ctx, q)
+			if err != nil || got.ProjectID != projectID || got.Spec != record.Spec || got.ContentDigest != record.ContentDigest || got.Metadata.ID != id {
+				t.Fatalf("different repository returned for %s: %v", id, err)
+			}
+			q.Authorization = authForTenant("tenant-unrelated", iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id)
+			if _, err = usecase.GetRepositoryBinding(ctx, q); !errors.Is(err, pipelineconfiguration.ErrNotFound) {
+				t.Fatalf("cross tenant read for %s: %v", id, err)
+			}
+		}
+	})
+}
+
+func readCheckTiming(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) domain.CheckTiming {
+	t.Helper()
+	got, err := ledger.ChangeTiming(ctx, r.ProjectID, r.PipelineID, r.ID,
+		auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, r.ProjectID),
+		auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, r.PipelineID),
+		auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID))
+	if err != nil || got.RunID != r.ID || got.Scope != r.Scope || got.PipelineID != r.PipelineID ||
+		got.ProjectID != r.ProjectID || got.InputDigest != r.InputDigest || !got.StartedAt.Equal(r.CreatedAt) || got.Tasks == nil {
+		t.Fatalf("wrong timing identity: %v", err)
+	}
+	return got
+}
+
+func assertTimingIsolation(t *testing.T, ctx context.Context, ledger mainline.Ledger, r devopsv1.PipelineRun) {
+	t.Helper()
+	for _, tc := range []struct {
+		tenant            devopsv1.TenantID
+		project, pipeline devopsv1.ResourceID
+		differentActor    bool
+	}{
+		{"tenant-other", r.ProjectID, r.PipelineID, false},
+		{r.Scope.TenantID, "other-project", r.PipelineID, false},
+		{r.Scope.TenantID, r.ProjectID, "other-pipeline", false},
+		{r.Scope.TenantID, r.ProjectID, r.PipelineID, true},
+	} {
+		read := authForTenant(tc.tenant, iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID)
+		if tc.differentActor {
+			read.Subject.ID = "another-reader"
+		}
+		got, err := ledger.ChangeTiming(ctx, tc.project, tc.pipeline, r.ID,
+			authForTenant(tc.tenant, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, tc.project),
+			authForTenant(tc.tenant, iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, tc.pipeline), read)
+		if !errors.Is(err, domain.ErrPublicationDenied) || got.ElapsedUs != nil || got.RunID != "" || len(got.Tasks) > 0 {
+			t.Fatal("returned timing outside the exact change", tc, err)
+		}
+	}
 }
 
 func assertDistribution(t *testing.T, ctx context.Context, ledger mainline.Ledger, a port.Authorization, r devopsv1.PipelineRun, artifact domain.ArtifactVersion, tag string, permit func(port.Authorization) mainline.ProjectAuthorization) {

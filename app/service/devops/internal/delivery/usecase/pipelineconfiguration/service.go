@@ -350,7 +350,7 @@ func (usecase *Usecase) UpdateRepositoryBinding(
 			if err != nil || !found {
 				return devopsv1.RepositoryBinding{}, missing(err, found)
 			}
-			connection, found, err := tx.LoadSourceConnection(ctx, command.Request.Spec.SourceConnectionID)
+			connection, found, err := tx.LoadSourceConnection(ctx, current.Spec.SourceConnectionID)
 			if err != nil || !found {
 				return devopsv1.RepositoryBinding{}, missing(err, found)
 			}

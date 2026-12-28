@@ -20,7 +20,7 @@ type Usecase struct {
 	secrets     WebhookSecretResolver
 	admission   AdmissionWorkflow
 	SalesClosed bool
-	adapters    map[devopsv1.ResourceID]ProviderAdapter
+	adapters    port.SourceAdapters[ProviderAdapter]
 }
 
 func NewUsecase(
@@ -29,18 +29,12 @@ func NewUsecase(
 	admission AdmissionWorkflow,
 	adapters ...ProviderAdapter,
 ) (*Usecase, error) {
-	if connections == nil || secrets == nil || admission == nil || len(adapters) == 0 {
+	if connections == nil || secrets == nil || admission == nil {
 		return nil, errors.New("source ingress dependencies are required")
 	}
-	registered := make(map[devopsv1.ResourceID]ProviderAdapter, len(adapters))
-	for _, adapter := range adapters {
-		if adapter == nil || devopsv1.ValidateID("adapterId", string(adapter.ID())) != nil {
-			return nil, errors.New("source ingress adapter is invalid")
-		}
-		if _, exists := registered[adapter.ID()]; exists {
-			return nil, errors.New("source ingress adapter identity is duplicated")
-		}
-		registered[adapter.ID()] = adapter
+	registered, err := port.RegisterSourceAdapters(adapters...)
+	if err != nil {
+		return nil, err
 	}
 	return &Usecase{
 		connections: connections, secrets: secrets, admission: admission, adapters: registered,
@@ -71,7 +65,7 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (Receipt, 
 		connection.Metadata.ID != command.SourceConnectionID {
 		return Receipt{}, ErrUnavailable
 	}
-	adapter, found := usecase.adapters[connection.Spec.AdapterID]
+	adapter, found := usecase.adapters.For(connection.Spec)
 	if !found {
 		return Receipt{}, ErrPrecondition
 	}

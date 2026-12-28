@@ -15,6 +15,7 @@ import (
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 )
 
@@ -86,6 +87,7 @@ type Repository interface {
 }
 
 type Reporter interface {
+	port.SourceAdapter
 	Create(context.Context, Command) (Receipt, error)
 	Observe(context.Context, Command) (Receipt, bool, error)
 }

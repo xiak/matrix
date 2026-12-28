@@ -328,6 +328,69 @@ func TestBuildPersistsOrderedLogBatchesBeforeCompletingReceipt(t *testing.T) {
 	}
 }
 
+type observingBuildRepository struct {
+	*fakeBuildRepository
+	visible chan struct{}
+}
+
+func (r *observingBuildRepository) AppendLogs(ctx context.Context, c Command, b devopsbuildv1.LogBatch) error {
+	if len(r.logBatches) > 0 && r.logBatches[0].ContentDigest == b.ContentDigest {
+		return nil
+	}
+	if err := r.fakeBuildRepository.AppendLogs(ctx, c, b); err != nil {
+		return err
+	}
+	if len(r.logBatches) == 1 {
+		close(r.visible)
+	}
+	return nil
+}
+
+type waitingBuildExecutor struct {
+	*fakeBuildExecutor
+	visible <-chan struct{}
+}
+
+func (e waitingBuildExecutor) Execute(ctx context.Context, request devopsbuildv1.Request, archive io.Reader) (devopsbuildv1.Receipt, error) {
+	select {
+	case <-ctx.Done():
+		return devopsbuildv1.Receipt{}, ctx.Err()
+	case <-e.visible:
+		return e.fakeBuildExecutor.Execute(ctx, request, archive)
+	}
+}
+
+func TestSealedFirstStepVisibleBeforeReceiptAndRevalidatedAtDrain(t *testing.T) {
+	command := buildCommand(t, runlifecycle.ClaimExecute)
+	request, err := requestForCommand(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := buildLogBatch(t, request, request.Steps[0], devopsbuildv1.LogProgress{}, []string{"[stdout] test ok\n"})
+	second := buildLogBatch(t, request, request.Steps[1], first.Next, []string{"[stdout] vet ok\n"})
+	repository := &observingBuildRepository{newBuildRepository(command), make(chan struct{})}
+	executor := waitingBuildExecutor{&fakeBuildExecutor{conclusion: devopsbuildv1.ConclusionPassed}, repository.visible}
+	service := buildService(t, repository, &fakeArchiveReader{content: []byte("source archive")}, executor)
+	service.logs = &fakeBuildLogSource{batches: []devopsbuildv1.LogBatch{first, second}}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	result, err := service.BuildOnce(ctx)
+	if err != nil || result.Run.Status.State != devopsv1.PipelineRunReporting || len(repository.logBatches) != 2 ||
+		repository.logBatches[1].ContentDigest != second.ContentDigest {
+		t.Fatalf("result %v %v", result, err)
+	}
+	for _, src := range []*fakeBuildLogSource{{}, {batches: []devopsbuildv1.LogBatch{second}}} {
+		service.logs = src
+		if err := service.drainLogs(ctx, command, request, first.ContentDigest); !errors.Is(err, ErrInvalidLogs) {
+			t.Fatalf("lost prefix: %v", err)
+		}
+	}
+	request.RunnerSet = "dedicated"
+	if d := service.followVerifiedStep(ctx, command, request)(); d != "" {
+		t.Fatal("nonterminal runner-set evidence escaped")
+	}
+}
+
 func TestBuildRetainsIntentWhenLogDrainCannotBeProved(t *testing.T) {
 	command := buildCommand(t, runlifecycle.ClaimExecute)
 	for name, source := range map[string]*fakeBuildLogSource{

@@ -7,6 +7,8 @@ matrix_go_library(
         "changes.go",
         "delivery.go",
         "handler.go",
+        "log_stream.go",
+        "plan_policy.go",
         "protocol.go",
         "release_flow.go",
         "requirement.go",

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
@@ -71,6 +72,154 @@ it("correlates the MR with the immutable artifact and renders log output as text
   page.rerender(view("other"));
   expect(screen.queryByText(artifact.id)).toBeNull();
   expect(screen.queryByText("<b>private output</b>")).toBeNull();
+});
+
+const chunks = (afterSequence: number, nextSequence: number, truncated = false) => ({
+  type: "PAGE", page: {
+    apiVersion: "devops.matrix.xiak.com/v1", kind: "PipelineRunLogPage", runId, readAt: observedAt,
+    afterSequence, nextSequence, truncated, hasMore: false,
+    chunks: nextSequence === afterSequence ? [] : [{
+      sequence: nextSequence, step: { ordinal: 1, kind: "GO_TEST" }, expiresAt: "2027-01-02T00:00:00Z",
+      content: "[stdout] **纯文本** <b>trace " + nextSequence + "</b>\n"
+    }]
+  }
+});
+const insight = (throughSequence: number) => ({
+  type: "INSIGHT", runId, throughSequence, stage: "VERIFY", state: "VERIFYING", observedAt,
+  source: "MATRIX", format: "MARKDOWN", markdown: "### 核验 " + throughSequence + "\n\n- **步骤** \x60GO_TEST\x60"
+});
+const endLog = (nextSequence: number, reason = "COMPLETE") => ({ type: "END", runId, nextSequence, reason });
+const line = (obj: unknown) => JSON.stringify(obj) + "\n";
+const stream = (body: BodyInit) => new Response(body, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } });
+const output = (...frames: unknown[]) => stream(frames.map(line).join(""));
+const logAction = (key: string) => document.querySelector<HTMLButtonElement>('[data-action="' + key + '-log"]')!;
+
+it("follows MR output on demand, pairs split UTF-8 frames, and renders only trusted Markdown as inert React nodes", async () => {
+  const markdown = insight(1).markdown + "\n\n~~~sh\nsample\n~~~\n\n[help](https://example.invalid) ![image](x)\n\n<div>unsafe</div>";
+  const encoded = new TextEncoder().encode(line(chunks(0, 1)) + line({ ...insight(1), markdown }) + line(endLog(1)));
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(stream(new ReadableStream({
+    start(controller) { for (const byte of encoded) controller.enqueue(Uint8Array.of(byte)); controller.close(); }
+  })));
+  vi.stubGlobal("fetch", fetcher);
+  render(view());
+  load();
+  await screen.findByRole("button", { name: /跟随输出|Follow output/ });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(logAction("read").textContent).toMatch(/MR/);
+  logAction("follow").focus();
+  fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(document.querySelector('[data-log-stream="complete"]')).toBeTruthy());
+  expect(fetcher.mock.calls[1]?.[0]).toBe("/api/platform/devops/v1/runs/" + runId + "/log-stream?afterSequence=0&lang=zh-CN");
+  const raw = document.querySelector('[data-log-sequence="1"][data-log-step="GO_TEST"]')!;
+  expect(raw.textContent).toContain("**纯文本** <b>trace 1</b>");
+  expect(raw.querySelector("strong,b")).toBeNull();
+  const note = document.querySelector('[data-log-insight="MATRIX"][data-through-sequence="1"]')!;
+  expect(note.querySelector("h4")?.textContent).toBe("核验 1");
+  expect(note.querySelector("li strong")?.textContent).toBe("步骤");
+  expect(note.querySelector("li code")?.textContent).toBe("GO_TEST");
+  expect(note.querySelector("pre code")?.textContent).toBe("sample");
+  expect(note.querySelector("a,img,script,iframe,button")).toBeNull();
+  expect(note.textContent).not.toContain("unsafe");
+  fireEvent.click(logAction("close"));
+  expect(document.querySelector("[data-log-insight]")).toBeNull();
+  expect(document.activeElement).toBe(logAction("follow"));
+});
+
+it("retains only confirmed pairs on interruption, preserves gaps and restarts at the exact cursor", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 2, true), insight(2), chunks(2, 3)))
+    .mockResolvedValueOnce(output(chunks(2, 3), insight(3), endLog(3, "CONTINUE")))
+    .mockResolvedValueOnce(output(chunks(3, 4), insight(4), endLog(4)));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText(/部分日志已过期或缺失/);
+  expect(document.querySelector('[data-log-sequence="3"]')).toBeNull();
+  fireEvent.click(logAction("resume"));
+  await screen.findByText("核验 4");
+  expect(screen.queryByText("核验 2")).toBeNull();
+  expect(document.querySelectorAll("[data-log-sequence]")).toHaveLength(3);
+  expect(fetcher.mock.calls[2]?.[0]).toContain("afterSequence=2&");
+  expect(fetcher.mock.calls[3]?.[0]).toContain("afterSequence=3&");
+  expect(screen.getByText(/部分日志已过期或缺失/)).toBeTruthy();
+});
+
+it.each([401, 403, 404, "DENIED"])("clears the output and snapshot after access loss %s", async failure => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1, "UNAVAILABLE")))
+    .mockResolvedValueOnce(typeof failure === "number" ? new Response(null, { status: failure }) :
+      output(chunks(1, 2), insight(2), endLog(2, failure)));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText("核验 1");
+  fireEvent.click(logAction("resume"));
+  await waitFor(() => expect(document.querySelector("[data-log-insight]")).toBeNull());
+  expect(document.querySelector("[data-log-sequence]")).toBeNull();
+  expect(logAction("resume")).toBeNull();
+  expect(expire).toHaveBeenCalledTimes(failure === 401 ? 1 : 0);
+});
+
+it("cancels a pending stream on pause or identity change and never invents a line for an empty page", async () => {
+  const cancel = vi.fn();
+  const pending = () => stream(new ReadableStream({
+    start(ctrl) { ctrl.enqueue(new TextEncoder().encode(line(chunks(0, 0)) + line(insight(0)))); }, cancel
+  }));
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(pending()).mockResolvedValueOnce(pending());
+  vi.stubGlobal("fetch", fetcher);
+  const page = render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText("核验 0");
+  expect(document.querySelector("[data-log-sequence]")).toBeNull();
+  fireEvent.click(logAction("pause"));
+  expect(cancel).toHaveBeenCalledTimes(1);
+  fireEvent.click(logAction("resume"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  page.rerender(view("other"));
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(document.querySelector("[data-log-insight]")).toBeNull();
+});
+
+it.each([
+  line(chunks(0, 2)) + line(insight(2)),
+  line(chunks(0, 1)) + line(insight(2)),
+  line(chunks(0, 1)) + line({ ...insight(1), source: "runner" }),
+  line(chunks(0, 1)) + line({ ...insight(1), runId: "unrelated" }),
+  line(chunks(0, 1)) + line({ ...insight(1), format: "HTML" }),
+  line(chunks(0, 1)) + line({ ...insight(1), markdown: "重".repeat(2731) }),
+  line(chunks(0, 1)) + JSON.stringify(insight(1)),
+  "x".repeat(1740801)
+])("discards unpaired, out-of-scope or invalid frames %#", async bytes => {
+  const receive = vi.fn();
+  const fetcher = vi.fn().mockResolvedValueOnce(stream(bytes));
+  vi.stubGlobal("fetch", fetcher);
+  const client = deliveryClient("tenant", "mxb1.s." + "1".repeat(64), { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  await expect(client.log.follow(runId, 0, "en", new AbortController().signal, receive)).rejects.toThrow();
+  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/devops/v1/runs/" + runId + "/log-stream?afterSequence=0&lang=en");
+  expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ cache: "no-store", credentials: "same-origin",
+    headers: { "Matrix-Browser-Transport": "cookie", Accept: "application/x-ndjson" } });
+  expect(receive).not.toHaveBeenCalled();
+});
+
+it("stops while hidden and resumes from the confirmed cursor only when still following", async () => {
+  const changed = () => document.dispatchEvent(new Event("visibilitychange"));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 0), insight(0), endLog(0, "CONTINUE")))
+    .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1)));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    render(view()); load(); fireEvent.click(await screen.findByRole("button", { name: /跟随输出|Follow output/ }));
+    await screen.findByText("核验 0");
+    hidden.mockReturnValue(true);
+    act(() => { changed(); });
+    await screen.findByText("页面不可见，已暂停");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    hidden.mockReturnValue(false);
+    act(() => { changed(); });
+    await screen.findByText("核验 1");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls[2]?.[0]).toContain("afterSequence=0&");
+  } finally {
+    hidden.mockRestore();
+  }
 });
 
 const buildResult = {
@@ -2893,6 +3042,352 @@ const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="ten
   git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
 const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
 
+const visibleProjects = () => page([{ id: "sales", name: "Sales" }, { id: "tools", name: "Tools" }]);
+const orders = () => page([{ id: "orders", projectId: "sales", name: "Orders" }]);
+const projectAction = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]')!;
+function delayedDirectory() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(finish => { resolve = finish; });
+  return { promise, resolve };
+}
+
+const defaultPolicy = {
+  scope: { tenantId: "tenant" }, projectId: "sales", version: 0, source: "PLATFORM",
+  digest: "sha256:" + "0".repeat(64), limits: { maxRequirements: 20, maxWindowMinutes: 1440 },
+  platformLimits: { maxRequirements: 20, maxWindowMinutes: 1440 }
+};
+const activePolicy = {
+  ...defaultPolicy, version: 1, source: "PROJECT", digest: "sha256:" + "a".repeat(64),
+  limits: { maxRequirements: 4, maxWindowMinutes: 90 }, reason: "Reduce the review window",
+  activatedAt: "2027-01-26T10:25:03.321Z"
+};
+const restoredPolicy = {
+  ...activePolicy, version: 2, digest: "sha256:" + "b".repeat(64), restoredFrom: 0,
+  limits: defaultPolicy.limits, reason: "Restore the platform limits"
+};
+const policyPath = installedRoutes.devops + "projects/sales/plan-policy";
+const policyField = (name: string) => document.querySelector<HTMLInputElement>('dialog input[name="policy-' + name + '"]')!;
+const policyAction = (name: string) => document.querySelector<HTMLButtonElement>('dialog [data-policy-action="' + name + '"]')!;
+const policyConfirm = () => document.querySelector<HTMLButtonElement>("dialog [data-policy-confirm]")!;
+const changePolicy = (name: string, value: string) => fireEvent.change(policyField(name), { target: { value } });
+const policyReady = (version: number) => waitFor(() => expect(document.querySelector("dialog [data-policy-version]")?.getAttribute("data-policy-version")).toBe(String(version)));
+async function policyWorkspace(responses: (Response | Promise<Response>)[], closed = false) {
+  const http = vi.fn().mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([]));
+  for (const response of responses) http.mockResolvedValueOnce(response);
+  vi.stubGlobal("fetch", http);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" git={false} zot={false}
+    hosting={false} canProvision={false} salesClosed={closed} version="1.0" /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Sales/ });
+  expect(http).toHaveBeenCalledTimes(3);
+  projectAction("plan-policy").focus();
+  fireEvent.click(projectAction("plan-policy"));
+  await waitFor(() => expect(http).toHaveBeenCalledTimes(4));
+  expect(http.mock.calls[3]![0]).toBe(policyPath);
+  return http;
+}
+
+it("reads plan policy on demand without Git, confirms changed limits, then restores v0 by version and verifies both reads", async () => {
+  const http = await policyWorkspace([defaultPolicy, activePolicy, activePolicy, defaultPolicy, restoredPolicy, restoredPolicy]
+    .map(item => Response.json(item)));
+  await policyReady(0);
+  expect(document.querySelector('dialog [data-policy-source="PLATFORM"]')).toBeTruthy();
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  expect(policyAction("HISTORY")).toBeNull();
+  for (const invalid of ["0", "-1", "21", "2e1", "1.2"]) {
+    changePolicy("max-requirements", invalid);
+    expect(policyAction("ACTIVATE").disabled).toBe(true);
+  }
+  changePolicy("max-requirements", "4");
+  changePolicy("window-minutes", "1441");
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  changePolicy("window-minutes", "90");
+  fireEvent.click(policyAction("ACTIVATE"));
+  expect(screen.getByRole("dialog").textContent).toContain("1440 → 90");
+  expect(document.activeElement).toBe(policyField("reason"));
+  expect(policyConfirm().disabled).toBe(true);
+  for (const text of [" reason", "reason ", "a\tb", "𠮷".repeat(241)]) {
+    changePolicy("reason", text);
+    expect(policyConfirm().disabled).toBe(true);
+  }
+  changePolicy("reason", activePolicy.reason);
+  expect(http).toHaveBeenCalledTimes(4);
+  fireEvent.click(policyConfirm());
+  await policyReady(1);
+  expect(JSON.parse(http.mock.calls[4]![1].body)).toEqual({
+    action: "ACTIVATE", expectedVersion: 0, expectedDigest: defaultPolicy.digest, reason: activePolicy.reason, limits: activePolicy.limits
+  });
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  for (const invalid of ["1", "2", "-1"]) {
+    changePolicy("history-version", invalid);
+    expect(policyAction("HISTORY").disabled).toBe(true);
+  }
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await policyReady(0);
+  expect(policyField("window-minutes")).toBeNull();
+  expect(policyAction("CURRENT")).toBeTruthy();
+  fireEvent.click(policyAction("RESTORE"));
+  changePolicy("reason", restoredPolicy.reason);
+  fireEvent.click(policyConfirm());
+  await policyReady(2);
+  expect(screen.getByText(/恢复自 v0|Restored from v0/)).toBeTruthy();
+  expect(JSON.parse(http.mock.calls[7]![1].body)).toEqual({
+    action: "RESTORE", expectedVersion: 1, expectedDigest: activePolicy.digest, reason: restoredPolicy.reason, restoreVersion: 0
+  });
+  expect(http.mock.calls.slice(3).map(([url, init]) => [url, init.method])).toEqual([
+    [policyPath, "GET"], [policyPath, "POST"], [policyPath, "GET"], [policyPath + "?version=0", "GET"],
+    [policyPath, "POST"], [policyPath, "GET"]
+  ]);
+  const keys = http.mock.calls.slice(3).map(([, init]) => init.headers["Idempotency-Key"]).filter(Boolean);
+  expect(keys).toHaveLength(2);
+  expect(new Set(keys).size).toBe(2);
+  for (const [, init] of http.mock.calls.slice(3)) expect(init.headers.Authorization).toBe("Bearer browser");
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(document.activeElement).toBe(projectAction("plan-policy"));
+});
+
+function confirmPlanPolicy() {
+  changePolicy("max-requirements", "4");
+  changePolicy("window-minutes", "90");
+  fireEvent.click(policyAction("ACTIVATE"));
+  changePolicy("reason", activePolicy.reason);
+  fireEvent.click(policyConfirm());
+}
+
+it("re-reads a conflicting plan policy even when only the digest changed and requires a new confirmation", async () => {
+  const fresh = { ...defaultPolicy, digest: "sha256:" + "f".repeat(64) };
+  const http = await policyWorkspace([Response.json(defaultPolicy), Response.json({}, { status: 409 }),
+    Response.json(fresh), Response.json(activePolicy), Response.json(activePolicy)]);
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/策略已变更|The policy changed/);
+  expect(policyConfirm()).toBeNull();
+  expect(policyAction("ACTIVATE").disabled).toBe(true);
+  expect(http).toHaveBeenCalledTimes(6);
+  confirmPlanPolicy();
+  await policyReady(1);
+  expect(JSON.parse(http.mock.calls[6]![1].body).expectedDigest).toBe(fresh.digest);
+  expect(http.mock.calls[6]![1].headers["Idempotency-Key"]).not.toBe(http.mock.calls[4]![1].headers["Idempotency-Key"]);
+});
+
+it("does not restore equal plan policy limits", async () => {
+  await policyWorkspace([Response.json(restoredPolicy), Response.json(defaultPolicy), Response.json(restoredPolicy)]);
+  await policyReady(2);
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await policyReady(0);
+  expect(policyAction("RESTORE").disabled).toBe(true);
+  fireEvent.click(policyAction("CURRENT"));
+  await policyReady(2);
+});
+
+it("is read-only for current and past plan policy limits while sales are closed", async () => {
+  const http = await policyWorkspace([Response.json(activePolicy), Response.json(defaultPolicy)], true);
+  await policyReady(1);
+  expect(policyAction("ACTIVATE")).toBeNull();
+  expect(policyField("window-minutes")).toBeNull();
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await policyReady(0);
+  expect(policyAction("RESTORE")).toBeNull();
+  expect(http.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "GET", "GET", "GET", "GET"]);
+});
+
+it("returns focus on cancel and drops late plan policy history when the dialog closes", async () => {
+  const slow = delayedDirectory();
+  const http = await policyWorkspace([Response.json(activePolicy), slow.promise, Response.json({ ...defaultPolicy, projectId: "tools" })]);
+  await policyReady(1);
+  changePolicy("max-requirements", "7");
+  fireEvent.click(policyAction("ACTIVATE"));
+  changePolicy("reason", "Only a draft");
+  const cancel = () => fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  cancel();
+  expect(document.activeElement).toBe(policyAction("ACTIVATE"));
+  expect(policyField("max-requirements").value).toBe("7");
+  expect(http).toHaveBeenCalledTimes(4);
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await waitFor(() => expect(http).toHaveBeenCalledTimes(5));
+  expect(screen.queryByText(activePolicy.reason)).toBeNull();
+  cancel();
+  expect(http.mock.calls[4]![1].signal.aborted).toBe(true);
+  fireEvent.change(document.querySelector('select[name="project"]')!, { target: { value: "tools" } });
+  fireEvent.click(projectAction("plan-policy"));
+  await policyReady(0);
+  expect(http.mock.calls[5]![0]).toBe(installedRoutes.devops + "projects/tools/plan-policy");
+  await act(async () => slow.resolve(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(policyField("max-requirements").value).toBe("20");
+  expect(screen.getByRole("dialog").textContent).not.toContain("sales");
+});
+
+it.each([401, 403, 404])("clears plan policy evidence on history access failure %s", async code => {
+  await policyWorkspace([Response.json(activePolicy), Response.json({}, { status: code })]);
+  await policyReady(1);
+  expect(screen.getByText(activePolicy.reason)).toBeTruthy();
+  changePolicy("history-version", "0");
+  fireEvent.click(policyAction("HISTORY"));
+  await waitFor(() => expect(code === 401 ? expire.mock.calls.length : document.querySelector("dialog [role=alert]")).toBeTruthy());
+  expect(document.querySelector("[data-policy-version]")).toBeNull();
+  expect(screen.queryByText(activePolicy.reason)).toBeNull();
+  expect(policyAction("ACTIVATE")).toBeNull();
+  expect(policyAction("RESTORE")).toBeNull();
+  if (code === 401) {
+    expect(expire).toHaveBeenCalledWith("browser");
+    expect(projectAction("requirements")).toBeNull();
+  }
+});
+
+it("rejects unrelated or malformed plan policy evidence and a mismatched write readback", async () => {
+  const invalid = [{ ...activePolicy, scope: { tenantId: "other" } }, { ...activePolicy, projectId: "tools" },
+    { ...activePolicy, limits: { ...activePolicy.limits, maxWindowMinutes: 1441 } },
+    { ...activePolicy, platformLimits: activePolicy.limits }, { ...activePolicy, restoredFrom: 0 },
+    { ...defaultPolicy, reason: "stale" }, { ...activePolicy, activatedAt: "2027-02-29T01:00:00Z" },
+    { ...activePolicy, digest: "sha256:deadbeef" }];
+  const http = await policyWorkspace([...invalid, defaultPolicy, activePolicy, { ...activePolicy, digest: defaultPolicy.digest }]
+    .map(row => Response.json(row)));
+  for (let index = 0; index < invalid.length; index++) {
+    await waitFor(() => expect(document.querySelector("dialog [role=alert]")).toBeTruthy());
+    expect(document.querySelector("[data-policy-version]")).toBeNull();
+    fireEvent.click(policyAction("REFRESH"));
+  }
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/已收到保存回执|Save acknowledged/);
+  expect(document.querySelector("[data-policy-version]")).toBeNull();
+  expect(http.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("requires manual refresh on lost plan policy receipt, reuses the intent key and clears controls on write denial", async () => {
+  const http = await policyWorkspace([Response.json(defaultPolicy), Response.json({}, { status: 503 }),
+    Response.json(defaultPolicy), Response.json({}, { status: 403 })]);
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/提交结果未知|The result is unknown/);
+  expect(http).toHaveBeenCalledTimes(5);
+  fireEvent.click(policyAction("REFRESH"));
+  await policyReady(0);
+  confirmPlanPolicy();
+  await screen.findByText(/当前身份无权执行此操作|You lack permission/);
+  expect(http.mock.calls[6]![1].headers["Idempotency-Key"]).toBe(http.mock.calls[4]![1].headers["Idempotency-Key"]);
+  expect(policyConfirm()).toBeNull();
+  expect(document.querySelector("[data-policy-version]")).toBeNull();
+});
+
+it("keeps a focused plan draft while both optional reads settle, then retries only the denied connection", async () => {
+  const git = delayedDirectory(), pipelines = delayedDirectory();
+  let reads = 0;
+  const f = vi.fn(async (url: string) => {
+    if (url.endsWith("/projects")) return visibleProjects();
+    if (url.endsWith("/source-connections")) return reads++ ? page([{ id: "source", name: "Source" }]) : git.promise;
+    if (url.endsWith("/pipelines")) return pipelines.promise;
+    if (url.endsWith("/projects/sales/requirements")) return page([], { projectId: "sales" });
+    throw new Error(url);
+  });
+  vi.stubGlobal("fetch", f);
+  render(product());
+  await screen.findByRole("option", { name: /Sales/ });
+  expect(projectAction("requirements").disabled).toBe(false);
+  expect(projectAction("project-review").disabled).toBe(false);
+  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("software-releases").disabled).toBe(true);
+  fireEvent.click(projectAction("requirements"));
+  await waitFor(() => expect(f.mock.calls.some(([url]) => url.endsWith("/projects/sales/requirements"))).toBe(true));
+  await waitFor(() => expect(projectAction("new-requirement")).toBeTruthy());
+  fireEvent.click(projectAction("new-requirement"));
+  const input = document.querySelector<HTMLInputElement>('input[name="title"]')!;
+  input.focus();
+  fireEvent.change(input, { target: { value: "Plan without Git" } });
+  await act(async () => pipelines.resolve(orders()));
+  await act(async () => git.resolve(Response.json({}, { status: 403 })));
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Plan without Git");
+  fireEvent.click(projectAction("cancel-edit"));
+  fireEvent.click(projectAction("back"));
+  expect(document.activeElement).toBe(projectAction("requirements"));
+  expect(projectAction("software-releases").disabled).toBe(false);
+  expect(screen.getByRole("button", { name: /创建流水线|Create pipeline/ })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("option", { name: /Orders/ })).toBeTruthy();
+  const retry = document.querySelector('[data-retry-directory="source-connections"]')!;
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByRole("button", { name: /创建流水线|Create pipeline/ })).toHaveProperty("disabled", false));
+  expect(f.mock.calls.filter(([url]) => !url.endsWith("/requirements")).map(([url]) =>
+    url.substring(installedRoutes.devops.length))).toEqual(["projects", "source-connections", "pipelines", "source-connections"]);
+});
+
+it("times out only the pending directory and rejects a late result after a targeted retry", async () => {
+  const delayed = delayedDirectory();
+  const f = vi.fn().mockResolvedValueOnce(visibleProjects())
+    .mockResolvedValueOnce(page([{ id: "source", name: "Source" }])).mockReturnValueOnce(delayed.promise)
+    .mockResolvedValueOnce(orders());
+  vi.stubGlobal("fetch", f);
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(product()); });
+    const select = document.querySelector<HTMLSelectElement>('select[name="project"]')!;
+    expect(select.disabled).toBe(false);
+    expect(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ })).toHaveProperty("disabled", false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30001); });
+    expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+    expect(projectAction("requirements").disabled).toBe(false);
+    expect(projectAction("compose").disabled).toBe(true);
+    await act(async () => { fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!); });
+    expect(select.isConnected).toBe(true);
+    expect(screen.getByRole("option", { name: /Orders/ })).toBeTruthy();
+    await act(async () => delayed.resolve(Response.json({}, { status: 401 })));
+    expect(expire).not.toHaveBeenCalled();
+    expect(projectAction("compose").disabled).toBe(false);
+    expect(f.mock.calls.map(([url]) => url.substring(installedRoutes.devops.length))).toEqual([
+      "projects", "source-connections", "pipelines", "pipelines"
+    ]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("drops a partially loaded workspace and aborts its sibling on optional authentication failure", async () => {
+  const a = delayedDirectory(), b = delayedDirectory();
+  const f = vi.fn().mockResolvedValueOnce(visibleProjects()).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+  vi.stubGlobal("fetch", f);
+  render(product());
+  await screen.findByRole("option", { name: /Sales/ });
+  await act(async () => a.resolve(Response.json({}, { status: 401 })));
+  expect(expire).toHaveBeenCalledExactlyOnceWith("browser");
+  expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+  expect(projectAction("requirements")).toBeNull();
+  await act(async () => b.resolve(orders()));
+  expect(screen.queryByText(/Sales|Orders/)).toBeNull();
+});
+
+it("discards abandoned reads across project changes, manual refresh, account change and unmount", async () => {
+  const held = Array.from({ length: 4 }, delayedDirectory);
+  const f = vi.fn();
+  for (const [n, pending] of held.entries()) {
+    if (n !== 1) f.mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(page([]));
+    f.mockReturnValueOnce(pending.promise);
+  }
+  vi.stubGlobal("fetch", f);
+  const view = (subjectId: string) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
+    sessionId="session" subjectId={subjectId} git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>;
+  const ui = render(view("one"));
+  await screen.findByRole("option", { name: /Sales/ });
+  await waitFor(() => expect(document.querySelector('[data-directory="source-connections"][data-state="ready"]')).toBeTruthy());
+  fireEvent.change(document.querySelector('select[name="project"]')!, { target: { value: "tools" } });
+  await act(async () => held[0]!.resolve(page([{ id: "old", name: "Old", projectId: "tools" }])));
+  expect(screen.queryByRole("option", { name: /Old/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
+  await screen.findByRole("option", { name: /Tools/ });
+  await act(async () => held[1]!.resolve(Response.json({}, { status: 401 })));
+  expect(document.querySelector('select[name="project"]')).toHaveProperty("value", "tools");
+  ui.rerender(view("two"));
+  await screen.findByRole("option", { name: /Sales/ });
+  await act(async () => held[2]!.resolve(orders()));
+  expect(document.querySelector('select[name="project"]')).toHaveProperty("value", "sales");
+  expect(screen.queryByRole("option", { name: /Orders/ })).toBeNull();
+  ui.unmount();
+  await act(async () => held[3]!.resolve(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(f.mock.calls.filter(([url]) => url.endsWith("/pipelines")).map(([, init]) => init.signal.aborted)).toEqual([true, true, true, true]);
+});
+
 it("restores only pipeline labels for the last project, then replaces or drops them after a fresh read", async () => {
   const owner = {};
   const visit = (active: boolean) => <LocaleProvider><TableHistoryProvider scope={owner}>
@@ -2965,6 +3460,146 @@ it("opens a tenant from the signed product workspace and continues in the create
   expect(document.querySelector('input[name="pipeline"]')).toBeNull();
 });
 
+const byIdField = () => document.querySelector<HTMLInputElement>('input[name="project-id"]')!;
+const projectRecord = (id = "sales", name = "sales-service") => ({
+  apiVersion: "devops.matrix.xiak.com/v1", kind: "DevOpsProject",
+  metadata: { id, name, scope: { tenantId: "tenant" }, resourceVersion: 2,
+    createdAt: "2027-01-26T01:02:03Z", updatedAt: "2027-01-26T02:03:04Z" }
+});
+const refused = (status = 403) => Response.json({ code: status === 404 ? "NOT_FOUND" : "FORBIDDEN" }, { status });
+function enterProject(id: string) {
+  fireEvent.change(byIdField(), { target: { value: id } });
+  fireEvent.click(projectAction("open-project-by-id"));
+}
+async function openByIdPrompt(replies: (Response | Promise<Response>)[], closed = false) {
+  const http = vi.fn().mockResolvedValueOnce(refused());
+  for (const reply of replies) http.mockResolvedValueOnce(reply);
+  vi.stubGlobal("fetch", http);
+  render(product(closed));
+  await waitFor(() => expect(byIdField()).toBeTruthy());
+  expect(projectAction("open-project-by-id").disabled).toBe(true);
+  expect(document.querySelector('input[name="project-name"]')).toBeNull();
+  return http;
+}
+
+it("opens only the exact project by ID, keeping requirements and policy accessible when neither directory is granted", async () => {
+  const f = await openByIdPrompt([Response.json(projectRecord()), refused(), refused(),
+    page([], { projectId: "sales" }), Response.json(defaultPolicy)]);
+  for (const value of ["..", "a/../../sales", "sales?all", "sales ", "x".repeat(129)]) {
+    fireEvent.change(byIdField(), { target: { value } });
+    expect(projectAction("open-project-by-id").disabled).toBe(true);
+  }
+  expect(f).toHaveBeenCalledTimes(1);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  expect(f).toHaveBeenCalledTimes(2);
+  expect(f.mock.calls[1]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
+  expect(f.mock.calls[1]![1].body).toBeUndefined();
+  expect(document.activeElement).toBe(document.querySelector("select[name=project]"));
+  expect(screen.queryByRole("button", { name: /新建项目|New project/ })).toBeNull();
+  for (const directory of ["source-connections", "pipelines"]) {
+    fireEvent.click(document.querySelector('[data-retry-directory="' + directory + '"]')!);
+    await waitFor(() => expect(document.querySelector('[data-directory="' + directory + '"][data-state=denied]')).toBeTruthy());
+  }
+  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("software-releases").disabled).toBe(true);
+  fireEvent.click(projectAction("requirements"));
+  await waitFor(() => expect(projectAction("new-requirement")).toBeTruthy());
+  fireEvent.click(projectAction("back"));
+  fireEvent.click(projectAction("plan-policy"));
+  await policyReady(0);
+  expect(f.mock.calls.map(([url]) => url.slice(installedRoutes.devops.length))).toEqual([
+    "projects", "projects/sales", "source-connections", "pipelines", "projects/sales/requirements", "projects/sales/plan-policy"
+  ]);
+  expect(f.mock.calls.every(([, init]) => (init.method ?? "GET") === "GET")).toBe(true);
+});
+
+it("treats 403 and 404 identically and never creates a missing project on exact read or recheck", async () => {
+  const f = await openByIdPrompt([refused(404), Response.json(projectRecord()), refused()]);
+  enterProject("sales");
+  const message = (await screen.findByText(/无法打开此项目|Unable to open this project/)).textContent!;
+  expect(byIdField().value).toBe("");
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  fireEvent.click(projectAction("recheck-project"));
+  expect(screen.queryByText(/sales-service/)).toBeNull();
+  await screen.findByText(message);
+  expect(byIdField().value).toBe("");
+  expect(projectAction("requirements")).toBeNull();
+  expect(projectAction("plan-policy")).toBeNull();
+  expect(f.mock.calls.slice(1).map(([url, init]) => [url, init.method])).toEqual(
+    Array(3).fill([installedRoutes.devops + "projects/sales", "GET"]));
+});
+
+it("rejects inconsistent exact project identity, tenant, kind, name or version before exposing project tools", async () => {
+  const record = projectRecord();
+  const invalid = [{ ...record, kind: "Pipeline" }, { ...record, apiVersion: "devops.matrix.xiak.com/v2" },
+    ...[{ id: "tools" }, { scope: { tenantId: "other" } }, { name: "Not DNS!" }, { name: "" },
+      { resourceVersion: 0 }, { resourceVersion: Number.MAX_SAFE_INTEGER + 1 }].map(fields =>
+      ({ ...record, metadata: { ...record.metadata, ...fields } }))];
+  const f = await openByIdPrompt(invalid.map(item => Response.json(item)));
+  for (let index = 0; index < invalid.length; index++) {
+    enterProject("sales");
+    await waitFor(() => expect(document.querySelector('[data-project-lookup="unavailable"]')).toBeTruthy());
+    expect(screen.queryByText(/sales-service/)).toBeNull();
+    expect(projectAction("requirements")).toBeNull();
+    expect(byIdField().value).toBe("");
+  }
+  expect(f).toHaveBeenCalledTimes(invalid.length + 1);
+});
+
+it("aborts prior directory and project reads when switching ID, leaving and reopening during closed sales", async () => {
+  const pipelines = delayedDirectory(), delayed = delayedDirectory();
+  const key = "A:b.c_d-4";
+  const f = await openByIdPrompt([Response.json(projectRecord()), pipelines.promise,
+    Response.json(projectRecord(key, "checkout")), delayed.promise, refused(401)], true);
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  fireEvent.click(document.querySelector("[data-retry-directory=pipelines]")!);
+  fireEvent.click(projectAction("switch-project-id"));
+  expect(document.activeElement).toBe(byIdField());
+  enterProject(key);
+  await screen.findByRole("option", { name: "checkout · " + key });
+  expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/" + key);
+  await act(async () => pipelines.resolve(orders()));
+  expect(screen.queryByText(/sales-service|Orders/)).toBeNull();
+  expect(projectAction("compose").disabled).toBe(true);
+  fireEvent.click(projectAction("recheck-project"));
+  expect(projectAction("requirements")).toBeNull();
+  fireEvent.click(projectAction("leave-project"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  await act(async () => delayed.resolve(Response.json(projectRecord(key, "checkout"))));
+  expect(screen.queryByText(/checkout/)).toBeNull();
+  expect(byIdField().value).toBe("");
+  enterProject(key);
+  await waitFor(() => expect(expire).toHaveBeenCalledExactlyOnceWith("browser"));
+  expect(byIdField()).toBeNull();
+  expect(projectAction("requirements")).toBeNull();
+});
+
+it("supports an exact project read through the combined prefix and clears the scoped choice across accounts", async () => {
+  const f = vi.fn().mockResolvedValueOnce(refused()).mockResolvedValueOnce(Response.json(projectRecord()))
+    .mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused(503));
+  vi.stubGlobal("fetch", f);
+  const show = (tenant: string) => <LocaleProvider><DevOpsWorkspace tenant={tenant} credential="browser"
+    routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }} sessionId="session" git={false}
+    zot={false} hosting={false} canProvision={false} salesClosed={false} version="1.0" /></LocaleProvider>;
+  const ui = render(show("tenant"));
+  await waitFor(() => expect(byIdField()).toBeTruthy());
+  enterProject("sales");
+  await screen.findByRole("option", { name: "sales-service · sales" });
+  expect(f.mock.calls[1]![0]).toBe("/api/devops/v1/projects/sales");
+  ui.rerender(show("another"));
+  await waitFor(() => expect(byIdField()?.value).toBe(""));
+  expect(screen.queryByText(/sales-service/)).toBeNull();
+  expect(projectAction("plan-policy")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
+  await waitFor(() => expect(document.querySelector("[data-project-directory=unavailable]")).toBeTruthy());
+  expect(byIdField()).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
 it("rejects directory pages crossing tenant boundaries and never treats denied discovery as an empty project", async () => {
   const f = vi.fn().mockResolvedValueOnce(page([{ id: "orders", name: "Orders" }], { nextAfter: "orders" }))
     .mockResolvedValueOnce(page([], { scope: { tenantId: "other" } }))
@@ -2975,7 +3610,9 @@ it("rejects directory pages crossing tenant boundaries and never treats denied d
   expect(f.mock.calls[1]?.[0]).toBe("/api/platform/devops/v1/projects?after=orders");
   fireEvent.click(screen.getByRole("button", { name: /刷新资源|Reload resources/ }));
   await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
-  expect(screen.queryByRole("textbox")).toBeNull();
+  await waitFor(() => expect(byIdField()).toBeTruthy());
+  expect(document.querySelector('[name="project-name"]')).toBeNull();
+  expect(screen.queryByRole("button", { name: /开通并创建项目|Enable and create project/ })).toBeNull();
   expect(screen.queryByText("Orders")).toBeNull();
 });
 
@@ -3102,6 +3739,121 @@ const changePath = "projects/sales/changes/" + runId;
 const supplyPath = changePath + "/supply-chain?pipelineId=orders";
 const sbomPath = changePath + "/sbom?pipelineId=orders";
 const chainButton = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]');
+
+const timingPath = changePath + "/timing?pipelineId=orders";
+const finished = "2026-12-20T01:02:05.000001Z";
+const timed = { ...archive, flow: { ...archive.flow, completedAt: finished } };
+const verify = { stage: "VERIFY", attempt: 1, startedAt: "2026-12-20T01:02:04Z", completedAt: "2026-12-20T01:02:04.850Z",
+  elapsedUs: 850000, reclaimed: false };
+const timing = {
+  scope: archive.scope, projectId: "sales", pipelineId: "orders", inputDigest: digest, runId, checkState: "SUCCEEDED",
+  startedAt: observedAt, completedAt: finished, elapsedUs: 2000001, firstClaimUs: 100000, taskUs: 1750000, gapUs: 150001,
+  coverage: "COMPLETE", tasks: [
+    { stage: "FETCH", attempt: 1, startedAt: "2026-12-20T01:02:03.1Z", completedAt: verify.startedAt, elapsedUs: 900000, reclaimed: false },
+    verify, { stage: "REPORT", attempt: 1, startedAt: finished, completedAt: finished, elapsedUs: 0, reclaimed: false }
+  ]
+};
+const noTasks = { ...timing, coverage: "MISSING", tasks: [], firstClaimUs: undefined, taskUs: undefined, gapUs: undefined };
+
+it("only reads MR timing on demand, preserving exact microseconds and changing coverage without reusing totals", async () => {
+  let value: unknown = timing;
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(timed) : path === timingPath ? Response.json(value) : missing());
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  const panel = (coverage: string) => document.querySelector('[data-change-timing="ready"][data-coverage="' + coverage + '"]');
+  await waitFor(() => expect(panel("COMPLETE")).toBeTruthy());
+  const count = () => reads.mock.calls.filter(([url]) => url.endsWith(timingPath)).length;
+  expect(count()).toBe(1);
+  expect(panel("COMPLETE")!.textContent).toContain("2.000001 s");
+  expect(panel("COMPLETE")!.textContent).toContain("150.001 ms");
+  expect(document.querySelector('[data-timing-stage=REPORT][data-attempt="1"]')?.textContent).toContain("0 µs");
+  value = { ...noTasks, coverage: "PARTIAL", tasks: [{ ...verify, reclaimed: true }] };
+  fireEvent.click(chainButton("refresh-timing")!);
+  expect(panel("COMPLETE")).toBeNull();
+  await waitFor(() => expect(panel("PARTIAL")).toBeTruthy());
+  expect(panel("PARTIAL")!.textContent).toMatch(/已接管|Reclaimed/);
+  expect(panel("PARTIAL")!.textContent).not.toContain("150.001 ms");
+  value = noTasks;
+  fireEvent.click(chainButton("refresh-timing")!);
+  await waitFor(() => expect(panel("MISSING")).toBeTruthy());
+  expect(document.querySelector("[data-timing-stage]")).toBeNull();
+  expect(panel("MISSING")!.textContent).not.toContain("0 µs");
+  expect(count()).toBe(3);
+});
+
+it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries the selected detail explicitly", async status => {
+  let denied = false;
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === timingPath ? denied ? Response.json({}, { status }) : Response.json(timing) : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  const show = await screen.findByRole("button", { name: /检查耗时|Check timing/ });
+  expect(reads.mock.calls.some(([url]) => url.includes("/timing"))).toBe(false);
+  fireEvent.click(show);
+  await waitFor(() => expect(document.querySelector("[data-timing-stage]")).toBeTruthy());
+  denied = true;
+  fireEvent.click(chainButton("refresh-timing")!);
+  await screen.findByRole("alert");
+  expect(document.querySelector("[data-timing-stage]")).toBeNull();
+  if (status === 503) {
+    expect(selectedRun()).toBe(runId);
+    expect(chainButton("refresh-timing")).toBeTruthy();
+  } else {
+    expect(selectedRun()).toBeFalsy();
+    expect(chainButton("supply-chain")).toBeNull();
+    if (status === 409) {
+      fireEvent.click(chainButton("reload-change")!);
+      await waitFor(() => expect(selectedRun()).toBe(runId));
+    }
+  }
+  expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(2);
+});
+
+it("supports open checks with no artifact, never estimating a running task or fetching again on close", async () => {
+  const current = { ...archive, flow: { ...flow, checkState: "VERIFYING", completedAt: undefined, history: [],
+    stages: stages("RUNNING") }, delivery: undefined };
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "VERIFYING" }]) :
+    path === timingPath ? Response.json({ ...noTasks, coverage: "OPEN", completedAt: undefined, elapsedUs: undefined,
+      checkState: "VERIFYING", firstClaimUs: timing.firstClaimUs, tasks: [timing.tasks[0],
+        { ...verify, completedAt: undefined, elapsedUs: undefined }] }) : Response.json(current));
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(document.querySelector("[data-coverage=OPEN]")).toBeTruthy());
+  expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/未记录结束时间|End time missing/);
+  expect(chainButton("supply-chain")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /关闭检查耗时|Close check timing/ }));
+  expect(selectedRun()).toBe(runId);
+  expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
+});
+
+it("binds combined and installed timing reads to the exact check and validates task order and breakdown", async () => {
+  const combined = { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const;
+  const read = async (value: unknown) => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json(value));
+    vi.stubGlobal("fetch", fetcher);
+    const response = changeTiming(combined, "browser", timed as Parameters<typeof changeTiming>[2], new AbortController().signal);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(combined.devops + timingPath);
+    return response;
+  };
+  await expect(read(timing)).resolves.toEqual(timing);
+  for (const mismatch of [{ scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "returns" }, { runId: replayId },
+    { inputDigest: sourceDigest }, { checkState: "FAILED" }, { startedAt: "2026-12-20T01:02:03.000001Z" },
+    { completedAt: "2026-12-20T01:02:05.000002Z" }]) {
+    await expect(read({ ...timing, ...mismatch })).rejects.toMatchObject({ status: 409 });
+  }
+  for (const invalid of [{ gapUs: 150000 }, { firstClaimUs: 100001, gapUs: 150000 }, { elapsedUs: 2000000 },
+    { taskUs: 1750001, gapUs: 150000 }, { taskUs: undefined }, { firstClaimUs: -1 }, { coverage: "PARTIAL" },
+    { coverage: "OPEN" }, { tasks: [] }, { tasks: [...timing.tasks].reverse() }, { tasks: Array(301).fill(verify) },
+    ...[{ elapsedUs: 849999 }, { elapsedUs: undefined }, { attempt: 101 }, { stage: "UNKNOWN" },
+      { reclaimed: true }, { reclaimed: 0 }, { startedAt: "2026-12-20T01:02:04+00:00" }]
+      .map(fields => ({ tasks: [timing.tasks[0], { ...verify, ...fields }, timing.tasks[2]] }))]) {
+    await expect(read({ ...timing, ...invalid })).rejects.toThrow();
+  }
+});
+
 async function openChain(read: (path: string) => Response | Promise<Response>) {
   const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
     path === changePath + "?pipelineId=orders" ? Response.json(signedChange) : read(path));

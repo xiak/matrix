@@ -42,6 +42,22 @@ func TestFetcherPublishesAndAtomicallyCompletesExecuteClaim(t *testing.T) {
 	}
 }
 
+type otherFetcher struct{ *fakeFetcher }
+
+func (*otherFetcher) ID() devopsv1.ResourceID { return "source-adapter-fixture-v1" }
+
+func TestUnregisteredFetchDoesNotStageOrContactAnotherSource(t *testing.T) {
+	command := sourceCommand(t, runlifecycle.ClaimExecute)
+	repo := newFakeRepository(command)
+	store := &fakeArchiveStore{}
+	other := &otherFetcher{&fakeFetcher{}}
+	result, err := sourceService(t, repo, other, store).FetchOnce(context.Background())
+	if err != nil || result.Run.Status.Reason != devopsv1.PipelineRunReasonSourceUnavailable ||
+		other.calls != 0 || store.publishCalls != 0 || store.observeCalls != 0 || repo.completion.Receipt != nil {
+		t.Fatalf("unsupported adapter executed or published: %v %v", result.Run.Status.Reason, err)
+	}
+}
+
 func TestTakeoverObservesOnlyAndNeverContactsSource(t *testing.T) {
 	command := sourceCommand(t, runlifecycle.ClaimObserve)
 	receipt := testReceipt(command, []byte("already published"), ArchiveContent{
@@ -340,6 +356,8 @@ func (repository *fakeRepository) Readiness(context.Context) (devopsv1.Readiness
 	return repository.readiness, nil
 }
 
+func (*fakeFetcher) ID() devopsv1.ResourceID { return "source-adapter-gitea" }
+
 type fakeFetcher struct {
 	payload             []byte
 	err                 error
@@ -410,10 +428,10 @@ func sourceService(
 	store ArchiveStore,
 ) *Service {
 	t.Helper()
-	service, err := NewService(repository, fetcher, store, Config{
+	service, err := NewService(repository, store, Config{
 		WorkerID: "source-fetcher-one", LeaseDuration: LeaseDuration,
 		Deadline: AcquisitionDeadline,
-	})
+	}, fetcher)
 	if err != nil {
 		t.Fatal(err)
 	}

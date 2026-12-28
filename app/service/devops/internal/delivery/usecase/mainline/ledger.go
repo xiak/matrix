@@ -35,6 +35,8 @@ type Timeline struct {
 type Transaction interface {
 	IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error)
 	Requirement(context.Context, string, uint64, string) (RequirementRecord, error)
+	PlanPolicy(context.Context, devops.ResourceID, *uint64, string) (PlanPolicyRecord, error)
+	SavePlanPolicy(context.Context, PlanPolicyRecord) error
 	ReleaseRequirements(context.Context, devops.ResourceID, string) ([]domain.Requirement, error)
 	Requirements(context.Context, string, RequirementFilter, int) ([]domain.RequirementSummary, error)
 	SoftwareRelease(context.Context, devops.ResourceID, string, string) (SoftwareReleaseRecord, error)
@@ -42,6 +44,7 @@ type Transaction interface {
 	SaveSoftwareRelease(context.Context, SoftwareReleaseRecord) error
 	SaveRequirement(context.Context, RequirementRecord) error
 	ChangeRows(context.Context, ChangeFilter, devops.ResourceID, ProjectChange, int) ([]ProjectChange, error)
+	CheckWindows(context.Context, devops.ResourceID, devops.ResourceID) (devops.PipelineRun, []domain.CheckTaskWindow, error)
 	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)
 	HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error)
 	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)

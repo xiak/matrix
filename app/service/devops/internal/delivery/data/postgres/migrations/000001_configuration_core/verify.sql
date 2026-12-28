@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('requirement_revisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('requirement_revisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -154,6 +154,15 @@ BEGIN
             'matrix_devops_source_observer','matrix_devops_check_reporter']) r(name)
             WHERE has_table_privilege(r.name,'delivery.hosting_observations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
                OR has_any_column_privilege(r.name,'delivery.hosting_observations','SELECT,INSERT,UPDATE'))
+      OR EXISTS (SELECT FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_fetcher',
+            'matrix_devops_source_observer','matrix_devops_check_reporter']) r(name)
+            WHERE has_table_privilege(r.name,'delivery.plan_policy_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+               OR has_any_column_privilege(r.name,'delivery.plan_policy_revisions','SELECT,INSERT,UPDATE'))
+      OR NOT has_table_privilege('matrix_devops_api','delivery.plan_policy_revisions','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.plan_policy_revisions','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.plan_policy_revisions','UPDATE,DELETE,TRUNCATE')
+      OR has_any_column_privilege('matrix_devops_api','delivery.plan_policy_revisions','UPDATE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.plan_policy_revisions'::regclass AND tgname='plan_policy_revision' AND tgenabled='O')
       OR has_table_privilege('matrix_devops_worker','delivery.requirement_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','SELECT')
       OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','INSERT')
@@ -527,6 +536,8 @@ BEGIN
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, requested_lease_seconds integer'),
             ('append_build_logs',
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, submitted_batch jsonb'),
+            ('read_check_windows',
+             'requested_project_id text, requested_pipeline_id text, requested_run_id text'),
             ('read_pipeline_run_logs',
              'requested_run_id text, requested_after_sequence bigint, submitted_operation jsonb, submitted_audit_event jsonb'),
             ('complete_build_task',
@@ -575,6 +586,15 @@ BEGIN
      );
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'delivery protected functions are missing or unsafe: %', missing;
+    END IF;
+
+    IF NOT has_function_privilege('matrix_devops_api', 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
+       OR EXISTS (
+           SELECT 1 FROM unnest(ARRAY['matrix_devops_worker', 'matrix_devops_source_fetcher',
+                    'matrix_devops_source_observer', 'matrix_devops_check_reporter']) AS runtime(role_name)
+            WHERE has_function_privilege(runtime.role_name, 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
+       ) THEN
+        RAISE EXCEPTION 'invalid DevOps check timing privileges';
     END IF;
 
     IF EXISTS (

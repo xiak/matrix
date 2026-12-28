@@ -11,6 +11,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
@@ -93,7 +94,7 @@ type WebhookSecretResolver interface {
 }
 
 type ProviderAdapter interface {
-	ID() devopsv1.ResourceID
+	port.SourceAdapter
 	AuthenticateAndNormalize(context.Context, ProviderRequest) (ProviderChange, error)
 }
 

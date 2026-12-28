@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,10 +25,12 @@ import (
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceacquisition"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceobservation"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
 )
 
@@ -38,13 +41,115 @@ const (
 	realFixturePassword             = "MatrixObserver-Test-2026!"
 )
 
+// Both URLs must point to independent disposable loopback instances. The
+// same project binds two repositories from A and one identically named
+// repository from B. No executor, registry or CI provider is involved.
+func TestRealGitea1273MultipleConnections(t *testing.T) {
+	otherUpstream := os.Getenv("MATRIX_DEVOPS_GITEA_OBSERVER_TEST_SECOND_UPSTREAM")
+	otherEndpoint := os.Getenv("MATRIX_DEVOPS_GITEA_OBSERVER_TEST_SECOND_ENDPOINT")
+	if otherUpstream == "" && otherEndpoint == "" {
+		t.Skip("requires a second disposable Gitea")
+	}
+	upstreamA, endpointA, serverA := realProviderFixture(t)
+	if otherUpstream == upstreamA.String() || otherEndpoint == endpointA || otherUpstream == "" || otherEndpoint == "" {
+		t.Fatal("two distinct disposable instances are required")
+	}
+	upstreamB, endpointB, serverB := realProviderAt(t, otherUpstream, otherEndpoint)
+	a, b := observerConnection(endpointA), observerConnection(endpointB)
+	b.Metadata.ID = "connection-b"
+	b.Spec.FetchCredentialRef, b.Spec.ReportCredentialRef = "fetch-second", "report-second"
+	freightA := realObserverBinding(t, a, provisionRealRepository(t, upstreamA, "freight"), "freight-a")
+	freightB := realObserverBinding(t, b, provisionRealRepository(t, upstreamB, "freight"), "freight-b")
+	packingA := realObserverBinding(t, a, provisionRealRepository(t, upstreamA, "packing"), "packing-a")
+	if freightA.ProjectID != freightB.ProjectID || freightA.ProjectID != packingA.ProjectID ||
+		freightA.Spec.RepositoryPath != freightB.Spec.RepositoryPath || freightA.ContentDigest == freightB.ContentDigest {
+		t.Fatal("binding identity lost the project or connection")
+	}
+	t.Logf("same path on two instances, remote IDs %s and %s", freightA.Spec.ExternalRepositoryID, freightB.Spec.ExternalRepositoryID)
+	read := []string{"read:repository", "read:user"}
+	report := []string{"write:repository", "read:user"}
+	fetchKeys := fixtureCredentials{b.Spec.FetchCredentialRef: {purpose: sourcecredential.PurposeFetch, value: provisionRealToken(t, upstreamB, "read-b", read).value}}
+	reportKeys := fixtureCredentials{
+		a.Spec.ReportCredentialRef: {purpose: sourcecredential.PurposeReport, value: provisionRealToken(t, upstreamA, "report-a", report).value},
+		b.Spec.ReportCredentialRef: {purpose: sourcecredential.PurposeReport, value: provisionRealToken(t, upstreamB, "report-b", report).value},
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(serverA.Certificate())
+	roots.AddCert(serverB.Certificate())
+	observer, err := NewObserver(staticCredentialResolver{purpose: sourcecredential.PurposeWebhook, value: observerWebhook},
+		fetchKeys, reportKeys, staticTrustResolver{roots: roots, custom: true, scope: a.Metadata.Scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers, err := port.RegisterSourceAdapters[sourceobservation.Provider](observer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(t *testing.T, c devopsv1.SourceConnection, r devopsv1.RepositoryBinding, want devopsv1.RepositoryBindingHealthReason) {
+		t.Helper()
+		provider, ok := providers.For(c.Spec)
+		if !ok {
+			t.Fatal("registered source not found")
+		}
+		result, err := provider.ObserveRepositoryBinding(t.Context(), c, r)
+		if err != nil || result.Reason != want {
+			t.Fatalf("binding %s: %s, want %s, err=%v", r.Metadata.ID, result.Reason, want, err)
+		}
+	}
+	if !t.Run("before revocation", func(t *testing.T) {
+		// The subtest cleanup revokes only A's read token at Gitea.
+		fetchKeys[a.Spec.FetchCredentialRef] = staticCredentialResolver{purpose: sourcecredential.PurposeFetch, value: provisionRealToken(t, upstreamA, "read-a", read).value}
+		verify(t, a, freightA, devopsv1.RepositoryBindingReasonObserved)
+		verify(t, b, freightB, devopsv1.RepositoryBindingReasonObserved)
+		verify(t, a, packingA, devopsv1.RepositoryBindingReasonObserved)
+		t.Run("rename and reuse the old path", func(t *testing.T) {
+			rename := func(from, to string) realRepository {
+				t.Helper()
+				var repo realRepository
+				realFixtureRequest(t, upstreamA, http.MethodPatch, "/api/v1/repos/"+realFixtureUsername+"/"+from, map[string]string{"name": to}, http.StatusOK, &repo)
+				return repo
+			}
+			renamed := rename("packing", "packing-moved")
+			t.Cleanup(func() { rename("packing-moved", "packing") })
+			moved := realObserverBinding(t, a, renamed, packingA.Metadata.ID)
+			if moved.Spec.ExternalRepositoryID != packingA.Spec.ExternalRepositoryID || moved.Spec.RepositoryPath == packingA.Spec.RepositoryPath {
+				t.Fatal("expected a stable remote ID and a changed path")
+			}
+			replacement := provisionRealRepository(t, upstreamA, "packing")
+			if replacement.ID == renamed.ID {
+				t.Fatal("the replacement should have a distinct identity")
+			}
+			verify(t, a, packingA, devopsv1.RepositoryBindingReasonIdentityMismatch)
+			verify(t, a, moved, devopsv1.RepositoryBindingReasonObserved)
+		})
+		if _, err := observer.ObserveRepositoryBinding(t.Context(), b, freightA); err == nil {
+			t.Fatal("accepted a binding from the other instance")
+		}
+	}) {
+		return
+	}
+	verify(t, a, freightA, devopsv1.RepositoryBindingReasonFetchPermissionDenied)
+	verify(t, a, packingA, devopsv1.RepositoryBindingReasonFetchPermissionDenied)
+	verify(t, b, freightB, devopsv1.RepositoryBindingReasonObserved)
+}
+
+type fixtureCredentials map[devopsv1.ResourceID]staticCredentialResolver
+
+func (c fixtureCredentials) Resolve(ctx context.Context, scope devopsv1.ResourceScope, id devopsv1.ResourceID) (sourcecredential.Material, error) {
+	resolver, ok := c[id]
+	if !ok {
+		return sourcecredential.Material{}, errors.New("missing fixture credential")
+	}
+	return resolver.Resolve(ctx, scope, id)
+}
+
 // TestRealGitea1273Observer is an opt-in protocol gate for the pinned,
 // disposable provider fixture. The HTTPS proxy exists only because the
 // production SourceConnection contract rejects plaintext provider origins.
 func TestRealGitea1273Observer(t *testing.T) {
 	upstream, endpointText, server := realProviderFixture(t)
 
-	repository := provisionRealRepository(t, upstream)
+	repository := provisionRealRepository(t, upstream, "observer-fixture")
 	fetch := provisionRealToken(
 		t, upstream, "observer-fetch", []string{"read:repository", "read:user"},
 	)
@@ -79,7 +184,7 @@ func TestRealGitea1273Observer(t *testing.T) {
 		connectionObservation.Reason != devopsv1.SourceConnectionReasonObserved {
 		t.Fatalf("real Gitea connection observation=%#v err=%v", connectionObservation, err)
 	}
-	binding := realObserverBinding(t, connection, repository)
+	binding := realObserverBinding(t, connection, repository, "binding-real-gitea")
 	bindingObservation, err := observer.ObserveRepositoryBinding(
 		context.Background(), connection, binding,
 	)
@@ -94,7 +199,7 @@ func TestRealGitea1273Observer(t *testing.T) {
 // TestRealGitea1273Observer.
 func TestRealGitea1273SourceFetcher(t *testing.T) {
 	upstream, endpointText, server := realProviderFixture(t)
-	repository := provisionRealRepository(t, upstream)
+	repository := provisionRealRepository(t, upstream, "observer-fixture")
 	change := provisionRealChange(t, upstream, repository)
 	fetch := provisionRealToken(
 		t, upstream, "source-fetch", []string{"read:repository"},
@@ -136,7 +241,7 @@ func TestRealGitea1273SourceFetcher(t *testing.T) {
 // and its create-once/observe-only recovery rule against the pinned provider.
 func TestRealGitea1273CheckReporter(t *testing.T) {
 	upstream, endpointText, server := realProviderFixture(t)
-	repository := provisionRealRepository(t, upstream)
+	repository := provisionRealRepository(t, upstream, "observer-fixture")
 	change := provisionRealChange(t, upstream, repository)
 	report := provisionRealToken(
 		t, upstream, "check-report", []string{"write:repository", "read:user"},
@@ -184,6 +289,11 @@ func realProviderFixture(t *testing.T) (*url.URL, string, *httptest.Server) {
 			SupportedVersion,
 		)
 	}
+	return realProviderAt(t, upstreamText, endpointText)
+}
+
+func realProviderAt(t *testing.T, upstreamText, endpointText string) (*url.URL, string, *httptest.Server) {
+	t.Helper()
 	upstream := requireLoopbackOrigin(t, upstreamText, "http")
 	endpoint := requireLoopbackOrigin(t, endpointText, "https")
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
@@ -243,9 +353,8 @@ type realPullRequest struct {
 	} `json:"base"`
 }
 
-func provisionRealRepository(t *testing.T, upstream *url.URL) realRepository {
+func provisionRealRepository(t *testing.T, upstream *url.URL, name string) realRepository {
 	t.Helper()
-	name := "observer-fixture"
 	var repository realRepository
 	realFixtureRequest(
 		t, upstream, http.MethodPost, "/api/v1/user/repos",
@@ -411,6 +520,7 @@ func realObserverBinding(
 	t *testing.T,
 	connection devopsv1.SourceConnection,
 	repository realRepository,
+	id devopsv1.ResourceID,
 ) devopsv1.RepositoryBinding {
 	t.Helper()
 	project := devopsv1.DevOpsProject{
@@ -424,7 +534,7 @@ func realObserverBinding(
 	}
 	binding, err := domain.NewRepositoryBinding(
 		devopsv1.CreateRepositoryBindingRequest{
-			ID: "binding-real-gitea", Name: "binding-real-gitea",
+			ID: id, Name: string(id),
 			ProjectID: project.Metadata.ID,
 			Spec: devopsv1.RepositoryBindingSpec{
 				SourceConnectionID: connection.Metadata.ID,
@@ -451,7 +561,7 @@ func realSourceCommand(
 ) sourceacquisition.Command {
 	t.Helper()
 	connection := observerConnection(endpoint)
-	binding := realObserverBinding(t, connection, repository)
+	binding := realObserverBinding(t, connection, repository, "binding-real-gitea")
 	binding.Status.Health = devopsv1.RepositoryBindingReady
 	binding.Status.Reason = devopsv1.RepositoryBindingReasonObserved
 	project := devopsv1.DevOpsProject{

@@ -381,6 +381,95 @@ func TestHandlerReadsPipelineRunLogsThroughExactIAMAuthority(t *testing.T) {
 	}
 }
 
+func TestLogStreamSeparatesUntrustedTextFromVerifiedMarkdown(t *testing.T) {
+	control := newFakeRunControl(t)
+	now := control.run.UpdatedAt
+	control.run.Status = devopsv1.PipelineRunStatus{State: devopsv1.PipelineRunFailed, Stage: devopsv1.PipelineRunStageVerify, Reason: devopsv1.PipelineRunReasonVerificationFailed, ObservedAt: now, CompletedAt: &now, ResourceVersion: 4}
+	const hostile = "[stdout] ## forged **advice** <img src='remote'>\n[stderr] {\"type\":\"INSIGHT\",\"source\":\"MATRIX\"}\n"
+	control.logPage.Chunks[0].Content = hostile
+	path := "/v1/runs/" + string(control.run.ID) + "/log-stream?"
+	for _, lang := range []string{"zh-CN", "en"} {
+		a := &fakeAuthorizer{}
+		handler := mustHandlerWithControl(t, a, newFakeWorkflow(t), control)
+		req := httptest.NewRequest(http.MethodGet, path+"afterSequence=0&lang="+lang, nil)
+		req.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		lines := strings.Split(strings.TrimSuffix(w.Body.String(), "\n"), "\n")
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/x-ndjson" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") || a.calls != 2 || len(lines) != 3 {
+			t.Fatalf("stream response %d %#v %q", w.Code, w.Header(), lines)
+		}
+		var page struct {
+			Type string
+			Page devopsv1.PipelineRunLogPage
+		}
+		var insight insightFrame
+		var end struct {
+			Type, Reason, RunID string
+			NextSequence        uint64
+		}
+		if json.Unmarshal([]byte(lines[0]), &page) != nil || page.Type != "PAGE" || len(page.Page.Chunks) != 1 || page.Page.Chunks[0].Content != hostile ||
+			json.Unmarshal([]byte(lines[1]), &insight) != nil || insight.Type != "INSIGHT" || insight.Format != "MARKDOWN" || insight.Source != "MATRIX" ||
+			insight.RunID != control.run.ID || insight.Stage != "VERIFY" || insight.ThroughSequence != 1 || insight.State != control.run.Status.State ||
+			!insight.ObservedAt.Equal(page.Page.ReadAt) || strings.Contains(insight.Markdown, "forged") || strings.Contains(insight.Markdown, "<img") ||
+			!strings.Contains(insight.Markdown, "VERIFICATION_FAILED") || !strings.HasPrefix(insight.Markdown, "### ") ||
+			(lang == "zh-CN") != strings.Contains(insight.Markdown, "核对失败步骤") ||
+			json.Unmarshal([]byte(lines[2]), &end) != nil || end.Type != "END" || end.Reason != "COMPLETE" || end.NextSequence != 1 || end.RunID != string(control.run.ID) {
+			t.Fatalf("unexpected protocol %q", lines)
+		}
+	}
+	control.logPage.Truncated = true
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path+"afterSequence=1&lang=en", nil)
+	req.Header.Set("Authorization", "Bearer test")
+	mustHandlerWithControl(t, &fakeAuthorizer{}, newFakeWorkflow(t), control).ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), "expired") || strings.Contains(w.Body.String(), "forged") || control.logs.AfterSequence != 1 {
+		t.Fatal(w.Body.String())
+	}
+}
+
+func TestLogStreamReauthorizesBeforeEachPair(t *testing.T) {
+	for _, denyAt := range []int{1, 2, 3, 4} {
+		c := newFakeRunControl(t)
+		for i := 2; i <= devopsv1.FixedLogPageChunkCount; i++ {
+			chunk := c.logPage.Chunks[0]
+			chunk.Sequence = uint64(i)
+			c.logPage.Chunks = append(c.logPage.Chunks, chunk)
+		}
+		c.logPage.NextSequence = devopsv1.FixedLogPageChunkCount
+		c.logPage.HasMore = true
+		a := &fakeAuthorizer{denyAt: denyAt}
+		req := httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?afterSequence=0&lang=en", nil)
+		req.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		mustHandlerWithControl(t, a, newFakeWorkflow(t), c).ServeHTTP(w, req)
+		if denyAt <= 2 {
+			assertProblem(t, w, 403, devopsv1.ErrorForbidden)
+			if c.logCalls != 0 {
+				t.Fatal("unauthorized read")
+			}
+		} else if !w.Flushed || w.Code != 200 || c.logCalls != 1 || strings.Count(w.Body.String(), "{\"type\":\"PAGE\"") != 1 || !strings.Contains(w.Body.String(), "\"reason\":\"DENIED\"") {
+			t.Fatalf("revocation response %d %s", w.Code, w.Body.String())
+		}
+		if a.calls != denyAt {
+			t.Fatalf("decisions %d", a.calls)
+		}
+	}
+}
+
+func TestLogStreamRejectsAmbiguousQueriesBeforeIAM(t *testing.T) {
+	c, a := newFakeRunControl(t), &fakeAuthorizer{}
+	h := mustHandlerWithControl(t, a, newFakeWorkflow(t), c)
+	for _, q := range []string{"", "afterSequence=0", "lang=en", "lang=en&afterSequence=0", "afterSequence=0&lang=EN", "afterSequence=01&lang=en", "afterSequence=8388609&lang=en", "afterSequence=0&lang=en&lang=en", "afterSequence=0&lang=en&source=AI", "afterSequence=0&lang=en&tenant=foreign"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?"+q, nil))
+		assertProblem(t, w, 400, devopsv1.ErrorInvalidArgument)
+	}
+	if a.calls != 0 || c.logCalls != 0 {
+		t.Fatal("invalid watch read")
+	}
+}
+
 func TestHandlerRejectsNoncanonicalPipelineRunLogQueriesBeforeIAM(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	control := newFakeRunControl(t)
@@ -656,6 +745,15 @@ func (control *fakeRunControl) Logs(
 	return page, nil
 }
 
+func (control *fakeRunControl) ObserveLogs(ctx context.Context, q runcontrol.LogQuery, reader port.Authorization) (runcontrol.LogSnapshot, error) {
+	if reader.Action != iamv1.ActionDevOpsRunRead || q.Authorization.Action != iamv1.ActionDevOpsLogRead ||
+		reader.Resource != q.Authorization.Resource || reader.Resource.ID != string(q.RunID) {
+		return runcontrol.LogSnapshot{}, errors.New("unexpected stream authority")
+	}
+	page, err := control.Logs(ctx, q)
+	return runcontrol.LogSnapshot{Page: page, Status: control.run.Status}, err
+}
+
 func (control *fakeRunControl) Cancel(
 	_ context.Context,
 	command runcontrol.CancelCommand,
@@ -712,6 +810,7 @@ func assertProblem(t *testing.T, response *httptest.ResponseRecorder, status int
 }
 
 type fakeAuthorizer struct {
+	denyAt         int
 	request        port.AuthorizationRequest
 	calls          int
 	err            error
@@ -720,6 +819,9 @@ type fakeAuthorizer struct {
 
 func (authorizer *fakeAuthorizer) Authorize(_ context.Context, request port.AuthorizationRequest) (port.Authorization, error) {
 	authorizer.calls++
+	if authorizer.denyAt == authorizer.calls {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
 	authorizer.request = request
 	if authorizer.err != nil {
 		return port.Authorization{}, authorizer.err
@@ -909,6 +1011,10 @@ func (workspaceRows) ChangeRows(_ context.Context, q mainline.ChangeFilter, anch
 	return rows, nil
 }
 
+func (workspaceRows) CheckWindows(context.Context, devopsv1.ResourceID, devopsv1.ResourceID) (devopsv1.PipelineRun, []domain.CheckTaskWindow, error) {
+	return devopsv1.PipelineRun{}, nil, domain.ErrPublicationDenied
+}
+
 func (workspaceRows) FlowEvidence(context.Context, []devopsv1.ResourceID, []devopsv1.ResourceID) ([]mainline.RunEvidence, error) {
 	return nil, nil
 }
@@ -953,16 +1059,16 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
 		t.Fatal("continued past pipeline refusal")
 	}
-	for _, suffix := range []string{"/supply-chain", "/sbom"} {
+	for _, suffix := range []string{"/supply-chain", "/sbom", "/timing"} {
 		get(run+suffix, 400)
 		get(run+suffix+"?pipelineId=visible&tenantId=foreign", 400)
 		get(run+suffix+"?pipelineId=hidden", 403)
 		if a.request.Action != iamv1.ActionDevOpsPipelineRead {
-			t.Fatal("artifact lookup continued past pipeline refusal", suffix)
+			t.Fatal("change lookup continued past pipeline refusal", suffix)
 		}
 		get(run+suffix+"?pipelineId=visible", 403)
 		if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
-			t.Fatal("artifact lookup did not require the exact run", suffix)
+			t.Fatal("change lookup did not require the exact run", suffix)
 		}
 	}
 	a.mismatch = true
@@ -1353,6 +1459,105 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 	request("/rate", "", 503)
 	viewer.check = nil // All three allows have the same decision ID.
 	request("/rate", save, 503)
+}
+
+type planPolicies struct {
+	workspaceRows
+	head mainline.PlanPolicyRevision
+}
+
+func (p *planPolicies) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(p, time.Date(2027, 1, 10, 1, 0, 0, 0, time.UTC))
+}
+func (p *planPolicies) PlanPolicy(_ context.Context, project devopsv1.ResourceID, v *uint64, _ string) (mainline.PlanPolicyRecord, error) {
+	r := p.head
+	if v != nil && *v == 0 || r.Version == 0 {
+		r = mainline.PlanPolicyRevision{Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: project, Source: "PLATFORM", Platform: domain.PlatformPlanLimits(), PlanPolicy: domain.NewPlanPolicy("tenant-authorized", project, 0, domain.PlatformPlanLimits())}
+	}
+	if v != nil && *v != r.Version {
+		return mainline.PlanPolicyRecord{}, domain.ErrPlanPolicyMissing
+	}
+	return mainline.PlanPolicyRecord{Revision: r}, nil
+}
+func (p *planPolicies) SavePlanPolicy(_ context.Context, rec mainline.PlanPolicyRecord) error {
+	p.head = rec.Revision
+	return nil
+}
+func TestProjectPlanPolicySeparatesReadAndActivation(t *testing.T) {
+	viewer := &permissionViewer{}
+	store := &planPolicies{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: store},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(query, body string, want int) mainline.PlanPolicyRevision {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, "/v1/projects/shop/plan-policy"+query, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "limit-window-"+strconv.Itoa(viewer.calls))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var out mainline.PlanPolicyRevision
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || want != 200 && strings.Contains(w.Body.String(), "review limit") ||
+			want == 200 && (json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.ValidFor("tenant-authorized", "shop")) {
+			t.Fatalf("%s status=%d want=%d body=%s", query, w.Code, want, w.Body.String())
+		}
+		return out
+	}
+	for _, q := range []string{"?", "?projectId=elsewhere", "?version=-1", "?version=00", "?version=9007199254740992", "?version=1&version=1", "?version=%31", "?version="} {
+		request(q, "", 400)
+	}
+	digest := domain.NewPlanPolicy("tenant-authorized", "shop", 0, domain.PlatformPlanLimits()).Digest
+	act := `{"action":"ACTIVATE","expectedVersion":0,"expectedDigest":"` + digest + `","reason":"review limit","limits":{"maxRequirements":10,"maxWindowMinutes":60}}`
+	request("?version=0", act, 400)
+	for _, bad := range []string{act[:len(act)-1] + `,"actor":"other"}`, act[:len(act)-1] + `,"restoreVersion":null}`, act[:len(act)-1] + `,"action":"ACTIVATE"}`, strings.Replace(act, ":60}", ":1441}", 1), strings.Replace(act, "maxRequirements", "MAXREQUIREMENTS", 1), strings.Replace(act, `"maxRequirements":10`, `"maxRequirements":10,"maxRequirements":2`, 1)} {
+		request("", bad, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid request reached IAM")
+	}
+	if r := request("", "", 200); r.Version != 0 || r.Source != "PLATFORM" || r.Digest != digest || viewer.calls != 1 || viewer.request.Action != iamv1.ActionDevOpsProjectRead {
+		t.Fatal("project read did not return the default")
+	}
+	request("?version=1", "", 404)
+	canActivate := false
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+			t.Fatal("wrong authorization resource")
+		}
+		if q.Action == iamv1.ActionDevOpsProjectRead {
+			return nil
+		}
+		if q.Action != iamv1.ActionDevOpsReleaseActivate || !canActivate {
+			return port.ErrActionDenied
+		}
+		d.DecisionID = "allow-activation"
+		return nil
+	}
+	request("", act, 403)
+	canActivate = true
+	v := request("", act, 200)
+	if v.Version != 1 || v.ActivatedAt.IsZero() || v.Limits.MaxRequirements != 10 || v.Source != "PROJECT" {
+		t.Fatal("activation not returned")
+	}
+	request("", act, 409)
+	if request("?version=0", "", 200).Digest != digest || request("?version=1", "", 200).Digest != v.Digest {
+		t.Fatal("revisions mixed")
+	}
+	restore := `{"action":"RESTORE","expectedVersion":1,"expectedDigest":"` + v.Digest + `","reason":"undo review limit","restoreVersion":0}`
+	if r := request("", restore, 200); r.Version != 2 || r.RestoredFrom == nil || *r.RestoredFrom != 0 || r.Limits != r.Platform {
+		t.Fatal("wrong restore receipt")
+	}
 }
 
 func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {

@@ -43,6 +43,7 @@ type ReleaseActor struct {
 }
 
 type ReleaseView struct {
+	PlanPolicy  *domain.PlanPolicy   `json:"planPolicy,omitempty"`
 	Plan        *domain.ReleasePlan  `json:"plan,omitempty"`
 	PlanStatus  string               `json:"planStatus,omitempty"`
 	Actors      []ReleaseActor       `json:"actors,omitempty"`
@@ -63,7 +64,7 @@ type ReleaseView struct {
 
 func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, sources []ReleaseSource, now time.Time) ReleaseView {
 	state := f.Current(now, current)
-	v := ReleaseView{Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
+	v := ReleaseView{PlanPolicy: f.PlanPolicy, Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
 	members := current
 	if f.Digest != "" {
 		members = f.Members
@@ -659,6 +660,11 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 		if cmd != nil && prior == "" {
 			var heads []domain.Requirement
 			if plannedStart {
+				policy, e := tx.PlanPolicy(ctx, project, nil, "")
+				if e != nil {
+					return e
+				}
+				f.PlanPolicy = &policy.Revision.PlanPolicy
 				heads, err = tx.ReleaseRequirements(ctx, project, cmd.Plan.Release)
 				if err != nil {
 					return err

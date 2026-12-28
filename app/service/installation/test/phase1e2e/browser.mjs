@@ -328,6 +328,107 @@ async function inspectDeployedArtifact(target, panel, candidate) {
   }
 }
 
+// Check timing is an opt-in projection of one MR. A successful publication
+// may have recovered commands, which cannot establish a continuous breakdown.
+async function inspectCheckTiming(target, project, path, item) {
+  const { runId, pipelineId, inputDigest } = item;
+  const [response] = await Promise.all([
+    target.waitForResponse(r => {
+      const u = new URL(r.url());
+      return u.pathname === path + "/" + runId + "/timing" && u.searchParams.get("pipelineId") === pipelineId;
+    }),
+    project.locator(`section[data-flow-id="${runId}"] button[data-action="change-timing"]`).click()
+  ]);
+  assert.equal(response.status(), 200);
+  const timing = await response.json();
+  assert.equal(timing.runId, runId);
+  assert.equal(timing.pipelineId, pipelineId);
+  assert.equal(timing.inputDigest, inputDigest);
+  assert.equal(timing.checkState, "SUCCEEDED");
+  assert.equal(timing.startedAt, item.startedAt);
+  assert.ok(Number.isSafeInteger(timing.elapsedUs) && Number.isSafeInteger(timing.firstClaimUs));
+  assert.deepEqual([...new Set(timing.tasks.map(task => task.stage))], ["FETCH", "VERIFY", "REPORT"]);
+  const panel = target.locator('dialog[open] [data-change-timing="ready"]');
+  await panel.waitFor();
+  assert.equal(await panel.getAttribute("data-coverage"), timing.coverage);
+  assert.equal(await panel.locator("[data-timing-stage]").count(), timing.tasks.length);
+  for (const task of timing.tasks) {
+    assert.ok(Number.isSafeInteger(task.elapsedUs) && task.elapsedUs >= 0);
+    assert.equal(await panel.locator(`[data-timing-stage="${task.stage}"][data-attempt="${task.attempt}"]`).count(), 1);
+  }
+  if (timing.tasks.some(task => task.reclaimed)) {
+    assert.equal(timing.coverage, "PARTIAL");
+    assert.equal(timing.taskUs, undefined);
+    assert.equal(timing.gapUs, undefined);
+  } else {
+    assert.equal(timing.coverage, "COMPLETE");
+    assert.equal(timing.taskUs, timing.tasks.reduce((sum, task) => sum + task.elapsedUs, 0));
+    assert.equal(timing.elapsedUs, timing.firstClaimUs + timing.taskUs + timing.gapUs);
+  }
+  await target.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+}
+
+// Compare the terminal MR log view to the authorized service frames without
+// copying output to the installation report or treating it as markup.
+async function inspectVerificationStream(target, project, runId) {
+  const flow = project.locator(`section[data-flow-id="${runId}"]`);
+  const compact = (await flow.getAttribute("data-review")) === "compact";
+  if (compact) await flow.locator('[data-action="stage-details"]').click();
+  const trigger = target.locator('button[data-action="follow-log"]');
+  const [response] = await Promise.all([
+    target.waitForResponse(r => {
+      const u = new URL(r.url());
+      return u.pathname.endsWith("/devops/v1/runs/" + runId + "/log-stream") &&
+        u.searchParams.get("afterSequence") === "0";
+    }),
+    trigger.click()
+  ]);
+  assert.equal(response.status(), 200);
+  assert.match(response.headers()["content-type"], /^application\/x-ndjson\b/);
+  const frames = (await response.text()).trimEnd().split("\n").map(line => JSON.parse(line));
+  const panel = target.locator('dialog[open] [data-log-stream="complete"]');
+  await panel.waitFor();
+  const end = frames.pop();
+  assert.equal(end.type, "END");
+  assert.equal(end.runId, runId);
+  assert.equal(end.reason, "COMPLETE");
+  assert.ok(frames.length >= 2 && frames.length <= 8 && frames.length % 2 === 0);
+  let after = 0;
+  const expected = [];
+  for (let i = 0; i < frames.length; i += 2) {
+    const { type, page } = frames[i], insight = frames[i + 1];
+    assert.equal(type, "PAGE");
+    assert.equal(page.runId, runId);
+    assert.equal(page.afterSequence, after);
+    assert.equal(page.truncated, false);
+    for (const chunk of page.chunks) {
+      assert.equal(chunk.sequence, ++after);
+      expected.push(chunk);
+    }
+    assert.equal(page.nextSequence, after);
+    assert.equal(insight.type, "INSIGHT");
+    assert.equal(insight.source, "MATRIX");
+    assert.equal(insight.format, "MARKDOWN");
+    assert.equal(insight.runId, runId);
+    assert.equal(insight.state, "SUCCEEDED");
+    assert.equal(insight.throughSequence, after);
+    assert.equal(insight.observedAt, page.readAt);
+  }
+  assert.equal(end.nextSequence, after);
+  const summary = panel.locator(`[data-log-insight="MATRIX"][data-through-sequence="${after}"]`);
+  await summary.getByRole("heading").waitFor();
+  assert.equal(await summary.locator("img,script,iframe,a").count(), 0);
+  const actual = await panel.locator("[data-log-sequence]").evaluateAll(rows =>
+    rows.map(row => [Number(row.dataset.logSequence), row.dataset.logStep, row.querySelector("pre")?.textContent]));
+  assert.ok(actual.length > 0 && actual.length <= expected.length);
+  assert.ok(actual.every(([n, kind, value]) => expected[n - 1]?.step.kind === kind && expected[n - 1].content === value));
+  assert.equal(actual.at(-1)[0], after);
+  await panel.locator('xpath=ancestor::dialog[1]').locator('[data-action="close-log"]').click();
+  await panel.waitFor({ state: "detached" });
+  if (compact) await target.keyboard.press("Escape");
+}
+
 // Check each frozen candidate in the same browser that observed the deployment.
 // Validate the actual saved bytes, not the success notification or a fresh export.
 async function inspectPublishedInventories(target, projectId, candidates) {
@@ -350,6 +451,8 @@ async function inspectPublishedInventories(target, projectId, candidates) {
     assert.equal(items[0].pipelineId, pipelineId);
     assert.equal(items[0].runId, runId);
     await project.locator(`button[data-pipeline-id="${pipelineId}"][data-run-id="${runId}"]`).click();
+    await inspectCheckTiming(target, project, path, items[0]);
+    await inspectVerificationStream(target, project, runId);
     const [response] = await Promise.all([
       target.waitForResponse(r => {
         const u = new URL(r.url());

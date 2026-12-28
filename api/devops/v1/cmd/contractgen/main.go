@@ -164,6 +164,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/timing":                   object{"get": timingOperation()},
 		"/v1/projects/{projectId}/changes/{runId}/sbom":                     object{"get": supplyOperation(true)},
 		"/v1/projects/{projectId}/changes/{runId}":                          object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
@@ -206,6 +207,10 @@ func buildPaths() object {
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
 		"/v1/projects/{projectId}/release-review": object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
+		"/v1/projects/{projectId}/plan-policy": object{
+			"get":  deliveryOperation("getPlanPolicy", "Read release plan limits for an authorized project or a specific revision", "", "PlanPolicyRevision"),
+			"post": deliveryOperation("revisePlanPolicy", "Activate or restore the project's release plan limits", "PlanPolicyCommand", "PlanPolicyRevision"),
+		},
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
@@ -272,7 +277,7 @@ func buildPaths() object {
 				"repositoryBindingId", "RepositoryBinding",
 			),
 			"put": updateResourceOperation(
-				"updateRepositoryBinding", "Replace a repository binding specification",
+				"updateRepositoryBinding", "Update the path or trusted branch of the same remote repository and connection",
 				"repositoryBindingId", "UpdateRepositoryBindingRequest", "RepositoryBinding",
 			),
 		},
@@ -307,6 +312,7 @@ func buildPaths() object {
 		"/v1/runs/{runId}/logs": object{
 			"get": readPipelineRunLogsOperation(),
 		},
+		"/v1/runs/{runId}/log-stream": object{"get": streamPipelineRunLogsOperation()},
 		"/v1/runs/{runId}/cancel": object{
 			"post": cancelPipelineRunOperation(),
 		},
@@ -402,6 +408,33 @@ func readPipelineRunLogsOperation() object {
 		},
 		"responses": responses,
 	}
+}
+
+func streamPipelineRunLogsOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "500", "503")
+	seq := object{"type": "integer", "minimum": 0, "maximum": devopsv1.FixedMaxLogBytes}
+	id := object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$"}
+	frame := func(kind string, fields object) object {
+		fields["type"] = object{"type": "string", "const": kind}
+		names := make([]string, 0, len(fields))
+		for n := range fields {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		return object{"type": "object", "additionalProperties": false, "properties": fields, "required": names}
+	}
+	responses["200"] = object{"description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption.",
+		"content": object{"application/x-ndjson": object{"schema": object{"oneOf": []any{
+			frame("PAGE", object{"page": openapi31.Ref("PipelineRunLogPage")}),
+			frame("INSIGHT", object{"runId": id, "stage": object{"const": "VERIFY"}, "format": object{"const": "MARKDOWN"}, "source": object{"const": "MATRIX"},
+				"throughSequence": seq, "observedAt": openapi31.Ref("Timestamp"), "state": openapi31.Ref("PipelineRunState"),
+				"markdown": object{"type": "string", "minLength": 1, "maxLength": 8192, "description": "Bounded plain Markdown from verified fields. No HTML, actions or embedded resources."}}),
+			frame("END", object{"runId": id, "nextSequence": seq, "reason": object{"type": "string", "enum": []string{"CONTINUE", "COMPLETE", "DENIED", "UNAVAILABLE"}}}),
+		}}}}}
+	return object{"operationId": "streamPipelineRunLogs", "summary": "Follow confirmed MR verification output and independent Markdown observations",
+		"description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Resume a CONTINUE from nextSequence. COMPLETE means terminal and drained, including failed runs. DENIED invalidates prior content. The required query order is afterSequence then lang.",
+		"parameters":  []any{pipelineRunIDParameter(), object{"name": "afterSequence", "in": "query", "required": true, "schema": seq}, object{"name": "lang", "in": "query", "required": true, "schema": object{"type": "string", "enum": []string{"zh-CN", "en"}}}},
+		"responses":   responses}
 }
 
 func updateDraftOperation() object {
@@ -756,6 +789,14 @@ func projectChangesOperation(detail bool) object {
 	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
 }
 
+func timingOperation() object {
+	op := projectChangesOperation(true)
+	op["operationId"] = "getChangeTiming"
+	op["summary"] = "Read check timing for the exact authorized run, independently of mainline delivery"
+	op["responses"].(object)["200"] = response("UTC evidence at microsecond precision. Command spans include waits and are not executor slot usage.", "ChangeTiming", nil)
+	return op
+}
+
 func supplyOperation(download bool) object {
 	op := projectChangesOperation(true)
 	responses := op["responses"].(object)
@@ -780,11 +821,17 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+	if output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
+	}
+	if output == "PlanPolicyRevision" {
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+		if input == "" {
+			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
+		}
 	}
 	if output == "DeliveryRead" {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
@@ -818,6 +865,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
+	}
+	if input == "PlanPolicyCommand" {
+		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
 	}
 	if input == "ReleaseCommand" || input == "EnforceReleasePermissions" {
 		op["description"] = "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view."
@@ -1065,6 +1115,18 @@ func deliverySchemas(s object) {
 	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
 	closed("ReleaseInput", object{"pipelineId": id, "runId": run})
 	reason := object{"type": "string", "minLength": 1, "maxLength": 240}
+	closed("PlanLimits", object{
+		"maxRequirements":  object{"type": "integer", "minimum": 1, "maximum": 20},
+		"maxWindowMinutes": object{"type": "integer", "minimum": 1, "maximum": 1440},
+	})
+	closed("PlanPolicy", object{"version": n, "digest": digest, "limits": ref("PlanLimits")})
+	closed("PlanPolicyRevision", object{
+		"scope": ref("ResourceScope"), "projectId": id, "version": n, "digest": digest, "limits": ref("PlanLimits"), "source": enum("PLATFORM", "PROJECT"),
+		"platformLimits": ref("PlanLimits"), "activatedAt": stamp, "reason": reason, "restoredFrom": n,
+	}, "activatedAt", "reason", "restoredFrom")
+	closed("ActivatePlanPolicy", object{"action": enum("ACTIVATE"), "expectedVersion": n, "expectedDigest": digest, "limits": ref("PlanLimits"), "reason": reason})
+	closed("RestorePlanPolicy", object{"action": enum("RESTORE"), "expectedVersion": n, "expectedDigest": digest, "restoreVersion": n, "reason": reason})
+	s["PlanPolicyCommand"] = object{"oneOf": []any{ref("ActivatePlanPolicy"), ref("RestorePlanPolicy")}}
 	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "plan", "graph", "inputs", "digest", "reason")
 	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
 	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n, "component": id, "resourceVersion": n, "handoff": ref("ApplicationHandoff")}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation", "component", "resourceVersion", "handoff")
@@ -1119,7 +1181,7 @@ func deliverySchemas(s object) {
 	}
 	closed("SoftwareReleaseView", software, "actors")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
-	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
 	closed("ProjectChange", object{
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
@@ -1132,6 +1194,30 @@ func deliverySchemas(s object) {
 	s["GoLinkedModule"].(object)["not"] = object{"required": []string{"local", "replacement"}}
 	closed("GoInventory", object{"module": modulePath, "goVersion": pattern("^go1[.]26[.](0|[1-9][0-9]{0,3})$"), "binaryDigest": digest, "modules": list("GoLinkedModule", 0, 256)})
 	s["GoInventory"].(object)["description"] = "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB."
+	micros := object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
+	timestamps := object{"completedAt": []string{"elapsedUs"}, "elapsedUs": []string{"completedAt"}}
+	closed("CheckTaskTiming", object{
+		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
+		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b,
+	}, "completedAt", "elapsedUs")
+	taskTiming := s["CheckTaskTiming"].(object)
+	taskTiming["dependentRequired"] = timestamps
+	taskTiming["description"] = "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay."
+	closed("ChangeTiming", object{
+		"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
+		"checkState": ref("PipelineRunState"), "startedAt": stamp, "completedAt": stamp, "elapsedUs": micros,
+		"firstClaimUs": micros, "taskUs": micros, "gapUs": micros,
+		"coverage": enum("COMPLETE", "PARTIAL", "MISSING", "OPEN"), "tasks": list("CheckTaskTiming", 0, 300),
+	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs")
+	timing := s["ChangeTiming"].(object)
+	timing["dependentRequired"] = timestamps
+	timing["description"] = "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration."
+	timing["oneOf"] = []any{
+		object{"properties": object{"coverage": object{"const": "OPEN"}, "completedAt": false, "taskUs": false, "gapUs": false}},
+		object{"properties": object{"coverage": object{"const": "MISSING"}, "tasks": object{"maxItems": 0}, "firstClaimUs": false, "taskUs": false, "gapUs": false}, "required": []string{"completedAt"}},
+		object{"properties": object{"coverage": object{"const": "PARTIAL"}, "tasks": object{"minItems": 1}, "taskUs": false, "gapUs": false}, "required": []string{"completedAt"}},
+		object{"properties": object{"coverage": object{"const": "COMPLETE"}, "tasks": object{"minItems": 1, "items": object{"required": []string{"completedAt"}, "properties": object{"reclaimed": object{"const": false}}}}}, "required": []string{"completedAt", "firstClaimUs", "taskUs", "gapUs"}},
+	}
 	closed("ChangeSupplyChain", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
 		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest, "revisionDigest": digest,
 		"signerDigest": digest, "recordedAt": stamp, "checkState": object{"const": "SUCCEEDED"}, "inventoryStatus": enum("MISSING", "VERIFIED"),

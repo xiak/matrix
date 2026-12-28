@@ -128,6 +128,8 @@ func NewRepositoryBinding(
 	return binding, nil
 }
 
+// A path or trusted branch can change under the same remote identity. Moving
+// a pipeline to another repository or instance requires a distinct binding.
 func UpdateRepositoryBinding(
 	current devopsv1.RepositoryBinding,
 	expectedResourceVersion uint64,
@@ -147,7 +149,9 @@ func UpdateRepositoryBinding(
 	}
 	if current.Metadata.Scope != project.Metadata.Scope ||
 		current.ProjectID != project.Metadata.ID ||
-		request.Spec.SourceConnectionID != connection.Metadata.ID {
+		current.Spec.SourceConnectionID != connection.Metadata.ID ||
+		request.Spec.SourceConnectionID != current.Spec.SourceConnectionID ||
+		request.Spec.ExternalRepositoryID != current.Spec.ExternalRepositoryID {
 		return devopsv1.RepositoryBinding{}, ErrReferenceMismatch
 	}
 	if err := validateMutation(current.Metadata, expectedResourceVersion, updatedAt); err != nil {

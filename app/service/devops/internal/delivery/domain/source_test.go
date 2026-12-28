@@ -85,6 +85,21 @@ func TestRepositoryBindingSealsIdentityAndTenantReferences(t *testing.T) {
 		t.Fatalf("repository binding = %#v", binding)
 	}
 
+	relocated := connection
+	relocated.Metadata.ID = "another-source"
+	sameName := binding.Spec
+	sameName.ExternalRepositoryID = "different-remote-id"
+	moved := binding.Spec
+	moved.SourceConnectionID = relocated.Metadata.ID
+	for _, tc := range []struct {
+		source devopsv1.SourceConnection
+		spec   devopsv1.RepositoryBindingSpec
+	}{{connection, sameName}, {connection, moved}, {relocated, moved}, {relocated, binding.Spec}} {
+		if _, err := UpdateRepositoryBinding(binding, binding.Metadata.ResourceVersion, devopsv1.UpdateRepositoryBindingRequest{Spec: tc.spec}, project, tc.source, domainTime().Add(time.Minute)); !errors.Is(err, ErrReferenceMismatch) {
+			t.Fatalf("accepted replacement repository or connection: %v", err)
+		}
+	}
+
 	update := devopsv1.UpdateRepositoryBindingRequest{Spec: binding.Spec}
 	update.Spec.TrustedDefaultBranch = "release/v1"
 	updated, err := UpdateRepositoryBinding(

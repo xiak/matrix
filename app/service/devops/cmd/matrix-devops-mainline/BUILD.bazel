@@ -26,6 +26,7 @@ matrix_go_library(
         "//app/service/devops/internal/delivery/data/runnersandboxdocker",
         "//app/service/devops/internal/delivery/data/runnerworkspacefile",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/port",
         "//app/service/devops/internal/delivery/usecase/mainline",
         "//app/service/devops/sourcetrust",
         "//app/service/internal/processconfig",

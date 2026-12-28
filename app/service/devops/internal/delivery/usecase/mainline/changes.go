@@ -194,6 +194,34 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 	}
 }
 
+func canReadChange(project, pipeline, id devops.ResourceID, a, read, run port.Authorization) bool {
+	return port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) == nil &&
+		port.ValidateAuthorizationForRequest(read, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, pipeline) == nil &&
+		port.ValidateAuthorizationForRequest(run, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, id) == nil &&
+		devops.ValidatePipelineRunID("runId", id) == nil && sameReader(a, read) && sameReader(a, run)
+}
+
+// ChangeTiming reads the check independently of publication and live hosting.
+func (l Ledger) ChangeTiming(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (domain.CheckTiming, error) {
+	if !canReadChange(project, pipeline, id, a, read, run) {
+		return domain.CheckTiming{}, domain.ErrPublicationDenied
+	}
+	var r devops.PipelineRun
+	var tasks []domain.CheckTaskWindow
+	err := l.Store.WithinMainline(ctx, read, func(tx Transaction, _ time.Time) error {
+		var err error
+		r, tasks, err = tx.CheckWindows(ctx, project, id)
+		return err
+	})
+	if err != nil {
+		return domain.CheckTiming{}, err
+	}
+	if r.Scope.TenantID != a.TenantID || r.ProjectID != project || r.PipelineID != pipeline || r.ID != id {
+		return domain.CheckTiming{}, domain.ErrPublicationDenied
+	}
+	return domain.MeasureCheck(r, tasks)
+}
+
 // Change reads exactly one run. A revision switch or a newer deployment
 // cannot substitute a different enrollment or the latest rollback target.
 func (l Ledger) Change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (ChangeDetail, error) {
@@ -210,10 +238,7 @@ func (l Ledger) SupplyChain(ctx context.Context, project, pipeline, id devops.Re
 }
 
 func (l Ledger) change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, report *SupplyChain) (ChangeDetail, error) {
-	if port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil ||
-		port.ValidateAuthorizationForRequest(read, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, pipeline) != nil ||
-		port.ValidateAuthorizationForRequest(run, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, id) != nil ||
-		devops.ValidatePipelineRunID("runId", id) != nil || !sameReader(a, read) || !sameReader(a, run) {
+	if !canReadChange(project, pipeline, id, a, read, run) {
 		return ChangeDetail{}, domain.ErrPublicationDenied
 	}
 	var state Timeline

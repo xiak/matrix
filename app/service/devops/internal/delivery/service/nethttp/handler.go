@@ -48,6 +48,7 @@ type SourceIngress interface {
 type RunControl interface {
 	Get(context.Context, runcontrol.GetQuery) (devopsv1.PipelineRun, error)
 	Logs(context.Context, runcontrol.LogQuery) (devopsv1.PipelineRunLogPage, error)
+	ObserveLogs(context.Context, runcontrol.LogQuery, port.Authorization) (runcontrol.LogSnapshot, error)
 	Cancel(context.Context, runcontrol.CancelCommand) (runcontrol.Result, error)
 	Replay(context.Context, runcontrol.ReplayCommand) (runcontrol.Result, error)
 }
@@ -88,9 +89,11 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/requirements/{requirementId}/integration", value.integration)
 	routes.HandleFunc("/v1/projects/{projectId}/changes", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}", value.changes)
+	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/timing", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/supply-chain", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/sbom", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/release-review", value.releaseReview)
+	routes.HandleFunc("/v1/projects/{projectId}/plan-policy", value.planPolicy)
 	routes.HandleFunc("/v1/projects/{projectId}/release-permissions", value.releasePermissions)
 	routes.HandleFunc("/v1/projects/{projectId}/release-flow", value.releaseFlow)
 	routes.HandleFunc("/v1/source-connections", value.sourceConnections)
@@ -129,6 +132,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/pipelines/{pipelineId}/revisions/{pipelineRevisionId}", value.pipelineRevision)
 	routes.HandleFunc("/v1/runs/{runId}", value.pipelineRun)
 	routes.HandleFunc("/v1/runs/{runId}/logs", value.pipelineRunLogs)
+	routes.HandleFunc("/v1/runs/{runId}/log-stream", value.pipelineRunLogStream)
 	routes.HandleFunc("/v1/runs/{runId}/cancel", value.pipelineRunCancellation)
 	routes.HandleFunc("/v1/runs/{runId}/replay", value.pipelineRunReplay)
 	routes.HandleFunc("/", value.notFound)

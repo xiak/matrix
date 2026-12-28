@@ -1,0 +1,128 @@
+package domain
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+)
+
+// CheckTaskWindow spans a durable command, from its first claim to the
+// recorded result. Reclaiming a lease does not create a new attempt.
+type CheckTaskWindow struct {
+	Stage       devops.PipelineRunStage `json:"stage"`
+	Attempt     int                     `json:"attempt"`
+	StartedAt   time.Time               `json:"startedAt"`
+	CompletedAt *time.Time              `json:"completedAt,omitempty"`
+	Reclaimed   bool                    `json:"reclaimed"`
+}
+
+type CheckTaskTiming struct {
+	CheckTaskWindow
+	ElapsedUs *int64 `json:"elapsedUs,omitempty"`
+}
+
+type CheckTiming struct {
+	Scope        devops.ResourceScope    `json:"scope"`
+	ProjectID    devops.ResourceID       `json:"projectId"`
+	PipelineID   devops.ResourceID       `json:"pipelineId"`
+	RunID        devops.ResourceID       `json:"runId"`
+	InputDigest  string                  `json:"inputDigest"`
+	CheckState   devops.PipelineRunState `json:"checkState"`
+	StartedAt    time.Time               `json:"startedAt"`
+	CompletedAt  *time.Time              `json:"completedAt,omitempty"`
+	ElapsedUs    *int64                  `json:"elapsedUs,omitempty"`
+	FirstClaimUs *int64                  `json:"firstClaimUs,omitempty"`
+	TaskUs       *int64                  `json:"taskUs,omitempty"`
+	GapUs        *int64                  `json:"gapUs,omitempty"`
+	Coverage     string                  `json:"coverage"`
+	Tasks        []CheckTaskTiming       `json:"tasks"`
+}
+
+var errCheckClock = errors.New("inconsistent check timing evidence")
+
+// MeasureCheck uses a single run snapshot. It never extrapolates from the
+// current time, a replay, a later merge or deployment. Only a contiguous
+// closed sequence can account for the full check. Command spans can include
+// remote waits and are not a measure of occupied executor slots.
+func MeasureCheck(run devops.PipelineRun, windows []CheckTaskWindow) (CheckTiming, error) {
+	if devops.ValidatePipelineRun(run) != nil || len(windows) > 300 {
+		return CheckTiming{}, errCheckClock
+	}
+	out := CheckTiming{Scope: run.Scope, ProjectID: run.ProjectID, PipelineID: run.PipelineID, RunID: run.ID, InputDigest: run.InputDigest,
+		CheckState: run.Status.State, StartedAt: run.CreatedAt, CompletedAt: run.Status.CompletedAt, Coverage: "OPEN",
+		Tasks: make([]CheckTaskTiming, 0, len(windows))}
+	if out.CompletedAt != nil {
+		us, ok := checkInterval(out.StartedAt, *out.CompletedAt)
+		if !ok {
+			return CheckTiming{}, errCheckClock
+		}
+		out.ElapsedUs = &us
+		out.Coverage = "MISSING"
+		if len(windows) > 0 {
+			out.Coverage = "PARTIAL"
+		}
+	}
+	stages := devops.PipelineRunStages()
+	current := slices.Index(stages, run.Status.Stage)
+	stage, attempt := 0, 0
+	end := run.CreatedAt
+	continuous := true
+	var taskUs int64
+	for i, window := range windows {
+		next := slices.Index(stages, window.Stage)
+		if next <= 0 || next > current || next < stage || window.Attempt < 1 || window.Attempt > 100 ||
+			(next == stage && window.Attempt <= attempt) || window.StartedAt.Before(end) ||
+			(out.CompletedAt != nil && window.StartedAt.After(*out.CompletedAt)) {
+			return CheckTiming{}, errCheckClock
+		}
+		sinceStart, ok := checkInterval(out.StartedAt, window.StartedAt)
+		if !ok {
+			return CheckTiming{}, errCheckClock
+		}
+		if i == 0 && window.Stage == devops.PipelineRunStageFetch && window.Attempt == 1 {
+			out.FirstClaimUs = &sinceStart
+		}
+		if next != stage {
+			if next != stage+1 {
+				continuous = false
+			}
+			attempt = 0
+		}
+		if window.Attempt != attempt+1 || window.Reclaimed {
+			continuous = false
+		}
+		stage, attempt = next, window.Attempt
+
+		task := CheckTaskTiming{CheckTaskWindow: window}
+		if window.CompletedAt != nil {
+			end = *window.CompletedAt
+			us, ok := checkInterval(window.StartedAt, end)
+			if !ok || (out.CompletedAt != nil && end.After(*out.CompletedAt)) {
+				return CheckTiming{}, errCheckClock
+			}
+			task.ElapsedUs = &us
+			taskUs += us
+		} else {
+			if i != len(windows)-1 {
+				return CheckTiming{}, errCheckClock
+			}
+			continuous = false
+		}
+		out.Tasks = append(out.Tasks, task)
+	}
+	if continuous && out.CompletedAt != nil && out.FirstClaimUs != nil && stage == current && end.Equal(*out.CompletedAt) {
+		gap := *out.ElapsedUs - *out.FirstClaimUs - taskUs
+		out.Coverage = "COMPLETE"
+		out.TaskUs = &taskUs
+		out.GapUs = &gap
+	}
+	return out, nil
+}
+
+func checkInterval(start, end time.Time) (int64, bool) {
+	us := end.UnixMicro() - start.UnixMicro()
+	return us, !end.IsZero() && end.Location() == time.UTC && end.Nanosecond()%1000 == 0 &&
+		!end.Before(start) && us >= 0 && uint64(us) <= devops.MaximumContractInteger
+}

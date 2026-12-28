@@ -1,5 +1,5 @@
 import { HttpProblem, requestJSONResponse, requestPlatform } from "@/infrastructure/http/jsonRequest";
-import { pipelineID, validReference, type ChangeEvidence, type DeliveryRoutes } from "./delivery";
+import { changeResource, type ChangeEvidence, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
 type Module = { path: string; version: string };
@@ -29,15 +29,6 @@ function validInventory(i: Inventory) {
       (m.replacement === undefined || (!m.local && validModule(m.replacement))));
 }
 
-function path(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom") {
-  if (!e.scope.tenantId || !pipelineID.test(e.projectId) || !e.delivery?.artifact ||
-    !validReference({ pipelineId: e.pipelineId, runId: e.flow.runId, inputDigest: e.inputDigest })) {
-    throw new Error("INVALID_CHANGE_REFERENCE");
-  }
-  return routes.devops + "projects/" + e.projectId + "/changes/" + e.flow.runId + "/" + resource +
-    "?pipelineId=" + encodeURIComponent(e.pipelineId);
-}
-
 // Only a publication of this exact merge and immutable input can describe this run.
 function checkPublication(s: SupplyChain, e: ChangeEvidence) {
   const a = e.delivery?.artifact;
@@ -52,7 +43,7 @@ function checkPublication(s: SupplyChain, e: ChangeEvidence) {
 }
 
 export async function supplyChain(routes: DeliveryRoutes, credential: string, e: ChangeEvidence, signal: AbortSignal) {
-  const { status, body } = await requestJSONResponse<SupplyChain>(path(routes, e, "supply-chain"),
+  const { status, body } = await requestJSONResponse<SupplyChain>(changeResource(routes, e, "supply-chain"),
     { method: "GET", signal, redirect: "error", headers: { Authorization: "Bearer " + credential } });
   if (status !== 200) throw new Error("INVALID_PUBLICATION");
   checkPublication(body, e);
@@ -94,7 +85,7 @@ export async function verifiedSBOM(routes: DeliveryRoutes, credential: string, e
   publication: SupplyChain, signal: AbortSignal) {
   checkPublication(publication, e);
   if (publication.inventoryStatus !== "VERIFIED" || !digest(publication.sbomDigest)) throw new Error("NO_SBOM");
-  const response = await requestPlatform(path(routes, e, "sbom"), {
+  const response = await requestPlatform(changeResource(routes, e, "sbom"), {
     method: "GET", signal, cache: "no-store", redirect: "error",
     headers: { Authorization: "Bearer " + credential, Accept: mimeType }
   });

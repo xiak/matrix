@@ -35,9 +35,9 @@ func (h nativeHook) matches(name, branch string) bool {
 
 // Only the provider adapter knows the private relay address. Never take a
 // URL from a console request or attach a second hook after a lost response.
-func EnsureNativeHook(ctx context.Context, client *http.Client, p domain.ExecutorProfile, token, secret []byte) error {
+func (*Adapter) EnsureNativeHook(ctx context.Context, client *http.Client, p domain.ExecutorProfile, token, secret []byte) error {
 	origin, managed := sourcetrust.PublicOrigin(p.Source.EndpointOrigin)
-	if !managed || client == nil || client.CheckRedirect == nil || p.Validate() != nil || len(token) < 32 || len(secret) < 32 {
+	if !managed || p.Source.AdapterID != AdapterID || client == nil || client.CheckRedirect == nil || p.Validate() != nil || len(token) < 32 || len(secret) < 32 {
 		return domain.ErrPublicationDenied
 	}
 	repo := "/api/v1/repos/" + p.Binding.RepositoryPath
@@ -93,9 +93,9 @@ func EnsureNativeHook(ctx context.Context, client *http.Client, p domain.Executo
 
 // ManagedRepositories lists only repositories owned and administered by
 // the linked Gitea account. A collaborator cannot authorize a foreign hook.
-func ManagedRepositories(ctx context.Context, client *http.Client, source devops.SourceConnectionSpec, id devops.ResourceID, token []byte) ([]devops.RepositoryBindingSpec, error) {
+func (*Adapter) ManagedRepositories(ctx context.Context, client *http.Client, source devops.SourceConnectionSpec, id devops.ResourceID, token []byte) ([]devops.RepositoryBindingSpec, error) {
 	origin, ok := sourcetrust.PublicOrigin(source.EndpointOrigin)
-	if !ok || client == nil || client.CheckRedirect == nil || len(token) < 32 {
+	if !ok || source.AdapterID != AdapterID || client == nil || client.CheckRedirect == nil || len(token) < 32 {
 		return nil, domain.ErrPublicationDenied
 	}
 	var actor userResponse
