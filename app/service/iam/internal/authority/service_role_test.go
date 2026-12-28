@@ -42,7 +42,7 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	directory, err := BuiltInServiceRoleTemplates()
 	archive, archiveErr := BuiltInServiceRoleTemplateArchive()
 	policies, profiles, policyErr := builtInServiceRolePolicyVersions()
-	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 11 || len(archive) != 43 || len(policies) != 3 {
+	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 12 || len(archive) != 44 || len(policies) != 3 {
 		t.Fatal("service role template archive is unavailable", err, archiveErr, policyErr)
 	}
 	if !slices.ContainsFunc(archive, func(item iamv1.ServiceRoleTemplate) bool {
@@ -150,7 +150,7 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	}
 }
 
-func TestDevOpsServiceRolesAreSinglePurpose(t *testing.T) {
+func TestDeliveryServiceRolesAreSinglePurpose(t *testing.T) {
 	templates, err := BuiltInServiceRoleTemplates()
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +161,7 @@ func TestDevOpsServiceRolesAreSinglePurpose(t *testing.T) {
 		resource             iamv1.ResourceKind
 		action, bind, unbind iamv1.Action
 	}{
+		{paasDeploymentDeliveryObserverTemplateID, 1, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryObserve, iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind},
 		{devOpsRouteBuildClaimTemplateID, 2, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
 		{devOpsRouteBuildReceiptTemplateID, 2, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
 		{devOpsRoutePublicationReadTemplateID, 1, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
@@ -178,12 +179,16 @@ func TestDevOpsServiceRolesAreSinglePurpose(t *testing.T) {
 		}
 		template := templates[index]
 		ceiling, err := SystemPolicyVersion(template.Spec.PolicyVersion.PolicyID)
-		if err != nil || template.Version != want.version || template.Spec.Product != iamv1.ProductDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps ||
+		product, purpose := iamv1.ProductDevOps, iamv1.ServiceDevOps
+		if want.resource == iamv1.ResourceDeployment {
+			product, purpose = iamv1.ProductPaaS, iamv1.ServicePaaS
+		}
+		if err != nil || template.Version != want.version || template.Spec.Product != product || template.Spec.ServicePurpose != purpose ||
 			template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
 			template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
 			!slices.Equal(ceiling.Document.Statements[0].Actions, []iamv1.Action{want.action}) ||
 			!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: want.resource, BindAction: want.bind, UnbindAction: want.unbind}}) {
-			t.Fatal("expanded pool delegation", want.id, err)
+			t.Fatal("expanded delivery delegation", want.id, err)
 		}
 	}
 }

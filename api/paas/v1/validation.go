@@ -1506,6 +1506,19 @@ func ValidateApplicationRevision(value ApplicationRevision) error {
 	return errors.Join(problems...)
 }
 
+func (c DeliveryObserverCommand) Valid() bool {
+	if c.Action == "BIND" {
+		expires, err := time.Parse(time.RFC3339, c.ExpiresAt)
+		return c.BindingID == "" && c.Generation > 0 && c.ResourceVersion > 0 && c.Generation <= 1<<53-1 && c.ResourceVersion <= 1<<53-1 &&
+			ValidateID("projectId", c.ProjectID) == nil && err == nil && expires.UTC().Format(time.RFC3339) == c.ExpiresAt &&
+			c.Template != nil && c.Template.ID == "paas.deployment-delivery-observer" && c.Template.Version == 1 && ValidateDigest("contentDigest", c.Template.ContentDigest) == nil
+	}
+	if c.Template != nil || c.Generation != 0 || c.ResourceVersion != 0 || c.ExpiresAt != "" || len(c.BindingID) != 68 || !strings.HasPrefix(c.BindingID, "wrb-") || ValidateDigest("bindingId", "sha256:"+c.BindingID[4:]) != nil {
+		return false
+	}
+	return c.Action == "CHECK" && ValidateID("projectId", c.ProjectID) == nil || c.Action == "REVOKE" && c.ProjectID == ""
+}
+
 func ValidateDeployment(value Deployment) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "Deployment" {

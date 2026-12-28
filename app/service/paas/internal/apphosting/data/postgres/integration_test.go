@@ -93,6 +93,8 @@ func TestPostgresIntegration(t *testing.T) {
 	assertExecutionProfileRefresh(t, ctx, admin, apiPool, workerPool, prefix)
 	fixture := seedIntegrationFixture(t, ctx, admin, prefix)
 	applicationResult := assertApplicationLifecycle(t, ctx, admin, apiPool, fixture, prefix)
+	assertDeliveryConsent(t, ctx, apiPool, workerPool, fixture, applicationResult.Deployment)
+	assertDeliveryConsentIsolationRequired(t, ctx, admin)
 	assertRoleSubjectStorage(t, ctx, admin, applicationResult.Operation)
 	assertAuditPersistenceAndFencing(t, ctx, admin, apiPool, workerPool, applicationResult)
 	assertApplicationLabelLifecycle(t, ctx, admin, apiPool, fixture, prefix)
@@ -2645,6 +2647,111 @@ func (transaction failAfterApplicationSubmitTransaction) SubmitDeployment(
 		return err
 	}
 	return errInjectedAfterApplicationWrites
+}
+
+func assertDeliveryConsentIsolationRequired(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+	t.Helper()
+	// A restored installation must reject drift even if the original policy
+	// and the table-level grants are still present.
+	for _, q := range []string{
+		"CREATE POLICY leak ON paas.deployment_delivery_consents USING (true)",
+		"ALTER POLICY tenant_isolation ON paas.deployment_delivery_consents WITH CHECK (true)",
+		"ALTER TABLE paas.deployment_delivery_consents NO FORCE ROW LEVEL SECURITY",
+		"GRANT SELECT(project_id) ON paas.deployment_delivery_consents TO matrix_paas_worker",
+		"GRANT UPDATE(expires_at) ON paas.deployment_delivery_consents TO matrix_paas_api",
+		"REVOKE INSERT ON paas.deployment_delivery_consents FROM matrix_paas_api",
+	} {
+		tx, err := admin.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, q); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		verify := paasmigration.Verify(ctx, tx)
+		if err = tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if verify == nil {
+			t.Fatalf("accepted invalid deployment authority: %s", q)
+		}
+	}
+	if err := paasmigration.Verify(ctx, admin); err != nil {
+		t.Fatalf("restored schema: %v", err)
+	}
+}
+
+func assertDeliveryConsent(t *testing.T, ctx context.Context, api, worker *pgxpool.Pool, f integrationFixture, d paasv1.Deployment) {
+	t.Helper()
+	repo, err := NewApplicationRepository(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := func(name string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(string(d.Metadata.ID)+name))) }
+	g := applicationlifecycle.DeliveryConsent{Tenant: f.tenantA, Deployment: d.Metadata.ID, BindingID: "wrb-" + hash("binding"), RoleID: "slr-" + hash("role"), TemplateDigest: "sha256:" + hash("template"),
+		Installation: "installation-primary", Source: "service-devops", Project: "checkout", ExpiresAt: time.Now().UTC().Truncate(time.Second).Add(time.Hour), Generation: d.Generation, Version: d.Metadata.ResourceVersion, KeyDigest: "sha256:" + hash("command")}
+	for _, mutate := range []func(*applicationlifecycle.DeliveryConsent){
+		func(changed *applicationlifecycle.DeliveryConsent) { changed.Version++ },
+		func(changed *applicationlifecycle.DeliveryConsent) { changed.Generation++ },
+		func(changed *applicationlifecycle.DeliveryConsent) { changed.Tenant = f.tenantB },
+		func(changed *applicationlifecycle.DeliveryConsent) {
+			changed.ExpiresAt = time.Now().UTC().Truncate(time.Second).Add(-time.Second)
+		},
+	} {
+		next := g
+		mutate(&next)
+		if err = repo.RegisterDeliveryConsent(ctx, next); !errors.Is(err, applicationlifecycle.ErrResourceVersionConflict) {
+			t.Fatalf("missing, stale or expired target: %v", err)
+		}
+	}
+	for n := 0; n < 2; n++ {
+		if err = repo.RegisterDeliveryConsent(ctx, g); err != nil {
+			t.Fatalf("consent apply/replay: %v", err)
+		}
+	}
+	for _, mutate := range []func(*applicationlifecycle.DeliveryConsent){
+		func(x *applicationlifecycle.DeliveryConsent) { x.Project = "other" },
+		func(x *applicationlifecycle.DeliveryConsent) { x.ExpiresAt = x.ExpiresAt.Add(time.Minute) },
+		func(x *applicationlifecycle.DeliveryConsent) { x.BindingID = "wrb-" + hash("new") },
+		func(x *applicationlifecycle.DeliveryConsent) { x.KeyDigest = "sha256:" + hash("new") },
+	} {
+		changed := g
+		mutate(&changed)
+		if err = repo.RegisterDeliveryConsent(ctx, changed); !errors.Is(err, applicationlifecycle.ErrResourceVersionConflict) {
+			t.Fatalf("consent change accepted: %v", err)
+		}
+	}
+	if got, ok, err := repo.DeliveryConsent(ctx, f.tenantA, g.BindingID); err != nil || !ok || got != g {
+		t.Fatalf("wrong consent: %v", err)
+	}
+	if _, ok, err := repo.DeliveryConsent(ctx, f.tenantB, g.BindingID); err != nil || ok {
+		t.Fatalf("tenant B accessed tenant A's consent: %v", err)
+	}
+	err = withinTenantTransaction(ctx, api, f.tenantB, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var leaked bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM paas.deployment_delivery_consents WHERE binding_id=$1)`, g.BindingID).Scan(&leaked); err != nil {
+			return err
+		}
+		if leaked {
+			return errors.New("auth scope ignored by RLS")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []struct {
+		pool *pgxpool.Pool
+		sql  string
+	}{
+		{api, "UPDATE paas.deployment_delivery_consents SET project_id='other' WHERE binding_id=$1"},
+		{api, "DELETE FROM paas.deployment_delivery_consents WHERE binding_id=$1"},
+		{worker, "SELECT 1 FROM paas.deployment_delivery_consents WHERE binding_id=$1"},
+	} {
+		err = withinTenantTransaction(ctx, q.pool, f.tenantA, pgx.TxOptions{}, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, q.sql, g.BindingID); return err })
+		assertPostgresCode(t, err, "42501")
+	}
 }
 
 func assertApplicationLifecycle(

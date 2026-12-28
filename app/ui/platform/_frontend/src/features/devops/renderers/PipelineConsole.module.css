@@ -185,6 +185,23 @@
   align-items: baseline;
 }
 .deliveryScope code { font-size: var(--xiak-font-size-small); }
+.hostingObserver { --xiak-dialog-width: 32rem; }
+.hostingObserver .poolHeading { flex-wrap: wrap; }
+.hostingObserver .poolHeading > div { flex: 1; }
+.hostingTarget > div { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.hostingTarget > strong, .hostingTarget > div { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.hostingObserver .delegationBody p { margin: 0; text-wrap: pretty; }
+.hostingObserver .deliveryScope dd { min-width: 0; }
+.hostingObserver .deliveryScope time { font-variant-numeric: tabular-nums; }
+.hostingObserver time span { display: inline-block; }
+.hostingObserver input[type=datetime-local] { width: 100%; min-width: 0; }
+@media (max-width: 32rem) {
+  .hostingObserver > button, .hostingObserver footer button { min-height: 44px; }
+  .hostingObserver .deliveryScope > div { grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: .375rem; }
+  .hostingObserver .delegationDetails .deliveryScope > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .hostingObserver .deliveryScope { margin-top: .25rem; }
+  .hostingObserver .deliveryScope dt { text-wrap: pretty; }
+}
 .executor .delegationScope .poolHeading { flex-wrap: wrap; }
 .executor :is([data-build-purpose], [data-publication-purpose]) .poolHeading { flex-wrap: nowrap; }
 @container (max-width: 64rem) {

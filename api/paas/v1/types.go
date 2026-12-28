@@ -654,6 +654,69 @@ type Deployment struct {
 	Status     DeploymentStatus `json:"status"`
 }
 
+// DeliveryObserverTemplate identifies the exact ceiling reviewed by the
+// operator. This public contract never carries a role or service credential.
+type DeliveryObserverTemplate struct {
+	ID            string `json:"id"`
+	Version       uint64 `json:"version"`
+	ContentDigest string `json:"contentDigest"`
+}
+
+type DeliveryObserverCommand struct {
+	Action          string                    `json:"action"`
+	Template        *DeliveryObserverTemplate `json:"template,omitempty"`
+	ProjectID       string                    `json:"projectId,omitempty"`
+	ExpiresAt       string                    `json:"expiresAt,omitempty"`
+	Generation      uint64                    `json:"generation,omitempty"`
+	ResourceVersion uint64                    `json:"resourceVersion,omitempty"`
+	BindingID       string                    `json:"bindingId,omitempty"`
+}
+
+func (c *DeliveryObserverCommand) UnmarshalJSON(raw []byte) error {
+	type wire DeliveryObserverCommand
+	var d wire
+	if err := contractjson.DecodeObjectBytes(raw, 2048, &d); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || !DeliveryObserverCommand(d).Valid() {
+		return contractjson.ErrInvalidDocument
+	}
+	// Distinguish omitted selectors from extraneous zero or null values.
+	if len(fields) != map[string]int{"BIND": 6, "CHECK": 3, "REVOKE": 2}[d.Action] {
+		return contractjson.ErrInvalidDocument
+	}
+	*c = DeliveryObserverCommand(d)
+	return nil
+}
+
+type DeliveryObserver struct {
+	DeploymentID      ResourceID               `json:"deploymentId"`
+	Generation        uint64                   `json:"generation"`
+	ResourceVersion   uint64                   `json:"resourceVersion"`
+	InstallationID    string                   `json:"installationId"`
+	SourcePrincipalID string                   `json:"sourcePrincipalId"`
+	Template          DeliveryObserverTemplate `json:"template"`
+	Status            string                   `json:"status"`
+	BindingID         string                   `json:"bindingId,omitempty"`
+	ProjectID         string                   `json:"projectId,omitempty"`
+	ExpiresAt         string                   `json:"expiresAt,omitempty"`
+	Observation       *DeliveryObservation     `json:"observation,omitempty"`
+}
+
+// Only expose deployment facts. No application specification, target
+// address, credential, log or configuration is included.
+type DeliveryObservation struct {
+	Generation         uint64          `json:"generation"`
+	ResourceVersion    uint64          `json:"resourceVersion"`
+	ObservedGeneration uint64          `json:"observedGeneration"`
+	Phase              DeploymentPhase `json:"phase"`
+	RevisionID         ResourceID      `json:"revisionId"`
+	ObservedRevisionID ResourceID      `json:"observedRevisionId,omitempty"`
+	CheckedAt          time.Time       `json:"checkedAt"`
+	DecisionID         string          `json:"decisionId"`
+}
+
 // DeploymentReleaseImpact is an authorized view of the current target. The
 // requested revision and the observed revision may differ during convergence.
 type DeploymentReleaseImpact struct {

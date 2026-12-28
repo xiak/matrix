@@ -3696,7 +3696,7 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 		current, found := LookupAuthorizationProfile(product)
 		expectedRevision := uint64(4)
 		if product == ProductPaaS {
-			expectedRevision = 15
+			expectedRevision = 16
 		}
 		if !found || current.Revision != expectedRevision {
 			t.Fatal("missing explicit new product revision")
@@ -3707,9 +3707,11 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 		}
 		for _, action := range current.Actions {
 			ref := AuthorizationProfileReference{Product: product, Revision: current.Revision, ContentDigest: currentDigest}
-			roleAllowed := action.Scope == AuthorityScopeTenant &&
+			deliveryConsent := action.Action == ActionPaaSDeliveryBind || action.Action == ActionPaaSDeliveryUnbind
+			deliveryRead := action.Action == ActionPaaSDeliveryObserve
+			roleAllowed := action.Scope == AuthorityScopeTenant && !deliveryConsent &&
 				action.Action != ActionPaaSTerminalSessionCreate && action.Action != ActionPaaSTerminalSessionClose
-			if CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectUser) != nil ||
+			if (CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectUser) != nil) != deliveryRead ||
 				(CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectRole) == nil) != roleAllowed ||
 				CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectServiceAccount) == nil {
 				t.Fatal("product granted an undeclared subject capability", action.Action)
@@ -3722,7 +3724,7 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 			if slices.IndexFunc(archives[index].Actions, func(value AuthorizationProfileAction) bool {
 				return value.Action == action.Action
 			}) < 0 {
-				if product != ProductPaaS || (action.Action != ActionPaaSApplicationLabelSet && action.Action != ActionPaaSApplicationLabelDelete &&
+				if product != ProductPaaS || (!deliveryConsent && !deliveryRead && action.Action != ActionPaaSApplicationLabelSet && action.Action != ActionPaaSApplicationLabelDelete &&
 					action.Action != ActionPaaSTerminalSessionCreate && action.Action != ActionPaaSTerminalSessionClose) {
 					t.Fatal("current product added an unexpected action", action.Action)
 				}
@@ -4687,7 +4689,7 @@ func TestHistoricalDecisionProfileDoesNotBorrowCurrentHead(t *testing.T) {
 
 func TestPaaSProfileDeclaresCompletePlatformProduct(t *testing.T) {
 	profile, found := LookupAuthorizationProfile(ProductPaaS)
-	if !found || profile.Revision != 15 {
+	if !found || profile.Revision != 16 {
 		t.Fatal("missing current PaaS role, tag, and AccessKey-capable declaration")
 	}
 	expected := map[Action]struct {
@@ -4771,7 +4773,7 @@ func TestPaaSProfileDeclaresCompletePlatformProduct(t *testing.T) {
 		expected, keyAction := keyActions[action.Action]
 		for _, method := range []UserAuthenticationMethod{UserAuthenticationAccessKey, UserAuthenticationLoginSession} {
 			allowed := CheckAuthorizationProfileUserAuthentication(profile, reference, action.Action, method) == nil
-			if allowed != (method == UserAuthenticationLoginSession || keyAction) {
+			if allowed != (method == UserAuthenticationLoginSession && action.Action != ActionPaaSDeliveryObserve || keyAction) {
 				t.Fatal("PaaS action acquired the wrong USER credential carriers", action.Action, method)
 			}
 		}

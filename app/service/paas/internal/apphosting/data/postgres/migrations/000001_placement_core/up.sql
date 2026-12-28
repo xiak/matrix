@@ -317,6 +317,39 @@ CREATE TABLE IF NOT EXISTS paas.deployments (
     )
 );
 
+-- An IAM grant must also have this target-owned, immutable association.
+-- Revocation remains authoritative at IAM. A new grant has a new binding ID.
+CREATE TABLE IF NOT EXISTS paas.deployment_delivery_consents (
+    tenant_id text COLLATE "C" NOT NULL,
+    deployment_id text COLLATE "C" NOT NULL,
+    binding_id text COLLATE "C" NOT NULL,
+    role_id text COLLATE "C" NOT NULL,
+    template_digest text COLLATE "C" NOT NULL,
+    installation_id text COLLATE "C" NOT NULL,
+    source_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    generation bigint NOT NULL,
+    resource_version bigint NOT NULL,
+    expires_at timestamptz NOT NULL,
+    approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    key_digest text COLLATE "C" NOT NULL,
+    PRIMARY KEY (tenant_id, binding_id),
+    UNIQUE (tenant_id, key_digest),
+    CONSTRAINT delivery_consent_target_fk FOREIGN KEY (tenant_id, deployment_id)
+        REFERENCES paas.deployments (tenant_id, id),
+    CONSTRAINT delivery_consent_scope CHECK (
+        binding_id ~ '^wrb-[a-f0-9]{64}$' AND role_id ~ '^slr-[a-f0-9]{64}$'
+        AND installation_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        AND project_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+        AND source_id = 'service-devops'
+        AND template_digest ~ '^sha256:[a-f0-9]{64}$'
+        AND key_digest ~ '^sha256:[a-f0-9]{64}$'
+        AND generation > 0 AND resource_version > 0
+        AND expires_at = date_trunc('second',expires_at)
+        AND expires_at > approved_at AND expires_at <= approved_at + interval '24 hours'
+    )
+);
+
 CREATE TABLE IF NOT EXISTS paas.deployment_generations (
     tenant_id text COLLATE "C" NOT NULL,
     deployment_id text COLLATE "C" NOT NULL,
@@ -2044,6 +2077,8 @@ ALTER TABLE paas.placement_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE paas.placement_policies FORCE ROW LEVEL SECURITY;
 ALTER TABLE paas.deployments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE paas.deployments FORCE ROW LEVEL SECURITY;
+ALTER TABLE paas.deployment_delivery_consents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE paas.deployment_delivery_consents FORCE ROW LEVEL SECURITY;
 ALTER TABLE paas.deployment_generations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE paas.deployment_generations FORCE ROW LEVEL SECURITY;
 ALTER TABLE paas.operations ENABLE ROW LEVEL SECURITY;
@@ -2078,6 +2113,7 @@ BEGIN
         'application_revisions',
         'placement_policies',
         'deployments',
+        'deployment_delivery_consents',
         'deployment_generations',
         'adapter_commands',
         'adapter_receipts',
@@ -7322,6 +7358,7 @@ GRANT SELECT ON paas.configuration_revisions TO matrix_paas_api;
 GRANT SELECT ON paas.application_revisions TO matrix_paas_api;
 GRANT SELECT ON paas.placement_policies TO matrix_paas_api;
 GRANT SELECT ON paas.deployments TO matrix_paas_api;
+GRANT SELECT,INSERT ON paas.deployment_delivery_consents TO matrix_paas_api;
 GRANT SELECT ON paas.deployment_runtime_snapshots TO matrix_paas_api;
 GRANT SELECT ON paas.deployment_resource_snapshots TO matrix_paas_api;
 GRANT SELECT ON paas.deployment_generations TO matrix_paas_api;

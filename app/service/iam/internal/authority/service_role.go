@@ -8,6 +8,7 @@ import (
 )
 
 const managedServiceInstallationReaderTemplateID iamv1.ServiceRoleTemplateID = "managedservice.installation-reader"
+const paasDeploymentDeliveryObserverTemplateID iamv1.ServiceRoleTemplateID = "paas.deployment-delivery-observer"
 const devOpsRouteBuildClaimTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-build-claim"
 const devOpsRouteBuildReceiptTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-build-receipt"
 const devOpsRoutePublicationReadTemplateID iamv1.ServiceRoleTemplateID = "devops.delivery-route-publication-read"
@@ -100,6 +101,9 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 		bind, unbind      iamv1.Action
 		revisions         []uint64
 	}{
+		{paasDeploymentDeliveryObserverTemplateID, iamv1.SystemPolicyPaaSDeploymentDeliveryObserver,
+			"PaaSDeploymentDeliveryObserver", "Checks the state of one approved deployment without listing, deploying or rolling back.",
+			iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind, []uint64{16}},
 		{devOpsRouteBuildClaimTemplateID, iamv1.SystemPolicyDevOpsRouteBuildClaim,
 			"DevOpsRouteBuildClaim", "Claims a mainline build for one approved delivery route without publishing or deploying.",
 			iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind, []uint64{9, 10}},
@@ -132,7 +136,7 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 			iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind, []uint64{5, 6, 7, 8, 9, 10}},
 	} {
 		for index, revision := range family.revisions {
-			item, err := devOpsServiceRole(family.id, family.policy, uint64(index+1), revision, family.name, family.description, family.bind, family.unbind)
+			item, err := workloadServiceRole(family.id, family.policy, uint64(index+1), revision, family.name, family.description, family.bind, family.unbind)
 			if err != nil {
 				return nil, err
 			}
@@ -144,27 +148,27 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 
 // Each version is pinned to its original profile. A profile advance
 // must preserve the original ceiling for existing consent.
-func devOpsServiceRole(id iamv1.ServiceRoleTemplateID, policy iamv1.PolicyID, version, revision uint64, name, description string, bind, unbind iamv1.Action) (iamv1.ServiceRoleTemplate, error) {
+func workloadServiceRole(id iamv1.ServiceRoleTemplateID, policy iamv1.PolicyID, version, revision uint64, name, description string, bind, unbind iamv1.Action) (iamv1.ServiceRoleTemplate, error) {
+	workload, ok := iamv1.LookupActionDefinition(bind)
+	if !ok {
+		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
+	}
 	var profiles []iamv1.AuthorizationProfile
 	for _, p := range append(iamv1.HistoricalAuthorizationProfiles(), iamv1.AllAuthorizationProfiles()...) {
-		if p.Product == iamv1.ProductDevOps && p.Revision == revision {
+		if p.Product == workload.Product && p.Revision == revision {
 			profiles = append(profiles, p)
 		}
 	}
 	if len(profiles) != 1 {
 		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
 	}
-	workload, ok := iamv1.LookupActionDefinition(bind)
-	if !ok {
-		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
-	}
 	ceiling, err := systemPolicyVersion(policy, profiles)
 	if err != nil || ceiling.Compilation == nil || len(ceiling.Compilation.Profiles) != 1 ||
-		ceiling.Compilation.Profiles[0].Product != iamv1.ProductDevOps || ceiling.Compilation.Profiles[0].Revision != revision {
+		ceiling.Compilation.Profiles[0].Product != workload.Product || ceiling.Compilation.Profiles[0].Revision != revision {
 		return iamv1.ServiceRoleTemplate{}, ErrInvalidPolicyState
 	}
 	spec := iamv1.ServiceRoleTemplateSpec{
-		Product: iamv1.ProductDevOps, ServicePurpose: iamv1.ServiceDevOps,
+		Product: workload.Product, ServicePurpose: workload.CallingService,
 		RoleName: name, RoleDescription: description,
 		PolicyVersion: iamv1.PolicyVersionReference{PolicyID: ceiling.PolicyID, VersionID: ceiling.ID, ContentDigest: ceiling.ContentDigest},
 		Workloads: []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: workload.ResourceKind,

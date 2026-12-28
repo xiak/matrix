@@ -1,16 +1,15 @@
 "use client";
 
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, EmptyState, LoadingNotice, Table, TablePagination, TableSkeleton, TableToolbar, Tabs } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, defaultTablePageSize, EmptyState, LoadingNotice, Table, TablePagination, TableSkeleton, TableToolbar, Tabs } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
-import type {
-  ServiceLinkedRoleAccessLoad,
-  ServiceLinkedRoleClient,
-  ServiceLinkedRoleDirectoryLoad,
-  ServiceRoleTemplateClient,
-  ServiceRoleTemplateLoad
+import {
+  accountError, type RoleAccessClient, type ServiceLinkedRoleAccessLoad, type ServiceLinkedRoleClient,
+  type ServiceLinkedRoleDirectoryLoad, type ServiceRoleTemplateClient, type ServiceRoleTemplateLoad
 } from "../application/AccountAccessProvider";
+import type { RoleSessionDirectory } from "../domain/roles";
 import { serviceRoleTemplatePurposes } from "../domain/serviceAuthorization";
 import type { ServiceLinkedRoleAccess, ServiceLinkedRoleDirectory, ServiceLinkedRoleListing, ServiceLinkedRoleRelation, ServiceRoleTemplate } from "../domain/serviceAuthorization";
 import { WorkspaceDetail, WorkspaceTime } from "./AccessWorkspaceUi";
@@ -284,7 +283,98 @@ function TemplateDirectory({ client, onOpen }: { client: ServiceRoleTemplateClie
   </section>;
 }
 
-function RelationDetail({ client, roleId, initialName, onBack }: { client: ServiceLinkedRoleClient; roleId: string; initialName: string; onBack(): void }) {
+type SessionReader = RoleAccessClient["listSessions"];
+type SessionResult = { reader: SessionReader } & (
+  { status: "ready"; directory: RoleSessionDirectory } |
+  { status: "loading" | "expired" | "forbidden" | "unavailable"; directory?: never }
+);
+
+function LinkedRoleSessions({ relation, read }: { relation: ServiceLinkedRoleRelation; read: SessionReader }) {
+  const t = useTranslations("RoleWorkspace");
+  const a = useTranslations("AccountAccess");
+  const s = useTranslations("ServiceAuthorizationDirectory");
+  const w = useTranslations("IamWorkspace");
+  const panelId = useId();
+  const [result, setResult] = useState<SessionResult>();
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState(defaultTablePageSize);
+  const request = useRef(0);
+  const current = result?.reader === read ? result : undefined;
+  const directory = current?.directory;
+  const { role, servicePrincipal: source } = relation;
+  const Chevron = current ? ChevronDown : ChevronRight;
+
+  // The linked role is not a customer role. IAM checks session access independently
+  // and this view never requests sessions for another principal or an individual user.
+  async function load(after?: string) {
+    const revision = ++request.current;
+    setResult({ reader: read, status: "loading" });
+    try {
+      const next = await read(role.id, {
+        exactKind: "sourceServicePrincipal", exactId: source.principalId, sourceType: "SERVICE_ACCOUNT", lifecycle: "ALL"
+      }, after);
+      if (revision !== request.current) return;
+      const previous = after ? directory?.items ?? [] : [];
+      if (next.accountId !== role.accountId || next.roleId !== role.id ||
+          next.items.some(({ session, source: origin }) => session.accountId !== role.accountId || session.roleId !== role.id ||
+            session.sourceServicePrincipalId !== source.principalId || origin.type !== "SERVICE_ACCOUNT" ||
+            origin.servicePrincipal.principalId !== source.principalId || origin.servicePrincipal.purpose !== source.purpose ||
+            origin.servicePrincipal.installationId !== source.installationId) ||
+          (previous.length && next.items[0] && next.items[0].session.id <= previous.at(-1)!.session.id)) throw new Error("INVALID_IAM_RESPONSE");
+      if (!after) setPage(1);
+      else if (next.items.length) setPage(Math.floor(previous.length / size) + 1);
+      setResult({ reader: read, status: "ready", directory: { ...next, items: [...previous, ...next.items] } });
+    } catch (error) {
+      if (revision !== request.current) return;
+      const status = accountError(error);
+      setResult({ reader: read, status: status === "forbidden" || status === "expired" ? status : "unavailable" });
+    }
+  }
+
+  const items = directory?.items ?? [];
+  const moreRows = page * size < items.length;
+  const busy = current?.status === "loading";
+  return <div className={styles.stack} role="group" aria-label={t("liveSessions")}>
+    <div className={styles.actionHeader}>
+      <Button variant="ghost" data-action="linked-role-sessions" aria-expanded={!!current} aria-controls={panelId}
+        onClick={() => { if (current) { request.current++; setResult(undefined); } else void load(); }}>
+        <Chevron aria-hidden />{t("liveSessions")}
+      </Button>
+      {current && current.status !== "forbidden" && current.status !== "expired" &&
+        <Button variant="ghost" iconOnly aria-label={a("refresh")} title={a("refresh")} data-action="refresh-linked-role-sessions"
+          disabled={busy} onClick={() => void load()}><RefreshCw aria-hidden /></Button>}
+    </div>
+    <div id={panelId} hidden={!current} aria-busy={busy} className={styles.stack}>
+      {current && <>
+        <p className={styles.note}>{s("detail.sessionsHint", { source: source.principalId })}</p>
+        <AccountReadBoundary status={current.status} loading={<TableSkeleton label={t("loadingSessions")} rows={3} />}
+          failure={current.status === "forbidden" ? { title: t("liveSessionsUnavailable"), description: t("liveSessionsUnavailableHint") } : undefined}>
+          {items.length ? <Table aria-label={t("liveSessions")} mobileLayout="stack">
+            <Table.Head labels={[t("sessionId"), t("sessionStatus"), t("issued"), t("expires")]} />
+            <tbody>{items.slice((page - 1) * size, page * size).map(({ session, lifecycle }) => <tr key={session.id}>
+              <td data-label={t("sessionId")}><Table.Identifier value={session.id} /></td>
+              <td data-label={t("sessionStatus")}><Badge status="neutral">{t(`liveLifecycle.${lifecycle}`)}</Badge></td>
+              <td data-label={t("issued")}><WorkspaceTime value={session.issuedAt} /></td>
+              <td data-label={t("expires")}><WorkspaceTime value={session.expiresAt} /></td>
+            </tr>)}</tbody>
+          </Table> : <EmptyState title={directory?.nextAfter ? t("emptySessionWindow") : t("noSessions")}
+            description={directory?.nextAfter ? t("emptySessionWindowHint") : undefined} />}
+          {(items.length > defaultTablePageSize || directory?.nextAfter) && <Table.Footer>
+            <TablePagination mode="cursor" summary={s("page", { page })}
+              sizing={{ pageSize: size, label: w("pageSize"), onPageSizeChange: value => { setSize(value); setPage(1); } }}
+              previous={{ label: w("previous"), disabled: page === 1, onClick: () => setPage(page - 1) }}
+              next={{ label: w("next"), disabled: !moreRows && !directory?.nextAfter,
+                onClick: () => { if (moreRows) setPage(page + 1); else if (directory?.nextAfter) void load(directory.nextAfter); } }} />
+          </Table.Footer>}
+        </AccountReadBoundary>
+      </>}
+    </div>
+  </div>;
+}
+
+function RelationDetail({ client, roleId, initialName, readSessions, onBack }: {
+  client: ServiceLinkedRoleClient; roleId: string; initialName: string; readSessions?: SessionReader; onBack(): void;
+}) {
   const t = useTranslations("ServiceAuthorizationDirectory");
   const [state, setState] = useState<{ status: "loading" } | ServiceLinkedRoleAccessLoad>({ status: "loading" });
   const [pages, setPages] = useState<Array<{ status: "ready"; access: ServiceLinkedRoleAccess }>>([]);
@@ -362,6 +452,7 @@ function RelationDetail({ client, roleId, initialName, onBack }: { client: Servi
             note={current.nextAfter ? t("detail.moreBindings") : t("detail.completeBindings", { count: current.bindings.length })} />}
           {pageFailure ? <Alert status="warning">{t(`errors.relations.${pageFailure}.description`)}</Alert> : null}
         </section>
+        {readSessions && !pageFailure && <LinkedRoleSessions relation={relation} read={readSessions} />}
         <ServiceAuthorizationChain
           template={{ label: t("detail.exactTemplate"), tone: "neutral" }}
           account={{ label: t(`states.${relation.role.status}`), tone: relation.role.status === "ACTIVE" ? "success" : "neutral" }}
@@ -385,9 +476,10 @@ function RelationDetail({ client, roleId, initialName, onBack }: { client: Servi
   </WorkspaceDetail>;
 }
 
-export function AccountServiceAuthorizations({ relations, templates }: {
+export function AccountServiceAuthorizations({ relations, templates, sessions }: {
   relations: ServiceLinkedRoleClient | null;
   templates: ServiceRoleTemplateClient | null;
+  sessions?: Pick<RoleAccessClient, "accountId" | "sessionRevision" | "listSessions"> | null;
 }) {
   const t = useTranslations("ServiceAuthorizationDirectory");
   const [section, setSection] = useState(relations ? "authorizations" : "templates");
@@ -409,7 +501,12 @@ export function AccountServiceAuthorizations({ relations, templates }: {
     previousSelection.current = visibleSelection;
   }, [relations, templates, visibleSelection]);
 
-  if (visibleSelection?.kind === "relation") return <RelationDetail client={visibleSelection.client} roleId={visibleSelection.roleId} initialName={visibleSelection.roleName} onBack={() => setSelection(null)} />;
+  if (visibleSelection?.kind === "relation") {
+    const { client, roleId, roleName } = visibleSelection;
+    const readSessions = sessions && sessions.accountId === client.accountId && sessions.sessionRevision === client.sessionRevision
+      ? sessions.listSessions : undefined;
+    return <RelationDetail client={client} roleId={roleId} initialName={roleName} readSessions={readSessions} onBack={() => setSelection(null)} />;
+  }
   if (visibleSelection?.kind === "template") return <TemplateDetail template={visibleSelection.template} onBack={() => setSelection(null)} />;
 
   return <Card aria-description={t("hint")}>

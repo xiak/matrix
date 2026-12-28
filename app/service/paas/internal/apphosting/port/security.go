@@ -64,6 +64,24 @@ const (
 	ResourceTerminalSession       = "TerminalSession"
 )
 
+// DeploymentConsentRequest carries only transient user authorization inputs.
+// The network address is the same peer used for the deployment read.
+type DeploymentConsentRequest struct {
+	Credential string
+	SourceIP   string
+	Key        string
+}
+
+// DeploymentRoleAuthority keeps the role credential at the hosting boundary.
+type DeploymentRoleAuthority interface {
+	ResolveDeploymentObserver(context.Context, string, paasv1.ResourceID) (iamv1.WorkloadRoleBindingResolution, error)
+	BindDeploymentObserver(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBindingResolution) (iamv1.WorkloadRoleBinding, error)
+	RevokeDeploymentObserver(context.Context, DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error
+	// WithDeploymentObserver brackets a single target read with authorization
+	// checks. Results must stay private until session closure is confirmed.
+	WithDeploymentObserver(context.Context, iamv1.WorkloadRoleBinding, string, func(Authorization) error) error
+}
+
 // AuthorizationRequest carries transient credential material to the IAM
 // boundary. Credential must never be persisted, logged, or copied into Audit.
 type AuthorizationRequest struct {

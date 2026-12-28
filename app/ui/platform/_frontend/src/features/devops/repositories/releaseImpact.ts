@@ -2,11 +2,11 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { pipelineID, sameHandoff, type DeliveryRoutes } from "./delivery";
 import { releaseFlow, type Candidate, type ReleaseFlow } from "./releaseFlow";
 
-const phases = ["PENDING", "PLACING", "APPLYING", "READY", "DEGRADED", "FAILED", "STOPPING", "STOPPED"] as const;
+export const deploymentPhases = ["PENDING", "PLACING", "APPLYING", "READY", "DEGRADED", "FAILED", "STOPPING", "STOPPED"] as const;
 
 type DeploymentImpact = {
   tenantId: string; applicationId: string; deploymentId: string; resourceVersion: number; generation: number;
-  revisionId: string; placementPolicyId: string; phase: typeof phases[number]; desiredState: "RUNNING" | "STOPPED";
+  revisionId: string; placementPolicyId: string; phase: typeof deploymentPhases[number]; desiredState: "RUNNING" | "STOPPED";
   health: "HEALTHY" | "UNHEALTHY" | "UNKNOWN"; observedAt: string; observedGeneration: number; observedRevisionId?: string;
   runtimeVerified?: boolean;
   components: { name: string; replicas: number; artifactDigest: string; configurationRevisionIds: string[] }[];
@@ -26,7 +26,7 @@ type DeploymentReference = { applicationId: string; deploymentId: string; compon
 function validate(d: DeploymentImpact, tenant: string, candidate: DeploymentReference) {
   if (d.tenantId !== tenant || d.applicationId !== candidate.applicationId || d.deploymentId !== candidate.deploymentId ||
       !positive(d.resourceVersion) || !positive(d.generation) || !id(d.revisionId) || !id(d.placementPolicyId) ||
-      !phases.includes(d.phase) || !["RUNNING", "STOPPED"].includes(d.desiredState) ||
+      !deploymentPhases.includes(d.phase) || !["RUNNING", "STOPPED"].includes(d.desiredState) ||
       !["HEALTHY", "UNHEALTHY", "UNKNOWN"].includes(d.health) || !isUTCInstant(d.observedAt) ||
       (d.runtimeVerified !== undefined && typeof d.runtimeVerified !== "boolean") ||
       !Number.isSafeInteger(d.observedGeneration) || d.observedGeneration < 0 ||

@@ -131,6 +131,68 @@ func TestHandlerUsesOnlyVerifierCredentialForFixedInstallationProbe(t *testing.T
 	}
 }
 
+type observerReader struct {
+	fakeWorkflow
+	err    error
+	access applicationlifecycle.ObserverAccess
+}
+
+func (f *observerReader) DeliveryObserver(_ context.Context, _ port.DeploymentRoleAuthority, a applicationlifecycle.ObserverAccess) (paasv1.DeliveryObserver, error) {
+	f.access = a
+	return paasv1.DeliveryObserver{DeploymentID: a.Deployment, Status: "ACTIVE", Observation: &paasv1.DeliveryObservation{RevisionID: "sensitive-revision"}}, f.err
+}
+func TestDeliveryObserverSeparatesSessionFailuresFromLogin(t *testing.T) {
+	const base = "/v1/deployments/shop/delivery-observer"
+	check := `{"action":"CHECK","projectId":"checkout","bindingId":"wrb-` + strings.Repeat("f", 64) + `"}`
+	for _, tc := range []struct {
+		method, query, body string
+		keys                []string
+		err                 error
+		status              int
+	}{
+		{"GET", "?tenantId=other", "", nil, nil, 400},
+		{"GET", "", "{}", nil, nil, 400},
+		{"GET", "", "", []string{"key"}, nil, 400},
+		{"POST", "", check, []string{"a", "b"}, nil, 400},
+		{"POST", "", check[:len(check)-1] + `,"roleId":"other"}`, nil, nil, 400},
+		{"POST", "", check, nil, port.ErrPermissionDenied, 403},
+		{"POST", "", check, nil, applicationlifecycle.ErrResourceVersionConflict, 409},
+		{"POST", "", check, nil, port.ErrAuthorizationUnavailable, 503},
+		{"POST", "", check, nil, nil, 200},
+	} {
+		auth := &struct {
+			fakeAuthorizer
+			port.DeploymentRoleAuthority
+		}{}
+		w := &observerReader{err: tc.err}
+		h := mustHandler(t, auth, w)
+		req := httptest.NewRequest(tc.method, base+tc.query, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer opaque-credential")
+		req.Header.Set("X-Tenant-ID", "other")
+		req.Header.Set("X-Forwarded-For", "192.0.2.22")
+		for _, key := range tc.keys {
+			req.Header.Add("Idempotency-Key", key)
+		}
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, req)
+		if r.Code != tc.status || r.Header().Get("Cache-Control") != "no-store" || strings.Contains(r.Body.String(), "opaque-credential") || (r.Code == 200) != strings.Contains(r.Body.String(), "sensitive-revision") {
+			t.Fatalf("delivery observer: %d want %d", r.Code, tc.status)
+		}
+		if tc.status == 400 {
+			if w.access.Credential != "" {
+				t.Fatal("invalid request reached the workflow")
+			}
+			continue
+		}
+		if auth.request.Action != port.AuthorizeDeploymentRead || auth.request.Resource.ID != "shop" || auth.request.Resource.Kind != port.ResourceDeployment || auth.request.ResourceMode != iamv1.AuthorizationResourceInstance || w.access.SourceIP != "192.0.2.1" || w.access.Reader.TenantID != "tenant-authorized" || w.access.Installation != "installation-test" || w.access.Deployment != "shop" || w.access.Change == nil || w.access.Change.Action != "CHECK" {
+			t.Fatal("observer scope was not derived from deployment read")
+		}
+	}
+}
+
 type impactReader struct {
 	fakeWorkflow
 	impactCalls int

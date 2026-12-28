@@ -221,6 +221,8 @@ func NewHandler(
 	routes.HandleFunc("POST /v1/deployments", value.createDeployment)
 	routes.HandleFunc("GET /v1/deployments", value.listDeployments)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}", value.getDeployment)
+	routes.HandleFunc("GET /v1/deployments/{deploymentId}/delivery-observer", value.deploymentObserver)
+	routes.HandleFunc("POST /v1/deployments/{deploymentId}/delivery-observer", value.deploymentObserver)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/release-impact", value.getDeploymentReleaseImpact)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/runtime", value.getDeploymentRuntime)
 	routes.HandleFunc("GET /v1/deployments/{deploymentId}/binding-access", value.bindingAccess)
@@ -1201,6 +1203,64 @@ func (value *handler) bindingAccess(response http.ResponseWriter, request *http.
 	_, auth, _, ok := value.authorizePath(response, request, "deploymentId", port.AuthorizeDeploymentUpdate, port.ResourceDeployment)
 	if ok {
 		writeJSON(response, http.StatusOK, map[string]string{"account": string(auth.TenantID), "subject": auth.Subject.ID, "type": string(auth.Subject.Type)})
+	}
+}
+
+func (value *handler) deploymentObserver(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	requestID, ok := value.beginRequest(w)
+	if !ok {
+		return
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(keys) > 1 || len(keys) == 1 && keys[0] == "" ||
+		r.Method != http.MethodPost && (r.ContentLength != 0 || len(r.TransferEncoding) > 0 || len(keys) != 0) {
+		writeWorkflowError(w, requestID, applicationlifecycle.ErrInvalidArgument)
+		return
+	}
+	id, ok := pathResourceID(w, r, "deploymentId")
+	if !ok {
+		return
+	}
+	reader, ok := value.authorizeRequest(w, r, requestID, port.AuthorizeDeploymentRead, port.ResourceDeployment, id, iamv1.AuthorizationResourceInstance, "")
+	if !ok {
+		return
+	}
+	roles, enabled := value.authorizer.(port.DeploymentRoleAuthority)
+	service, supported := value.workflow.(interface {
+		DeliveryObserver(context.Context, port.DeploymentRoleAuthority, applicationlifecycle.ObserverAccess) (paasv1.DeliveryObserver, error)
+	})
+	if !enabled || !supported {
+		writeAuthorizationError(w, requestID, port.ErrAuthorizationUnavailable)
+		return
+	}
+	sourceIP, err := authorizationSourceIP(r.RemoteAddr)
+	if err != nil {
+		writeAuthorizationError(w, requestID, port.ErrAuthorizationUnavailable)
+		return
+	}
+	a := applicationlifecycle.ObserverAccess{
+		SourceIP: sourceIP, Reader: reader, Credential: r.Header.Get("Authorization"),
+		Installation: value.config.InstallationID, Deployment: id, Key: r.Header.Get("Idempotency-Key"),
+	}
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 2048)
+		command, ok := decodeJSON[paasv1.DeliveryObserverCommand](value, w, r, requestID)
+		if !ok {
+			return
+		}
+		a.Change = &command
+	}
+	result, err := service.DeliveryObserver(r.Context(), roles, a)
+	switch {
+	case errors.Is(err, port.ErrUnauthenticated), errors.Is(err, port.ErrPermissionDenied), errors.Is(err, port.ErrAuthorizationUnavailable):
+		writeAuthorizationError(w, requestID, err)
+	case errors.Is(err, applicationlifecycle.ErrResourceVersionConflict):
+		writeProblem(w, requestID, http.StatusConflict, paasv1.ErrorResourceVersionConflict, "Consent or target changed", "Inspect the current Deployment and consent again", false)
+	case errors.Is(err, port.ErrAuthorizationReplay):
+		writeWorkflowError(w, requestID, applicationlifecycle.ErrIdempotencyConflict)
+	default:
+		writeResource(w, requestID, result, "", err)
 	}
 }
 

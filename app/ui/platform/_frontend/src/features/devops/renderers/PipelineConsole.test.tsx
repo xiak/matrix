@@ -4,6 +4,7 @@ import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
+import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 
@@ -518,19 +519,233 @@ function confirmRoute(action: "BIND" | "REVOKE") {
   fireEvent.click(routeButton(action, "confirm"));
 }
 const openRoute = (...replies: (object | number)[]) => openDelivery("delivery-delegation", ...replies);
-async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build" | "delivery-publication", ...replies: (object | number)[]) {
+async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build" | "delivery-publication" | "hosting-observer", ...replies: (object | number)[]) {
   const f = vi.fn().mockResolvedValueOnce(Response.json(routeTimeline));
   for (const value of replies) f.mockResolvedValueOnce(typeof value === "number"
     ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: value }) : Response.json(value));
   vi.stubGlobal("fetch", f);
   load();
-  const trigger = await screen.findByRole("button", { name: entry === "delivery-build" ? /主干构建授权|Mainline build access/ :
+  const trigger = await screen.findByRole("button", { name: entry === "hosting-observer" ? /托管核对授权|Hosting observation access/ :
+    entry === "delivery-build" ? /主干构建授权|Mainline build access/ :
     entry === "delivery-publication" ? /制品发布授权|Publication access/ :
     entry === "delivery-heartbeat" ? /交付就绪续报|Delivery readiness/ : /交付授权|Delivery access/ });
   expect(f).toHaveBeenCalledTimes(1);
   fireEvent.click(trigger);
   return f;
 }
+
+const observer = {
+  deploymentId: "prod", generation: 2, resourceVersion: 5, installationId: "mxi-1234", sourcePrincipalId: "service-devops",
+  status: "UNBOUND", template: { id: "paas.deployment-delivery-observer", version: 1, contentDigest: digest }
+} as const;
+const observerExpiry = (minutes: number) => new Date(Date.now() + minutes * 60000).toISOString().slice(0, 19) + "Z";
+const boundObserver = (expiresAt = observerExpiry(60)) => ({
+  ...observer, bindingId, projectId: "sales", expiresAt, status: "ACTIVE" as const
+});
+const observation = {
+  generation: 2, resourceVersion: 5, observedGeneration: 1, revisionId: "revision-2", observedRevisionId: "revision-1",
+  phase: "APPLYING", decisionId: "decision-42", checkedAt: "2026-12-21T04:00:31.123456Z"
+};
+const hostButton = (action: string, attr = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-hosting-' + attr + '="' + action + '"]');
+const waitHost = (value: string) => waitFor(() => expect(document.querySelector('[data-hosting-observer="' + value + '"]')).toBeTruthy());
+function hostConfirm(action: "BIND" | "REVOKE") {
+  fireEvent.click(hostButton(action)!);
+  fireEvent.click(hostButton(action, "confirm")!);
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "authorizes only the live hosting version on $hosting and checks without a write key", async routes => {
+    const current = boundObserver(observerExpiry(90));
+    const replies = [current, current, { ...current, observation }, { ...observer, status: "REVOKED", bindingId }, observer];
+    render(view("tenant", false, routes));
+    const f = await openDelivery("hosting-observer", observer, ...replies);
+    await waitHost("UNBOUND");
+    const endpoint = routes.hosting + "deployments/prod/delivery-observer";
+    const expires = document.querySelector<HTMLInputElement>('[name="hosting-expires-at"]')!;
+    const d = within(screen.getByRole("dialog"));
+    expect(d.getByText(/第 1 代.*3|Gen 1.*3/)).toBeTruthy();
+    expect(d.getByText(/第 2 代.*5|Gen 2.*5/)).toBeTruthy();
+    for (const minute of [-1, 1500]) {
+      fireEvent.change(expires, { target: { value: observerExpiry(minute).slice(0, 19) } });
+      expect(hostButton("BIND")!.disabled).toBe(true);
+    }
+    fireEvent.change(expires, { target: { value: current.expiresAt.slice(0, 19) } });
+    fireEvent.click(hostButton("BIND")!);
+    expect(d.getByText("service-devops")).toBeTruthy();
+    expect(d.getByText("tenant")).toBeTruthy();
+    expect(d.getByText("sales")).toBeTruthy();
+    fireEvent.keyDown(hostButton("BIND", "confirm")!, { key: "Escape" });
+    expect(f.mock.calls).toHaveLength(2);
+    expect(document.activeElement).toBe(hostButton("BIND"));
+    hostConfirm("BIND");
+    await waitHost("ACTIVE");
+    const posted = (i: number) => JSON.parse(f.mock.calls[i]![1].body);
+    expect(posted(2)).toEqual({ action: "BIND", generation: 2, resourceVersion: 5, template: observer.template,
+      expiresAt: current.expiresAt, projectId: "sales" });
+    expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+    fireEvent.click(hostButton("CHECK")!);
+    await screen.findByText("decision-42");
+    expect(posted(4)).toEqual({ action: "CHECK", bindingId, projectId: "sales" });
+    expect(document.querySelector('[data-hosting-observation] time')?.getAttribute("datetime")).toBe(observation.checkedAt);
+    expect(d.getByText("revision-2")).toBeTruthy();
+    expect(d.getByText("revision-1")).toBeTruthy();
+    fireEvent.click(hostButton("REVOKE")!);
+    expect(f.mock.calls).toHaveLength(5);
+    fireEvent.click(hostButton("REVOKE", "confirm")!);
+    await waitHost("UNBOUND");
+    expect(posted(5)).toEqual({ action: "REVOKE", bindingId });
+    expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+    expect(f.mock.calls.slice(1).map(([path, req]) => {
+      expect(path).toBe(endpoint);
+      expect(req.headers.Authorization).toBe("Bearer browser");
+      if (req.method === "GET") expect(req.body).toBeUndefined();
+      return req.method;
+    })).toEqual(["GET", "POST", "GET", "POST", "POST", "GET"]);
+    const key = (i: number) => f.mock.calls[i]![1].headers["Idempotency-Key"];
+    expect(key(2)).toBeTruthy();
+    expect(key(5)).toBeTruthy();
+    expect(key(2)).not.toBe(key(5));
+    for (const i of [1, 3, 4, 6]) expect(key(i)).toBeUndefined();
+  }
+);
+
+it("offers hosting observation for an enrolled target without an executor, never for a targetless pipeline", async () => {
+  const requests = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(Response.json({ ...routeTimeline, executor: undefined }));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  load();
+  await screen.findByRole("region", { name: /运行详情|Run details/ });
+  expect(document.querySelector("[data-action=hosting-observer]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
+  await waitFor(() => expect(document.querySelector("[data-action=hosting-observer]")).toBeTruthy());
+  expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("keeps foreign projects read-only, revokes incomplete or expired bindings and waits for authoritative removal", async () => {
+  const foreign = { ...boundObserver(), projectId: "other-project" };
+  const incomplete = { ...observer, bindingId, status: "INCOMPLETE" };
+  const revoked = { ...observer, bindingId, status: "REVOKED" };
+  render(view("tenant", true));
+  const f = await openDelivery("hosting-observer", foreign, { ...foreign, status: "EXPIRED" }, incomplete,
+    revoked, revoked, boundObserver(observerExpiry(-1)), revoked, observer);
+  for (const status of ["ACTIVE", "EXPIRED"]) {
+    await waitHost(status);
+    expect(screen.getByText(/other-project/)).toBeTruthy();
+    expect(hostButton("REVOKE") || hostButton("CHECK") || hostButton("BIND")).toBeNull();
+    fireEvent.click(hostButton("REFRESH")!);
+  }
+  await waitHost("INCOMPLETE");
+  expect(hostButton("BIND") || hostButton("CHECK")).toBeNull();
+  hostConfirm("REVOKE");
+  await waitHost("changed");
+  expect(hostButton("BIND")).toBeNull();
+  fireEvent.click(hostButton("REFRESH")!);
+  await waitHost("EXPIRED");
+  expect(hostButton("CHECK")).toBeNull();
+  hostConfirm("REVOKE");
+  await waitHost("UNBOUND");
+  expect(hostButton("BIND")).toBeNull();
+  const commands = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(req.body));
+  expect(commands).toEqual(Array(2).fill({ action: "REVOKE", bindingId }));
+});
+
+it.each([401, 403, 409, 503])("clears the previous observation and never retries a rejected %i check", async code => {
+  const bound = boundObserver();
+  render(view());
+  const f = await openDelivery("hosting-observer", bound, { ...bound, observation }, code);
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  fireEvent.click(hostButton("CHECK")!);
+  await waitHost(code === 409 ? "changed" : code === 503 ? "unavailable" : "denied");
+  expect(screen.queryByText(/decision-42|private detail/)).toBeNull();
+  expect(hostButton("CHECK") || hostButton("REVOKE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+});
+
+it("drops observations on expiry without polling and leaves only revocation during a sales freeze", async () => {
+  const bound = boundObserver();
+  render(view("tenant", true));
+  const f = await openDelivery("hosting-observer", bound, { ...bound, observation });
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(bound.expiresAt));
+  try {
+    fireEvent.focus(window);
+    await waitHost("EXPIRED");
+    expect(hostButton("CHECK")).toBeNull();
+    expect(hostButton("REVOKE")).toBeTruthy();
+    expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("ignores late observations after a tenant switch and never reuses them on refresh", async () => {
+  const bound = boundObserver();
+  const page = render(view());
+  const f = await openDelivery("hosting-observer", bound, { ...bound, observation }, bound);
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  fireEvent.click(hostButton("REFRESH")!);
+  await waitHost("ACTIVE");
+  expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  fireEvent.click(hostButton("CHECK")!);
+  page.rerender(view("other"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json({ ...bound, observation })));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText("decision-42")).toBeNull();
+});
+
+it("reuses a grant key only when the operator reconfirms the same unresolved intent", async () => {
+  render(view());
+  const f = await openDelivery("hosting-observer", observer, 503, observer, 503, observer, 503);
+  await waitHost("UNBOUND");
+  for (let i = 0; i < 3; i++) {
+    if (i === 2) fireEvent.change(document.querySelector('[name="hosting-expires-at"]')!, { target: { value: observerExpiry(30).slice(0, 19) } });
+    hostConfirm("BIND");
+    await waitHost("unknown");
+    expect(hostButton("BIND")).toBeNull();
+    if (i !== 2) {
+      fireEvent.click(hostButton("REFRESH")!);
+      await waitHost("UNBOUND");
+    }
+  }
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => req.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(3);
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[1]).not.toBe(keys[2]);
+});
+
+it("rejects unrelated authorities, malformed bindings and mismatched observations before display", async () => {
+  const grant = boundObserver();
+  const path = "prod";
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const query = (checking: boolean) => hostingObserver(installedRoutes, "browser", "sales", path, false,
+    new AbortController().signal, checking ? { grant, action: "CHECK" } : undefined);
+  for (const diff of [{ sourcePrincipalId: "service-other" }, { deploymentId: "other" }, { bindingId: "wrb-bad" },
+    { expiresAt: "2026-12-20T00:00:00.0Z" }, { template: { ...observer.template, version: 2 } },
+    { status: "UNBOUND" }, { status: "INCOMPLETE" }, { observation }]) {
+    fetch.mockResolvedValueOnce(Response.json({ ...grant, ...diff }));
+    await expect(query(false)).rejects.toThrow();
+  }
+  for (const diff of [{ projectId: "mismatch" }, { installationId: "mxi-other" }, { bindingId: "wrb-" + "1".repeat(64) },
+    { observation: { ...observation, phase: "HEALTHY" } }, { observation: { ...observation, generation: 1 } },
+    { observation: { ...observation, checkedAt: "2026-02-30T00:00:00Z" } }, { observation: undefined }]) {
+    fetch.mockResolvedValueOnce(Response.json({ ...grant, observation, ...diff }));
+    await expect(query(true)).rejects.toThrow();
+  }
+});
 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "scopes delivery access to the exact assignment and distinguishes a grant from a successful read through $devops", async (routes) => {

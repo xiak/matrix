@@ -544,6 +544,102 @@ func TestReadApplicationDirectoryRejectsChangedDecisionEvidenceAndRetries(t *tes
 	}
 }
 
+// A role resolution and a customer consent are independent facts. These
+// tests control them separately, including failures after a successful read.
+type observationSource struct {
+	*fakeLifecycleRepository
+	binding   iamv1.WorkloadRoleBinding
+	grant     DeliveryConsent
+	auth      port.Authorization
+	afterRead error
+}
+
+func (o *observationSource) DeliveryConsent(context.Context, paasv1.TenantID, string) (DeliveryConsent, bool, error) {
+	return o.grant, o.grant.BindingID != "", nil
+}
+func (o *observationSource) RegisterDeliveryConsent(context.Context, DeliveryConsent) error {
+	return errors.New("unexpected new consent")
+}
+func (o *observationSource) ResolveDeploymentObserver(context.Context, string, paasv1.ResourceID) (iamv1.WorkloadRoleBindingResolution, error) {
+	b := o.binding
+	return iamv1.WorkloadRoleBindingResolution{AccountID: b.AccountID, Workload: b.Workload, Template: b.Template, Status: "ACTIVE", Binding: &b}, nil
+}
+func (o *observationSource) BindDeploymentObserver(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBindingResolution) (iamv1.WorkloadRoleBinding, error) {
+	return iamv1.WorkloadRoleBinding{}, errors.New("must not adopt a binding")
+}
+func (o *observationSource) RevokeDeploymentObserver(context.Context, port.DeploymentConsentRequest, iamv1.WorkloadRoleBinding) error {
+	return nil
+}
+func (o *observationSource) WithDeploymentObserver(_ context.Context, _ iamv1.WorkloadRoleBinding, _ string, read func(port.Authorization) error) error {
+	if err := read(o.auth); err != nil {
+		return err
+	}
+	return o.afterRead
+}
+
+func TestDeliveryObserverRequiresBothGrantsUntilSessionExit(t *testing.T) {
+	d := lifecycleReadyDeployment()
+	now := time.Now().UTC().Truncate(time.Second)
+	digest := "sha256:" + strings.Repeat("c", 64)
+	b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", AccountID: "tenant-a", ID: iamv1.WorkloadRoleBindingID("wrb-" + strings.Repeat("e", 64)), RoleID: iamv1.RoleID("slr-" + strings.Repeat("7", 64)),
+		Template: iamv1.ServiceRoleTemplateReference{ID: "paas.deployment-delivery-observer", Version: 1, ContentDigest: digest}, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: string(d.Metadata.ID)},
+		Status: iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute)}
+	g := DeliveryConsent{Tenant: "tenant-a", Deployment: d.Metadata.ID, BindingID: string(b.ID), RoleID: string(b.RoleID), Installation: "matrix", Source: "service-devops", Project: "checkout", Version: d.Metadata.ResourceVersion, Generation: d.Generation,
+		TemplateDigest: digest, KeyDigest: digest, ExpiresAt: now.Add(time.Hour)}
+	for _, tc := range []struct {
+		name   string
+		change func(*observationSource, *ObserverAccess)
+		want   error
+	}{
+		{"authorized", func(*observationSource, *ObserverAccess) {}, nil},
+		{"other target", func(o *observationSource, _ *ObserverAccess) { o.binding.Workload.ID = "another" }, port.ErrPermissionDenied},
+		{"other tenant", func(o *observationSource, _ *ObserverAccess) { o.binding.AccountID = "other" }, port.ErrPermissionDenied},
+		{"other account on check", func(o *observationSource, _ *ObserverAccess) { o.auth.TenantID = "another" }, port.ErrPermissionDenied},
+		{"other installation", func(_ *observationSource, a *ObserverAccess) { a.Installation = "other" }, ErrResourceVersionConflict},
+		{"other project", func(_ *observationSource, a *ObserverAccess) { a.Change.ProjectID = "tax" }, ErrResourceVersionConflict},
+		{"other binding", func(o *observationSource, _ *ObserverAccess) { o.binding.ID = "another" }, ErrResourceVersionConflict},
+		{"other role", func(o *observationSource, _ *ObserverAccess) { o.auth.Subject.ID = "another" }, port.ErrPermissionDenied},
+		{"source session", func(o *observationSource, _ *ObserverAccess) {
+			o.auth.Subject.RoleSession.SourceServicePrincipalID = "service-devops"
+		}, port.ErrPermissionDenied},
+		{"login fallback", func(o *observationSource, _ *ObserverAccess) { o.auth = lifecycleAuthorization() }, port.ErrPermissionDenied},
+		{"access key", func(_ *observationSource, a *ObserverAccess) { a.Reader.Subject.AccessKeyID = "access-key" }, port.ErrPermissionDenied},
+		{"expired", func(o *observationSource, _ *ObserverAccess) { o.grant.ExpiresAt = now }, ErrResourceVersionConflict},
+		{"future", func(o *observationSource, _ *ObserverAccess) {
+			o.binding.CreatedAt = now.Add(time.Minute)
+			o.binding.UpdatedAt = o.binding.CreatedAt
+		}, ErrResourceVersionConflict},
+		{"missing receipt", func(o *observationSource, _ *ObserverAccess) { o.grant = DeliveryConsent{} }, ErrResourceVersionConflict},
+		{"revoked after read", func(o *observationSource, _ *ObserverAccess) { o.afterRead = port.ErrPermissionDenied }, port.ErrPermissionDenied},
+		{"no exit receipt", func(o *observationSource, _ *ObserverAccess) { o.afterRead = port.ErrAuthorizationUnavailable }, port.ErrAuthorizationUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &observationSource{fakeLifecycleRepository: &fakeLifecycleRepository{transaction: &fakeLifecycleTransaction{deployment: d, deploymentFound: true}}, binding: b, grant: g, auth: lifecycleAuthorization()}
+			o.auth.DecisionID = "observe-target"
+			o.auth.Subject = paasv1.SubjectRef{Type: paasv1.SubjectRole, ID: string(b.RoleID), RoleSession: &paasv1.RoleSessionReference{SessionID: "one-check", SourceServicePrincipalID: "service-paas"}}
+			a := ObserverAccess{Reader: lifecycleAuthorization(), Credential: "session", Installation: "matrix", Deployment: d.Metadata.ID, Change: &paasv1.DeliveryObserverCommand{Action: "CHECK", BindingID: g.BindingID, ProjectID: g.Project}}
+			tc.change(o, &a)
+			u, err := NewUsecase(o, Config{MaxTransactionAttempts: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := u.DeliveryObserver(context.Background(), o, a)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				if got != (paasv1.DeliveryObserver{}) {
+					t.Fatal("exposed a partial observation")
+				}
+				return
+			}
+			if got.Status != "ACTIVE" || got.Observation == nil || got.Observation.DecisionID != "observe-target" || got.Observation.Generation != d.Generation || got.Observation.RevisionID != d.Spec.ApplicationRevisionID || got.Observation.ObservedGeneration != d.Status.ObservedGeneration {
+				t.Fatal("not the authorized target")
+			}
+		})
+	}
+}
+
 type fakeLifecycleRepository struct {
 	transaction         Transaction
 	afterCallbackErrors []error

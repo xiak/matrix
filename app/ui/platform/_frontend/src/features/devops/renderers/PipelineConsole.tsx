@@ -11,6 +11,7 @@ import { DeliveryWorkbench } from "./DeliveryWorkbench";
 import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
 import { DeliveryDelegation } from "./ExecutorDelegation";
+import { HostingObserver } from "./HostingObserver";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
@@ -187,6 +188,9 @@ function Workspace({ view = "overview", routes, tenant, credential, directory, p
         {result.deploymentHeld ? <Badge status="info">{t("JOINT_RELEASE_PENDING")}</Badge> :
           result.deliveries[0]?.phase !== "BUILT" && result.deliveries[0]?.phase !== "PUBLISHING" && (!slot || slot.ready) &&
             <Badge status={result.enrollment ? "success" : "neutral"}>{result.enrollment ? t("enabled") : t("disabled")}</Badge>}
+        {result.enrollment?.target && <HostingObserver key={JSON.stringify([result.pipelineId, result.revisionDigest, result.enrollment.target])}
+          routes={routes} tenant={tenant} credential={credential} project={project} target={result.enrollment.target}
+          pending={pending} salesClosed={salesClosed} />}
         {slot && <section className={styles.executor} aria-label={t("executor")}>
           <Button variant="ghost" size="small" aria-expanded={showConfig} onClick={() => setExpanded(!showConfig)}>
             <span title={slot.id}>{slot.id}</span><ChevronDown aria-hidden />

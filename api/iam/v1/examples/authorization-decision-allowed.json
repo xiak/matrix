@@ -18,8 +18,8 @@
   "decidedAt": "2026-08-25T02:07:08.000000Z",
   "profile": {
     "product": "paas",
-    "revision": 15,
-    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae"
+    "revision": 16,
+    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a"
   },
   "resourceMode": "COLLECTION",
   "collectionUsage": "COLLECTION_CREATE",

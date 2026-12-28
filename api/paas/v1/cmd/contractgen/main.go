@@ -293,6 +293,17 @@ func buildPaths() schema {
 	delete(object(impactResponses["200"]), "headers")
 	impactResponses["409"] = componentRef("#/components/responses/ProblemResponse")
 	paths["/v1/deployments/{deploymentId}/release-impact"] = schema{"get": impact}
+	view := readOperation("getDeploymentDeliveryObserver", "Inspect one deployment's scoped consent without opening a role session", "deploymentId", "DeliveryObserver")
+	command := readOperation("manageDeploymentDeliveryObserver", "Bind, revoke, or check one deployment with its own short-lived role", "deploymentId", "DeliveryObserver")
+	for _, op := range []schema{view, command} {
+		responses := object(op["responses"])
+		delete(object(responses["200"]), "headers")
+		object(responses["200"])["description"] = "Current tenant's deployment observer, with only the authorized projection on a successful CHECK."
+		responses["409"] = componentRef("#/components/responses/ProblemResponse")
+	}
+	command["parameters"] = []any{pathIDParameter("deploymentId"), schema{"name": "Idempotency-Key", "in": "header", "required": false, "description": "Required for BIND and REVOKE, forbidden for CHECK.", "schema": ref("ID")}}
+	command["requestBody"] = jsonRequestBody("DeliveryObserverCommand")
+	paths["/v1/deployments/{deploymentId}/delivery-observer"] = schema{"get": view, "post": command}
 	paths["/v1/deployments/{deploymentId}/terminal-sessions"] = schema{
 		"post": createTerminalSessionOperation(),
 	}
@@ -816,6 +827,40 @@ func enumSchemas() map[string][]string {
 	}
 }
 
+func refineDeliveryObserver(schemas schema) {
+	template := object(schemas["DeliveryObserverTemplate"])["properties"].(schema)
+	template["id"] = schema{"const": "paas.deployment-delivery-observer"}
+	template["version"] = schema{"const": 1}
+	for _, name := range []string{"DeliveryObserverCommand", "DeliveryObserver", "DeliveryObservation"} {
+		p := object(schemas[name])["properties"].(schema)
+		for _, k := range []string{"generation", "resourceVersion"} {
+			p[k] = schema{"type": "integer", "minimum": 1, "maximum": 1<<53 - 1}
+		}
+		if name == "DeliveryObservation" {
+			p["decisionId"] = ref("ID")
+			continue
+		}
+		p["bindingId"] = schema{"type": "string", "pattern": "^wrb-[0-9a-f]{64}$"}
+		p["projectId"] = ref("ID")
+		p["expiresAt"] = schema{"type": "string", "format": "date-time", "pattern": `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`}
+	}
+	command := object(schemas["DeliveryObserverCommand"])
+	shape := func(action string, fields ...string) schema {
+		return schema{"properties": schema{"action": schema{"const": action}}, "required": fields, "maxProperties": len(fields) + 1}
+	}
+	command["oneOf"] = []any{shape("BIND", "template", "projectId", "generation", "resourceVersion", "expiresAt"), shape("CHECK", "bindingId", "projectId"), shape("REVOKE", "bindingId")}
+	state := object(schemas["DeliveryObserver"])
+	p := state["properties"].(schema)
+	p["installationId"] = ref("ID")
+	p["sourcePrincipalId"] = schema{"const": "service-devops"}
+	state["oneOf"] = []any{
+		schema{"properties": schema{"status": schema{"const": "UNBOUND"}, "bindingId": false, "expiresAt": false, "projectId": false, "observation": false}},
+		schema{"properties": schema{"status": schema{"enum": []string{"REVOKED", "INCOMPLETE"}}, "expiresAt": false, "projectId": false, "observation": false}, "required": []string{"bindingId"}},
+		schema{"properties": schema{"status": schema{"const": "EXPIRED"}, "observation": false}, "required": []string{"bindingId", "projectId", "expiresAt"}},
+		schema{"properties": schema{"status": schema{"const": "ACTIVE"}}, "required": []string{"bindingId", "projectId", "expiresAt"}},
+	}
+}
+
 func structContracts() map[string]reflect.Type {
 	values := []any{
 		paasv1.ResourceScope{}, paasv1.ResourceMetadata{}, paasv1.Tenant{},
@@ -845,6 +890,7 @@ func structContracts() map[string]reflect.Type {
 		paasv1.DeploymentInstanceBlockIOUsage{}, paasv1.DeploymentInstanceBlockIOUsageValue{},
 		paasv1.DeploymentInstanceVolumeUsage{}, paasv1.DeploymentInstanceStorageUsage{}, paasv1.DeploymentInstanceStorageUsageValue{},
 		paasv1.DeploymentResourceInstance{}, paasv1.DeploymentResourceObservation{}, paasv1.DeploymentResourceValue{}, paasv1.DeploymentResourceSnapshot{},
+		paasv1.DeliveryObserverTemplate{}, paasv1.DeliveryObserverCommand{}, paasv1.DeliveryObserver{}, paasv1.DeliveryObservation{},
 		paasv1.DeploymentReleaseImpact{}, paasv1.ReleaseImpactComponent{},
 		paasv1.DeploymentRuntimeValue{}, paasv1.DeploymentRuntimeSnapshot{},
 		paasv1.TerminalSize{}, paasv1.CreateTerminalSessionRequest{}, paasv1.TerminalSession{},
@@ -1188,6 +1234,7 @@ func applySemanticOverlays(schemas map[string]any) {
 	for _, name := range []string{"DeploymentRuntimeObservation", "DeploymentResourceObservation", "ObserveDeploymentRuntimeRequest"} {
 		object(schemas[name])["properties"].(schema)["generation"].(schema)["minimum"] = 1
 	}
+	refineDeliveryObserver(schemas)
 	impact := object(schemas["DeploymentReleaseImpact"])["properties"].(schema)
 	impact["runtimeVerified"] = schema{
 		"type": "boolean", "description": "Fresh, complete running replica evidence for the observed deployment generation and application revision. Health is evaluated separately.",

@@ -784,6 +784,8 @@ func systemPolicyVersion(id iamv1.PolicyID, profiles []iamv1.AuthorizationProfil
 		actions = []iamv1.Action{iamv1.ActionDevOpsRouteBuildClaim}
 	case iamv1.SystemPolicyDevOpsRouteBuildReceipt:
 		actions = []iamv1.Action{iamv1.ActionDevOpsRouteBuildReceipt}
+	case iamv1.SystemPolicyPaaSDeploymentDeliveryObserver:
+		actions = []iamv1.Action{iamv1.ActionPaaSDeliveryObserve}
 	case iamv1.SystemPolicyDevOpsRoutePublicationRead:
 		actions = []iamv1.Action{iamv1.ActionDevOpsRoutePublicationRead}
 	case iamv1.SystemPolicyDevOpsRoutePublicationWrite:

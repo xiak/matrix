@@ -29597,18 +29597,38 @@ func TestIAMDirectoryPaginationPostgres(t *testing.T) {
 	}
 	assertIAMSecretsAbsent(t, ctx, database, adminPassword, changedAdminPassword,
 		initialDeveloperPassword, changedDeveloperPassword, childPassword, root, primaryB)
-	var decisionsHaveAudit bool
-	if err := database.QueryRow(ctx, `SELECT NOT EXISTS (
-		SELECT 1 FROM iam.authorization_decisions d WHERE
-		(SELECT count(*) FROM iam.audit_outbox e WHERE e.tenant_id=d.tenant_id
-		AND e.event_document->>'action'='iam.authorization.decided'
-		AND e.event_document->>'iamDecisionId'=d.id
-		AND e.event_document#>>'{actor,id}'=d.principal_id
-		AND e.event_document->>'requestId'=d.request_id
-		AND e.event_document->>'result'=CASE WHEN d.allowed THEN 'ALLOWED' ELSE 'DENIED' END)<>1
-		)`).Scan(&decisionsHaveAudit); err != nil || !decisionsHaveAudit {
-		t.Fatal("directory decision lost its exact audit fact", err)
+	assertEveryIAMDecisionAudited(t, ctx, database)
+}
+
+func assertEveryIAMDecisionAudited(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+	t.Helper()
+	// A denied public decision omits its subject. Use the private decision's
+	// actor columns for both outcomes, including the full role-session lineage.
+	var decisions, mismatches int
+	err := admin.QueryRow(ctx, `WITH expected AS (
+	    SELECT tenant_id,id,request_id,allowed,
+	      CASE WHEN subject_type='ROLE' THEN
+	        jsonb_build_object('type','ROLE','id',role_id,'roleSession',
+	          jsonb_strip_nulls(jsonb_build_object('sessionId',role_evidence->>'sessionId',
+	          'sourceUserId',source_principal_id,'sourceServicePrincipalId',source_service_principal_id)))
+	      ELSE jsonb_strip_nulls(jsonb_build_object('type',subject_type,'id',principal_id,'accessKeyId',access_key_id))
+	      END AS actor
+	    FROM iam.authorization_decisions
+	), facts AS (
+	    SELECT tenant_id,event_document->>'iamDecisionId' AS id, event_document
+	    FROM iam.audit_outbox WHERE event_document->>'action'='iam.authorization.decided'
+	), matched AS (
+	    SELECT d.tenant_id,d.id,count(f.id)=1 AND bool_and(
+	      f.event_document->'actor'=d.actor AND f.event_document->>'requestId'=d.request_id
+	      AND f.event_document->>'result'=CASE WHEN d.allowed THEN 'ALLOWED' ELSE 'DENIED' END
+	    ) AS exact
+	    FROM expected d LEFT JOIN facts f ON (d.tenant_id,d.id)=(f.tenant_id,f.id)
+	    GROUP BY d.tenant_id,d.id
+	) SELECT count(*),count(*) FILTER(WHERE exact IS NOT TRUE) FROM matched`).Scan(&decisions, &mismatches)
+	if err != nil || decisions == 0 || mismatches != 0 {
+		t.Fatalf("audit decision coverage: %d decisions, %d inconsistent: %v", decisions, mismatches, err)
 	}
+	t.Logf("%d IAM decisions matched individual audit facts", decisions)
 }
 
 func openIAMBootstrapDatabase(t *testing.T, ctx context.Context, environment, prefix string, trace pgx.QueryTracer) (*pgx.Conn, *iampostgres.Repository, *pgxpool.Config) {
@@ -29771,6 +29791,109 @@ func TestIAMControlPlaneBootstrapPostgres(t *testing.T) {
 	t.Run("pool delegation survives logout and stops on revocation", func(t *testing.T) {
 		proveDevOpsPoolConsent(t, handler, credential, root, document)
 	})
+	assertEveryIAMDecisionAudited(t, ctx, admin)
+}
+
+// The caller grants the target service consent independently of the source
+// project. Neither the IAM role nor its credential is transferable to DevOps.
+func proveDeploymentObservation(t *testing.T, handler http.Handler, source, root string, directory iamv1.ServiceRoleTemplateList,
+	post func(string, any, any, int), attach func(iamv1.PolicyID, uint64, string, int)) {
+	t.Helper()
+	const target = "freight-deployment"
+	var template iamv1.ServiceRoleTemplate
+	for _, item := range directory.Items {
+		if item.ID == "paas.deployment-delivery-observer" {
+			template = item
+		}
+	}
+	if template.Spec.ServicePurpose != iamv1.ServicePaaS || template.Spec.Product != iamv1.ProductPaaS || template.Version != 1 {
+		t.Fatal("missing deployment observer")
+	}
+	attach(template.Spec.PolicyVersion.PolicyID, 1, "no-delivery-observer-ceiling", 403)
+	cmd := serviceRoleBindingRequest(t, template, target, "freight-delivery-consent")
+	bind := func(caller string, q iamv1.CreateWorkloadRoleBindingRequest, want int) iamv1.WorkloadRoleBinding {
+		t.Helper()
+		resp := performIAMWorkloadRoleBinding(t, handler, caller, root, q)
+		if resp.Code != want {
+			t.Fatalf("deployment consent %d want %d", resp.Code, want)
+		}
+		if want != 200 {
+			return iamv1.WorkloadRoleBinding{}
+		}
+		var relation iamv1.ServiceLinkedRoleAccess
+		if json.Unmarshal(resp.Body.Bytes(), &relation) != nil || iamv1.ValidateServiceLinkedRoleAccess(relation) != nil || len(relation.Bindings) != 1 || relation.Bindings[0].Workload != q.Authorization.Resource || relation.Relation.Template != q.Template || relation.Relation.ServicePrincipal.Purpose != iamv1.ServicePaaS {
+			t.Fatal("inexact deployment role")
+		}
+		return relation.Bindings[0]
+	}
+	bind(paasCredential, cmd, 403)
+	var grant iamv1.PolicyDetail
+	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Observe freight deployment", RequestID: "permit-freight-deployment", Document: iamv1.PolicyDocument{LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant, Statements: []iamv1.PolicyStatement{{
+		SID: "freight", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDeployment, Match: iamv1.PolicyResourceExact, ID: target}},
+	}}}}, &grant, 201)
+	attach(grant.Policy.ID, grant.Policy.ResourceVersion, "allow-freight-delivery", 200)
+	bind(source, cmd, 403)
+	bind(paasCredential, serviceRoleBindingRequest(t, template, "packing-deployment", "other-target"), 403)
+	binding := bind(paasCredential, cmd, 200)
+	if again := bind(paasCredential, cmd, 200); again != binding {
+		t.Fatal("consent replay changed the binding")
+	}
+	assume := func(caller, key string, want int) string {
+		t.Helper()
+		r := performIAMRequest(handler, http.MethodPost, "/v1/internal/service-role-sessions", caller, mustIAMJSON(t, iamv1.AssumeServiceRoleRequest{BindingID: binding.ID, RequestID: key}))
+		if r.Code != want {
+			t.Fatalf("target observer assumption status=%d want %d", r.Code, want)
+		}
+		if want != 200 {
+			return ""
+		}
+		var ticket iamv1.AssumeRoleResponse
+		if iamv1.DecodeRequest(r.Body, &ticket) != nil || iamv1.ValidateAssumeRoleResponse(ticket) != nil || ticket.Session.RoleID != binding.RoleID || ticket.Session.AccountID != binding.AccountID || ticket.Session.SourceServicePrincipalID != "service-paas" || ticket.Session.ExpiresAt.Sub(ticket.Session.IssuedAt) != time.Minute {
+			t.Fatal("invalid deployment service session")
+		}
+		raw := ticket.Credential.CopyBytes()
+		defer clear(raw)
+		return string(raw)
+	}
+	check := func(caller, bearer string, a iamv1.Action, id, key string, allowed bool, want int) {
+		t.Helper()
+		q, err := iamv1.NewAuthorizationRequest(a, iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: id}, iamv1.AuthorizationResourceInstance, "", key, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := performIAMRequestWithSubject(handler, mustIAMJSON(t, q), caller, bearer)
+		var d iamv1.AuthorizationDecision
+		if r.Code != want || want == 200 && (json.Unmarshal(r.Body.Bytes(), &d) != nil || iamv1.CheckAuthorizationDecisionForRequest(d, q) != nil || d.Allowed != allowed || !allowed && (d.TenantID != "" || d.Subject != nil) || allowed && (d.TenantID != binding.AccountID || d.Subject == nil || d.Subject.ID != string(binding.RoleID) || d.Subject.RoleSession == nil || d.Subject.RoleSession.SourceServicePrincipalID != "service-paas")) {
+			t.Fatalf("%s decision=%v status=%d want=%d", key, d.Allowed, r.Code, want)
+		}
+	}
+	assume(source, "source-cannot-assume", 403)
+	observer := assume(paasCredential, "observe-freight", 200)
+	check(paasCredential, root, iamv1.ActionPaaSDeliveryObserve, target, "no-human-delivery-observer", false, 200)
+	check(paasCredential, observer, iamv1.ActionPaaSDeliveryObserve, target, "only-freight", true, 200)
+	check(paasCredential, observer, iamv1.ActionPaaSDeliveryObserve, "packing-deployment", "no-packing", false, 200)
+	check(paasCredential, observer, iamv1.ActionPaaSDeploymentRead, target, "no-full-deployment", false, 200)
+	check(paasCredential, observer, iamv1.ActionPaaSDeploymentUpdate, target, "no-update", false, 200)
+	check(paasCredential, observer, iamv1.ActionPaaSDeploymentRollback, target, "no-rollback", false, 200)
+	check(source, observer, iamv1.ActionPaaSDeliveryObserve, target, "not-transferable", false, 401)
+	exit := performIAMRequest(handler, http.MethodPost, "/v1/auth/role-session:logout", observer, mustIAMJSON(t, iamv1.LogoutRequest{RequestID: "exit-freight-observation"}))
+	if exit.Code != 200 {
+		t.Fatal("end target role", exit.Code)
+	}
+	check(paasCredential, observer, iamv1.ActionPaaSDeliveryObserve, target, "expired-observer", false, 401)
+	r := performIAMRequest(handler, http.MethodGet, "/v1/roles/"+string(binding.RoleID)+"/sessions?sourceType=SERVICE_ACCOUNT&sourceServicePrincipalId=service-paas&lifecycle=ALL", root, nil)
+	var list iamv1.RoleSessionList
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &list) != nil || iamv1.ValidateRoleSessionList(list) != nil || list.AccountID != binding.AccountID || list.RoleID != binding.RoleID || len(list.Items) != 1 || list.Items[0].Source.ServicePrincipal == nil || list.Items[0].Source.ServicePrincipal.Purpose != iamv1.ServicePaaS || list.Items[0].Session.RevokedAt == nil {
+		t.Fatal("service session was not listed with its target role", r.Code)
+	}
+	live := assume(paasCredential, "observe-freight-again", 200)
+	profile, _ := iamv1.LookupAuthorizationProfile(iamv1.ProductPaaS)
+	revoke := serviceRoleRevocationRequestForProfile(t, binding, profile, iamv1.ActionPaaSDeliveryUnbind, "end-freight-consent")
+	if revoked := performIAMWorkloadRoleRevocation(t, handler, paasCredential, root, binding.ID, revoke); revoked.Code != 200 {
+		t.Fatal("deployment consent withdrawal", revoked.Code)
+	}
+	check(paasCredential, live, iamv1.ActionPaaSDeliveryObserve, target, "after-withdrawal", false, 401)
+	assume(paasCredential, "cannot-resume-after-withdrawal", 403)
 }
 
 func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root string, document iamv1.BootstrapDocument) {
@@ -29794,6 +29917,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &directory) != nil || iamv1.ValidateServiceRoleTemplateList(directory) != nil {
 		t.Fatal("unavailable template directory", res.Code)
 	}
+	proveDeploymentObservation(t, handler, service, root, directory, post, attach)
 	var template, renewal, claim, receipt, route, readiness, buildClaim, buildReceipt, publicationRead, publicationWrite iamv1.ServiceRoleTemplate
 	for _, item := range directory.Items {
 		if item.ID == "devops.delivery-route-build-claim" {
@@ -30618,27 +30742,7 @@ func TestIAMHTTPPostgresVerticalSlice(t *testing.T) {
 		loginWire.Credential,
 		developerWire.Credential,
 	)
-	var decisionsHaveAudit bool
-	if err := admin.QueryRow(
-		ctx,
-		`SELECT
-			NOT EXISTS (
-				SELECT 1 FROM iam.authorization_decisions AS decision
-				WHERE (SELECT count(*) FROM iam.audit_outbox AS event
-					WHERE event.tenant_id = decision.tenant_id
-					AND event.event_document->>'action' = 'iam.authorization.decided'
-					AND event.event_document->>'iamDecisionId' = decision.id
-					AND event.event_document#>>'{actor,id}' = decision.principal_id
-					AND event.event_document->>'requestId' = decision.request_id
-					AND event.event_document->>'result' = CASE WHEN decision.allowed THEN 'ALLOWED' ELSE 'DENIED' END
-				) <> 1
-			)`,
-	).Scan(&decisionsHaveAudit); err != nil {
-		t.Fatalf("inspect IAM HTTP facts: %v", err)
-	}
-	if !decisionsHaveAudit {
-		t.Fatal("not every IAM decision has an exact Audit fact")
-	}
+	assertEveryIAMDecisionAudited(t, ctx, admin)
 	var managedServiceFacts int
 	if err := admin.QueryRow(
 		ctx,

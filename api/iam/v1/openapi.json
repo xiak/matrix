@@ -2582,6 +2582,9 @@
           "paas.application-label.delete",
           "paas.terminal-session.create",
           "paas.terminal-session.close",
+          "paas.deployment.delivery.bind",
+          "paas.deployment.delivery.unbind",
+          "paas.deployment.delivery.observe",
           "devops.project.create",
           "devops.project.read",
           "devops.source-connection.create",
@@ -8347,9 +8350,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8424,9 +8427,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8480,9 +8483,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8557,9 +8560,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8613,9 +8616,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8669,9 +8672,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8725,9 +8728,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8791,9 +8794,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8847,9 +8850,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8903,9 +8906,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -8959,9 +8962,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9015,9 +9018,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9080,9 +9083,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -9177,9 +9180,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9263,9 +9266,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9318,9 +9321,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9383,9 +9386,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9438,9 +9441,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9503,9 +9506,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9558,9 +9561,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9623,9 +9626,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9678,9 +9681,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9733,9 +9736,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9788,9 +9791,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9864,9 +9867,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9919,9 +9922,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -9974,9 +9977,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -10071,9 +10074,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -10178,9 +10181,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -10233,9 +10236,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -10253,6 +10256,171 @@
                     "type": {
                       "enum": [
                         "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "USER"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.observe"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false,
+                "subject": {
+                  "properties": {
+                    "accessKeyId": false,
+                    "type": {
+                      "enum": [
+                        "ROLE"
                       ]
                     }
                   }
@@ -19471,9 +19639,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19538,9 +19706,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19584,9 +19752,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19651,9 +19819,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19697,9 +19865,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19743,9 +19911,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19789,9 +19957,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19845,9 +20013,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19891,9 +20059,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19937,9 +20105,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -19983,9 +20151,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20029,9 +20197,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20084,9 +20252,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -20171,9 +20339,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20247,9 +20415,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20292,9 +20460,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20347,9 +20515,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20392,9 +20560,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20447,9 +20615,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20492,9 +20660,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20547,9 +20715,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20592,9 +20760,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20637,9 +20805,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20682,9 +20850,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20748,9 +20916,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20793,9 +20961,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -20838,9 +21006,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -20925,9 +21093,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -21022,9 +21190,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -21067,9 +21235,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -21077,6 +21245,141 @@
                   "properties": {
                     "kind": {
                       "const": "TERMINAL_SESSION"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.observe"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
                     }
                   }
                 },
@@ -30305,9 +30608,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30372,9 +30675,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30418,9 +30721,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30485,9 +30788,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30531,9 +30834,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30577,9 +30880,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30623,9 +30926,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30679,9 +30982,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30725,9 +31028,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30771,9 +31074,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30817,9 +31120,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30863,9 +31166,9 @@
                 "networkContext": false,
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -30918,9 +31221,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -31005,9 +31308,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31081,9 +31384,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31126,9 +31429,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31181,9 +31484,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31226,9 +31529,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31281,9 +31584,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31326,9 +31629,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31381,9 +31684,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31426,9 +31729,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31471,9 +31774,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31516,9 +31819,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31582,9 +31885,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31627,9 +31930,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31672,9 +31975,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -31759,9 +32062,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": {
@@ -31856,9 +32159,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31901,9 +32204,9 @@
               "properties": {
                 "profile": {
                   "const": {
-                    "contentDigest": "sha256:3d0ec70205f1838a64b4b845d9fbae9f677d0e1445b1cc09c58f45b644ed3cae",
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
                     "product": "paas",
-                    "revision": 15
+                    "revision": 16
                   }
                 },
                 "requestTags": false,
@@ -31911,6 +32214,141 @@
                   "properties": {
                     "kind": {
                       "const": "TERMINAL_SESSION"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
+                    }
+                  }
+                },
+                "resourceTags": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.observe"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "collectionUsage": false,
+                    "resourceMode": {
+                      "const": "INSTANCE"
+                    }
+                  },
+                  "required": [
+                    "resourceMode"
+                  ]
+                }
+              ],
+              "properties": {
+                "profile": {
+                  "const": {
+                    "contentDigest": "sha256:35e0303e27cbdffb3b38daed9d6295e8d2220363494f260a54cf96a512c84d8a",
+                    "product": "paas",
+                    "revision": 16
+                  }
+                },
+                "requestTags": false,
+                "resource": {
+                  "properties": {
+                    "kind": {
+                      "const": "DEPLOYMENT"
                     }
                   }
                 },
@@ -38113,6 +38551,66 @@
             "if": {
               "properties": {
                 "action": {
+                  "const": "paas.deployment.delivery.bind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.unbind"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "paas.deployment.delivery.observe"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "installationId": false
+              },
+              "required": [
+                "tenantId"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
                   "const": "devops.project.create"
                 }
               },
@@ -43595,6 +44093,9 @@
                             "paas.configuration.read",
                             "paas.deployment.*",
                             "paas.deployment.create",
+                            "paas.deployment.delivery.bind",
+                            "paas.deployment.delivery.observe",
+                            "paas.deployment.delivery.unbind",
                             "paas.deployment.read",
                             "paas.deployment.rollback",
                             "paas.deployment.stop",
@@ -44267,6 +44768,9 @@
                       "paas.configuration.read",
                       "paas.deployment.*",
                       "paas.deployment.create",
+                      "paas.deployment.delivery.bind",
+                      "paas.deployment.delivery.observe",
+                      "paas.deployment.delivery.unbind",
                       "paas.deployment.read",
                       "paas.deployment.rollback",
                       "paas.deployment.stop",
@@ -44517,6 +45021,9 @@
                       "paas.configuration.read",
                       "paas.deployment.*",
                       "paas.deployment.create",
+                      "paas.deployment.delivery.bind",
+                      "paas.deployment.delivery.observe",
+                      "paas.deployment.delivery.unbind",
                       "paas.deployment.read",
                       "paas.deployment.rollback",
                       "paas.deployment.stop",
@@ -44767,6 +45274,9 @@
                       "paas.configuration.read",
                       "paas.deployment.*",
                       "paas.deployment.create",
+                      "paas.deployment.delivery.bind",
+                      "paas.deployment.delivery.observe",
+                      "paas.deployment.delivery.unbind",
                       "paas.deployment.read",
                       "paas.deployment.rollback",
                       "paas.deployment.stop",
@@ -44830,6 +45340,9 @@
                       "paas.configuration.read",
                       "paas.deployment.*",
                       "paas.deployment.create",
+                      "paas.deployment.delivery.bind",
+                      "paas.deployment.delivery.observe",
+                      "paas.deployment.delivery.unbind",
                       "paas.deployment.read",
                       "paas.deployment.rollback",
                       "paas.deployment.stop",
@@ -49343,6 +49856,9 @@
                       "enum": [
                         "paas.deployment.*",
                         "paas.deployment.create",
+                        "paas.deployment.delivery.bind",
+                        "paas.deployment.delivery.observe",
+                        "paas.deployment.delivery.unbind",
                         "paas.deployment.read",
                         "paas.deployment.rollback",
                         "paas.deployment.stop",
@@ -49375,6 +49891,9 @@
                     "enum": [
                       "paas.deployment.*",
                       "paas.deployment.create",
+                      "paas.deployment.delivery.bind",
+                      "paas.deployment.delivery.observe",
+                      "paas.deployment.delivery.unbind",
                       "paas.deployment.read",
                       "paas.deployment.rollback",
                       "paas.deployment.stop",
@@ -49682,6 +50201,84 @@
                     "properties": {
                       "kind": {
                         "const": "TERMINAL_SESSION"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "paas.deployment.delivery.bind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEPLOYMENT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "paas.deployment.delivery.unbind"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEPLOYMENT"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "actions": {
+                  "contains": {
+                    "enum": [
+                      "paas.deployment.delivery.observe"
+                    ]
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "resources": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "DEPLOYMENT"
                       }
                     }
                   }
@@ -52928,6 +53525,9 @@
                 "paas.application-label.delete",
                 "paas.terminal-session.create",
                 "paas.terminal-session.close",
+                "paas.deployment.delivery.bind",
+                "paas.deployment.delivery.unbind",
+                "paas.deployment.delivery.observe",
                 "devops.project.create",
                 "devops.project.read",
                 "devops.source-connection.create",
@@ -56073,7 +56673,7 @@
             "items": {
               "$ref": "#/components/schemas/ServiceRoleTemplate"
             },
-            "maxItems": 110,
+            "maxItems": 111,
             "type": "array"
           },
           "kind": {
