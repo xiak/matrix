@@ -199,7 +199,7 @@ func (transaction *admissionTransaction) LoadMatchingActiveRevisions(
 		if err := decodeDocument("PipelineRevision", revisionDocument, &value.Revision); err != nil {
 			return nil, err
 		}
-		if err := devopsv1.ValidatePipelineActivation(value); err != nil {
+		if err := devopsv1.ValidateActiveRevision(value.Pipeline, value.Revision); err != nil {
 			return nil, fmt.Errorf("validate matching active Pipeline revision: %w", err)
 		}
 		values = append(values, value)

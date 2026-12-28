@@ -28,6 +28,13 @@ func PipelineDraftSpecDigest(value PipelineDraftSpec) string {
 	writeString(digest, string(value.VerificationProfile))
 	writeString(digest, string(value.DependencyEgress))
 	writeString(digest, string(value.ReporterPolicy))
+	if value.VerificationGraph != nil {
+		graph := *value.VerificationGraph
+		if plan, err := CompileVerificationGraph(graph); err == nil {
+			graph = plan.Graph
+		}
+		writeVerificationGraph(digest, graph)
+	}
 	return digest.sum()
 }
 
@@ -47,14 +54,18 @@ func PipelineRevisionSpecDigest(value PipelineRevisionSpec) string {
 		writeUint64(digest, uint64(step.Ordinal))
 		writeString(digest, string(step.Kind))
 	}
-	writeUint64(digest, uint64(value.Limits.StepTimeoutSeconds))
-	writeUint64(digest, uint64(value.Limits.RunTimeoutSeconds))
-	writeInt64(digest, value.Limits.CPUMillis)
-	writeInt64(digest, value.Limits.MemoryBytes)
-	writeInt64(digest, value.Limits.WritableBytes)
-	writeUint64(digest, uint64(value.Limits.ProcessLimit))
-	writeInt64(digest, value.Limits.MaxLogBytes)
+	writeVerificationLimits(digest, value.Limits)
 	return digest.sum()
+}
+
+func writeVerificationLimits(digest *contractDigest, limits VerificationLimits) {
+	writeUint64(digest, uint64(limits.StepTimeoutSeconds))
+	writeUint64(digest, uint64(limits.RunTimeoutSeconds))
+	writeInt64(digest, limits.CPUMillis)
+	writeInt64(digest, limits.MemoryBytes)
+	writeInt64(digest, limits.WritableBytes)
+	writeUint64(digest, uint64(limits.ProcessLimit))
+	writeInt64(digest, limits.MaxLogBytes)
 }
 
 // PipelineRevisionID returns the deterministic identity of one immutable

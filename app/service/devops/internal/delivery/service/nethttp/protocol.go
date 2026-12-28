@@ -347,6 +347,9 @@ func writeWorkflowError(response http.ResponseWriter, requestID string, err erro
 	case errors.Is(err, pipelineconfiguration.ErrNoDesiredChange):
 		writeProblem(response, requestID, http.StatusConflict,
 			devopsv1.ErrorConflict, "No desired change", "the submitted DevOps configuration is unchanged", false)
+	case errors.Is(err, pipelineconfiguration.ErrGraphUnsupported):
+		writeProblem(response, requestID, http.StatusPreconditionFailed,
+			devopsv1.ErrorPreconditionFailed, "Unsupported verification graph", "the current executor accepts only the fixed verification profile; the draft and active revision have not changed", false)
 	case errors.Is(err, pipelineconfiguration.ErrPreconditionFailed):
 		writeProblem(response, requestID, http.StatusPreconditionFailed,
 			devopsv1.ErrorPreconditionFailed, "Precondition failed", "a referenced DevOps resource no longer satisfies this request", false)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -163,6 +164,74 @@ func TestDevOpsSchemasRejectAuthorityAndTrustedProfileDrift(t *testing.T) {
 	run["status"].(map[string]any)["resourceVersion"] = float64(2)
 	if err := runSchema.Validate(run); err == nil {
 		t.Fatal("queued run with changed resource version passed schema validation")
+	}
+}
+
+func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
+	doc := loadDevOpsOpenAPI(t)
+	schema := compileDevOpsOpenAPISchema(t, doc, "PipelineDraftSpec")
+	test, vet := SourceTaskVersions()[0], SourceTaskVersions()[1]
+	node := func(task TaskVersion, needs ...string) VerificationNode {
+		return VerificationNode{Task: task, Needs: append([]string{}, needs...)}
+	}
+	a, b := node(test), node(vet)
+	makeDraft := func(nodes ...VerificationNode) PipelineDraftSpec {
+		d := validDraftSpec()
+		d.VerificationProfile = VerificationGo126OfflineDAGV1
+		d.VerificationGraph = &VerificationGraph{Nodes: nodes}
+		return d
+	}
+	check := func(d PipelineDraftSpec, valid bool) {
+		t.Helper()
+		encoded, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw any
+		if err = json.Unmarshal(encoded, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if e := ValidatePipelineDraftSpec(d); (e == nil) != valid {
+			t.Fatalf("validation %v: %s", e, encoded)
+		}
+		if e := schema.Validate(raw); (e == nil) != valid {
+			t.Fatalf("contract %v: %s", e, encoded)
+		}
+	}
+	parallel := makeDraft(a, b)
+	reversed := makeDraft(b, a)
+	serial := makeDraft(a, node(vet, test.ID))
+	vetFirst := makeDraft(node(test, vet.ID), b)
+	for _, d := range []PipelineDraftSpec{validDraftSpec(), parallel, reversed, serial, vetFirst} {
+		check(d, true)
+	}
+	fixedGraph := makeDraft(a, b)
+	fixedGraph.VerificationProfile = VerificationGo126OfflineV1
+	absent := makeDraft(a, b)
+	absent.VerificationGraph = nil
+	for _, d := range []PipelineDraftSpec{fixedGraph, absent, makeDraft(), makeDraft(a), makeDraft(a, a), makeDraft(a, b, b),
+		makeDraft(node(test, test.ID), b), makeDraft(a, node(vet, "MISSING")), makeDraft(a, node(vet, test.ID, test.ID)), makeDraft(node(test, vet.ID), node(vet, test.ID)),
+		makeDraft(VerificationNode{Task: test}, b), makeDraft(node(TaskVersion{ID: test.ID, Version: 2}), b), makeDraft(a, node(TaskVersion{ID: "PLAN_REVIEW", Version: 1}))} {
+		check(d, false)
+	}
+	plans := map[string]bool{}
+	drafts := map[string]bool{}
+	for _, tc := range []struct {
+		draft PipelineDraftSpec
+		waves [][]string
+	}{
+		{reversed, [][]string{{test.ID, vet.ID}}}, {serial, [][]string{{test.ID}, {vet.ID}}}, {vetFirst, [][]string{{vet.ID}, {test.ID}}},
+	} {
+		plan, err := CompileVerificationGraph(*tc.draft.VerificationGraph)
+		if err != nil || !reflect.DeepEqual(plan.Waves, tc.waves) || plan.Graph.Nodes[0].Task != test || ValidateDigest("plan", plan.PlanDigest) != nil || plan.Limits != FixedVerificationLimits() || plan.ToolchainImageDigest != Go126OfflineToolchainImageDigest {
+			t.Fatalf("wrong plan %#v %v", plan, err)
+		}
+		plans[plan.PlanDigest] = true
+		drafts[PipelineDraftSpecDigest(tc.draft)] = true
+	}
+	p, _ := CompileVerificationGraph(*parallel.VerificationGraph)
+	if len(plans) != 3 || len(drafts) != 3 || !plans[p.PlanDigest] || !drafts[PipelineDraftSpecDigest(parallel)] || drafts[PipelineDraftSpecDigest(validDraftSpec())] {
+		t.Fatal("node order changed the digest or a dependency did not")
 	}
 }
 

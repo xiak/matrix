@@ -35,6 +35,42 @@ func TestProjectAndPipelineCreationDeriveServerOwnedState(t *testing.T) {
 	}
 }
 
+func TestGraphDraftCannotReplaceTheActiveFixedRevision(t *testing.T) {
+	pipeline := mustNewPipeline(t)
+	actor := devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: "user-alice"}
+	binding := mustRepositoryBinding(t, "repository-binding-api")
+	active, err := ActivatePipeline(pipeline, 1, actor, binding, pipeline.Metadata.UpdatedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := active.Pipeline
+	request := devopsv1.UpdatePipelineDraftRequest{Draft: current.Draft.Spec}
+	tasks := devopsv1.SourceTaskVersions()
+	request.Draft.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	request.Draft.VerificationGraph = &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[1], Needs: []string{}}, {Task: tasks[0], Needs: []string{tasks[1].ID}},
+	}}
+	next, err := UpdatePipelineDraft(current, 2, request, binding, current.Metadata.UpdatedAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Draft.VerificationGraph.Nodes[1].Needs[0] = "CHANGED"
+	if next.Draft.Spec.VerificationGraph.Nodes[0].Task != tasks[0] || devopsv1.ValidatePipeline(next) != nil || *next.ActiveRevision != *current.ActiveRevision || next.Metadata.ResourceVersion != 3 {
+		t.Fatal("graph aliases the caller or changed the active revision")
+	}
+	invalid := active
+	invalid.Pipeline = next
+	if err := devopsv1.ValidateActiveRevision(next, active.Revision); err != nil {
+		t.Fatal("old revision stopped taking traffic", err)
+	}
+	if devopsv1.ValidatePipelineActivation(invalid) == nil {
+		t.Fatal("accepted fixed activation with a graph draft")
+	}
+	if _, err = ActivatePipeline(next, 3, actor, binding, next.Metadata.UpdatedAt.Add(time.Minute)); !errors.Is(err, ErrGraphUnsupported) {
+		t.Fatal("graph flattened at activation", err)
+	}
+}
+
 func TestDraftUpdateIsOptimisticAndDoesNotChangeActiveRevision(t *testing.T) {
 	pipeline := mustNewPipeline(t)
 	activation, err := ActivatePipeline(

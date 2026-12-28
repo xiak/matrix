@@ -905,6 +905,20 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			_, err := pool.Exec(ctx, `UPDATE delivery.executor_pools SET last_claim_at=now() WHERE false`)
 			return err
 		})
+		// A graph is only a draft. It cannot disable pausing or resuming the
+		// fixed revision whose immutable digest the assigned executor still holds.
+		original, e := usecase.GetPipeline(ctx, pipelineconfiguration.GetPipelineQuery{Authorization: auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, secondaryPipelineID), PipelineID: secondaryPipelineID})
+		if e != nil {
+			t.Fatal(e)
+		}
+		parallel := original.Draft.Spec
+		parallel.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+		required := devopsv1.SourceTaskVersions()
+		parallel.VerificationGraph = &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{{Task: required[0], Needs: []string{}}, {Task: required[1], Needs: []string{}}}}
+		if _, e = usecase.UpdatePipelineDraft(ctx, pipelineconfiguration.UpdatePipelineDraftCommand{Authorization: auth(iamv1.ActionDevOpsPipelineUpdate, iamv1.ResourcePipeline, secondaryPipelineID),
+			PipelineID: secondaryPipelineID, ExpectedResourceVersion: original.Metadata.ResourceVersion, IdempotencyKey: "draft-while-active", Request: devopsv1.UpdatePipelineDraftRequest{Draft: parallel}}); e != nil {
+			t.Fatal(e)
+		}
 		paused := cmd
 		paused.Expected = 1
 		paused.Paused = true
@@ -2055,7 +2069,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Fatalf("DevOps Audit worker readiness=%#v err=%v", workerReadiness, err)
 	}
 	// The independently provisioned tenant contributes one project event.
-	const initialFacts = 92
+	// The graph saved while the other pipeline was live adds one draft
+	// mutation and one audit event. It must not create a new revision.
+	const activeDraftWrites = 1
+	const initialFacts = 92 + activeDraftWrites
 	var isolated int
 	if e := admin.QueryRow(ctx, "SELECT count(*) FROM delivery.audit_outbox WHERE tenant_id='other-tenant'").Scan(&isolated); e != nil || isolated != 1 {
 		t.Fatal("other tenant project audit", isolated, e)
@@ -2277,7 +2294,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	// Each preceding failure produces one terminal fact. The replay has two
 	// tasks, one cancellation request and exactly one terminal audit fact.
 	expectedFacts := initialFacts + failedEarlierFetches + 2
-	if mutationCount != 28 || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
+	if mutationCount != 28+activeDraftWrites || sourceEventCount != 16 || runCount != 34 || runTaskCount != 10+failedEarlierFetches+2 ||
 		operationCount != expectedFacts || auditCount != expectedFacts || buildReceiptCount != 3 ||
 		bindingRevisionCount != 2 || pipelineRevisionCount != 3 {
 		t.Fatalf(
@@ -2638,6 +2655,92 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 	})
+	t.Run("verification graph draft does not replace the running revision", func(t *testing.T) {
+		load := func() devopsv1.Pipeline {
+			t.Helper()
+			got, e := usecase.GetPipeline(ctx, pipelineconfiguration.GetPipelineQuery{Authorization: auth(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID})
+			if e != nil || got.ActiveRevision == nil || *got.ActiveRevision != *thirdActivation.Value.Pipeline.ActiveRevision {
+				t.Fatal("lost active revision", e)
+			}
+			return got
+		}
+		current := load()
+		req := devopsv1.UpdatePipelineDraftRequest{Draft: current.Draft.Spec}
+		tasks := devopsv1.SourceTaskVersions()
+		req.Draft.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+		req.Draft.VerificationGraph = &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{{Task: tasks[1], Needs: []string{}}, {Task: tasks[0], Needs: []string{}}}}
+		save := func(q devopsv1.UpdatePipelineDraftRequest, version uint64, key string) (pipelineconfiguration.Result[devopsv1.Pipeline], error) {
+			return usecase.UpdatePipelineDraft(ctx, pipelineconfiguration.UpdatePipelineDraftCommand{
+				Authorization: auth(iamv1.ActionDevOpsPipelineUpdate, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID, ExpectedResourceVersion: version, Request: q, IdempotencyKey: key,
+			})
+		}
+		version := current.Metadata.ResourceVersion
+		const key = "graph-save-parallel"
+		stored, e := save(req, version, key)
+		if e != nil || stored.Replayed {
+			t.Fatal("save graph", e)
+		}
+		got := load()
+		if got.Metadata.ResourceVersion != version+1 || got.Draft.ContentDigest != devopsv1.PipelineDraftSpecDigest(req.Draft) || got.Draft.Spec.VerificationGraph.Nodes[0].Task != tasks[0] {
+			t.Fatal("lost canonical graph")
+		}
+		if retry, e := save(req, version, key); e != nil || !retry.Replayed || retry.Value.Draft.ContentDigest != got.Draft.ContentDigest {
+			t.Fatal("graph save replay", e)
+		}
+		if _, e := save(req, version+1, "same-graph"); !errors.Is(e, pipelineconfiguration.ErrNoDesiredChange) {
+			t.Fatal("identical plan", e)
+		}
+		req.Draft.VerificationGraph.Nodes[0].Needs = []string{tasks[0].ID}
+		if _, e := save(req, version, key); !errors.Is(e, pipelineconfiguration.ErrIdempotencyConflict) {
+			t.Fatal("reused key for different graph", e)
+		}
+		if _, e := save(req, version, "concurrent-graph"); !errors.Is(e, pipelineconfiguration.ErrResourceVersionConflict) {
+			t.Fatal("stale graph update", e)
+		}
+		if _, e := usecase.ActivatePipeline(ctx, pipelineconfiguration.ActivatePipelineCommand{
+			Authorization: auth(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, pipelineID), PipelineID: pipelineID, ExpectedResourceVersion: version + 1, IdempotencyKey: "activate-graph",
+		}); !errors.Is(e, pipelineconfiguration.ErrGraphUnsupported) {
+			t.Fatal("unsupported graph activated", e)
+		}
+		if now := load(); now.Metadata.ResourceVersion != version+1 || now.Draft.ContentDigest != got.Draft.ContentDigest {
+			t.Fatal("failed activation wrote a revision")
+		}
+		if _, e := save(devopsv1.UpdatePipelineDraftRequest{Draft: current.Draft.Spec}, version+1, "restore-fixed"); e != nil {
+			t.Fatal(e)
+		}
+		if now := load(); now.Metadata.ResourceVersion != version+2 || now.Draft.Spec.VerificationGraph != nil || now.Draft.ContentDigest != current.Draft.ContentDigest {
+			t.Fatal("fixed draft did not round trip")
+		}
+		// Two valid dependency edits compete against one base. Only one
+		// representation may become visible; never combine their edges.
+		results := make(chan error, 2)
+		start := make(chan struct{})
+		for i := range 2 {
+			go func() {
+				candidate := req
+				nodes := []devopsv1.VerificationNode{{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}}}
+				nodes[i].Needs = []string{tasks[1-i].ID}
+				candidate.Draft.VerificationGraph = &devopsv1.VerificationGraph{Nodes: nodes}
+				<-start
+				_, e := save(candidate, version+2, "graph-race-"+tasks[i].ID)
+				results <- e
+			}()
+		}
+		close(start)
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		if first != nil || !errors.Is(second, pipelineconfiguration.ErrResourceVersionConflict) {
+			t.Fatalf("concurrent saves %v / %v", first, second)
+		}
+		winner := load()
+		graph := winner.Draft.Spec.VerificationGraph
+		if winner.Metadata.ResourceVersion != version+3 || graph == nil || len(graph.Nodes[0].Needs)+len(graph.Nodes[1].Needs) != 1 {
+			t.Fatal("concurrent edit was lost or combined")
+		}
+	})
+
 }
 
 func assertVerificationResult(t *testing.T, timing domain.CheckTiming, outcome, test, vet string) {

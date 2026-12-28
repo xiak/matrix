@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	ErrGraphUnsupported = errors.New("verification graph execution is unavailable")
 	ErrVersionConflict  = errors.New("resource version conflict")
 	ErrUnchangedDraft   = errors.New("pipeline draft has no activatable change")
 	ErrVersionExhausted = errors.New("resource version is exhausted")
@@ -59,7 +60,7 @@ func NewPipeline(
 		},
 		ProjectID: request.ProjectID,
 		Draft: devopsv1.PipelineDraft{
-			Spec:          request.Draft,
+			Spec:          canonicalDraft(request.Draft),
 			ContentDigest: devopsv1.PipelineDraftSpecDigest(request.Draft),
 		},
 	}
@@ -99,7 +100,7 @@ func UpdatePipelineDraft(
 	updated := clonePipeline(current)
 	updated.Metadata.ResourceVersion++
 	updated.Metadata.UpdatedAt = updatedAt
-	updated.Draft = devopsv1.PipelineDraft{Spec: request.Draft, ContentDigest: digest}
+	updated.Draft = devopsv1.PipelineDraft{Spec: canonicalDraft(request.Draft), ContentDigest: digest}
 	if err := devopsv1.ValidatePipeline(updated); err != nil {
 		return devopsv1.Pipeline{}, err
 	}
@@ -129,6 +130,11 @@ func ActivatePipeline(
 		return devopsv1.PipelineActivation{}, err
 	}
 
+	// The installed executor implements only the fixed, signed pair. Never
+	// flatten dependencies into that pair, even for an apparently serial graph.
+	if current.Draft.Spec.VerificationProfile != devopsv1.VerificationGo126OfflineV1 {
+		return devopsv1.PipelineActivation{}, ErrGraphUnsupported
+	}
 	revisionNumber := uint64(1)
 	if current.ActiveRevision != nil {
 		if current.ActiveRevision.Revision >= devopsv1.MaximumContractInteger {
@@ -136,7 +142,7 @@ func ActivatePipeline(
 		}
 		revisionNumber = current.ActiveRevision.Revision + 1
 	}
-	revisionSpec := resolveRevisionSpec(current.Draft.Spec, binding)
+	revisionSpec := fixedRevisionSpec(binding)
 	if err := devopsv1.ValidatePipelineRevisionSpec(revisionSpec); err != nil {
 		return devopsv1.PipelineActivation{}, err
 	}
@@ -184,19 +190,28 @@ func ActivatePipeline(
 	return activation, nil
 }
 
-func resolveRevisionSpec(
-	draft devopsv1.PipelineDraftSpec,
-	binding devopsv1.RepositoryBinding,
-) devopsv1.PipelineRevisionSpec {
+// Called only after validating the draft. Freeze a copy in catalog order,
+// including each dependency list, so the request cannot alter saved state.
+func canonicalDraft(draft devopsv1.PipelineDraftSpec) devopsv1.PipelineDraftSpec {
+	if graph := draft.VerificationGraph; graph != nil {
+		plan, _ := devopsv1.CompileVerificationGraph(*graph)
+		draft.VerificationGraph = &plan.Graph
+	}
+	return draft
+}
+
+// The active fixed revision is derived from its binding and the sole
+// admitted profile. Pending graph edits cannot alter that revision.
+func fixedRevisionSpec(binding devopsv1.RepositoryBinding) devopsv1.PipelineRevisionSpec {
 	return devopsv1.PipelineRevisionSpec{
-		RepositoryBindingID:     draft.RepositoryBindingID,
+		RepositoryBindingID:     binding.Metadata.ID,
 		RepositoryBindingDigest: binding.ContentDigest,
-		TriggerPolicy:           draft.TriggerPolicy,
-		VerificationProfile:     draft.VerificationProfile,
+		TriggerPolicy:           devopsv1.TriggerChange,
+		VerificationProfile:     devopsv1.VerificationGo126OfflineV1,
 		ExecutorProfile:         devopsv1.ExecutorMatrixNativeIsolatedV1,
 		ToolchainImageDigest:    devopsv1.Go126OfflineToolchainImageDigest,
-		DependencyEgress:        draft.DependencyEgress,
-		ReporterPolicy:          draft.ReporterPolicy,
+		DependencyEgress:        devopsv1.DependencyEgressNone,
+		ReporterPolicy:          devopsv1.ReporterChangeCheckV1,
 		Steps:                   devopsv1.FixedVerificationSteps(),
 		Limits:                  devopsv1.FixedVerificationLimits(),
 	}

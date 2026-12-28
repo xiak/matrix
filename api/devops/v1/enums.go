@@ -23,7 +23,8 @@ const (
 )
 
 const (
-	VerificationGo126OfflineV1 VerificationProfile = "GO_1_26_OFFLINE_V1"
+	VerificationGo126OfflineV1    VerificationProfile = "GO_1_26_OFFLINE_V1"
+	VerificationGo126OfflineDAGV1 VerificationProfile = "GO_1_26_OFFLINE_DAG_V1"
 )
 
 const (
@@ -145,7 +146,7 @@ func TriggerPolicies() []TriggerPolicy {
 }
 
 func VerificationProfiles() []VerificationProfile {
-	return []VerificationProfile{VerificationGo126OfflineV1}
+	return []VerificationProfile{VerificationGo126OfflineV1, VerificationGo126OfflineDAGV1}
 }
 
 func ExecutorProfiles() []ExecutorProfile {

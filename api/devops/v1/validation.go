@@ -244,6 +244,16 @@ func ValidatePipelineDraftSpec(value PipelineDraftSpec) error {
 	if !contains(VerificationProfiles(), value.VerificationProfile) {
 		problems = append(problems, errors.New("verificationProfile is not supported"))
 	}
+	if value.VerificationProfile == VerificationGo126OfflineDAGV1 {
+		if value.VerificationGraph == nil {
+			problems = append(problems, errors.New("verification graph is required"))
+		} else {
+			_, err := CompileVerificationGraph(*value.VerificationGraph)
+			problems = append(problems, err)
+		}
+	} else if value.VerificationGraph != nil {
+		problems = append(problems, errors.New("only a graph profile can carry dependencies"))
+	}
 	if !contains(DependencyEgressPolicies(), value.DependencyEgress) {
 		problems = append(problems, errors.New("dependencyEgress is not supported"))
 	}
@@ -375,14 +385,25 @@ func ValidatePipelineActivation(value PipelineActivation) error {
 	if value.APIVersion != APIVersion || value.Kind != "PipelineActivation" {
 		problems = append(problems, errors.New("Pipeline activation type metadata is invalid"))
 	}
-	problems = append(problems, ValidatePipeline(value.Pipeline), ValidatePipelineRevision(value.Revision))
-	active := value.Pipeline.ActiveRevision
-	if active == nil || active.ID != value.Revision.ID ||
-		active.Revision != value.Revision.Revision ||
-		active.ContentDigest != value.Revision.ContentDigest ||
-		value.Pipeline.Metadata.Scope != value.Revision.Scope ||
-		value.Pipeline.Metadata.ID != value.Revision.PipelineID ||
-		value.Pipeline.ProjectID != value.Revision.ProjectID {
+	if value.Pipeline.Draft.Spec.VerificationProfile != value.Revision.Spec.VerificationProfile ||
+		value.Pipeline.Draft.Spec.RepositoryBindingID != value.Revision.Spec.RepositoryBindingID {
+		problems = append(problems, errors.New("activation must resolve its submitted draft"))
+	}
+	return errors.Join(append(problems, ValidateActiveRevision(value.Pipeline, value.Revision))...)
+}
+
+// ValidateActiveRevision checks the immutable association used at admission.
+// A later draft is allowed to differ from the revision still taking traffic.
+func ValidateActiveRevision(pipeline Pipeline, revision PipelineRevision) error {
+	var problems []error
+	problems = append(problems, ValidatePipeline(pipeline), ValidatePipelineRevision(revision))
+	active := pipeline.ActiveRevision
+	if active == nil || active.ID != revision.ID ||
+		active.Revision != revision.Revision ||
+		active.ContentDigest != revision.ContentDigest ||
+		pipeline.Metadata.Scope != revision.Scope ||
+		pipeline.Metadata.ID != revision.PipelineID ||
+		pipeline.ProjectID != revision.ProjectID {
 		problems = append(problems, errors.New("Pipeline activation does not bind one exact revision"))
 	}
 	return errors.Join(problems...)

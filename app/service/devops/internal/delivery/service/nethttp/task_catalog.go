@@ -17,20 +17,49 @@ func (v *handler) taskCatalog(w http.ResponseWriter, r *http.Request) {
 	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
 		return
 	}
-	project, ok := pathID(w, r, "projectId")
+	resource, a, ok := v.taskProject(w, r)
 	if !ok {
 		return
 	}
+	result, err := mainline.OfficialTasks(resource, a)
+	writeDelivery(w, r, result, err)
+}
+
+func (v *handler) taskProject(w http.ResponseWriter, r *http.Request) (devops.DevOpsProject, port.Authorization, bool) {
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return devops.DevOpsProject{}, port.Authorization{}, false
+	}
 	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
 	if !ok {
-		return
+		return devops.DevOpsProject{}, port.Authorization{}, false
 	}
 	resource, err := v.workflow.GetProject(r.Context(), pipelineconfiguration.GetProjectQuery{Authorization: a, ProjectID: project})
 	if err != nil {
 		writeWorkflowError(w, requestID(r), err)
+		return devops.DevOpsProject{}, port.Authorization{}, false
+	}
+	return resource, a, true
+}
+
+func (v *handler) verificationPlan(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptEnvelope(w, r, http.MethodPost, true) {
 		return
 	}
-	result, err := mainline.OfficialTasks(resource, a)
+	graph, ok := decodeJSON[devops.VerificationGraph](w, r)
+	if !ok {
+		return
+	}
+	plan, err := devops.CompileVerificationGraph(graph)
+	if len(r.Header.Values("Idempotency-Key")) != 0 || err != nil {
+		writeProblem(w, requestID(r), http.StatusBadRequest, devops.ErrorInvalidArgument, "Invalid verification plan", "provide each approved source task once and acyclic dependencies without a command key", false)
+		return
+	}
+	project, a, ok := v.taskProject(w, r)
+	if !ok {
+		return
+	}
+	result, err := mainline.PreviewVerification(project, a, plan)
 	writeDelivery(w, r, result, err)
 }
 
@@ -46,7 +75,7 @@ func (v *handler) planCheck(w http.ResponseWriter, r *http.Request) {
 		Release  string               `json:"release"`
 		OpensAt  string               `json:"opensAt"`
 		ClosesAt string               `json:"closesAt"`
-		Tasks    []domain.TaskVersion `json:"tasks"`
+		Tasks    []devops.TaskVersion `json:"tasks"`
 	}](w, r)
 	if !ok {
 		return

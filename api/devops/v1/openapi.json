@@ -2025,6 +2025,18 @@
       },
       "PipelineDraftSpec": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "verificationGraph": false
+          }
+        },
+        "if": {
+          "properties": {
+            "verificationProfile": {
+              "const": "GO_1_26_OFFLINE_DAG_V1"
+            }
+          }
+        },
         "properties": {
           "dependencyEgress": {
             "$ref": "#/components/schemas/DependencyEgressPolicy"
@@ -2038,6 +2050,9 @@
           "triggerPolicy": {
             "$ref": "#/components/schemas/TriggerPolicy"
           },
+          "verificationGraph": {
+            "$ref": "#/components/schemas/VerificationGraph"
+          },
           "verificationProfile": {
             "$ref": "#/components/schemas/VerificationProfile"
           }
@@ -2049,6 +2064,11 @@
           "triggerPolicy",
           "verificationProfile"
         ],
+        "then": {
+          "required": [
+            "verificationGraph"
+          ]
+        },
         "type": "object"
       },
       "PipelineRevision": {
@@ -2198,7 +2218,7 @@
             "$ref": "#/components/schemas/TriggerPolicy"
           },
           "verificationProfile": {
-            "$ref": "#/components/schemas/VerificationProfile"
+            "const": "GO_1_26_OFFLINE_V1"
           }
         },
         "required": [
@@ -4536,6 +4556,54 @@
           "projectId",
           "status",
           "version"
+        ],
+        "type": "object"
+      },
+      "ProjectVerificationPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "graph": {
+            "$ref": "#/components/schemas/VerificationGraph"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/VerificationLimits"
+          },
+          "planDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "toolchainImageDigest": {
+            "const": "sha256:07558d5472e9acb5fc5656b485e963602e925e00111b8ad676a804306e711ba3"
+          },
+          "waves": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/VerificationStepKind"
+              },
+              "maxItems": 2,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "graph",
+          "limits",
+          "planDigest",
+          "projectId",
+          "scope",
+          "toolchainImageDigest",
+          "waves"
         ],
         "type": "object"
       },
@@ -8611,6 +8679,22 @@
         ],
         "type": "object"
       },
+      "TaskVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/VerificationStepKind"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
       "TenantID": {
         "maxLength": 128,
         "minLength": 1,
@@ -8664,6 +8748,58 @@
         ],
         "type": "object"
       },
+      "VerificationGraph": {
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "allOf": [
+              {
+                "contains": {
+                  "properties": {
+                    "task": {
+                      "properties": {
+                        "id": {
+                          "const": "GO_TEST"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "task": {
+                      "properties": {
+                        "id": {
+                          "const": "GO_VET"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "contains": {
+              "properties": {
+                "needs": {
+                  "maxItems": 0
+                }
+              }
+            },
+            "items": {
+              "$ref": "#/components/schemas/VerificationNode"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes"
+        ],
+        "type": "object"
+      },
       "VerificationLimits": {
         "additionalProperties": false,
         "properties": {
@@ -8700,9 +8836,80 @@
         ],
         "type": "object"
       },
+      "VerificationNode": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "task": {
+                  "properties": {
+                    "id": {
+                      "const": "GO_TEST"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "needs": {
+                  "items": {
+                    "not": {
+                      "const": "GO_TEST"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "task": {
+                  "properties": {
+                    "id": {
+                      "const": "GO_VET"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "needs": {
+                  "items": {
+                    "not": {
+                      "const": "GO_VET"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "properties": {
+          "needs": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationStepKind"
+            },
+            "maxItems": 1,
+            "type": "array"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskVersion"
+          }
+        },
+        "required": [
+          "needs",
+          "task"
+        ],
+        "type": "object"
+      },
       "VerificationProfile": {
         "enum": [
-          "GO_1_26_OFFLINE_V1"
+          "GO_1_26_OFFLINE_V1",
+          "GO_1_26_OFFLINE_DAG_V1"
         ],
         "type": "string"
       },
@@ -12378,6 +12585,78 @@
           }
         },
         "summary": "Inspect official task versions without probing repositories or executors"
+      }
+    },
+    "/v1/projects/{projectId}/verification-plan": {
+      "post": {
+        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving requires a separate pipeline draft update. The fixed executor cannot activate graph drafts.",
+        "operationId": "previewVerificationGraph",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerificationGraph"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectVerificationPlan"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Compile official checks and their dependencies without starting any tasks"
       }
     },
     "/v1/repository-bindings": {

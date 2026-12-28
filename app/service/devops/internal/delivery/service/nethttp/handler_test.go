@@ -1578,6 +1578,14 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	const body = `{"release":"r1","opensAt":"2027-01-10T01:00:00Z","closesAt":"2027-01-10T02:00:00Z","tasks":[{"id":"PLAN_WINDOW","version":1},{"id":"PLAN_CHANGES","version":1}]}`
+	const graph = `{"nodes":[{"task":{"id":"GO_VET","version":1},"needs":[]},{"task":{"id":"GO_TEST","version":1},"needs":[]}]}`
+	const preview = "verification-plan"
+	request(preview, "", 405)
+	request(preview+"?other=1", graph, 400)
+	request(preview, graph, 400, "key")
+	request(preview, strings.Replace(graph, "GO_TEST", "GO_VET", 1), 400)
+	request(preview, strings.Replace(graph, `"needs":[]`, `"needs":["GO_VET"]`, 1), 400)
+	request(preview, strings.Replace(graph, `"needs":[]`, `"needs":[],"script":"private"`, 1), 400)
 	const path = "plan-check"
 	request("task-catalog?source=all", "", 400)
 	request("task-catalog", body, 405)
@@ -1633,6 +1641,11 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 			t.Fatal("plan task", item)
 		}
 	}
+	var compiled mainline.ProjectVerificationPlan
+	if e := json.Unmarshal(request(preview, graph, 200), &compiled); e != nil || compiled.Project != catalog.Project || compiled.Scope != catalog.Scope ||
+		len(compiled.Waves) != 1 || !slices.Equal(compiled.Waves[0], []string{"GO_TEST", "GO_VET"}) || compiled.PlanDigest == "" || compiled.ToolchainImageDigest != catalog.Items[0].ToolchainDigest || viewer.calls != 2 || workflow.getProjectCalls != 2 {
+		t.Fatalf("unexpected preview %v %#v", e, compiled)
+	}
 	request(path, body, 403)
 	allowed = true
 	var report domain.PlanCheckResult
@@ -1648,13 +1661,17 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request(path, body, 503)
 	workflow.project.Metadata.Scope.TenantID = "another-tenant"
 	request("task-catalog", "", 403)
+	request(preview, graph, 403)
 	workflow.err = pipelineconfiguration.ErrNotFound
 	request("task-catalog", "", 404)
+	request(preview, graph, 404)
 	viewer.err = port.ErrPermissionDenied
 	request("task-catalog", "", 403)
 	request(path, body, 403)
+	request(preview, graph, 403)
 	viewer.err = port.ErrUnauthenticated
 	request(path, body, 401)
+	request(preview, graph, 401)
 }
 
 func TestProjectPlanPolicySeparatesReadAndActivation(t *testing.T) {
