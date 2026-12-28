@@ -4,6 +4,7 @@ import {
 } from "../domain/requirement";
 import { commit, pipelineID, states, validReference, type ChangeReference, type DeliveryRoutes, type ProjectChange } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
+import { validLimits, type PlanPolicy } from "./planPolicy";
 
 export type RequirementSummary = {
   id: string; title: string; release: string; plannedAt: string; state: RequirementState; version: number; updatedAt: string;
@@ -29,14 +30,23 @@ type AdmissionReceipt = ProjectScope & {
   version: number; entry: number; basisDigest: string; requestedBy: string; submittedAt: string; expiresAt: string;
   actor: string; action: AdmissionAction; reason: string; recordedAt: string;
 };
+const admissions = ["READY", "BLOCKED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED", "RETURNED",
+  "CANCELLED", "EXPIRED", "CHANGED", "PARTIAL", "MERGED"] as const;
 type Admission = {
-  status: "READY" | "BLOCKED" | "WAITING_EXTERNAL" | "WAITING_REVIEW" | "APPROVED" | "RETURNED" |
-    "CANCELLED" | "EXPIRED" | "CHANGED" | "PARTIAL" | "MERGED";
+  status: typeof admissions[number];
   basisDigest: string; canSubmit: boolean; last?: AdmissionReceipt;
 };
 export type IntegrationReview = ProjectScope & {
   requirementId: string; version: number; observedAt: string;
   status: "BLOCKED" | "CHECKED" | "PARTIAL" | "MERGED"; items: IntegrationItem[]; admission?: Admission;
+};
+type ReleaseMember = Pick<RequirementSummary, "id" | "title" | "version" | "state"> & {
+  runIds: string[]; admission?: Admission["status"]; basisDigest?: string; decisionVersion?: number;
+};
+export type ReleaseIntegration = ProjectScope & {
+  release: string; observedAt: string; policy: Pick<PlanPolicy, "version" | "digest" | "limits">;
+  status: "LIMIT" | "EMPTY" | "READY" | "BLOCKED" | "PARTIAL" | "MERGED"; digest?: string;
+  members: ReleaseMember[]; items: IntegrationItem[]; conflicts: { firstRunId: string; secondRunId: string }[];
 };
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
@@ -62,8 +72,8 @@ function checkContent(value: RequirementContent) {
 }
 
 const remoteCommit = (s: unknown) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
-function checkIntegrationItem(row: IntegrationItem, ref: ChangeReference) {
-  if (!row || row.pipelineId !== ref.pipelineId || row.runId !== ref.runId || row.inputDigest !== ref.inputDigest ||
+function checkIntegrationItem(row: IntegrationItem, ref?: ChangeReference) {
+  if (!validReference(row) || (ref && (row.pipelineId !== ref.pipelineId || row.runId !== ref.runId || row.inputDigest !== ref.inputDigest)) ||
       typeof row.repositoryBindingId !== "string" || !pipelineID.test(row.repositoryBindingId) || !positive(row.changeNumber) ||
       typeof row.headCommit !== "string" || !commit.test(row.headCommit) ||
       typeof row.baseCommit !== "string" || !commit.test(row.baseCommit) ||
@@ -162,8 +172,81 @@ export function admissionActions(item: Requirement, stage: Admission, actor: str
   return status === "WAITING_REVIEW" ? ["APPROVE", "RETURN"] : ["RETURN"];
 }
 
+function checkMember(member: ReleaseMember, rows: IntegrationItem[]) {
+  const { admission, basisDigest, decisionVersion } = member;
+  if (member.state !== "REVIEWED" || !rows.length) {
+    if (admission !== undefined || basisDigest !== undefined || decisionVersion !== undefined) reject();
+    return;
+  }
+  if (!admission || !admissions.includes(admission) || !basisDigest || !digest(basisDigest) ||
+      (decisionVersion !== undefined && !positive(decisionVersion))) reject();
+  const merged = rows.filter(r => r.status === "MERGED").length;
+  if (merged) {
+    if (admission !== (merged === rows.length ? "MERGED" : "PARTIAL")) reject();
+    return;
+  }
+  const eligible = rows.every(r => r.status === "CHECKED" || r.status === "REVIEW_REQUIRED");
+  const checked = rows.every(r => r.status === "CHECKED");
+  if (!decisionVersion) {
+    if (admission !== (eligible ? "READY" : "BLOCKED")) reject();
+  } else if (admission === "MERGED" || admission === "PARTIAL" || admission === "READY" ||
+      (admission === "APPROVED" && (!checked || decisionVersion < 2)) ||
+      (admission === "WAITING_REVIEW" && !checked) || (admission === "WAITING_EXTERNAL" && (!eligible || checked)) ||
+      (admission === "BLOCKED" && eligible) || (["CANCELLED", "RETURNED"].includes(admission) && decisionVersion < 2)) reject();
+}
+
+function checkRelease(report: ReleaseIntegration) {
+  const { policy, members, items, conflicts, status } = report;
+  if (!isUTCInstant(report.observedAt) || !policy || (!positive(policy.version) && policy.version !== 0) ||
+      !digest(policy.digest) || !validLimits(policy.limits) ||
+      (!policy.version && (policy.limits.maxRequirements !== 20 || policy.limits.maxWindowMinutes !== 1440)) ||
+      !Array.isArray(members) || members.length > policy.limits.maxRequirements ||
+      !Array.isArray(items) || items.length > 8 || !Array.isArray(conflicts) || conflicts.length > 28) reject();
+  if (status === "LIMIT" || status === "EMPTY") {
+    if (members.length || items.length || conflicts.length || report.digest !== undefined) reject();
+    return;
+  }
+  if (!members.length || !report.digest || !digest(report.digest)) reject();
+  // Rows are ordered by first appearance across the whole version, never by page or MR number.
+  const seen = new Map<string, IntegrationItem>();
+  let previous = "";
+  for (const m of members) {
+    if (!m || !validRequirementId(m.id) || m.id <= previous || !positive(m.version) || !validText("title", m.title) ||
+        typeof m.state !== "string" || !Object.hasOwn(decisions, m.state) ||
+        !Array.isArray(m.runIds) || m.runIds.length > 8) reject();
+    previous = m.id;
+    const rows = m.runIds.map(run => {
+      const existing = seen.get(run);
+      if (existing) return existing;
+      const row = items[seen.size];
+      if (!row || row.runId !== run) reject();
+      checkIntegrationItem(row);
+      seen.set(run, row);
+      return row;
+    });
+    if (new Set(rows.map(r => r.pipelineId)).size !== rows.length) reject();
+    checkMember(m, rows);
+  }
+  if (seen.size !== items.length) reject();
+  let order = -1;
+  for (const pair of conflicts) {
+    const a = items.findIndex(r => r.runId === pair.firstRunId);
+    const b = items.findIndex(r => r.runId === pair.secondRunId);
+    const index = b * items.length + a;
+    if (a < 0 || b <= a || index <= order || items[a]!.status === "MERGED" || items[b]!.status === "MERGED") reject();
+    order = index;
+  }
+  const merged = items.filter(row => row.status === "MERGED").length;
+  const ready = !conflicts.length && members.every(m => m.admission === "APPROVED") &&
+    items.every(row => row.status === "CHECKED" && row.mergeTrial?.status === "PREPARED");
+  const expected = merged ? (merged === items.length && members.every(m => m.runIds.length) ? "MERGED" : "PARTIAL") :
+    ready ? "READY" : "BLOCKED";
+  if (status !== expected) reject();
+}
+
 export function requirementsClient(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
-  const root = routes.devops + "projects/" + project + "/requirements";
+  const projectRoot = routes.devops + "projects/" + project;
+  const root = projectRoot + "/requirements";
   const headers = { Authorization: "Bearer " + credential };
   function checkProject() {
     if (!tenant || !credential || typeof project !== "string" || !pipelineID.test(project)) reject();
@@ -226,6 +309,15 @@ export function requirementsClient(tenant: string, project: string, credential: 
         root + "/" + id + (version === undefined ? "" : "?version=" + version), { method: "GET", headers, signal });
       if (status !== 200) reject();
       return detail(body, id, version);
+    },
+    async releaseIntegration(release: string, signal: AbortSignal) {
+      checkProject();
+      if (!validText("release", release)) reject();
+      const { body, status } = await requestJSONResponse<ReleaseIntegration>(
+        projectRoot + "/release-integration?" + new URLSearchParams({ release }), { method: "GET", headers, signal });
+      if (status !== 200 || !scoped(body) || body.release !== release) reject();
+      checkRelease(body);
+      return body;
     },
     async integration(item: Requirement, signal: AbortSignal) {
       checkProject();

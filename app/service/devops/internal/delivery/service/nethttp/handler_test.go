@@ -2127,6 +2127,85 @@ func (s *integrationEvidence) ObserveMerge(context.Context, domain.MergeProbe) (
 	return s.probe()
 }
 
+type releaseEvidence struct {
+	*integrationEvidence
+	member domain.Requirement
+}
+
+func (s *releaseEvidence) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(s, time.Now())
+}
+func (s *releaseEvidence) PlanPolicy(ctx context.Context, project devopsv1.ResourceID, v *uint64, key string) (mainline.PlanPolicyRecord, error) {
+	return (&planPolicies{}).PlanPolicy(ctx, project, v, key)
+}
+func (s *releaseEvidence) IntegrationMembers(_ context.Context, release string, limit int) ([]domain.Requirement, []domain.IntegrationDecision, error) {
+	if release != s.member.Release {
+		return nil, nil, nil
+	}
+	return []domain.Requirement{s.member}, []domain.IntegrationDecision{{}}, nil
+}
+
+func TestIntegrationReleaseRechecksAllReadersAndExactMembership(t *testing.T) {
+	viewer := &permissionViewer{}
+	scope := devopsv1.ResourceScope{TenantID: "tenant-authorized"}
+	input := domain.IntegrationInput{SourceOrigin: "server", Change: domain.RequirementChange{Pipeline: "freight", Run: "run-123", InputDigest: domain.ContentDigest([]byte("one"))},
+		Probe:   domain.MergeProbe{Scope: scope, Number: 1, Binding: devopsv1.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", TrustedDefaultBranch: "main"}},
+		Binding: "repo", Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Ready: true, Current: true, Check: devopsv1.PipelineRunSucceeded}
+	store := &releaseEvidence{integrationEvidence: &integrationEvidence{input: input}, member: domain.Requirement{Scope: scope, Project: "shop", Owner: "author",
+		RequirementSummary: domain.RequirementSummary{ID: "order", Title: "freight", Release: "spring", Version: 2, State: "REVIEWED"}, Changes: []domain.RequirementChange{input.Change}}}
+	ledger := &mainline.Ledger{Store: store, IntegrationReader: store}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func(s string, want int, status string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/release-integration"+s, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		var out domain.ReleaseIntegration
+		if resp.Code != want || resp.Header().Get("Cache-Control") != "no-store" ||
+			(want != 200 && (strings.Contains(resp.Body.String(), "freight") || strings.Contains(resp.Body.String(), input.Head))) ||
+			(want == 200 && (json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.Status != status || (out.Digest != "") != (status != "EMPTY"))) {
+			t.Fatalf("%s want %d %s got %d %s", s, want, status, resp.Code, resp.Body)
+		}
+	}
+	const q = "?release=spring"
+	for _, s := range []string{"", "?release=", "?release=%20spring", q + "&release=spring", q + "&tenantId=foreign", q + "&after=x", q + "&version=1", q + "&runId=123"} {
+		query(s, 400, "")
+	}
+	if viewer.calls != 0 {
+		t.Fatal("bad input reached IAM")
+	}
+	denied := true
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "release-" + strconv.Itoa(viewer.calls)
+		if denied && q.Action == iamv1.ActionDevOpsRunRead {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	live := domain.MergeObservation{Head: input.Head, Base: input.Base, State: "OPEN", Mergeable: new(true), ReviewsSatisfied: true}
+	store.probe = func() (domain.MergeObservation, error) { t.Error("queried inaccessible repository"); return live, nil }
+	query(q, 403, "")
+	query("?release=Spring", 200, "EMPTY")
+	denied = false
+	store.probe = func() (domain.MergeObservation, error) { denied = true; return live, nil }
+	query(q, 403, "")
+	denied = false
+	store.probe = func() (domain.MergeObservation, error) { store.member.Version++; return live, nil }
+	query(q, 409, "")
+	store.probe = func() (domain.MergeObservation, error) { store.input.BaseMoved = true; return live, nil }
+	query(q, 409, "")
+	store.input = input
+	store.probe = func() (domain.MergeObservation, error) { return live, nil }
+	query(q, 200, "BLOCKED")
+	store.probe = func() (domain.MergeObservation, error) { store.member.Release = "next"; return live, nil }
+	query(q, 409, "")
+	query(q, 200, "EMPTY")
+}
+
 func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	viewer := &permissionViewer{}
 	evidence := &integrationEvidence{input: domain.IntegrationInput{

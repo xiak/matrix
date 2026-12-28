@@ -2876,6 +2876,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			draft := save(0)
 			draft.Changes = []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}}
 			const id = "freight-admission"
+			draft.Release = "review-window"
 			if _, e := ledger.Requirement(ctx, "", projectID, id, 0, editor, &draft, "create", permit(editor)); e != nil {
 				t.Fatal(e)
 			}
@@ -2972,6 +2973,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if receipt, e := do(reviewer, "APPROVE", "approve"); e != nil || receipt.Version != 4 || receipt.Entry != 3 || current().Status != "APPROVED" {
 				t.Fatal("approve", e)
 			}
+			report, err := restored.ReleaseIntegration(ctx, projectID, draft.Release, reviewer, fresh(reviewer))
+			if err != nil || report.Status != "BLOCKED" || len(report.Members) != 1 || report.Members[0].ID != id || report.Members[0].DecisionVersion != 4 || report.Members[0].Admission != "APPROVED" ||
+				len(report.Items) != 1 || report.Items[0].Run != r.ID || report.Items[0].Trial != nil || report.Digest == "" {
+				t.Fatal("isolated approval on head-only check misreported as a trial", report, err)
+			}
 			if replay, e := do(reviewer, "APPROVE", "approve"); e != nil || replay != *current().Last {
 				t.Fatal("replay", e)
 			}
@@ -2986,6 +2992,21 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				return e
 			}); e != nil {
 				t.Fatal(e)
+			}
+			moved := save(approved.Version)
+			moved.Release = "next-window"
+			moved.Changes = draft.Changes
+			if _, e := restored.Requirement(ctx, "", projectID, id, 0, editor, &moved, "reschedule", permit(editor)); e != nil {
+				t.Fatal("reschedule", e)
+			}
+			previous, e := restored.ReleaseIntegration(ctx, projectID, draft.Release, reviewer, fresh(reviewer))
+			if e != nil || previous.Status != "EMPTY" || previous.Digest != "" || len(previous.Items)+len(previous.Members) != 0 {
+				t.Fatal("older revision still in original release", previous, e)
+			}
+			currentPlan, e := restored.ReleaseIntegration(ctx, projectID, moved.Release, reviewer, fresh(reviewer))
+			if e != nil || currentPlan.Status != "BLOCKED" || len(currentPlan.Members) != 1 || currentPlan.Members[0].Version != approved.Version+1 ||
+				currentPlan.Members[0].Admission != "" || currentPlan.Members[0].DecisionVersion != 0 || currentPlan.Digest == report.Digest {
+				t.Fatal("new release inherited an old approval", currentPlan, e)
 			}
 			for _, stmt := range []string{`DELETE FROM delivery.integration_decisions`, `UPDATE delivery.integration_decisions SET actor_id='nobody'`} {
 				assertDenied(t, func() error { _, e := pool.Exec(ctx, stmt); return e })

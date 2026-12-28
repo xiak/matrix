@@ -1006,6 +1006,29 @@
     "unconfirmed": "Save acknowledged. Refresh to verify the active version."
   },
   "Requirements": {
+    "releaseIntegration": {
+      "title": "Review release",
+      "close": "Close release review",
+      "loading": "Checking requirements, approvals and repositories…",
+      "boundary": "Read-only review. No changes are merged or frozen.",
+      "changed": "The release or an approval changed during the review. Refresh to check again.",
+      "empty": "This release has no requirements.",
+      "limit": "Review supports up to {count} requirements and 8 distinct runs. The release exceeds this limit. No partial results are shown.",
+      "READY": "Release checks passed",
+      "BLOCKED": "Merge conditions unmet",
+      "MERGED": "All linked changes merged",
+      "PARTIAL": "Partially merged",
+      "counts": "{count, plural, one {# requirement} other {# requirements}} · {total, plural, one {# distinct run} other {# distinct runs}}",
+      "conflict": "These changes target the same repository and branch. Separate trials leave their combination unverified.",
+      "members": "Release requirements",
+      "runs": "Changes and trial evidence",
+      "unlinked": "No linked changes",
+      "noTrial": "No trial snapshot",
+      "digest": "Review digest",
+      "policy": "Plan policy",
+      "basis": "Approval basis",
+      "decision": "Decision"
+    },
     "integration": {
       "admission": "Project approval",
       "pendingReview": "Review pending",

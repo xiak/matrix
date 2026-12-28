@@ -110,55 +110,8 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 	if err != nil {
 		return none, empty, err
 	}
-	// Authorize the whole selection before making even one provider call.
-	// Shared connections cost one decision per distinct action and resource.
-	type permission struct {
-		action iam.Action
-		kind   iam.ResourceKind
-		id     devops.ResourceID
-	}
-	decisions := map[string]bool{a.DecisionID: true, access.DecisionID: true}
-	ids := []string{a.DecisionID, access.DecisionID}
-	unique := func(d port.Authorization, err error) error {
-		if err != nil {
-			return err
-		}
-		if decisions[d.DecisionID] {
-			return port.ErrAuthorizationUnavailable
-		}
-		decisions[d.DecisionID] = true
-		ids = append(ids, d.DecisionID)
-		return nil
-	}
-	if a.DecisionID == access.DecisionID {
-		return none, empty, port.ErrAuthorizationUnavailable
-	}
-	check := func() error {
-		if c != nil {
-			if e := unique(authorize.require(a, IntegrationPermission(c.Action), iam.ResourceDevOpsProject, project)); e != nil {
-				return e
-			}
-		}
-		seen := make(map[permission]bool)
-		for _, v := range inputs {
-			for _, p := range []permission{
-				{iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, v.Change.Pipeline},
-				{iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, v.Change.Run},
-				{iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, v.Binding},
-				{iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, v.Probe.Binding.SourceConnectionID},
-			} {
-				if seen[p] {
-					continue
-				}
-				if err := unique(authorize.require(a, p.action, p.kind, p.id)); err != nil {
-					return err
-				}
-				seen[p] = true
-			}
-		}
-		return nil
-	}
-	if err = check(); err != nil {
+	var ids integrationDecisions
+	if err = ids.check(a, access, project, authorize, inputs, c); err != nil {
 		return none, empty, err
 	}
 	if prior.KeyDigest != "" {
@@ -168,42 +121,12 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		return none, prior.Decision, nil
 	}
 	observe := c == nil || c.Action == "SUBMIT" || c.Action == "APPROVE"
-	items := make([]domain.IntegrationItem, len(inputs))
-	// At most eight reads, no database connection held across an external
-	// call. Every worker owns one slot, including on timeout.
-	window, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	var wg sync.WaitGroup
-	queried := false
-	for n, v := range inputs {
-		item := v.Item()
-		if !observe || item.Status != "" || l.IntegrationReader == nil {
-			items[n] = v.Assess(domain.MergeObservation{})
-			continue
-		}
-		queried = true
-		wg.Go(func() {
-			current, e := l.IntegrationReader.ObserveMerge(window, v.Probe)
-			if e != nil || window.Err() != nil {
-				current = domain.MergeObservation{}
-			}
-			items[n] = v.Assess(current)
-		})
-	}
-	wg.Wait()
+	items, queried := l.observeIntegration(ctx, inputs, observe)
 	if ctx.Err() != nil {
 		return none, empty, ctx.Err()
 	}
 	if queried {
-		// A permission loss, a replacement requirement or a new webhook while
-		// observing cannot be hidden by an older favorable provider response.
-		if err = unique(authorize.require(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)); err != nil {
-			return none, empty, err
-		}
-		if err = unique(requirementAccess(a, project, authorize)); err != nil {
-			return none, empty, err
-		}
-		if err = check(); err != nil {
+		if err = ids.check(a, access, project, authorize, inputs, c); err != nil {
 			return none, empty, err
 		}
 	}
@@ -253,4 +176,95 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		return none, empty, err
 	}
 	return view, receipt, nil
+}
+
+// Remember all IAM decisions across both passes. A provider read can take
+// seconds, so recheck the whole set against the original account and scope.
+type integrationDecisions []string
+
+func (decisions *integrationDecisions) check(a, access port.Authorization, project devops.ResourceID, authorize ProjectAuthorization, inputs []domain.IntegrationInput, c *domain.IntegrationCommand) error {
+	// Authorize the whole selection before making even one provider call.
+	// Shared connections cost one decision per distinct action and resource.
+	type permission struct {
+		action iam.Action
+		kind   iam.ResourceKind
+		id     devops.ResourceID
+	}
+	ids := *decisions
+	unique := func(d port.Authorization, err error) error {
+		if err != nil {
+			return err
+		}
+		if slices.Contains(ids, d.DecisionID) {
+			return port.ErrAuthorizationUnavailable
+		}
+		ids = append(ids, d.DecisionID)
+		return nil
+	}
+	if len(ids) == 0 {
+		if e := unique(a, nil); e != nil {
+			return e
+		}
+		if e := unique(access, nil); e != nil {
+			return e
+		}
+	} else {
+		if e := unique(authorize.require(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)); e != nil {
+			return e
+		}
+		if e := unique(requirementAccess(a, project, authorize)); e != nil {
+			return e
+		}
+	}
+	if c != nil {
+		if e := unique(authorize.require(a, IntegrationPermission(c.Action), iam.ResourceDevOpsProject, project)); e != nil {
+			return e
+		}
+	}
+	seen := make(map[permission]bool)
+	for _, v := range inputs {
+		for _, p := range []permission{
+			{iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, v.Change.Pipeline},
+			{iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, v.Change.Run},
+			{iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, v.Binding},
+			{iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, v.Probe.Binding.SourceConnectionID},
+		} {
+			if seen[p] {
+				continue
+			}
+			if err := unique(authorize.require(a, p.action, p.kind, p.id)); err != nil {
+				return err
+			}
+			seen[p] = true
+		}
+	}
+	*decisions = ids
+	return nil
+}
+
+func (l Ledger) observeIntegration(ctx context.Context, inputs []domain.IntegrationInput, observe bool) ([]domain.IntegrationItem, bool) {
+	items := make([]domain.IntegrationItem, len(inputs))
+	// At most eight reads, no database connection held across an external
+	// call. Every worker owns one slot, including on timeout.
+	window, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	queried := false
+	for n, v := range inputs {
+		item := v.Item()
+		if !observe || item.Status != "" || l.IntegrationReader == nil {
+			items[n] = v.Assess(domain.MergeObservation{})
+			continue
+		}
+		queried = true
+		wg.Go(func() {
+			current, e := l.IntegrationReader.ObserveMerge(window, v.Probe)
+			if e != nil || window.Err() != nil {
+				current = domain.MergeObservation{}
+			}
+			items[n] = v.Assess(current)
+		})
+	}
+	wg.Wait()
+	return items, queried
 }

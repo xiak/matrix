@@ -65,7 +65,9 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 			}
 		}
 	}
-	if integration && !write && version == 0 {
+	wholeRelease := integration && id == ""
+	if wholeRelease && (len(q) != 1 || !domain.ValidRequirementRelease(q.Get("release")) || len(r.Header.Values("Idempotency-Key")) != 0) ||
+		integration && !wholeRelease && !write && version == 0 {
 		invalid()
 		return
 	}
@@ -112,7 +114,9 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		return v.authorizeRelated(r, a, action, kind, target)
 	}
 	var result any
-	if id == "" {
+	if wholeRelease {
+		result, err = v.config.Mainline.ReleaseIntegration(r.Context(), project, q.Get("release"), a, check)
+	} else if id == "" {
 		filter := mainline.RequirementFilter{Release: q.Get("release"), Pipeline: devops.ResourceID(q.Get("pipelineId")), Run: devops.ResourceID(q.Get("runId")), After: q.Get("after")}
 		result, err = v.config.Mainline.Requirements(r.Context(), project, a, filter, check)
 	} else if integration && write {

@@ -1006,6 +1006,29 @@
     "unconfirmed": "已收到保存回执，暂时无法核实当前版本，请刷新。"
   },
   "Requirements": {
+    "releaseIntegration": {
+      "title": "整版核对",
+      "close": "关闭整版核对",
+      "loading": "正在核对整版需求、审批和仓库状态…",
+      "boundary": "按当前版本只读核对，不执行合并或封版。",
+      "changed": "核对期间版本内容或审批发生变化。请刷新后重新核对。",
+      "empty": "这个版本当前没有需求。",
+      "limit": "版本超出核对范围。最多支持 {count} 条需求和 8 次不同的运行，未显示部分结果。",
+      "READY": "整版核对通过",
+      "BLOCKED": "尚未满足合入条件",
+      "MERGED": "关联变更已全部合入",
+      "PARTIAL": "部分合入",
+      "counts": "{count} 条需求 · {total} 次独立运行",
+      "conflict": "以下变更同时指向同一仓库的同一分支。单独试合无法验证合并后的组合。",
+      "members": "版本需求",
+      "runs": "变更与试合证据",
+      "unlinked": "未关联变更",
+      "noTrial": "无试合快照",
+      "digest": "核对摘要",
+      "policy": "计划策略",
+      "basis": "合入依据",
+      "decision": "决定"
+    },
     "integration": {
       "admission": "项目准入",
       "pendingReview": "仓库评审未完成",

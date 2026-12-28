@@ -125,6 +125,42 @@ func (t mainlineTx) SaveRequirement(ctx context.Context, rec mainline.Requiremen
 	return err
 }
 
+// Resolve latest membership before applying the release filter. Only the
+// latest decision for that revision participates, including after a rename.
+func (t mainlineTx) IntegrationMembers(ctx context.Context, release string, limit int) ([]domain.Requirement, []domain.IntegrationDecision, error) {
+	rows, err := t.tx.Query(ctx, `SELECT m.requirement_id, m.version,m.document->>'title',m.document->>'state',m.document->>'owner',
+ m.document->'changes',coalesce(d.version,0),d.document
+ FROM (SELECT r.requirement_id,r.version,r.document`+currentRequirements+
+		` AND r.document->>'release'=$4 ORDER BY r.requirement_id LIMIT $5) AS m
+ LEFT JOIN LATERAL (SELECT version,document FROM delivery.integration_decisions
+    WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=m.requirement_id AND requirement_version=m.version
+    ORDER BY version DESC LIMIT 1) AS d ON true
+ ORDER BY m.requirement_id`, t.auth.TenantID, t.auth.Resource.ID, "", release, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var members []domain.Requirement
+	var decisions []domain.IntegrationDecision
+	for rows.Next() {
+		var r domain.Requirement
+		var latest domain.IntegrationDecision
+		var changes, record []byte
+		var seq uint64
+		if err := rows.Scan(&r.ID, &r.Version, &r.Title, &r.State, &r.Owner, &changes, &seq, &record); err != nil {
+			return nil, nil, err
+		}
+		r.Scope.TenantID, r.Project, r.Release = t.auth.TenantID, devops.ResourceID(t.auth.Resource.ID), release
+		if decodeDocument("Requirement changes", changes, &r.Changes) != nil || r.Changes == nil || len(r.Changes) > 8 ||
+			seq != 0 && (decodeDocument("IntegrationDecision", record, &latest) != nil || latest.Version != seq || !latest.Matches(r) || r.State != "REVIEWED") {
+			return nil, nil, domain.ErrPublicationDenied
+		}
+		members = append(members, r)
+		decisions = append(decisions, latest)
+	}
+	return members, decisions, rows.Err()
+}
+
 // One bounded project read, in the order reviewed. Only an authenticated
 // merge AND push for the exact original MR, branch and parents can count.
 // Neither arrival order nor the latest run on another pipeline is authority.
@@ -192,6 +228,7 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 		}
 		v.Binding, v.Check, v.Replay = b.Metadata.ID, r.Status.State, r.Replay != nil
 		v.Head, v.Base = r.Input.Change.HeadCommit, r.Input.Change.TrustedBaseCommit
+		v.SourceOrigin = string(c.Spec.AdapterID) + "\x00" + c.Spec.EndpointOrigin
 		v.Probe = domain.MergeProbe{Scope: r.Scope, ConnectionDigest: domain.SourceSpecDigest(c.Spec), Binding: b.Spec, Number: r.Input.Change.Number}
 		v.Ready = v.Ready && c.Status.Health == devops.SourceConnectionReady
 		out = append(out, v)

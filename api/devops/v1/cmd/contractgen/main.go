@@ -165,6 +165,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":          object{"get": softwareReleaseOperation(false, false)},
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":    object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
 		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/release-integration":                      object{"get": releaseIntegrationOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
@@ -729,6 +730,13 @@ func integrationDecisionOperation() object {
 		"requestBody": openapi31.JSONRequestBody("IntegrationCommand"), "responses": responses}
 }
 
+func releaseIntegrationOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
+	responses["200"] = response("Current complete version, or empty lists without a digest when empty or over limit. Read only, never a merge or release grant.", "ReleaseIntegration", nil)
+	return object{"operationId": "reviewReleaseIntegration", "summary": "Check the current requirements, distinct trial inputs and competing targets for one release",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "release", "in": "query", "required": true, "schema": object{"type": "string", "minLength": 1, "maxLength": 64}}}, "responses": responses}
+}
+
 func integrationOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
 	responses["200"] = response("Read-only assessment of the exact current inputs. No merge or release is authorized.", "IntegrationReview", nil)
@@ -1207,7 +1215,8 @@ func deliverySchemas(s object) {
 	closed("IntegrationCommand", object{"action": stageAction, "basisDigest": digest, "reason": decisionReason, "requirementVersion": ref("RequirementVersion"), "expectedVersion": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}})
 	closed("IntegrationDecision", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "requirementVersion": ref("RequirementVersion"), "release": release,
 		"definitionVersion": object{"const": 1}, "version": ref("RequirementVersion"), "entry": ref("RequirementVersion"), "basisDigest": digest, "requestedBy": id, "submittedAt": stamp, "expiresAt": stamp, "actor": id, "action": stageAction, "reason": decisionReason, "recordedAt": stamp})
-	closed("IntegrationStage", object{"status": enum("BLOCKED", "READY", "CANCELLED", "RETURNED", "MERGED", "PARTIAL", "EXPIRED", "CHANGED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED"), "basisDigest": digest, "canSubmit": object{"type": "boolean"}, "last": ref("IntegrationDecision")}, "last")
+	admissionStatus := enum("BLOCKED", "READY", "CANCELLED", "RETURNED", "MERGED", "PARTIAL", "EXPIRED", "CHANGED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED")
+	closed("IntegrationStage", object{"status": admissionStatus, "basisDigest": digest, "canSubmit": object{"type": "boolean"}, "last": ref("IntegrationDecision")}, "last")
 
 	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})
 	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
@@ -1257,6 +1266,12 @@ func deliverySchemas(s object) {
 	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
 	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
 	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": enum("DRAFT", "REVIEWED", "RETURNED", "DEFERRED", "ACCEPTED", "DEFECT")}
+	closed("IntegrationMember", object{"id": ref("RequirementID"), "version": ref("RequirementVersion"), "title": title, "state": summary["state"],
+		"runIds":    object{"type": "array", "minItems": 0, "maxItems": 8, "uniqueItems": true, "items": run},
+		"admission": admissionStatus, "basisDigest": digest, "decisionVersion": ref("RequirementVersion")}, "admission", "basisDigest", "decisionVersion")
+	closed("CompetingChanges", object{"firstRunId": run, "secondRunId": run})
+	closed("ReleaseIntegration", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "policy": ref("PlanPolicy"), "observedAt": stamp,
+		"status": enum("EMPTY", "LIMIT", "READY", "BLOCKED", "PARTIAL", "MERGED"), "members": list("IntegrationMember", 0, 20), "items": list("IntegrationItem", 0, 8), "conflicts": list("CompetingChanges", 0, 28), "digest": digest}, "digest")
 	closed("RequirementSummary", summary)
 	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
 	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}
