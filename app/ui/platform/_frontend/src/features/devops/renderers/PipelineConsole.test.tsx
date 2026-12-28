@@ -57,8 +57,7 @@ function load(id = "orders") {
 
 it("correlates the MR with the immutable artifact and renders log output as text", async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(Response.json({
-    runId, afterSequence: 0, nextSequence: 1, hasMore: false, truncated: false,
-    chunks: [{ sequence: 1, content: "<b>private output</b>" }]
+    ...chunks(0, 1).page, chunks: [{ ...chunks(0, 1).page.chunks[0]!, content: "<b>private output</b>" }]
   }));
   vi.stubGlobal("fetch", fetcher);
   const page = render(view());
@@ -93,6 +92,13 @@ const insight = (throughSequence: number) => ({
 });
 const endLog = (nextSequence: number, reason = "COMPLETE") => ({ type: "END", runId, nextSequence, reason });
 const line = (obj: unknown) => JSON.stringify(obj) + "\n";
+const nodeFrame = (after: number, ...nodes: [1 | 2, number][]) => {
+  const frame = chunks(after, after + nodes.length);
+  return { ...frame, page: { ...frame.page, chunks: nodes.map(([ordinal, nodeSequence], index) => ({
+    ...frame.page.chunks[0]!, sequence: after + index + 1, nodeSequence,
+    step: { ordinal, kind: ordinal === 1 ? "GO_TEST" : "GO_VET" }
+  })) } };
+};
 const stream = (body: BodyInit) => new Response(body, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } });
 const output = (...frames: unknown[]) => stream(frames.map(line).join(""));
 const logAction = (key: string) => document.querySelector<HTMLButtonElement>('[data-action="' + key + '-log"]')!;
@@ -126,6 +132,34 @@ it("follows MR output on demand, pairs split UTF-8 frames, and renders only trus
   fireEvent.click(logAction("close"));
   expect(document.querySelector("[data-log-insight]")).toBeNull();
   expect(document.activeElement).toBe(logAction("follow"));
+});
+
+it("keeps node positions on reverse completion and uses the run cursor across reconnections", async () => {
+  const first = nodeFrame(0, [2, 1], [2, 2]);
+  const second = nodeFrame(2, [1, 1], [1, 2]);
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(first, insight(2), endLog(2, "CONTINUE")))
+    .mockResolvedValueOnce(output(second, insight(4), endLog(4)));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText("核验 4");
+  expect(fetcher.mock.calls[2]?.[0]).toContain("afterSequence=2&");
+  expect(document.querySelector('[data-log-sequence="2"][data-log-step="GO_VET"][data-log-node-sequence="2"]')).toBeTruthy();
+  expect(document.querySelector('[data-log-sequence="3"][data-log-step="GO_TEST"][data-log-node-sequence="1"]')
+    ?.textContent).toContain("节点内第 1 块");
+  expect(document.querySelectorAll("[data-log-sequence]")).toHaveLength(4);
+  expect(document.querySelector('[data-log-stream="complete"]')).toBeTruthy();
+});
+
+it("retains the last verified node cursor when a later stream returns to a completed node", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(nodeFrame(0, [2, 1], [1, 1]), insight(2), endLog(2, "CONTINUE")))
+    .mockResolvedValueOnce(output(nodeFrame(2, [2, 1]), insight(3), endLog(3)));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(document.querySelector('[data-log-stream="interrupted"]')).toBeTruthy());
+  expect(document.querySelectorAll("[data-log-sequence]")).toHaveLength(2);
+  expect(document.querySelector('[data-through-sequence="2"]')).toBeTruthy();
 });
 
 it("retains only confirmed pairs on interruption, preserves gaps and restarts at the exact cursor", async () => {
@@ -181,6 +215,9 @@ it("cancels a pending stream on pause or identity change and never invents a lin
 });
 
 it.each([
+  line(nodeFrame(0, [1, 1], [2, 1], [1, 1])) + line(insight(3)),
+  line(nodeFrame(0, [2, 1], [2, 1])) + line(insight(2)),
+  line(nodeFrame(0, [1, 0])) + line(insight(1)),
   line(chunks(0, 2)) + line(insight(2)),
   line(chunks(0, 1)) + line(insight(2)),
   line(chunks(0, 1)) + line({ ...insight(1), source: "runner" }),
@@ -494,8 +531,8 @@ it("keeps the selected immutable run and filters across refresh and isolates a r
 it("aborts a run's pending log read when the selection changes and never mixes log pages", async () => {
   let finish!: (response: Response) => void;
   const requests = vi.fn().mockResolvedValueOnce(Response.json(paired))
-    .mockResolvedValueOnce(Response.json({ runId: replayId, afterSequence: 0, nextSequence: 1, hasMore: true,
-      chunks: [{ content: "page one", sequence: 1 }], truncated: true }))
+    .mockResolvedValueOnce(Response.json({ ...chunks(0, 4, true).page, runId: replayId, hasMore: true,
+      chunks: ["pa", "ge ", "on", "e"].map((content, i) => ({ ...chunks(0, i + 1).page.chunks[0]!, content })) }))
     .mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
   vi.stubGlobal("fetch", requests);
   render(view());
@@ -503,11 +540,11 @@ it("aborts a run's pending log read when the selection changes and never mixes l
   fireEvent.click(await screen.findByRole("button", { name: /日志|Logs/ }));
   await screen.findByText("page one");
   fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
-  expect(requests.mock.calls[2]?.[0]).toContain(replayId + "/logs?afterSequence=1");
+  expect(requests.mock.calls[2]?.[0]).toContain(replayId + "/logs?afterSequence=4");
   fireEvent.click(screen.getByRole("button", { name: /MR #23.*(已部署|Deployed)/ }));
   expect(requests.mock.calls[2]?.[1].signal.aborted).toBe(true);
-  finish(Response.json({ runId: replayId, afterSequence: 1, nextSequence: 2, hasMore: false,
-    chunks: [{ content: "late page", sequence: 2 }], truncated: false }));
+  finish(Response.json({ ...chunks(4, 5).page, runId: replayId,
+    chunks: [{ ...chunks(4, 5).page.chunks[0]!, content: "late page" }] }));
   await screen.findByText("deploy-23");
   expect(screen.queryByText(/page one|late page/)).toBeNull();
 });
@@ -4772,8 +4809,8 @@ it("keeps the list read separate from run and log authority, clears prior eviden
   let code = 200;
   const calls = changesAPI((path) => {
     if (path.endsWith("/changes")) return listPage([archiveRow]);
-    if (path.startsWith("runs/")) return Response.json({ runId, afterSequence: 0, nextSequence: 1, hasMore: false,
-      truncated: false, chunks: [{ sequence: 1, content: "restricted step output" }] });
+    if (path.startsWith("runs/")) return Response.json({ ...chunks(0, 1).page,
+      chunks: [{ ...chunks(0, 1).page.chunks[0]!, content: "restricted step output" }] });
     return Response.json(code === 200 ? archive : {}, { status: code });
   });
   const root = render(changes());

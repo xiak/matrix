@@ -314,10 +314,13 @@ type PipelineRun struct {
 // step. Executor identities, native byte counts, integrity digests, commands,
 // paths, and environment data remain behind the delivery boundary.
 type PipelineRunLogChunk struct {
-	Sequence  uint64           `json:"sequence"`
-	Step      VerificationStep `json:"step"`
-	Content   string           `json:"content"`
-	ExpiresAt time.Time        `json:"expiresAt"`
+	// Sequence belongs to the whole run. Only independently reserved nodes
+	// have a local counter, which restarts at one for each node.
+	NodeSequence *uint64          `json:"nodeSequence,omitempty"`
+	Sequence     uint64           `json:"sequence"`
+	Step         VerificationStep `json:"step"`
+	Content      string           `json:"content"`
+	ExpiresAt    time.Time        `json:"expiresAt"`
 }
 
 // PipelineRunLogPage is an exact-cursor, fixed-size page. Truncated is true

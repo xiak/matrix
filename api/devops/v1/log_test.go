@@ -57,6 +57,43 @@ func TestPipelineRunLogPageContract(t *testing.T) {
 	}
 }
 
+func TestIndependentLogsKeepStepIdentityAndRunOrder(t *testing.T) {
+	now := time.Date(2026, 9, 9, 3, 4, 5, 0, time.UTC)
+	chunk := func(sequence, local uint64, step VerificationStep) PipelineRunLogChunk {
+		return PipelineRunLogChunk{Sequence: sequence, NodeSequence: &local, Step: step,
+			Content: "[stdout] checked\n", ExpiresAt: now.Add(time.Hour)}
+	}
+	steps := FixedVerificationSteps()
+	vet, test := steps[1], steps[0]
+	page := PipelineRunLogPage{APIVersion: APIVersion, Kind: "PipelineRunLogPage",
+		RunID: "pipeline-run-" + ResourceID(strings.Repeat("a", 48)), ReadAt: now,
+		AfterSequence: 2, NextSequence: 5,
+		Chunks: []PipelineRunLogChunk{chunk(3, 3, vet), chunk(4, 1, test), chunk(5, 2, test)}}
+	if err := ValidatePipelineRunLogPage(page); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func([]PipelineRunLogChunk){
+		"mixed":         func(c []PipelineRunLogChunk) { c[1].NodeSequence = nil },
+		"zero":          func(c []PipelineRunLogChunk) { c[0] = chunk(3, 0, vet) },
+		"cursor gap":    func(c []PipelineRunLogChunk) { c[0] = chunk(2, 2, vet) },
+		"node gap":      func(c []PipelineRunLogChunk) { c[2] = chunk(5, 3, test) },
+		"node restart":  func(c []PipelineRunLogChunk) { c[2] = chunk(5, 1, test) },
+		"third batch":   func(c []PipelineRunLogChunk) { c[2] = chunk(5, 1, vet) },
+		"second offset": func(c []PipelineRunLogChunk) { c[0] = chunk(3, 1, vet) },
+	} {
+		casePage := page
+		casePage.Chunks = append([]PipelineRunLogChunk{}, page.Chunks...)
+		mutate(casePage.Chunks)
+		if ValidatePipelineRunLogPage(casePage) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	page.Truncated, page.AfterSequence, page.Chunks = true, 0, page.Chunks[1:]
+	if err := ValidatePipelineRunLogPage(page); err != nil {
+		t.Fatal("first node expired", err)
+	}
+}
+
 func TestPipelineRunLogPageAllowsEmptyAndRetentionTruncation(t *testing.T) {
 	readAt := time.Date(2026, 9, 9, 3, 4, 5, 0, time.UTC)
 	page := PipelineRunLogPage{

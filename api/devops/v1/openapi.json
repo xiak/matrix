@@ -2361,6 +2361,12 @@
           "expiresAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
+          "nodeSequence": {
+            "description": "One-based position within an independent verification node. Use sequence for paging and resuming the run.",
+            "maximum": 1024,
+            "minimum": 1,
+            "type": "integer"
+          },
           "sequence": {
             "maximum": 8388608,
             "minimum": 1,

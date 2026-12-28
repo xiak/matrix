@@ -1037,8 +1037,15 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_run_logs (
     CONSTRAINT pipeline_run_logs_task_fk FOREIGN KEY (
         tenant_id, command_id
     ) REFERENCES delivery.pipeline_run_tasks (tenant_id, command_id)
-        ON DELETE CASCADE,
-    CONSTRAINT pipeline_run_logs_values_valid CHECK (
+        ON DELETE CASCADE
+);
+
+-- Keep the run cursor in the indexed columns. Independent node batches
+-- retain the original execution ID, local byte counters, sequence and hashes.
+ALTER TABLE delivery.pipeline_run_logs
+    ADD COLUMN IF NOT EXISTS node_command_id text COLLATE "C",
+    DROP CONSTRAINT IF EXISTS pipeline_run_logs_values_valid;
+ALTER TABLE delivery.pipeline_run_logs ADD CONSTRAINT pipeline_run_logs_values_valid CHECK (
         tenant_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND run_id COLLATE "C" ~ '^pipeline-run-[0-9a-f]{48}$'
         AND command_id = run_id || ':verify:' ||
@@ -1061,7 +1068,6 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_run_logs (
         AND next_normalized_bytes > previous_normalized_bytes
         AND last_sequence > previous_sequence
         AND ((previous_native_bytes = 0) = (previous_normalized_bytes = 0))
-        AND ((previous_native_bytes = 0) = (previous_sequence = 0))
         AND chunk_count BETWEEN 1 AND 1024
         AND last_sequence - previous_sequence = chunk_count
         AND content_digest COLLATE "C" ~ '^sha256:[0-9a-f]{64}$'
@@ -1072,14 +1078,21 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_run_logs (
         AND (document#>>'{previous,nativeBytes}')::bigint = previous_native_bytes
         AND (document#>>'{previous,normalizedBytes}')::bigint =
             previous_normalized_bytes
-        AND (document#>>'{previous,lastSequence}')::bigint = previous_sequence
         AND (document#>>'{next,nativeBytes}')::bigint = next_native_bytes
         AND (document#>>'{next,normalizedBytes}')::bigint = next_normalized_bytes
-        AND (document#>>'{next,lastSequence}')::bigint = last_sequence
+        AND CASE WHEN node_command_id IS NULL THEN
+                ((previous_native_bytes = 0) = (previous_sequence = 0))
+                AND (document#>>'{previous,lastSequence}')::bigint = previous_sequence
+                AND (document#>>'{next,lastSequence}')::bigint = last_sequence
+            ELSE
+                node_command_id = command_id || ':' || step_kind || ':1'
+                AND previous_native_bytes = 0 AND previous_sequence <= 1024
+                AND (document#>>'{previous,lastSequence}')::bigint = 0
+                AND (document#>>'{next,lastSequence}')::bigint = chunk_count
+            END
         AND jsonb_array_length(document->'chunks') = chunk_count
         AND document->>'contentDigest' = content_digest
-    )
-);
+    );
 
 CREATE INDEX IF NOT EXISTS pipeline_run_logs_expiry_idx
     ON delivery.pipeline_run_logs (expires_at, tenant_id, run_id);
@@ -5497,6 +5510,8 @@ DECLARE
     current_task record;
     existing_log record;
     previous_log record;
+    node_command text;
+    cursor_base bigint := 0;
     has_previous boolean;
     batch_step_ordinal bigint;
     batch_step_kind text;
@@ -5637,15 +5652,19 @@ BEGIN
             MESSAGE = 'build log progress is invalid';
     END IF;
 
-    SELECT task.input_digest,
-           run.pipeline_revision_digest,
-           archive.archive_digest
+    SELECT task.input_digest, task.verification_nodes, task.verification_verdict,
+           task.lease_expires_at, run.pipeline_revision_digest, archive.archive_digest,
+           revision.document#>>'{spec,verificationProfile}' AS profile
       INTO current_task
       FROM delivery.pipeline_run_tasks AS task
       JOIN delivery.pipeline_runs AS run
         ON run.tenant_id = task.tenant_id
        AND run.id = task.run_id
        AND run.input_digest = task.input_digest
+      JOIN delivery.pipeline_revisions AS revision
+        ON revision.tenant_id = run.tenant_id
+       AND revision.id = run.pipeline_revision_id
+       AND revision.content_digest = run.pipeline_revision_digest
       JOIN delivery.source_archives AS archive
         ON archive.tenant_id = task.tenant_id
        AND archive.run_id = task.run_id
@@ -5661,20 +5680,29 @@ BEGIN
        AND run.state = 'VERIFYING'
        AND run.stage = 'VERIFY'
      FOR UPDATE OF task;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR current_task.lease_expires_at <= clock_timestamp() THEN
         RAISE EXCEPTION USING
             ERRCODE = 'MX412',
             MESSAGE = 'build log lease or fencing token is stale';
     END IF;
 
+    IF current_task.profile = 'GO_1_26_OFFLINE_DAG_V1' THEN
+        node_command := current_task.verification_nodes->batch_step_kind->>'commandId';
+        IF node_command IS DISTINCT FROM (requested_command_id || ':' || batch_step_kind || ':1')
+           OR previous_sequence <> 0 THEN
+            RAISE EXCEPTION USING ERRCODE = 'MX409', MESSAGE = 'verification log has no matching reservation';
+        END IF;
+    ELSIF current_task.profile IS DISTINCT FROM 'GO_1_26_OFFLINE_V1' THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'unknown verification log profile';
+    END IF;
     expected_execution_id := 'sha256:' || encode(sha256(
         int8send(octet_length(convert_to(
             'matrix-devops-build-execution-v1', 'UTF8'
         ))::bigint)
         || convert_to('matrix-devops-build-execution-v1', 'UTF8')
         || int8send(octet_length(convert_to(
-            requested_command_id, 'UTF8'
-        ))::bigint) || convert_to(requested_command_id, 'UTF8')
+            coalesce(node_command, requested_command_id), 'UTF8'
+        ))::bigint) || convert_to(coalesce(node_command, requested_command_id), 'UTF8')
         || int8send(octet_length(convert_to(
             current_task.input_digest, 'UTF8'
         ))::bigint) || convert_to(current_task.input_digest, 'UTF8')
@@ -5816,7 +5844,7 @@ BEGIN
       FROM delivery.pipeline_run_logs AS log
      WHERE log.tenant_id = requested_tenant_id
        AND log.run_id = requested_run_id
-       AND log.last_sequence = next_sequence;
+       AND log.step_ordinal = batch_step_ordinal;
     IF FOUND THEN
         IF existing_log.document = submitted_batch THEN
             RETURN next_sequence;
@@ -5826,7 +5854,7 @@ BEGIN
             MESSAGE = 'build log sequence conflicts';
     END IF;
 
-    SELECT log.step_ordinal,
+    SELECT log.step_ordinal, log.node_command_id,
            log.next_native_bytes,
            log.next_normalized_bytes,
            log.last_sequence
@@ -5838,48 +5866,44 @@ BEGIN
      LIMIT 1;
     has_previous := FOUND;
 
-    IF EXISTS (
-        SELECT 1
-          FROM delivery.pipeline_run_logs AS log
-         WHERE log.tenant_id = requested_tenant_id
-           AND log.run_id = requested_run_id
-           AND log.step_ordinal = batch_step_ordinal
-    ) OR (
-        has_previous AND (
-            previous_native_bytes <> previous_log.next_native_bytes
+    IF node_command IS NOT NULL THEN
+        IF current_task.verification_verdict IS NOT NULL
+           OR current_task.verification_nodes->batch_step_kind ? 'observation'
+           OR (has_previous AND (
+               previous_log.node_command_id IS NULL OR previous_log.step_ordinal = batch_step_ordinal
+               OR previous_log.next_native_bytes + next_native_bytes > 8388608
+               OR previous_log.next_normalized_bytes + next_normalized_bytes > 8388608
+           )) THEN
+            RAISE EXCEPTION USING ERRCODE = 'MX409', MESSAGE = 'verification log is closed or exceeds the run budget';
+        END IF;
+        IF has_previous THEN
+            cursor_base := previous_log.last_sequence;
+        END IF;
+    ELSIF (has_previous AND (
+            previous_log.node_command_id IS NOT NULL
+            OR previous_native_bytes <> previous_log.next_native_bytes
             OR previous_normalized_bytes <> previous_log.next_normalized_bytes
             OR previous_sequence <> previous_log.last_sequence
             OR batch_step_ordinal <= previous_log.step_ordinal
-        )
-    ) OR (
-        NOT has_previous AND (
-            previous_native_bytes <> 0
-            OR previous_normalized_bytes <> 0
-            OR previous_sequence <> 0
-        )
-    ) OR (
-        SELECT count(*) >= 2
-          FROM delivery.pipeline_run_logs AS log
-         WHERE log.tenant_id = requested_tenant_id
-           AND log.run_id = requested_run_id
-    ) THEN
-        RAISE EXCEPTION USING
-            ERRCODE = 'MX409',
-            MESSAGE = 'build log order conflicts';
+        )) OR (NOT has_previous AND previous_sequence <> 0) THEN
+        RAISE EXCEPTION USING ERRCODE = 'MX409', MESSAGE = 'build log order conflicts';
+    END IF;
+    IF current_task.lease_expires_at <= clock_timestamp() THEN
+        RAISE EXCEPTION USING ERRCODE = 'MX412', MESSAGE = 'build log lease expired';
     END IF;
 
     INSERT INTO delivery.pipeline_run_logs (
         tenant_id, run_id, command_id, input_digest, execution_id,
-        step_ordinal, step_kind,
+        step_ordinal, step_kind, node_command_id,
         previous_native_bytes, previous_normalized_bytes, previous_sequence,
         next_native_bytes, next_normalized_bytes, last_sequence, chunk_count,
         content_digest, created_at, expires_at, document
     ) VALUES (
         requested_tenant_id, requested_run_id, requested_command_id,
         current_task.input_digest, expected_execution_id,
-        batch_step_ordinal, batch_step_kind,
-        previous_native_bytes, previous_normalized_bytes, previous_sequence,
-        next_native_bytes, next_normalized_bytes, next_sequence,
+        batch_step_ordinal, batch_step_kind, node_command,
+        previous_native_bytes, previous_normalized_bytes, cursor_base + previous_sequence,
+        next_native_bytes, next_normalized_bytes, cursor_base + next_sequence,
         submitted_chunk_count, submitted_batch->>'contentDigest',
         transaction_timestamp(), transaction_timestamp() + interval '14 days',
         submitted_batch
@@ -6214,7 +6238,8 @@ BEGIN
         SELECT log.step_ordinal,
                log.step_kind,
                log.expires_at,
-               (chunk.value->>'sequence')::bigint AS sequence,
+               log.previous_sequence + chunk.ordinal AS sequence,
+               CASE WHEN log.node_command_id IS NOT NULL THEN chunk.ordinal END AS node_sequence,
                chunk.value->>'content' AS content
           FROM delivery.pipeline_run_logs AS log
           CROSS JOIN LATERAL jsonb_array_elements(log.document->'chunks')
@@ -6222,8 +6247,8 @@ BEGIN
          WHERE log.tenant_id = effective_tenant_id
            AND log.run_id = requested_run_id
            AND log.expires_at > effective_now
-           AND (chunk.value->>'sequence')::bigint > requested_after_sequence
-         ORDER BY (chunk.value->>'sequence')::bigint
+           AND log.previous_sequence + chunk.ordinal > requested_after_sequence
+         ORDER BY log.previous_sequence + chunk.ordinal
          LIMIT 5
     ), numbered AS (
         SELECT available.*,
@@ -6243,7 +6268,9 @@ BEGIN
                            numbered.expires_at AT TIME ZONE 'UTC',
                            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
                        )
-                   ) ORDER BY numbered.sequence
+                   ) || CASE WHEN numbered.node_sequence IS NULL THEN '{}'::jsonb
+                        ELSE jsonb_build_object('nodeSequence', numbered.node_sequence) END
+                     ORDER BY numbered.sequence
                ) FILTER (WHERE numbered.page_ordinal <= 4),
                '[]'::jsonb
            ),
@@ -6258,12 +6285,10 @@ BEGIN
     SELECT EXISTS (
         SELECT 1
           FROM delivery.pipeline_run_logs AS log
-          CROSS JOIN LATERAL jsonb_array_elements(log.document->'chunks')
-               AS chunk(value)
          WHERE log.tenant_id = effective_tenant_id
            AND log.run_id = requested_run_id
            AND log.expires_at <= effective_now
-           AND (chunk.value->>'sequence')::bigint > requested_after_sequence
+           AND log.last_sequence > requested_after_sequence
     ) INTO selected_truncated;
 
     INSERT INTO delivery.audit_operations (
@@ -9072,6 +9097,8 @@ AS $function$
                 OR task.input_digest <> log.input_digest
                 OR task.stage <> 'VERIFY'
                 OR log.expires_at <> log.created_at + interval '14 days'
+                OR (log.node_command_id IS NOT NULL AND log.node_command_id IS DISTINCT FROM
+                    (task.verification_nodes->log.step_kind->>'commandId'))
                 OR (log.previous_sequence = 0 AND EXISTS (
                     SELECT 1
                       FROM delivery.pipeline_run_logs AS earlier
@@ -9085,10 +9112,16 @@ AS $function$
                      WHERE earlier.tenant_id = log.tenant_id
                        AND earlier.run_id = log.run_id
                        AND earlier.last_sequence = log.previous_sequence
-                       AND earlier.next_native_bytes = log.previous_native_bytes
-                       AND earlier.next_normalized_bytes =
-                            log.previous_normalized_bytes
-                       AND earlier.step_ordinal < log.step_ordinal
+                       AND CASE WHEN log.node_command_id IS NULL THEN
+                            earlier.node_command_id IS NULL
+                            AND earlier.next_native_bytes = log.previous_native_bytes
+                            AND earlier.next_normalized_bytes = log.previous_normalized_bytes
+                            AND earlier.step_ordinal < log.step_ordinal
+                        ELSE earlier.node_command_id IS NOT NULL
+                            AND earlier.step_ordinal <> log.step_ordinal
+                            AND earlier.next_native_bytes + log.next_native_bytes <= 8388608
+                            AND earlier.next_normalized_bytes + log.next_normalized_bytes <= 8388608
+                        END
                 ))
                 OR (SELECT count(*)
                       FROM delivery.pipeline_run_logs AS sibling

@@ -627,6 +627,10 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	case "resourceVersion", "revision", "schemaVersion", "number":
 		base["minimum"] = 1
 		base["maximum"] = devopsv1.MaximumContractInteger
+	case "nodeSequence":
+		base["minimum"] = 1
+		base["maximum"] = devopsv1.FixedMaxLogChunksPerBatch
+		base["description"] = "One-based position within an independent verification node. Use sequence for paging and resuming the run."
 	case "sequence":
 		base["minimum"] = 1
 		base["maximum"] = devopsv1.FixedMaxLogBytes

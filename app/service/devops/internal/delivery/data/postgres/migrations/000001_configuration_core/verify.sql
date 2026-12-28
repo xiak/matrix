@@ -262,6 +262,17 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns AS column_info
          WHERE column_info.table_schema = 'delivery'
+           AND column_info.table_name = 'pipeline_run_logs'
+           AND column_info.column_name = 'node_command_id'
+           AND column_info.data_type = 'text'
+           AND column_info.is_nullable = 'YES'
+           AND column_info.collation_name = 'C'
+    ) THEN
+        RAISE EXCEPTION 'PipelineRun log node command is missing or invalid';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns AS column_info
+         WHERE column_info.table_schema = 'delivery'
            AND column_info.table_name = 'pipeline_runs'
            AND column_info.column_name = 'cancellation_requested_at'
            AND column_info.data_type = 'timestamp with time zone'

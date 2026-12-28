@@ -1700,6 +1700,7 @@
       "retry": "Resume from checkpoint",
       "close": "Close",
       "output": "Raw output",
+      "nodeChunk": "Node chunk {sequence}",
       "insight": "Run insights",
       "source": "MATRIX rule summary",
       "scope": "Confirmed MR verification output only. Mainline builds, deployments and rollbacks have separate logs.",

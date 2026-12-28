@@ -1700,6 +1700,7 @@
       "retry": "从断点续读",
       "close": "关闭",
       "output": "原始输出",
+      "nodeChunk": "节点内第 {sequence} 块",
       "insight": "运行解读",
       "source": "MATRIX 规则摘要",
       "scope": "仅显示本次 MR 核验已确认的输出，不含主干构建、部署或回滚日志。",

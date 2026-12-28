@@ -7,7 +7,7 @@ import { Alert, Button, Dialog, Spinner } from "@ui/xiak";
 import { MarkdownSummary } from "@ui/xiak/markdown/MarkdownSummary";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeFlow, deliveryClient } from "../repositories/delivery";
-import { maxOutputBytes, type LogChunk, type LogPair } from "../repositories/runLogStream";
+import { followsLogPosition, maxOutputBytes, type LogChunk, type LogPair, type LogPosition } from "../repositories/runLogStream";
 import styles from "./RunLogDialog.module.css";
 
 type Reader = ReturnType<typeof deliveryClient>["log"]["follow"];
@@ -31,7 +31,7 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
   const locale = useLocale();
   const [status, setStatus] = useState<Status>("loading");
   const [output, setOutput] = useState(empty);
-  const position = useRef({ sequence: 0, ordinal: 0, bytes: 0 });
+  const position = useRef<{ sequence: number; last?: LogPosition; bytes: number }>({ sequence: 0, bytes: 0 });
   const [following, setFollowing] = useState(true);
   const request = useRef<AbortController | undefined>(undefined);
   // Keep callbacks current without restarting an in-flight read on an unrelated render.
@@ -65,8 +65,12 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
           const { chunks, nextSequence } = pair.page;
           const current = position.current;
           const bytes = current.bytes + pair.bytes;
-          if (bytes > maxOutputBytes || (chunks[0] && chunks[0].step.ordinal < current.ordinal)) throw new Error("INVALID_LOG_ORDER");
-          position.current = { sequence: nextSequence, ordinal: chunks.at(-1)?.step.ordinal ?? current.ordinal, bytes };
+          if (bytes > maxOutputBytes || (chunks[0] && current.last && !followsLogPosition(current.last, chunks[0]))) {
+            throw new Error("INVALID_LOG_ORDER");
+          }
+          const last = chunks.at(-1);
+          position.current = { sequence: nextSequence, bytes, last: last
+            ? { sequence: last.sequence, step: last.step, nodeSequence: last.nodeSequence } : current.last };
           setOutput(prev => append(prev, pair));
           setStatus(nextSequence ? "streaming" : "waiting");
         });
@@ -132,8 +136,10 @@ function RawOutput({ output, showInsight }: { output: Output; showInsight(): voi
     <div ref={pane} className={styles.terminal} role="region" aria-label={t("output")} tabIndex={0}
       onScroll={({ currentTarget: n }) => pin(n.scrollHeight - n.clientHeight - n.scrollTop < 12)}>
       {!output.chunks.length && <p>{t("waiting")}</p>}
-      {output.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={chunk.step.kind}>
-        <span>#{chunk.sequence} · {chunk.step.kind}</span>
+      {output.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={chunk.step.kind}
+        data-log-node-sequence={chunk.nodeSequence}>
+        <span>#{chunk.sequence} · {chunk.step.kind}{chunk.nodeSequence !== undefined &&
+          " · " + t("nodeChunk", { sequence: chunk.nodeSequence })}</span>
         <pre>{chunk.content}</pre>
       </div>)}
     </div>

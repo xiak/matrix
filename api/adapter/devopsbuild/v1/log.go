@@ -20,9 +20,8 @@ const (
 	LogBatchKind  = "BuildLogBatch"
 	LogReadKind   = "BuildLogRead"
 
-	LogDocumentMediaType     = "application/vnd.matrix.devops.build-log.v1+json"
-	MaximumLogChunksPerBatch = 1024
-	MaximumLogDocumentBytes  = 2*devopsv1.FixedMaxLogBytes + MaximumDocumentBytes
+	LogDocumentMediaType    = "application/vnd.matrix.devops.build-log.v1+json"
+	MaximumLogDocumentBytes = 2*devopsv1.FixedMaxLogBytes + MaximumDocumentBytes
 )
 
 type LogProgress struct {
@@ -72,7 +71,7 @@ type LogRead struct {
 
 func ValidateLogBatch(request Request, value LogBatch) error {
 	if ValidateRequest(request) != nil || len(value.Chunks) == 0 ||
-		len(value.Chunks) > MaximumLogChunksPerBatch ||
+		len(value.Chunks) > devopsv1.FixedMaxLogChunksPerBatch ||
 		validateLogProgress(value.Previous, request.Limits.MaxLogBytes) != nil ||
 		validateLogProgress(value.Next, request.Limits.MaxLogBytes) != nil ||
 		value.Next.NativeBytes <= value.Previous.NativeBytes ||

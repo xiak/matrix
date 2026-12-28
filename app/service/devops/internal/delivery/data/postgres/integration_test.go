@@ -2974,6 +2974,17 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 		return a.d, b.d
 	}
 	c := start(false)
+	planned, e := buildexecution.Schedule(c, nil)
+	if e != nil || len(planned.Ready) != 2 {
+		t.Fatal("expected two graph candidates", e)
+	}
+	testLog := func(q devopsbuildv1.Request) devopsbuildv1.LogBatch {
+		return postgresBuildLogBatch(t, q, q.Steps[0], devopsbuildv1.LogProgress{},
+			[]string{"[stdout] one\n", "[stdout] two\n", "[stderr] three\n"})
+	}
+	if e := worker.AppendLogs(ctx, c, testLog(planned.Ready[1])); e == nil {
+		t.Fatal("stored output before reserving a node")
+	}
 	a, b := race(c, c, nil, nil)
 	if len(a.Ready) == 0 {
 		a, b = b, a
@@ -3022,6 +3033,63 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	again := turn(recovered, nil)
 	if len(again.Ready) != 0 || !reflect.DeepEqual(a.Ready, again.Observe) {
 		t.Fatal("restart did not recover both original identities")
+	}
+	controller, e := runcontrol.NewService(api, runcontrol.Config{MaxTransactionAttempts: 5})
+	if e != nil {
+		t.Fatal(e)
+	}
+	read := func(command buildexecution.Command, cursor uint64, rid string) devopsv1.PipelineRunLogPage {
+		t.Helper()
+		id := command.Lease.Run.ID
+		authz := auth(iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, id)
+		authz.RequestID = rid
+		page, err := controller.Logs(ctx, runcontrol.LogQuery{Authorization: authz, RunID: id, AfterSequence: cursor})
+		if err != nil || devopsv1.ValidatePipelineRunLogPage(page) != nil {
+			t.Fatal("read graph logs", err)
+		}
+		return page
+	}
+	test, vet := testLog(a.Ready[0]), testLog(a.Ready[1])
+	if e := worker.AppendLogs(ctx, c, vet); !errors.Is(e, runlifecycle.ErrStaleLease) {
+		t.Fatal("stale lease wrote logs", e)
+	}
+	if e := worker.AppendLogs(ctx, recovered, vet); e != nil {
+		t.Fatal("append vet log", e)
+	}
+	if page := read(recovered, 0, "node-log-vet"); page.NextSequence != 3 || page.HasMore {
+		t.Fatal("observing first completed batch must not wait for test")
+	}
+	for _, batch := range []devopsbuildv1.LogBatch{test, vet, test} {
+		if err := worker.AppendLogs(ctx, recovered, batch); err != nil {
+			t.Fatal("append or replay node logs", err)
+		}
+	}
+	other := postgresBuildLogBatch(t, a.Ready[1], a.Ready[1].Steps[0], devopsbuildv1.LogProgress{}, []string{"[stderr] changed\n"})
+	if e := worker.AppendLogs(ctx, recovered, other); e == nil {
+		t.Fatal("changed a published batch")
+	}
+	head := read(recovered, 0, "node-log-first-page")
+	tail := read(recovered, head.NextSequence, "node-log-resume")
+	if !head.HasMore || head.NextSequence != 4 || tail.HasMore || tail.NextSequence != 6 || len(tail.Chunks) != 2 {
+		t.Fatal("public cursor did not span both node batches")
+	}
+	for i, chunk := range append(head.Chunks, tail.Chunks...) {
+		batch := []devopsbuildv1.LogBatch{vet, test}[i/3]
+		source := batch.Chunks[i%3]
+		if chunk.Sequence != uint64(i+1) || chunk.NodeSequence == nil || *chunk.NodeSequence != source.Sequence ||
+			chunk.Step != batch.Step || chunk.Content != source.Content {
+			t.Fatalf("damaged node log at cursor %d", i+1)
+		}
+	}
+	if _, err := controller.Logs(ctx, runcontrol.LogQuery{RunID: c.Lease.Run.ID,
+		Authorization: authForTenant("tenant-two", iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, c.Lease.Run.ID)}); !errors.Is(err, runcontrol.ErrNotFound) {
+		t.Fatal("cross-tenant node logs", err)
+	}
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.pipeline_run_logs SET created_at=transaction_timestamp()-interval '15 days',
+		expires_at=transaction_timestamp()-interval '1 day' WHERE tenant_id=$1 AND run_id=$2 AND step_ordinal=2`, tenant, c.Lease.Run.ID)
+	if p := read(recovered, 0, "node-log-expired"); !p.Truncated || len(p.Chunks) != 3 || p.Chunks[0].Sequence != 4 ||
+		p.Chunks[0].NodeSequence == nil || *p.Chunks[0].NodeSequence != 1 {
+		t.Fatal("expiry renumbered retained logs")
 	}
 	a, b = race(recovered, recovered, &first, &second)
 	if !a.Joined {
@@ -3072,10 +3140,6 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 		t.Fatal("signed pass did not release its dependent")
 	}
 	second, two = sign(c, b.Ready[0], devopsbuildv1.ConclusionPassed, 1)
-	controller, e := runcontrol.NewService(api, runcontrol.Config{MaxTransactionAttempts: 5})
-	if e != nil {
-		t.Fatal(e)
-	}
 	if _, e = controller.Cancel(ctx, runcontrol.CancelCommand{Authorization: auth(iamv1.ActionDevOpsRunCancel, iamv1.ResourcePipelineRun, c.Lease.Run.ID),
 		RunID: c.Lease.Run.ID, ExpectedResourceVersion: c.Lease.Run.Status.ResourceVersion, IdempotencyKey: "cancel-graph-node"}); e != nil {
 		t.Fatal(e)
@@ -3112,6 +3176,31 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	if len(turn(right, nil).Ready) != 0 {
 		t.Fatal("fourth slot was issued")
 	}
+	// Both local cursors start at one. Concurrent writes must allocate two
+	// disjoint ranges and neither response may depend on arrival order.
+	writes := make(chan error, 2)
+	for _, q := range a.Ready {
+		batch := testLog(q)
+		go func() { writes <- worker.AppendLogs(ctx, left, batch) }()
+	}
+	for range 2 {
+		if err := <-writes; err != nil {
+			t.Fatal("concurrent node logs", err)
+		}
+	}
+	page := read(left, 0, "node-log-concurrent")
+	if len(page.Chunks) != 4 || page.Chunks[0].Step == page.Chunks[3].Step || !page.HasMore {
+		t.Fatal("concurrent node output lost")
+	}
+	if e := worker.AppendLogs(ctx, right, testLog(a.Ready[0])); e == nil {
+		t.Fatal("accepted logs from another run")
+	}
+	full := testLog(b.Ready[0])
+	full.Next.NativeBytes = devopsv1.FixedMaxLogBytes
+	full.ContentDigest = devopsbuildv1.DigestLogBatch(full)
+	if e := worker.AppendLogs(ctx, right, full); e != nil {
+		t.Fatal("log at budget", e)
+	}
 	complete := func(c buildexecution.Command, q devopsbuildv1.Request) buildexecution.NodeDecision {
 		t.Helper()
 		node, effect := sign(c, q, devopsbuildv1.ConclusionPassed, 1)
@@ -3132,6 +3221,10 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	released := turn(right, nil)
 	if len(released.Ready) != 1 || len(released.Observe) != 1 || released.Observe[0] != b.Ready[0] {
 		t.Fatal("failed to consume a released slot")
+	}
+	extra := testLog(released.Ready[0])
+	if e := worker.AppendLogs(ctx, right, extra); e == nil || read(right, 0, "node-log-limit").NextSequence != 3 {
+		t.Fatal("second node exceeded run byte budget")
 	}
 	if complete(right, b.Ready[0]).Joined || !complete(right, released.Ready[0]).Joined {
 		t.Fatal("shared slots lost join")

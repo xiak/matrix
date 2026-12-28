@@ -6,17 +6,18 @@ const (
 	Go126OfflineToolchainLocalReference       = "matrix.local/matrix-devops/go-1.26-offline-v1:07558d5472e9"
 	Go126OfflineToolchainLocalDigestReference = "matrix.local/matrix-devops/go-1.26-offline-v1@" + Go126OfflineToolchainImageDigest
 
-	FixedStepTimeoutSeconds uint32 = 600
-	FixedRunTimeoutSeconds  uint32 = 1_200
-	FixedCPUMillis          int64  = 2_000
-	FixedMemoryBytes        int64  = 2 * 1024 * 1024 * 1024
-	FixedWritableBytes      int64  = 2 * 1024 * 1024 * 1024
-	FixedProcessLimit       uint32 = 256
-	FixedMaxLogBytes        int64  = 8 * 1024 * 1024
-	FixedMaxLogLineBytes    int64  = 16 * 1024
-	FixedMaxLogChunkBytes   int64  = 64 * 1024
-	FixedLogPageChunkCount         = 4
-	FixedMaxLogPageBytes    int64  = 640 * 1024
+	FixedStepTimeoutSeconds   uint32 = 600
+	FixedRunTimeoutSeconds    uint32 = 1_200
+	FixedCPUMillis            int64  = 2_000
+	FixedMemoryBytes          int64  = 2 * 1024 * 1024 * 1024
+	FixedWritableBytes        int64  = 2 * 1024 * 1024 * 1024
+	FixedProcessLimit         uint32 = 256
+	FixedMaxLogBytes          int64  = 8 * 1024 * 1024
+	FixedMaxLogLineBytes      int64  = 16 * 1024
+	FixedMaxLogChunkBytes     int64  = 64 * 1024
+	FixedMaxLogChunksPerBatch        = 1024
+	FixedLogPageChunkCount           = 4
+	FixedMaxLogPageBytes      int64  = 640 * 1024
 
 	MaximumSourceArchiveBytes  int64  = 64 * 1024 * 1024
 	MaximumSourceExpandedBytes int64  = 512 * 1024 * 1024

@@ -5,9 +5,10 @@ export const maxOutputBytes = 8 * 1024 * 1024;
 const maxLine = 1700 * 1024;
 const encoder = new TextEncoder();
 export type LogChunk = {
-  sequence: number; step: { ordinal: 1 | 2; kind: "GO_TEST" | "GO_VET" }; content: string; expiresAt: string;
+  sequence: number; nodeSequence?: number; step: { ordinal: 1 | 2; kind: "GO_TEST" | "GO_VET" }; content: string; expiresAt: string;
 };
-type LogPage = {
+export type LogPosition = Pick<LogChunk, "sequence" | "nodeSequence" | "step">;
+export type LogPage = {
   apiVersion: string; kind: string; runId: string; afterSequence: number; nextSequence: number;
   chunks: LogChunk[]; readAt: string; truncated: boolean; hasMore: boolean;
 };
@@ -28,24 +29,40 @@ const sequence = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= maxOut
 const instant = (s: string) => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(s) &&
   Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 19) === s.slice(0, 19);
 
-function checkPage(p: LogPage, id: string, cursor: number) {
+// A node publishes one batch. The catalog ordinal identifies the task, not
+// its arrival order. Only a change of node can reset the local position.
+export function followsLogPosition(previous: LogPosition, chunk: LogPosition) {
+  if (chunk.nodeSequence === undefined) {
+    return previous.nodeSequence === undefined && chunk.step.ordinal >= previous.step.ordinal;
+  }
+  if (previous.nodeSequence === undefined) return false;
+  return previous.step.ordinal === chunk.step.ordinal
+    ? chunk.nodeSequence === previous.nodeSequence + 1 && chunk.sequence === previous.sequence + 1
+    : chunk.nodeSequence === 1 && previous.nodeSequence === previous.sequence;
+}
+
+export function checkLogPage(p: LogPage, id: string, cursor: number) {
   if (p.apiVersion !== "devops.matrix.xiak.com/v1" || p.kind !== "PipelineRunLogPage" ||
       p.runId !== id || p.afterSequence !== cursor || !sequence(p.nextSequence) || !instant(p.readAt) ||
       typeof p.truncated !== "boolean" || typeof p.hasMore !== "boolean" || !Array.isArray(p.chunks) ||
       p.chunks.length > 4 || (p.hasMore && p.chunks.length !== 4)) invalid();
   let bytes = 0;
-  let ordinal = 0;
+  let previous: LogPosition | undefined;
   for (const chunk of p.chunks) {
-    const step = chunk.step;
+    const { step, nodeSequence } = chunk;
+    if (nodeSequence !== undefined && (!Number.isSafeInteger(nodeSequence) || nodeSequence < 1 ||
+        nodeSequence > 1024 || nodeSequence > chunk.sequence || chunk.sequence - nodeSequence > 1024)) invalid();
+    if (previous && (!followsLogPosition(previous, chunk) ||
+        (nodeSequence !== undefined && chunk.sequence !== previous.sequence + 1))) invalid();
     if (!sequence(chunk.sequence) || chunk.sequence <= cursor || (!p.truncated && chunk.sequence !== cursor + 1) ||
         !((step.ordinal === 1 && step.kind === "GO_TEST") || (step.ordinal === 2 && step.kind === "GO_VET")) ||
-        step.ordinal < ordinal || !instant(chunk.expiresAt) || Date.parse(chunk.expiresAt) <= Date.parse(p.readAt) ||
+        !instant(chunk.expiresAt) || Date.parse(chunk.expiresAt) <= Date.parse(p.readAt) ||
         typeof chunk.content !== "string" || !chunk.content || /[^\P{Cc}\t\n]/u.test(chunk.content)) invalid();
     const length = encoder.encode(chunk.content).length;
     if (length > 65536) invalid();
     bytes += length;
     cursor = chunk.sequence;
-    ordinal = step.ordinal;
+    previous = chunk;
   }
   if (p.nextSequence !== cursor) invalid();
   return { page: p, bytes };
@@ -95,7 +112,7 @@ export async function followRunLog({ prefix, credential, runId, cursor, locale, 
     void response.body?.cancel().catch(() => {});
     throw new HttpProblem(response.status, "INVALID_LOG_RESPONSE");
   }
-  let pair: ReturnType<typeof checkPage> | undefined;
+  let pair: ReturnType<typeof checkLogPage> | undefined;
   let result: "COMPLETE" | "CONTINUE" | undefined;
   let count = 0;
   let hasMore = false;
@@ -105,7 +122,7 @@ export async function followRunLog({ prefix, credential, runId, cursor, locale, 
     if (result) invalid();
     if (frame.type === "PAGE") {
       if (pair || ++count > 4) invalid();
-      pair = checkPage(frame.page, runId, cursor);
+      pair = checkLogPage(frame.page, runId, cursor);
     } else if (frame.type === "INSIGHT") {
       if (!pair || frame.runId !== runId || frame.stage !== "VERIFY" || frame.source !== "MATRIX" ||
           frame.format !== "MARKDOWN" || frame.observedAt !== pair.page.readAt || frame.throughSequence !== pair.page.nextSequence ||
