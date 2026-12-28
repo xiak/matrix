@@ -279,8 +279,16 @@ covers navigation in both installed-product layouts.
 At the initial baseline the inventory covered 186 TSX files with render
 sites. The public controls now include `NativeSelect` for native option
 collections and `Spinner` for localized busy states. The selected theme
-and surface are checked across 360 color pairs. Both static distributions
+and surface are checked across 552 color pairs. Both static distributions
 passed exact embed comparison locally.
+
+Page menus share the application theme and render beside the console layout.
+Opening a list must preserve its trigger's theme and leave the navigation
+layout untouched. A dialog or drawer keeps its own menu inside its focus
+boundary. Escape closes the menu first and returns focus to its trigger.
+Keyboard navigation must scroll the last option into view. Authorization
+steps choose their column count from the number of steps so that opening
+an unrelated list does not force the browser to recount descendants.
 
 The isolated Chromium preview exercised all 75 exported index paths including
 the two error routes at 1440 and 390 CSS pixels. The IAM users journey
@@ -335,9 +343,10 @@ When a different result is still waiting for the next frame, its visible
 stale rows and batch actions remain disabled. A newer search supersedes the
 pending update. Detached rows retain the authority of their own snapshot.
 
-The browser checks the first and last row groups together. At 10 and 50 rows, the table keeps a divider between groups and omits the final
-divider. Dismissing the size picker leaves the visible row count unchanged.
-A cursor-backed directory only uses its authorized window.
+A divider separates the first ten rows from any additional rows. The last
+visible row has no divider. Dismissing the size picker leaves the visible
+row count unchanged. A cursor-backed directory uses only its authorized
+window.
 
 #### Directory performance budget
 
