@@ -24,7 +24,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,7 +127,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
 	delivery := environment == deliveryBuildDSN || environment == deliveryPublicationDSN
 	rotation := environment == rotationSlotDSN
-	graph := environment == graphSlotDSN || rotation
+	powerLoss := environment == powerLossGraphDSN
+	graph := environment == graphSlotDSN || rotation || powerLoss
 	sandbox := delivery || graph || environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
 	adminDSN := os.Getenv(environment)
 	if adminDSN == "" {
@@ -245,7 +248,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	}
 	active := configureSourceProcess(t, ctx, configuration, sourceProcessTenantID, endpoint, repository)
 	if graph {
-		seedSourceProcessGraph(t, ctx, admin, active, rotation)
+		seedSourceProcessGraph(t, ctx, admin, active, rotation || powerLoss)
 	}
 	runController, err := runcontrol.NewService(
 		controlRepository, runcontrol.Config{MaxTransactionAttempts: 5},
@@ -610,6 +613,10 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					defer docker.removeExecutionProcessContainers(t)
 					outage := !reject && !g.idle
 					slot, winner := 0, g.winner
+					if powerLoss && !reject {
+						// The first VM stays down for the corrected commit.
+						slot, winner = 1, live.backup
+					}
 					var lost devopsbuildv1.Assignment
 					if outage && g.loseFirst {
 						// Simulate a disconnected east node exactly between source
@@ -661,8 +668,18 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					if outage {
 						live.restartedAt = started
 					}
+					var interrupted *interruptedGraph
+					if powerLoss && reject {
+						interrupted = awaitGraphMachineLoss(t, buildCtx, admin, current, live.runner, winner)
+						winner = live.backup
+						if winner == "" || winner == interrupted.east {
+							t.Fatal("missing independent backup slot")
+						}
+						live.runner = live.startRunner(1)
+						defer live.runner.stop()
+					}
 					if graph {
-						docker.waitGraphSandboxes(t, buildCtx, live.runner)
+						docker.waitGraphSandboxes(t, buildCtx, live.runner, interrupted != nil)
 					} else {
 						effect := waitExecutionProcessContainerRunning(t, buildCtx, docker, live.runner)
 						t.Logf("observed dedicated sandbox %.12s after %s", effect, time.Since(started))
@@ -680,7 +697,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 						t.Fatal("duplicate report or substituted input")
 					}
 					if graph {
-						assertGraphSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject)
+						assertGraphSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject, interrupted)
 					} else {
 						assertSlotReport(t, buildCtx, admin, terminal, winner, statusID, reject, lost)
 					}
@@ -4342,7 +4359,46 @@ type sourceProcessProviderStatus struct {
 	Context     string `json:"context"`
 }
 
-func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, status uint64, reject bool) {
+// Capture durable progress before the backup connects. In particular, a
+// fresh rerun with a second pair of valid signatures must not pass this gate.
+type interruptedGraph struct {
+	east       string
+	vet        buildexecution.Reservation
+	testDigest string
+}
+
+func awaitGraphMachineLoss(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, east *executionProcessChild, runner string) *interruptedGraph {
+	t.Helper()
+	for {
+		exited, err := east.poll()
+		if exited {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 86 {
+				t.Fatalf("expected east VM power loss during GO_TEST, launcher exited: %v", err)
+			}
+			break
+		}
+		waitExecutionProcessPoll(t, ctx)
+	}
+
+	var nodes map[string]buildexecution.Reservation
+	err := admin.QueryRow(ctx, `SELECT t.verification_nodes FROM delivery.pipeline_run_tasks t
+        WHERE t.tenant_id=$1 AND t.run_id=$2 AND t.input_digest=$3 AND t.stage='VERIFY'
+        AND t.verification_joined_at IS NULL
+        AND NOT EXISTS (SELECT FROM delivery.build_receipts b WHERE b.tenant_id=t.tenant_id AND b.run_id=t.run_id)
+        AND NOT EXISTS (SELECT FROM delivery.check_receipts c WHERE c.tenant_id=t.tenant_id AND c.run_id=t.run_id)`,
+		run.Scope.TenantID, run.ID, run.InputDigest).Scan(&nodes)
+	vet, test := nodes["GO_VET"], nodes["GO_TEST"]
+	if err != nil || len(nodes) != 2 || vet.Observation == nil || vet.Observation.Receipt == nil ||
+		vet.Observation.Receipt.Conclusion != devopsbuildv1.ConclusionPassed || vet.Observation.Receipt.ExecutorID != runner ||
+		test.RequestDigest == "" || test.Observation != nil {
+		t.Fatal("missing completed vet or unfinished test reservation at machine loss", err)
+	}
+	t.Logf("east VM lost with completed GO_VET, GO_TEST pending for %.19s", test.RequestDigest)
+	return &interruptedGraph{east: runner, vet: vet, testDigest: test.RequestDigest}
+}
+
+func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, status uint64, reject bool, interrupted *interruptedGraph) {
 	t.Helper()
 	var revision devopsv1.PipelineRevision
 	var base devopsbuildv1.Request
@@ -4391,10 +4447,22 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 	if join.Conclusion != want || join.SourceArchiveDigest != base.SourceArchiveDigest || !slices.EqualFunc(join.Waves, waves, slices.Equal[[]string]) {
 		t.Fatal("invalid graph conclusion or source")
 	}
+
+	if interrupted != nil && (!reflect.DeepEqual(nodes["GO_VET"], interrupted.vet) || nodes["GO_TEST"].RequestDigest != interrupted.testDigest) {
+		t.Fatal("machine recovery replaced the vet result or test request")
+	}
 	for i, task := range devopsv1.SourceTaskVersions() {
 		n, q := nodes[task.ID], commands[task.ID]
+		owner, fence := winner, uint64(1)
+		if interrupted != nil {
+			if task.ID == "GO_VET" {
+				owner = interrupted.east
+			} else {
+				fence = 2
+			}
+		}
 		if n.Observation == nil || n.Observation.Receipt == nil || devopsbuildv1.ValidateObservation(q, *n.Observation) != nil ||
-			n.Approval == nil || !n.Approval.Valid() || n.Approval.Runner != winner || n.Approval.Request != n.RequestDigest {
+			n.Approval == nil || !n.Approval.Valid() || n.Approval.Runner != owner || n.Approval.Request != n.RequestDigest {
 			t.Fatal("missing signed command and approval", task.ID)
 		}
 		r := n.Observation.Receipt
@@ -4402,11 +4470,11 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 		if i == 0 {
 			expected = want
 		}
-		if r.Conclusion != expected || r.ExecutorID != winner || r.RunnerProof.FencingToken != 1 || r.RunnerProof.RequestDigest != n.RequestDigest ||
+		if r.Conclusion != expected || r.ExecutorID != owner || r.RunnerProof.FencingToken != fence || r.RunnerProof.RequestDigest != n.RequestDigest ||
 			join.Steps[i].ReceiptDigest != r.ContentDigest || join.Steps[i].Conclusion != string(expected) {
 			t.Fatal("unbound node evidence", task.ID)
 		}
-		t.Logf("%s -> %s (signed, archive %.19s)", task.ID, expected, r.SourceArchiveDigest)
+		t.Logf("%s -> %s (signed, fence %d, archive %.19s)", task.ID, expected, r.RunnerProof.FencingToken, r.SourceArchiveDigest)
 	}
 	assertReportedChange(t, run, join.ContentDigest, status, check)
 }

@@ -1037,9 +1037,12 @@ func waitExecutionProcessContainerRunning(
 
 // A successful whole-run result alone cannot prove that each node had
 // its own isolated command. Inspect the actual effects while they run.
-func (docker *executionProcessDockerClient) waitGraphSandboxes(t *testing.T, ctx context.Context, runner *executionProcessChild) {
+func (docker *executionProcessDockerClient) waitGraphSandboxes(t *testing.T, ctx context.Context, runner *executionProcessChild, vetCompleted bool) {
 	t.Helper()
-	commands := map[string]string{"1": "go test -mod=vendor -count=1 ./...", "2": "go vet -mod=vendor ./..."}
+	commands := map[string]string{"1": "go test -mod=vendor -count=1 ./..."}
+	if !vetCompleted {
+		commands["2"] = "go vet -mod=vendor ./..."
+	}
 	observed := map[string]bool{}
 	effects := map[string]bool{}
 	for len(commands) > 0 {

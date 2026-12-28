@@ -186,7 +186,7 @@ func verifyTenantReports(t *testing.T, ctx context.Context, admin *pgx.Conn, run
 			other = sourceProcessTenantID
 			assertSlotReport(t, ctx, admin, current, regular, status, false, build.Assignment{})
 		} else {
-			assertGraphSlotReport(t, ctx, admin, current, winner, status, rejected)
+			assertGraphSlotReport(t, ctx, admin, current, winner, status, rejected, nil)
 		}
 		if _, err := runs.Get(ctx, runcontrol.GetQuery{Authorization: authForTenant(other, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, r.ID), RunID: r.ID}); !errors.Is(err, runcontrol.ErrNotFound) {
 			t.Fatal("foreign run exposed", err)

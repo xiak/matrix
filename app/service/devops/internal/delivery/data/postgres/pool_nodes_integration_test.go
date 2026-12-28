@@ -36,6 +36,7 @@ const (
 	deliveryBuildDSN       = "MATRIX_DEVOPS_DELIVERY_BUILD_PROCESS_TEST_DSN"
 	idleSlotDSN            = "MATRIX_DEVOPS_IDLE_SLOT_PROCESS_TEST_DSN"
 	rotationSlotDSN        = "MATRIX_DEVOPS_GRAPH_ROTATION_PROCESS_TEST_DSN"
+	powerLossGraphDSN      = "MATRIX_DEVOPS_GRAPH_LOSS_PROCESS_TEST_DSN"
 	graphSlotDSN           = "MATRIX_DEVOPS_GRAPH_PROCESS_TEST_DSN"
 	repairSlotDSN          = "MATRIX_DEVOPS_REPAIR_SLOT_PROCESS_TEST_DSN"
 	lostSlotDSN            = "MATRIX_DEVOPS_LOST_SLOT_PROCESS_TEST_DSN"
@@ -55,6 +56,13 @@ func TestDelegatedPublicationWithZotGiteaAndIAM(t *testing.T) {
 // results. Only the initial active graph revision is seeded.
 func TestGraphSandboxWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, graphSlotDSN)
+}
+
+// The east runner launcher must signal the loss of its dedicated VM with
+// exit 86 after the GO_TEST sandbox has started. The control plane, gateway
+// and west runner survive on the other VM. Do not shorten either lease.
+func TestGraphMachineRecoveryWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, powerLossGraphDSN)
 }
 
 func TestDelegatedPoolBuildWithGiteaAndIAM(t *testing.T) {
@@ -647,26 +655,26 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 			t.Fatal(e)
 		}
 		slots = append(slots, map[string]string{"name": name, "identity": uri})
-		if i == 0 && slot != nil {
-			slot.winner = id
+		if slot != nil {
+			if i == 0 {
+				slot.winner = id
+			} else {
+				rig.backup = id
+			}
 		}
 		capacity.Nodes = append(capacity.Nodes, domain.PoolNode{ID: id, Name: name, State: "OFFLINE"})
 		ids = append(ids, id)
 		creds := dir(root, name+"-credentials")
 		cert, priv := executionProcessLeaf(t, nodeCA, nodeKey, int64(90+i), now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, uri)
-		if slot != nil && slot.loseFirst {
-			if i == 0 {
-				roots := x509.NewCertPool()
-				credential, e := tls.X509KeyPair(cert, priv)
-				if e != nil || !roots.AppendCertsFromPEM(runnerRoots) {
-					t.Fatal("east slot identity", e)
-				}
-				rig.lost, e = executorgatewayhttp.NewRunnerClient("https://"+runnerAddress, serverName, credential, roots, executionProcessRunnerNamespace)
-				if e != nil {
-					t.Fatal(e)
-				}
-			} else {
-				rig.backup = id
+		if slot != nil && slot.loseFirst && i == 0 {
+			roots := x509.NewCertPool()
+			credential, e := tls.X509KeyPair(cert, priv)
+			if e != nil || !roots.AppendCertsFromPEM(runnerRoots) {
+				t.Fatal("east slot identity", e)
+			}
+			rig.lost, e = executorgatewayhttp.NewRunnerClient("https://"+runnerAddress, serverName, credential, roots, executionProcessRunnerNamespace)
+			if e != nil {
+				t.Fatal(e)
 			}
 		}
 		store(creds, "client.crt", cert)
