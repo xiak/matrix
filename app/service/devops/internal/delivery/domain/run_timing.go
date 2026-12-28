@@ -11,6 +11,7 @@ import (
 // CheckVerification contains only the public step outcomes for one settled
 // command. Failed reporting cannot change these outcomes.
 type CheckVerification struct {
+	Waves      [][]string  `json:"waves,omitempty"`
 	Conclusion string      `json:"conclusion"`
 	Steps      []CheckStep `json:"steps"`
 }
@@ -22,9 +23,13 @@ type CheckStep struct {
 
 func (v CheckVerification) valid() bool {
 	steps := devops.FixedVerificationSteps()
-	return len(v.Steps) == 2 && len(steps) == 2 &&
-		v.Steps[0].VerificationStep == steps[0] && v.Steps[1].VerificationStep == steps[1] &&
-		devops.ValidFixedStepResults(v.Conclusion, v.Steps[0].Conclusion, v.Steps[1].Conclusion)
+	if len(v.Steps) != 2 || len(steps) != 2 || v.Steps[0].VerificationStep != steps[0] || v.Steps[1].VerificationStep != steps[1] {
+		return false
+	}
+	if v.Waves != nil {
+		return devops.ValidGraphStepResults(v.Waves, v.Conclusion, v.Steps[0].Conclusion, v.Steps[1].Conclusion)
+	}
+	return devops.ValidFixedStepResults(v.Conclusion, v.Steps[0].Conclusion, v.Steps[1].Conclusion)
 }
 
 // CheckTaskWindow spans a durable command, from its first claim to the

@@ -753,7 +753,25 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			}
 			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
 			if environment == signedSlotDSN {
-				installation.signed.verifyGraph(t, ctx, admin)
+				_, admit := prepareGraphRuns(t, ctx, admin, completed.Scope.TenantID, completed.PipelineID, completed.ID)
+				queued := admit(false)
+				fetcher := start(fetcherBinary, secondFetcherEnvironment)
+				defer fetcher.stop()
+				checked := waitSourceProcessVerifying(t, ctx, runController, queued.ID, fetcher)
+				fetcher.stop()
+				installation.signed.verifyGraph(t, ctx, admin, checked)
+				prior := providerCalls.statusCreates.Load()
+				reporter := start(reporterBinary, sourceProcessReporterEnvironmentValues(
+					reporterDSNPath, reportRoot, trustRoot, "source-reporter-graph", firstRecoveryReporterAddress))
+				defer reporter.stop()
+				terminal := waitSourceProcessReported(t, ctx, runController, checked.ID, reporter, true)
+				status := assertSourceProcessProviderStatus(t, upstream, repository, change, terminal)
+				if providerCalls.statusCreates.Load() != prior+1 || terminal.Input != checked.Input || terminal.InputDigest != checked.InputDigest {
+					t.Fatal("incorrect graph report identity or count")
+				}
+				reporter.stop()
+				t.Logf("single graph failure reported to Gitea MR #%d at %.10s, status %d", change.Number, change.HeadCommit, status)
+				installation.signed.readGraphLogs(checked.ID)
 			}
 
 		}
@@ -1431,12 +1449,28 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			t.Helper()
 			target := api + "/v1/runs/" + string(id)
 			reader := login(readerName, readerPassword, "node-logs-login")
+			timingPath := changeURL + "/" + string(id) + "/timing?pipelineId=" + string(run.PipelineID)
+			call(http.MethodGet, timingPath, reader, nil, http.StatusForbidden)
 			defer call(http.MethodPost, iamAPI+"/v1/auth/logout", reader, map[string]string{"requestId": "node-logs-exit"}, 200)
 			call(http.MethodGet, target+"/logs", reader, nil, http.StatusForbidden)
 			access := grant("proof-node-output", iamv1.PolicyStatement{SID: "nodeoutput", Effect: iamv1.PolicyAllow,
 				Actions:   []iamv1.Action{iamv1.ActionDevOpsLogRead, iamv1.ActionDevOpsRunRead},
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(id)}}})
 			var page devopsv1.PipelineRunLogPage
+			var timing domain.CheckTiming
+			body := call(http.MethodGet, timingPath, reader, nil, http.StatusOK)
+			if err := json.Unmarshal(body, &timing); err != nil || timing.RunID != id || timing.Coverage != "PARTIAL" ||
+				timing.TaskUs != nil || timing.GapUs != nil || timing.ElapsedUs == nil || timing.FirstClaimUs == nil ||
+				len(timing.Tasks) != 3 || !timing.Tasks[1].Reclaimed || timing.Tasks[1].Verification == nil ||
+				bytes.Contains(body, []byte("receiptDigest")) || bytes.Contains(body, []byte("runnerProof")) {
+				t.Fatal("incorrect or unscoped graph timing", err, timing.Coverage, len(timing.Tasks))
+			}
+			v := timing.Tasks[1].Verification
+			if v.Conclusion != "FAILED" || len(v.Waves) != 1 || !slices.Equal(v.Waves[0], []string{"GO_TEST", "GO_VET"}) ||
+				len(v.Steps) != 2 || v.Steps[0].Conclusion != "FAILED" || v.Steps[1].Conclusion != "PASSED" {
+				t.Fatal("incorrect verification graph timing")
+			}
+			t.Log("partial timing through IAM after VERIFY takeover, both independent results and no invented totals")
 			raw := call(http.MethodGet, target+"/logs?afterSequence=1", reader, nil, http.StatusOK)
 			if json.Unmarshal(raw, &page) != nil || devopsv1.ValidatePipelineRunLogPage(page) != nil ||
 				page.RunID != id || page.AfterSequence != 1 || page.NextSequence != 2 || len(page.Chunks) != 1 ||
@@ -1479,6 +1513,7 @@ func verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api s
 			call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(access.ID)+":revoke", root, iamv1.RevokePolicyAttachmentRequest{
 				ResourceVersion: access.ResourceVersion, RequestID: "revoke-node-output"}, http.StatusOK)
 			call(http.MethodGet, stream, reader, nil, http.StatusForbidden)
+			call(http.MethodGet, timingPath, reader, nil, http.StatusForbidden)
 			t.Log("independent node logs resumed at run cursor 1, paired at cursor 2, revoked")
 		}
 	}

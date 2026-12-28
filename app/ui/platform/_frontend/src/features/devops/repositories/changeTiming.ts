@@ -5,10 +5,12 @@ import { isUTCInstant } from "./releaseImpact";
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
 type Result = "PASSED" | "FAILED" | "CANCELLED";
+type Waves = [["GO_TEST", "GO_VET"]] | [["GO_TEST"], ["GO_VET"]] | [["GO_VET"], ["GO_TEST"]];
 type Verification = {
+  waves?: Waves;
   conclusion: Result;
   steps: [
-    { ordinal: 1; kind: "GO_TEST"; conclusion: Result },
+    { ordinal: 1; kind: "GO_TEST"; conclusion: Result | "NOT_RUN" },
     { ordinal: 2; kind: "GO_VET"; conclusion: Result | "NOT_RUN" }
   ];
 };
@@ -45,8 +47,18 @@ function validVerification(value: Verification, next: Task | undefined, check: C
       (check === "SUCCEEDED" && value.conclusion !== "PASSED") || (next && value.conclusion === "CANCELLED")) return false;
   const [test, vet] = value.steps;
   if (test?.ordinal !== 1 || test.kind !== "GO_TEST" || vet?.ordinal !== 2 || vet.kind !== "GO_VET") return false;
-  return test.conclusion === "PASSED" ? vet.conclusion === value.conclusion :
-    test.conclusion === value.conclusion && vet.conclusion === "NOT_RUN";
+  const sequential = (first: string, second: string) => first === "PASSED" ? second === value.conclusion :
+    first === value.conclusion && second === "NOT_RUN";
+  const { waves } = value;
+  if (waves === undefined) return sequential(test.conclusion, vet.conclusion);
+  if (value.conclusion === "CANCELLED" || !Array.isArray(waves) || !waves.every(Array.isArray)) return false;
+  if (waves.length === 1 && waves[0].length === 2 && waves[0][0] === "GO_TEST" && waves[0][1] === "GO_VET") {
+    return [test, vet].every(step => step.conclusion === "PASSED" || step.conclusion === "FAILED") &&
+      (value.conclusion === "PASSED") === (test.conclusion === "PASSED" && vet.conclusion === "PASSED");
+  }
+  if (waves.length !== 2 || waves[0].length !== 1 || waves[1].length !== 1) return false;
+  return (waves[0][0] === "GO_TEST" && waves[1][0] === "GO_VET" && sequential(test.conclusion, vet.conclusion)) ||
+    (waves[0][0] === "GO_VET" && waves[1][0] === "GO_TEST" && sequential(vet.conclusion, test.conclusion));
 }
 
 export async function changeTiming(routes: DeliveryRoutes, credential: string, detail: ChangeEvidence, signal: AbortSignal) {

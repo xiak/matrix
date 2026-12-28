@@ -2745,7 +2745,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 	})
 	t.Run("durable graph reservations and authenticated join", func(t *testing.T) {
-		assertDurableVerification(t, ctx, admin, repository, buildRepository, secondaryPipelineID)
+		assertDurableVerification(t, ctx, admin, repository, buildRepository, checkRepository, secondaryPipelineID)
 	})
 
 }
@@ -2761,8 +2761,8 @@ func graphFixtureExec(t *testing.T, ctx context.Context, admin *pgx.Conn, query 
 // Graph activation is still closed. Seed only the immutable revision, run,
 // archive and assignment in the disposable database. Claim, fence, approval,
 // cancellation, pool accounting and join use their deployed roles.
-func prepareGraphClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *devopspostgres.BuildExecutionRepository,
-	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool) buildexecution.Command) {
+func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
+	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool) devopsv1.PipelineRun) {
 	t.Helper()
 	var pipeline devopsv1.Pipeline
 	var revision devopsv1.PipelineRevision
@@ -2788,7 +2788,7 @@ func prepareGraphClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, work
 	}
 	sequence := 100
 	configured := map[string]bool{}
-	start := func(serial bool) buildexecution.Command {
+	start := func(serial bool) devopsv1.PipelineRun {
 		t.Helper()
 		sequence++
 		r := revision
@@ -2811,10 +2811,14 @@ func prepareGraphClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, work
 		if e != nil {
 			t.Fatal("admit graph", e)
 		}
-		for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying} {
-			run, e = domain.AdvancePipelineRun(run, state, "", run.UpdatedAt.Add(time.Microsecond))
-			if e != nil {
-				t.Fatal(e)
+		// The process lane starts from a queued run. Only the repository-
+		// only tests synthesize a completed FETCH with no filesystem.
+		if sourceRun == "" {
+			for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying} {
+				run, e = domain.AdvancePipelineRun(run, state, "", run.UpdatedAt.Add(time.Microsecond))
+				if e != nil {
+					t.Fatal(e)
+				}
 			}
 		}
 		graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.pipeline_revisions (tenant_id,id,pipeline_id,project_id,repository_binding_id,repository_binding_digest,revision,content_digest,activated_at,document)
@@ -2841,30 +2845,29 @@ func prepareGraphClaims(t *testing.T, ctx context.Context, admin *pgx.Conn, work
 			VALUES($1,$2,'PIPELINE_RUN_CREATION','PIPELINE_RUN',$2,$3)`, tenant, run.ID, run.CreatedAt)
 		graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.pipeline_runs(tenant_id,id,input_digest,source_event_id,source_event_digest,pipeline_id,project_id,
 			pipeline_revision_id,pipeline_revision_digest,repository_binding_id,repository_binding_digest,creation_operation_id,
-			state,stage,resource_version,created_at,updated_at,document)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$2,'VERIFYING','VERIFY',$12,$13,$14,$15)`,
+			state,stage,resource_version,created_at,updated_at,document,reason)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$2,$16,$17,$12,$13,$14,$15,NULLIF($18,''))`,
 			tenant, run.ID, run.InputDigest, input.SourceEventID, input.SourceEventDigest, r.PipelineID, r.ProjectID, r.ID, r.ContentDigest,
-			input.RepositoryBindingID, input.RepositoryBindingDigest, run.Status.ResourceVersion, run.CreatedAt, run.UpdatedAt, run)
-		if sourceRun != "" {
-			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.source_archives(tenant_id,run_id,command_id,input_digest,archive_digest,archive_bytes,expanded_bytes,
-				path_count,head_commit,trusted_base_commit,media_type,created_at)
-				SELECT tenant_id,$3,$4,$5,archive_digest,archive_bytes,expanded_bytes,path_count,head_commit,trusted_base_commit,media_type,$6
-				FROM delivery.source_archives WHERE tenant_id=$1 AND run_id=$2`, tenant, sourceRun, run.ID, string(run.ID)+":fetch:1", run.InputDigest, run.UpdatedAt)
-		} else {
+			input.RepositoryBindingID, input.RepositoryBindingDigest, run.Status.ResourceVersion, run.CreatedAt, run.UpdatedAt, run,
+			run.Status.State, run.Status.Stage, run.Status.Reason)
+		if sourceRun == "" {
 			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.source_archives(tenant_id,run_id,command_id,input_digest,archive_digest,archive_bytes,expanded_bytes,
 			path_count,head_commit,trusted_base_commit,media_type,created_at)
 			VALUES ($1,$2,$3,$4,$5,1024,4096,2,$6,$7,$8,$9)`, tenant, run.ID, string(run.ID)+":fetch:1", run.InputDigest,
 				domain.ContentDigest([]byte(run.ID)), input.Change.HeadCommit, input.Change.TrustedBaseCommit, sourcearchive.MediaType, run.UpdatedAt)
 		}
-		return claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
+		return run
 	}
 	return pool, start
 }
 
-func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Conn, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.BuildExecutionRepository, pipelineID devopsv1.ResourceID) {
+func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Conn, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.BuildExecutionRepository, reporter *devopspostgres.CheckReportingRepository, pipelineID devopsv1.ResourceID) {
 	t.Helper()
 	const tenant devopsv1.TenantID = "tenant-one"
-	pool, start := prepareGraphClaims(t, ctx, admin, worker, tenant, pipelineID, "")
+	pool, admit := prepareGraphRuns(t, ctx, admin, tenant, pipelineID, "")
+	start := func(serial bool) buildexecution.Command {
+		return claimExpectedBuild(t, ctx, worker, admit(serial).ID, runlifecycle.ClaimExecute)
+	}
 	prefix := devopsv1.PoolRunnerPrefix(tenant)
 	roster := prefix + strings.Repeat("a", 64) + "," + prefix + strings.Repeat("b", 64) + "," + prefix + strings.Repeat("c", 64)
 	resize := func(slots int) {
@@ -2973,6 +2976,48 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 		}
 		return a.d, b.d
 	}
+	report := func(c buildexecution.Command, expected devopsbuildv1.Conclusion, test, vet string) {
+		t.Helper()
+		run, e := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunReporting})
+		if e != nil || run.Status.State != devopsv1.PipelineRunReporting {
+			t.Fatal("complete joined verification", e)
+		}
+		command, found, e := reporter.Claim(ctx, "graph-reporter", checkreporting.LeaseDuration)
+		if e != nil || !found || command.Join == nil || command.Lease.Run.ID != run.ID || command.Lease.Mode != runlifecycle.ClaimExecute ||
+			command.Join.Conclusion != expected || command.Join.CommandID != c.Lease.Intent.CommandID ||
+			command.Join.Steps[0].Conclusion != test || command.Join.Steps[1].Conclusion != vet {
+			t.Fatal("claim joined evidence for reporting", expected, found, e)
+		}
+		original := *command.Join
+		for _, mutate := range []func(*checkreporting.VerificationJoin){
+			func(j *checkreporting.VerificationJoin) { j.Waves = [][]string{{"GO_TEST"}, {"GO_VET"}} },
+			func(j *checkreporting.VerificationJoin) {
+				j.SourceArchiveDigest = domain.ContentDigest([]byte("unrelated"))
+			},
+			func(j *checkreporting.VerificationJoin) { j.RunID = "another-run" },
+			func(j *checkreporting.VerificationJoin) { j.ContentDigest = j.Steps[1].ReceiptDigest },
+		} {
+			copy := original
+			mutate(&copy)
+			changed := command
+			changed.Join = &copy
+			if e := checkreporting.ValidateCommand(changed); !errors.Is(e, checkreporting.ErrInvalidCommand) {
+				t.Fatal("accepted unbound graph proof", e)
+			}
+		}
+		receipt, e := checkreporting.NewReceipt(command, 200+command.Revision.Revision)
+		if e != nil || receipt.BuildReceiptDigest != original.ContentDigest {
+			t.Fatal("report receipt does not bind join", e)
+		}
+		state, reason := devopsv1.PipelineRunFailed, devopsv1.PipelineRunReasonVerificationFailed
+		if expected == devopsbuildv1.ConclusionPassed {
+			state, reason = devopsv1.PipelineRunSucceeded, devopsv1.PipelineRunReasonCompleted
+		}
+		terminal, e := reporter.Complete(ctx, checkreporting.Completion{Command: command, State: state, Reason: reason, Receipt: &receipt})
+		if e != nil || terminal.Status.State != state {
+			t.Fatal("complete joined report", e)
+		}
+	}
 	c := start(false)
 	planned, e := buildexecution.Schedule(c, nil)
 	if e != nil || len(planned.Ready) != 2 {
@@ -2993,6 +3038,11 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 		t.Fatal("reservation lost or dispatched twice")
 	}
 	first, one := sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, 2)
+	for _, receipt := range []*devopsbuildv1.Receipt{nil, first.Observation.Receipt} {
+		if _, err := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunReporting, Receipt: receipt}); err == nil {
+			t.Fatal("reported unfinished graph")
+		}
+	}
 	second, two := sign(c, a.Ready[1], devopsbuildv1.ConclusionPassed, 1)
 	claim := one
 	claim.Effect, claim.Evidence = "CLAIM", ""
@@ -3102,6 +3152,7 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	if again.Joined || again.Conclusion != a.Conclusion || !again.JoinedAt.Equal(a.JoinedAt) || len(again.Ready) > 0 {
 		t.Fatal("replay produced a second join")
 	}
+	report(recovered, devopsbuildv1.ConclusionPassed, "PASSED", "PASSED")
 	deny(one)
 	deny(two)
 	resize(1)
@@ -3121,6 +3172,7 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	if d := turn(c, &second); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionFailed {
 		t.Fatal("independent failure lost")
 	}
+	report(c, devopsbuildv1.ConclusionFailed, "FAILED", "PASSED")
 	c = start(true)
 	a = turn(c, nil)
 	if len(a.Ready) != 1 || a.Ready[0].Node.Task.ID != "GO_VET" {
@@ -3131,6 +3183,7 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	if d := turn(c, &first); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionFailed || len(d.Ready) > 0 {
 		t.Fatal("failed predecessor released its dependent")
 	}
+	report(c, devopsbuildv1.ConclusionFailed, "NOT_RUN", "FAILED")
 	c = start(true)
 	a = turn(c, nil)
 	first, one = sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, 1)
@@ -3157,6 +3210,12 @@ func assertDurableVerification(t *testing.T, ctx context.Context, admin *pgx.Con
 	approve(two)
 	if d := turn(c, &second); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionCancelled {
 		t.Fatal("cancelled run joined as success")
+	}
+	if _, err := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunCancelled, Reason: devopsv1.PipelineRunReasonCancelled}); err != nil {
+		t.Fatal("cancel joined graph", err)
+	}
+	if _, found, e := reporter.Claim(ctx, "graph-reporter", checkreporting.LeaseDuration); e != nil || found {
+		t.Fatal("cancellation produced a report", e)
 	}
 
 	// Each of two DIFFERENT VERIFY leases holds one slot. They contend

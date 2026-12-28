@@ -31,12 +31,17 @@ function VerificationResults({ task }: { task: ChangeTiming["tasks"][number] }) 
   const name = useTranslations("TaskMarket.names");
   const receipt = task.verification;
   if (!receipt) return <p>{t(task.completedAt ? "missingSteps" : "pendingSteps")}</p>;
-  return <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt.conclusion}>
-    {receipt.steps.map(step => <div className={styles.line} key={step.kind} data-check-step={step.kind} data-result={step.conclusion}>
-      <dt>{name(step.kind)}</dt>
-      <dd><Badge status={resultTones[step.conclusion]}>{t(`result.${step.conclusion}`)}</Badge></dd>
-    </div>)}
-  </dl>;
+  const steps = receipt.waves?.[0][0] === "GO_VET" ? [...receipt.steps].reverse() : receipt.steps;
+  const dependency = receipt.waves && (receipt.waves.length === 1 ? "independent" : "sequential");
+  return <>
+    {dependency && <p data-check-dependency={dependency}>{t(dependency)}</p>}
+    <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt.conclusion}>
+      {steps.map(step => <div className={styles.line} key={step.kind} data-check-step={step.kind} data-result={step.conclusion}>
+        <dt>{name(step.kind)}</dt>
+        <dd><Badge status={resultTones[step.conclusion]}>{t(`result.${step.conclusion}`)}</Badge></dd>
+      </div>)}
+    </dl>
+  </>;
 }
 
 function Summary({ timing }: { timing: ChangeTiming }) {

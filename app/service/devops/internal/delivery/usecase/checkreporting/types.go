@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"hash"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
@@ -54,6 +56,90 @@ type Command struct {
 	BindingRevision devopsv1.RepositoryBinding
 	Revision        devopsv1.PipelineRevision
 	BuildReceipt    devopsbuildv1.Receipt
+	Join            *VerificationJoin
+}
+
+// VerificationJoin is the persisted evidence for a graph. Each executed task
+// has its own signed receipt on the VERIFY intent. There is no single signer.
+type VerificationJoin struct {
+	TenantID               devopsv1.TenantID        `json:"tenantId"`
+	RunID                  devopsv1.ResourceID      `json:"runId"`
+	CommandID              string                   `json:"commandId"`
+	InputDigest            string                   `json:"inputDigest"`
+	SourceArchiveDigest    string                   `json:"sourceArchiveDigest"`
+	PipelineRevisionID     devopsv1.ResourceID      `json:"pipelineRevisionId"`
+	PipelineRevisionDigest string                   `json:"pipelineRevisionDigest"`
+	ExecutorProfile        devopsv1.ExecutorProfile `json:"executorProfile"`
+	ToolchainImageDigest   string                   `json:"toolchainImageDigest"`
+	Conclusion             devopsbuildv1.Conclusion `json:"conclusion"`
+	ContentDigest          string                   `json:"contentDigest"`
+	Waves                  [][]string               `json:"waves"`
+	Steps                  []struct {
+		domain.CheckStep
+		ReceiptDigest string `json:"receiptDigest"`
+	} `json:"steps"`
+}
+
+func (j *VerificationJoin) digest() string {
+	h := sha256.New()
+	for _, v := range []string{"matrix-devops-verification-join-v1", string(j.TenantID), string(j.RunID), j.CommandID,
+		j.InputDigest, j.SourceArchiveDigest, string(j.PipelineRevisionID), j.PipelineRevisionDigest, string(j.Conclusion)} {
+		writeString(h, v)
+	}
+	for _, step := range j.Steps {
+		writeString(h, step.Conclusion)
+		writeString(h, step.ReceiptDigest)
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (j *VerificationJoin) valid(c Command) bool {
+	run := c.Lease.Run
+	graph := c.Revision.Spec.VerificationGraph
+	if j == nil || graph == nil || c.BuildReceipt != (devopsbuildv1.Receipt{}) ||
+		j.TenantID != c.Lease.TenantID || j.RunID != run.ID || j.InputDigest != run.InputDigest ||
+		j.PipelineRevisionID != c.Revision.ID || j.PipelineRevisionDigest != c.Revision.ContentDigest ||
+		j.ExecutorProfile != c.Revision.Spec.ExecutorProfile || j.ToolchainImageDigest != c.Revision.Spec.ToolchainImageDigest ||
+		devopsv1.ValidateDigest("join.sourceArchiveDigest", j.SourceArchiveDigest) != nil || len(j.Steps) != 2 {
+		return false
+	}
+	number, ok := strings.CutPrefix(j.CommandID, string(run.ID)+":verify:")
+	n, err := strconv.Atoi(number)
+	if !ok || err != nil || n < 1 || n > 100 || strconv.Itoa(n) != number {
+		return false
+	}
+	plan, err := devopsv1.CompileVerificationGraph(*graph)
+	if err != nil || !slices.EqualFunc(j.Waves, plan.Waves, slices.Equal[[]string]) ||
+		!devopsv1.ValidGraphStepResults(j.Waves, string(j.Conclusion), j.Steps[0].Conclusion, j.Steps[1].Conclusion) {
+		return false
+	}
+	for i, step := range j.Steps {
+		if step.VerificationStep != devopsv1.FixedVerificationSteps()[i] {
+			return false
+		}
+		if step.Conclusion == "NOT_RUN" {
+			if step.ReceiptDigest != "" {
+				return false
+			}
+		} else if devopsv1.ValidateDigest("join.receiptDigest", step.ReceiptDigest) != nil {
+			return false
+		}
+	}
+	return j.Steps[0].ReceiptDigest != j.Steps[1].ReceiptDigest && j.ContentDigest == j.digest()
+}
+
+func (c Command) verdict() devopsbuildv1.Conclusion {
+	if c.Join != nil {
+		return c.Join.Conclusion
+	}
+	return c.BuildReceipt.Conclusion
+}
+
+func (c Command) buildDigest() string {
+	if c.Join != nil {
+		return c.Join.ContentDigest
+	}
+	return c.BuildReceipt.ContentDigest
 }
 
 // Receipt is provider-neutral, path-free evidence that the exact deterministic
@@ -121,7 +207,6 @@ func ValidateCommand(value Command) error {
 		devopsv1.ValidateSourceConnection(value.Connection),
 		devopsv1.ValidateRepositoryBinding(value.BindingRevision),
 		devopsv1.ValidatePipelineRevision(value.Revision),
-		devopsbuildv1.ValidateReceiptShape(value.BuildReceipt),
 	)
 	lease := value.Lease
 	run := lease.Run
@@ -135,8 +220,7 @@ func ValidateCommand(value Command) error {
 	tenantID := lease.TenantID
 	if value.Connection.Metadata.Scope.TenantID != tenantID ||
 		value.BindingRevision.Metadata.Scope.TenantID != tenantID ||
-		value.Revision.Scope.TenantID != tenantID ||
-		value.BuildReceipt.TenantID != tenantID {
+		value.Revision.Scope.TenantID != tenantID {
 		problems = append(problems, errors.New("check report command crosses a tenant boundary"))
 	}
 	if value.BindingRevision.Metadata.ID != run.Input.RepositoryBindingID ||
@@ -155,7 +239,12 @@ func ValidateCommand(value Command) error {
 		problems = append(problems, errors.New("PipelineRevision does not bind the check report"))
 	}
 	receipt := value.BuildReceipt
-	if receipt.RunID != run.ID || receipt.InputDigest != run.InputDigest ||
+	if value.Revision.Spec.VerificationGraph != nil {
+		if !value.Join.valid(value) {
+			problems = append(problems, errors.New("verification join does not bind the check report"))
+		}
+	} else if value.Join != nil || devopsbuildv1.ValidateReceiptShape(receipt) != nil || receipt.TenantID != tenantID ||
+		receipt.RunID != run.ID || receipt.InputDigest != run.InputDigest ||
 		receipt.PipelineRevisionID != run.Input.PipelineRevisionID ||
 		receipt.PipelineRevisionDigest != run.Input.PipelineRevisionDigest ||
 		receipt.Conclusion != devopsbuildv1.ConclusionPassed &&
@@ -180,7 +269,7 @@ func CheckOutcome(value Command) (CheckState, string, error) {
 	if err := ValidateCommand(value); err != nil {
 		return "", "", err
 	}
-	switch value.BuildReceipt.Conclusion {
+	switch value.verdict() {
 	case devopsbuildv1.ConclusionPassed:
 		return CheckSuccess, PassedDescription, nil
 	case devopsbuildv1.ConclusionFailed:
@@ -211,7 +300,7 @@ func RequestDigest(value Command) (string, error) {
 		string(value.Lease.Run.PipelineID),
 		string(value.Revision.ID),
 		value.Revision.ContentDigest,
-		value.BuildReceipt.ContentDigest,
+		value.buildDigest(),
 		contextName,
 		string(state),
 		description,
@@ -240,7 +329,7 @@ func NewReceipt(value Command, providerStatusID uint64) (Receipt, error) {
 		HeadCommit:              value.Lease.Run.Input.Change.HeadCommit,
 		PipelineRevisionID:      value.Revision.ID,
 		PipelineRevisionDigest:  value.Revision.ContentDigest,
-		BuildReceiptDigest:      value.BuildReceipt.ContentDigest,
+		BuildReceiptDigest:      value.buildDigest(),
 		ProviderStatusID:        providerStatusID,
 		RequestDigest:           requestDigest,
 	}
@@ -281,7 +370,7 @@ func ValidateReceipt(command Command, value Receipt) error {
 		value.HeadCommit != command.Lease.Run.Input.Change.HeadCommit ||
 		value.PipelineRevisionID != command.Revision.ID ||
 		value.PipelineRevisionDigest != command.Revision.ContentDigest ||
-		value.BuildReceiptDigest != command.BuildReceipt.ContentDigest ||
+		value.BuildReceiptDigest != command.buildDigest() ||
 		value.RequestDigest != requestDigest ||
 		value.ProviderStatusID == 0 ||
 		value.ProviderStatusID > devopsv1.MaximumContractInteger ||
@@ -309,14 +398,14 @@ func ValidateCompletion(value Completion) error {
 	switch value.State {
 	case devopsv1.PipelineRunSucceeded:
 		if value.Reason != devopsv1.PipelineRunReasonCompleted ||
-			value.Command.BuildReceipt.Conclusion != devopsbuildv1.ConclusionPassed ||
+			value.Command.verdict() != devopsbuildv1.ConclusionPassed ||
 			value.Receipt == nil {
 			return ErrInvalidReceipt
 		}
 	case devopsv1.PipelineRunFailed:
 		switch value.Reason {
 		case devopsv1.PipelineRunReasonVerificationFailed:
-			if value.Command.BuildReceipt.Conclusion != devopsbuildv1.ConclusionFailed ||
+			if value.Command.verdict() != devopsbuildv1.ConclusionFailed ||
 				value.Receipt == nil {
 				return ErrInvalidReceipt
 			}

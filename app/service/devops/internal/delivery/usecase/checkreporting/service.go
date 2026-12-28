@@ -124,7 +124,7 @@ func (service *Service) completeReceipt(
 	receipt Receipt,
 ) (Result, error) {
 	completion := Completion{Command: command, Receipt: &receipt}
-	switch command.BuildReceipt.Conclusion {
+	switch command.verdict() {
 	case devopsbuildv1.ConclusionPassed:
 		completion.State = devopsv1.PipelineRunSucceeded
 		completion.Reason = devopsv1.PipelineRunReasonCompleted

@@ -76,6 +76,90 @@ func TestGraphRecoveryKeepsReservedCommandsAndStopsNewWorkOnCancel(t *testing.T)
 	}
 }
 
+func TestGraphRecoveryObservesOnlyReservedWorkAndCannotReportUnconfirmedResults(t *testing.T) {
+	for _, scenario := range []string{"cancelled", "expired", "absent", "unknown", "no capacity", "joined", "new dependent"} {
+		t.Run(scenario, func(t *testing.T) {
+			command := commandForProfile(t, runlifecycle.ClaimObserve, true)
+			if scenario == "cancelled" {
+				stamp := time.Now().UTC().Truncate(time.Microsecond)
+				command.Lease.Run.Status.CancellationRequestedAt = &stamp
+				command.Lease.Run.Status.ObservedAt = stamp
+				command.Lease.Run.UpdatedAt = stamp
+			}
+			if scenario == "expired" || scenario == "no capacity" {
+				shift := -ExecutionDeadline - 2*time.Minute
+				command.Revision.ActivatedAt = command.Revision.ActivatedAt.Add(shift)
+				command.Lease.Run.CreatedAt = command.Lease.Run.CreatedAt.Add(shift)
+				command.Lease.Run.UpdatedAt = command.Lease.Run.UpdatedAt.Add(shift)
+				command.Lease.Run.Status.ObservedAt = command.Lease.Run.Status.ObservedAt.Add(shift)
+				command.StartedAt = command.StartedAt.Add(shift)
+				command.DeadlineAt = command.DeadlineAt.Add(shift)
+			}
+			_, requests, e := devopsbuildv1.NodeRequests(commandInput(command), *command.Revision.Spec.VerificationGraph)
+			if e != nil {
+				t.Fatal(e)
+			}
+			q := requests["GO_VET"]
+			digest, _ := devopsbuildv1.DigestRequest(q)
+			slot := Reservation{CommandID: q.CommandID, RequestDigest: digest}
+			repository := newBuildRepository(command)
+			executor := &fakeBuildExecutor{observeErr: port.ErrBuildUnavailable, cancelErr: port.ErrBuildUnavailable, executeErr: port.ErrBuildOutcomeUnknown}
+			archives := &fakeArchiveReader{}
+			if scenario == "unknown" {
+				executor.observeErr = port.ErrBuildOutcomeUnknown
+			}
+			repository.reconcile = func(done *NodeExecution) (NodeDecision, error) {
+				switch scenario {
+				case "no capacity":
+					return NodeDecision{}, nil
+				case "new dependent":
+					return NodeDecision{Ready: []devopsbuildv1.Request{requests["GO_TEST"]}}, nil
+				case "joined":
+					return NodeDecision{Conclusion: devopsbuildv1.ConclusionPassed, JoinedAt: time.Now()}, nil
+				}
+				if done != nil {
+					if done.Request != q || done.Observation == nil || done.Observation.State != devopsbuildv1.ExecutionCancelled {
+						t.Fatal("unexpected settlement")
+					}
+					slot.Observation = done.Observation
+				}
+				d, e := Schedule(command, map[string]Reservation{"GO_VET": slot})
+				if d.Conclusion != "" {
+					d.JoinedAt = time.Now()
+				}
+				return d, e
+			}
+			out, e := buildService(t, repository, archives, executor).BuildOnce(context.Background())
+			if scenario == "new dependent" {
+				if !errors.Is(e, ErrExecutionUncertain) || executor.request != requests["GO_TEST"] || archives.openCalls != 1 || executor.executeCalls != 1 || repository.completeCalls != 0 {
+					t.Fatal("missed new reservation on an existing lease", e)
+				}
+				return
+			}
+			if archives.openCalls != 0 || executor.executeCalls != 0 {
+				t.Fatal("resubmitted a reserved node")
+			}
+			if scenario == "unknown" {
+				if !errors.Is(e, ErrExecutionUncertain) || executor.observeCalls != 1 || repository.completeCalls != 0 || slot.Observation != nil {
+					t.Fatal("uncertainty lost the reservation", e)
+				}
+				return
+			}
+			if e != nil || repository.completeCalls != 1 || repository.completion.Receipt != nil {
+				t.Fatal("unexpected graph completion", e)
+			}
+			want := map[string]devopsv1.PipelineRunReason{
+				"cancelled": devopsv1.PipelineRunReasonCancelled, "expired": devopsv1.PipelineRunReasonDeadlineExceeded,
+				"absent": devopsv1.PipelineRunReasonExecutorUnavailable, "no capacity": devopsv1.PipelineRunReasonDeadlineExceeded,
+			}
+			if out.Run.Status.Reason != want[scenario] || (executor.cancelCalls == 1) != (scenario == "cancelled" || scenario == "expired") ||
+				(executor.observeCalls == 1) != (scenario == "absent") || (out.Run.Status.State == devopsv1.PipelineRunReporting) != (scenario == "joined") {
+				t.Fatal("incorrect resolution", out.Run.Status, executor.cancelCalls, executor.observeCalls)
+			}
+		})
+	}
+}
+
 func TestBuildWorkerExecutesClosedCommandAndHandsPassedOrFailedReceiptToReporter(t *testing.T) {
 	for _, conclusion := range []devopsbuildv1.Conclusion{
 		devopsbuildv1.ConclusionPassed,
@@ -653,6 +737,7 @@ func TestBuildServiceRejectsOpenConfiguration(t *testing.T) {
 }
 
 type fakeBuildRepository struct {
+	reconcile              func(*NodeExecution) (NodeDecision, error)
 	mu                     sync.Mutex
 	command                Command
 	claimed                bool
@@ -699,6 +784,13 @@ func (repository *fakeBuildRepository) Renew(
 	}
 	repository.lastExpiry = repository.lastExpiry.Add(LeaseDuration)
 	return repository.lastExpiry, nil
+}
+
+func (repository *fakeBuildRepository) ReconcileNodes(_ context.Context, _ Command, completed *NodeExecution) (NodeDecision, error) {
+	if repository.reconcile != nil {
+		return repository.reconcile(completed)
+	}
+	return NodeDecision{}, ErrInvalidCommand
 }
 
 func (repository *fakeBuildRepository) AppendLogs(
@@ -960,6 +1052,11 @@ func buildService(
 
 func buildCommand(t *testing.T, mode runlifecycle.ClaimMode) Command {
 	t.Helper()
+	return commandForProfile(t, mode, false)
+}
+
+func commandForProfile(t *testing.T, mode runlifecycle.ClaimMode, graph bool) Command {
+	t.Helper()
 	base := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	scope := devopsv1.ResourceScope{TenantID: "tenant-one"}
 	pipelineID := devopsv1.ResourceID("pipeline-one")
@@ -977,6 +1074,15 @@ func buildCommand(t *testing.T, mode runlifecycle.ClaimMode) Command {
 		ReporterPolicy:          devopsv1.ReporterChangeCheckV1,
 		Steps:                   devopsv1.FixedVerificationSteps(),
 		Limits:                  devopsv1.FixedVerificationLimits(),
+	}
+	var roster string
+	if graph {
+		tasks := devopsv1.SourceTaskVersions()
+		revisionSpec.VerificationGraph = &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+			{Task: tasks[0], Needs: []string{tasks[1].ID}}, {Task: tasks[1], Needs: []string{}},
+		}}
+		revisionSpec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+		roster = devopsv1.PoolRunnerPrefix(scope.TenantID) + strings.Repeat("3", 64)
 	}
 	revisionDigest := devopsv1.PipelineRevisionSpecDigest(revisionSpec)
 	revisionID, err := devopsv1.PipelineRevisionID(scope, pipelineID, 1, revisionDigest)
@@ -1047,6 +1153,7 @@ func buildCommand(t *testing.T, mode runlifecycle.ClaimMode) Command {
 		fence = 2
 	}
 	return Command{
+		RunnerSet: roster,
 		Lease: runlifecycle.Lease{
 			TenantID:       scope.TenantID,
 			Run:            run,

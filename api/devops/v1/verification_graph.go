@@ -30,6 +30,25 @@ type VerificationPlan struct {
 	PlanDigest           string             `json:"planDigest"`
 }
 
+// ValidGraphStepResults takes results in catalog order, even when vet is
+// required first. Waves describe dependencies, never observed overlap.
+func ValidGraphStepResults(waves [][]string, conclusion, test, vet string) bool {
+	if conclusion != "PASSED" && conclusion != "FAILED" {
+		return false
+	}
+	switch {
+	case len(waves) == 1 && slices.Equal(waves[0], []string{"GO_TEST", "GO_VET"}):
+		return (test == "PASSED" || test == "FAILED") && (vet == "PASSED" || vet == "FAILED") &&
+			(conclusion == "PASSED") == (test == "PASSED" && vet == "PASSED")
+	case len(waves) == 2 && len(waves[0]) == 1 && len(waves[1]) == 1:
+		first, second := waves[0][0], waves[1][0]
+		return first == "GO_TEST" && second == "GO_VET" && ValidFixedStepResults(conclusion, test, vet) ||
+			first == "GO_VET" && second == "GO_TEST" && ValidFixedStepResults(conclusion, vet, test)
+	default:
+		return false
+	}
+}
+
 func SourceTaskVersions() []TaskVersion {
 	steps := FixedVerificationSteps()
 	items := make([]TaskVersion, len(steps))

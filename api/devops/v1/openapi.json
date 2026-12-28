@@ -553,7 +553,7 @@
         "type": "object"
       },
       "CheckVerification": {
-        "description": "Recorded verification outcomes for this completed command. NOT_RUN requires an explicit receipt. No per-step duration is inferred.",
+        "description": "Settled outcomes in catalog order. Optional waves describe dependency readiness, not measured concurrency. NOT_RUN records an unmet predecessor. No per-step duration is inferred.",
         "enum": [
           {
             "conclusion": "PASSED",
@@ -628,6 +628,228 @@
                 "kind": "GO_VET",
                 "ordinal": 2
               }
+            ]
+          },
+          {
+            "conclusion": "PASSED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST",
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST",
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST",
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST",
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "PASSED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST"
+              ],
+              [
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST"
+              ],
+              [
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "NOT_RUN",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_TEST"
+              ],
+              [
+                "GO_VET"
+              ]
+            ]
+          },
+          {
+            "conclusion": "PASSED",
+            "steps": [
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_VET"
+              ],
+              [
+                "GO_TEST"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "PASSED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_VET"
+              ],
+              [
+                "GO_TEST"
+              ]
+            ]
+          },
+          {
+            "conclusion": "FAILED",
+            "steps": [
+              {
+                "conclusion": "NOT_RUN",
+                "kind": "GO_TEST",
+                "ordinal": 1
+              },
+              {
+                "conclusion": "FAILED",
+                "kind": "GO_VET",
+                "ordinal": 2
+              }
+            ],
+            "waves": [
+              [
+                "GO_VET"
+              ],
+              [
+                "GO_TEST"
+              ]
             ]
           }
         ],
