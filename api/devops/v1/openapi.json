@@ -1840,6 +1840,16 @@
         ],
         "type": "object"
       },
+      "OfficialTask": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SourceTask"
+          },
+          {
+            "$ref": "#/components/schemas/PlanTask"
+          }
+        ]
+      },
       "Pipeline": {
         "additionalProperties": false,
         "properties": {
@@ -2690,6 +2700,168 @@
         ],
         "type": "object"
       },
+      "PlanCheckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "closesAt": {
+            "format": "date-time",
+            "pattern": "^[2-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "opensAt": {
+            "format": "date-time",
+            "pattern": "^[2-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/PlanTaskVersion"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "closesAt",
+          "opensAt",
+          "release",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "PlanCheckResult": {
+        "additionalProperties": false,
+        "description": "The digest covers the active tenant-scoped project policy, exact release and UTC window, all current requirement IDs and immutable revisions ordered by ID, and selected task IDs and versions in order. A failed ID identifies one of those revisions.",
+        "else": {
+          "properties": {
+            "checks": {
+              "items": {
+                "$ref": "#/components/schemas/PlanTaskResult"
+              },
+              "maxItems": 3,
+              "minItems": 1,
+              "type": "array"
+            },
+            "requirements": {
+              "items": {
+                "$ref": "#/components/schemas/PlannedRequirement"
+              },
+              "maxItems": 20,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "inputDigest"
+          ]
+        },
+        "if": {
+          "properties": {
+            "status": {
+              "enum": [
+                "EMPTY",
+                "LIMIT"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PlanTaskResult"
+            },
+            "maxItems": 3,
+            "minItems": 0,
+            "type": "array"
+          },
+          "closesAt": {
+            "format": "date-time",
+            "pattern": "^[2-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "opensAt": {
+            "format": "date-time",
+            "pattern": "^[2-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PlanPolicy"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedRequirement"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED",
+              "EMPTY",
+              "LIMIT"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "checks",
+          "closesAt",
+          "opensAt",
+          "policy",
+          "projectId",
+          "release",
+          "requirements",
+          "scope",
+          "status"
+        ],
+        "then": {
+          "properties": {
+            "checks": {
+              "items": {
+                "$ref": "#/components/schemas/PlanTaskResult"
+              },
+              "maxItems": 0,
+              "minItems": 0,
+              "type": "array"
+            },
+            "inputDigest": false,
+            "requirements": {
+              "items": {
+                "$ref": "#/components/schemas/PlannedRequirement"
+              },
+              "maxItems": 0,
+              "minItems": 0,
+              "type": "array"
+            }
+          }
+        },
+        "type": "object"
+      },
       "PlanLimits": {
         "additionalProperties": false,
         "properties": {
@@ -2795,6 +2967,129 @@
           "projectId",
           "scope",
           "source",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PlanTask": {
+        "additionalProperties": false,
+        "properties": {
+          "execution": {
+            "enum": [
+              "READ_ONLY"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "PLAN_REVIEW",
+              "PLAN_WINDOW",
+              "PLAN_CHANGES"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "enum": [
+              "RELEASE_PLAN"
+            ],
+            "type": "string"
+          },
+          "network": {
+            "enum": [
+              "NONE"
+            ],
+            "type": "string"
+          },
+          "output": {
+            "enum": [
+              "REQUIREMENT_BLOCKERS"
+            ],
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "MATRIX"
+            ],
+            "type": "string"
+          },
+          "requiredActions": {
+            "const": [
+              "devops.project.read",
+              "devops.requirement.read"
+            ]
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "execution",
+          "id",
+          "input",
+          "network",
+          "output",
+          "provider",
+          "requiredActions",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PlanTaskResult": {
+        "additionalProperties": false,
+        "properties": {
+          "failedIds": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementID"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "id": {
+            "enum": [
+              "PLAN_REVIEW",
+              "PLAN_WINDOW",
+              "PLAN_CHANGES"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "failedIds",
+          "id",
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PlanTaskVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "PLAN_REVIEW",
+              "PLAN_WINDOW",
+              "PLAN_CHANGES"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "id",
           "version"
         ],
         "type": "object"
@@ -8098,6 +8393,76 @@
         ],
         "type": "object"
       },
+      "SourceTask": {
+        "additionalProperties": false,
+        "properties": {
+          "execution": {
+            "enum": [
+              "FIXED_PIPELINE"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "GO_TEST",
+              "GO_VET"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "enum": [
+              "SOURCE_SNAPSHOT"
+            ],
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/VerificationLimits"
+          },
+          "network": {
+            "enum": [
+              "NONE"
+            ],
+            "type": "string"
+          },
+          "output": {
+            "enum": [
+              "TEST_RESULT",
+              "VET_RESULT"
+            ],
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "MATRIX"
+            ],
+            "type": "string"
+          },
+          "requiredActions": {
+            "const": [
+              "devops.pipeline.activate"
+            ]
+          },
+          "toolchainDigest": {
+            "const": "sha256:07558d5472e9acb5fc5656b485e963602e925e00111b8ad676a804306e711ba3"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "execution",
+          "id",
+          "input",
+          "limits",
+          "network",
+          "output",
+          "provider",
+          "requiredActions",
+          "toolchainDigest",
+          "version"
+        ],
+        "type": "object"
+      },
       "SubjectKind": {
         "enum": [
           "USER",
@@ -8118,6 +8483,32 @@
         "required": [
           "id",
           "kind"
+        ],
+        "type": "object"
+      },
+      "TaskCatalog": {
+        "additionalProperties": false,
+        "description": "Active official definitions only. Actions are prerequisites, not a grant to execute. Source tasks run only in the fixed verification profile.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OfficialTask"
+            },
+            "maxItems": 5,
+            "minItems": 5,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
         ],
         "type": "object"
       },
@@ -10918,6 +11309,75 @@
         "summary": "Save a draft or publish its frozen release notes and OCI reference without deploying"
       }
     },
+    "/v1/projects/{projectId}/plan-check": {
+      "post": {
+        "description": "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Only selected checks run, in request order. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release.",
+        "operationId": "checkReleasePlan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanCheckResult"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Evaluate selected task versions on a single project requirement snapshot"
+      }
+    },
     "/v1/projects/{projectId}/plan-policy": {
       "get": {
         "operationId": "getPlanPolicy",
@@ -11758,6 +12218,67 @@
           }
         },
         "summary": "Check the MR heads, protected baselines and recorded merges for this requirement"
+      }
+    },
+    "/v1/projects/{projectId}/task-catalog": {
+      "get": {
+        "operationId": "listProjectTasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCatalog"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect official task versions without probing repositories or executors"
       }
     },
     "/v1/repository-bindings": {

@@ -114,6 +114,89 @@ func TestPlanPolicyRevisionsAreScopedAndBounded(t *testing.T) {
 	}
 }
 
+func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
+	opens := time.Date(2027, 2, 14, 12, 0, 0, 0, time.UTC)
+	q := PlanCheckRequest{Release: "spring", OpensAt: opens, ClosesAt: opens.Add(time.Hour), Tasks: PlanTaskVersions()}
+	policy := NewPlanPolicy("tenant", "shop", 1, PlanLimits{MaxRequirements: 2, MaxWindowMinutes: 60})
+	head := func(id string, at time.Time) Requirement {
+		return Requirement{Scope: devops.ResourceScope{TenantID: "tenant"}, Project: "shop", RequirementSummary: RequirementSummary{
+			ID: id, Version: 1, State: "DRAFT", Release: q.Release, PlannedAt: at}, Changes: []RequirementChange{}}
+	}
+	rows := []Requirement{head("cost", opens), head("tax", q.ClosesAt)}
+	rows[1].State = "REVIEWED"
+	rows[1].Changes = []RequirementChange{{Pipeline: "tax", Run: "run", InputDigest: ContentDigest([]byte("tax"))}}
+	check := func(q PlanCheckRequest, p PlanPolicy, rs []Requirement, want string) PlanCheckResult {
+		t.Helper()
+		got, err := q.Check("tenant", "shop", p, rs)
+		if err != nil || got.Status != want || got.Policy != p || got.Checks == nil || got.Requirements == nil {
+			t.Fatalf("check: %s %v want %s", got.Status, err, want)
+		}
+		if want == "LIMIT" || want == "EMPTY" {
+			if len(got.Checks) != 0 || len(got.Requirements) != 0 || got.InputDigest != "" {
+				t.Fatal("partial check")
+			}
+		} else if devops.ValidateDigest("inputDigest", got.InputDigest) != nil || len(got.Checks) != len(q.Tasks) || len(got.Requirements) != len(rs) {
+			t.Fatal("incomplete result")
+		}
+		return got
+	}
+	original := check(q, policy, rows, "BLOCKED")
+	for i, id := range []string{"cost", "tax", "cost"} {
+		task := original.Checks[i]
+		if task.TaskVersion != q.Tasks[i] || task.Status != "BLOCKED" || !slices.Equal(task.FailedIDs, []string{id}) {
+			t.Fatalf("wrong blocker %+v", task)
+		}
+	}
+	if check(q, policy, rows, "BLOCKED").InputDigest != original.InputDigest {
+		t.Fatal("unstable input")
+	}
+	reordered := q
+	reordered.Tasks = []TaskVersion{q.Tasks[1], q.Tasks[0], q.Tasks[2]}
+	if x := check(reordered, policy, rows, "BLOCKED"); x.InputDigest == original.InputDigest || x.Checks[0].ID != "PLAN_WINDOW" {
+		t.Fatal("ignored task order")
+	}
+	other := NewPlanPolicy("tenant", "shop", 2, policy.Limits)
+	if check(q, other, rows, "BLOCKED").InputDigest == original.InputDigest {
+		t.Fatal("ignored policy revision")
+	}
+	rows[1].PlannedAt = q.ClosesAt.Add(-time.Nanosecond)
+	rows[1].Version++
+	subset := q
+	subset.Tasks = []TaskVersion{{"PLAN_WINDOW", 1}}
+	if x := check(subset, policy, rows, "PASSED"); x.Current("tenant", "shop", rows) || x.Checks[0].FailedIDs == nil || len(x.Checks[0].FailedIDs) != 0 {
+		t.Fatal("subset bypassed release gate")
+	}
+	changed := check(q, policy, rows, "BLOCKED")
+	if changed.InputDigest == original.InputDigest || changed.Requirements[1].Version != 2 {
+		t.Fatal("lost revision")
+	}
+	rows[0].Changes = rows[1].Changes
+	rows[0].State = "REVIEWED"
+	rows[0].Version++
+	if x := check(q, policy, rows, "PASSED"); !x.Current("tenant", "shop", rows) || changed.Current("tenant", "shop", rows) {
+		t.Fatal("stale preview")
+	}
+	check(q, policy, nil, "EMPTY")
+	check(q, policy, append(rows, head("v", opens)), "LIMIT")
+	longer := q
+	longer.ClosesAt = longer.ClosesAt.Add(time.Second)
+	check(longer, policy, nil, "LIMIT")
+	for _, bad := range [][]Requirement{{rows[1], rows[0]}, {rows[0], rows[0]}, {{Project: "other"}}} {
+		if _, err := q.Check("tenant", "shop", policy, bad); !errors.Is(err, ErrPublicationDenied) {
+			t.Fatal("untrusted scope or order")
+		}
+	}
+	if _, err := q.Check("other", "shop", policy, rows); !errors.Is(err, ErrPublicationDenied) {
+		t.Fatal("cross-tenant policy")
+	}
+	for _, bad := range [][]TaskVersion{nil, {{"PLAN_REVIEW", 2}}, {{"GO_TEST", 1}}, {{"PLAN_WINDOW", 1}, {"PLAN_WINDOW", 1}}} {
+		subset.Tasks = bad
+		if _, err := subset.Check("tenant", "shop", policy, rows); !errors.Is(err, ErrInvalidPlanCheck) {
+			t.Fatal("unregistered selection")
+		}
+	}
+}
+
 func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 	opens := time.Date(2027, 1, 1, 13, 0, 0, 0, time.UTC)
 	closes := opens.Add(time.Hour)

@@ -16,6 +16,7 @@ matrix_go_library(
         "sbom.go",
         "software_release.go",
         "source_ingress.go",
+        "task_catalog.go",
         "webhook_relay.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp",

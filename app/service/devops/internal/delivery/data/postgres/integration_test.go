@@ -1166,6 +1166,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		checkHeads(project, "march", 21, "rate-00")
 		checkHeads(foreign, "march", 0, "")
+		preview := domain.PlanCheckRequest{Release: "march", OpensAt: save(0).PlannedAt, ClosesAt: save(0).PlannedAt.Add(time.Hour), Tasks: domain.PlanTaskVersions()}
+		if got, err := ledger.CheckPlan(ctx, projectID, project, preview, permit(project)); err != nil || got.Status != "LIMIT" || len(got.Checks) != 0 || len(got.Requirements) != 0 {
+			t.Fatal("checked a truncated release", err)
+		}
+		if got, err := ledger.CheckPlan(ctx, projectID, foreign, preview, permit(foreign)); err != nil || got.Status != "EMPTY" {
+			t.Fatal("cross-tenant plan", err)
+		}
 		next, e := find(project, filter)
 		if e != nil || len(next.Items) != 2 || next.Next != "" || next.Items[0].ID != "rate-20" {
 			t.Fatal("unstable page", e)
@@ -1181,6 +1188,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		other.Title = "Other"
 		if v, e := recordRequirement(foreign, id, "init", other); e != nil || v.Title != "Other" {
 			t.Fatal("foreign isolated key", e)
+		}
+		if got, err := ledger.CheckPlan(ctx, projectID, foreign, preview, permit(foreign)); err != nil || got.Status != "BLOCKED" || got.Policy.Version != 0 || len(got.Requirements) != 1 || got.Requirements[0].ID != id || len(got.Checks) != 3 || got.Checks[1].Status != "PASSED" {
+			t.Fatal("tenant-specific checks on the same project and release", err)
+		}
+		if _, err := ledger.CheckPlan(ctx, projectID, foreign, preview, permit(project)); !errors.Is(err, port.ErrAuthorizationUnavailable) {
+			t.Fatal("combined decisions from different tenants", err)
 		}
 		if _, e := recordRequirement(project, id, "init", other); !errors.Is(e, mainline.ErrStale) {
 			t.Fatal("reused key for other command", e)
@@ -1244,6 +1257,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		linked.Changes = []domain.RequirementChange{{Pipeline: pipelineID, Run: r, InputDigest: digest}}
 		if v, e := recordRequirement(project, id, "revise", linked); e != nil || v.State != "DRAFT" {
 			t.Fatal("revised input retained old approval", e)
+		}
+		preview.Release = linked.Release
+		preview.OpensAt, preview.ClosesAt = preview.OpensAt.Add(-time.Hour), preview.OpensAt
+		if got, err := ledger.CheckPlan(ctx, projectID, project, preview, permit(project)); err != nil || got.Status != "BLOCKED" || len(got.Requirements) != 1 || got.Requirements[0].Version != 5 || len(got.Checks) != 3 || got.Checks[0].Status != "BLOCKED" || got.Checks[1].Status != "PASSED" || got.Checks[2].Status != "PASSED" {
+			t.Fatal("lost current draft or nanosecond precision", err)
 		}
 		if got, e := ledger.Integration(ctx, projectID, id, 5, project, permit(project)); e != nil || got.Status != "BLOCKED" || len(got.Items) != 1 || got.Items[0].Run != r {
 			t.Fatal("integration must assess the selected run only", got, e)

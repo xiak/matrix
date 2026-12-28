@@ -157,14 +157,16 @@ type PlannedRequirement struct {
 
 const MaximumPlannedRequirements = 20
 
+func validPlanTime(t time.Time) bool {
+	return t.Location() == time.UTC && t.Nanosecond() == 0 && t.Year() >= 2000 && t.Year() <= 9999
+}
+
 func (p ReleasePlan) valid() bool {
 	if !ValidRequirementRelease(p.Release) || !PlatformPlanLimits().Allows(len(p.Requirements), p.OpensAt, p.ClosesAt) {
 		return false
 	}
-	for _, t := range []time.Time{p.OpensAt, p.ClosesAt} {
-		if t.Location() != time.UTC || t.Nanosecond() != 0 || t.Year() < 2000 || t.Year() > 9999 {
-			return false
-		}
+	if !validPlanTime(p.OpensAt) || !validPlanTime(p.ClosesAt) {
+		return false
 	}
 	var last string
 	for _, r := range p.Requirements {
@@ -181,9 +183,9 @@ func (p ReleasePlan) Current(tenant devops.TenantID, project devops.ResourceID, 
 		return false
 	}
 	for i, r := range heads {
-		if r.Scope.TenantID != tenant || r.Project != project || r.Release != p.Release || r.State != "REVIEWED" ||
+		if r.Scope.TenantID != tenant || r.Project != project || r.Release != p.Release || !p.meets(planReview, r) ||
 			r.ID != p.Requirements[i].ID || r.Version != p.Requirements[i].Version ||
-			r.PlannedAt.Before(p.OpensAt) || !r.PlannedAt.Before(p.ClosesAt) || len(r.Changes) == 0 {
+			!p.meets(planWindow, r) || !p.meets(planChanges, r) {
 			return false
 		}
 	}

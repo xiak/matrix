@@ -1539,6 +1539,124 @@ func (p *planPolicies) SavePlanPolicy(_ context.Context, rec mainline.PlanPolicy
 	p.head = rec.Revision
 	return nil
 }
+func (p *planPolicies) ReleaseRequirements(_ context.Context, project devopsv1.ResourceID, release string) ([]domain.Requirement, error) {
+	return []domain.Requirement{{Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: project, Design: "private draft", Owner: "private author", RequirementSummary: domain.RequirementSummary{ID: "quote", Version: 4, Release: release, State: "DRAFT", PlannedAt: time.Date(2027, 1, 10, 1, 0, 0, 0, time.UTC)}}}, nil
+}
+
+func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
+	viewer := &permissionViewer{}
+	workflow := newFakeWorkflow(t)
+	store := &planPolicies{}
+	h, err := NewHandler(viewer, workflow, Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: store, SalesClosed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(path, body string, want int, key ...string) []byte {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req := httptest.NewRequest(method, "/v1/projects/project-one/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if len(key) != 0 {
+			req.Header.Set("Idempotency-Key", key[0])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		text := w.Body.String()
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(text, "private") ||
+			want != 200 && (strings.Contains(text, "quote") || strings.Contains(text, "PLAN_") || strings.Contains(text, "inputDigest")) {
+			t.Fatalf("got %d, want %d: %s", w.Code, want, text)
+		}
+		return w.Body.Bytes()
+	}
+	const body = `{"release":"r1","opensAt":"2027-01-10T01:00:00Z","closesAt":"2027-01-10T02:00:00Z","tasks":[{"id":"PLAN_WINDOW","version":1},{"id":"PLAN_CHANGES","version":1}]}`
+	const path = "plan-check"
+	request("task-catalog?source=all", "", 400)
+	request("task-catalog", body, 405)
+	request(path, "", 405)
+	request(path, body, 400, "command")
+	request(path+"?project=elsewhere", body, 400)
+	for _, bad := range []string{
+		body[:len(body)-1] + `,"tenantId":"other"}`, strings.Replace(body, "PLAN_CHANGES", "PLAN_WINDOW", 1), strings.Replace(body, "PLAN_WINDOW", "GO_TEST", 1),
+		strings.Replace(body, `"version":1`, `"version":2`, 1), strings.Replace(body, `"version":1`, `"version":1,"version":1`, 1),
+		strings.Replace(body, "02:00", "01:00", 1), strings.Replace(body, "Z", "+00:00", 1), strings.Replace(body, "Z", ".0Z", 1),
+		strings.Replace(body, `"version":1`, `"version":1,"script":"echo"`, 1),
+	} {
+		request(path, bad, 400)
+	}
+	if viewer.calls != 0 || workflow.getProjectCalls != 0 {
+		t.Fatal("malformed check reached a dependency")
+	}
+	allowed := false
+	viewer.check = func(q port.AuthorizationRequest, a *port.Authorization) error {
+		if q.List || q.Resource.ID != "project-one" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+			t.Fatal("unscoped read")
+		}
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead:
+			return nil
+		case iamv1.ActionDevOpsRequirementRead:
+			if !allowed {
+				return port.ErrActionDenied
+			}
+			a.DecisionID = "allow-requirement"
+			return nil
+		default:
+			t.Fatal("unexpected dependency", q.Action)
+			return port.ErrActionDenied
+		}
+	}
+	var catalog mainline.TaskCatalog
+	raw := request("task-catalog", "", 200)
+	if err := json.Unmarshal(raw, &catalog); err != nil || catalog.Project != "project-one" || catalog.Scope.TenantID != "tenant-authorized" || len(catalog.Items) != 5 || viewer.calls != 1 || workflow.getProjectCalls != 1 {
+		t.Fatal("catalog", err)
+	}
+	for i, item := range catalog.Items {
+		if item.Version != 1 || item.Network != "NONE" || item.Provider != "MATRIX" {
+			t.Fatal("unexpected task definition")
+		}
+		if i < 2 {
+			if item.ID != string(devopsv1.FixedVerificationSteps()[i].Kind) || item.Output != []string{"TEST_RESULT", "VET_RESULT"}[i] || item.Execution != "FIXED_PIPELINE" || item.Input != "SOURCE_SNAPSHOT" ||
+				item.ToolchainDigest != devopsv1.Go126OfflineToolchainImageDigest || item.Limits == nil || *item.Limits != devopsv1.FixedVerificationLimits() || !slices.Equal(item.RequiredActions, []iamv1.Action{iamv1.ActionDevOpsPipelineActivate}) {
+				t.Fatal("source task", item)
+			}
+		} else if item.TaskVersion != domain.PlanTaskVersions()[i-2] || item.Execution != "READ_ONLY" || item.Output != "REQUIREMENT_BLOCKERS" || item.Input != "RELEASE_PLAN" || item.ToolchainDigest != "" || item.Limits != nil ||
+			!slices.Equal(item.RequiredActions, []iamv1.Action{iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsRequirementRead}) {
+			t.Fatal("plan task", item)
+		}
+	}
+	request(path, body, 403)
+	allowed = true
+	var report domain.PlanCheckResult
+	if err := json.Unmarshal(request(path, body, 200), &report); err != nil || report.Project != catalog.Project || report.Scope != catalog.Scope || report.Status != "BLOCKED" || len(report.Checks) != 2 || report.Checks[0].Status != "PASSED" || !slices.Equal(report.Checks[1].FailedIDs, []string{"quote"}) || store.head.Version != 0 {
+		t.Fatal("check", err)
+	}
+	viewer.check = func(q port.AuthorizationRequest, a *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsRequirementRead {
+			a.Subject.ID = "another-reader"
+		}
+		return nil
+	}
+	request(path, body, 503)
+	workflow.project.Metadata.Scope.TenantID = "another-tenant"
+	request("task-catalog", "", 403)
+	workflow.err = pipelineconfiguration.ErrNotFound
+	request("task-catalog", "", 404)
+	viewer.err = port.ErrPermissionDenied
+	request("task-catalog", "", 403)
+	request(path, body, 403)
+	viewer.err = port.ErrUnauthenticated
+	request(path, body, 401)
+}
+
 func TestProjectPlanPolicySeparatesReadAndActivation(t *testing.T) {
 	viewer := &permissionViewer{}
 	store := &planPolicies{}
