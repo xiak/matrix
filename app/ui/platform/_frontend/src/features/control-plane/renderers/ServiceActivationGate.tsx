@@ -43,16 +43,21 @@ export function ServiceActivationGate({ account, service, access, state, consent
   const busy = status === "checking" || status === "enabling" || Boolean(unknownState?.checking);
   if (serviceWorkspaceMayLoad(state, access, { accountId: account.id, serviceKey: service.key })) return <>{children}</>;
 
-  return <Card aria-labelledby={titleId} className={styles.card}>
+  return <Card variant="plain" aria-labelledby={titleId} className={styles.card}>
     <Card.Header className={styles.header}>
+      <Typography.Eyebrow>{t("eyebrow")}</Typography.Eyebrow>
       <div className={styles.identity}>
         <span className={styles.icon}>{service.icon}</span>
-        <div><Typography.Eyebrow>{t("eyebrow")}</Typography.Eyebrow><Typography.Title as="h2" id={titleId} level={2}>{service.name}</Typography.Title></div>
+        <div>
+          <div className={styles.serviceTitle}>
+            <Typography.Title as="h2" id={titleId} level={2}>{service.name}</Typography.Title>
+            <Badge status={validEnabled ? "success" : status === "failed" ? "danger" : status === "outcome-unknown" ? "warning" : busy ? "info" : "neutral"}>{t(`states.${status}`)}</Badge>
+          </div>
+          <p className={styles.description}>{service.description}</p>
+        </div>
       </div>
-      <Badge status={validEnabled ? "success" : status === "failed" ? "danger" : status === "outcome-unknown" ? "warning" : busy ? "info" : "neutral"}>{t(`states.${status}`)}</Badge>
     </Card.Header>
     <Card.Body className={styles.body}>
-      <p className={styles.description}>{service.description}</p>
       <div className={styles.scope}><Building2 aria-hidden="true" /><div><small>{t("account")}</small><strong>{account.name ?? account.id}</strong>{account.name ? <span>{account.id}</span> : null}</div></div>
       <dl className={styles.facts}>
         <div><PackageCheck aria-hidden="true" /><dt>{t("scopeTitle")}</dt><dd>{t("scopeHint")}</dd></div>

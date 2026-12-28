@@ -780,6 +780,38 @@ func systemPolicyVersion(id iamv1.PolicyID, profiles []iamv1.AuthorizationProfil
 	case iamv1.SystemPolicyInstallationVerifier:
 		scope = iamv1.AuthorityScopeInstallationProbe
 		actions = []iamv1.Action{iamv1.ActionInstallationVerify}
+	case iamv1.SystemPolicyDevOpsRouteBuildClaim:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteBuildClaim}
+	case iamv1.SystemPolicyDevOpsRouteBuildReceipt:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteBuildReceipt}
+	case iamv1.SystemPolicyPaaSDeploymentDeliveryRelease:
+		actions = []iamv1.Action{iamv1.ActionPaaSDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseRevision}
+	case iamv1.SystemPolicyPaaSDeploymentDeliveryRollback:
+		actions = []iamv1.Action{iamv1.ActionPaaSDeliveryRollback}
+	case iamv1.SystemPolicyPaaSDeploymentDeliveryObserver:
+		actions = []iamv1.Action{iamv1.ActionPaaSDeliveryObserve}
+	case iamv1.SystemPolicyDevOpsRoutePublicationRead:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRoutePublicationRead}
+	case iamv1.SystemPolicyDevOpsRouteHostingRelease:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHostingRelease}
+	case iamv1.SystemPolicyDevOpsRouteHostingRollback:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHostingRollback}
+	case iamv1.SystemPolicyDevOpsRouteHostingObserver:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHostingObserve}
+	case iamv1.SystemPolicyDevOpsRoutePublicationWrite:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRoutePublicationWrite}
+	case iamv1.SystemPolicyDevOpsRouteHeartbeat:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteHeartbeat}
+	case iamv1.SystemPolicyDevOpsRouteObserver:
+		actions = []iamv1.Action{iamv1.ActionDevOpsRouteDiscover}
+	case iamv1.SystemPolicyDevOpsPoolClaim:
+		actions = []iamv1.Action{iamv1.ActionDevOpsExecutorPoolClaim}
+	case iamv1.SystemPolicyDevOpsPoolReceipt:
+		actions = []iamv1.Action{iamv1.ActionDevOpsExecutorPoolReceipt}
+	case iamv1.SystemPolicyDevOpsPoolHeartbeat:
+		actions = []iamv1.Action{iamv1.ActionDevOpsExecutorPoolHeartbeat}
+	case iamv1.SystemPolicyDevOpsPoolObserver:
+		actions = []iamv1.Action{iamv1.ActionDevOpsExecutorPoolDiscover}
 	case iamv1.SystemPolicyManagedServiceInstallationReader:
 		actions = []iamv1.Action{iamv1.ActionManagedServiceInstallationRead}
 	case iamv1.SystemPolicyServiceRoleAdministrator:

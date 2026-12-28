@@ -1,16 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import {
   Building2, CheckCircle2, ChevronDown, ChevronRight, FolderPlus, PanelRight, Redo2, RefreshCw,
   Trash2, Undo2, UserPlus, Users, X
 } from "lucide-react";
-import { ActionMenu, Alert, Button, Checkbox, ContentPage, Dialog, FormField, Input, NativeSelect, SearchInput, Table, useLeaveConfirmation } from "@ui/xiak";
+import { ActionMenu, Alert, Button, Checkbox, ContentPage, Dialog, Drawer, FormField, Input, NativeSelect, SearchInput, Table, useTableHistory, useLeaveConfirmation, Skeleton, LoadingNotice, Card } from "@ui/xiak";
 import type { AccountAccessView } from "@/features/auth/domain/accounts";
 import { useAccessDraft } from "@/features/auth/renderers/useAccessDraft";
 import { useConsoleRead } from "@/features/control-plane/application/useConsoleAccess";
-import { loopOverlayFocus, type RenderConsolePage } from "@/features/control-plane/renderers/ConsoleFrame";
 import { ConsoleLink as Link, useConsoleNavigation } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useEnterpriseCommand } from "../application/useEnterpriseCommand";
 import { departmentTree, inverseChange, subtree, validId, validName, type DirectoryChange, type Member, type Organization } from "../domain/enterprise";
@@ -23,7 +22,7 @@ import { OrganizationChart } from "./OrganizationChart";
 import shared from "./Enterprise.module.css";
 import styles from "./Organization.module.css";
 
-type Props = { frame: RenderConsolePage; accountId: string; actorId: string; views: Set<AccountAccessView> };
+type Props = { accountId: string; actorId: string; views: Set<AccountAccessView>; onUnavailableChange(unavailable: boolean): void };
 type Tree = ReturnType<typeof departmentTree>;
 type Command = ReturnType<typeof useEnterpriseCommand>;
 type History = "undo" | "redo";
@@ -128,14 +127,23 @@ function Avatar({ member }: { member: Member }) {
   </span>;
 }
 
-function Directory({ initial, refresh, views, frame, filters, update }: Pick<Props, "views" | "frame"> & {
-  initial: Organization; refresh(): void; filters: Filters; update(next: Filters): void;
+const memberSlot = Symbol("organization members");
+function useMemberVisit(accountId: string, actorId: string, canGroups: boolean) {
+  return useTableHistory<{ filters: Filters; compact: boolean; onlyTable: boolean; outline: boolean }, {
+    members: Member[]; departments: Map<string, string>;
+  }>(memberSlot, true, JSON.stringify([accountId, actorId, canGroups]));
+}
+
+function Directory({ accountId, initial, reading, refresh, views, filters, update, history }: Pick<Props, "accountId" | "views"> & {
+  history: ReturnType<typeof useMemberVisit>;
+  initial?: Organization; reading: boolean; refresh(reconcile: boolean): void; filters: Filters; update(next: Filters): void;
 }) {
   const t = useTranslations("Enterprise");
   const scope = useTranslations("ConsoleScope");
   const { navigate } = useConsoleNavigation();
   const leave = useLeaveConfirmation();
-  const [value, setValue] = useState(initial);
+  const [edited, setEdited] = useState<{ source: Organization; result: Organization }>();
+  const value = initial && edited?.source === initial ? edited.result : initial;
   const [edit, setEdit] = useState<Edit>();
   const [groupMember, setGroupMember] = useState<Member>();
   const [notice, setNotice] = useState("");
@@ -149,19 +157,20 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
   const [drawer, setDrawer] = useState(false);
   const [mobile, setMobile] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [outline, setOutline] = useState(false);
-  const [onlyTable, setOnlyTable] = useState(false);
-  const [compact, setCompact] = useState(false);
+  const [outline, setOutline] = useState(history.position?.outline ?? false);
+  const [onlyTable, setOnlyTable] = useState(history.position?.onlyTable ?? false);
+  const [compact, setCompact] = useState(history.position?.compact ?? false);
   const [counts, setCounts] = useState(true);
   const [hidden, setHidden] = useState<Set<Column>>();
-  const inspector = useRef<HTMLFormElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const table = useRef<HTMLDivElement>(null);
   const parentField = useRef<HTMLSelectElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const command = useEnterpriseCommand();
-  const locked = command.busy || command.blocked;
-  const { enterprise, members, departments } = value;
+  const locked = reading || !value || command.busy || command.blocked;
+  const enterprise = value?.enterprise;
+  const members = useMemo(() => value?.members ?? [], [value]);
+  const departments = useMemo(() => value?.departments ?? [], [value]);
   const canGroups = views.has("groups");
   const tree = useMemo(() => departmentTree(departments), [departments]);
   const names = useMemo(() => new Map(departments.map(item => [item.id, item.displayName])), [departments]);
@@ -169,7 +178,7 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
   const selected = filters.selected === null ? null : active?.id;
   const ids = selected ? subtree(tree, selected) : null;
   const nonempty = !!ids && (ids.size > 1 || members.some(member => member.departmentId === selected));
-  const groups = useOrganizationGroups(value.accountId, canGroups, filters.group);
+  const groups = useOrganizationGroups(accountId, canGroups && !!value, filters.group);
   function matches(member: Member, filter: Filters) {
     if (filter.direct || selected === null) {
       if (member.departmentId !== (selected ?? null)) return false;
@@ -181,9 +190,9 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
   }
   const rows = members.filter(member => matches(member, filters));
   const user = rows.find(member => member.userId === person);
-  const canEditGroups = (member: Member) => canGroups && member.userId !== enterprise.administratorId;
+  const canEditGroups = (member: Member) => canGroups && !!enterprise && member.userId !== enterprise.administratorId;
   const key = user ? "user:" + user.userId : active ? "dept:" + active.id : "";
-  const original = { name: user?.displayName ?? active?.displayName ?? enterprise.displayName,
+  const original = { name: user?.displayName ?? active?.displayName ?? enterprise?.displayName ?? "",
     parent: (user ? user.departmentId : active?.parentId) ?? "" };
   const draft = drafts.get(key) ?? original;
   const dirty = drafts.has(key);
@@ -208,14 +217,24 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
     return () => { small.removeEventListener("change", adapt); narrow.removeEventListener("change", adaptTable); };
   }, []);
   useEffect(() => {
-    if (panel && drawer) inspector.current?.querySelector<HTMLButtonElement>("button")?.focus();
-  }, [panel, drawer]);
-  useEffect(() => {
     if (table.current) table.current.scrollTop = 0;
   }, [filters]);
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [key]);
+  function reload() {
+    if (reading || command.busy) return;
+    // Refresh follows leave confirmation. Never reuse drafts or undo commands
+    // against another directory revision. Keep only the current view controls.
+    command.clear();
+    setDrafts(new Map()); setPast([]); setFuture([]);
+    // Keep the last confirmed edit visible until the refreshed directory
+    // replaces its source. Reconciliation must discard the entire boundary.
+    if (!command.blocked && canGroups) groups.reload();
+    setGroupMember(undefined); setEdit(undefined); setPerson(""); setTenants(false);
+    dismiss();
+    refresh(command.blocked);
+  }
   function filter(patch: Partial<Filters>) {
     const next = { ...filters, ...patch };
     update(next);
@@ -242,22 +261,22 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
     setPerson(member.userId); setPanel(true);
     if (assign) requestAnimationFrame(() => parentField.current?.focus());
   }
-  function closePanel() { setPanel(false); toggle.current?.focus(); }
+  function closePanel() { setPanel(false); if (!drawer) toggle.current?.focus(); }
   function toggleTable() {
     if (onlyTable) setOnlyTable(false);
     else setExpanded(!expanded);
   }
   function open(next: Edit) { command.clear(); setNotice(""); setEdit(next); }
   function reviewGroups(member: Member) {
-    if (!canEditGroups(member)) return;
+    if (locked || !canEditGroups(member)) return;
     setNotice(""); setGroupMember(member);
   }
   async function apply(change: DirectoryChange, mode?: History) {
-    if (locked) return;
+    if (locked || !value || !initial) return;
     const inverse = inverseChange(value, change);
     const result = await command.submit((credential, requestId) => changeOrganization(credential, value, change, requestId));
     if (!result) return;
-    setValue(result); setEdit(undefined);
+    setEdited({ source: initial, result }); setEdit(undefined);
     setPast(mode === "undo" ? past.slice(0, -1) : [...past.slice(-49), inverse]);
     setFuture(mode === "undo" ? [...future, inverse] : mode === "redo" ? future.slice(0, -1) : []);
     const next = { ...defaults, direct: filters.direct };
@@ -288,7 +307,7 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
     return groups.byUser?.get(id)?.map(item => item.name).join("、") || (groups.partial ? "—" : t("noGroup"));
   }
   const actions = <div className={styles.actions}>
-    {!drawer && <><Button size="small" variant="ghost" iconOnly title={t("tenants")} aria-label={t("tenants")} onClick={() => setTenants(true)}><Building2 /></Button>
+    {!drawer && <><Button size="small" variant="ghost" iconOnly disabled={!value} title={t("tenants")} aria-label={t("tenants")} onClick={() => setTenants(true)}><Building2 /></Button>
     {canGroups && <Button size="small" variant="ghost" iconOnly asChild>
       <Link href="/console/access/groups/" aria-label={t("groups")} title={t("groups")}><Users /></Link>
     </Button>}
@@ -300,7 +319,7 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
       ...(["chart", "outline", "sheet"] as const).map(id => ({ id, label: t(id), onSelect: () => {
         setOnlyTable(id === "sheet"); setOutline(id === "outline"); setExpanded(false); setPanel(false);
       }})),
-      { id: "tenants", label: t("tenants"), separatorBefore: true, onSelect: () => setTenants(true) },
+      { id: "tenants", label: t("tenants"), disabled: !value, separatorBefore: true, onSelect: () => setTenants(true) },
       ...(canGroups ? [{ id: "groups", label: t("groups"), onSelect: () => navigate("/console/access/groups/") }] : []),
       ...([["undo", past], ["redo", future]] as const).map(([mode, stack]) => ({ id: mode, label: t(mode),
         disabled: locked || !stack.length || !!drafts.size, onSelect: () => open({ mode, change: stack[stack.length - 1]! }) }))
@@ -314,17 +333,34 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
     </Button>}
   </div>;
   const filtered = filters.query || filters.group || filters.department;
+  // A member summary is for painting only. No group memberships, grants or
+  // versions from a previous visit enter the editor or its undo stack.
+  const saved = !value && reading && filters === history.position?.filters && !filters.group ? history.display : undefined;
+  const tableRows = saved?.members ?? rows;
+  const waitingForRows = !saved && (!value || (!!filters.group && groups.loading));
+  const displayMembers = useEffectEvent(() => ({
+    members: rows.map(({ userId, displayName, loginName, departmentId, status }) =>
+      ({ userId, displayName, loginName, departmentId, status })),
+    departments: names
+  }));
+  useLayoutEffect(() => {
+    if (groups.error || command.blocked) history.forget();
+    else if (value && !locked && !waitingForRows) {
+      history.remember({ filters, compact, onlyTable, outline }, filters.group ? undefined : displayMembers());
+    }
+  }, [command.blocked, compact, filters, groups.error, history, locked, onlyTable, outline, value, waitingForRows]);
   const tableContent = <>
     <div className={styles.bar}>
       <button type="button" className={styles.barToggle} onClick={toggleTable} aria-expanded={!expanded} aria-label={t("members")}>
-        {expanded ? <ChevronRight /> : <ChevronDown />}<strong>{t("member")}</strong><small aria-live="polite">{rows.length}</small>
+        {expanded ? <ChevronRight /> : <ChevronDown />}<strong>{t("member")}</strong><small aria-live="polite">{waitingForRows ? <Skeleton shape="number" /> : tableRows.length}</small>
       </button>
       <span className={styles.rule} />
       <h2 title={name}>{name}</h2>
-      <Button variant="ghost" size="small" aria-label={t("reload")} title={t("reload")} disabled={command.busy} onClick={() => leave(refresh)}><RefreshCw /><span>{t("refresh")}</span></Button>
+      <Button variant="ghost" size="small" aria-label={t("reload")} title={t("reload")} loading={reading && !!value && "rotate"}
+        disabled={reading || !value || command.busy} onClick={() => leave(reload)}><RefreshCw /><span>{t("refresh")}</span></Button>
     </div>
     <div className={styles.filters} hidden={expanded}>
-      <SearchInput aria-label={t("findMember")} placeholder={t("findMember")} value={filters.query}
+      <SearchInput aria-label={t("findMember")} title={t("findMember")} placeholder={t(mobile ? "searchMember" : "findMember")} value={filters.query}
         onChange={e => filter({ query: e.target.value })} clearAction={filters.query ? { label: t("clear"), onClear: () => filter({ query: "" }) } : undefined} />
       <span className={styles.rule} />
       <label><span>{t("sectionDept")}</span>
@@ -353,46 +389,46 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
     <div className={styles.tableArea} hidden={expanded}>
       {groups.error && <p role="status">{t("groupError")} <Button size="small" variant="ghost" onClick={groups.reload}>{t("reload")}</Button></p>}
       {groups.partial && !filters.group && <p>{t("partialGroups")}</p>}
-      {rows.length ? <Table aria-label={t("members")} viewportRef={table} className={styles.table} data-compact={compact}>
-        <thead><tr><th>{t("person")}</th>{visible.map(key => <th key={key}>{t(key)}</th>)}</tr></thead>
-        <tbody>{rows.map(member => {
-          const department = member.departmentId ? names.get(member.departmentId) : t("unassigned");
-          const group = canGroups ? groupText(member.userId) : "";
-          return <tr key={member.userId} aria-selected={user === member} onClick={() => pick(member)}>
-            <td><button type="button" className={styles.person} title={member.displayName} onClick={e => { e.stopPropagation(); pick(member); }}>
-              <Avatar member={member} /><span>{member.displayName}</span>
-            </button></td>
-            {!columnHidden("login") && <td title={member.loginName}>{member.loginName}</td>}
-            {!columnHidden("department") && <td>
-              <button type="button" title={t("assign")} aria-label={t("assign")} onClick={e => { e.stopPropagation(); pick(member, true); }}>{department}</button>
-            </td>}
-            {canGroups && !columnHidden("group") && <td title={group}>{canEditGroups(member) ?
-              <button type="button" aria-label={t("groupAction")} title={t("groupAction") + " · " + group}
-                onClick={e => { e.stopPropagation(); reviewGroups(member); }}>{group}</button> : group}</td>}
-            {!columnHidden("status") && <td><span className={styles.status} data-active={member.status === "ACTIVE"}>{t(member.status)}</span></td>}
-          </tr>;
-        })}</tbody>
-      </Table> : <div className={styles.blank} role="status">
+      <Table compact={["main", ...visible.map(key => key === "status" ? "status" as const : key === "department" ? "summary" as const : "detail" as const)]} empty={!waitingForRows && !tableRows.length && <div className={styles.blank}>
         <span>{t(filters.group && groups.loading ? "loading" : filtered ? "noMatch" : "noMembers")}</span>
         {filtered ? <Button variant="ghost" size="small" onClick={() => filter({ query: "", department: "", group: "" })}>{t("filterReset")}</Button> :
           <><span>{active && t("chooseMember")}</span><Button variant="ghost" size="small" onClick={() => select()}>{t("all")}</Button></>}
       </div>}
+        aria-busy={waitingForRows || !!saved || undefined} aria-label={t("members")} viewportRef={table} className={styles.table} data-compact={compact}>
+        <Table.Head labels={[t("person"), ...visible.map(key => t(key))]} />
+        <tbody inert={!!saved || undefined}>{waitingForRows ? <Table.LoadingRows rows={3} columns={["avatar", ...visible.map(column => column === "status" ? "status" as const : "text" as const)]} /> : tableRows.map(member => {
+          const department = member.departmentId ? (saved?.departments ?? names).get(member.departmentId) : t("unassigned");
+          const group = canGroups ? groupText(member.userId) : "";
+          return <Table.Row key={member.userId} aria-selected={user === member} onClick={() => pick(member)}>
+            <td><button type="button" className={styles.person} title={member.displayName} onClick={e => { e.stopPropagation(); pick(member); }}>
+              <Avatar member={member} /><span>{member.displayName}</span>
+            </button></td>
+            {!columnHidden("login") && <td data-label={t("login")} title={member.loginName}>{member.loginName}</td>}
+            {!columnHidden("department") && <td>
+              <button type="button" title={t("assign")} aria-label={t("assign")} onClick={e => { e.stopPropagation(); pick(member, true); }}>{department}</button>
+            </td>}
+            {canGroups && !columnHidden("group") && <td data-label={t("group")} title={group}>{saved || groups.loading ? <Skeleton /> : canEditGroups(member) ?
+              <button disabled={locked} type="button" aria-label={t("groupAction")} title={t("groupAction") + " · " + group}
+                onClick={e => { e.stopPropagation(); reviewGroups(member); }}>{group}</button> : group}</td>}
+            {!columnHidden("status") && <td><span className={styles.status} data-active={member.status === "ACTIVE"}>{t(member.status)}</span></td>}
+          </Table.Row>;
+        })}</tbody>
+      </Table>
     </div>
   </>;
 
-  const properties = <form ref={inspector} id="organization-properties" aria-label={t("panel")} className={styles.properties}
-    role={drawer ? "dialog" : "region"} aria-modal={drawer || undefined} hidden={!panel}
+  const properties = <form id="organization-properties" aria-label={t("panel")} className={styles.properties}
+    role={drawer ? undefined : "region"} hidden={!panel}
     onKeyDown={event => {
-      if (drawer) loopOverlayFocus(event, inspector.current);
-      if (event.key === "Escape" && !edit && !groupMember) { event.stopPropagation(); closePanel(); }
+      if (!drawer && event.key === "Escape" && !event.nativeEvent.isComposing && !edit && !groupMember) { event.stopPropagation(); closePanel(); }
     }} onSubmit={event => { event.preventDefault(); save(); }}>
     {drawer && <div className={styles.drawer}><strong>{original.name}</strong>
       <Button iconOnly size="small" variant="ghost" aria-label={t("close")} onClick={closePanel}><X /></Button></div>}
     <div className={styles.scroll} ref={scroll}>
       <Section title={t(user ? "userInfo" : active ? "deptInfo" : "orgInfo")} key={key}>
-        {user ? <>
+        {!enterprise ? <Card.Loading /> : user ? <>
           <div className={styles.summary}><Avatar member={user} />
-            <div><strong>{user.displayName}</strong><small title={user.loginName + "@" + value.accountId}>{user.loginName}@{value.accountId}</small></div>
+            <div><strong>{user.displayName}</strong><small title={user.loginName + "@" + accountId}>{user.loginName}@{accountId}</small></div>
             <Button variant="ghost" size="small" onClick={() => setPerson("")}>{t("backDept")}</Button>
           </div>
           {views.has("users") && <Link className={shared.link} href={"/console/access/users/?id=" + encodeURIComponent(user.userId)}>{t("viewUser")}</Link>}
@@ -411,13 +447,13 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
           <span className={styles.select}>
             <NativeSelect ref={parentField} aria-label={t(user ? "department" : "parent")} disabled={locked} value={draft.parent}
               onChange={event => changeDraft({ parent: event.target.value })}>
-              <option value="">{user ? t("unassigned") : enterprise.displayName}</option>
+              <option value="">{user ? t("unassigned") : enterprise?.displayName}</option>
               <Options tree={tree} exclude={user ? null : ids} />
             </NativeSelect><ChevronDown />
           </span></label>}
         {user && <>
           {canGroups && <div className={styles.field}>{t("group")}<div className={styles.groupValue}><span>{groupText(user.userId)}</span>
-            {canEditGroups(user) && <Button variant="ghost" size="small" onClick={() => reviewGroups(user)}>{t("groupAction")}</Button>}
+            {canEditGroups(user) && <Button disabled={locked} variant="ghost" size="small" onClick={() => reviewGroups(user)}>{t("groupAction")}</Button>}
           </div></div>}
           <p>{t("groupHint")}</p>
         </>}
@@ -449,35 +485,53 @@ function Directory({ initial, refresh, views, frame, filters, update }: Pick<Pro
     </div>
   </form>;
 
-  return frame(<>
+  return <>
     <ContentPage.Heading title={scope("organization")} actions={actions}
       back={{ label: scope("enterpriseHome"), parentLabel: scope("enterpriseHome"), onClick: () => navigate("/console/") }} />
+    {reading && !value && <LoadingNotice label={t("loading")} />}
     <div ref={state} className={styles.studio} tabIndex={-1} data-panel={panel} data-drawer={drawer}>
-      <OrganizationChart key={enterprise.resourceVersion} outline={outline} setOutline={setOutline} company={enterprise.displayName} tree={tree} members={members} selected={selected} onSelect={select} counts={counts}
+      <OrganizationChart loading={!value} outline={outline} setOutline={setOutline} company={enterprise?.displayName ?? ""} tree={tree} members={members} selected={selected} onSelect={select} counts={counts}
         expanded={expanded} toggleTable={toggleTable} tableOnly={onlyTable} onTableOnly={setOnlyTable}>
         {tableContent}
       </OrganizationChart>
-      {drawer && panel && <button type="button" className={styles.shade} tabIndex={-1} aria-label={t("close")} onClick={closePanel} />}
-      {properties}
-      {!edit && command.failure && <div className={styles.problem}><CommandFeedback command={command} refresh={refresh} /></div>}
+      <Drawer active={drawer && panel} label={t("panel")} onDismiss={closePanel}>
+        {properties}
+        {!edit && command.failure && <div className={styles.problem}><CommandFeedback command={command} refresh={reload} /></div>}
+      </Drawer>
     </div>
-    {tenants && <Dialog open title={t("tenantSummary", { count: enterprise.accountCount, limit: enterprise.accountLimit })}
+    {value && enterprise && tenants && <Dialog open title={t("tenantSummary", { count: enterprise.accountCount, limit: enterprise.accountLimit })}
       closeLabel={t("close")} onClose={() => setTenants(false)} size="wide">
       <div className={shared.stack}><p className={shared.note}>{t("local", { id: value.accountId })}</p>
         <EnterpriseAccounts value={value} platform={false} /></div>
     </Dialog>}
     {notice && <Saved key={notice} message={notice} dismiss={dismiss} />}
-    {edit && <DirectoryDialog value={value} tree={tree} edit={edit} close={() => { command.clear(); setEdit(undefined); }}
-      apply={apply} command={command} refresh={refresh} />}
-    {groupMember && <MemberGroups member={groupMember} accountId={value.accountId} actorId={enterprise.administratorId}
+    {value && edit && <DirectoryDialog value={value} tree={tree} edit={edit} close={() => { command.clear(); setEdit(undefined); }}
+      apply={apply} command={command} refresh={reload} />}
+    {enterprise && groupMember && <MemberGroups member={groupMember} accountId={accountId} actorId={enterprise.administratorId}
       close={() => setGroupMember(undefined)} done={() => { groups.reload(); setNotice(t("groupUpdated")); setGroupMember(undefined); }} />}
-  </>, true);
+  </>;
 }
 
-export function OrganizationWorkspace({ accountId, actorId, views, frame }: Props) {
+export function OrganizationWorkspace({ accountId, actorId, views, onUnavailableChange }: Props) {
   const read = useCallback((credential: string) => readOrganization(credential, accountId, actorId), [accountId, actorId]);
-  const query = useConsoleRead(read, true);
-  const [filters, setFilters] = useState<Filters>(defaults);
-  return query.value ? <Directory initial={query.value} refresh={query.retry} views={views} frame={frame} filters={filters} update={setFilters} /> :
-    frame(<ReadState query={query} />, query.loading);
+  const [retain, setRetain] = useState(false);
+  const query = useConsoleRead(read, true, retain ? "retain" : "clear");
+  const unavailable = Boolean(query.error && !query.loading);
+  useLayoutEffect(() => {
+    if (!unavailable) return;
+    onUnavailableChange(true);
+    return () => onUnavailableChange(false);
+  }, [unavailable, onUnavailableChange]);
+  const history = useMemberVisit(accountId, actorId, views.has("groups"));
+  useLayoutEffect(() => { if (query.error) history.forget(); }, [history, query.error]);
+  const [filters, setFilters] = useState<Filters>(history.position?.filters ?? defaults);
+  const [generation, setGeneration] = useState(0);
+  function refresh(reconcile: boolean) {
+    // An uncertain write can only be unlocked by a new read boundary.
+    setRetain(!reconcile);
+    if (reconcile) setGeneration(n => n + 1);
+    query.retry();
+  }
+  return !query.error ? <Directory key={accountId + "/" + actorId + "/" + generation} accountId={accountId} initial={query.value} history={history} reading={query.loading} refresh={refresh} views={views} filters={filters} update={setFilters} /> :
+    <ReadState query={query} />;
 }

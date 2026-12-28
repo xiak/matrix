@@ -7,6 +7,7 @@ import { httpAccountRepository, httpFederationRepository, personalNotifications 
 import * as enterprises from "@/features/enterprise/repositories/httpEnterprise";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
+import { AUDIT_API_VERSION } from "@/features/audit/domain/audit";
 import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepository";
 import { controlPlaneInventory } from "../repositories/installedProducts";
 import ControlPlaneLayout from "./ControlPlaneLayout";
@@ -17,8 +18,19 @@ vi.mock("next/navigation", () => ({
   usePathname: () => window.location.pathname,
   useSearchParams: () => new URLSearchParams(window.location.search)
 }));
+vi.mock("next/link", () => ({
+  default: ({ onNavigate, onClick, replace, scroll, ...props }: React.ComponentProps<"a"> & {
+    replace?: boolean; scroll?: boolean; onNavigate?(event: { preventDefault(): void }): void;
+  }) => <a {...props} data-replace={replace} data-scroll={scroll} onClick={event => {
+    onClick?.(event);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    onNavigate?.({ preventDefault() {} });
+  }} />
+}));
 vi.mock("@/features/auth/application/SessionProvider", () => ({
   useSessionCredential: () => route.id,
+  usePasswordRequirementReader: () => null,
   useSession: () => ({
     current: { session: { id: route.id, organizationId: "company", principalId: route.user }, loginName: route.user },
     phase: "authenticated", sessionRevision: route.id, logout: route.exit, takeRestoredIdentity: route.take,
@@ -26,7 +38,7 @@ vi.mock("@/features/auth/application/SessionProvider", () => ({
   })
 }));
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({
-  useRoleSession: () => ({ mode: route.restoringRole ? "BLOCKED" : "USER", supported: false }),
+  useRoleSession: () => ({ mode: route.restoringRole ? "BLOCKED" : "USER", restoringRole: route.restoringRole, supported: false }),
   useEffectiveCredential: () => route.id,
   useExpireEffectiveCredential: () => route.expire
 }));
@@ -69,7 +81,7 @@ beforeEach(() => {
     apiVersion: "installation.matrix.xiak.com/v1", kind: "Readiness", state: "READY", releaseId: "v1", checkedAt: "2026-12-24T00:00:00Z"
   }) }));
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe("live console authority and navigation", () => {
   const provider = { providerId: "oidc", displayName: "Enterprise IdP", issuer: "https://id.example.test", protocol: "OIDC" as const,
@@ -206,7 +218,7 @@ describe("live console authority and navigation", () => {
     it("withholds private settings and the bell until role restoration has finished", async () => {
       route.restoringRole = true;
       render(app());
-      await screen.findByRole("button", { name: "打开产品与服务" });
+      expect(await screen.findByRole("status")).toBeTruthy();
       expect(screen.queryByRole("button", { name: /打开通知|打开消息中心/ })).toBeNull();
       expect(personalNotifications.summary).not.toHaveBeenCalled();
       expect(personalNotifications.subscriptions).not.toHaveBeenCalled();
@@ -438,8 +450,12 @@ describe("live console authority and navigation", () => {
     expect(await panel.findByText("已移出用户组")).toBeTruthy();
     expect(read).toHaveBeenCalledExactlyOnceWith("one", { through: "initial" }, expect.anything());
     expect(bell.textContent).toBe("通知·1");
-    expect(panel.getByRole("button", { name: /已加入用户组.*已读/ }).getAttribute("aria-disabled")).toBe("true");
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(panel.getByRole("button", { name: /已加入用户组.*已读.*查看详情/ }));
+    const detail = await screen.findByRole("dialog", { name: "消息详情" });
+    expect(within(detail).getByText(/你的账号已加入用户组 team-01/)).toBeTruthy();
+    fireEvent.click(within(detail).getByRole("button", { name: "关闭消息详情" }));
+    expect(document.activeElement).toBe(bell);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("offers the personal inbox in core services without replacing the project menu", async () => {
@@ -529,7 +545,7 @@ describe("live console authority and navigation", () => {
     expect(read).toHaveBeenCalledExactlyOnceWith("one", { through: "global" }, expect.anything());
   });
 
-  it("paginates unread messages and updates both the list and the bell on an explicit single read", async () => {
+  it("renders before acknowledging and holds the last unread row until the reader closes", async () => {
     window.history.replaceState(null, "", "/console/messages/?read=unread");
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     const list = vi.spyOn(personalNotifications, "list")
@@ -541,13 +557,147 @@ describe("live console authority and navigation", () => {
     expect(await screen.findByText("已移出用户组")).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "筛选阅读状态" }).textContent).toBe("未读");
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-    const message = await screen.findByRole("button", { name: /已加入用户组.*标为已读/ });
+    const message = await screen.findByRole("button", { name: /已加入用户组.*未读.*查看详情/ });
     expect(list).toHaveBeenCalledWith("one", expect.anything(), { status: "UNREAD" }, 10, "cursor1");
     fireEvent.click(message);
+    const pane = screen.getByRole("complementary", { name: "消息详情" });
+    expect(within(pane).getByText(/你的账号已加入用户组 team-01/)).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "打开消息中心，0 条未读消息" })).toBeTruthy());
+    expect(message.isConnected).toBe(true);
+    expect(pane.isConnected).toBe(true);
+    expect(screen.queryByText("暂无未读消息")).toBeNull();
+    fireEvent.keyDown(pane, { key: "Escape" });
     expect(await screen.findByText("暂无未读消息")).toBeTruthy();
     expect(read).toHaveBeenCalledExactlyOnceWith("one", { id: joined.id }, expect.anything());
     expect(screen.getByRole("button", { name: "打开消息中心，0 条未读消息" }).hasAttribute("data-unread")).toBe(false);
     expect(screen.queryByText("第 2 页")).toBeNull();
+  });
+
+  it("keeps a filtered cursor, restores scroll and focuses the next unread after closing", async () => {
+    window.history.replaceState(null, "", "/console/messages/?category=ACCOUNT_ACCESS&read=unread");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const list = vi.spyOn(personalNotifications, "list")
+      .mockResolvedValueOnce({ ...page, nextAfter: "next" })
+      .mockResolvedValueOnce({ ...page, totalCount: 12, items: [joined, left] })
+      .mockResolvedValue({ ...page, totalCount: 11, items: [left] });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "current", unreadCount: 1 });
+    render(app());
+    await screen.findByText("已加入用户组");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    const table = within(screen.getByRole("table", { name: "消息列表" }));
+    await table.findByText("已移出用户组");
+    const viewport = document.querySelector<HTMLElement>("[data-page-scroll]")!;
+    viewport.scrollTop = 248;
+    fireEvent.click(table.getByText("已加入用户组"));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    viewport.scrollTop = 12;
+    fireEvent.click(screen.getByRole("button", { name: "关闭消息详情" }));
+    expect(viewport.scrollTop).toBe(248);
+    expect(document.activeElement).toBe(table.getByRole("button", { name: /已移出用户组.*查看详情/ }));
+    expect(list).toHaveBeenLastCalledWith("one", expect.anything(), { category: "ACCOUNT_ACCESS", status: "UNREAD" }, 10, "next");
+    expect(read).toHaveBeenCalledExactlyOnceWith("one", { id: joined.id }, expect.anything());
+  });
+
+  it("returns to the closest populated page when the last unread on page three disappears", async () => {
+    window.history.replaceState(null, "", "/console/messages/?read=unread");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const list = vi.spyOn(personalNotifications, "list")
+      .mockResolvedValueOnce({ ...page, totalCount: 21, nextAfter: "second" })
+      .mockResolvedValueOnce({ ...page, totalCount: 21, items: [left], nextAfter: "third" })
+      .mockResolvedValueOnce({ ...page, totalCount: 21 })
+      .mockResolvedValueOnce({ ...page, totalCount: 20, items: [] })
+      .mockResolvedValue({ ...page, totalCount: 20, items: [left] });
+    vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "current", unreadCount: 20 });
+    render(app());
+    const next = () => fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("已加入用户组");
+    next();
+    await screen.findByText("已移出用户组");
+    next();
+    fireEvent.click(await screen.findByText("已加入用户组"));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText("暂无未读消息")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭消息详情" }));
+    expect(await screen.findByText("已移出用户组")).toBeTruthy();
+    expect(list).toHaveBeenLastCalledWith("one", expect.anything(), { status: "UNREAD" }, 10, "second");
+  });
+
+  it("keeps bulk read bounded to the visible snapshot when another message arrives during reading", async () => {
+    window.history.replaceState(null, "", "/console/messages/?category=ACCOUNT_ACCESS");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "list")
+      .mockResolvedValueOnce({ ...page, totalCount: 2, unreadCount: 2, filteredUnreadCount: 2, items: [joined, left] })
+      .mockResolvedValue({ ...page, totalCount: 3, through: "newer", items: [{ ...joined, id: "late" }, left] });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "newer", unreadCount: 2 });
+    render(app());
+    fireEvent.click(await screen.findByText("已加入用户组"));
+    const bulk = await screen.findByRole("button", { name: "标为已读 (1)" });
+    await waitFor(() => expect(bulk).toHaveProperty("disabled", false));
+    fireEvent.click(bulk);
+    expect(read).toHaveBeenLastCalledWith("one", { through: "initial", filter: { category: "ACCOUNT_ACCESS" } }, expect.anything());
+  });
+
+  it("acknowledges an unread preview only after its detail becomes visible", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "list").mockResolvedValue(page);
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "initial", unreadCount: 0 });
+    render(app());
+    fireEvent.click(await screen.findByRole("button", { name: "打开消息中心，0 条未读消息" }));
+    const message = await screen.findByRole("button", { name: /已加入用户组.*未读.*查看详情/ });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    fireEvent.click(message);
+    const detail = await screen.findByRole("dialog", { name: "消息详情" });
+    expect(within(detail).getByText(/你的账号已加入用户组 team-01/)).toBeTruthy();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(read).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith("one", { id: joined.id }, expect.anything()));
+  });
+
+  it("shows related messages from the current page and never acknowledges the same item twice", async () => {
+    window.history.replaceState(null, "", "/console/messages/");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const otherGroup = { ...joined, id: "third", groupId: "team-03" };
+    vi.spyOn(personalNotifications, "list").mockResolvedValue({
+      ...page, totalCount: 3, filteredUnreadCount: 3, unreadCount: 3, items: [joined, left, otherGroup]
+    });
+    const read = vi.spyOn(personalNotifications, "read").mockResolvedValue({ through: "current", unreadCount: 1 });
+    render(app());
+    fireEvent.click(await screen.findByRole("button", { name: /已加入用户组.*team-01/ }));
+    const pane = within(screen.getByRole("complementary", { name: "消息详情" }));
+    expect(pane.queryByText(/team-03/)).toBeNull();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.click(pane.getByRole("button", { name: /已移出用户组/ }));
+    expect(pane.getByText(/你的账号已从用户组 team-01 移出/)).toBeTruthy();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    fireEvent.click(pane.getByRole("button", { name: "上一条" }));
+    expect(pane.getByText(/你的账号已加入用户组 team-01/)).toBeTruthy();
+    fireEvent.click(pane.getByRole("button", { name: "下一条" }));
+    fireEvent.click(pane.getByRole("button", { name: "返回列表" }));
+    expect(read.mock.calls.map(call => call[1])).toEqual([{ id: joined.id }, { id: left.id }]);
+  });
+
+  it("cancels before paint, retries a failed receipt in place and clears details on identity change", async () => {
+    window.history.replaceState(null, "", "/console/messages/");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.spyOn(personalNotifications, "list").mockResolvedValue(page);
+    const read = vi.spyOn(personalNotifications, "read").mockRejectedValueOnce(new HttpProblem(503, "iam.unavailable"))
+      .mockResolvedValue({ through: "current", unreadCount: 0 });
+    const view = render(app());
+    const message = await screen.findByText("已加入用户组");
+    fireEvent.click(message);
+    fireEvent.click(screen.getByRole("button", { name: "关闭消息详情" }));
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(message);
+    const pane = within(screen.getByRole("complementary", { name: "消息详情" }));
+    fireEvent.click(await pane.findByRole("button", { name: "重试" }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(pane.queryByRole("alert")).toBeNull();
+    route.id = "two";
+    view.rerender(app());
+    expect(screen.queryByRole("complementary", { name: "消息详情" })).toBeNull();
   });
 
   it("drops an in-flight response on identity change, retries failed reads and rechecks on focus", async () => {
@@ -573,6 +723,167 @@ describe("live console authority and navigation", () => {
     expect(await screen.findByText("已移出用户组")).toBeTruthy();
     expect(screen.queryByText("已加入用户组")).toBeNull();
     expect(list).toHaveBeenLastCalledWith("two", expect.anything(), {}, 10, undefined);
+  });
+
+  it("keeps the shared frame and withholds navigation and account data until the actor is known", async () => {
+    route.restoringRole = true;
+    const read = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
+    const view = render(app());
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.getByLabelText("全局导航").textContent).toContain("Matrix");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("admin")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    route.restoringRole = false;
+    view.rerender(app());
+    expect(await screen.findByRole("button", { name: "打开产品与服务" })).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["/console/?view=enterprises", "企业管理"],
+    ["/console/?view=enterprises&action=create", "开通企业"],
+    ["/console/?view=organization", "组织架构"],
+    ["/console/access/users/", "用户"],
+    ["/console/access/tenants/", "租户管理"],
+    ["/console/messages/", "消息中心"],
+    ["/console/applications/", "应用服务"]
+  ])("shows only the public route title at %s while verifying access", (path, title) => {
+    window.history.replaceState(null, "", path);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockReturnValue(new Promise(() => {}));
+    render(app());
+    const workspace = screen.getByRole("main");
+    expect(within(workspace).getByRole("heading", { level: 1 }).textContent).toBe(title);
+    expect(within(workspace).getByRole("status")).toBeTruthy();
+    expect(screen.getByLabelText("全局导航")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByText("Acme")).toBeNull();
+    expect(screen.queryByText("admin")).toBeNull();
+    expect(enterprises.listEnterprises).not.toHaveBeenCalled();
+  });
+
+  it("switches compact header panels directly and only returns focus on Escape", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
+    render(app());
+    const products = await screen.findByRole("button", { name: "打开产品与服务" });
+    const account = screen.getByRole("button", { name: /打开账号菜单/ });
+    fireEvent.click(products);
+    expect(screen.getByRole("dialog", { name: "云产品入口" }).hasAttribute("aria-modal")).toBe(false);
+    const directory = within(screen.getByRole("dialog", { name: "云产品入口" }));
+    expect(directory.getByRole("link", { name: "消息中心" }).getAttribute("href")).toBe("/console/messages/");
+    expect(menu().queryByRole("link", { name: "消息中心" })).toBeNull();
+    expect(account.closest("[inert]")).toBeNull();
+    const initialAuditReads = vi.mocked(httpAuditRepository.query).mock.calls.length;
+    const notifications = screen.getByRole("button", { name: "打开消息中心，0 条未读消息" });
+    fireEvent.pointerDown(notifications);
+    fireEvent.click(notifications);
+    const inbox = await screen.findByRole("dialog", { name: "消息中心" });
+    expect(inbox.hasAttribute("aria-modal")).toBe(false);
+    expect(await within(inbox).findByText("暂时无法获取消息")).toBeTruthy();
+    expect(within(inbox).getByRole("link", { name: "查看全部消息" }).getAttribute("href")).toBe("/console/messages/");
+    expect(httpAuditRepository.query).toHaveBeenCalledTimes(initialAuditReads);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(document.activeElement).toBe(notifications);
+    fireEvent.click(notifications);
+    fireEvent.pointerDown(account);
+    fireEvent.click(account);
+    expect(screen.queryByRole("dialog", { name: "消息中心" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "云产品入口" })).toBeNull();
+    expect(screen.getByRole("dialog").hasAttribute("aria-modal")).toBe(false);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(document.activeElement).toBe(account);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(products);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(account);
+    fireEvent.focusIn(products);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the directory inert during a manual recheck and drops it on revocation", async () => {
+    const allowed = () => identity("USER", [ability("iam.user.list")]);
+    const who = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(allowed());
+    window.history.replaceState(null, "", "/console/access/users/");
+    render(app());
+    await waitFor(() => expect(httpAccountRepository.listUsers).toHaveBeenCalledOnce());
+    const table = await screen.findByRole("table");
+    const refresh = screen.getByRole("button", { name: "刷新权限" });
+    let permit!: (value: AccountIdentity) => void;
+    let list!: () => void;
+    who.mockImplementationOnce(() => new Promise(done => { permit = done; }));
+    vi.mocked(httpAccountRepository.listUsers).mockImplementationOnce(() => new Promise(done => {
+      list = () => done({ items: [], nextAfter: null });
+    }));
+    fireEvent.click(refresh);
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+    expect(table.closest("[inert]")).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    permit(allowed());
+    await waitFor(() => expect(httpAccountRepository.listUsers).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("table")).toBe(table);
+    expect(refresh).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    list();
+    await waitFor(() => expect(refresh).toHaveProperty("disabled", false));
+    expect(screen.getByRole("table")).toBe(table);
+    expect(table.closest("[inert]")).toBeNull();
+    expect(who).toHaveBeenCalledTimes(2);
+    who.mockResolvedValueOnce(identity("USER", []));
+    fireEvent.click(refresh);
+    await screen.findByText("当前身份无法访问此页面");
+    expect(table.isConnected).toBe(false);
+    expect(httpAccountRepository.listUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps IAM labels inert on a return and forgets revoked users even when a policy page observed the change", async () => {
+    const actor = identity("USER", [ability("iam.user.list"), ability("iam.policy.list")]);
+    const policiesOnly = identity("USER", [ability("iam.policy.list")]);
+    const who = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(actor);
+    const time = "2026-12-01T00:00:00Z";
+    vi.spyOn(httpAccountRepository, "listPolicies").mockResolvedValue({
+      accountId: "company", scope: "TENANT", installationId: null, items: [{
+        id: "reports", displayName: "Report viewer", management: "CUSTOMER", scope: "TENANT", status: "ACTIVE",
+        defaultVersionId: "v1", accountId: "company", resourceVersion: 1, createdAt: time, updatedAt: time
+      }]
+    });
+    const user = { ...actor.user, id: "a1", loginName: "ana", displayName: "Ana Brown" };
+    vi.mocked(httpAccountRepository.listUsers).mockResolvedValue({ items: [{ user, capabilities: [], policyAttachments: [] }], nextAfter: null });
+    window.history.replaceState(null, "", "/console/access/users/");
+    const view = render(app());
+    await screen.findByText("Ana Brown");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ana" } });
+    const visit = (name: string) => {
+      window.history.replaceState(null, "", "/console/access/" + name + "/");
+      view.rerender(app());
+    };
+    visit("policies");
+    await screen.findByText("Report viewer");
+    let verify!: (value: AccountIdentity) => void;
+    who.mockImplementationOnce(() => new Promise(resolve => { verify = resolve; }));
+    visit("users");
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(3));
+    const row = screen.getByText("Ana Brown").closest("tr");
+    expect(row?.closest("[inert]")).toBeTruthy();
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "Ana");
+    verify(actor);
+    await waitFor(() => expect(row?.closest("[inert]")).toBeNull());
+    expect(screen.getByText("Ana Brown").closest("tr")).toBe(row);
+    who.mockImplementationOnce(() => new Promise(resolve => { verify = resolve; }));
+    visit("policies");
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(4));
+    const policy = screen.getByText("Report viewer");
+    expect(policy.closest("[inert]")).toBeTruthy();
+    verify(policiesOnly);
+    await waitFor(() => expect(policy.closest("[inert]")).toBeNull());
+    who.mockImplementationOnce(() => new Promise(() => {}));
+    visit("users");
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(5));
+    expect(screen.queryByText("Ana Brown")).toBeNull();
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "");
   });
 
   it("shares only the initial IAM check and discovers managed services when the product menu opens", async () => {
@@ -678,9 +989,27 @@ describe("live console authority and navigation", () => {
     ]));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const page = render(app());
-    await screen.findByText("平台管理员");
+    const avatar = await screen.findByRole("button", { name: /打开账号菜单，当前用户 another-root/ });
+    const header = screen.getByLabelText("全局导航");
+    expect(header.textContent).not.toContain("平台管理员");
+    expect(header.textContent).not.toContain("another-root");
+    expect(avatar.textContent).toBe("A");
+    const buttons = within(header).getAllByRole("button");
+    expect(buttons.slice(-3)).toEqual([
+      within(header).getByRole("button", { name: /切换到.*模式/ }),
+      within(header).getByRole("button", { name: /^(打开通知|打开消息中心，0 条未读消息)$/ }),
+      avatar
+    ]);
+    fireEvent.click(avatar);
+    const account = screen.getByRole("dialog", { name: "账号菜单" });
+    expect(account.textContent).toContain("another-root");
+    expect(account.textContent).toContain("平台管理员");
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(menu().getByText("企业管理")).toBeTruthy();
     expect(menu().getByText("租户管理")).toBeTruthy();
+    expect(menu().getByText("企业与租户")).toBeTruthy();
+    expect(menu().getByText("平台运维")).toBeTruthy();
+    expect(menu().queryByText("我的账号")).toBeNull();
     expect(menu().queryByText("访问管理")).toBeNull();
     expect(screen.queryByRole("group", { name: "切换管理范围" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Acme" })).toBeNull();
@@ -699,6 +1028,105 @@ describe("live console authority and navigation", () => {
     expect(httpAuditRepository.query).not.toHaveBeenCalled();
     expect(queryPlatformAudit).toHaveBeenCalled();
     expect(httpAccountRepository.currentIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("prepares only the verified tenant action while loading (provision=%s)", async (provision) => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection"), ...(provision ? [ability("iam.account.create", "collection")] : [])
+    ]));
+    let finish!: () => void;
+    vi.mocked(httpAccountRepository.listAccounts).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [], nextAfter: null });
+    }));
+    window.history.replaceState(null, "", "/console/access/tenants/");
+    render(app());
+    await waitFor(() => expect(httpAccountRepository.listAccounts).toHaveBeenCalledOnce());
+    const label = "开通租户";
+    const refresh = await screen.findByRole("button", { name: "刷新" });
+    expect(refresh).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
+    expect(Boolean(screen.queryByText(label))).toBe(provision);
+    const search = screen.getByRole("searchbox", { name: "搜索租户名称或 ID" });
+    const header = screen.getByRole("columnheader", { name: "租户" });
+    fireEvent.change(search, { target: { value: "north" } });
+    expect(screen.queryByText("没有匹配的租户")).toBeNull();
+    finish();
+    await waitFor(() => expect(refresh).toHaveProperty("disabled", false));
+    expect(screen.getByRole("button", { name: "刷新" })).toBe(refresh);
+    expect(Boolean(screen.queryByRole("button", { name: label }))).toBe(provision);
+    expect(screen.getByRole("searchbox")).toBe(search);
+    expect(search).toHaveProperty("value", "north");
+    expect(screen.getByRole("columnheader", { name: "租户" })).toBe(header);
+    expect(screen.getByText("没有匹配的租户")).toBeTruthy();
+  });
+
+  it("reads the tenant directory once on direct entry even when React replays the mount", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection"), ability("iam.account.create", "collection")
+    ]));
+    window.history.replaceState(null, "", "/console/access/tenants/");
+    render(app(), { reactStrictMode: true });
+    await screen.findByRole("button", { name: "开通租户" });
+    expect(httpAccountRepository.listAccounts).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to the same tenant cursor with read-only rows and reauthorizes it before opening details", async () => {
+    const admin = identity("ROOT_IDENTITY", [ability("iam.account.read", "collection")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(admin);
+    const tenant = (id: string, displayName: string) => ({ account: { ...admin.account, id, displayName }, capabilities: [] });
+    const list = vi.mocked(httpAccountRepository.listAccounts).mockResolvedValueOnce({
+      items: [tenant("north", "North tenant")], nextAfter: "south-window"
+    });
+    vi.spyOn(httpAccountRepository.accountLifecycle!, "list").mockResolvedValueOnce({
+      items: [tenant("south", "South tenant")], nextAfter: null
+    });
+    window.history.replaceState(null, "", "/console/access/tenants/");
+    const screenView = render(app(), { reactStrictMode: true });
+    await screen.findByRole("button", { name: "North tenant" });
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByRole("button", { name: "South tenant" });
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    screenView.rerender(app());
+    await screen.findByRole("heading", { level: 1, name: "企业管理" });
+    let finish!: () => void;
+    list.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [tenant("south", "South revised")], nextAfter: null });
+    }));
+    window.history.replaceState(null, "", "/console/access/tenants/");
+    screenView.rerender(app());
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(route.id, "south-window"));
+    const row = screen.getByRole("button", { name: "South tenant" });
+    expect(row.closest("tbody")?.hasAttribute("inert")).toBe(true);
+    expect(screen.queryByText("North tenant")).toBeNull();
+    expect(screen.getByRole("button", { name: "刷新" })).toHaveProperty("disabled", true);
+    finish();
+    expect(await screen.findByRole("button", { name: "South revised" })).toBe(row);
+    expect(screen.getByRole("button", { name: "刷新" })).toHaveProperty("disabled", false);
+    expect(row.closest("tbody")?.hasAttribute("inert")).toBe(false);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the verified enterprise alongside the tenant identity without granting lifecycle actions", async () => {
+    const admin = identity("ROOT_IDENTITY", [ability("iam.account.read", "collection")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(admin);
+    const tenant = { account: { ...admin.account, id: "north", displayName: "North tenant" }, capabilities: [] };
+    vi.mocked(httpAccountRepository.listAccounts).mockResolvedValue({ items: [tenant], nextAfter: null });
+    vi.spyOn(httpAccountRepository.accountLifecycle!, "read").mockResolvedValue(tenant);
+    const time = "2026-12-01T00:00:00Z";
+    vi.spyOn(enterprises, "accountEnterprise").mockResolvedValue({
+      id: "acme", displayName: "ACME", accountCount: 1, accountLimit: 2,
+      homeAccountId: "north", administratorId: "director", resourceVersion: 1, createdAt: time, updatedAt: time
+    });
+    window.history.replaceState(null, "", "/console/access/tenants/");
+    render(app());
+    fireEvent.click(await screen.findByRole("button", { name: "North tenant" }));
+    const facts = within(await screen.findByLabelText("账户身份"));
+    expect(facts.getByText("租户 ID")).toBeTruthy();
+    expect(facts.getByText("所属企业")).toBeTruthy();
+    const company = await facts.findByRole("link", { name: /ACME/ });
+    expect(new URL((company as HTMLAnchorElement).href).searchParams.get("id")).toBe("acme");
+    expect((screen.getByRole("button", { name: "停用账户" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "恢复根身份凭据" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("excludes the IAM protected account and requires the independent create capability for onboarding", async () => {
@@ -723,6 +1151,530 @@ describe("live console authority and navigation", () => {
     expect(screen.queryByRole("link", { name: "开通企业" })).toBeNull();
   });
 
+  it("retries a failed tenant count in place without reloading the other sections", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(httpAccountRepository.listAccounts).mockRejectedValueOnce(new HttpProblem(503, "unavailable"));
+    render(app());
+    const retry = await screen.findByRole("button", { name: "重新读取租户管理" });
+    const counts = within(screen.getByRole("region", { name: "概览指标" }));
+    expect(counts.getByRole("link", { name: /租户管理/ }).textContent).toContain("–");
+    expect(retry.closest("a")).toBeNull();
+    fireEvent.click(retry);
+    expect(await counts.findByText("当前页已启用 0 个租户")).toBeTruthy();
+    expect(httpAccountRepository.listAccounts).toHaveBeenCalledTimes(2);
+    expect(enterprises.listEnterprises).toHaveBeenCalledTimes(1);
+    expect(queryPlatformAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps authorized destinations and focus when folding the sidebar, including after a reload", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(queryPlatformAudit).mockResolvedValue({ apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage",
+      omittedRecordCount: 0, records: [], authorityKind: "INSTALLATION", installationId: "local" });
+    window.history.replaceState(null, "", "/console/audit/");
+    const first = render(app());
+    await screen.findByText("第 1 页 · 0 条记录");
+    const links = menu().getAllByRole("link");
+    const toggle = menu().getByRole("button", { name: "收起侧栏" });
+    const table = screen.getByRole("table", { name: "审计记录" });
+    toggle.focus();
+    fireEvent.click(toggle);
+    expect(menu().getByRole("button", { name: "展开侧栏" })).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
+    expect(menu().getByRole("link", { name: "平台操作记录" }).getAttribute("aria-current")).toBe("page");
+    expect(menu().getAllByRole("link").every((link, index) => link === links[index])).toBe(true);
+    expect(screen.getByRole("table", { name: "审计记录" })).toBe(table);
+    expect(queryPlatformAudit).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    render(app());
+    await screen.findByText("第 1 页 · 0 条记录");
+    const expand = menu().getByRole("button", { name: "展开侧栏" });
+    expect(menu().getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(links.map(link => link.getAttribute("href")));
+    fireEvent.click(expand);
+    expect(menu().getByRole("button", { name: "收起侧栏" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("opens only authorized security sections next to a collapsed settings icon", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.alias-set")
+    ]));
+    window.history.replaceState(null, "", "/console/access/");
+    render(app());
+    const toggle = await screen.findByRole("button", { name: "收起侧栏" });
+    fireEvent.click(toggle);
+    const trigger = menu().getByRole("button", { name: "用户设置" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const flyout = within(await screen.findByRole("menu", { name: "用户设置" }));
+    expect(flyout.getByRole("menuitem", { name: "本人安全" }).getAttribute("href")).toBe("/console/access/settings/?section=personal-security");
+    expect(flyout.getByRole("menuitem", { name: "登录与账号" }).getAttribute("href")).toBe("/console/access/settings/?section=sign-in");
+    expect(flyout.queryByRole("menuitem", { name: "账号安全策略" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("menu", { name: "用户设置" })).toBeNull();
+    fireEvent.click(toggle);
+  });
+
+  it("keeps the verified audit menu link across list windows and drops it on denial", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    const empty = { apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage", omittedRecordCount: 0,
+      authorityKind: "INSTALLATION", installationId: "local" } as const;
+    let accept!: () => void;
+    let deny!: () => void;
+    const query = vi.mocked(queryPlatformAudit).mockResolvedValueOnce({ ...empty, records: [] })
+      .mockImplementationOnce(() => new Promise(resolve => { accept = () => resolve({ ...empty, records: [] }); }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { deny = () => reject(new HttpProblem(403, "denied")); }));
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    const view = render(app());
+    const item = { name: "平台操作记录" };
+    const link = await waitFor(() => menu().getByRole("link", item));
+
+    window.history.replaceState(null, "", "/console/audit/");
+    view.rerender(app());
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+    expect(menu().getByRole("link", item)).toBe(link);
+    expect(link.getAttribute("aria-current")).toBe("page");
+    expect(screen.queryByText("第 1 页 · 0 条记录")).toBeNull();
+    accept();
+    await screen.findByText("第 1 页 · 0 条记录");
+    expect(menu().getByRole("link", item)).toBe(link);
+
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    view.rerender(app());
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(3));
+    expect(menu().getByRole("link", item)).toBe(link);
+    deny();
+    await waitFor(() => expect(menu().queryByRole("link", item)).toBeNull());
+  });
+
+  it.each([true, false])("uses the authorized first audit window once and rechecks on refresh, platform=%s", async (platform) => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY",
+      platform ? [ability("iam.account.read", "collection")] : []));
+    const empty = { apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage", omittedRecordCount: 0 } as const;
+    vi.mocked(queryPlatformAudit).mockResolvedValue({ ...empty, records: [], authorityKind: "INSTALLATION", installationId: "local" });
+    vi.mocked(httpAuditRepository.query).mockResolvedValue({ ...empty, records: [], authorityKind: "TENANT", tenantId: "company" });
+    const query = platform ? queryPlatformAudit : httpAuditRepository.query;
+    window.history.replaceState(null, "", "/console/audit/");
+    render(app(), { reactStrictMode: true });
+    await screen.findByText("第 1 页 · 0 条记录");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(query).mock.calls[0]![1]).toEqual({ pageSize: 10 });
+    expect(Boolean(screen.queryByRole("button", { name: "校验完整性" }))).toBe(!platform);
+    fireEvent.click(screen.getByRole("button", { name: "刷新当前结果" }));
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+    expect(platform ? httpAuditRepository.query : queryPlatformAudit).not.toHaveBeenCalled();
+  });
+
+  it("revalidates the last successful audit page exactly once without showing the overview or a pending page", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    const empty = { apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage", omittedRecordCount: 0, records: [] as [],
+      authorityKind: "INSTALLATION", installationId: "local" } as const;
+    const read = vi.mocked(queryPlatformAudit).mockResolvedValueOnce({ ...empty, nextCursor: "c2" })
+      .mockResolvedValueOnce({ ...empty, nextCursor: "c3" }).mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(empty);
+    window.history.replaceState(null, "", "/console/audit/");
+    const screenView = render(app(), { reactStrictMode: true });
+    await screen.findByText("第 1 页 · 0 条记录");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("第 2 页 · 0 条记录");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(read).toHaveBeenLastCalledWith(route.id, { pageSize: 10, cursor: "c3" }));
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    screenView.rerender(app());
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+    let reject!: () => void;
+    read.mockImplementationOnce(() => new Promise((_, deny) => { reject = () => deny(new HttpProblem(403, "denied")); }));
+    window.history.replaceState(null, "", "/console/audit/");
+    screenView.rerender(app());
+    await waitFor(() => expect(read).toHaveBeenLastCalledWith(route.id, { pageSize: 10, cursor: "c2" }));
+    expect(screen.getByText("第 2 页 · 0 条记录")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", true);
+    reject();
+    await screen.findByText("当前身份无法访问此页面");
+    expect(screen.queryByText("第 2 页 · 0 条记录")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it("removes the verified audit link if a later query is denied without a route change", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(queryPlatformAudit).mockResolvedValueOnce({ apiVersion: AUDIT_API_VERSION, kind: "AuditRecordPage",
+      omittedRecordCount: 0, records: [], authorityKind: "INSTALLATION", installationId: "local" });
+    window.history.replaceState(null, "", "/console/audit/");
+    render(app());
+    await screen.findByText("第 1 页 · 0 条记录");
+    expect(menu().getByText("平台操作记录")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "刷新当前结果" }));
+    await screen.findByText("当前身份无法访问此页面");
+    expect(menu().queryByText("平台操作记录")).toBeNull();
+    expect(queryPlatformAudit).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers a retry on a failed platform audit read and keeps a denied response closed", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(queryPlatformAudit).mockRejectedValueOnce(new HttpProblem(503, "unavailable"));
+    window.history.replaceState(null, "", "/console/audit/");
+    render(app());
+    await screen.findByText("暂时无法读取操作记录");
+    const auditTable = screen.getByRole("table", { name: "审计记录" });
+    expect(within(auditTable).getAllByRole("columnheader")).toHaveLength(4);
+    expect(within(auditTable).queryByRole("cell")).toBeNull();
+    expect(screen.queryByText("没有匹配的审计记录")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    expect(await screen.findByText("当前身份无法访问此页面")).toBeTruthy();
+    expect(menu().queryByText("平台操作记录")).toBeNull();
+    expect(screen.queryByRole("button", { name: "查询条件" })).toBeNull();
+    expect(httpAuditRepository.query).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a failed readiness check from an empty inventory and retries the platform observations", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("unavailable"));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    window.history.replaceState(null, "", "/console/?view=status");
+    render(app());
+    const table = await screen.findByRole("table", { name: "已安装产品" });
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers.map(cell => cell.textContent)).toEqual(["产品", "版本", "状态"]);
+    expect(await screen.findByRole("link", { name: "DevOps" })).toBeTruthy();
+    expect(screen.queryByText("尚未安装业务产品")).toBeNull();
+    expect(screen.queryByText("暂时无法读取控制面状态。")).toBeNull();
+    const search = screen.getByRole("searchbox", { name: "搜索产品名称或 ID" });
+    fireEvent.change(search, { target: { value: "no-such-product" } });
+    expect(screen.getByText("没有符合当前条件的记录")).toBeTruthy();
+    expect(within(table).getAllByRole("row")).toHaveLength(1);
+    fireEvent.change(search, { target: { value: "DEVOPS" } });
+    expect(within(table).getByRole("link", { name: "DevOps" })).toBeTruthy();
+    let finish!: () => void;
+    vi.mocked(controlPlaneInventory).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve("empty"); }));
+    const product = within(table).getByRole("link", { name: "DevOps" });
+    fireEvent.click(screen.getByRole("button", { name: "刷新平台状态" }));
+    await waitFor(() => expect(controlPlaneInventory).toHaveBeenCalledTimes(2));
+    expect(within(table).getByRole("link", { name: "DevOps" })).toBe(product);
+    finish();
+    await screen.findByText("尚未安装业务产品");
+    expect(await screen.findByText("正常")).toBeTruthy();
+    expect(screen.queryByText("暂时无法读取控制面状态。")).toBeNull();
+    expect(screen.queryByRole("link", { name: "DevOps" })).toBeNull();
+  });
+
+  it("keeps the status directory when both reads fail and shows a reported unhealthy state on retry", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("unavailable"));
+    vi.mocked(controlPlaneInventory).mockResolvedValue("unavailable");
+    window.history.replaceState(null, "", "/console/?view=status");
+    render(app());
+    await screen.findByText("暂未获取产品数据");
+    const table = screen.getByRole("table", { name: "已安装产品" });
+    const first = within(table).getByRole("columnheader", { name: "产品" });
+    expect(within(table).queryByRole("cell")).toBeNull();
+    expect(screen.queryByText("尚未安装业务产品")).toBeNull();
+    expect(screen.queryByText("共 0 个产品")).toBeNull();
+    expect(screen.queryByText("暂时无法读取控制面状态。")).toBeNull();
+    expect(screen.queryByText("正常")).toBeNull();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      apiVersion: "installation.matrix.xiak.com/v1", kind: "Readiness", state: "DEGRADED", releaseId: "v2", checkedAt: "2026-12-24T00:00:00Z"
+    })));
+    vi.mocked(controlPlaneInventory).mockResolvedValue("empty");
+    fireEvent.click(screen.getByRole("button", { name: "刷新平台状态" }));
+    await screen.findByText("异常");
+    await screen.findByText("共 0 个产品");
+    expect(screen.getByRole("columnheader", { name: "产品" })).toBe(first);
+    expect(screen.getByRole("table", { name: "已安装产品" })).toBe(table);
+  });
+
+  it("keeps product and status searches independent and revalidates the shell inventory once on return", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    const product = { id: "devops", version: "v1.0.0", salesClosed: true };
+    const inventory = vi.mocked(controlPlaneInventory).mockResolvedValue([product]);
+    window.history.replaceState(null, "", "/console/?view=products");
+    const view = render(app());
+    await screen.findByText("v1.0.0");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "dev" } });
+    window.history.replaceState(null, "", "/console/?view=status");
+    view.rerender(app());
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "other" } });
+    let finish!: () => void;
+    inventory.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve([{ ...product, version: "v2.0.0" }]);
+    }));
+    window.history.replaceState(null, "", "/console/?view=products");
+    view.rerender(app());
+    await waitFor(() => expect(inventory).toHaveBeenCalledTimes(2));
+    const row = screen.getByText("v1.0.0").closest("tr");
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "dev");
+    finish();
+    expect((await screen.findByText("v2.0.0")).closest("tr")).toBe(row);
+    expect(inventory).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns a platform product detail to the directory and never treats denied inventory as empty", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    vi.mocked(controlPlaneInventory).mockResolvedValueOnce([{ id: "devops", version: "v1.0.0", salesClosed: true }])
+      .mockResolvedValue("denied");
+    window.history.replaceState(null, "", "/console/?view=products&item=devops");
+    const page = render(app());
+    await screen.findByRole("heading", { level: 1, name: "DevOps" });
+    expect(screen.getByText("已停售")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回已安装产品" }));
+    page.rerender(app());
+    await screen.findByRole("table", { name: "已安装产品" });
+    expect(screen.queryByRole("button", { name: "返回已安装产品" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "刷新产品清单" }));
+    await screen.findByRole("heading", { name: "当前身份没有读取服务列表的权限。" });
+    expect(screen.queryByText("尚未安装业务产品")).toBeNull();
+    expect(screen.queryByRole("link", { name: "DevOps" })).toBeNull();
+  });
+
+  it("keeps one enterprise title and one onboarding link through refresh, filtering and permission changes", async () => {
+    const read = ability("iam.account.read", "collection");
+    const admin = identity("ROOT_IDENTITY", [read, ability("iam.account.create", "collection")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(admin);
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    const page = render(app());
+    await screen.findByRole("heading", { name: "暂无企业" });
+    expect(screen.getByRole("heading", { level: 1, name: "企业管理" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "企业列表" })).toBeNull();
+    const open = screen.getByRole("link", { name: "开通企业" });
+    const emptyTable = screen.getByRole("table", { name: "企业列表" });
+    const search = screen.getByRole("searchbox", { name: "搜索企业名称或 ID" });
+
+    const time = "2026-12-01T00:00:00Z";
+    vi.mocked(enterprises.listEnterprises).mockResolvedValue(["acme", "north"].map((id) => ({
+      id, displayName: id.toUpperCase(), accountCount: 1, accountLimit: 3, homeAccountId: "main-" + id,
+      administratorId: "director-" + id, resourceVersion: 1, createdAt: time, updatedAt: time
+    })));
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    await screen.findByRole("link", { name: "ACME" });
+    expect(screen.getByRole("link", { name: "开通企业" })).toBe(open);
+    expect(screen.getByRole("searchbox", { name: "搜索企业名称或 ID" })).toBe(search);
+    fireEvent.change(search, { target: { value: "main-ACME" } });
+    expect(screen.getByRole("link", { name: "ACME" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "NORTH" })).toBeNull();
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByText("没有匹配的结果")).toBeTruthy();
+    expect(screen.getByText("共 0 家企业")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "企业列表" })).toBe(emptyTable);
+    expect(within(emptyTable).getAllByRole("columnheader")).toHaveLength(4);
+    expect(screen.queryByText("暂无企业")).toBeNull();
+    fireEvent.click(screen.getByText("清空搜索"));
+    expect(screen.getByRole("link", { name: "NORTH" })).toBeTruthy();
+
+    vi.mocked(httpAccountRepository.currentIdentity).mockResolvedValue(identity("ROOT_IDENTITY", [read]));
+    vi.mocked(enterprises.listEnterprises).mockResolvedValue([]);
+    route.id = "read-only";
+    page.rerender(app());
+    await screen.findByText("开通的企业会显示在这里。");
+    expect(screen.queryByRole("link", { name: "开通企业" })).toBeNull();
+  });
+
+  it("keeps the enterprise query, headers and pagination during first read and refresh", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection"), ability("iam.account.create", "collection")
+    ]));
+    const time = "2026-12-01T00:00:00Z";
+    const item = { id: "north", displayName: "North", accountCount: 1, accountLimit: 1, homeAccountId: "home",
+      administratorId: "creator", resourceVersion: 1, createdAt: time, updatedAt: time };
+    let release!: (rows: typeof item[]) => void;
+    vi.mocked(enterprises.listEnterprises).mockImplementation(() => new Promise(done => { release = done; }));
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    render(app());
+    const banner = screen.getByLabelText("全局导航");
+    const language = banner.querySelector("[data-header-language]");
+    expect(language).toBeTruthy();
+    const search = await screen.findByRole("searchbox") as HTMLInputElement;
+    const next = screen.getByRole("button", { name: "下一页" });
+    const table = screen.getByRole("table");
+    const head = table.querySelector("thead");
+    expect(next).toHaveProperty("disabled", true);
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect(within(table).getAllByRole("row")).toHaveLength(1);
+    search.focus();
+    fireEvent.change(search, { target: { value: "nor" } });
+    release([item, { ...item, id: "other", displayName: "South" }]);
+    const link = await screen.findByRole("link", { name: "North" });
+    expect(screen.queryByText("South")).toBeNull();
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByRole("table").querySelector("thead")).toBe(head);
+    expect(screen.getByRole("button", { name: "下一页" })).toBe(next);
+    const reload = screen.getByRole("button", { name: "重新加载" });
+    fireEvent.click(reload);
+    await waitFor(() => expect(enterprises.listEnterprises).toHaveBeenCalledTimes(2));
+    expect(reload.getAttribute("aria-busy")).toBe("true");
+    expect(within(reload.closest("header")!).queryByRole("progressbar")).toBeNull();
+    expect(screen.getAllByLabelText("全局导航")).toEqual([banner]);
+    expect(banner.querySelector("[data-header-language]")).toBe(language);
+    expect(screen.getByRole("link", { name: "North" })).toBe(link);
+    release([{ ...item, displayName: "North updated" }]);
+    await screen.findByRole("link", { name: "North updated" });
+    expect(screen.getByRole("searchbox")).toBe(search);
+    expect(search.value).toBe("nor");
+    expect(screen.getByRole("table").querySelector("thead")).toBe(head);
+  });
+
+  it("restores the filtered enterprise page, reconciles row changes and forgets a denied observation", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection")
+    ]));
+    const time = "2026-12-01T00:00:00Z";
+    const companies = Array.from({ length: 13 }, (_, id) => ({
+      id: "west-" + id, displayName: "West " + id, accountCount: 1, accountLimit: 2, homeAccountId: "home-" + id,
+      administratorId: "admin", resourceVersion: 1, createdAt: time, updatedAt: time
+    }));
+    const list = vi.mocked(enterprises.listEnterprises).mockResolvedValueOnce(companies);
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    const view = render(app());
+    await screen.findByRole("link", { name: "West 0" });
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "West" } });
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    async function revisit() {
+      window.history.replaceState(null, "", "/console/access/tenants/");
+      view.rerender(app());
+      await screen.findByRole("columnheader", { name: "租户" });
+      window.history.replaceState(null, "", "/console/?view=enterprises");
+      view.rerender(app());
+    }
+    let release!: (rows: typeof companies) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await revisit();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "West");
+    const steady = screen.getByRole("link", { name: "West 10" });
+    const updated = screen.getByRole("link", { name: "West 11" });
+    expect(screen.queryByText("West 0")).toBeNull();
+    release([...companies.slice(0, 11).map(item => ({ ...item })), { ...companies[11]!, displayName: "West revised" }]);
+    expect(await screen.findByRole("link", { name: "West revised" })).toBe(updated);
+    expect(screen.getByRole("link", { name: "West 10" })).toBe(steady);
+    expect(screen.queryByText("West 12")).toBeNull();
+    list.mockRejectedValueOnce(new HttpProblem(403, "denied"));
+    await revisit();
+    await waitFor(() => expect(screen.queryByText("West 10")).toBeNull());
+    list.mockImplementationOnce(() => new Promise(() => {}));
+    await revisit();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText("West 10")).toBeNull();
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "");
+  });
+
+  it("returns to the filtered enterprise page with fresh data and drops the position on session change", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection"), ability("iam.account.create", "collection")
+    ]));
+    const time = "2026-12-01T00:00:00Z";
+    const rows = Array.from({ length: 21 }, (_, index) => ({
+      id: "north-" + index, displayName: "North " + index, accountCount: 1, accountLimit: 1, homeAccountId: "home-" + index,
+      administratorId: "admin-" + index, resourceVersion: 1, createdAt: time, updatedAt: time
+    }));
+    vi.mocked(enterprises.listEnterprises).mockResolvedValue(rows);
+    vi.spyOn(enterprises, "getEnterprise").mockResolvedValue({ enterprise: rows[20]!, accounts: [] });
+    window.history.replaceState(null, "", "/console/?view=enterprises");
+    const page = render(app());
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "North" } });
+    await screen.findByRole("link", { name: "North 0" });
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByRole("link", { name: "North 10" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    fireEvent.click(screen.getByRole("link", { name: "North 20" }));
+    page.rerender(app());
+    await screen.findByRole("heading", { level: 1, name: "企业详情" });
+    vi.mocked(enterprises.listEnterprises).mockResolvedValue([...rows, { ...rows[0]!, id: "north-21", displayName: "North 21" }]);
+    fireEvent.click(screen.getByRole("button", { name: "返回企业列表" }));
+    page.rerender(app());
+    expect((await screen.findByRole("searchbox") as HTMLInputElement).value).toBe("North");
+    expect(await screen.findByRole("link", { name: "North 21" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "North 0" })).toBeNull();
+    route.id = "another-session";
+    page.rerender(app());
+    expect((await screen.findByRole("searchbox") as HTMLInputElement).value).toBe("");
+    expect(await screen.findByRole("link", { name: "North 0" })).toBeTruthy();
+  });
+
+  it("provides a way back from a full or inaccessible enterprise without offering a tenant form", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
+      ability("iam.account.read", "collection"), ability("iam.account.create", "collection")
+    ]));
+    vi.spyOn(enterprises, "getEnterprise").mockResolvedValueOnce({
+      enterprise: { id: "full", displayName: "Full", accountCount: 1, accountLimit: 1, homeAccountId: "home",
+        administratorId: "director", resourceVersion: 1, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" },
+      accounts: []
+    }).mockRejectedValue(new HttpProblem(403, "denied"));
+    window.history.replaceState(null, "", "/console/?view=enterprises&id=full&action=add");
+    const page = render(app());
+    await screen.findByRole("button", { name: "已达租户上限" });
+    expect(screen.getByRole("heading", { level: 1, name: "企业详情" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "增开租户" })).toBeNull();
+    window.history.pushState(null, "", "/console/?view=enterprises&id=other&action=add");
+    page.rerender(app());
+    await screen.findByText("当前身份没有操作权限。");
+    expect(screen.queryByRole("button", { name: "调整租户上限" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "增开租户" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "返回企业列表" }));
+    page.rerender(app());
+    await screen.findByRole("heading", { name: "暂无企业" });
+  });
+
+  it("resumes group filters with inert rows, reconciles by ID and drops a denied return", async () => {
+    route.user = "director";
+    const delegated = identity("USER", [ability("iam.user.list"), ability("iam.group.list")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(delegated);
+    const groups = (name: string) => ({ nextAfter: null, items: [{
+      group: { accountId: "company", id: "alpha", name, description: "Engineering", resourceVersion: 1,
+        createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" },
+      capabilities: [], policyAttachments: []
+    }] });
+    const list = vi.spyOn(httpAccountRepository, "listGroups").mockResolvedValue(groups("Team One"));
+    const address = "/console/access/groups/";
+    window.history.replaceState(null, "", address);
+    const view = render(app());
+    await screen.findByText("Team One");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Team" } });
+    async function revisit() {
+      window.history.replaceState(null, "", "/console/access/users/");
+      view.rerender(app());
+      await screen.findByRole("table");
+      window.history.replaceState(null, "", address);
+      view.rerender(app());
+    }
+    let reply!: (data: ReturnType<typeof groups>) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    await revisit();
+    await waitFor(() => expect(reply).toBeDefined());
+    const row = screen.getByText("Team One").closest("tr");
+    expect(row?.closest("tbody")?.hasAttribute("inert")).toBe(true);
+    expect(screen.getByDisplayValue("Team")).toBeTruthy();
+    reply(groups("Team Two"));
+    expect((await screen.findByText("Team Two")).closest("tr")).toBe(row);
+    expect(row?.closest("tbody")?.hasAttribute("inert")).toBe(false);
+    list.mockRejectedValueOnce(new HttpProblem(403, "denied"));
+    await revisit();
+    await waitFor(() => expect(screen.queryByText("Team Two")).toBeNull());
+    list.mockImplementationOnce(() => new Promise(() => {}));
+    await revisit();
+    expect(screen.queryByText("Team Two")).toBeNull();
+    expect(screen.queryByDisplayValue("Team")).toBeNull();
+  });
+
   it("searches the department menu without replacing the member filter or the saved expansion state", async () => {
     route.user = "director";
     const delegated = identity("USER", [ability("iam.user.list"), ability("iam.group.list")]);
@@ -743,7 +1695,7 @@ describe("live console authority and navigation", () => {
     render(app());
     const departments = await screen.findByRole("searchbox", { name: /搜索部门/ });
     const members = screen.getByRole("searchbox", { name: /搜索姓名/ });
-    fireEvent.click(menu().getByRole("button", { name: "收起技术部" }));
+    fireEvent.click(await menu().findByRole("button", { name: "收起技术部" }));
     expect(menu().queryByText("研发部")).toBeNull();
     fireEvent.change(members, { target: { value: "emma" } });
     fireEvent.change(departments, { target: { value: "DEV" } });
@@ -803,6 +1755,24 @@ describe("live console authority and navigation", () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect((screen.getByRole("button", { name: "保存更改" }) as HTMLButtonElement).disabled).toBe(true);
     expect(menu().queryByText("平台部")).toBeNull();
+  });
+
+  it("keeps the content header when the organization editor replaces the sidebar", async () => {
+    route.user = "director";
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue({ ...identity("USER", []), enterpriseAdministrator: true });
+    vi.spyOn(enterprises, "readOrganization").mockImplementation(() => new Promise(() => {}));
+    const page = render(app());
+    await waitFor(() => expect(menu().getByText("组织架构")).toBeTruthy());
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!;
+    window.history.pushState(null, "", "/console/?view=organization");
+    page.rerender(app());
+    expect((await screen.findByRole("heading", { level: 1, name: "组织架构" })).closest("header")).toBe(header);
+    expect(within(header).queryByRole("progressbar")).toBeNull();
+    expect(screen.getAllByRole("status").some(status => !header.contains(status))).toBe(true);
+    window.history.pushState(null, "", "/console/");
+    page.rerender(app());
+    expect(screen.getByRole("heading", { level: 1 }).closest("header")).toBe(header);
+    expect(within(header).queryByRole("progressbar")).toBeNull();
   });
 
   it("admits only the designated administrator and checks the same session on direct access", async () => {
@@ -865,8 +1835,10 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValueOnce([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const page = render(app());
-    await screen.findByText("我的账号");
+    await screen.findByRole("heading", { name: "我的账号", level: 2 });
+    expect(menu().getByText("我的账号")).toBeTruthy();
     expect(await menu().findByText("DevOps")).toBeTruthy();
+    expect(menu().getByText("产品与服务")).toBeTruthy();
     expect(menu().getByText("我的权限")).toBeTruthy();
     expect(menu().getByText("个人安全")).toBeTruthy();
     expect(menu().queryByText("访问管理")).toBeNull();
@@ -878,6 +1850,7 @@ describe("live console authority and navigation", () => {
     expect(screen.queryByText("v1.0.0")).toBeNull();
     await screen.findByText("当前身份无法访问此页面");
     expect(menu().queryByText("DevOps")).toBeNull();
+    expect(menu().queryByText("产品与服务")).toBeNull();
     window.history.pushState(null, "", "/console/access/users/");
     page.rerender(app());
     expect(screen.getByText("当前身份无法访问此页面")).toBeTruthy();

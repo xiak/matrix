@@ -51,6 +51,7 @@ type BusyOperation = "discover" | "more" | "assume" | "locate" | "revoke" | "act
 type RoleSessionContextValue = {
   supported: boolean;
   mode: "USER" | "ROLE" | "BLOCKED";
+  restoringRole: boolean;
   stage: RoleSessionStage;
   busy: BusyOperation;
   error: RoleSessionError;
@@ -588,10 +589,10 @@ export function RoleSessionProvider({
   }, [busy, directory, stage]);
 
   const value = useMemo<RoleSessionContextValue>(() => ({
-    supported: Boolean(service), mode, stage, busy, error, directory, intent, observedSession, identity,
+    supported: Boolean(service), restoringRole: Boolean(service) && restoringRole, mode, stage, busy, error, directory, intent, observedSession, identity,
     discover, assume, retryAssume, locateOriginal, revokeOriginal, retryActivation,
     exitRole: performExit, retryExit: performExit, revokeAndRestoreSource, restoreSource, clearAttempt, expireCredential
-  }), [assume, busy, clearAttempt, directory, discover, error, expireCredential, identity, intent, locateOriginal, mode, observedSession, performExit, retryActivation, retryAssume, revokeAndRestoreSource, revokeOriginal, restoreSource, service, stage]);
+  }), [assume, busy, clearAttempt, directory, discover, error, expireCredential, identity, intent, locateOriginal, mode, observedSession, performExit, retryActivation, retryAssume, revokeAndRestoreSource, revokeOriginal, restoreSource, restoringRole, service, stage]);
 
   return <EffectiveCredentialContext.Provider value={effectiveCredential}>
     <ExpireEffectiveCredentialContext.Provider value={expireEffectiveCredential}>

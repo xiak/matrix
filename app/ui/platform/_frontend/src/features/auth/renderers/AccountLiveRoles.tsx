@@ -3,13 +3,14 @@
 import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Plus, Shield } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, EmptyState, FormField, LoadingNotice, Select, Skeleton, Table, TablePagination, TableSkeleton, TableToolbar, Tabs, type PageCommandsHandle } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, EmptyState, FormField, LoadingNotice, Select, Skeleton, Table, TablePagination, TableToolbar, Tabs, useTableHistory, type PageCommandsHandle } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { accountError, type RoleAccessClient, type RoleSessionRevokeIntent, type ServiceLinkedRoleClient, type ServiceRoleTemplateClient } from "../application/AccountAccessProvider";
 import type { AccountAccessView, AccountPolicy } from "../domain/accounts";
 import type { RoleAccess, RoleCapability, RoleCapabilityAction, RoleListing, RolePermissionBoundary, RoleTrustVersion, RoleTrustVersionDirectory } from "../domain/roles";
 import { useDirectoryTab } from "@/features/control-plane/routes/ConsoleNavigation";
+import { useAccumulatedDirectory } from "./AccountReadBoundary";
 import { RelationshipTabs, AuthorizationOverview, RelationshipLink, WorkspaceDetail, WorkspaceRelationshipDirectory, WorkspaceTime } from "./AccessWorkspaceUi";
 import { LiveRoleSessions } from "./LiveRoleSessions";
 import { LiveRoleDelete, LiveRoleMetadataEditor, LiveRolePolicyEditor, LiveRoleStatusEditor, LiveRoleTrustEditor, type LiveRoleDeletionReceipt } from "./LiveRoleManagement";
@@ -208,7 +209,7 @@ function LiveRoleAuthorizationOverview({ access, client, onAccessChanged, onOpen
           <div><dt>{t("after")}</dt><dd>{value || t("boundaryClosed")}</dd></div>
           {reviewedVersion ? <div><dt>{t("effectiveVersion")}</dt><dd>{reviewedVersion}</dd></div> : null}
         </dl></> : <FormField id={selectId} label={t("boundary")} hint={t("boundarySelectorHint")}>
-          <Select autoFocus id={selectId} disabled={locked} value={value} aria-describedby={`${selectId}-hint`} options={[
+          <Select autoFocus id={selectId} disabled={locked} aria-busy={policyPhase === "loading" || undefined} value={value} aria-describedby={`${selectId}-hint`} options={[
             { value: "", label: t("noBoundaryClosed"), disabled: boundary.policy !== null && !canRemove },
             ...activePolicies.map((policy) => ({ value: policy.id, label: `${policy.displayName} · ${policy.id}`, disabled: !canSet })),
             ...(!selected && value ? [{ value, label: value, disabled: true }] : [])
@@ -294,8 +295,8 @@ function LiveRoleTrustHistory({ client, roleId, currentVersionId }: { client: Ro
       <WorkspaceRelationshipDirectory title={t("trustHistory")} searchLabel={t("searchTrustVersions")}
         items={items.map((version) => ({ ...version, name: version.id }))}
         controls="always"
-        loading={phase === "loading" ? { label: t("loadingTrustHistory"), rows: 4 } : undefined}
-        columns={[t("trustVersion"), w("created"), t("trustedUsers"), w("state")]}
+        loading={phase === "loading" ? { label: t("loadingTrustHistory"), rows: 4, columns: ["text", "date", "number", "status"] } : undefined}
+        compact={["main", "detail", "detail", "status"]} columns={[t("trustVersion"), w("created"), t("trustedUsers"), w("state")]}
         emptyTitle={t("noTrustHistory")} emptyDescription={t("noTrustHistoryHint")}
         keywords={(version) => version.contentDigest}
         status={(shown, loaded) => directory?.nextAfter ? relationship("loadedResults", { shown, loaded }) : relationship("completeResults", { shown, total: loaded })}
@@ -441,7 +442,7 @@ function RoleDetail({ client, roleId, onOpen, onDeleted, revokeIntent, onRevokeI
       {access.role.tags.length ? <div className={styles.roleTags}>{access.role.tags.map((tag) => <Badge key={tag.key}>{tag.key}: {tag.value}</Badge>)}</div> : null}</>,
     footer: <HelpDisclosure label={t("rolePermissionsHelp")}>{t("liveTrustExplanation")}</HelpDisclosure>
   } : null}>
-    {phase === "loading" ? <TableSkeleton label={t("loadingRole")} rows={4} header={false} /> : null}
+    {phase === "loading" ? <Card.Loading label={t("loadingRole")} rows={4} /> : null}
     {phase === "error" ? <EmptyState title={t("roleUnavailable")} description={error ?? undefined} action={<Button variant="secondary" onClick={retry}>{t("retry")}</Button>} /> : null}
     {phase === "ready" && access ? workflow === "metadata" ? <LiveRoleMetadataEditor key={`${client.sessionRevision}:${access.role.id}:metadata`} access={access} client={client} onAccessChanged={setAccess} onClose={() => setWorkflow(null)} />
       : workflow === "status" ? <LiveRoleStatusEditor key={`${client.sessionRevision}:${access.role.id}:status`} access={access} client={client} onAccessChanged={setAccess} onClose={() => setWorkflow(null)} />
@@ -462,7 +463,7 @@ function RoleDetail({ client, roleId, onOpen, onDeleted, revokeIntent, onRevokeI
         <Tabs.Content inset="none" className={styles.stack} value="permissions">
           <WorkspaceRelationshipDirectory title={t("livePermissions")} searchLabel={t("searchAttachedPolicies")}
             items={access.policyAttachments.map((attachment) => ({ ...attachment, name: attachment.policyId }))}
-            columns={[t("policyId"), t("scope"), t("attachmentVersion"), t("updated")]}
+            compact={["main", "summary", "value", "detail"]} columns={[t("policyId"), t("scope"), t("attachmentVersion"), t("updated")]}
             status={(shown, loaded) => relationship("completeResults", { shown, total: loaded })} footerNote={relationship("completeScope")}
             emptyTitle={t("noLivePermissions")} emptyDescription={t("noLivePermissionsHint")}
             row={(attachment, blocked) => <>
@@ -475,14 +476,15 @@ function RoleDetail({ client, roleId, onOpen, onDeleted, revokeIntent, onRevokeI
         </Tabs.Content>
         <Tabs.Content inset="panel" className={styles.stack} value="trust">
           <HelpDisclosure label={t("trustHelp")}>{t("trustIsAdmissionOnly")}</HelpDisclosure>
-          {access.trustVersion.document.statements.length ? <Table aria-label={t("liveTrust")} mobileLayout="stack">
-            <thead><tr><th scope="col">SID</th><th scope="col">{t("effect")}</th><th scope="col">{t("trustedUsers")}</th></tr></thead>
-            <tbody>{access.trustVersion.document.statements.map((statement) => <tr key={statement.sid}>
+          <Table compact={["main", "status", "detail"]} empty={!access.trustVersion.document.statements.length && <EmptyState title={t("trustClosed")} description={t("trustClosedHint")} />}
+            aria-label={t("liveTrust")} mobileLayout="stack">
+            <thead><Table.Row header><th scope="col">SID</th><th scope="col">{t("effect")}</th><th scope="col">{t("trustedUsers")}</th></Table.Row></thead>
+            <tbody>{access.trustVersion.document.statements.map((statement) => <Table.Row key={statement.sid}>
               <td data-label="SID"><code>{statement.sid}</code></td>
               <td data-label={t("effect")}><Badge status={statement.effect === "ALLOW" ? "success" : "warning"}>{statement.effect}</Badge></td>
               <td data-label={t("trustedUsers")}><div className={styles.roleTags}>{statement.principals.map((principal) => <Table.PrimaryAction key={principal.id} onClick={() => onOpen("users", principal.id)} type="button"><Badge>USER · {principal.id}</Badge></Table.PrimaryAction>)}</div></td>
-            </tr>)}</tbody>
-          </Table> : <EmptyState title={t("trustClosed")} description={t("trustClosedHint")} />}
+            </Table.Row>)}</tbody>
+          </Table>
           <details className={styles.trustDocuments}>
             <summary>{t("completeTrustDocument")}</summary>
             <pre className={styles.code}>{JSON.stringify(access.trustVersion.document, null, 2)}</pre>
@@ -497,13 +499,13 @@ function RoleDetail({ client, roleId, onOpen, onDeleted, revokeIntent, onRevokeI
         </Tabs.Content>
         <Tabs.Content inset="panel" className={styles.stack} value="capabilities">
           <HelpDisclosure label={t("capabilitiesHelp")}>{t("capabilitySnapshotHint")}</HelpDisclosure>
-          <Table aria-label={t("availableOperations")} mobileLayout="stack">
-            <thead><tr><th scope="col">Action</th><th scope="col">{t("resource")}</th><th scope="col">{w("state")}</th></tr></thead>
-            <tbody>{access.capabilities.map((capability) => <tr key={`${capability.action}:${capability.resource.kind}:${capability.resource.id}`}>
+          <Table compact={["main", "detail", "status"]} aria-label={t("availableOperations")} mobileLayout="stack">
+            <thead><Table.Row header><th scope="col">Action</th><th scope="col">{t("resource")}</th><th scope="col">{w("state")}</th></Table.Row></thead>
+            <tbody>{access.capabilities.map((capability) => <Table.Row key={`${capability.action}:${capability.resource.kind}:${capability.resource.id}`}>
               <td data-label="Action"><code>{capability.action}</code></td>
               <td data-label={t("resource")}><code>{capability.resource.kind}:{capability.resource.id}</code></td>
               <td data-label={w("state")}><Badge status={capability.available ? "success" : "neutral"}>{t(capabilityState(capability))}</Badge>{capability.restrictionReason ? <small>{capability.restrictionReason}</small> : null}</td>
-            </tr>)}</tbody>
+            </Table.Row>)}</tbody>
           </Table>
         </Tabs.Content>
       </Tabs.Root></Card>
@@ -523,109 +525,93 @@ type AccountLiveRolesProps = {
   onRevokeIntentChange(expectedRequestId: string | null, intent: RoleSessionRevokeIntent | null): void;
 };
 
-function AccountLiveRolesWorkspace({ client, serviceRoleTemplates, serviceLinkedRoles, entityId, onCreate, onOpen, revokeIntent, onRevokeIntentChange }: AccountLiveRolesProps) {
+type ListedRole = Pick<RoleListing["role"], "id" | "name" | "description" | "status" | "maxSessionDurationSeconds" | "updatedAt">;
+const roleDirectory = Symbol("account roles");
+const roleKey = (item: RoleListing) => item.role.id;
+
+export function useRoleVisit(active: boolean) {
+  return useTableHistory<{ query: string; state: string; page: number; pageSize: number; windows: number }, {
+    rows: ListedRole[]; count: number; total: number; more: boolean;
+  }>(roleDirectory, active);
+}
+
+export function AccountLiveRolesWorkspace({ client, serviceRoleTemplates, serviceLinkedRoles, entityId, onCreate, onOpen, revokeIntent, onRevokeIntentChange }:
+  Omit<AccountLiveRolesProps, "client"> & { client?: RoleAccessClient | null }) {
   const t = useTranslations("RoleWorkspace");
   const w = useTranslations("IamWorkspace");
-  const a = useTranslations("AccountAccess");
   const collection = useTranslations("Collection");
   const toolbarLabels = useTableToolbarLabels();
-  const [roles, setRoles] = useState<RoleListing[]>([]);
-  const [nextAfter, setNextAfter] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
-  const [error, setError] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [query, setQuery] = useState("");
-  const [state, setState] = useState("all");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const search = useRef<HTMLInputElement>(null);
+  const history = useRoleVisit(!entityId);
+  const [query, setQuery] = useState(history.position?.query ?? "");
+  const [state, setState] = useState(history.position?.state ?? "all");
+  const [page, setPage] = useState(history.position?.page ?? 1);
+  const [pageSize, setPageSize] = useState(history.position?.pageSize ?? 10);
   const [receipt, setReceipt] = useState<LiveRoleDeletionReceipt | null>(null);
   const deferredQuery = useDeferredValue(query);
-
-  const retry = useCallback(() => {
-    setPhase("loading");
-    setError(null);
-    client.list().then((directory) => {
-      setRoles(directory.items);
-      setNextAfter(directory.nextAfter);
-      setPhase("ready");
-    }, (failure: unknown) => {
-      setError(a(`errors.${accountError(failure)}`));
-      setPhase("error");
+  const { result, checking, error, retry, more, moreError, loadMore: append } = useAccumulatedDirectory(
+    entityId ? null : client, roleKey, history.position?.windows);
+  const saved = !result && !error ? history.display : undefined;
+  const blocked = !result || checking;
+  const phase = error ? "error" : result || saved ? "ready" : "loading";
+  const matches = useMemo(() => {
+    const words = deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return result?.items.filter(({ role }) => {
+      const haystack = [role.name, role.id, role.description, ...role.tags.flatMap((tag) => [tag.key, tag.value])].join(" ").normalize("NFKC").toLowerCase();
+      return words.every((word) => haystack.includes(word)) && (state === "all" || role.status === state);
     });
-  }, [a, client]);
-
-  useEffect(() => {
-    if (entityId) return;
-    let current = true;
-    client.list().then((directory) => {
-      if (!current) return;
-      setRoles(directory.items);
-      setNextAfter(directory.nextAfter);
-      setPhase("ready");
-    }, (failure: unknown) => {
-      if (!current) return;
-      setError(a(`errors.${accountError(failure)}`));
-      setPhase("error");
-    });
-    return () => { current = false; };
-  }, [a, client, entityId]);
-  const words = useMemo(() => deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
-  const matches = useMemo(() => roles.filter(({ role }) => {
-    const haystack = [role.name, role.id, role.description, ...role.tags.flatMap((tag) => [tag.key, tag.value])].join(" ").normalize("NFKC").toLowerCase();
-    return words.every((word) => haystack.includes(word)) && (state === "all" || role.status === state);
-  }), [roles, state, words]);
-  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+  }, [result, state, deferredQuery]);
+  const total = result?.items.length ?? saved?.total ?? 0;
+  const count = matches?.length ?? saved?.count ?? 0;
+  const pages = Math.max(1, Math.ceil(count / pageSize));
   const currentPage = Math.min(page, pages);
+  const rows = useMemo(() => matches?.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+    .map(({ role: { id, name, description, status, maxSessionDurationSeconds, updatedAt } }) =>
+      ({ id, name, description, status, maxSessionDurationSeconds, updatedAt })), [matches, currentPage, pageSize]);
+  const nextAfter = result ? !!result.nextAfter : !!saved?.more;
+  useLayoutEffect(() => {
+    if (error || moreError) history.forget();
+    else if (rows && result && !blocked && deferredQuery === query) {
+      history.remember({ query, state, page: currentPage, pageSize, windows: result.windows }, { rows, total, count, more: nextAfter });
+    }
+  }, [blocked, count, currentPage, deferredQuery, error, history, moreError, nextAfter, pageSize, query, result, rows, state, total]);
 
-  if (entityId) return <RoleDetail client={client} roleId={entityId} onOpen={onOpen} onDeleted={setReceipt} revokeIntent={revokeIntent} onRevokeIntentChange={onRevokeIntentChange} />;
+  if (entityId && client) return <RoleDetail client={client} roleId={entityId} onOpen={onOpen} onDeleted={setReceipt} revokeIntent={revokeIntent} onRevokeIntentChange={onRevokeIntentChange} />;
 
-  const loadMore = nextAfter ? <Button size="small" variant="secondary" disabled={loadingMore} onClick={async () => {
-    if (loadingMore) return;
-    setLoadingMore(true);
-    setError(null);
-    try {
-      const directory = await client.list(nextAfter);
-      const known = new Set(roles.map((entry) => entry.role.id));
-      if (directory.items.some((entry) => known.has(entry.role.id))) throw new Error("DUPLICATE_ROLE_PAGE");
-      setRoles((current) => [...current, ...directory.items]);
-      setNextAfter(directory.nextAfter);
-    } catch (failure) { setError(a(`errors.${accountError(failure)}`)); }
-    finally { setLoadingMore(false); }
-  }}>{t("loadMore")}</Button> : null;
-
+  const loadMore = nextAfter ? <Button size="small" variant="secondary" disabled={more || blocked} onClick={append}>{t("loadMore")}</Button> : null;
   return <>
-    {receipt?.client === client ? <RoleDeletionReceipt receipt={receipt} /> : null}
-    <Card>
+    {receipt && receipt.client === client ? <RoleDeletionReceipt receipt={receipt} /> : null}
+    <Card variant="plain">
     <ContentPage.Heading title={w("roles")} scrollKey="live-role-directory" actions={<ContentPage.Commands label={collection("pageActions")} moreLabel={collection("moreActions")}
-      primary={{ id: "create", label: w("createRole"), icon: <Plus aria-hidden="true" />, disabled: !client.canCreate, disabledReason: client.createRestrictionReason ?? undefined, onSelect: onCreate }}
+      primary={{ id: "create", label: w("createRole"), icon: <Plus aria-hidden="true" />, disabled: !client?.canCreate, disabledReason: client?.createRestrictionReason ?? undefined, onSelect: onCreate }}
       secondary={serviceLinkedRoles || serviceRoleTemplates ? [{ id: "service-authorization", label: t("serviceAuthorization"), variant: "secondary", onSelect: () => onOpen("service-authorizations") }] : []} />} />
-    <TableToolbar
+    <TableToolbar loading={phase === "loading"}
       labels={toolbarLabels}
-      search={{ label: t("searchRoles"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
+      searchRef={search} search={{ label: t("searchRoles"), placeholder: collection("nameOrId"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
       filters={[{ id: "state", label: w("state"), options: [
         { value: "all", label: w("all") }, { value: "ACTIVE", label: t("active") }, { value: "DISABLED", label: t("disabled") }
       ], value: state, onChange: (value) => { setState(value); setPage(1); } }]}
-      status={phase === "ready" && roles.length > 0 ? t("loadedRoles", { count: roles.length }) : undefined}
+      status={phase === "ready" && total > 0 ? t("loadedRoles", { count: total }) : undefined}
       help={{ label: t("directoryHelp"), description: t("liveDirectoryHint") }}
     />
     {phase === "loading" ? <LoadingNotice label={t("loadingRoles")} /> : null}
-    {phase === "error" ? <EmptyState title={t("directoryUnavailable")} description={error ?? undefined} action={<Button variant="secondary" onClick={retry}>{t("retry")}</Button>} /> : null}
-    {phase !== "error" ? <>
-      <Table aria-label={w("roles")} aria-busy={phase === "loading" || query !== deferredQuery} mobileLayout="stack">
-        <thead><tr><th scope="col">{w("name")}</th><th scope="col">{w("state")}</th><th scope="col">{t("maximumSession")}</th><th scope="col">{t("updated")}</th></tr></thead>
-        <tbody>{phase === "loading" ? <Table.LoadingRows columns={4} rows={6} /> : matches.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(({ role }) => <tr key={role.id}>
+    <Table compact={["main", "status", "detail", "detail"]} empty={phase === "error" ? <EmptyState title={t("directoryUnavailable")} description={error ?? undefined} action={<Button variant="secondary" onClick={retry}>{t("retry")}</Button>} /> :
+        phase === "ready" && !count ? <EmptyState title={total ? w("noResults") : t("noRoles")} description={total ? w("noResultsHint") : t("noRolesHint")} action={total && !blocked ? <Button variant="secondary" onClick={() => { setQuery(""); setState("all"); setPage(1); search.current?.focus(); }}>{toolbarLabels.resetQuery}</Button> : undefined} /> : null}
+      aria-label={w("roles")} aria-busy={phase === "loading" || !!saved || checking || query !== deferredQuery} mobileLayout="grid">
+        <Table.Head labels={[w("name"), w("state"), t("maximumSession"), t("updated")]} />
+        <tbody inert={blocked || undefined}>{phase === "error" ? null : phase === "loading" ? <Table.LoadingRows columns={["identity", "status", "number", "date"]} labels={[w("name"), w("state"), t("maximumSession"), t("updated")]} rows={6} /> : (rows ?? saved?.rows ?? []).map(role => <Table.Row key={role.id}>
           <td data-label={w("name")}><Table.PrimaryAction onClick={() => onOpen("roles", role.id)}>{role.name}</Table.PrimaryAction><small>{role.description || role.id}</small></td>
           <td data-label={w("state")}><Badge status={role.status === "ACTIVE" ? "success" : "neutral"}>{t(role.status === "ACTIVE" ? "active" : "disabled")}</Badge></td>
           <td data-label={t("maximumSession")}>{durationLabel(role.maxSessionDurationSeconds)}</td>
           <td data-label={t("updated")}><WorkspaceTime value={role.updatedAt} /></td>
-        </tr>)}</tbody>
+        </Table.Row>)}</tbody>
       </Table>
-      {phase === "ready" && !matches.length ? <EmptyState title={roles.length ? w("noResults") : t("noRoles")} description={roles.length ? w("noResultsHint") : t("noRolesHint")} action={roles.length ? <Button variant="secondary" onClick={() => { setQuery(""); setState("all"); setPage(1); }}>{toolbarLabels.resetQuery}</Button> : undefined} /> : null}
-      {phase === "loading" || matches.length > 0 || nextAfter ? <Table.Footer note={nextAfter ? t("loadedSearchScope") : undefined}>
-        {phase === "loading" || matches.length > 0 ? <TablePagination page={currentPage} pages={pages} pageSize={pageSize} disabled={phase === "loading" || query !== deferredQuery} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
-          trailing={loadMore} labels={{ summary: w("page", { page: currentPage, pages }), pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} /> : loadMore}
-      </Table.Footer> : null}
-      {phase === "ready" && error ? <Alert status="warning">{error}</Alert> : null}
+    {phase !== "error" ? <>
+        <Table.Footer note={nextAfter ? t("loadedSearchScope") : undefined}>
+        <TablePagination page={currentPage} pages={pages} pageSize={pageSize} loading={phase === "loading"} disabled={blocked || query !== deferredQuery} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          trailing={loadMore} labels={{ summary: count ? w("page", { page: currentPage, pages }) : "", pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} />
+      </Table.Footer>
+      {moreError ? <Alert status="warning">{moreError}</Alert> : null}
     </> : null}
     </Card>
   </>;

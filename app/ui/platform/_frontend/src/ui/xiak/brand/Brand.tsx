@@ -2,7 +2,7 @@ import { classNames } from "../utils";
 import styles from "./Brand.module.css";
 
 export function Brand({ variant = "lockup", className, decorative = false }: {
-  variant?: "lockup" | "signature" | "symbol";
+  variant?: "lockup" | "signature" | "symbol" | "loading";
   className?: string;
   decorative?: boolean;
 }) {

@@ -73,9 +73,12 @@ type Config struct {
 }
 
 type Result struct {
-	Claimed   bool
-	CommandID string
-	Run       devopsv1.PipelineRun
+	// Superseded means the database fenced this claim. It carries neither
+	// an authoritative run transition nor permission to repeat the effect.
+	Superseded bool
+	Claimed    bool
+	CommandID  string
+	Run        devopsv1.PipelineRun
 }
 
 func ValidateCommand(value Command) error {
@@ -168,6 +171,18 @@ func requestForCommand(value Command) (devopsbuildv1.Request, error) {
 	return request, nil
 }
 
+// Existing evidence can predate pool signatures. A new completion from the
+// gateway must carry the verified proof whenever this claim froze a pool.
+func validateGatewayReceipt(request devopsbuildv1.Request, receipt devopsbuildv1.Receipt) error {
+	if request.RunnerSet != "" && receipt.RunnerProof == (devopsbuildv1.RunnerProof{}) {
+		return ErrInvalidReceipt
+	}
+	if err := devopsbuildv1.ValidateReceipt(request, receipt); err != nil {
+		return errors.Join(ErrInvalidReceipt, err)
+	}
+	return nil
+}
+
 func ValidateCompletion(value Completion) error {
 	if err := ValidateCommand(value.Command); err != nil {
 		return err
@@ -184,8 +199,8 @@ func ValidateCompletion(value Completion) error {
 		return err
 	}
 	if value.Receipt != nil {
-		if err := devopsbuildv1.ValidateReceipt(request, *value.Receipt); err != nil {
-			return errors.Join(ErrInvalidReceipt, err)
+		if err := validateGatewayReceipt(request, *value.Receipt); err != nil {
+			return err
 		}
 	}
 	switch value.State {

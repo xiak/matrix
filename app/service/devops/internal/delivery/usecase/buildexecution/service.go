@@ -85,6 +85,17 @@ func (service *Service) BuildOnce(ctx context.Context) (Result, error) {
 			errors.New("command belongs to another build worker"),
 		)
 	}
+	result, err := service.runClaim(ctx, command)
+	// Cancellation expires the old DB lease immediately. Losing that race
+	// must not stop this worker's other claims, including the new owner.
+	if errors.Is(err, runlifecycle.ErrStaleLease) {
+		result.Superseded = true
+		return result, nil
+	}
+	return result, err
+}
+
+func (service *Service) runClaim(ctx context.Context, command Command) (Result, error) {
 	result := Result{Claimed: true, CommandID: command.Lease.Intent.CommandID}
 	request, err := requestForCommand(command)
 	if err != nil {
@@ -146,13 +157,12 @@ func (service *Service) BuildOnce(ctx context.Context) (Result, error) {
 		return result, ErrInvalidCommand
 	}
 
-	receipt, retained, timedOut, operationErr, coordinationErr :=
-		service.performWithRenewal(ctx, command, command.DeadlineAt, operation)
+	receipt, retained, operationErr := service.performWithRenewal(ctx, command, command.DeadlineAt, operation)
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if coordinationErr != nil || timedOut || uncertainBuildError(operationErr) {
-		return result, ErrExecutionUncertain
+	if uncertainBuildError(operationErr) {
+		return result, operationErr
 	}
 	if operationErr != nil || !retained {
 		return service.fail(
@@ -163,7 +173,7 @@ func (service *Service) BuildOnce(ctx context.Context) (Result, error) {
 			nil,
 		)
 	}
-	if err := devopsbuildv1.ValidateReceipt(request, receipt); err != nil {
+	if err := validateGatewayReceipt(request, receipt); err != nil {
 		return service.fail(
 			ctx,
 			result,
@@ -186,7 +196,7 @@ func (service *Service) settleCancellation(
 		return result, ctx.Err()
 	}
 	if uncertainBuildError(operationErr) {
-		return result, ErrExecutionUncertain
+		return result, operationErr
 	}
 	if operationErr != nil && retained {
 		return service.fail(
@@ -209,7 +219,7 @@ func (service *Service) settleCancellation(
 	if operationErr != nil && !errors.Is(operationErr, port.ErrBuildUnavailable) {
 		return result, ErrExecutionUncertain
 	}
-	if retained && devopsbuildv1.ValidateReceipt(request, receipt) != nil {
+	if retained && validateGatewayReceipt(request, receipt) != nil {
 		return service.fail(
 			ctx,
 			result,
@@ -241,7 +251,7 @@ func (service *Service) settleDeadline(
 		return result, ctx.Err()
 	}
 	if uncertainBuildError(operationErr) {
-		return result, ErrExecutionUncertain
+		return result, operationErr
 	}
 	if operationErr != nil && retained {
 		return service.fail(
@@ -267,7 +277,7 @@ func (service *Service) settleDeadline(
 		return result, ErrExecutionUncertain
 	}
 	if retained {
-		if err := devopsbuildv1.ValidateReceipt(request, receipt); err != nil {
+		if err := validateGatewayReceipt(request, receipt); err != nil {
 			return service.fail(
 				ctx,
 				result,
@@ -296,22 +306,17 @@ func (service *Service) cancelWithRenewal(
 	request devopsbuildv1.Request,
 ) (devopsbuildv1.Receipt, bool, error) {
 	deadline := time.Now().UTC().Add(service.config.CancelGrace)
-	receipt, retained, timedOut, operationErr, coordinationErr :=
-		service.performWithRenewal(
-			ctx,
-			command,
-			deadline,
-			func(effectContext context.Context) (devopsbuildv1.Receipt, bool, error) {
-				receipt, retained, cancelErr := service.executor.Cancel(effectContext, request)
-				return service.drainAfterOperation(
-					effectContext, command, request, receipt, retained, cancelErr,
-				)
-			},
-		)
-	if coordinationErr != nil || timedOut {
-		return devopsbuildv1.Receipt{}, false, ErrExecutionUncertain
-	}
-	return receipt, retained, operationErr
+	return service.performWithRenewal(
+		ctx,
+		command,
+		deadline,
+		func(effectContext context.Context) (devopsbuildv1.Receipt, bool, error) {
+			receipt, retained, cancelErr := service.executor.Cancel(effectContext, request)
+			return service.drainAfterOperation(
+				effectContext, command, request, receipt, retained, cancelErr,
+			)
+		},
+	)
 }
 
 func (service *Service) drainAfterOperation(
@@ -328,6 +333,12 @@ func (service *Service) drainAfterOperation(
 		return receipt, retained, operationErr
 	}
 	if err := service.drainLogs(ctx, command, request); err != nil {
+		if errors.Is(err, runlifecycle.ErrStaleLease) {
+			return receipt, retained, runlifecycle.ErrStaleLease
+		}
+		return receipt, retained, ErrExecutionUncertain
+	}
+	if uncertainBuildError(operationErr) {
 		return receipt, retained, ErrExecutionUncertain
 	}
 	return receipt, retained, operationErr
@@ -345,7 +356,7 @@ func (service *Service) drainLogs(
 			ctx, request, progress.LastSequence,
 		)
 		if err != nil {
-			return err
+			return ErrExecutionUncertain
 		}
 		if !found {
 			return nil
@@ -401,7 +412,7 @@ func (service *Service) performWithRenewal(
 	command Command,
 	deadline time.Time,
 	operation buildOperation,
-) (devopsbuildv1.Receipt, bool, bool, error, error) {
+) (devopsbuildv1.Receipt, bool, error) {
 	effectContext, cancel := context.WithDeadline(ctx, deadline)
 	renewalDone := make(chan error, 1)
 	go service.renewUntilDone(effectContext, command.Lease, renewalDone, cancel)
@@ -410,7 +421,13 @@ func (service *Service) performWithRenewal(
 		errors.Is(operationErr, context.DeadlineExceeded)
 	cancel()
 	renewalErr := <-renewalDone
-	return receipt, retained, timedOut, operationErr, renewalErr
+	if errors.Is(renewalErr, runlifecycle.ErrStaleLease) || errors.Is(operationErr, runlifecycle.ErrStaleLease) {
+		return devopsbuildv1.Receipt{}, false, runlifecycle.ErrStaleLease
+	}
+	if renewalErr != nil || timedOut {
+		return devopsbuildv1.Receipt{}, false, ErrExecutionUncertain
+	}
+	return receipt, retained, operationErr
 }
 
 func (service *Service) renewUntilDone(

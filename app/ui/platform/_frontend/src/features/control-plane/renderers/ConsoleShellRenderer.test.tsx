@@ -36,7 +36,7 @@ describe("ConsoleShellRenderer", () => {
     { href: "/console/regions/", service: /区域与节点/, title: "区域与节点", reads: 1, marker: { role: "text", name: "本机主区域" } },
     { href: "/console/applications/", service: /应用托管/, title: "应用服务", reads: 0, marker: { role: "table", name: "当前身份可见的应用目录" } },
     { href: "/console/products/postgresql/", service: /云数据库 PostgreSQL/, title: "产品概览", reads: 1, marker: { role: "heading", name: "云数据库 PostgreSQL" } },
-    { href: "/console/logs/", service: /日志服务/, title: "日志概览", reads: 0, marker: { role: "text", name: "Matrix · Log Service" } },
+    { href: "/console/logs/", service: /日志服务/, title: "日志概览", reads: 0, marker: { role: "heading", name: "日志检索与采集" } },
     { href: "/console/devops/", service: /研发效能 DevOps/, title: "交付总览", reads: 0, marker: { role: "heading", name: "最近流水线" } },
     { href: "/console/observability/", service: /云监控/, title: "监控总览", reads: 0, marker: { role: "heading", name: "服务健康" } }
   ] as const)("opens the $title service frame immediately while its route bundle is pending", async ({ href, marker, reads, service, title: expectedTitle }) => {
@@ -141,10 +141,9 @@ describe("ConsoleShellRenderer", () => {
     await user.click(within(menu).getByRole("link", { name: "用户组" }));
 
     const title = screen.getByRole("heading", { level: 1, name: "用户组" });
-    const progress = screen.getByRole("progressbar", { name: "正在打开用户组…" });
-    expect(screen.getAllByRole("progressbar")).toEqual([progress]);
+    expect(screen.queryByRole("progressbar")).toBeNull();
     expect(within(screen.getByLabelText("全局导航")).queryByRole("progressbar")).toBeNull();
-    expect(within(title.closest("header")!).getByRole("progressbar")).toBe(progress);
+    expect(within(title.closest("header")!).queryByRole("status")).toBeNull();
     expect(users.isConnected).toBe(false);
     expect(screen.queryByText("正在打开用户组…")).toBeNull();
     const groups = await screen.findByRole("table", { name: "用户组" });
@@ -182,11 +181,11 @@ describe("ConsoleShellRenderer", () => {
     expect(load).not.toHaveBeenCalled();
 
     expect(screen.getByRole("heading", { level: 1, name: "日志概览" })).toBeTruthy();
-    expect(screen.getByText("Matrix · Log Service").closest("[inert]")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 2, name: "日志检索与采集" }).closest("[inert]")).toBeTruthy();
     expect(users.isConnected).toBe(false);
 
     await act(async () => { heldRoute.ready = true; releaseRoute(); });
-    await waitFor(() => expect(screen.getByText("Matrix · Log Service").closest("[inert]")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "日志检索与采集" }).closest("[inert]")).toBeNull());
     expect(load).not.toHaveBeenCalled();
   });
 
@@ -344,7 +343,7 @@ describe("ConsoleShellRenderer", () => {
     fireEvent.click(trigger);
 
     const directory = screen.getByRole("dialog", { name: "云产品入口" });
-    expect(screen.queryByRole("button", { name: "关闭全局浮层", hidden: true })).toBeNull();
+    expect(directory.getAttribute("aria-modal")).toBe("true");
     expect(workspace.closest("[inert]")).not.toBeNull();
     expect(screen.getByRole("button", { name: /打开账号菜单/ }).closest("[inert]")).not.toBeNull();
     expect(document.activeElement).toBe(within(directory).getByRole("searchbox"));
@@ -355,8 +354,9 @@ describe("ConsoleShellRenderer", () => {
     expect(document.activeElement).toBe(trigger);
 
     await user.click(screen.getByRole("button", { name: /选择区域范围/ }));
-    expect(screen.getByRole("dialog", { name: "切换区域" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "关闭全局浮层" }));
+    expect(screen.getByRole("dialog", { name: "切换区域" }).hasAttribute("aria-modal")).toBe(false);
+    expect(workspace.closest("[inert]")).toBeNull();
+    await user.click(workspace);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -546,7 +546,11 @@ describe("ConsoleShellRenderer", () => {
 
     const menu = screen.getByRole("dialog", { name: "账号菜单" });
     expect(menu.textContent).toContain("admin");
-    expect(menu.textContent).toContain("principal-test");
+    expect(menu.textContent).not.toContain("principal-test");
+    await user.click(screen.getByRole("button", { name: "查看用户 ID · admin" }));
+    expect(screen.getByRole("dialog", { name: "admin" }).textContent).toContain("principal-test");
+    await user.keyboard("{Escape}");
+    expect(menu.textContent).not.toContain("principal-test");
     expect(menu.textContent).toContain("organization-test");
     expect(screen.getAllByRole("menuitem", { name: "注销并撤销 IAM 会话" })).toHaveLength(1);
     expect(screen.getByRole("menuitem", { name: /账号与权限/ }).getAttribute("href")).toBe("/console/access/");

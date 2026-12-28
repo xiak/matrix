@@ -98,6 +98,8 @@ function PreviewRoleDeletionReceipt({ role }: { role: AccessRole }) {
   </Alert>;
 }
 
+const previewRoles = Symbol("workspace roles");
+
 export function AccessRoles({ workspace, scene, entityId, onCreate, onOpen }: { workspace: AccessWorkspace; scene: AccountAccessScene; entityId?: string; onCreate(): void; onOpen(view: AccountAccessView, id?: string): void }) {
   const t = useTranslations("IamWorkspace"), r = useTranslations("RoleWorkspace"), relationship = useTranslations("RelationshipDirectory"), access = useAccountAccess();
   const [workflow, setWorkflow] = useState<"metadata" | "trust" | "settings" | "add" | "remove" | null>(null);
@@ -162,7 +164,7 @@ export function AccessRoles({ workspace, scene, entityId, onCreate, onOpen }: { 
         : <Card>
       <Tabs.Root value={tab} onValueChange={setTab}><Tabs.Bar actions={tab === "policies" ? <><Button ref={addTrigger} size="small" onClick={() => openWorkflow("add")}>{r("addPolicies")}</Button><Button ref={removeTrigger} size="small" variant="secondary" disabled={!selected.policyIds.length} onClick={() => openWorkflow("remove")}>{r("removePolicies")}</Button></> : tab === "trust" ? <Button ref={trustTrigger} size="small" onClick={() => openWorkflow("trust")}>{r("editTrust")}</Button> : tab === "settings" ? <Button ref={settingsTrigger} size="small" onClick={() => openWorkflow("settings")}>{r("editSettings")}</Button> : undefined}><RelationshipTabs aria-label={selected.name}><Tabs.Trigger value="policies">{t("permissions")}</Tabs.Trigger><Tabs.Trigger value="trust">{t("trust")}</Tabs.Trigger><Tabs.Trigger value="sessions">{r("sessions")}</Tabs.Trigger><Tabs.Trigger value="settings">{r("sessionSettings")}</Tabs.Trigger></RelationshipTabs></Tabs.Bar>
         <Tabs.Content inset="none" className={styles.stack} value="policies"><DirectoryScope label={denyOnly ? t("policiesWithDeny") : undefined}><WorkspaceRelationshipDirectory title={t("permissions")} searchLabel={r("searchAttachedPolicies")} items={displayedPolicies}
-          columns={[t("name"), t("type"), r("effectiveVersion"), t("documentEffect")]} emptyTitle={r("noPermissions")}
+          compact={["main", "summary", "detail", "status"]} columns={[t("name"), t("type"), r("effectiveVersion"), t("documentEffect")]} emptyTitle={r("noPermissions")}
           status={(shown) => relationship("completeResults", { shown, total: displayedPolicies.length })} footerNote={relationship("completeScope")}
           keywords={(item) => [item.policy?.description ?? "", item.policy ? t(item.policy.kind) : ""].join(" ")}
           row={(item, blocked) => <><td><Table.PrimaryAction disabled={blocked} onClick={() => onOpen("policies", item.id)}>{item.name}</Table.PrimaryAction><small>{item.policy?.description}</small></td><td>{item.policy ? t(item.policy.kind) : "—"}</td><td>{item.policy ? "v" + item.policy.defaultVersion : "—"}</td><td>{item.policy ? <Badge status={policiesWithDeny.has(item.policy.id) ? "danger" : "neutral"}>{t(policiesWithDeny.has(item.policy.id) ? "containsDeny" : "allowStatementsOnly")}</Badge> : "—"}</td></>} /></DirectoryScope>
@@ -173,12 +175,12 @@ export function AccessRoles({ workspace, scene, entityId, onCreate, onOpen }: { 
         <Tabs.Content inset="panel" className={styles.stack} value="settings"><dl className={styles.facts}><div><dt>{t("sessionMinutes")}</dt><dd>{selected.sessionMinutes}</dd></div><div><dt>{t("consoleAccess")}</dt><dd>{t(selected.consoleAccess ? "enabled" : "disabled")}</dd></div></dl><Alert>{r("settingsChangeHint")}</Alert></Tabs.Content>
       </Tabs.Root>
       </Card>}
-    </WorkspaceDetail> : <WorkspaceCollection title={t("roles")} description={t("roleHint")} items={workspace.roles} keywords={(role) => [role.description, trustSearchText(role)].join(" ")} create={{ label: t("createRole"), onClick: onCreate }} secondaryActions={[{ id: "service-authorization", label: r("serviceAuthorization"), variant: "secondary", onSelect: () => onOpen("service-authorizations") }]} createFocusRef={collectionActionFocus} columns={[t("name"), r("directoryTrust"), r("directoryAuthorization"), r("directorySession"), t("created")]} row={(role) => <>
-      <td><Table.PrimaryAction onClick={() => onOpen("roles", role.id)}>{role.name}</Table.PrimaryAction><small>{role.description}</small></td>
-      <td className={styles.roleDirectoryTrust}><Badge>{r("customerRole")}</Badge><small><RelationshipLink view="roles" id={role.id} tab="trust">{r("trustedUserCount", { count: role.trustedUserIds.length })}</RelationshipLink></small></td>
-      <td className={styles.roleDirectorySummary}><RelationshipLink view="roles" id={role.id} tab="policies">{r("attachedPolicyCount", { count: role.policyIds.length })}</RelationshipLink><small>{t("permissionBoundary")} · {role.boundaryPolicyId ? t("configured") : r("boundaryClosed")}</small></td>
-      <td className={styles.roleDirectorySession}><strong>{r("maximumSessionMinutes", { minutes: role.sessionMinutes })}</strong><small>{r("consoleEntry")} · {t(role.consoleAccess ? "enabled" : "disabled")}</small></td>
-      <td><WorkspaceTime value={role.createdAt} /></td>
+    </WorkspaceDetail> : <WorkspaceCollection historySlot={previewRoles} title={t("roles")} description={t("roleHint")} items={workspace.roles} keywords={(role) => [role.description, trustSearchText(role)].join(" ")} create={{ label: t("createRole"), onClick: onCreate }} secondaryActions={[{ id: "service-authorization", label: r("serviceAuthorization"), variant: "secondary", onSelect: () => onOpen("service-authorizations") }]} createFocusRef={collectionActionFocus} compact={["main", "detail", "detail", "value", "detail"]} columns={[t("name"), r("directoryTrust"), r("directoryAuthorization"), r("directorySession"), t("created")]} row={(role) => <>
+      <td><Table.PrimaryAction onClick={() => onOpen("roles", role.id)}>{role.name}</Table.PrimaryAction><small data-row-extra>{role.description}</small></td>
+      <td><Badge>{r("customerRole")}</Badge><small><RelationshipLink view="roles" id={role.id} tab="trust">{r("trustedUserCount", { count: role.trustedUserIds.length })}</RelationshipLink></small></td>
+      <td><RelationshipLink view="roles" id={role.id} tab="policies">{r("attachedPolicyCount", { count: role.policyIds.length })}</RelationshipLink><small>{t("permissionBoundary")} · {role.boundaryPolicyId ? t("configured") : r("boundaryClosed")}</small></td>
+      <td><strong>{r("maximumSessionMinutes", { minutes: role.sessionMinutes })}</strong><small>{r("consoleEntry")} · {t(role.consoleAccess ? "enabled" : "disabled")}</small></td>
+      <td><WorkspaceTime value={role.createdAt} compact /></td>
     </>} />}
     {deleting ? <WorkspaceDelete name={deleting.name} impact={<Alert status="warning">{r("deleteImpact")}</Alert>} onClose={() => setDeleting(null)} onConfirm={async () => {
       const target = deleting;

@@ -17,6 +17,636 @@ const controlPlane = dynamicService || directoryChange || mode === "control-plan
 const redisOnly = ["redis-first-use", "redis-closed", "redis-restored"].includes(mode);
 const firstUse = mode === "first-use" || mode === "control-first-use" || mode === "redis-first-use";
 const signedIn = (target) => target.getByRole("button", { name: "打开账号菜单，当前用户 admin", exact: true });
+
+// The status filter also contains the translated label in a hidden option.
+// Assert the visible receipt and status on the exact run we rolled back.
+async function inspectRestored(region, runId) {
+  assert.match(runId, /^pipeline-run-[a-f0-9]{48}$/);
+  const detail = region.locator(`section[data-flow-id="${runId}"]`);
+  await detail.locator('li[data-phase="ROLLED_BACK"]').getByText(/^已回滚$|^Rolled back$/).waitFor({ timeout: 135000 });
+  await detail.locator('button[data-stage="ROLLBACK"][data-state="SUCCEEDED"]').waitFor();
+}
+
+// The console must prove the original operation and the later compensation
+// separately, even when a newer MR check is at the top of the list.
+async function inspectDelivery(region, response, expected) {
+  assert.equal(response.status(), 200);
+  assert.equal(new URL(response.url()).search, "?view=workbench");
+  const timeline = await response.json();
+  const item = timeline.deliveries[0];
+  assert.equal(item.phase, expected);
+  const id = item.candidate.runId;
+  assert.match(id, /^pipeline-run-[a-f0-9]{48}$/);
+  const matches = timeline.flows.filter((flow) => flow.runId === id);
+  assert.equal(matches.length, 1);
+  const [flow] = matches;
+  assert.equal(flow.checkState, "SUCCEEDED");
+  assert.equal(flow.headCommit, item.candidate.headCommit);
+  assert.equal(flow.revisionDigest, item.candidate.revisionDigest);
+  assert.equal(flow.history.length, item.version);
+  assert.equal(flow.history.at(-1).phase, expected);
+  const selected = region.locator(`button[data-run-id="${id}"]`);
+  await selected.click();
+  await region.locator(`button[data-run-id="${id}"][aria-pressed="true"]`).waitFor();
+  const detail = region.locator(`section[data-flow-id="${id}"]`);
+  assert.deepEqual(await detail.locator("button[data-stage]").evaluateAll((buttons) =>
+    buttons.map((button) => [button.dataset.stage, button.dataset.state])),
+  ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map((stage) =>
+    [stage, stage === "ROLLBACK" && expected === "DEPLOYED" ? "SKIPPED" : "SUCCEEDED"]));
+  assert.deepEqual(await detail.locator("li[data-version]").evaluateAll((rows) =>
+    rows.map((row) => [Number(row.dataset.version), row.dataset.phase])),
+  flow.history.map((event, index) => [index + 1, event.phase]));
+  const inspect = async (key, value) => {
+    await detail.locator(`button[data-stage="${key}"]`).click();
+    await detail.locator(`[data-step="${key}"]`).getByText(value, { exact: true }).waitFor();
+  };
+  await inspect("MERGE", item.candidate.mergeCommit);
+  await inspect("PUBLISH", item.artifact.manifestDigest);
+  const deployed = flow.history.find((event) => event.phase === "DEPLOYED").handoff;
+  assert.equal(deployed.generation, 2);
+  assert.notEqual(deployed.applicationRevisionId, deployed.previousRevisionId);
+  await inspect("DEPLOY", deployed.applicationRevisionId);
+  if (expected === "ROLLED_BACK") {
+    const restored = flow.history.at(-1).handoff;
+    assert.equal(restored.generation, 3);
+    assert.equal(restored.applicationRevisionId, deployed.previousRevisionId);
+    assert.notEqual(restored.operationId, deployed.operationId);
+    await inspect("ROLLBACK", restored.applicationRevisionId);
+  }
+  return timeline;
+}
+
+async function inspectProjectReceipt(target, timeline) {
+  const item = timeline.deliveries[0];
+  const { runId, inputDigest } = item.candidate;
+  const source = timeline.flows.find((flow) => flow.runId === runId);
+  const path = "/api/platform/devops/v1/projects/" + timeline.projectId + "/changes";
+  await target.locator('select[name="project"]').selectOption(timeline.projectId);
+  await target.locator('[data-action="project-changes"]').click();
+  const project = target.locator(`[data-project-changes="${timeline.projectId}"]`);
+  const [page] = await Promise.all([
+    target.waitForResponse((r) => {
+      const u = new URL(r.url());
+      return u.pathname === path && u.searchParams.get("q") === runId;
+    }),
+    project.locator('input[name="flow-search"]').fill(runId)
+  ]);
+  assert.equal(page.status(), 200);
+  const results = await page.json();
+  assert.equal(results.items.length, 1);
+  assert.equal(results.items[0].inputDigest, inputDigest);
+  assert.equal(results.items[0].headCommit, source.headCommit);
+  const row = project.locator(`button[data-pipeline-id="${timeline.pipelineId}"][data-run-id="${runId}"]`);
+  await row.click();
+  const detail = project.locator(`section[data-flow-id="${runId}"]`);
+  await detail.waitFor();
+  const [restored] = await Promise.all([
+    target.waitForResponse((r) => {
+      const u = new URL(r.url());
+      return u.pathname === path + "/" + runId && u.searchParams.get("pipelineId") === timeline.pipelineId;
+    }),
+    target.reload()
+  ]);
+  assert.equal(restored.status(), 200);
+  const evidence = await restored.json();
+  assert.equal(evidence.inputDigest, inputDigest);
+  assert.deepEqual(evidence.delivery, item);
+  assert.deepEqual(evidence.flow.history, source.history);
+  await detail.waitFor();
+  assert.equal(await row.getAttribute("aria-pressed"), "true");
+  for (const [stage, phase] of [["DEPLOY", "DEPLOYED"], ["ROLLBACK", "ROLLED_BACK"]]) {
+    const handoff = source.history.find((step) => step.phase === phase).handoff;
+    const button = detail.locator(`button[data-stage="${stage}"][data-state="SUCCEEDED"]`);
+    await button.click();
+    const sheet = target.locator(`dialog[open] [data-step="${stage}"]`);
+    await sheet.getByText(handoff.applicationRevisionId, { exact: true }).waitFor();
+    await target.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
+  }
+  assert.ok(await project.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+}
+
+// The installation administrator can inspect the installed package, but
+// only a tenant principal may enter the product. Keep the disposable account
+// in the private retention directory across detach, restart and reattachment.
+async function enterDelivery(phase) {
+  phase("tenant-identity");
+  const reviewer = ["compose-plan", "compose-approve", "compose-accept"].includes(process.env.MATRIX_CONSOLE_ACTION);
+  const file = path.join(path.dirname(retentionPath), reviewer ? "delivery-reviewer.json" : "delivery-user.json");
+  if (["enroll", "compose-plan"].includes(process.env.MATRIX_CONSOLE_ACTION)) {
+    const identity = await page.evaluate(async (user) => {
+      const transport = { "Matrix-Browser-Transport": "cookie" };
+      const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+      const admin = { ...transport, Authorization: "MatrixSession " + session.browserCredential };
+      const request = async (route, payload, status, headers = admin) => {
+        const response = await fetch("/api/iam/v1/" + route, {
+          method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+          credentials: headers === admin ? "same-origin" : "omit", body: JSON.stringify(payload)
+        });
+        if (response.status !== status) throw new Error("tenant enrollment failed");
+        return response.json();
+      };
+      const random = () => "Mx1!" + crypto.randomUUID() + "-z9Q";
+      const initial = random(), password = random();
+      const account = await request("users", { loginName: user, displayName: user,
+        initialPassword: initial, permissionBoundary: null, requestId: user + "-create-user" }, 201);
+      const loginName = account.loginName + "@" + account.accountId;
+      const first = await request("auth/login", { loginName, password: initial, requestId: user + "-user-first" }, 200, {});
+      await request("auth/password", { currentPassword: initial, newPassword: password, requestId: user + "-user-change" },
+        200, { Authorization: "Bearer " + first.credential });
+      const grant = await request("policy-attachments", { target: { kind: "USER", id: account.id },
+        policyId: "system.account-administrator", policyResourceVersion: 1, requestId: user + "-account-grant" }, 200);
+      if (grant.accountId !== account.accountId || grant.target.id !== account.id) throw new Error("invalid tenant grant");
+      const actions = user === "reviewer"
+        ? ["devops.requirement.read", "devops.requirement.review", "devops.requirement.accept"]
+        : ["devops.requirement.read", "devops.requirement.edit"];
+      const { policy } = await request("policies", {
+        displayName: user + "-pricing", requestId: user + "-pricing-scope",
+        document: { languageVersion: "1", scope: "TENANT", statements: [{
+          sid: "pricing", effect: "ALLOW", actions,
+          resources: [{ kind: "DEVOPS_PROJECT", match: "EXACT", id: "phase1-project" }]
+        }] }
+      }, 201);
+      const plan = await request("policy-attachments", { target: { kind: "USER", id: account.id },
+        policyId: policy.id, policyResourceVersion: policy.resourceVersion, requestId: user + "-pricing-grant" }, 200);
+      if (plan.accountId !== account.accountId || plan.target.id !== account.id) throw new Error("invalid project grant");
+      return { loginName, password, id: account.id };
+    }, reviewer ? "reviewer" : "delivery");
+    await writeFile(file, JSON.stringify(identity), { flag: "wx", mode: 0o600 });
+  }
+  const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let identity;
+  try {
+    const info = await source.stat();
+    assert.ok(info.isFile() && info.uid === process.getuid() && (info.mode & 0o777) === 0o600 && info.size < 4096);
+    identity = JSON.parse(await source.readFile("utf8"));
+  } finally { await source.close(); }
+  phase("tenant-login");
+  await page.context().clearCookies();
+  await page.goto(origin + "/console/");
+  await page.getByRole("tab", { name: "IAM 子账号", exact: true }).click();
+  await page.locator("#login-name").fill(identity.loginName);
+  await page.locator("#login-password").fill(identity.password);
+  const [login] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/iam/v1/auth/login" && r.request().method() === "POST"),
+    page.getByRole("button", { name: "登录控制台", exact: true }).click()
+  ]);
+  assert.equal(login.status(), 200);
+  await page.locator("#login-form").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(async () => {
+    const response = await fetch("/api/iam/v1/auth/browser-session", { headers: { "Matrix-Browser-Transport": "cookie" } });
+    return (await response.json()).session.principalId;
+  }), identity.id);
+  phase("tenant-directory");
+  await openDeliveryProduct(page);
+}
+
+// An approved batch cannot stand in for business acceptance. Follow the
+// exact three runs during review, again after independent quote probes.
+async function checkoutRequirement(action, candidates, phase) {
+  phase("requirement-" + action);
+  const id = "checkout-pricing";
+  const path = "/api/platform/devops/v1/projects/phase1-project/requirements/" + id;
+  const press = (name) => page.locator('button[data-action="' + name + '"]').click();
+  const expectRecord = async (method, send, state, version) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === method),
+      send()
+    ]);
+    if (!state) {
+      assert.equal(response.status(), 409);
+      report.execution.earlyAcceptance = response.status();
+      return;
+    }
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.projectId, "phase1-project");
+    assert.equal(result.id, id);
+    assert.equal(result.version, version);
+    assert.equal(result.state, state);
+    assert.equal(result.changes.length, candidates.length);
+    const article = page.locator('article[data-requirement-state="' + state + '"][data-requirement-version="' + version + '"]');
+    await article.waitFor();
+    for (const {pipelineId, runId} of candidates) {
+      const link = result.changes.find((c) => c.pipelineId === pipelineId && c.runId === runId);
+      assert.match(link.inputDigest, /^sha256:[a-f0-9]{64}$/);
+      assert.equal(await article.locator('[data-run-id="' + runId + '"][data-pipeline-id="' + pipelineId + '"]').count(), 1);
+    }
+    if (state === "DRAFT") {
+      assert.equal(result.actor, result.owner);
+      assert.equal(await article.locator('button[data-action="APPROVE"]').isDisabled(), action === "SAVE");
+    } else {
+      assert.notEqual(result.actor, result.owner);
+    }
+    report.execution.requirement = { state, version, changes: result.changes.length };
+  };
+  const decide = (name, reason, state, version) => expectRecord("POST", async () => {
+    await press(name);
+    await page.locator('input[name="requirement-reason"]').fill(reason);
+    await page.locator('button[data-confirm="' + name + '"]').click();
+  }, state, version);
+  await press("requirements");
+  if (action === "SAVE") {
+    await press("new-requirement");
+    const fields = {
+      "requirement-id": id, title: "Checkout quote adjustments", release: "checkout-1",
+      plannedAt: new Date(Date.now() + 3600000).toISOString().slice(0, 16),
+      design: "Change the freight, packing and tax quotes as one release.",
+      criteria: "For 12345, verify freight 0, packing 150 and tax 1018 on the deployed revisions."
+    };
+    for (const [name, value] of Object.entries(fields)) await page.locator('[name="' + name + '"]').fill(value);
+    await page.locator('select[name="risk"]').selectOption("HIGH");
+    await press("choose-changes");
+    for (const {pipelineId, runId} of candidates) {
+      await page.locator('dialog[open] [data-pipeline-id="' + pipelineId + '"][data-run-id="' + runId + '"] input[type="checkbox"]').check();
+    }
+    await press("apply-changes");
+    await expectRecord("POST", () => press("SAVE"), "DRAFT", 1);
+    return;
+  }
+  await page.locator('[name="requirement-release"]').fill("checkout-1");
+  const [calendar] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === path.slice(0, path.lastIndexOf("/")) &&
+      new URL(r.url()).searchParams.get("release") === "checkout-1"),
+    press("filter-release")
+  ]);
+  assert.equal(calendar.status(), 200);
+  const { items } = await calendar.json();
+  assert.deepEqual(items.map((item) => item.id), [id]);
+  await press("version-calendar");
+  await page.locator('[data-calendar-month="' + items[0].plannedAt.slice(0, 7) + '"]').waitFor();
+  await page.locator('[data-calendar-month] [data-requirement-id="' + id + '"]').waitFor();
+  const open = () => page.locator('[data-requirement-id="' + id + '"] button[data-action="open-requirement"]').click();
+  if (action === "APPROVE") {
+    await expectRecord("GET", open, "DRAFT", 1);
+    await decide("APPROVE", "Reviewed quote criteria and all three source changes", "REVIEWED", 2);
+    await decide("ACCEPT", "Deployment receipts are still outstanding");
+    return;
+  }
+  assert.equal(action, "ACCEPT");
+  await expectRecord("GET", open, "REVIEWED", 2);
+  await decide("ACCEPT", "Checked all three live quotes and OCI identities", "ACCEPTED", 3);
+}
+
+// Deployment completion can precede the first node sample. Only a missing
+// sample on the exact committed target may be rechecked, never a changed target.
+async function inspectDeployedArtifact(target, panel, candidate) {
+  const { pipelineId, applicationId, deploymentId, component, handoff, manifestDigest } = candidate;
+  const path = "/api/platform/paas/v1/deployments/" + deploymentId + "/release-impact";
+  const deadline = Date.now() + 15_000;
+  const remaining = () => {
+    const timeout = deadline - Date.now();
+    assert.ok(timeout > 0, "Runtime proof not available for " + pipelineId);
+    return { timeout };
+  };
+  for (;;) {
+    const [impact] = await Promise.all([
+      target.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === path, remaining()),
+      panel.locator('button[data-action="check-deployment"]').click(remaining())
+    ]);
+    assert.equal(impact.status(), 200);
+    const current = await impact.json();
+    assert.equal(current.applicationId, applicationId);
+    assert.equal(current.deploymentId, deploymentId);
+    assert.equal(current.generation, handoff.generation);
+    assert.equal(current.resourceVersion, handoff.observedResourceVersion);
+    assert.equal(current.revisionId, handoff.applicationRevisionId);
+    assert.equal(current.desiredState, "RUNNING");
+    assert.equal(current.phase, "READY");
+    assert.equal(current.observedGeneration, current.generation);
+    assert.equal(current.observedRevisionId, current.revisionId);
+    assert.equal(current.components.find(c => c.name === component)?.artifactDigest, manifestDigest);
+    if (current.runtimeVerified === false) {
+      await panel.locator('[data-supply-deployment="unknown"]').waitFor(remaining());
+      await delay(Math.min(1000, remaining().timeout));
+      continue;
+    }
+    assert.equal(current.runtimeVerified, true);
+    await panel.locator('[data-supply-deployment="matched"]').waitFor();
+    await panel.locator('[data-supply-health="' + current.health + '"]').waitFor();
+    return;
+  }
+}
+
+// Check each frozen candidate in the same browser that observed the deployment.
+// Validate the actual saved bytes, not the success notification or a fresh export.
+async function inspectPublishedInventories(target, projectId, candidates) {
+  await target.locator('[data-action="project-changes"]').click();
+  const project = target.locator(`[data-project-changes="${projectId}"]`);
+  const path = "/api/platform/devops/v1/projects/" + projectId + "/changes";
+  const inventories = new Set();
+  for (const candidate of candidates) {
+    const { pipelineId, runId, manifestDigest, mergeCommit } = candidate;
+    const [result] = await Promise.all([
+      target.waitForResponse(r => {
+        const u = new URL(r.url());
+        return u.pathname === path && u.searchParams.get("q") === runId;
+      }),
+      project.locator('input[name="flow-search"]').fill(runId)
+    ]);
+    assert.equal(result.status(), 200);
+    const { items } = await result.json();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].pipelineId, pipelineId);
+    assert.equal(items[0].runId, runId);
+    await project.locator(`button[data-pipeline-id="${pipelineId}"][data-run-id="${runId}"]`).click();
+    const [response] = await Promise.all([
+      target.waitForResponse(r => {
+        const u = new URL(r.url());
+        return u.pathname === path + "/" + runId + "/supply-chain" && u.searchParams.get("pipelineId") === pipelineId;
+      }),
+      project.locator(`section[data-flow-id="${runId}"] button[data-action="supply-chain"]`).click()
+    ]);
+    assert.equal(response.status(), 200);
+    const proof = await response.json();
+    assert.equal(proof.manifestDigest, manifestDigest);
+    assert.equal(proof.mergeCommit, mergeCommit);
+    assert.equal(proof.inputDigest, items[0].inputDigest);
+    assert.match(proof.inventory.binaryDigest, /^sha256:[a-f0-9]{64}$/);
+    const panel = target.locator('dialog[open] [data-supply-chain="ready"][data-inventory-status="VERIFIED"]');
+    await panel.waitFor();
+    const [file] = await Promise.all([
+      target.waitForEvent("download"),
+      panel.locator('button[data-action="download-sbom"]').click()
+    ]);
+    try {
+      assert.equal(file.suggestedFilename(), proof.artifactId + ".cdx.json");
+      const bytes = await readFile(await file.path());
+      assert.equal("sha256:" + createHash("sha256").update(bytes).digest("hex"), proof.sbomDigest);
+      const doc = JSON.parse(bytes.toString("utf8"));
+      assert.equal(doc.bomFormat, "CycloneDX");
+      assert.equal(doc.specVersion, "1.6");
+      assert.equal(doc.metadata.component.version, manifestDigest);
+      assert.ok(doc.components.some(c => c.type === "application" && c.version === mergeCommit &&
+        c.hashes.some(h => h.alg === "SHA-256" && "sha256:" + h.content === proof.inventory.binaryDigest)));
+      inventories.add(proof.sbomDigest);
+    } finally {
+      await file.delete();
+    }
+    await inspectDeployedArtifact(target, panel, candidate);
+    await target.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+  }
+  assert.equal(inventories.size, candidates.length);
+  return inventories.size;
+}
+
+// Use the real graph editor and two independent IAM sessions. Only sanitized
+// status, counts and the digest are returned to the CI evidence directory.
+async function jointRelease(action, phase) {
+  const path = "/api/platform/devops/v1/projects/phase1-project/release-flow";
+  const observed = (method) => page.waitForResponse((r) =>
+    new URL(r.url()).pathname === path && r.request().method() === method);
+  const press = (name) => page.locator('[data-action="' + name + '"]').click();
+  const select = (name, value) => page.locator('select[name="' + name + '"]').selectOption(value);
+  const accept = async (response, state) => {
+    report.execution.releaseStatus = response.status();
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.projectId, "phase1-project");
+    assert.equal(result.state, state);
+    await page.locator('[data-release-state="' + state + '"]').waitFor();
+    report.execution.releaseState = state;
+    return result;
+  };
+  const command = async (name, state, reason) => {
+    phase("release-" + name);
+    const send = async () => {
+      await press(name);
+      if (name === "SAVE") return;
+      if (name === "START") {
+        const now = Date.now();
+        const utc = (delta) => new Date(now + delta).toISOString().slice(0, 16);
+        await page.locator('[name="plan-release"]').fill("checkout-1");
+        await page.locator('[name="plan-opens-at"]').fill(utc(-300000));
+        await page.locator('[name="plan-closes-at"]').fill(utc(7200000));
+        await press("load-plan");
+        await page.locator('[data-plan-check="ready"]').waitFor();
+        assert.equal(await page.locator('[data-plan-requirement]').count(), 1);
+      }
+      if (reason) await page.locator('input[name="release-reason"]').fill(reason);
+      await page.locator('[data-confirm="' + name + '"]').click();
+    };
+    const [response] = await Promise.all([observed("POST"), send()]);
+    return accept(response, state);
+  };
+  phase("open-" + action);
+  let task;
+  if (action === "compose-approve") {
+    phase("review-frozen-batch");
+    const [reply] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/api/platform/devops/v1/projects/phase1-project/release-review" &&
+        r.request().method() === "GET"),
+      press("project-review")
+    ]);
+    assert.equal(reply.status(), 200);
+    task = await reply.json();
+    assert.equal(task.projectId, "phase1-project");
+    assert.equal(task.status, "READY");
+    assert.equal(task.flow.state, "WAITING_APPROVAL");
+    assert.equal(task.version, task.flow.version);
+    await page.locator('[data-review-status="READY"]').waitFor();
+    assert.equal(await page.locator("details[data-pipeline-id]").count(), task.flow.candidates.length);
+  }
+  const [response] = await Promise.all([observed("GET"), press(task ? "review-compose" : "compose")]);
+  const states = { "compose-arm":"EMPTY", "compose-prepare":"ARMED", "compose-plan":"ARMED", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
+    "compose-release":"APPROVED", "compose-verify":"SUCCEEDED", "compose-accept":"SUCCEEDED" };
+  const view = await accept(response, states[action]);
+  if (task) {
+    assert.equal(view.version, task.version);
+    assert.equal(view.digest, task.flow.digest);
+    assert.equal(view.expiresAt, task.flow.expiresAt);
+    assert.deepEqual(view.candidates, task.flow.candidates);
+    assert.deepEqual(view.plan, task.flow.plan);
+    assert.equal(task.flow.planStatus, "OPEN");
+  }
+  const ids = ["freight-pipeline", "packing-pipeline", "tax-pipeline"];
+  if (action === "compose-arm") {
+    phase("connect-repositories");
+    await page.setViewportSize({ width: 1720, height: 960 });
+    await page.locator('[data-template="conditional"]').click();
+    const pick = (value) => select("selected-node", value);
+    await pick("retry");
+    await select("node-condition", "ALL_FIRST_PASS");
+    await page.locator('[data-add="VERIFY"]').click();
+    await select("next-node", "retry");
+    for (const n of ["verify1", "verify2", "verify3"]) {
+      await pick(n);
+      await select("node-pipeline", "");
+    }
+    for (const [i, id] of ids.entries()) {
+      await pick("verify" + (i + 1));
+      await select("node-pipeline", id);
+    }
+    phase("drag-release-node");
+    const node = page.locator('button[data-node-id="verify1"][data-editable="true"]');
+    await node.scrollIntoViewIfNeeded();
+    const box = await node.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 34, y + 20, { steps: 8 });
+    await page.mouse.up();
+    const moved = await node.boundingBox();
+    assert.ok(Math.abs(moved.x - box.x) > 5 || Math.abs(moved.y - box.y) > 5);
+    await page.locator('[name="plan-required"]').check();
+    const draft = await command("SAVE", "DRAFT");
+    const active = await command("ACTIVATE", "ARMED");
+    assert.deepEqual(active.graph, draft.graph);
+    assert.equal(active.graph.planRequired, true);
+    assert.deepEqual(active.candidates.map((r) => r.pipelineId).sort(), ids);
+    assert.ok(active.candidates.every((r) => r.phase === "NONE"));
+    phase("release-armed");
+    return;
+  }
+  assert.deepEqual(view.candidates.map((r) => r.pipelineId).sort(), ids);
+  assert.equal(new Set(view.candidates.map((r) => r.manifestDigest)).size, 3);
+  assert.ok(view.candidates.some((r) => r.attempt > 1));
+  for (const c of view.candidates) {
+    assert.equal(c.phase, ["compose-verify", "compose-accept"].includes(action) ? "DEPLOYED" : "PUBLISHED");
+    assert.match(c.manifestDigest, /^sha256:[a-f0-9]{64}$/);
+    assert.equal(c.deploymentId, c.pipelineId.replace("-pipeline", "-deploy"));
+  }
+  assert.equal(view.graph.planRequired, true);
+  if (action === "compose-prepare" || action === "compose-plan") {
+    await press("back");
+    await checkoutRequirement(action === "compose-prepare" ? "SAVE" : "APPROVE", view.candidates, phase);
+    phase(action);
+    return;
+  }
+  const checkPlan = async (batch) => {
+    assert.equal(batch.plan.release, "checkout-1");
+    assert.deepEqual(batch.plan.requirements, [{id:"checkout-pricing", version:2}]);
+    assert.equal(batch.expiresAt, batch.plan.closesAt);
+    const status = batch.state === "SUCCEEDED" ? "COMPLETED" : "OPEN";
+    assert.equal(batch.planStatus, status);
+    await page.locator('[data-plan-status="' + status + '"]').first().waitFor();
+    report.execution.planStatus = status;
+    report.execution.reviewedVersion = batch.plan.requirements[0].version;
+  };
+  // A preview must reread the same batch and retrieve only the selected
+  // instance. A healthy-looking row cannot stand in for deployment evidence.
+  if (action === "compose-start" || action === "compose-verify") {
+    const deployed = action === "compose-verify";
+    const requests = [];
+    const observe = request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/release-impact")) requests.push(request.method() + " " + url.pathname + url.search);
+    };
+    page.on("request", observe);
+    for (const candidate of view.candidates) {
+      const item = page.locator(`details[data-pipeline-id="${candidate.pipelineId}"]`);
+      const toggle = item.locator(":scope > summary");
+      await toggle.click();
+      const target = "/api/platform/paas/v1/deployments/" + candidate.deploymentId + "/release-impact";
+      const [flowReply, impactReply] = await Promise.all([
+        observed("GET"), page.waitForResponse(r => new URL(r.url()).pathname === target),
+        item.locator('button[data-action="release-impact"]').click()
+      ]);
+      const reread = await accept(flowReply, view.state);
+      assert.equal(reread.version, view.version);
+      assert.equal(reread.digest, view.digest);
+      assert.deepEqual(reread.candidates, view.candidates);
+      assert.equal(impactReply.status(), 200);
+      const evidence = await impactReply.json();
+      assert.equal(evidence.applicationId, candidate.applicationId);
+      assert.equal(evidence.deploymentId, candidate.deploymentId);
+      assert.equal(evidence.generation, deployed ? candidate.handoff.generation : candidate.generation);
+      assert.equal(evidence.resourceVersion, deployed ? candidate.handoff.observedResourceVersion : candidate.resourceVersion);
+      const component = evidence.components.find(c => c.name === candidate.component);
+      assert.ok(component);
+      if (deployed) {
+        assert.equal(evidence.revisionId, candidate.handoff.applicationRevisionId);
+        assert.equal(component.artifactDigest, candidate.manifestDigest);
+      }
+      const details = page.locator(`dialog[open] [data-release-impact="${candidate.pipelineId}"][data-impact-status="ready"]`);
+      await details.locator(`[data-impact-comparison="${deployed ? "deployed" : "original"}"]`).waitFor();
+      await details.locator('[data-impact-scope="unknown"]').waitFor();
+      await details.locator("details > summary").click();
+      await details.getByText(evidence.digest, { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await details.waitFor({state:"detached"});
+      await toggle.click();
+    }
+    page.off("request", observe);
+    assert.deepEqual(requests, view.candidates.map(c => "GET /api/platform/paas/v1/deployments/" + c.deploymentId + "/release-impact"));
+    report.execution.impactChecks = requests.length;
+  }
+  if (action !== "compose-start") await checkPlan(view);
+  if (action === "compose-start") {
+    for (const id of ids) {
+      const held = await page.evaluate(async (id) => {
+        const transport = { "Matrix-Browser-Transport": "cookie" };
+        const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+        const r = await fetch("/api/platform/devops/v1/pipelines/" + id + "/delivery?view=workbench",
+          { headers: { ...transport, Authorization: "MatrixSession " + session.browserCredential } });
+        const data = await r.json();
+        return r.ok && data.deploymentHeld && data.flows.some((f) => f.runId === data.deliveries[0].candidate.runId &&
+          f.reason === "JOINT_RELEASE_PENDING" && f.stages.some((s) => s.key === "DEPLOY" && s.state === "BLOCKED"));
+      }, id);
+      assert.ok(held);
+    }
+    const pending = await command("START", "WAITING_APPROVAL");
+    await checkPlan(pending);
+    assert.deepEqual(pending.candidates, view.candidates);
+    assert.equal(pending.steps.filter((s) => s.state === "SUCCEEDED").length, 4);
+    assert.equal(pending.steps.find((s) => s.nodeId === "stop").state, "SKIPPED");
+    phase("reject-self-approval");
+    const denied = await page.evaluate(async ({ path, expectedVersion, digest }) => {
+      const transport = { "Matrix-Browser-Transport": "cookie" };
+      const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+      const r = await fetch(path, {method:"POST", headers: { ...transport, Authorization:"MatrixSession " + session.browserCredential,
+        "Content-Type":"application/json", "Idempotency-Key":crypto.randomUUID() },
+        body: JSON.stringify({ action:"APPROVE",expectedVersion,digest,reason:"self review" }) });
+      return r.status;
+    }, {path,expectedVersion:pending.version,digest:pending.digest});
+    assert.equal(denied, 403);
+    report.execution.selfApproval = denied;
+    report.execution.batch = pending.digest;
+  } else if (action === "compose-approve") {
+    const approved = await command("APPROVE", "APPROVED", "Verified all three OCI receipts after VM failover");
+    assert.ok(approved.approvedBy && approved.approvedBy !== approved.startedBy && approved.approvedBy !== approved.author);
+    assert.equal(approved.digest, view.digest);
+    assert.equal(approved.version, view.version + 1);
+    report.execution.batch = approved.digest;
+  } else if (action === "compose-release") {
+    const released = await command("RELEASE", "RELEASING");
+    assert.equal(released.digest, view.digest);
+    report.execution.batch = released.digest;
+  } else {
+    assert.ok(["compose-verify", "compose-accept"].includes(action));
+    assert.equal(view.steps.filter((s) => s.state === "SUCCEEDED").length, 6);
+    assert.equal(view.steps.filter((s) => s.state === "SKIPPED").length, 1);
+    report.execution.batch = view.digest;
+    report.execution.members = view.candidates.length;
+    report.execution.manifests = view.candidates.map((c) => c.manifestDigest).sort();
+  }
+  if (action === "compose-verify") {
+    await press("back");
+    report.execution.inventoryChecks = await inspectPublishedInventories(page, view.projectId, view.candidates);
+  }
+  if (action === "compose-accept") {
+    await press("back");
+    await checkoutRequirement("ACCEPT", view.candidates, phase);
+    const [current] = await Promise.all([observed("GET"), (async () => {
+      await press("back");
+      await press("back");
+      await press("compose");
+    })()]);
+    const completed = await accept(current, "SUCCEEDED");
+    assert.equal(completed.digest, view.digest);
+    assert.deepEqual(completed.plan, view.plan);
+    await checkPlan(completed);
+  }
+  phase(action);
+}
+
+async function openDeliveryProduct(target) {
+  await target.locator('a[href="/console/?view=products"]:visible').first().click();
+  await target.waitForURL(origin + "/console/?view=products");
+  await target.locator('main a[href="/console/?service=devops"]:visible').first().click();
+  await target.waitForURL((url) => url.searchParams.get("service") === "devops");
+}
 async function openInstalledProducts() {
   await page.locator('a[href="/console/?view=products"]:visible').first().click();
   await page.waitForURL(origin + "/console/?view=products");
@@ -638,16 +1268,21 @@ try {
           const route = new URL(response.url()).pathname;
           if (!route.startsWith("/api/platform/devops/v1/") && !route.startsWith("/api/platform/paas/v1/")) return;
           const action = route.split("/").at(-1);
-          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
+          if (["projects","source-connections","repository-bindings","pipelines","activate","executor","executors","delivery","phase1-deployment","release-flow","release-review","capacity","pool","register","applications","configurations","configuration-revisions","application-revisions","deployments","rollback"].includes(action)) {
             const marker = [response.request().method(),action,response.status()].join(" ");
             if (calls.at(-1) !== marker) calls.push(marker);
           }
         };
         report.execution.consoleRequests = calls;
         page.on("response", observe);
+        await enterDelivery(phase);
+        if (process.env.MATRIX_CONSOLE_ACTION === "enroll") {
+          phase("tenant-enrolled");
+          await page.locator('input[name="project-name"]').waitFor();
+          page.off("response", observe);
+          return;
+        }
         phase("open");
-        await page.getByRole("button", { name: title }).click();
-        await page.waitForURL((url) => url.searchParams.get("service") === "devops");
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("enable-product");
           await page.locator('input[name="project-name"]').fill("phase1-project");
@@ -713,9 +1348,14 @@ try {
           assert.equal(receipt.command.deploy,true);
           return receipt;
         };
-        if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+        if (process.env.MATRIX_CONSOLE_ACTION.startsWith("compose-")) {
+          await jointRelease(process.env.MATRIX_CONSOLE_ACTION, phase);
+        } else if (process.env.MATRIX_CONSOLE_ACTION === "create") {
+          phase("authorized-capacity");
+          const create = button(/^创建流水线$|^Create pipeline$/);
+          assert.equal(await create.isEnabled(), true);
+          await create.click();
           phase("discover");
-          await button(/^创建流水线$|^Create pipeline$/).click();
           await select("connection","phase1-source");
           await button(/查找仓库|Find repositories/).click();
           await workspace.getByText("matrix_owner/service",{exact:true}).waitFor();
@@ -872,12 +1512,15 @@ try {
           const second = await page.context().newPage();
           try {
             await second.goto(origin+"/console/");
-            await signedIn(second).waitFor();
-            await second.getByRole("button",{name:title}).click();
+            await openDeliveryProduct(second);
             const prepare = async (p) => {
               const region = p.getByRole("region",{name:title});
               await region.locator('select[name="pipeline"]').selectOption("phase1-pipeline");
-              await region.locator('button[type="submit"]').click();
+              const [response] = await Promise.all([
+                p.waitForResponse((reply) => new URL(reply.url()).pathname.endsWith("/phase1-pipeline/delivery")),
+                region.locator('button[type="submit"]').click()
+              ]);
+              await inspectDelivery(region, response, "DEPLOYED");
               const open = region.getByRole("button",{name:/^回滚部署$|^Roll back deployment$/});
               await open.click();
               const confirm = region.getByRole("group",{name:/确认回滚|Confirm rollback/});
@@ -900,7 +1543,7 @@ try {
             };
             const ack=await confirm(page,first);
             phase("observe-restored-generation");
-            await workspace.getByText(/已回滚|Rolled back/,{exact:true}).first().waitFor({timeout:135000});
+            await inspectRestored(workspace, ack.runId);
             phase("replay-confirmation");
             assert.deepEqual(await confirm(second,retry),ack);
             report.execution.rollbackRequests=2;
@@ -931,8 +1574,8 @@ try {
         const digest = process.env.MATRIX_VERIFY_LEDGER;
         assert.match(digest, /^sha256:[a-f0-9]{64}$/);
         const title = /流水线控制台|Pipeline console/;
+        await enterDelivery((value) => { report.execution.ledgerStage = value; });
         report.execution.ledgerStage = "open";
-        await page.getByRole("button", { name: title }).click();
         const workspace = page.getByRole("region", { name: title });
         report.execution.ledgerStage = "select-pipeline";
         assert.equal(await page.locator('input[name="project-name"]').count(),0);
@@ -942,8 +1585,7 @@ try {
           page.waitForResponse((response) => new URL(response.url()).pathname === "/api/platform/devops/v1/pipelines/phase1-pipeline/delivery"),
           workspace.locator('button[type="submit"]').click()
         ]);
-        assert.equal(loaded.status(), 200);
-        const timeline = await loaded.json();
+        const timeline = await inspectDelivery(workspace, loaded, "ROLLED_BACK");
         report.execution.receipts = timeline.deliveries.length;
         report.execution.versions = timeline.artifacts.length;
         assert.equal(timeline.artifacts.length, 1);
@@ -956,9 +1598,11 @@ try {
         report.execution.ledgerStage = "verify-digest";
         await entry.getByText(digest, { exact: true }).waitFor();
         report.execution.ledgerStage = "verify-status";
-        await workspace.getByText(/已回滚|Rolled back/, { exact: true }).first().waitFor();
+        await inspectRestored(workspace, timeline.deliveries[0].candidate.runId);
         await page.setViewportSize({ width: 360, height: 800 });
         assert.ok(await workspace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        report.execution.ledgerStage = "project-receipts";
+        await inspectProjectReceipt(page, timeline);
         report.execution.ledgerStage = "passed";
         report.execution.ledgerVerified = true;
       }

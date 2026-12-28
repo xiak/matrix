@@ -1,97 +1,60 @@
 .root {
   container: authorization-ownership-flow / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  gap: var(--xiak-spacing-default);
-  padding: var(--xiak-spacing-default);
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-panel);
-  background: var(--xiak-color-bg-panel-hover);
+  gap: var(--xiak-space-16);
+  overflow-wrap: anywhere;
 }
-
-.heading {
-  display: grid;
-  min-width: 0;
-  gap: var(--xiak-spacing-micro);
-}
-
-.heading h3,
-.heading p {
-  margin: 0;
-}
-
-.heading h3 {
-  color: var(--xiak-color-text-strong);
-  font-size: var(--xiak-font-size-body);
-  font-weight: var(--xiak-font-weight-semibold);
-}
-
-.heading p,
-.stages small {
+.title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--xiak-space-8) var(--xiak-spacing-default); }
+.heading { display: grid; gap: var(--xiak-spacing-narrow); }
+.heading :is(h3, h4), .heading p { margin: 0; }
+.heading :is(h3, h4) { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-subtitle); }
+.heading p, .stages small, .index {
   color: var(--xiak-color-text-muted);
-  font-size: var(--xiak-font-size-small);
-  line-height: var(--xiak-line-height-body);
+  font-size: var(--xiak-font-size-control);
+  line-height: var(--xiak-line-height-control);
 }
-
 .stages {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--xiak-spacing-default);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-16) var(--xiak-space-24);
   margin: 0;
   padding: 0;
   list-style: none;
 }
-
 .stages li {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
   align-content: start;
-  align-items: start;
-  gap: var(--xiak-spacing-tight);
+  gap: var(--xiak-space-8);
   min-width: 0;
-  padding-inline-start: var(--xiak-spacing-default);
-  border-inline-start: var(--xiak-border-subtle);
 }
-
-.copy {
-  display: grid;
-  min-width: 0;
-  gap: var(--xiak-spacing-micro);
-}
-
-.stages li > :last-child {
-  grid-column: 2;
-  justify-self: start;
-}
-
+.copy { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; min-width: 0; gap: var(--xiak-spacing-narrow); }
+.stages li > :last-child { grid-column: 2; justify-self: start; }
 .stages strong {
   color: var(--xiak-color-text-strong);
-  overflow-wrap: anywhere;
+  font-size: var(--xiak-font-size-small);
+  font-weight: var(--xiak-font-weight-semibold);
 }
-
-.index {
-  display: grid;
-  place-items: center;
-  width: 1.375rem;
-  height: 1.375rem;
-  border-radius: 50%;
-  background: var(--xiak-color-accent-haze);
-  color: var(--xiak-color-accent-text);
-  font: var(--xiak-font-weight-semibold) var(--xiak-font-size-small)/1 var(--xiak-font-numeric);
+.index { font-variant-numeric: tabular-nums; }
+@container authorization-ownership-flow (min-width: 29rem) {
+  .stages:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stages:not(:has(> :nth-child(4))) li { grid-template-columns: auto minmax(0, 1fr) minmax(0, 30%); }
+  .stages:not(:has(> :nth-child(4))) li > :last-child { grid-column: 3; justify-self: end; }
 }
-
-.action {
-  margin-top: var(--xiak-spacing-tight);
+@container authorization-ownership-flow (min-width: 40rem) {
+  .stages:not(:has(> :nth-child(4))) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stages:not(:has(> :nth-child(4))) li { grid-template-columns: auto minmax(0, 1fr); }
+  .stages:not(:has(> :nth-child(4))) li > :last-child { grid-column: 2; justify-self: start; }
 }
-
-@container authorization-ownership-flow (max-width: 42.5rem) {
-  .stages {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .stages li {
-    padding-block: var(--xiak-spacing-tight);
-    border-inline-start: 0;
-    border-block-start: var(--xiak-border-subtle);
+@container authorization-ownership-flow (min-width: 48rem) {
+  .stages:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@supports (grid-template-rows: subgrid) {
+  .stages:has(> :nth-child(4)) li { grid-template-rows: subgrid; grid-row: span 2; row-gap: var(--xiak-space-8); }
+  @container authorization-ownership-flow (min-width: 40rem) {
+    .stages li { grid-template-rows: subgrid; grid-row: span 2; row-gap: var(--xiak-space-8); }
   }
 }

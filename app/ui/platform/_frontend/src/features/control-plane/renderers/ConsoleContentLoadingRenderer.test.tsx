@@ -33,7 +33,7 @@ describe("ConsoleContentLoadingRenderer", () => {
 
     const region = screen.getByRole(role, { name });
     const status = within(region).getByRole("status");
-    expect(status.textContent).toBe(`正在打开${name}…`);
+    expect(status.getAttribute("aria-label") ?? status.querySelector("[data-visible]")?.textContent).toBe(`正在打开${name}…`);
     expect(status.querySelector("[aria-hidden]")).not.toBeNull();
   });
 

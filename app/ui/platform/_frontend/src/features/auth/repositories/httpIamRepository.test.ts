@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
+import { reviewServiceTemplateProfile } from "../domain/serviceAuthorization";
 import { httpAccountRepository, httpFederationRepository, httpIamRepository, personalNotifications } from "./httpIamRepository";
 import type { AccountLifecycleIntent, AccountPolicyDetail, UserManagementIntent } from "../domain/accounts";
 
@@ -3007,6 +3008,211 @@ describe("IAM HTTP account boundary", () => {
     }] });
   });
 
+  const observer = {
+    ...serviceRoleTemplate("devops.executor-pool-observer"),
+    spec: {
+      product: "devops", servicePurpose: "DEVOPS", roleName: "DevOpsPoolObserver", maxSessionDurationSeconds: 60,
+      roleDescription: "Reads capacity and status of one explicitly delegated DevOps executor pool.",
+      policyVersion: { policyId: "system.devops-pool-observer", versionId: "version-observer-v1", contentDigest: `sha256:${"b".repeat(64)}` },
+      workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: "devops.executor-pool.service-role.bind",
+        unbindAction: "devops.executor-pool.service-role.unbind" }]
+    }
+  };
+
+  const deploymentObserver = {
+    ...serviceRoleTemplate("paas.deployment-delivery-observer"),
+    spec: {
+      product: "paas", servicePurpose: "PAAS", roleName: "PaaSDeploymentDeliveryObserver", maxSessionDurationSeconds: 60,
+      roleDescription: "Observes delivery for one delegated deployment.",
+      policyVersion: { policyId: "system.paas-deployment-delivery-observer", versionId: "version-deployment-observer-v1",
+        contentDigest: `sha256:${"f".repeat(64)}` },
+      workloads: [{ resourceKind: "DEPLOYMENT", bindAction: "paas.deployment.delivery.bind", unbindAction: "paas.deployment.delivery.unbind" }]
+    }
+  };
+
+  const currentObserver = { ...deploymentObserver, version: 2, contentDigest: `sha256:${"9".repeat(64)}` };
+  const deploymentAction = (purpose: "release" | "rollback") => ({
+    ...serviceRoleTemplate("paas.deployment-delivery-" + purpose),
+    spec: {
+      ...deploymentObserver.spec,
+      roleName: purpose === "release" ? "PaaSDeploymentDeliveryRelease" : "PaaSDeploymentDeliveryRollback",
+      roleDescription: "Delegates " + purpose + " for one deployment generation.",
+      policyVersion: { ...deploymentObserver.spec.policyVersion, policyId: "system.paas-deployment-delivery-" + purpose,
+        versionId: "version-deployment-" + purpose + "-v1" },
+      workloads: [{ resourceKind: "DEPLOYMENT", bindAction: `paas.deployment.delivery.${purpose}.bind`,
+        unbindAction: `paas.deployment.delivery.${purpose}.unbind` }]
+    }
+  });
+
+  const routeObserver = {
+    ...serviceRoleTemplate("devops.delivery-route-observer"),
+    spec: {
+      product: "devops", servicePurpose: "DEVOPS", roleName: "DevOpsRouteObserver", maxSessionDurationSeconds: 60,
+      roleDescription: "Checks the saved delivery assignment for a single route.",
+      policyVersion: { policyId: "system.devops-route-observer", versionId: "version-route-v1", contentDigest: `sha256:${"a".repeat(64)}` },
+      workloads: [{ resourceKind: "DEVOPS_DELIVERY_ROUTE", bindAction: "devops.delivery-route.service-role.bind",
+        unbindAction: "devops.delivery-route.service-role.unbind" }]
+    }
+  };
+
+  const routeHeartbeat = {
+    ...serviceRoleTemplate("devops.delivery-route-heartbeat"),
+    spec: {
+      ...routeObserver.spec, roleName: "DevOpsRouteHeartbeat",
+      roleDescription: "Renews signed readiness for a provisioned delivery route.",
+      policyVersion: { policyId: "system.devops-route-heartbeat", versionId: "version-ready-v1", contentDigest: `sha256:${"e".repeat(64)}` },
+      workloads: [{ resourceKind: "DEVOPS_DELIVERY_ROUTE", bindAction: "devops.delivery-route.heartbeat.bind",
+        unbindAction: "devops.delivery-route.heartbeat.unbind" }]
+    }
+  };
+
+  const routeAction = (purpose: "build.claim" | "build.receipt" | "publication.read" | "publication.write" | "hosting.observe" | "hosting.release" | "hosting.rollback") => {
+    const suffix = purpose === "hosting.observe" ? "hosting-observer" : purpose.replace(".", "-");
+    return {
+      ...serviceRoleTemplate("devops.delivery-route-" + suffix),
+      spec: {
+        ...routeObserver.spec, roleName: "DevOpsRoute" + suffix.split("-").map((word) => word[0]!.toUpperCase() + word.slice(1)).join(""),
+        roleDescription: "Delegates a single action on one delivery route.",
+        policyVersion: { ...routeObserver.spec.policyVersion, policyId: "system.devops-route-" + suffix,
+          versionId: "version-" + suffix + "-v1" },
+        workloads: [{ resourceKind: "DEVOPS_DELIVERY_ROUTE", bindAction: `devops.delivery-route.${purpose}.bind`,
+          unbindAction: `devops.delivery-route.${purpose}.unbind` }]
+      }
+    };
+  };
+
+  it("admits the current built-ins plus 99 templates without raising the byte or account page bounds", async () => {
+    const heartbeat = {
+      ...serviceRoleTemplate("devops.executor-pool-heartbeat"),
+      spec: {
+        product: "devops", servicePurpose: "DEVOPS", roleName: "DevOpsPoolHeartbeat", maxSessionDurationSeconds: 60,
+        roleDescription: "Renews capacity for a single registered pool.",
+        policyVersion: { policyId: "system.devops-pool-heartbeat", versionId: "version-heartbeat-v1", contentDigest: `sha256:${"d".repeat(64)}` },
+        workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: "devops.executor-pool.heartbeat.bind",
+          unbindAction: "devops.executor-pool.heartbeat.unbind" }]
+      }
+    };
+    const verification = (purpose: "claim" | "receipt") => ({
+      ...serviceRoleTemplate("devops.executor-pool-" + purpose),
+      spec: {
+        ...heartbeat.spec, roleName: purpose === "claim" ? "DevOpsPoolClaim" : "DevOpsPoolReceipt",
+        roleDescription: "Delegates one MR verification action for a single pool.",
+        policyVersion: { ...heartbeat.spec.policyVersion, policyId: "system.devops-pool-" + purpose, versionId: "version-" + purpose + "-v1" },
+        workloads: [{ resourceKind: "DEVOPS_EXECUTOR_POOL", bindAction: `devops.executor-pool.${purpose}.bind`,
+          unbindAction: `devops.executor-pool.${purpose}.unbind` }]
+      }
+    });
+    const builtIns = [{ ...routeAction("build.claim"), version: 5 }, { ...routeAction("build.receipt"), version: 5 },
+      { ...routeHeartbeat, version: 6 }, { ...routeAction("hosting.observe"), version: 3 },
+      { ...routeAction("hosting.release"), version: 2 }, { ...routeAction("hosting.rollback"), version: 2 }, { ...routeObserver, version: 7 },
+      { ...routeAction("publication.read"), version: 4 }, { ...routeAction("publication.write"), version: 4 },
+      { ...verification("claim"), version: 9 }, { ...heartbeat, version: 10 }, { ...observer, version: 11 },
+      { ...verification("receipt"), version: 9 }, serviceRoleTemplate(), currentObserver, deploymentAction("release"), deploymentAction("rollback")];
+    const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
+    const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
+    reply(list);
+    const templates = await httpAccountRepository.listServiceRoleTemplates!("bearer");
+    expect(templates.items).toHaveLength(116);
+    expect(templates.items.slice(0, builtIns.length).map((t) => t.spec.workloads)).toEqual(builtIns.map((t) => t.spec.workloads));
+    reply({ ...list, items: [...items, serviceRoleTemplate("product.99")] });
+    await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
+    const workloads = ["ACCOUNT", "USER", "POLICY", "ROLE", "SESSION", "APPLICATION", "DEPLOYMENT"].map((resourceKind) =>
+      ({ ...serviceRoleTemplate().spec.workloads[0]!, resourceKind }));
+    const large = { ...list, items: items.map(({ id }) => ({ ...serviceRoleTemplate(id),
+      spec: { ...serviceRoleTemplate().spec, roleDescription: "服".repeat(512), workloads } })) };
+    expect(new TextEncoder().encode(JSON.stringify(large)).byteLength).toBeGreaterThan(256 * 1024);
+    reply(large);
+    await expect(httpAccountRepository.listServiceRoleTemplates!("bearer")).rejects.toThrow("INVALID_IAM_RESPONSE");
+    const sessions = Array.from({ length: 101 }, (_, i) => {
+      const id = "rs1.service-" + String(i).padStart(3, "0");
+      return { ...serviceRoleSessionListing(), session: { ...serviceRoleSession, id },
+        revokeCapability: capability("iam.role-session.revoke", "ROLE_SESSION", id) };
+    });
+    const read = () => httpAccountRepository.roles!.listSessions("bearer", account.id, role.id,
+      { exactKind: "session", exactId: "", sourceType: "ALL", lifecycle: "ALL" });
+    reply(roleSessionDirectory(sessions.slice(0, 100)));
+    expect((await read()).items).toHaveLength(100);
+    reply(roleSessionDirectory(sessions));
+    await expect(read()).rejects.toThrow("INVALID_IAM_RESPONSE");
+  });
+
+  it.each([
+    { revision: 3, source: observer, serviceAction: "devops.executor-pool.discover" },
+    { revision: 7, source: routeObserver, serviceAction: "devops.delivery-route.discover" },
+    { revision: 8, source: routeHeartbeat, serviceAction: "devops.delivery-route.heartbeat" },
+    { revision: 9, source: routeAction("build.claim"), serviceAction: "devops.delivery-route.build.claim" },
+    { revision: 9, source: routeAction("build.receipt"), serviceAction: "devops.delivery-route.build.receipt" },
+    { revision: 10, source: routeAction("publication.read"), serviceAction: "devops.delivery-route.publication.read" },
+    { revision: 10, source: routeAction("publication.write"), serviceAction: "devops.delivery-route.publication.write" },
+    { revision: 11, source: routeAction("hosting.observe"), serviceAction: "devops.delivery-route.hosting.observe" },
+    { revision: 12, source: routeAction("hosting.release"), serviceAction: "devops.delivery-route.hosting.release" },
+    { revision: 12, source: routeAction("hosting.rollback"), serviceAction: "devops.delivery-route.hosting.rollback" },
+    { revision: 13, source: { ...routeObserver, version: 7 }, serviceAction: "devops.delivery-route.discover" },
+    { revision: 16, source: deploymentObserver, serviceAction: "paas.deployment.delivery.observe" },
+    { revision: 17, source: currentObserver, serviceAction: "paas.deployment.delivery.observe" },
+    { revision: 17, source: deploymentAction("release"), serviceAction: "paas.deployment.delivery.release" },
+    { revision: 17, source: deploymentAction("rollback"), serviceAction: "paas.deployment.delivery.rollback" }
+  ])("preserves $serviceAction v$revision instance subjects and frozen service policy without deriving grants", async ({ revision, source, serviceAction }) => {
+    const { product, servicePurpose } = source.spec;
+    const workload = source.spec.workloads[0]!;
+    const instance = (action: string, resourceKind: string, subject = "USER") => ({
+      action, resourceKind, scope: "TENANT", resourceShapes: [{ mode: "INSTANCE", prefixAllowed: false }], subjectTypes: [subject]
+    });
+    const roleActions = serviceAction === "paas.deployment.delivery.release" ? [serviceAction, serviceAction + ".revision"] : [serviceAction];
+    const actions = [instance(workload.bindAction, workload.resourceKind), instance(workload.unbindAction, workload.resourceKind),
+      ...roleActions.map(action => instance(action, workload.resourceKind, "ROLE")),
+      ...(product === "devops" ? ["edit", "activate", "start", "review", "execute", "cancel", "reset", "rollback"] : [])
+        .map((key) => instance("devops.release." + key, "DEVOPS_PROJECT")),
+      ...(product === "devops" && revision === 13 ? ["read", "edit", "publish"] : [])
+        .map((key) => instance("devops.distribution." + key, "DEVOPS_PROJECT"))];
+    const entry = profileEntry(product);
+    const profile = { ...entry.profile, revision, callingService: servicePurpose, actions };
+    reply({ apiVersion, kind: "AuthorizationProfileList", accountId: account.id, items: [{ ...entry, profile }] });
+    const parsed = (await httpAccountRepository.listAuthorizationProfiles("bearer")).items[0]!;
+    expect(parsed.profile.actions).toEqual(actions);
+    reply({ apiVersion, kind: "ServiceRoleTemplateList", items: [source] });
+    const template = (await httpAccountRepository.listServiceRoleTemplates!("bearer")).items[0]!;
+    expect(reviewServiceTemplateProfile(template, parsed).compatible).toBe(true);
+    const { policyId, versionId, contentDigest } = template.spec.policyVersion;
+    const policy = { ...tenantPolicy, id: policyId, displayName: template.spec.roleName, defaultVersionId: versionId };
+    const statement = { sid: "delegate", effect: "ALLOW", actions: roleActions, resources: [{ kind: workload.resourceKind, match: "ANY_IN_AUTHORITY" }] };
+    const compilation = { compilationVersion: "1", profiles: [{ product, revision, contentDigest: entry.contentDigest }],
+      resolvedStatements: [{ sid: statement.sid, actions: statement.actions }] };
+    const version = { policyId, versionId, contentDigest, contractVersion: 2, compilation,
+      document: { languageVersion: "1", scope: "TENANT", statements: [statement] } };
+    reply(policyAccess({ apiVersion, kind: "PolicyDetail", policy, version }, policyId));
+    const result = await httpAccountRepository.readPolicy!("bearer", account.id, policyId);
+    expect(result.detail.version).toMatchObject(version);
+  });
+
+  it.each([
+    { definition: observer, workload: { kind: "DEVOPS_EXECUTOR_POOL", id: "commerce" } },
+    ...[routeAction("hosting.release"), routeAction("hosting.rollback")].map(definition =>
+      ({ definition, workload: { kind: "DEVOPS_DELIVERY_ROUTE", id: "route-" + "e".repeat(64) } })),
+    ...[deploymentObserver, currentObserver, deploymentAction("release"), deploymentAction("rollback")].map(definition =>
+      ({ definition, workload: { kind: "DEPLOYMENT", id: "freight-live" } }))
+  ])("reads the exact $workload.kind binding and 60-second service session without a user source", async ({ definition, workload }) => {
+    const { product, roleName, servicePurpose, policyVersion } = definition.spec;
+    const service = { installationId: "installation-" + product, principalId: "service-" + product, purpose: servicePurpose };
+    const linked = { ...role, management: "SERVICE_LINKED", name: roleName, maxSessionDurationSeconds: 60 };
+    const template = { id: definition.id, version: definition.version, contentDigest: definition.contentDigest };
+    const relation = { apiVersion, kind: "ServiceLinkedRole", role: linked, template, servicePrincipal: service,
+      permissionCeiling: policyVersion };
+    const binding = { apiVersion, kind: "WorkloadRoleBinding", id: "binding-" + workload.id, accountId: account.id, roleId: linked.id,
+      template, workload, status: "ACTIVE", resourceVersion: 1, createdAt: timestamp, updatedAt: timestamp };
+    reply({ apiVersion, kind: "ServiceLinkedRoleAccess", relation, bindings: [binding] });
+    const result = await httpAccountRepository.getServiceLinkedRole!("bearer", account.id, linked.id);
+    expect(result.relation.servicePrincipal).toEqual(service);
+    expect(result.bindings[0]?.workload).toEqual(workload);
+    const session = { ...serviceRoleSession, issuedAt: roleSessionObservedAt, expiresAt: "2026-09-11T08:31:00Z",
+      sourceServicePrincipalId: service.principalId };
+    const source = { type: "SERVICE_ACCOUNT", servicePrincipal: service };
+    reply(roleSessionDirectory([{ ...serviceRoleSessionListing(), session, source }]));
+    const sessions = await httpAccountRepository.roles!.listSessions("bearer", account.id, linked.id,
+      { exactKind: "sourceServicePrincipal", exactId: service.principalId, sourceType: "SERVICE_ACCOUNT", lifecycle: "ALL" });
+    expect(sessions.items[0]?.source).toEqual(source);
+  });
+
   it("fails closed on malformed, ambiguous, or unordered service-role template directories", async () => {
     const template = serviceRoleTemplate("managedservice.a-reader");
     const second = serviceRoleTemplate("managedservice.b-reader");
@@ -3873,6 +4079,54 @@ describe("IAM HTTP own-session boundary", () => {
     ]) {
       reply(invalid);
       await expect(httpIamRepository.sessions!.revokeOthers("transient-bearer", requestId)).rejects.toThrow("INVALID_IAM_RESPONSE");
+    }
+  });
+});
+
+describe("password input requirements", () => {
+  const reader = httpIamRepository.readPasswordRequirements!;
+  const signal = new AbortController().signal;
+  const rules = { minimumLength: 18, maximumLength: 128, maximumUTF8Bytes: 512, requireLowercase: true,
+    requireUppercase: true, requireDigit: false, requireSymbol: false };
+  const wire = { apiVersion, kind: "PasswordInputRequirements", ...rules };
+  const personal = { apiVersion, kind: "PasswordRequirements", maximumLength: 128, maximumUTF8Bytes: 512,
+    password: { minimumLength: 18, requireLowercase: true, requireUppercase: true, requireDigit: false, requireSymbol: false,
+      historyCount: 2, maxAgeDays: 90, expiryMode: "CHANGE_PASSWORD" }, settingsVersion: 4, source: "ACCOUNT" };
+
+  it("reads the authorized target only, without sending any candidate or login name", async () => {
+    const fetcher = vi.fn(async () => Response.json(wire));
+    vi.stubGlobal("fetch", fetcher);
+    const credential = "mxb1.s." + "6".repeat(64);
+    for (const purpose of ["account-creation", "user-creation", "user-reset", "root-recovery"] as const) {
+      const request = purpose === "user-reset" || purpose === "root-recovery"
+        ? { purpose, credential, targetId: "east:2" } : { purpose, credential };
+      expect(await reader(request, signal)).toEqual(rules);
+      const suffix = "targetId" in request ? "/east%3A2" : "";
+      expect(fetcher).toHaveBeenLastCalledWith("/api/iam/v1/password-requirements/" + purpose + suffix,
+        { credentials: "same-origin", signal, cache: "no-store", headers: { Accept: "application/json",
+          Authorization: "MatrixSession " + credential, "Matrix-Browser-Transport": "cookie" } });
+    }
+    await expect(reader({ purpose: "user-reset", credential, targetId: "../other" }, signal)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("projects only input constraints and never attaches a session to the challenge read", async () => {
+    const fetcher = vi.fn(async () => Response.json(personal));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await reader({ purpose: "self", credential: "session" }, signal)).toEqual(rules);
+    expect(fetcher).toHaveBeenCalledWith("/api/iam/v1/auth/password-requirements",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer session" }) }));
+    expect(await reader({ purpose: "challenge", challengeId: "step-1", challengeCredential: "challenge-only" }, signal)).toEqual(rules);
+    expect(fetcher).toHaveBeenLastCalledWith("/api/iam/v1/auth/challenges/step-1/password-requirements",
+      { signal, method: "POST", cache: "no-store", credentials: "omit", body: JSON.stringify({ challengeCredential: "challenge-only" }),
+        headers: { Accept: "application/json", "Content-Type": "application/json" } });
+  });
+
+  it("rejects malformed bounds, extra fields and ambiguous requirements", async () => {
+    for (const bad of [{ maximumUTF8Bytes: 0 }, { minimumLength: 14 }, { maximumLength: 1024 }, { requireDigit: 1 },
+      { requireSymbol: undefined }, { kind: "PasswordRequirements" }, { historyCount: 0 }]) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...wire, ...bad })));
+      await expect(reader({ purpose: "account-creation", credential: "session" }, signal)).rejects.toThrow("INVALID_IAM_RESPONSE");
     }
   });
 });

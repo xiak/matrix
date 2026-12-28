@@ -3,7 +3,7 @@
 import { ConsoleLink as Link } from "../routes/ConsoleNavigation";
 import { useTranslations } from "next-intl";
 import { AppearanceControls } from "@/preferences/AppearanceControls";
-import { PanelSections } from "@ui/xiak";
+import { PanelSections, UserReference } from "@ui/xiak";
 import {
   useEffect,
   useRef,
@@ -11,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
 import { ChevronRight, ClipboardList, LogOut, MapPin, Monitor, Repeat2, ShieldCheck } from "lucide-react";
-import { HeaderPopover } from "./HeaderPopover";
+import { HeaderPopover, useHeaderPopover } from "./HeaderPopover";
 import styles from "./AccountMenu.module.css";
 
 export type AccountIdentity = Readonly<{
@@ -27,7 +27,6 @@ export type AccountIdentity = Readonly<{
 
 type AccountMenuProps = Readonly<{
   identity: AccountIdentity;
-  showIdentity?: boolean;
   platform?: boolean;
   accessHref?: string | null;
   onLogout(): void;
@@ -41,7 +40,7 @@ type AccountMenuProps = Readonly<{
 
 const accountMenuId = "global-account-menu";
 
-export function AccountMenu({ identity, showIdentity, platform, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
+export function AccountMenu({ identity, platform, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
   const t = useTranslations("AccountMenu");
   const directory = useTranslations("ServiceDirectory");
   const scope = useTranslations("ConsoleScope");
@@ -60,7 +59,6 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
     }))
   ];
   const logoutIndex = links.length;
-  const trigger = useRef<HTMLButtonElement>(null);
   const items = useRef<Array<HTMLAnchorElement | HTMLButtonElement | null>>([]);
   const [activeItem, setActiveItem] = useState(0);
 
@@ -73,17 +71,7 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
     items.current[index]?.focus();
   }
 
-  function closeAndRestoreFocus() {
-    onOpenChange(false);
-    trigger.current?.focus();
-  }
-
-  function handlePanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    closeAndRestoreFocus();
-  }
+  const { root, trigger } = useHeaderPopover(open, onOpenChange);
 
   function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const availableItems = Array.from({ length: links.length + (revoking ? 0 : 1) }, (_, index) => index);
@@ -104,22 +92,22 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
   const initial = identity.loginName.slice(0, 1).toUpperCase();
 
   return (
-    <div className={styles.root}>
+    <div ref={root} className={styles.root}>
       <button
         aria-controls={open ? accountMenuId : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={t(open ? "close" : "open", { name: identity.loginName })}
-        className={styles.trigger} data-identity={showIdentity || undefined}
+        className={styles.trigger}
+        id="global-account-menu-trigger"
         onClick={() => {
           if (!open) setActiveItem(0);
           onOpenChange(!open);
         }}
         ref={trigger}
-        title={t("account", { name: identity.loginName })}
+        title={t("title")}
         type="button"
       >
-        {showIdentity && <span className={styles.summary}><strong>{identity.loginName}</strong><span>{identity.accountType}</span></span>}
         <span aria-hidden="true" className={styles.avatar}>{initial}</span>
       </button>
 
@@ -128,7 +116,6 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
           align="end"
           id={accountMenuId}
           label={t("title")}
-          onKeyDown={handlePanelKeyDown}
           size="compact"
         >
           <PanelSections>
@@ -136,8 +123,12 @@ export function AccountMenu({ identity, showIdentity, platform, administration =
               <header className={styles.header}>
                 <span aria-hidden="true" className={styles.panelAvatar}>{initial}</span>
                 <div className={styles.identity}>
-                  <strong title={identity.loginName}>{identity.loginName}</strong>
-                  <span title={identity.principalId}>{identity.principalId}</span>
+                  {!roleSessionActive && identity.principalId ?
+                    <UserReference userId={identity.principalId} username={identity.loginName} /> :
+                    <>
+                      <strong title={identity.loginName}>{identity.loginName}</strong>
+                      {identity.principalId && <span title={identity.principalId}>{identity.principalId}</span>}
+                    </>}
                 </div>
               </header>
             </PanelSections.Section>

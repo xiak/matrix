@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,186 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
+
+func TestGatewayRefusalScopeAndReplacement(t *testing.T) {
+	root := t.TempDir()
+	o := operator{root: root, access: &gatewayAccess{}}
+	for _, file := range []string{"gateway-token", "hosting-token"} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte("first-proof"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	oldStarted, releaseOld := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer first-proof" {
+			switch r.URL.Path {
+			case "/api/platform/devops/v1/pipelines/denied":
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			case "/api/platform/devops/v1/pipelines/slow":
+				close(oldStarted)
+				<-releaseOld
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			case "/api/platform/devops/v1/pipelines/expired":
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	defer func() {
+		select {
+		case <-releaseOld:
+		default:
+			close(releaseOld)
+		}
+	}()
+	send := func(path string, body any, hosting bool) error {
+		var result struct{}
+		return o.send(t.Context(), server.URL, path, body, &result, hosting, 0, "")
+	}
+	for range 3 {
+		if err := send("pipelines/denied", struct{}{}, false); !errors.Is(err, errPermission) || strings.Contains(err.Error(), "first-proof") {
+			t.Fatalf("forbidden write: %v", err)
+		}
+	}
+	if calls.Load() != 1 || send("pipelines/denied", nil, false) != nil || send("pipelines/allowed", struct{}{}, false) != nil {
+		t.Fatal("forbidden operation retried or blocked another operation")
+	}
+	done := make(chan error, 1)
+	go func() { done <- send("pipelines/slow", nil, false) }()
+	select {
+	case <-oldStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight call did not start")
+	}
+	if !errors.Is(send("pipelines/expired", nil, false), errAuthentication) {
+		t.Fatal("401 not recognized")
+	}
+	before := calls.Load()
+	route := operator{root: t.TempDir(), account: root, access: o.access}
+	if err := route.send(t.Context(), server.URL, "pipelines/allowed", nil, &struct{}{}, false, 0, ""); !errors.Is(err, errAuthentication) || calls.Load() != before {
+		t.Fatal("another route retried the same unauthorized credential")
+	}
+	if send("deployments/orders", nil, true) != nil || calls.Load() != before+1 {
+		t.Fatal("DevOps denial leaked to application hosting")
+	}
+	if err := os.WriteFile(filepath.Join(root, "gateway-token"), []byte("new-proof"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("pipelines/denied", struct{}{}, false); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseOld)
+	if !errors.Is(<-done, errAuthentication) || send("pipelines/allowed", nil, false) != nil || calls.Load() != before+3 {
+		t.Fatal("late rejection disrupted the replacement credential")
+	}
+}
+
+func TestPoolRefusesStaleCapacityAndDrainsTicketsUntilFreshAuthority(t *testing.T) {
+	root := t.TempDir()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "orders"}, ID: "node", PublicKey: fmt.Sprintf("%x", pub),
+		Source:      devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "write", WebhookSecretRef: "hook"},
+		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", RepositoryPath: "team/orders", TrustedDefaultBranch: "main"},
+		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/orders"}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/capacity") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var h domain.ExecutorHeartbeat
+		if r.Method != http.MethodPost || r.URL.Path != "/api/platform/devops/v1/source-connections/source/executors" ||
+			devops.Decode(r.Body, &h) != nil || h.Profile != p || h.Verify(time.Now().UTC()) != nil {
+			t.Error("invalid signed heartbeat")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer expired":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "Bearer offline":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "Bearer renewed":
+			_ = json.NewEncoder(w).Encode(mainline.Executor{Profile: p, Digest: p.Digest(), Online: true})
+		default:
+			t.Error("unexpected proof")
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	rotate := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "gateway-token"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := devops.PoolRunnerPrefix("orders") + strings.Repeat("a", 64)
+	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "one"}})
+	policy := domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}
+	fleet.Configure(policy, 1)
+	o := operator{root: root, workers: fleet, access: &gatewayAccess{}}
+	r := &routeState{operator: o, capacity: capacity{Profile: p, Gateway: server.URL}}
+	a := poolAgent{operator: o, key: key, routes: []*routeState{r}, policy: policy, verifying: 1}
+	peer := mainline.NodePeer{ID: id, ValidUntil: time.Now().Add(time.Minute)}
+	busy, err := fleet.Poll(peer)
+	if err != nil || busy.Ticket == "" {
+		t.Fatalf("first ticket: %v", err)
+	}
+	rotate("expired")
+	for range 3 {
+		modes, err := a.observe(t.Context())
+		if !errors.Is(err, errAuthentication) || len(modes) != 0 {
+			t.Fatalf("invalid authentication: %v", err)
+		}
+	}
+	if calls.Load() != 1 || fleet.Touch(peer, busy.Ticket, true, nil) != nil {
+		t.Fatal("denial retried or lost the in-flight ticket")
+	}
+	assertPaused := func() {
+		t.Helper()
+		if work, e := fleet.Poll(peer); e != nil || work.Ticket != "" {
+			t.Fatalf("new work without authority: %v", e)
+		}
+	}
+	assertPaused()
+	rotate("blocked")
+	if err := o.send(t.Context(), server.URL, "source-connections/source/capacity", struct{}{}, &struct{}{}, false, 0, ""); !errors.Is(err, errPermission) {
+		t.Fatal(err)
+	}
+	a.env = environment{Connection: "source", Gateway: server.URL}
+	r.ready = domain.ContentDigest([]byte("previous-grant"))
+	for range 3 {
+		if modes, e := a.observe(t.Context()); !errors.Is(e, errPermission) || len(modes) != 0 || calls.Load() != 2 {
+			t.Fatalf("stale route contacted after discovery denial: %v calls=%d", e, calls.Load())
+		}
+	}
+	assertPaused()
+	a.env = environment{}
+	rotate("offline")
+	if modes, e := a.observe(t.Context()); !errors.Is(e, mainline.ErrSource) || len(modes) != 0 {
+		t.Fatalf("gateway unavailable: %v", e)
+	}
+	assertPaused()
+	rotate("renewed")
+	if _, e := a.observe(t.Context()); e != nil || calls.Load() != 4 {
+		t.Fatalf("new observation: %v calls=%d", e, calls.Load())
+	}
+	if work, e := fleet.Poll(peer); e != nil || work.Ticket == "" || work.Ticket == busy.Ticket {
+		t.Fatalf("new ticket missing after recovery: %v", e)
+	}
+}
 
 func TestResumedHandoffUsesTheOriginalOperationAndPrecondition(t *testing.T) {
 	type received struct{ method, path, token, version, key, body string }
@@ -125,7 +306,11 @@ func TestOnlyAnUnambiguousPrivateApprovalCanSelectResources(t *testing.T) {
 func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) {
 	root := t.TempDir()
 	o := operator{root: root}
-	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "tenant"}, ID: "node", PublicKey: strings.Repeat("a", 64),
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := domain.ExecutorProfile{Scope: devops.ResourceScope{TenantID: "tenant"}, ID: "node", PublicKey: fmt.Sprintf("%x", pub),
 		Source:      devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "write", WebhookSecretRef: "hook"},
 		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", RepositoryPath: "team/orders", TrustedDefaultBranch: "main"},
 		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/orders",
@@ -146,6 +331,59 @@ func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	t.Run("service attests only an existing grant after live inspection", func(t *testing.T) {
+		pool := domain.PoolWorkload{Tenant: p.Scope.TenantID, Connection: p.Binding.SourceConnectionID, Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "author"}, Pool: "build", Signer: p.PublicKey}
+		local := &nodeProbeReceiver{operator: o, pool: pool, key: private, path: executorgatewayhttp.HeartbeatPath, env: environment{Gateway: c.Gateway, Socket: c.Socket, Registry: c.Registry}}
+		r := domain.DeliveryRoute{Pool: pool, RevisionID: "revision", BindingID: "binding", BindingDigest: domain.ContentDigest([]byte("binding")), Assignment: a}
+		poolID, _ := pool.ID()
+		routeID, _ := r.ID()
+		q := domain.RouteChallenge{PoolID: poolID, Workload: routeID, RevisionID: r.RevisionID, BindingID: r.BindingID, BindingDigest: r.BindingDigest, Assignment: a,
+			Consent: domain.ContentDigest([]byte("consent")), Renewal: domain.ContentDigest([]byte("renewal")), Nonce: domain.ContentDigest([]byte("random"))}
+		if _, ok := local.attestRoute(q); ok {
+			t.Fatal("attested without a pool renewal")
+		}
+		sighting := inspectedPool{renewal: q.Renewal, until: time.Now().Add(time.Minute), capacity: domain.Capacity{
+			Scope: p.Scope, Connection: pool.Connection, PublicKey: p.PublicKey, Source: p.Source, RegistryPin: p.RegistryPin, Repositories: []devops.RepositoryBindingSpec{p.Binding}, Hosting: true}}
+		local.latest.Store(&sighting)
+		if _, ok := local.attestRoute(q); ok {
+			t.Fatal("missing registration was accepted")
+		}
+		stored := c
+		stored.Profile.PublicKey = ""
+		raw, _ := json.Marshal(stored)
+		if err := os.WriteFile(filepath.Join(root, "pool.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		answer, ok := local.attestRoute(q)
+		if !ok || answer.Verify(r, q, time.Now()) != nil {
+			t.Fatal("rejected signed route")
+		}
+		changed := r
+		changed.Assignment.Enrollment.Destination.ProjectID = "other"
+		x := q
+		x.Assignment = changed.Assignment
+		x.Workload, _ = changed.ID()
+		if _, ok := local.attestRoute(x); ok {
+			t.Fatal("changed local assignment accepted")
+		}
+		for _, mutate := range []func(*inspectedPool){
+			func(s *inspectedPool) { s.until = time.Now().Add(-time.Second) },
+			func(s *inspectedPool) { s.renewal = domain.ContentDigest([]byte("another")) },
+			func(s *inspectedPool) { s.capacity.Hosting = false },
+			func(s *inspectedPool) { s.capacity.RegistryPin = domain.ContentDigest([]byte("changed")) },
+			func(s *inspectedPool) { s.capacity.Repositories = nil },
+		} {
+			other := sighting
+			mutate(&other)
+			local.latest.Store(&other)
+			if _, ok := local.attestRoute(q); ok {
+				t.Fatal("attested despite changed capacity")
+			}
+		}
+		if got, e := o.grant(); e != nil || got != grant {
+			t.Fatal("ready check mutated local approval")
+		}
+	})
 	for _, mutate := range []func(*domain.Assignment){
 		func(a *domain.Assignment) { a.Enrollment.Destination.Scope.TenantID = "other" },
 		func(a *domain.Assignment) { a.Enrollment.Destination.Repository = "team/other" },
@@ -247,19 +485,8 @@ func TestPoolRouteJournalIsolationAndRestart(t *testing.T) {
 
 // Both clients belong to the same installation and present its valid
 // certificates. Only the tenant owning the slot may use its UUID or ticket.
-func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
-	const namespace = "spiffe://matrix.test/installation/runners"
-	const instance = "74af39fe-8f80-4202-b433-22135d4a1fbc"
-	identity := func(tenant devops.TenantID) string {
-		return namespace + "/nodes/mxp-" + strings.TrimPrefix(devops.PoolRunnerPrefix(tenant), "pool-") + "east/slots/1"
-	}
-	id, err := executorgatewayhttp.RunnerID(identity("orders"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "east", Power: "STARTING", InstanceID: instance}})
-	fleet.Configure(domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}, 1)
-
+func testPoolCertificates(t *testing.T) (*x509.CertPool, func(int64, string) tls.Certificate) {
+	t.Helper()
 	now := time.Now()
 	ca := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true,
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageCertSign}
@@ -302,6 +529,90 @@ func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
 		}
 		return tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: key}
 	}
+	return roots, issue
+}
+
+func TestVerificationWindowRequiresDedicatedPeerAndOneFreshRenewal(t *testing.T) {
+	const scheduler = "spiffe://matrix.test/services/mr-scheduler"
+	pool := domain.PoolWorkload{
+		Tenant: "orders", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "owner"},
+		Connection: "source", Pool: "checkout", Signer: strings.Repeat("4", 64),
+	}
+	workload, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := devops.PoolRunnerPrefix(pool.Tenant) + strings.Repeat("a", 64)
+	f := mainline.NewFleet([]domain.PoolNode{{ID: node, Name: "east"}})
+	peer := mainline.NodePeer{ID: node, ValidUntil: time.Now().Add(time.Minute)}
+	window := domain.VerificationWindow{
+		Workload: workload, Renewal: domain.ContentDigest([]byte("local-report")), Pending: 1,
+		Policy: domain.PoolPolicy{ID: pool.Pool, Version: 1, Nodes: node, Parallelism: 1, RecycleSeconds: 30},
+	}
+	roots, issue := testPoolCertificates(t)
+	s := httptest.NewUnstartedServer(&nodeProbeReceiver{operator: operator{workers: f}, pool: pool, path: executorgatewayhttp.VerificationWindowPath})
+	s.TLS, err = executorgatewayhttp.NewAdminTLSConfig(issue(2, ""), roots, scheduler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.StartTLS()
+	defer s.Close()
+	route := func(serial int64, uri string) *executorgatewayhttp.PoolRoutes {
+		t.Helper()
+		r := new(executorgatewayhttp.PoolRoutes)
+		if err := r.Register(workload, s.URL, issue(serial, uri), roots); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// Even a valid certificate from the same issuer is scoped to its purpose.
+	schedule := route(3, scheduler)
+	renew := route(4, "spiffe://matrix.test/services/pool-heartbeat")
+	observe := route(5, "spiffe://matrix.test/services/pool-observer")
+	if schedule.ScheduleVerification(t.Context(), window) == nil {
+		t.Fatal("accepted before local renewal")
+	}
+	f.WitnessRenewal(1, "local-report")
+	for _, c := range []*executorgatewayhttp.PoolRoutes{renew, observe} {
+		if c.ScheduleVerification(t.Context(), window) == nil {
+			t.Fatal("unrelated service opened scheduling")
+		}
+	}
+	if job, err := f.Poll(peer); err != nil || job.Ticket != "" {
+		t.Fatal("poll without scheduler", err)
+	}
+	if err := schedule.ScheduleVerification(t.Context(), window); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.Poll(peer)
+	if err != nil || job.Ticket == "" || job.Package != "" || len(job.Snapshot) > 0 {
+		t.Fatal("expected empty MR poll only", err)
+	}
+	if err := f.Touch(peer, job.Ticket, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if schedule.ScheduleVerification(t.Context(), window) == nil {
+		t.Fatal("repeated schedule accepted")
+	}
+	if next, err := f.Poll(peer); err != nil || next.Ticket != "" {
+		t.Fatal("replay restored budget", err)
+	}
+}
+
+func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
+	const namespace = "spiffe://matrix.test/installation/runners"
+	const instance = "74af39fe-8f80-4202-b433-22135d4a1fbc"
+	identity := func(tenant devops.TenantID) string {
+		return namespace + "/nodes/mxp-" + strings.TrimPrefix(devops.PoolRunnerPrefix(tenant), "pool-") + "east/slots/1"
+	}
+	id, err := executorgatewayhttp.RunnerID(identity("orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet := mainline.NewFleet([]domain.PoolNode{{ID: id, Name: "east", Power: "STARTING", InstanceID: instance}})
+	fleet.Configure(domain.PoolPolicy{ID: "checkout", Version: 1, Nodes: id, Parallelism: 1, RecycleSeconds: 30}, 1)
+
+	roots, issue := testPoolCertificates(t)
 	server := httptest.NewUnstartedServer(workerReceiver{fleet})
 	server.TLS, err = executorgatewayhttp.NewRunnerTLSConfig(issue(2, ""), roots, namespace)
 	if err != nil {
@@ -318,13 +629,14 @@ func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
 	}
 	owner := client(issue(3, identity("orders")))
 	foreign := client(issue(4, identity("other-tenant")))
+	machine := instance
 	post := func(client *http.Client, action, ticket string, want int) string {
 		t.Helper()
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/pool/"+action, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Header.Set("X-Matrix-Instance", instance)
+		r.Header.Set("X-Matrix-Instance", machine)
 		r.Header.Set("X-Matrix-Ticket", ticket)
 		resp, err := client.Do(r)
 		if err != nil {
@@ -342,8 +654,18 @@ func TestCloudSlotChecksTenantEvenWithCurrentInstanceAndTicket(t *testing.T) {
 		return result
 	}
 
+	post(foreign, "presence", "", http.StatusForbidden)
+	machine = "74af39fe-8f80-4202-b433-22135d4a1fbd"
+	post(owner, "presence", "", http.StatusForbidden)
+	machine = instance
+	post(owner, "presence", "", http.StatusNoContent)
 	post(foreign, "poll", "", http.StatusForbidden)
 	ticket := post(owner, "poll", "", http.StatusOK)
+	post(owner, "presence", ticket, http.StatusForbidden)
+	machine = "74af39fe-8f80-4202-b433-22135d4a1fbd"
+	post(owner, "renew", ticket, http.StatusConflict)
+	post(owner, "complete", ticket, http.StatusConflict)
+	machine = instance
 	for _, action := range []string{"renew", "complete"} {
 		post(foreign, action, ticket, http.StatusConflict)
 		post(owner, action, ticket, http.StatusNoContent)

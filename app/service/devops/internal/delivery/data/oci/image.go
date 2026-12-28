@@ -5,9 +5,13 @@ package oci
 import (
 	"archive/tar"
 	"bytes"
+	"debug/buildinfo"
 	"debug/elf"
 	"encoding/json"
 	"errors"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -42,6 +46,61 @@ type Image struct {
 }
 
 func (i Image) Digest() string { return i.manifest.Digest }
+
+// Inventory reads the executable used by Build. It never consults go.mod,
+// a checkout path, a registry tag or the build host's module cache.
+func Inventory(binary []byte) (*domain.GoInventory, error) {
+	if len(binary) == 0 || len(binary) > MaxExecutableBytes {
+		return nil, ErrInvalidImage
+	}
+	info, err := buildinfo.Read(bytes.NewReader(binary))
+	if err != nil {
+		return nil, ErrInvalidImage
+	}
+	return linkedModules(info, domain.ContentDigest(binary))
+}
+
+func linkedModules(info *debug.BuildInfo, digest string) (*domain.GoInventory, error) {
+	if info.Main.Replace != nil || len(info.Deps) > domain.MaxLinkedModules {
+		return nil, ErrInvalidImage
+	}
+	facts := map[string]string{"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0", "-trimpath": "true"}
+	seen := make(map[string]bool, len(facts))
+	for _, s := range info.Settings {
+		if expected, ok := facts[s.Key]; ok {
+			if seen[s.Key] || expected != s.Value {
+				return nil, ErrInvalidImage
+			}
+			seen[s.Key] = true
+		}
+	}
+	if len(seen) != len(facts) {
+		return nil, ErrInvalidImage
+	}
+	v := &domain.GoInventory{Module: info.Main.Path, GoVersion: info.GoVersion, BinaryDigest: digest, Modules: make([]domain.LinkedModule, 0, len(info.Deps))}
+	for _, dep := range info.Deps {
+		if dep == nil {
+			return nil, ErrInvalidImage
+		}
+		m := domain.LinkedModule{Path: dep.Path, Version: dep.Version}
+		if r := dep.Replace; r != nil {
+			if r.Replace != nil || r.Path == "" {
+				return nil, ErrInvalidImage
+			}
+			if r.Version == "" || r.Version == "(devel)" {
+				m.Local = true
+			} else {
+				m.Replacement = &domain.ModuleVersion{Path: r.Path, Version: r.Version}
+			}
+		}
+		v.Modules = append(v.Modules, m)
+	}
+	slices.SortFunc(v.Modules, func(a, b domain.LinkedModule) int { return strings.Compare(a.Path, b.Path) })
+	if v.Validate() != nil {
+		return nil, ErrInvalidImage
+	}
+	return v, nil
+}
 
 // Build emits one reproducible scratch filesystem. Untrusted build output
 // cannot supply tar metadata, a mutable base image, tags or runtime flags.

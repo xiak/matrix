@@ -200,7 +200,7 @@ describe("Console navigation", () => {
     expect(staticHeaderRender).not.toHaveBeenCalled();
   });
 
-  it("ends global directory progress when an accepted navigation closes the directory", async () => {
+  it("keeps loading inside the product directory without blocking installed links", async () => {
     const user = userEvent.setup(), destination = hold("/console/applications/");
     let failRead!: (reason: Error) => void;
     const readServiceDefinitions = vi.fn(() => new Promise<never>((_, reject) => { failRead = reject; }));
@@ -209,12 +209,13 @@ describe("Console navigation", () => {
     expect(readServiceDefinitions).not.toHaveBeenCalled();
     await user.click(within(header).getByRole("button", { name: "打开产品与服务" }));
     const dialog = screen.getByRole("dialog", { name: "云产品入口" });
-    const bar = within(header).getByRole("progressbar", { name: messages.ServiceDirectory.live.loading });
-    expect(bar.parentElement).toBe(header);
+    const results = dialog.querySelector('[aria-busy="true"]');
+    expect(results).toBeTruthy();
+    expect(within(header).queryByRole("progressbar")).toBeNull();
     expect(within(dialog).queryByRole("progressbar")).toBeNull();
     await user.click(within(dialog).getByRole("link", { name: /应用托管/ }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(bar.isConnected).toBe(false);
+    expect(results!.isConnected).toBe(false);
     expect(screen.queryByRole("progressbar")).toBeNull();
     await act(async () => { failRead(new Error("late directory response")); });
     expect(screen.queryByRole("progressbar")).toBeNull();

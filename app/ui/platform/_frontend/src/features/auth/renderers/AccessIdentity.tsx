@@ -1,26 +1,72 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Plus, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, LoadingFeedback, Checkbox, ContentPage, Dialog, EmptyState, FormField, Input, NativeSelect, Table, Tabs } from "@ui/xiak";
+import { Alert, Badge, Card, Button, LoadingFeedback, Checkbox, ContentPage, Dialog, EmptyState, FormField, Input, NativeSelect, Table, Tabs, UserReference } from "@ui/xiak";
 import { useTenantFederation } from "../application/useTenantFederation";
 import { validFederationSubject, type AccountIdentity, type FederationBinding, type FederationProvider } from "../domain/accounts";
-import type { AccessWorkspace } from "../domain/accessWorkspace";
-import { FederationBoundaryOverview } from "./FederationBoundaryOverview";
-import { RoleSsoJourneyPreview } from "./RoleSsoJourneyPreview";
+import { FederationBoundaryOverview, type FederationBoundaryFocus } from "./FederationBoundaryOverview";
 import { useAccessDraft } from "./useAccessDraft";
 import styles from "./AccountAccessRenderer.module.css";
 
-/**
- * Role SSO remains an information architecture surface until IAM publishes a
- * consumable provider, external trust and session contract. It deliberately
- * contains no local provider directory or writable configuration facsimile.
- */
-export function AccessFederationWorkspace({ workspace }: { workspace: AccessWorkspace }) {
-  return <div className={styles.stack}>
-    <FederationBoundaryOverview current="role" />
-    <RoleSsoJourneyPreview accountId={workspace.accountId} />
+const roleSteps = ["provider", "assertion", "mapping", "trust", "permission", "session"] as const;
+const userSteps = ["provider", "mapping", "session", "authorization"] as const;
+const roleRequirements = ["protocol", "mapping", "trust", "recovery", "audit"] as const;
+const userRequirements = ["installation", "trust", "identity", "recovery", "audit"] as const;
+
+// Both paths are informational. Only IAM can establish trust, map identities or issue sessions.
+export function AccessFederationWorkspace({ current, accountId }: { current: FederationBoundaryFocus; accountId: string }) {
+  const id = useId();
+  const boundary = useTranslations("IamWorkspace.federationBoundary");
+  const role = useTranslations("IamWorkspace.roleSsoJourney");
+  const user = useTranslations("IamWorkspace.userSsoConcept");
+  const rolePath = current === "role";
+  const steps = rolePath
+    ? roleSteps.map((step) => ({
+      id: step, title: role(`steps.${step}.title`), detail: role(`steps.${step}.detail`),
+      state: step === "session" ? role("states.notIssued") : null
+    }))
+    : userSteps.map((step) => ({
+      id: step, title: user(`journey.${step}.title`), detail: user(`journey.${step}.detail`),
+      state: step === "session" || step === "authorization" ? user(`journey.${step}.state`) : null
+    }));
+  const requirements = rolePath
+    ? roleRequirements.map((key) => ({ id: key, title: role(`readiness.${key}.title`), detail: role(`readiness.${key}.detail`) }))
+    : userRequirements.map((key) => ({ id: key, title: user(`readiness.${key}.title`), detail: user(`readiness.${key}.detail`) }));
+
+  return <div className={styles.identitySections}>
+    <div className={styles.identityNotice}>
+      <Badge status="warning">{boundary("state")}</Badge>
+      <span>{boundary("boundary")}</span>
+    </div>
+    <section aria-labelledby={`${id}-journey`}>
+      <Card variant="plain">
+        <Card.Header description={rolePath ? role("journeyHint") : user("journeyHint")} actions={<Badge status="neutral">{accountId}</Badge>}>
+          <h2 className={styles.stepTitle} id={`${id}-journey`}>{rolePath ? role("journeyTitle") : user("journeyTitle")}</h2>
+        </Card.Header>
+        <ol className={styles.identitySteps}>
+          {steps.map((step) => <li key={step.id}>
+            <div className={styles.identityStepTitle}>
+              <strong>{step.title}</strong>
+              {step.state && <Badge status="neutral">{step.state}</Badge>}
+            </div>
+            <p>{step.detail}</p>
+          </li>)}
+        </ol>
+      </Card>
+    </section>
+    <section aria-labelledby={`${id}-readiness`}>
+      <Card variant="plain">
+        <Card.Header description={rolePath ? role("readinessHint") : user("readinessHint")} actions={<Badge status="neutral">{rolePath ? role("states.notReady") : user("notReady")}</Badge>}>
+          <h2 className={styles.stepTitle} id={`${id}-readiness`}>{rolePath ? role("readinessTitle") : user("readinessTitle")}</h2>
+        </Card.Header>
+        <ol className={styles.identitySteps}>
+          {requirements.map((item) => <li key={item.id}><strong>{item.title}</strong><p>{item.detail}</p></li>)}
+        </ol>
+      </Card>
+    </section>
+    <FederationBoundaryOverview current={current} />
   </div>;
 }
 
@@ -70,7 +116,7 @@ export function TenantFederation({ identity, view, initialProvider, onConfigure 
         <Tabs.Trigger value="roles">{t("rolePreview")}</Tabs.Trigger>
       </Tabs.List></Tabs.Bar>
       <Tabs.Content value="providers">{content}</Tabs.Content>
-      <Tabs.Content value="roles"><RoleSsoJourneyPreview accountId={identity.account.id} /></Tabs.Content>
+      <Tabs.Content value="roles"><AccessFederationWorkspace current="role" accountId={identity.account.id} /></Tabs.Content>
     </Tabs.Root>}
   </section>;
 }
@@ -132,8 +178,8 @@ function UserFederation({ provider, directory, settings, accountId, choose }: {
       <thead><tr><th scope="col">{t("subject")}</th><th scope="col">{t("member")}</th><th scope="col">{t("actions")}</th></tr></thead>
       <tbody>{bindings.map(binding => <tr key={binding.subject}>
         <td data-label={t("subject")}><code>{binding.subject}</code></td>
-        <td data-label={t("member")}>{memberNames.get(binding.userId) ?? <Badge status="warning">{t("inactive")}</Badge>}
-          <div className={styles.note}>{binding.userId}</div></td>
+        <td data-label={t("member")}>{!memberNames.has(binding.userId) && <Badge status="warning">{t("inactive")}</Badge>}
+          <UserReference userId={binding.userId} username={memberNames.get(binding.userId)} label={t("member")} /></td>
         <td><Button variant="ghost" size="small" disabled={saving} aria-label={t("removeName", { name: memberNames.get(binding.userId) ?? binding.userId })}
           onClick={() => setBindings(bindings.filter(item => item !== binding))}>{t("remove")}</Button></td>
       </tr>)}

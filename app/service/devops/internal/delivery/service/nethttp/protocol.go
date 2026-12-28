@@ -88,22 +88,33 @@ func (value *handler) authorize(
 	return value.authorizeResource(response, request, action, kind, id, false)
 }
 
-func (value *handler) authorizeResource(response http.ResponseWriter, request *http.Request, action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID, list bool) (port.Authorization, bool) {
+func authorizationRequestFor(response http.ResponseWriter, request *http.Request, action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID, list bool) (port.AuthorizationRequest, bool) {
 	correlationID, traceParent, ok := requestCorrelation(response, request)
 	if !ok {
-		return port.Authorization{}, false
+		return port.AuthorizationRequest{}, false
 	}
 	credentials := request.Header.Values("Authorization")
 	if len(credentials) != 1 {
 		writeProblem(response, requestID(request), http.StatusUnauthorized,
 			devopsv1.ErrorUnauthenticated, "Unauthenticated", "one valid IAM credential is required", false)
-		return port.Authorization{}, false
+		return port.AuthorizationRequest{}, false
 	}
-	authorizationRequest := port.AuthorizationRequest{List: list,
+	return port.AuthorizationRequest{List: list,
 		Credential: credentials[0], Action: action,
 		Resource:  iamv1.ResourceReference{Kind: kind, ID: string(id)},
 		RequestID: requestID(request), CorrelationID: correlationID, TraceParent: traceParent,
+	}, true
+}
+
+func (value *handler) authorizeResource(response http.ResponseWriter, request *http.Request, action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID, list bool) (port.Authorization, bool) {
+	q, ok := authorizationRequestFor(response, request, action, kind, id, list)
+	if !ok {
+		return port.Authorization{}, false
 	}
+	return value.decideAuthorization(response, request, q)
+}
+
+func (value *handler) decideAuthorization(response http.ResponseWriter, request *http.Request, authorizationRequest port.AuthorizationRequest) (port.Authorization, bool) {
 	authorization, err := value.authorizer.Authorize(request.Context(), authorizationRequest)
 	if err != nil {
 		writeAuthorizationError(response, requestID(request), err)
@@ -321,6 +332,9 @@ func writeWorkflowError(response http.ResponseWriter, requestID string, err erro
 			devopsv1.ErrorNotFound, "Not found", "the requested tenant resource does not exist", false)
 	case errors.Is(err, pipelineconfiguration.ErrSalesClosed), errors.Is(err, runcontrol.ErrSalesClosed):
 		writeProblem(response, requestID, http.StatusConflict, devopsv1.ErrorConflict, "Sales closed", "new work is not available for this product", false)
+	case errors.Is(err, pipelineconfiguration.ErrProjectCapacityExceeded):
+		writeProblem(response, requestID, http.StatusTooManyRequests,
+			devopsv1.ErrorResourceExhausted, "Project capacity exhausted", "the tenant project limit has been reached", false)
 	case errors.Is(err, pipelineconfiguration.ErrAlreadyExists):
 		writeProblem(response, requestID, http.StatusConflict,
 			devopsv1.ErrorConflict, "Already exists", "the DevOps resource already exists", false)

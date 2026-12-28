@@ -3,7 +3,7 @@
 import { Children, Fragment, cloneElement, isValidElement, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
-import { Alert, Button, Card, ContentPage, Dialog, EmptyState, FormField, Input, LoadingNotice, Table, TableToolbar, TablePagination, Tabs, Transfer, type PageCommand, type PageCommandsHandle } from "@ui/xiak";
+import { Alert, Button, Card, ContentPage, Dialog, EmptyState, FormField, Input, LoadingNotice, Table, TableToolbar, TablePagination, Tabs, Transfer, type PageCommand, type PageCommandsHandle, useTableHistory, type TableCellShape } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { ConsoleLink, useDirectoryQuery } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useOptionalAccountAccess } from "../application/AccountAccessProvider";
@@ -75,13 +75,13 @@ function labelCollectionCells(content: ReactNode, columns: readonly string[]) {
 const initialRelationshipPageSize = 10;
 
 export function WorkspaceRelationshipDirectory<T extends { id: string; name: string }>({
-  title, searchLabel, items, columns, row, keywords, status, footerNote, loadMore, emptyTitle, emptyDescription,
+  title, searchLabel, items, columns, compact, row, keywords, status, footerNote, loadMore, emptyTitle, emptyDescription,
   busy = false, controls = "as-needed", loading
 }: {
   title: string;
   searchLabel: string;
   items: T[];
-  columns: string[];
+  columns: string[]; compact: ComponentProps<typeof Table>["compact"];
   row(item: T, blocked: boolean): ReactNode;
   keywords?(item: T): string;
   status(shown: number, loaded: number): string;
@@ -89,12 +89,13 @@ export function WorkspaceRelationshipDirectory<T extends { id: string; name: str
   loadMore?: { label: string; disabled?: boolean; reason?: string; onClick(): void };
   emptyTitle: string;
   emptyDescription?: string;
-  loading?: { label: string; rows?: number };
+  loading?: { label: string; rows?: number; columns?: readonly TableCellShape[] };
   busy?: boolean;
   controls?: "always" | "as-needed";
 }) {
   const t = useTranslations("IamWorkspace");
   const relationship = useTranslations("RelationshipDirectory");
+  const collection = useTranslations("Collection");
   const toolbarLabels = useTableToolbarLabels();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -115,32 +116,60 @@ export function WorkspaceRelationshipDirectory<T extends { id: string; name: str
   const showPagination = keepControls || items.length > initialRelationshipPageSize;
 
   return <>
-    {showSearch && <TableToolbar labels={toolbarLabels} search={{ label: searchLabel, placeholder: relationship("searchPlaceholder"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }} status={loading ? "" : status(filtered.length, items.length)} />}
+    {showSearch && <TableToolbar loading={!!loading} labels={toolbarLabels} search={{ label: searchLabel, placeholder: collection("nameOrId"), description: relationship("searchPlaceholder"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }} status={loading ? "" : status(filtered.length, items.length)} />}
     {loading ? <LoadingNotice label={loading.label} /> : null}
-    {loading || visible.length ? <Table className={styles.relationshipTable} aria-label={title} aria-busy={blocked || undefined} mobileLayout="grid">
-      <thead><tr>{columns.map((column) => <th scope="col" key={column}>{column}</th>)}</tr></thead>
-      <tbody>{loading ? <Table.LoadingRows columns={columns.length} rows={loading.rows ?? 4} /> : visible.map((item) => <tr key={item.id}>{labelCollectionCells(row(item, blocked), columns)}</tr>)}</tbody>
-    </Table> : <EmptyState compact title={query ? t("noResults") : emptyTitle} description={query ? t("noResultsHint") : emptyDescription}
+    <Table compact={compact} empty={!loading && !visible.length && <EmptyState compact title={query ? t("noResults") : emptyTitle} description={query ? t("noResultsHint") : emptyDescription}
       action={query ? <Button onClick={clearSearch} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
-    {showPagination && <Table.Footer note={footerNote}><TablePagination page={currentPage} pages={pages} pageSize={pageSize} disabled={blocked}
+      className={styles.relationshipTable} aria-label={title} aria-busy={blocked || undefined} mobileLayout="grid">
+      <Table.Head labels={columns} />
+      <tbody>{loading ? <Table.LoadingRows labels={columns} columns={loading.columns ?? columns.map(() => "text")} rows={loading.rows ?? 4} /> : visible.map((item) => <Table.Row key={item.id}>{labelCollectionCells(row(item, blocked), columns)}</Table.Row>)}</tbody>
+    </Table>
+    {showPagination && <Table.Footer note={footerNote}><TablePagination loading={!!loading} page={currentPage} pages={pages} pageSize={pageSize} disabled={blocked}
       onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
       trailing={loadMore ? <Button disabled={loadMore.disabled} title={loadMore.reason} onClick={loadMore.onClick} size="small" variant="secondary">{loadMore.label}</Button> : null}
       labels={{ summary: t("page", { page: currentPage, pages }), pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /></Table.Footer>}
   </>;
 }
 
-export function WorkspaceCollection<T extends { id: string; name: string }>({ title, description, items, columns, row, create, secondaryActions = [], keywords, filter, embedded = false, status, loadMore, footerNote, intro, workflow, loading, unavailable, createActionRef, createFocusRef }: {
-  title: string; description: string; items: T[]; columns: string[];
+const transientCollection = Symbol("untracked collection");
+type CollectionPosition = { query?: string; kind?: string; page: number; pageSize: number };
+// Pass an explicit slot only for an independent, already-authorized collection.
+export function useCollectionView(initialKind = "all", initial?: CollectionPosition, slot?: symbol, rememberSearch = false) {
+  const history = useTableHistory<CollectionPosition>(slot ?? transientCollection, !!slot);
+  const saved = initial ?? history.position;
+  const [query, setQuery] = useState(saved?.query ?? "");
+  const [kind, setKind] = useState(saved?.kind ?? initialKind);
+  const [page, setPage] = useState(saved?.page ?? 1);
+  const [pageSize, setPageSize] = useState(saved?.pageSize ?? 10);
+  useLayoutEffect(() => {
+    if (slot) history.remember({ query: rememberSearch ? query : undefined, kind, page, pageSize });
+  }, [history, kind, page, pageSize, query, rememberSearch, slot]);
+  const [opener, setOpener] = useState<string | null>(null);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  function openRow(id: string, open: () => void) {
+    return {
+      ref: id === opener ? returnButton : undefined,
+      onClick: () => { setOpener(id); open(); }
+    };
+  }
+  return { query, setQuery, kind, setKind, page, setPage, pageSize, setPageSize, opener, setOpener, returnButton, openRow };
+}
+
+export function WorkspaceCollection<T extends { id: string; name: string }>({ title, description, items, columns, compact, row, create, secondaryActions = [], keywords, filter, embedded = false, view, historySlot, restoring, status, loadMore, footerNote, intro, workflow, loading, unavailable, createActionRef, createFocusRef }: {
+  title: string; description: string; items: T[]; columns: string[]; compact: ComponentProps<typeof Table>["compact"];
   row(item: T): ReactNode; create?: { label: string; disabled?: boolean; reason?: string; onClick(): void }; embedded?: boolean;
   secondaryActions?: readonly PageCommand[];
   keywords?(item: T): string;
   filter?: { label: string; options: { value: string; label: string }[]; defaultValue?: string; value?: string; onChange?(value: string): void; matches(item: T, value: string): boolean };
-  status?: string;
+  view?: ReturnType<typeof useCollectionView>;
+  historySlot?: symbol;
+  restoring?: boolean;
+  status?: string | ((count: number) => string);
   loadMore?: { label: string; disabled?: boolean; busy?: boolean; onClick(): void };
   footerNote?: ReactNode;
   intro?: ReactNode;
   workflow?: ReactNode;
-  loading?: { label: string; rows?: number };
+  loading?: { label: string; rows?: number; columns?: readonly TableCellShape[] };
   unavailable?: { title: string; description?: string; action?: ReactNode };
   createActionRef?: RefObject<HTMLButtonElement | null>;
   createFocusRef?: Ref<PageCommandsHandle>;
@@ -148,13 +177,24 @@ export function WorkspaceCollection<T extends { id: string; name: string }>({ ti
   const t = useTranslations("IamWorkspace");
   const collection = useTranslations("Collection");
   const toolbarLabels = useTableToolbarLabels();
-  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
   const filterDefault = filter?.defaultValue ?? "all";
-  const [localKind, setLocalKind] = useState(filterDefault);
+  const localView = useCollectionView(filterDefault, undefined, view ? undefined : historySlot, true);
+  const { query, setQuery, kind: localKind, setKind: setLocalKind, page, setPage, pageSize, setPageSize, opener, setOpener, returnButton } = view ?? localView;
   const kind = filter?.value ?? localKind;
   const setKind = (value: string) => { setLocalKind(value); filter?.onChange?.(value); };
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+
+  useLayoutEffect(() => {
+    if (opener === null) return;
+    // The finding may no longer match its filter after a review.
+    const frame = requestAnimationFrame(() => {
+      const target = returnButton.current ?? search.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "nearest" });
+      setOpener(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [opener, returnButton, setOpener]);
   const deferredQuery = useDeferredValue(query);
   const words = useMemo(() => deferredQuery.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
   const matches = useMemo(() => items.filter((item) => {
@@ -163,32 +203,32 @@ export function WorkspaceCollection<T extends { id: string; name: string }>({ ti
   }), [filter, items, keywords, kind, words]);
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   const currentPage = Math.min(page, pages);
-  const reset = () => { setQuery(""); setKind(filterDefault); setPage(1); };
+  const reset = () => { setQuery(""); setKind(filterDefault); setPage(1); search.current?.focus(); };
   const showQuery = !embedded || Boolean(create || filter || status || loadMore || loading || unavailable || query || deferredQuery) || items.length > 1;
   const showPages = !embedded || Boolean(loadMore) || items.length > initialRelationshipPageSize;
+  const continuation = loadMore ? <Button disabled={loadMore.disabled || loadMore.busy} onClick={loadMore.onClick} size="small" variant="secondary">{loadMore.label}</Button> : null;
   const action = create ? <Button ref={createActionRef} disabled={create.disabled} title={create.reason} onClick={create.onClick} size="small"><Plus aria-hidden="true" />{create.label}</Button> : null;
   const primary = create ? { id: "create", label: create.label, icon: <Plus aria-hidden="true" />, disabled: create.disabled, disabledReason: create.disabled ? create.reason : undefined, onSelect: create.onClick } satisfies PageCommand : undefined;
-  return <Card aria-description={description}>
+  return <Card variant={workflow ? "outlined" : "plain"} aria-description={description}>
     {!embedded ? <ContentPage.Heading title={title} scrollKey={`collection:${title}`} actions={!workflow && (primary || secondaryActions.length) ? <ContentPage.Commands label={collection("pageActions")} moreLabel={collection("moreActions")} primaryRef={createActionRef} focusRef={createFocusRef} primary={primary} secondary={secondaryActions} /> : undefined} /> : null}
     {!workflow && intro ? intro : null}
     {workflow ?? <>
-    {showQuery && <TableToolbar labels={toolbarLabels} search={{ label: t("search"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
+    {showQuery && <TableToolbar loading={!!loading} labels={toolbarLabels} searchRef={search} search={{ label: t("search"), placeholder: collection("nameOrId"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
       actions={embedded ? action : null}
       filters={filter ? [{ id: "kind", label: filter.label, options: [{ value: "all", label: t("all") }, ...filter.options], value: kind, onChange: (value) => { setKind(value); setPage(1); } }] : []}
-      status={loading || unavailable ? "" : status ?? t("count", { count: matches.length })} />}
-    {unavailable ? <EmptyState title={unavailable.title} description={unavailable.description} action={unavailable.action} />
-      : <>
-        {loading ? <LoadingNotice label={loading.label} /> : null}
-        <Table aria-label={title} aria-busy={Boolean(loading) || deferredQuery !== query} mobileLayout="stack"><thead><tr>{columns.map((column) => <th scope="col" key={column}>{column}</th>)}</tr></thead><tbody>{loading
-          ? <Table.LoadingRows columns={columns.length} rows={loading.rows ?? 4} />
-          : matches.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((item) => <tr key={item.id}>{labelCollectionCells(row(item), columns)}</tr>)}</tbody></Table>
-        {!loading && !matches.length ? <EmptyState title={items.length ? t("noResults") : t("empty")} description={items.length ? t("noResultsHint") : t("emptyHint")} action={items.length ? <Button onClick={reset} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} /> : null}
-        {showPages && <Table.Footer note={footerNote}>
-          <TablePagination page={currentPage} pages={pages} pageSize={pageSize} disabled={Boolean(loading) || deferredQuery !== query} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
-            trailing={loadMore ? <Button disabled={loadMore.disabled || loadMore.busy} onClick={loadMore.onClick} size="small" variant="secondary">{loadMore.label}</Button> : null}
-            labels={{ summary: t("page", { page: currentPage, pages }), pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} />
-        </Table.Footer>}
-        {!showPages && footerNote ? <p className={styles.collectionNote}>{footerNote}</p> : null}
+      status={loading || unavailable ? "" : typeof status === "function" ? status(matches.length) : status ?? t("count", { count: matches.length })} />}
+    {loading && !unavailable ? <LoadingNotice label={loading.label} /> : null}
+    <Table compact={compact} empty={unavailable ? <EmptyState title={unavailable.title} description={unavailable.description} action={unavailable.action} /> :
+        !loading && !matches.length && <EmptyState title={items.length ? t("noResults") : t("empty")} description={items.length ? t("noResultsHint") : t("emptyHint")} action={items.length ? <Button onClick={reset} variant="secondary">{toolbarLabels.resetQuery}</Button> : undefined} />}
+      aria-label={title} aria-busy={Boolean(loading || restoring) || deferredQuery !== query} mobileLayout={embedded ? "stack" : "grid"} className={embedded ? undefined : styles.collectionTable}><Table.Head labels={columns} /><tbody inert={restoring || undefined}>{unavailable ? null : loading
+          ? <Table.LoadingRows labels={columns} columns={loading.columns ?? columns.map(() => "text")} rows={loading.rows ?? 4} />
+          : matches.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((item) => <Table.Row key={item.id}>{labelCollectionCells(row(item), columns)}</Table.Row>)}</tbody></Table>
+    {!unavailable && <>
+        {showPages || continuation ? <Table.Footer note={footerNote}>
+          {showPages ? <TablePagination loading={!!loading} page={currentPage} pages={pages} pageSize={pageSize} disabled={restoring || Boolean(loading) || deferredQuery !== query} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+            trailing={continuation}
+            labels={{ summary: matches.length ? t("page", { page: currentPage, pages }) : "", pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /> : continuation}
+        </Table.Footer> : footerNote ? <p className={styles.collectionNote}>{footerNote}</p> : null}
       </>}
     </>}
   </Card>;
@@ -196,9 +236,10 @@ export function WorkspaceCollection<T extends { id: string; name: string }>({ ti
 
 export type WorkspaceInformation = ComponentProps<typeof ContentPage.Detail>["information"];
 
-export function WorkspaceDetail({ title, onBack, backLabel, actions, children, information, embedded = false, focus = true, primaryActionRef, actionFocusRef }: {
+export function WorkspaceDetail({ title, onBack, backLabel, actions, children, information, variant, embedded = false, focus = true, primaryActionRef, actionFocusRef }: {
   title: string; onBack(): void; actions?: { primary?: PageCommand; secondary?: readonly PageCommand[] }; children: ReactNode; embedded?: boolean;
   information?: WorkspaceInformation | null;
+  variant?: "plain" | "outlined";
   backLabel?: string;
   focus?: boolean;
   primaryActionRef?: RefObject<HTMLButtonElement | null>;
@@ -208,7 +249,7 @@ export function WorkspaceDetail({ title, onBack, backLabel, actions, children, i
   const c = useTranslations("Collection");
   const commands = actions ? <ContentPage.Commands label={c("pageActions")} moreLabel={c("moreActions")} primaryRef={primaryActionRef} focusRef={actionFocusRef} {...actions} /> : undefined;
   const resolvedBackLabel = backLabel ?? t("back");
-  return <div className={information ? styles.stack : styles.detailWorkspace}>
+  return <div className={information || variant === "plain" ? styles.stack : styles.detailWorkspace}>
     {embedded ? <div className={styles.sectionHeading}><Button variant="ghost" onClick={onBack}>{resolvedBackLabel}</Button><h2 className={styles.detailTitle}>{title}</h2>{commands}</div>
       : <ContentPage.Heading title={title} scrollKey={`detail:${title}`} back={{ label: resolvedBackLabel, onClick: onBack }} actions={commands} focus={focus} />}
     {information ? <ContentPage.Detail information={information}>{children}</ContentPage.Detail> : children}

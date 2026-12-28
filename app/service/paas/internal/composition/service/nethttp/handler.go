@@ -57,6 +57,13 @@ func Handler(sources *authority.Sources, store usecase.Store) http.Handler {
 		}
 		return c.Preview(r.Context(), p)
 	})
+	register("POST "+Prefix+"rollouts/impact", false, func(c usecase.Center, r *http.Request, _ string) (any, error) {
+		var a usecase.Approval
+		if len(r.Header.Values("Idempotency-Key")) > 0 || contractjson.DecodeObject(r.Body, 1<<20, &a) != nil {
+			return nil, domain.Invalid
+		}
+		return c.InspectImpact(r.Context(), a)
+	})
 	register("POST "+Prefix+"rollouts", true, func(c usecase.Center, r *http.Request, key string) (any, error) {
 		var a usecase.Approval
 		if contractjson.DecodeObject(r.Body, 1<<20, &a) != nil {

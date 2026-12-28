@@ -398,6 +398,7 @@ func writePrivateFile(root *os.Root, path string, content []byte) error {
 }
 
 func appendState(
+	ctx context.Context,
 	root *os.Root,
 	execution storedExecution,
 	next stateRecord,
@@ -429,6 +430,9 @@ func appendState(
 	closeErr := file.Close()
 	if writeErr != nil || closeErr != nil {
 		return errors.Join(ErrUnavailable, writeErr, closeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := root.Rename(temporary, execution.key+"/"+stateFileName(next.Version)); err != nil {
 		return errors.Join(ErrUnavailable, err)

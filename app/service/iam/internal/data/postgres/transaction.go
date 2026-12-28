@@ -713,6 +713,43 @@ func (value *transaction) LookupService(
 	}, true, nil
 }
 
+func (value *transaction) ReadProjectReview(ctx context.Context, caller iamv1.ServiceIdentity, viewer identityaccess.AccountRead, q iamv1.VerifyProjectReviewRequest) (authority.ProjectReviewer, error) {
+	reviewer := authority.ProjectReviewer{AccountID: viewer.AccountID}
+	var version uint64
+	var policies, boundary []byte
+	err := value.tx.QueryRow(ctx, `SELECT * FROM iam.read_project_review($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		caller.AccountID, caller.PrincipalID, caller.InstallationID, viewer.AccountID, viewer.ActorPrincipalID, viewer.ActorSessionID, viewer.DecisionID, q.ProjectID, q.ExecuteDecisionID, q.ReviewDecisionID).Scan(&reviewer.ID, &version, &policies, &boundary)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return authority.ProjectReviewer{}, identityaccess.ErrForbidden
+	}
+	if err != nil {
+		return authority.ProjectReviewer{}, mapDatabaseError("read project review", err)
+	}
+	defer clear(boundary)
+	reviewer.Policies, err = value.decodeAttachedPolicies(ctx, policies)
+	if err != nil {
+		return authority.ProjectReviewer{}, err
+	}
+	reviewer.Boundary, err = value.decodeUserBoundary(ctx, boundary, viewer.AccountID, reviewer.ID, version)
+	if err != nil {
+		return authority.ProjectReviewer{}, err
+	}
+	return reviewer, nil
+}
+
+func (value *transaction) ReadProjectActors(ctx context.Context, caller iamv1.ServiceIdentity, viewer identityaccess.AccountRead, project string, decisions []string) ([]iamv1.ProjectActor, error) {
+	rows, err := value.tx.Query(ctx, `SELECT * FROM iam.read_project_actors($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		caller.AccountID, caller.PrincipalID, caller.InstallationID, viewer.AccountID, viewer.ActorPrincipalID, viewer.ActorSessionID, viewer.DecisionID, project, decisions)
+	if err != nil {
+		return nil, mapDatabaseError("read project actors", err)
+	}
+	actors, err := pgx.CollectRows(rows, pgx.RowToStructByPos[iamv1.ProjectActor])
+	if err != nil {
+		return nil, mapDatabaseError("read project actors", err)
+	}
+	return actors, nil
+}
+
 func (value *transaction) ReadAuditEvidence(
 	ctx context.Context,
 	identity iamv1.ServiceIdentity,
@@ -1116,6 +1153,20 @@ func (value *transaction) ReadUserCreationPasswordSettings(ctx context.Context, 
 		return iamv1.AccountPasswordSettings{}, 0, identityaccess.ErrUnavailable
 	}
 	return settings, version, nil
+}
+
+func (value *transaction) ReadPasswordTargetSettings(ctx context.Context, read identityaccess.AccountRead, action iamv1.Action, id string) (iamv1.AccountPasswordSettings, error) {
+	var encoded []byte
+	err := value.tx.QueryRow(ctx, "SELECT iam.read_password_target_settings($1,$2,$3,$4,$5,$6)",
+		read.AccountID, read.ActorPrincipalID, read.ActorSessionID, read.DecisionID, action, id).Scan(&encoded)
+	if err != nil {
+		return iamv1.AccountPasswordSettings{}, mapAuthorizationDatabaseError("read password target settings", err)
+	}
+	var settings iamv1.AccountPasswordSettings
+	if json.Unmarshal(encoded, &settings) != nil || iamv1.ValidateAccountPasswordSettings(settings) != nil {
+		return iamv1.AccountPasswordSettings{}, identityaccess.ErrUnavailable
+	}
+	return settings, nil
 }
 
 func (value *transaction) CreateUser(

@@ -687,6 +687,105 @@ func TestClientReadinessRequiresPaaSServiceIdentity(t *testing.T) {
 	}
 }
 
+func TestDeploymentObservationUsesOnlyTargetSessionUntilConfirmedExit(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	b := iamv1.WorkloadRoleBinding{APIVersion: iamv1.APIVersion, Kind: "WorkloadRoleBinding", AccountID: "tenant-a", ID: "binding-a", RoleID: "role-a",
+		Template: iamv1.ServiceRoleTemplateReference{ID: "paas.deployment-delivery-observer", Version: 2, ContentDigest: "sha256:" + strings.Repeat("a", 64)}, Workload: iamv1.ResourceReference{Kind: iamv1.ResourceDeployment, ID: "freight"},
+		Status: iamv1.WorkloadRoleBindingActive, ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
+	for _, tc := range []struct {
+		name string
+		want error
+		read bool
+	}{
+		{"confirmed", nil, true},
+		{"cancel", context.Canceled, true},
+		{"role changed", port.ErrAuthorizationUnavailable, false},
+		{"withdrawn during read", port.ErrPermissionDenied, true},
+		{"no exit confirmation", port.ErrAuthorizationUnavailable, true},
+		{"wrong exit", port.ErrAuthorizationUnavailable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := iamv1.RoleSession{APIVersion: iamv1.APIVersion, Kind: "RoleSession", ID: "session-a", AccountID: b.AccountID, RoleID: b.RoleID, SourceServicePrincipalID: "service-paas", IssuedAt: now, ExpiresAt: now.Add(time.Minute), Status: iamv1.SessionActive}
+			if tc.name == "role changed" {
+				session.RoleID = "role-b"
+			}
+			closed := make(chan struct{}, 1)
+			read := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				caller, subject := r.Header.Get("Authorization"), r.Header.Get("Matrix-Subject-Credential")
+				w.Header().Set("Content-Type", "application/json")
+				enc := json.NewEncoder(w)
+				switch r.URL.Path {
+				case "/v1/internal/service-role-sessions":
+					var q iamv1.AssumeServiceRoleRequest
+					if caller != "Bearer "+testServiceCredential || subject != "" || iamv1.DecodeRequest(r.Body, &q) != nil || q.BindingID != b.ID {
+						t.Error("wrong target session request")
+					}
+					_ = enc.Encode(map[string]any{"outcome": "APPLIED", "session": session, "credential": testSubjectCredential})
+				case "/v1/authorize":
+					var q iamv1.AuthorizationRequest
+					if caller != "Bearer "+testServiceCredential || subject != testSubjectCredential || iamv1.DecodeRequest(r.Body, &q) != nil || q.Resource != b.Workload || q.Action != iamv1.ActionPaaSDeliveryObserve || q.ResourceMode != iamv1.AuthorizationResourceInstance || q.CorrelationID != "flight" {
+						t.Error("wrong role authorization")
+					}
+					select {
+					case <-read:
+						if tc.name == "withdrawn during read" {
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+					default:
+					}
+					_ = enc.Encode(iamv1.AuthorizationDecision{APIVersion: iamv1.APIVersion, Kind: "AuthorizationDecision", ID: "decision-target", Allowed: true, Reason: iamv1.DecisionAllowed, TenantID: b.AccountID,
+						Subject: &iamv1.Subject{Type: iamv1.SubjectRole, ID: string(b.RoleID), RoleSession: &iamv1.RoleSessionReference{SessionID: session.ID, SourceServicePrincipalID: session.SourceServicePrincipalID}},
+						Action:  q.Action, Resource: q.Resource, RequestID: q.RequestID, Profile: &q.Profile, ResourceMode: q.ResourceMode, CorrelationID: q.CorrelationID, DecidedAt: now})
+				case "/v1/auth/role-session:logout":
+					if caller != "Bearer "+testSubjectCredential || subject != "" {
+						t.Error("wrong credential on logout")
+					}
+					select {
+					case closed <- struct{}{}:
+					default:
+						t.Error("duplicate logout")
+					}
+					if tc.name == "no exit confirmation" {
+						w.WriteHeader(503)
+						return
+					}
+					exit := session
+					exit.Status = iamv1.SessionRevoked
+					exit.RevokedAt = &now
+					if tc.name == "wrong exit" {
+						exit.ID = "other"
+					}
+					_ = enc.Encode(exit)
+				default:
+					t.Error("unexpected role request")
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			didRead := false
+			err := newTestClient(t, server.URL).WithDeploymentObserver(ctx, port.DeploymentRoleScope{ID: b.ID, AccountID: b.AccountID, RoleID: b.RoleID, Workload: b.Workload}, "flight", func(a port.Authorization) error {
+				if a.TenantID != "tenant-a" || a.Subject.ID != "role-a" || a.Subject.RoleSession == nil || a.Subject.RoleSession.SessionID != "session-a" || len(closed) != 0 {
+					t.Fatal("read outside correct session")
+				}
+				didRead = true
+				close(read)
+				if tc.name == "cancel" {
+					cancel()
+					return context.Canceled
+				}
+				return nil
+			})
+			if !errors.Is(err, tc.want) || tc.read != didRead || len(closed) != 1 {
+				t.Fatalf("read=%v exit=%d err=%v want=%v", didRead, len(closed), err, tc.want)
+			}
+		})
+	}
+}
+
 func newTestClient(t *testing.T, endpoint string) *Client {
 	t.Helper()
 	credential, err := iamv1.NewSecret(testServiceCredential)

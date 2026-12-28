@@ -1,36 +1,25 @@
 "use client";
 
-import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Tabs } from "@ui/xiak";
+import { Badge, Tabs } from "@ui/xiak";
 import { CrossAccountCollaborationPreview } from "./CrossAccountCollaborationPreview";
 import { OrganizationGovernancePreview } from "./OrganizationGovernancePreview";
 import styles from "./AccountAccessRenderer.module.css";
 
-type CollaborationSection = "cross-account" | "organization";
-
-/**
- * Read-only catalog for IAM-EXT-06/08/09. These capabilities have no
- * customer-facing write contract yet, so this surface owns no draft,
- * invitation, organization, trust, policy, session, or adapter state.
- */
+// The tabs explain IAM boundaries. They do not hold invitation, trust or policy state.
 export function AccessCollaborationBoundaries({ accountId }: { accountId: string }) {
   const t = useTranslations("IamWorkspace.collaborationBoundaries");
   const crossAccount = useTranslations("IamWorkspace.crossAccountCollaboration");
   const organization = useTranslations("AccountAccess.organizationGovernance");
-  const [section, setSection] = useState<CollaborationSection>("cross-account");
 
-  return <div className={styles.stack}>
-    <div className={styles.federationBoundaryHeading}>
-      <div>
-        <h2>{t("title")}</h2>
-        <p>{t("description")}</p>
-      </div>
+  return <div className={styles.identitySections}>
+    <div className={styles.identityNotice}>
+      <h2 className={styles.stepTitle}>{t("title")}</h2>
       <Badge status="neutral">{t("deferred")}</Badge>
+      <span>{t("boundary")}</span>
     </div>
-    <Alert status="info">{t("boundary")}</Alert>
-    <Tabs.Root value={section} onValueChange={(value) => setSection(value as CollaborationSection)}>
-      <Tabs.List aria-label={t("sections")}>
+    <Tabs.Root defaultValue="cross-account">
+      <Tabs.List variant="underline" className={styles.collaborationTabs} aria-label={t("sections")}>
         <Tabs.Trigger value="cross-account">{crossAccount("tab")}</Tabs.Trigger>
         <Tabs.Trigger value="organization">{organization("tab")}</Tabs.Trigger>
       </Tabs.List>

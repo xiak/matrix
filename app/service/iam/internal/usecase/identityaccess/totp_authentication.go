@@ -343,8 +343,11 @@ func (service *Authority) verifyReservedTOTP(ctx context.Context, tx Transaction
 }
 
 func (service *Authority) ChangeChallengePassword(ctx context.Context, id string, request iamv1.ChallengePasswordChangeRequest) (iamv1.ChallengePasswordChangeResponse, error) {
-	if iamv1.ValidateID("challengeId", id) != nil || iamv1.ValidateChallengePasswordChangeRequest(request) != nil || authority.ValidatePassword(request.NewPassword) != nil {
+	if iamv1.ValidateID("challengeId", id) != nil || iamv1.ValidateChallengePasswordChangeRequest(request) != nil {
 		return iamv1.ChallengePasswordChangeResponse{}, ErrInvalidArgument
+	}
+	if authority.ValidatePassword(request.NewPassword) != nil {
+		return iamv1.ChallengePasswordChangeResponse{}, ErrPasswordRejected
 	}
 	if err := service.acquirePasswordWork(ctx); err != nil {
 		return iamv1.ChallengePasswordChangeResponse{}, err

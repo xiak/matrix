@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_binary")
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
 load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
@@ -9,10 +9,13 @@ matrix_go_library(
     deps = [
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//app/service/devops/internal/delivery/data/executorgatewayhttp",
         "//app/service/devops/internal/delivery/data/gitea",
         "//app/service/devops/internal/delivery/data/iamhttp",
+        "//app/service/devops/internal/delivery/data/paashttp",
         "//app/service/devops/internal/delivery/data/postgres",
         "//app/service/devops/internal/delivery/data/sourcecredentialfile",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/service/nethttp",
         "//app/service/devops/internal/delivery/usecase/mainline",
         "//app/service/devops/internal/delivery/usecase/pipelineconfiguration",
@@ -30,4 +33,10 @@ go_binary(
     name = "matrix-devops",
     embed = [":matrix-devops_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "matrix-devops_test",
+    srcs = ["main_test.go"],
+    embed = [":matrix-devops_lib"],
 )

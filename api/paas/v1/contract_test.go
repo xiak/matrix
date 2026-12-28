@@ -11,7 +11,95 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestDeliveryObserverCommands(t *testing.T) {
+	hash := strings.Repeat("3", 64)
+	binding := "wrb-" + hash
+	bind := `{"action":"BIND","template":{"id":"paas.deployment-delivery-observer","version":2,"contentDigest":"sha256:` + hash + `"},"generation":1,"resourceVersion":5,"projectId":"checkout","expiresAt":"2027-03-27T20:56:11Z"}`
+	check := `{"action":"CHECK","projectId":"checkout","bindingId":"` + binding + `"}`
+	revoke := `{"action":"REVOKE","bindingId":"` + binding + `"}`
+	for _, body := range []string{bind, check, revoke} {
+		var cmd DeliveryObserverCommand
+		if json.Unmarshal([]byte(body), &cmd) != nil || !cmd.Valid() {
+			t.Fatalf("valid command rejected: %s", body)
+		}
+	}
+	for _, body := range []string{
+		strings.Replace(bind, "11Z", "11+00:00", 1), strings.Replace(bind, "11Z", "11.01Z", 1),
+		strings.Replace(bind, "version\":2", "version\":1", 1), strings.Replace(bind, "generation\":1", "generation\":0", 1),
+		strings.Replace(bind, "resourceVersion\":5", "resourceVersion\":9007199254740992", 1), strings.Replace(bind, "projectId", "installationId", 1),
+		strings.Replace(check, "wrb-", "slr-", 1), strings.Replace(check, "checkout", "", 1),
+		strings.Replace(check, "action", `action":"CHECK","action`, 1), strings.Replace(check, "CHECK", "REVOKE", 1),
+		revoke[:len(revoke)-1] + `,"template":null}`, check[:len(check)-1] + `,"generation":0}`,
+		check[:len(check)-1] + `,"tenantId":"neighbor"}`, bind[:len(bind)-1] + `,"sourcePrincipalId":"other"}`,
+	} {
+		var cmd DeliveryObserverCommand
+		if json.Unmarshal([]byte(body), &cmd) == nil {
+			t.Fatalf("invalid command accepted: %s", body)
+		}
+	}
+}
+
+func TestDeliveryPermitCommandsKeepPurposesSeparate(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("c", 64)
+	s := DeliveryPermitScope{ProjectID: "checkout", PipelineID: "orders", ApplicationID: "orders-api", Component: "web", Repository: "team/orders", RegistryPin: digest, RevisionID: "new", Generation: 3, ResourceVersion: 7, ExpiresAt: "2027-03-12T10:30:00Z"}
+	rt := DeliveryPermitTemplate{ID: "paas.deployment-delivery-release", Version: 1, ContentDigest: digest}
+	bt := rt
+	bt.ID = "paas.deployment-delivery-rollback"
+	prev := s
+	prev.SourceGeneration = 2
+	prev.SourceRevisionID = "old"
+	release := DeliveryPermitCommand{Action: "BIND", Template: &rt, Scope: &s}
+	rollback := DeliveryPermitCommand{Action: "BIND", Template: &bt, Scope: &prev}
+	revoke := DeliveryPermitCommand{Action: "REVOKE", BindingID: "wrb-" + strings.Repeat("3", 64)}
+	for _, v := range []DeliveryPermitCommand{release, rollback, revoke} {
+		raw, _ := json.Marshal(v)
+		var got DeliveryPermitCommand
+		if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, v) {
+			t.Fatalf("invalid round trip %s: %v", v.Action, err)
+		}
+	}
+	raw, _ := json.Marshal(release)
+	back, _ := json.Marshal(rollback)
+	for _, body := range []string{
+		strings.Replace(string(raw), "release", "rollback", 1),
+		strings.Replace(string(back), "rollback", "release", 1),
+		strings.Replace(string(back), `"sourceGeneration":2`, `"sourceGeneration":1`, 1),
+		strings.Replace(string(back), "old", "new", 1),
+		strings.Replace(string(raw), "team/orders", "team/../other", 1),
+		strings.Replace(string(raw), "10:30:00Z", "10:30:00+00:00", 1),
+		strings.Replace(string(raw), `"scope":{`, `"scope":{"sourceGeneration":0,`, 1),
+		strings.Replace(string(raw), `"action":`, `"tenantId":"other","action":`, 1),
+		strings.Replace(string(raw), `"action":`, `"bindingId":null,"action":`, 1),
+		strings.Replace(string(raw), `"version":1`, `"version":1,"version":1`, 1),
+	} {
+		var cmd DeliveryPermitCommand
+		if json.Unmarshal([]byte(body), &cmd) == nil {
+			t.Errorf("ambiguous permit accepted: %s", body)
+		}
+	}
+	now := time.Now().UTC()
+	q := DeliveryEffect{Probe: DeliveryProbe{ProjectID: s.ProjectID, TenantID: "team", InstallationID: "matrix", DeploymentID: "deployment", Correlation: "slot-" + strings.Repeat("a", 64), BindingID: "wrb-" + strings.Repeat("1", 64), Until: now.Add(time.Second)}, Mode: "LOOKUP", Purpose: DeliveryRollback, Scope: prev, Intent: digest, BindingID: revoke.BindingID}
+	v := DeliveryReceipt{RequestDigest: q.Digest(), OperationID: OperationID("operation-" + strings.Repeat("1", 64)), State: OperationAccepted, Generation: 4, RevisionID: "old"}
+	if !q.Accepts(v, now) || q.Accepts(v, q.Probe.Until) {
+		t.Fatal("receipt lifetime")
+	}
+	q.Mode = "APPLY"
+	if q.Accepts(v, now) {
+		t.Fatal("lookup receipt confirmed a write")
+	}
+	q.Release = &ReleaseArtifactRequest{}
+	if q.Valid(now) {
+		t.Fatal("rollback accepted an artifact")
+	}
+	c, srv := DeliveryEffectIdentities("matrix")
+	oc, osrv := DeliveryProbeIdentities("matrix")
+	if c == oc || srv == osrv || c == srv {
+		t.Fatal("observer and writer share a workload identity")
+	}
+}
 
 func TestOpenAPIContractDefinesApplicationPaaSV1(t *testing.T) {
 	document := loadOpenAPI(t)
@@ -121,6 +209,10 @@ func TestOpenAPINorthboundSurfaceUsesMatrixIAM(t *testing.T) {
 		"/v1/deployments/{deploymentId}/release-artifact":            {"post"},
 		"/v1/deployments/{deploymentId}/rollback":                    {"post"},
 		"/v1/deployments/{deploymentId}/generations/{generation}":    {"get"},
+		"/v1/deployments/{deploymentId}/delivery-observer":           {"get", "post"},
+		"/v1/deployments/{deploymentId}/delivery-release":            {"get", "post"},
+		"/v1/deployments/{deploymentId}/delivery-rollback":           {"get", "post"},
+		"/v1/deployments/{deploymentId}/release-impact":              {"get"},
 		"/v1/deployments/{deploymentId}/runtime":                     {"get"},
 		"/v1/deployments/{deploymentId}/terminal-sessions":           {"post"},
 		"/v1/terminal-sessions/{terminalSessionId}":                  {"delete"},

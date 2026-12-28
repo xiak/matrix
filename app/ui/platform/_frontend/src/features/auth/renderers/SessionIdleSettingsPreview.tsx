@@ -34,7 +34,6 @@ export function SessionIdleSettingsPreview() {
   return <section aria-labelledby="session-idle-policy" className={styles.section}>
     <div className={styles.sectionHeading}>
       <div>
-        <p>{t("eyebrow")}</p>
         <h2 id="session-idle-policy" ref={heading} tabIndex={-1}>{t("title")}</h2>
         <span>{t("hint")}</span>
       </div>
@@ -46,7 +45,7 @@ export function SessionIdleSettingsPreview() {
 
     {saved ? <Alert status="success">{t("saved", { minutes: currentMinutes })}</Alert> : null}
 
-    {stage === "summary" ? <Card>
+    {stage === "summary" ? <Card variant="plain">
       <Card.Header><div className={styles.cardTitle}><span><Clock3 aria-hidden="true" /></span><div><Typography.Title as="h3" level={3}>{t("cardTitle")}</Typography.Title><Typography.Text tone="muted">{t("cardHint")}</Typography.Text></div></div></Card.Header>
       <Card.Body className={styles.policyForm}>
         <dl className={styles.facts}>
@@ -61,7 +60,7 @@ export function SessionIdleSettingsPreview() {
       </Card.Body>
     </Card> : null}
 
-    {stage === "edit" ? <Card className={styles.flowCard}>
+    {stage === "edit" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={editorHeading} tabIndex={-1}>{t("editTitle")}</h3><Typography.Text tone="muted">{t("editHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <FormField id={selectId} label={t("fieldLabel")} hint={t("fieldHint")}>
@@ -72,7 +71,7 @@ export function SessionIdleSettingsPreview() {
       </Card.Body>
     </Card> : null}
 
-    {stage === "review" ? <Card className={styles.flowCard}>
+    {stage === "review" ? <Card variant="plain" className={styles.flowCard}>
       <Card.Header><div><h3 className={styles.flowTitle} ref={editorHeading} tabIndex={-1}>{t("reviewTitle")}</h3><Typography.Text tone="muted">{t("reviewHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header>
       <Card.Body className={styles.flowBody}>
         <dl className={styles.facts}>

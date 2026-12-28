@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -719,7 +720,8 @@ func TestIAMHTTPWorkloadRoleBindingRequiresExactlyTwoCredentialsAndNoSelectors(t
 	workflow := newHTTPWorkflow(t)
 	handler := newTestHandler(t, workflow)
 	templates, err := authority.BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal(err)
 	}
 	const idempotencyKey = "binding-command"
@@ -734,7 +736,7 @@ func TestIAMHTTPWorkloadRoleBindingRequiresExactlyTwoCredentialsAndNoSelectors(t
 		t.Fatal(err)
 	}
 	command := iamv1.CreateWorkloadRoleBindingRequest{
-		IdempotencyKey: idempotencyKey, Template: templates[0].Reference(), Authorization: authorization,
+		IdempotencyKey: idempotencyKey, Template: templates[index].Reference(), Authorization: authorization,
 	}
 	body, err := json.Marshal(command)
 	if err != nil {
@@ -925,6 +927,42 @@ func TestIAMHTTPWorkloadRoleCommandResultsRequireExactTypeAndTwoCredentials(t *t
 	}
 }
 
+func TestServiceProfileRejectsUserAndCallerSelectors(t *testing.T) {
+	flow := newHTTPWorkflow(t)
+	h := newTestHandler(t, flow)
+	profile, _ := iamv1.LookupAuthorizationProfile(iamv1.ProductPaaS)
+	_, digest, _ := iamv1.CanonicalizeAuthorizationProfile(profile)
+	ref := iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}
+	raw, _ := json.Marshal(ref)
+	const path = "/v1/internal/service-identity:verify-profile"
+	for _, test := range []struct {
+		name, route, body, subject string
+		status                     int
+	}{
+		{"exact", path, string(raw), "", 200},
+		{"query", path + "?tenant=other", string(raw), "", 400},
+		{"subject", path, string(raw), "user", 400},
+		{"selector", path, strings.TrimSuffix(string(raw), "}") + `,"principalId":"service-devops"}`, "", 400},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, test.route, strings.NewReader(test.body))
+			r.Header.Set("Authorization", "Bearer service-credential")
+			r.Header.Set("Content-Type", "application/json")
+			if test.subject != "" {
+				r.Header.Set("Matrix-Subject-Credential", test.subject)
+			}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, r)
+			if rr.Code != test.status || rr.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("status", rr.Code)
+			}
+		})
+	}
+	if flow.identityCalls != 1 || flow.profileChecked != ref {
+		t.Fatal("invalid probe reached workflow", flow.identityCalls)
+	}
+}
+
 func TestIAMHTTPServiceRoleSessionUsesOnlyCurrentServiceCredential(t *testing.T) {
 	workflow := newHTTPWorkflow(t)
 	credential, err := iamv1.NewSecret("issued-service-role-credential")
@@ -1066,6 +1104,68 @@ func TestIAMHTTPPolicyDirectoriesDeriveScopeOnlyFromRoute(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPasswordInputRequirementsAreTargetBoundAndSecretFree(t *testing.T) {
+	const base = "/v1/password-requirements/"
+	valid := iamv1.PasswordInputRequirements{APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+		MinimumLength: 22, MaximumLength: 128, MaximumUTF8Bytes: 512, RequireDigit: true}
+	for _, test := range []struct {
+		path   string
+		action iamv1.Action
+		target string
+	}{
+		{"account-creation", iamv1.ActionIAMAccountCreate, ""},
+		{"user-creation", iamv1.ActionIAMUserCreate, ""},
+		{"user-reset/person-1", iamv1.ActionIAMUserPasswordReset, "person-1"},
+		{"root-recovery/team-2", iamv1.ActionIAMAccountRootCredentialsRecover, "team-2"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			workflow := newHTTPWorkflow(t)
+			workflow.passwordInput = valid
+			handler := newTestHandler(t, workflow)
+			for _, invalid := range []struct {
+				method, query, body, auth, subject string
+				status                             int
+			}{
+				{"GET", "", "", "", "", 401},
+				{"POST", "", "{}", "Bearer test-only", "", 405},
+				{"GET", "?accountId=other", "", "Bearer test-only", "", 400},
+				{"GET", "", `{"password":"must-not-be-read"}`, "Bearer test-only", "", 400},
+				{"GET", "", "", "Bearer test-only", "second", 400},
+			} {
+				request := httptest.NewRequest(invalid.method, base+test.path+invalid.query, strings.NewReader(invalid.body))
+				if invalid.auth != "" {
+					request.Header.Set("Authorization", invalid.auth)
+				}
+				if invalid.subject != "" {
+					request.Header.Set("Matrix-Subject-Credential", invalid.subject)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, request)
+				if w.Code != invalid.status || workflow.passwordRequirementsCalls != 0 ||
+					w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "must-not-be-read") {
+					t.Fatalf("unexpected input handling: %d want %d", w.Code, invalid.status)
+				}
+			}
+			request := httptest.NewRequest(http.MethodGet, base+test.path, nil)
+			request.Header.Set("Authorization", "Bearer test-only")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, request)
+			var result iamv1.PasswordInputRequirements
+			if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &result) != nil ||
+				result != valid || workflow.passwordRequirementsCalls != 1 || workflow.passwordAction != test.action ||
+				workflow.passwordTarget != test.target || !workflow.passwordRequirementsBearer.Present() {
+				t.Fatal("wrong password rule projection or authority")
+			}
+			workflow.passwordInput.MaximumLength = 1024
+			w = httptest.NewRecorder()
+			handler.ServeHTTP(w, request)
+			if w.Code != 503 || strings.Contains(w.Body.String(), "minimumLength") {
+				t.Fatal("invalid authority response was exposed")
+			}
+		})
 	}
 }
 
@@ -2730,6 +2830,7 @@ func httpSecurityReportFixture(t testing.TB) (iamv1.AccountSecurityReport, []byt
 }
 
 type httpWorkflow struct {
+	profileChecked                  iamv1.AuthorizationProfileReference
 	resetCompletion                 iamv1.UserPasswordResetCompletion
 	resetCompletionCalls            int
 	resetCompletionError            error
@@ -2750,6 +2851,9 @@ type httpWorkflow struct {
 	userManagementCommand           string
 	userManagementVersion           uint64
 	passwordRequirements            iamv1.PasswordRequirements
+	passwordInput                   iamv1.PasswordInputRequirements
+	passwordAction                  iamv1.Action
+	passwordTarget                  string
 	passwordRequirementsCalls       int
 	passwordRequirementsError       error
 	passwordRequirementsBearer      iamv1.Secret
@@ -3061,6 +3165,11 @@ func (value *httpWorkflow) GetServiceLinkedRole(_ context.Context, credential ia
 	return result, nil
 }
 
+func (value *httpWorkflow) ResolveWorkloadRoleBinding(_ context.Context, serviceCredential, subjectCredential iamv1.Secret, q iamv1.ResolveWorkloadRoleBindingRequest, _ string) (iamv1.WorkloadRoleBindingResolution, error) {
+	value.workloadServiceCredential, value.workloadSubjectCredential = serviceCredential, subjectCredential
+	return iamv1.WorkloadRoleBindingResolution{AccountID: "account-one", Template: q.Template, Workload: q.Workload, Status: "UNBOUND"}, nil
+}
+
 func (value *httpWorkflow) CreateWorkloadRoleBinding(_ context.Context, serviceCredential, subjectCredential iamv1.Secret,
 	request iamv1.CreateWorkloadRoleBindingRequest) (iamv1.ServiceLinkedRoleAccess, error) {
 	value.workloadBindingCalls++
@@ -3114,7 +3223,8 @@ func (value *httpWorkflow) GetServiceRoleSessionByRequest(_ context.Context, cre
 func serviceLinkedRoleAccessForHTTPTest() iamv1.ServiceLinkedRoleAccess {
 	createdAt := time.Date(2026, 9, 30, 3, 0, 0, 0, time.UTC)
 	templates, _ := authority.BuiltInServiceRoleTemplates()
-	template := templates[0]
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	template := templates[index]
 	role := iamv1.Role{APIVersion: iamv1.APIVersion, Kind: "Role", ID: "role-service-linked", AccountID: "account-a",
 		Name: template.Spec.RoleName, Description: template.Spec.RoleDescription, Tags: []iamv1.RoleTag{}, Management: iamv1.RoleServiceLinked,
 		Status: iamv1.RoleActive, MaxSessionDurationSeconds: template.Spec.MaxSessionDurationSeconds, ResourceVersion: 1,
@@ -3317,6 +3427,12 @@ func (workflow *httpWorkflow) Readiness(context.Context) (iamv1.Readiness, error
 
 func (workflow *httpWorkflow) BootstrapStatus(context.Context, iamv1.Secret) (iamv1.BootstrapStatus, error) {
 	return workflow.status, nil
+}
+
+func (workflow *httpWorkflow) VerifyServiceProfile(_ context.Context, _ iamv1.Secret, ref iamv1.AuthorizationProfileReference) (iamv1.ServiceIdentity, error) {
+	workflow.identityCalls++
+	workflow.profileChecked = ref
+	return workflow.identity, nil
 }
 
 func (workflow *httpWorkflow) ServiceIdentity(context.Context, iamv1.Secret) (iamv1.ServiceIdentity, error) {
@@ -3596,6 +3712,13 @@ func (workflow *httpWorkflow) RevokePolicyAttachment(
 		APIVersion: iamv1.APIVersion, Kind: "Revocation", ID: string(id),
 		ResourceVersion: 2, RevokedAt: workflow.login.Session.IssuedAt,
 	}, nil
+}
+
+func (workflow *httpWorkflow) PasswordInputRequirements(_ context.Context, credential iamv1.Secret, action iamv1.Action, id, _ string) (iamv1.PasswordInputRequirements, error) {
+	workflow.passwordRequirementsCalls++
+	workflow.passwordRequirementsBearer = credential
+	workflow.passwordAction, workflow.passwordTarget = action, id
+	return workflow.passwordInput, workflow.passwordRequirementsError
 }
 
 func (workflow *httpWorkflow) PasswordRequirements(_ context.Context, credential iamv1.Secret) (iamv1.PasswordRequirements, error) {

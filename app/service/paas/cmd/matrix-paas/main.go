@@ -20,6 +20,7 @@ import (
 	"github.com/xiak/matrix/app/service/installation/nodeconfig"
 	"github.com/xiak/matrix/app/service/internal/processconfig"
 	"github.com/xiak/matrix/app/service/internal/processhttp"
+	"github.com/xiak/matrix/app/service/internal/processmtls"
 	"github.com/xiak/matrix/app/service/paas/cmd/internal/managedcatalog"
 	"github.com/xiak/matrix/app/service/paas/cmd/internal/nodeconnections"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/data/enrollmentissuer"
@@ -344,7 +345,34 @@ func serveHosting(ctx context.Context, config configuration, credential iamv1.Se
 	}
 	sources.Hosting = apphostingHandler
 	handler.Handle("/", apphostingHandler)
-	return serve(ctx, config, handler)
+	run := func(life context.Context) error { return serve(life, config, handler) }
+	addEndpoint := func(dir, client, server string, private http.Handler) error {
+		if paasv1.ValidateID("installation", config.installationID) != nil {
+			return errors.New("invalid hosting installation")
+		}
+		address, security, e := processmtls.ServiceServer(dir, server, client)
+		if e != nil {
+			return e
+		}
+		next := run
+		run = func(life context.Context) error {
+			return processhttp.ServeTLSWithBackground(life, address, private, security, next)
+		}
+		return nil
+	}
+	if dir := os.Getenv("MATRIX_PAAS_DELIVERY_OBSERVER_DIRECTORY"); dir != "" {
+		client, server := paasv1.DeliveryProbeIdentities(config.installationID)
+		if e := addEndpoint(dir, client, server, paashttp.DeliveryObserverHandler(config.installationID, workflow, authorizer)); e != nil {
+			return e
+		}
+	}
+	if dir := os.Getenv("MATRIX_PAAS_DELIVERY_WRITER_DIRECTORY"); dir != "" {
+		client, server := paasv1.DeliveryEffectIdentities(config.installationID)
+		if e := addEndpoint(dir, client, server, paashttp.DeliveryEffectHandler(config.installationID, workflow, authorizer)); e != nil {
+			return e
+		}
+	}
+	return run(ctx)
 }
 
 func serve(ctx context.Context, config configuration, handler http.Handler) error {

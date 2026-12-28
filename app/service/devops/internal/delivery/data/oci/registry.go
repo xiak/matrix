@@ -33,14 +33,28 @@ type Registry struct {
 	origin, prefix string
 	writer, reader []byte
 	manifestSent   func(string)
+	obtainWriter   func() ([]byte, error)
 }
 
 func ValidOrigin(origin string) bool { return localRegistry.MatchString(origin) }
 
 func NewRegistry(d domain.Destination, origin string, cert, writer, reader []byte) (*Registry, error) {
+	if len(writer) < 32 || bytes.Equal(writer, reader) {
+		return nil, ErrUntrusted
+	}
+	r, err := OpenPublication(d, origin, cert, reader, nil)
+	if err == nil {
+		r.writer = writer
+	}
+	return r, err
+}
+
+// A read grant supplies no writer at all. The publisher may resolve the
+// write credential only on confirmed absence and within the live intent.
+func OpenPublication(d domain.Destination, origin string, cert, reader []byte, obtainWriter func() ([]byte, error)) (*Registry, error) {
 	roots := x509.NewCertPool()
 	if d.Validate() != nil || !ValidOrigin(origin) || domain.ContentDigest(cert) != d.RegistryPin ||
-		!roots.AppendCertsFromPEM(cert) || len(writer) < 32 || len(reader) < 32 || bytes.Equal(writer, reader) {
+		!roots.AppendCertsFromPEM(cert) || len(reader) < 32 {
 		return nil, ErrUntrusted
 	}
 	transport := &http.Transport{
@@ -51,7 +65,7 @@ func NewRegistry(d domain.Destination, origin string, cert, writer, reader []byt
 		Transport: transport, Timeout: 60 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &Registry{client: client, destination: d, origin: origin, prefix: "/v2/" + d.Repository + "/", writer: writer, reader: reader,
+	return &Registry{client: client, destination: d, origin: origin, prefix: "/v2/" + d.Repository + "/", obtainWriter: obtainWriter, reader: reader,
 		manifestSent: func(digest string) { fmt.Fprintln(os.Stderr, "manifest-put", digest) }}, nil
 }
 
@@ -73,6 +87,17 @@ func (r *Registry) request(ctx context.Context, method, path, media string, body
 		req.SetBasicAuth("matrix_reader", string(r.reader))
 		req.Header.Set("Accept", media)
 	} else {
+		if len(r.writer) == 0 && r.obtainWriter != nil {
+			secret, err := r.obtainWriter()
+			if err != nil || len(secret) < 32 || bytes.Equal(secret, r.reader) {
+				clear(secret)
+				return nil, ErrUntrusted
+			}
+			r.writer = secret
+		}
+		if len(r.writer) < 32 {
+			return nil, ErrUntrusted
+		}
 		req.SetBasicAuth("matrix_publisher", string(r.writer))
 		if media != "" {
 			req.Header.Set("Content-Type", media)

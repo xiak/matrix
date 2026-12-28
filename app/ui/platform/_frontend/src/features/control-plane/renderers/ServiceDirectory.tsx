@@ -3,19 +3,12 @@
 import { ConsoleLink as Link } from "../routes/ConsoleNavigation";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowUpRight, Boxes, ChartNoAxesCombined, Clock3, Database, Grid2X2, Layers3, MessagesSquare, PackageSearch, ScrollText, Search, Settings2, ShieldCheck, Star, Workflow, X } from "lucide-react";
-import { Alert, Button, EmptyState, SearchInput } from "@ui/xiak";
+import { ArrowUpRight, Boxes, ChartNoAxesCombined, Clock3, Database, Grid2X2, Layers3, PackageSearch, Settings2, ShieldCheck, Star, Workflow, X } from "lucide-react";
+import { Alert, Button, EmptyState, RegionSpinner, SearchInput } from "@ui/xiak";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import type { LiveServiceDirectory } from "../application/liveServiceActivation";
-import { managedServiceProducts, type ManagedServiceProductId } from "../domain/managedServiceProduct";
 import { administration, matchesService, serviceCategories, serviceDirectory, type ServiceCategory, type ServiceDirectoryItem } from "../scenes/serviceDirectory";
 import styles from "./ServiceDirectory.module.css";
-
-const productGlyphs = { identity: ShieldCheck, database: Database, search: Search, messages: MessagesSquare, logs: ScrollText };
-
-export const managedProductIcons = Object.fromEntries(
-  managedServiceProducts.map(({ id, glyph }) => [id, productGlyphs[glyph]])
-) as Record<ManagedServiceProductId, typeof Database>;
 
 const categoryIcons = {
   applications: Layers3,
@@ -177,9 +170,11 @@ export function ServiceDirectory({ onClose, onNavigate, live }: {
         </div>)}
       </nav>
       <div aria-busy={managedDirectoryPending || undefined} className={styles.results} id={resultId} onKeyDown={navigateResults} ref={results}>
-        <div className={styles.resultHeading}><div><h2>{searching ? t("searchTitle") : views.find((item) => item.id === view)?.label}</h2><p>{searching ? t("searchScope") : t(preview ? "browseHint" : "live.browseHint")}</p></div><span aria-live="polite" role="status">{managedDirectoryPending && !visibleCount ? t("live.loading") : t("count", { count: visibleCount })}</span></div>
+        <div className={styles.resultHeading}><div><h2>{searching ? t("searchTitle") : views.find((item) => item.id === view)?.label}</h2><p>{searching ? t("searchScope") : t(preview ? "browseHint" : "live.browseHint")}</p></div>
+          {(!managedDirectoryPending || visibleCount > 0) && <span aria-live="polite" role="status">{t("count", { count: visibleCount })}</span>}
+        </div>
         {managedDirectoryFailed ? <Alert className={styles.liveFailure} status="warning"><div><strong>{t(`live.${liveFailure}Title`)}</strong><span>{t(`live.${liveFailure}Hint`)}</span></div><Button onClick={live.retry} size="small" variant="secondary">{t("live.retry")}</Button></Alert> : null}
-        {!visibleCount ? managedDirectoryPending ? null
+        {!visibleCount ? managedDirectoryPending ? <RegionSpinner label={t("live.loading")} />
           : <EmptyState compact title={t(emptyTitle)} description={t(`${emptyTitle}Hint`)} icon={<PackageSearch />} action={<Button onClick={() => { changeView("all"); search.current?.focus(); }} variant="secondary">{t("reset")}</Button>} />
           : !searching && (view === "favorites" || view === "recent") ? <ul className={styles.savedServices}>{visible.map((service) => <ServiceEntry key={service.id} onNavigate={onNavigate} onRemoveFavorite={view === "favorites" ? () => search.current?.focus() : undefined} service={service} />)}</ul>
             : <div className={styles.groups}>{serviceCategories.map((category) => {

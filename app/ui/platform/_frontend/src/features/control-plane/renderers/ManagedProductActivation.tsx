@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { managedProductIcons } from "./ServiceDirectory";
+import { managedProductIcons } from "./ProductMenu";
 import { Alert, Badge, Button, FormField, Select } from "@ui/xiak";
 import type { ReactNode } from "react";
 import type { usePreviewServiceActivation } from "../application/previewServiceActivation";

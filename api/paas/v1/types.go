@@ -654,6 +654,220 @@ type Deployment struct {
 	Status     DeploymentStatus `json:"status"`
 }
 
+// DeliveryObserverTemplate identifies the exact ceiling reviewed by the
+// operator. This public contract never carries a role or service credential.
+type DeliveryObserverTemplate struct {
+	ID            string `json:"id"`
+	Version       uint64 `json:"version"`
+	ContentDigest string `json:"contentDigest"`
+}
+
+type DeliveryObserverCommand struct {
+	Action          string                    `json:"action"`
+	Template        *DeliveryObserverTemplate `json:"template,omitempty"`
+	ProjectID       string                    `json:"projectId,omitempty"`
+	ExpiresAt       string                    `json:"expiresAt,omitempty"`
+	Generation      uint64                    `json:"generation,omitempty"`
+	ResourceVersion uint64                    `json:"resourceVersion,omitempty"`
+	BindingID       string                    `json:"bindingId,omitempty"`
+}
+
+func (c *DeliveryObserverCommand) UnmarshalJSON(raw []byte) error {
+	type wire DeliveryObserverCommand
+	var d wire
+	if err := contractjson.DecodeObjectBytes(raw, 2048, &d); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || !DeliveryObserverCommand(d).Valid() {
+		return contractjson.ErrInvalidDocument
+	}
+	// Distinguish omitted selectors from extraneous zero or null values.
+	if len(fields) != map[string]int{"BIND": 6, "CHECK": 3, "REVOKE": 2}[d.Action] {
+		return contractjson.ErrInvalidDocument
+	}
+	*c = DeliveryObserverCommand(d)
+	return nil
+}
+
+type DeliveryObserver struct {
+	DeploymentID      ResourceID               `json:"deploymentId"`
+	Generation        uint64                   `json:"generation"`
+	ResourceVersion   uint64                   `json:"resourceVersion"`
+	InstallationID    string                   `json:"installationId"`
+	SourcePrincipalID string                   `json:"sourcePrincipalId"`
+	Template          DeliveryObserverTemplate `json:"template"`
+	Status            string                   `json:"status"`
+	BindingID         string                   `json:"bindingId,omitempty"`
+	ProjectID         string                   `json:"projectId,omitempty"`
+	ExpiresAt         string                   `json:"expiresAt,omitempty"`
+	Observation       *DeliveryObservation     `json:"observation,omitempty"`
+}
+
+// An operator may delegate one specific generation to a project pipeline.
+// Only rollback includes an immutable source revision and its generation.
+type DeliveryPermitScope struct {
+	ProjectID        string     `json:"projectId"`
+	PipelineID       string     `json:"pipelineId"`
+	ApplicationID    ResourceID `json:"applicationId"`
+	Component        string     `json:"component"`
+	Repository       string     `json:"repository"`
+	RegistryPin      string     `json:"registryPin"`
+	Generation       uint64     `json:"generation"`
+	ResourceVersion  uint64     `json:"resourceVersion"`
+	RevisionID       ResourceID `json:"revisionId"`
+	ExpiresAt        string     `json:"expiresAt"`
+	SourceGeneration uint64     `json:"sourceGeneration,omitempty"`
+	SourceRevisionID ResourceID `json:"sourceRevisionId,omitempty"`
+}
+
+type DeliveryPermitTemplate DeliveryObserverTemplate
+
+type DeliveryPermit struct {
+	Purpose           string                 `json:"purpose"`
+	DeploymentID      ResourceID             `json:"deploymentId"`
+	Generation        uint64                 `json:"generation"`
+	ResourceVersion   uint64                 `json:"resourceVersion"`
+	RevisionID        ResourceID             `json:"revisionId"`
+	InstallationID    string                 `json:"installationId"`
+	SourcePrincipalID string                 `json:"sourcePrincipalId"`
+	Template          DeliveryPermitTemplate `json:"template"`
+	Status            string                 `json:"status"`
+	BindingID         string                 `json:"bindingId,omitempty"`
+	Scope             *DeliveryPermitScope   `json:"scope,omitempty"`
+}
+
+type DeliveryPermitCommand struct {
+	Action    string                  `json:"action"`
+	Template  *DeliveryPermitTemplate `json:"template,omitempty"`
+	Scope     *DeliveryPermitScope    `json:"scope,omitempty"`
+	BindingID string                  `json:"bindingId,omitempty"`
+}
+
+func (c *DeliveryPermitCommand) UnmarshalJSON(raw []byte) error {
+	type wire DeliveryPermitCommand
+	var d wire
+	if err := contractjson.DecodeObjectBytes(raw, 4096, &d); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || !DeliveryPermitCommand(d).Valid() {
+		return contractjson.ErrInvalidDocument
+	}
+	if d.Action == "BIND" {
+		var scope map[string]json.RawMessage
+		size := 10
+		if d.Scope.SourceGeneration != 0 {
+			size += 2
+		}
+		if len(fields) != 3 || json.Unmarshal(fields["scope"], &scope) != nil || len(scope) != size {
+			return contractjson.ErrInvalidDocument
+		}
+	} else if len(fields) != 2 {
+		return contractjson.ErrInvalidDocument
+	}
+	*c = DeliveryPermitCommand(d)
+	return nil
+}
+
+// Only expose deployment facts. No application specification, target
+// address, credential, log or configuration is included.
+type DeliveryObservation struct {
+	Generation         uint64          `json:"generation"`
+	ResourceVersion    uint64          `json:"resourceVersion"`
+	ObservedGeneration uint64          `json:"observedGeneration"`
+	Phase              DeploymentPhase `json:"phase"`
+	RevisionID         ResourceID      `json:"revisionId"`
+	ObservedRevisionID ResourceID      `json:"observedRevisionId,omitempty"`
+	CheckedAt          time.Time       `json:"checkedAt"`
+	DecisionID         string          `json:"decisionId"`
+}
+
+// DeliveryProbe belongs only to the private authenticated service channel.
+// Correlation identifies the fresh DevOps decision over the exact signed
+// route, candidate, artifact and readiness lease, never an end-user session.
+type DeliveryProbe struct {
+	InstallationID string     `json:"installationId"`
+	TenantID       TenantID   `json:"tenantId"`
+	ProjectID      string     `json:"projectId"`
+	DeploymentID   ResourceID `json:"deploymentId"`
+	BindingID      string     `json:"bindingId"`
+	Correlation    string     `json:"correlationId"`
+	Until          time.Time  `json:"until"`
+}
+
+type DeliveryProof struct {
+	RequestDigest string              `json:"requestDigest"`
+	Observation   DeliveryObservation `json:"observation"`
+	ExpiresAt     time.Time           `json:"expiresAt"`
+}
+
+const DeliveryProbePath = "/v1/internal/deployments:observe-delivery"
+
+// The complete installation ID is part of each identity, including any prefix.
+func DeliveryProbeIdentities(installation string) (client, server string) {
+	base := "spiffe://matrix.xiak.com/installations/" + installation + "/"
+	return base + "devops/hosting-observer", base + "paas/delivery-observer"
+}
+
+// DeliveryEffect is private to an installation. Probe is an independent
+// read grant with a short request deadline. The caller must persist Intent
+// before dispatch, and use LOOKUP for recovery with a fresh probe.
+const DeliveryEffectPath = "/v1/internal/deployments:delivery-effect"
+
+func DeliveryEffectIdentities(installation string) (client, server string) {
+	base := "spiffe://matrix.xiak.com/installations/" + installation + "/"
+	return base + "devops/hosting-writer", base + "paas/delivery-writer"
+}
+
+type DeliveryEffect struct {
+	Mode      string                  `json:"mode"`
+	Probe     DeliveryProbe           `json:"probe"`
+	Intent    string                  `json:"intent"`
+	BindingID string                  `json:"bindingId"`
+	Purpose   string                  `json:"purpose"`
+	Scope     DeliveryPermitScope     `json:"scope"`
+	Release   *ReleaseArtifactRequest `json:"release,omitempty"`
+}
+
+// A receipt identifies the exact accepted generation. A later deployment
+// may already exist. This does not prove runtime convergence or health.
+type DeliveryReceipt struct {
+	RequestDigest string         `json:"requestDigest"`
+	OperationID   OperationID    `json:"operationId"`
+	State         OperationState `json:"state"`
+	Generation    uint64         `json:"generation"`
+	RevisionID    ResourceID     `json:"revisionId"`
+}
+
+// DeploymentReleaseImpact is an authorized view of the current target. The
+// requested revision and the observed revision may differ during convergence.
+type DeploymentReleaseImpact struct {
+	TenantID           TenantID                 `json:"tenantId"`
+	ApplicationID      ResourceID               `json:"applicationId"`
+	DeploymentID       ResourceID               `json:"deploymentId"`
+	ResourceVersion    uint64                   `json:"resourceVersion"`
+	Generation         uint64                   `json:"generation"`
+	RevisionID         ResourceID               `json:"revisionId"`
+	PlacementPolicyID  ResourceID               `json:"placementPolicyId"`
+	DesiredState       DeploymentDesiredState   `json:"desiredState"`
+	Phase              DeploymentPhase          `json:"phase"`
+	ObservedGeneration uint64                   `json:"observedGeneration"`
+	ObservedRevisionID ResourceID               `json:"observedRevisionId,omitempty"`
+	RuntimeVerified    bool                     `json:"runtimeVerified"`
+	Health             string                   `json:"health"`
+	ObservedAt         time.Time                `json:"observedAt"`
+	Components         []ReleaseImpactComponent `json:"components"`
+	Digest             string                   `json:"digest"`
+}
+
+type ReleaseImpactComponent struct {
+	Name                     string       `json:"name"`
+	Replicas                 uint32       `json:"replicas"`
+	ArtifactDigest           string       `json:"artifactDigest"`
+	ConfigurationRevisionIDs []ResourceID `json:"configurationRevisionIds"`
+}
+
 // DeploymentList is one bounded tenant-scoped page ordered by stable resource
 // identity. When present, NextAfter is exactly the final returned identity;
 // callers cannot select a target, binding or host.
@@ -875,6 +1089,56 @@ func (snapshot DeploymentRuntimeSnapshot) Snapshot(now time.Time) DeploymentRunt
 	}
 	snapshot.Resources = snapshot.Resources.Snapshot(now)
 	return snapshot
+}
+
+// EvidenceFor evaluates a single snapshot against the current desired revision.
+// Runtime verification requires a fresh, complete set of running replicas.
+// A running replica without a probe supplies no positive health evidence.
+func (snapshot DeploymentRuntimeSnapshot) EvidenceFor(d Deployment, at time.Time) (health string, observedAt time.Time, runtimeVerified bool) {
+	if snapshot.Scope != d.Metadata.Scope || snapshot.Scope.Kind != AuthorityTenant || snapshot.Scope.TenantID == "" ||
+		snapshot.State != MeasurementAvailable || snapshot.Value == nil || !at.Before(snapshot.Value.ValidUntil) ||
+		d.Spec.DesiredState != DeploymentDesiredRunning || d.Status.ObservedGeneration != d.Generation ||
+		d.Status.ObservedApplicationRevisionID != d.Spec.ApplicationRevisionID {
+		return "UNKNOWN", time.Time{}, false
+	}
+	o := snapshot.Value.Observation
+	if o.DeploymentID != d.Metadata.ID || o.Generation != d.Generation || o.ApplicationRevisionID != d.Spec.ApplicationRevisionID ||
+		o.ObservedAt.After(at) || ValidateDeploymentRuntimeObservation(o) != nil {
+		return "UNKNOWN", time.Time{}, false
+	}
+	missing := make(map[string]uint32, len(d.Spec.Components))
+	for _, c := range d.Spec.Components {
+		if _, duplicate := missing[c.Name]; duplicate || c.Replicas == 0 {
+			return "UNKNOWN", o.ObservedAt, false
+		}
+		missing[c.Name] = c.Replicas
+	}
+	health = "HEALTHY"
+	runtimeVerified = len(o.Instances) > 0 && (d.Status.Phase == DeploymentReady || d.Status.Phase == DeploymentDegraded)
+	for _, i := range o.Instances {
+		if missing[i.ComponentName] == 0 {
+			return "UNKNOWN", o.ObservedAt, false
+		}
+		missing[i.ComponentName]--
+		if i.State != DeploymentInstanceRunning {
+			runtimeVerified = false
+		}
+		if i.Health == DeploymentInstanceHealthUnhealthy {
+			health = "UNHEALTHY"
+		} else if health != "UNHEALTHY" &&
+			(i.State != DeploymentInstanceRunning || i.Health != DeploymentInstanceHealthHealthy) {
+			health = "UNKNOWN"
+		}
+	}
+	for _, n := range missing {
+		if n != 0 {
+			return "UNKNOWN", o.ObservedAt, false
+		}
+	}
+	if health == "HEALTHY" && (len(o.Instances) == 0 || d.Status.Phase != DeploymentReady) {
+		health = "UNKNOWN"
+	}
+	return health, o.ObservedAt, runtimeVerified
 }
 
 const (

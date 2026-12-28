@@ -38,6 +38,9 @@ for (const file of allFiles) {
     for (const match of source.matchAll(/var\((--xiak-[\w-]+)/g)) {
       if (!tokenNames.has(match[1])) violations.push(`${path}: undefined theme token ${match[1]}`);
     }
+    if (/:hover[^{}]*\{[^{}]*\btext-decoration(?:-line)?\s*:[^;{}]*\bunderline\b/i.test(source)) {
+      violations.push(`${path}: use the shared link hover color instead of an underline`);
+    }
     if (/\btransition(?:-property)?\s*:\s*all\b/.test(source)) {
       violations.push(`${path}: name the properties to animate`);
     }
@@ -107,18 +110,34 @@ function luminance(name, tokens) {
 
 const contrastPairs = [
   ["qr-foreground", "qr-background", 7],
+  ...["primary", "secondary"].flatMap((variant) => ["", "-hover", "-pressed"].map((state) => [
+    `button-${variant}-label`, `button-${variant}${state}`, 4.5
+  ])),
+  ["button-ghost", "bg-panel", 4.5],
+  ["button-focus", "bg-panel", 3],
+  ["button-disabled-label", "button-disabled", 4.5],
+  ["text-muted", "bg-popover", 4.5],
+  ["status-success", "bg-popover", 4.5],
   ["brand", "bg-canvas", 4.5],
   ["text-muted", "bg-control-hover", 4.5],
-  ["accent-text", "bg-panel", 4.5],
+  ...["accent-text", "accent-text-hover"].flatMap(foreground =>
+    ["bg-panel", "bg-panel-hover", "bg-canvas", "bg-item-selected", "accent-haze", "accent-haze-hover"]
+      .map(background => [foreground, background, 4.5])
+  ),
   ["text-strong", "bg-panel", 4.5],
+  ["label", "bg-panel", 4.5],
+  ["scope-icon", "scope-fill", 4.5],
+  ...["bg-sider", "sider-hover", "sider-selected"].flatMap(background => [
+    ["text-strong", background, 4.5],
+    ["text-base", background, 4.5],
+    ["border-focus", background, 3]
+  ]),
   ["text-base", "bg-panel", 4.5],
   ["text-muted", "bg-panel", 4.5],
   ["text-subtle", "bg-canvas", 4.5],
   ["text-placeholder", "bg-input", 4.5],
   ["text-code", "bg-code", 4.5],
   ["text-tooltip", "bg-tooltip", 4.5],
-  ["accent-text", "accent-haze", 4.5],
-  ["accent-text", "accent-haze-hover", 4.5],
   ["text-on-accent", "accent-primary", 4.5],
   ["text-on-accent", "accent-hover", 4.5],
   ["text-on-accent", "accent-pressed", 4.5],
@@ -128,7 +147,8 @@ const contrastPairs = [
   ...["bg-panel", "bg-control", "bg-panel-hover", "accent-haze", "bg-canvas"].map(background => [
     "border-focus", background, 3
   ]),
-  ["accent-text", "bg-item-selected", 4.5],
+  ["text-muted", "table-header", 4.5],
+  ["text-strong", "button-secondary", 4.5],
   ["text-base", "bg-panel-hover", 4.5],
   ["text-subtle", "bg-panel-hover", 4.5],
   ["text-base", "bg-input", 4.5],
@@ -144,10 +164,10 @@ const contrastPairs = [
   ["border-focus", "bg-input", 3],
   ["header-text", "header-bg", 4.5],
   ["header-muted", "header-control", 4.5],
-  ["header-text", "header-panel", 4.5],
+  ["header-text", "bg-panel", 4.5],
   ["header-text", "header-hover", 4.5],
   ["header-text", "header-pressed", 4.5],
-  ["header-muted", "header-panel", 4.5],
+  ["header-muted", "bg-panel", 4.5],
   ["header-muted", "header-selected", 4.5],
   ["header-accent", "header-selected", 4.5],
   ["header-accent", "header-bg", 4.5],
@@ -168,11 +188,18 @@ for (const [scheme, tokens] of Object.entries(themes)) {
   if (luminance("qr-background", tokens) < 0.9 || luminance("qr-foreground", tokens) > 0.1) {
     violations.push(`${scheme}: authenticator QR must retain dark modules on an opaque light background`);
   }
+  if (luminance("table-header", tokens) === luminance("bg-panel-hover", tokens)) {
+    violations.push(`${scheme}: table header and hovered row need distinct surfaces`);
+  }
   const darkSurface = scheme === "mixed/shell" || scheme.startsWith("dark/");
+  const linkChange = luminance("accent-text-hover", tokens) - luminance("accent-text", tokens);
+  if (darkSurface ? linkChange <= 0 : linkChange >= 0) {
+    violations.push(`${scheme}: hovered links must lighten on dark surfaces and darken on light surfaces`);
+  }
   if (tokens.get("color-scheme") !== (darkSurface ? "dark" : "light")) {
     violations.push(`${scheme}: native controls must follow the surface color scheme`);
   }
-  for (const background of ["bg-canvas", "bg-panel", "bg-input", "header-bg", "header-panel", "header-control", "bg-global"]) {
+  for (const background of ["bg-canvas", "bg-panel", "bg-input", "header-bg", "header-control", "bg-global"]) {
     if ((luminance(background, tokens) < 0.5) !== darkSurface) {
       violations.push(`${scheme}: ${background} does not match its light/dark surface`);
     }

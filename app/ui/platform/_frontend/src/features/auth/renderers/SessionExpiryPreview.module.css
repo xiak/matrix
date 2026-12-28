@@ -5,6 +5,8 @@
   min-width: 0;
 }
 
+.root { border-block-start: var(--xiak-border-subtle); padding-block-start: var(--xiak-space-24); font-size: var(--xiak-font-size-small); }
+
 .heading {
   align-items: center;
   gap: var(--xiak-spacing-default);

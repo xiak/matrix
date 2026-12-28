@@ -160,7 +160,7 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
         package: data.entry === "." ? "" : data.entry, deploy: data.deploy, paused: false, expectedVersion: 0 });
       stage("hook");
       for (let i = 0; i < 42; i++) {
-        const timeline = await deliveryClient(tenant, credential, routes).timeline(data.pipeline, signal);
+        const timeline = await deliveryClient(tenant, credential, routes).timeline(data.pipeline, data.project, signal);
         if (timeline.executor?.version !== assigned.version || timeline.executor.id !== p.id || timeline.revisionDigest !== revision) conflict();
         if (timeline.executor.ready) return timeline;
         await pause(signal);

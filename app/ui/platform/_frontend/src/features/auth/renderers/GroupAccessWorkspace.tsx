@@ -1,11 +1,11 @@
 "use client";
 
 import { type ReactNode, type RefObject } from "react";
-import { FileText, Plus, UsersRound } from "lucide-react";
+import { Plus, UsersRound } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Alert, HelpDisclosure, Badge, Button, Card, EmptyState, Table, Tabs } from "@ui/xiak";
 import { DirectoryScope, useDirectoryQuery, useDirectoryTab } from "@/features/control-plane/routes/ConsoleNavigation";
-import { RelationshipTabs, AuthorizationOverview, RelationshipLink, WorkspaceCollection, WorkspaceDetail, WorkspaceRelationshipDirectory, WorkspaceTime } from "./AccessWorkspaceUi";
+import { type useCollectionView, RelationshipTabs, AuthorizationOverview, RelationshipLink, WorkspaceCollection, WorkspaceDetail, WorkspaceRelationshipDirectory, WorkspaceTime } from "./AccessWorkspaceUi";
 import styles from "./AccountAccessRenderer.module.css";
 
 export type GroupActionControl = {
@@ -66,8 +66,12 @@ export type GroupDetailControls = {
   retryMembers?: GroupActionControl;
 };
 
-export function GroupDirectory({ groups, create, loadMore, status, footerNote, loading, unavailable, onOpen }: {
+const previewGroups = Symbol("workspace groups");
+
+export function GroupDirectory({ groups, view, restoring, create, loadMore, status, footerNote, loading, unavailable, onOpen }: {
   groups: GroupDirectoryRecord[];
+  view?: ReturnType<typeof useCollectionView>;
+  restoring?: boolean;
   create?: GroupActionControl;
   loadMore?: GroupActionControl;
   status?: string;
@@ -83,27 +87,27 @@ export function GroupDirectory({ groups, create, loadMore, status, footerNote, l
   return <WorkspaceCollection
     title={t("groups")}
     description={t("groupHint")}
-    items={groups}
+    items={groups} view={view} historySlot={previewGroups} restoring={restoring}
     keywords={(group) => group.description}
     create={create ? { label: t("createGroup"), disabled: create.disabled, reason: create.reason, onClick: create.onInvoke } : undefined}
     loadMore={loadMore ? { label: g("loadMore"), disabled: loadMore.disabled, onClick: loadMore.onInvoke } : undefined}
     status={status}
     footerNote={footerNote}
-    loading={loading ? { label: g("loadingGroups"), rows: 6 } : undefined}
+    loading={loading ? { label: g("loadingGroups"), rows: 6, columns: showMemberCount ? ["identity", "number", "number", "date"] : ["identity", "number", "date"] } : undefined}
     unavailable={unavailable ? {
       title: g("directoryUnavailable"),
       description: unavailable.description,
       action: <Button variant="secondary" disabled={unavailable.retry.disabled} title={unavailable.retry.reason} onClick={unavailable.retry.onInvoke}>{g("retry")}</Button>
     } : undefined}
-    columns={[t("name"), ...(showMemberCount ? [t("members")] : []), g("directPolicies"), t("created")]}
+    compact={showMemberCount ? ["main", "value", "detail", "detail"] : ["main", "value", "detail"]} columns={[t("name"), ...(showMemberCount ? [t("members")] : []), g("directPolicies"), t("created")]}
     row={(group) => <>
       <td>
         <Table.PrimaryAction onClick={() => onOpen(group.id)}>{group.name}</Table.PrimaryAction>
-        <small>{group.description}</small>
+        <small data-row-extra>{group.description}</small>
       </td>
       {showMemberCount ? <td><RelationshipLink enabled={group.canRead !== false} view="groups" id={group.id} tab="members">{t("memberCount", { count: group.memberCount! })}</RelationshipLink></td> : null}
       <td><RelationshipLink enabled={group.canRead !== false} view="groups" id={group.id} tab="policies">{g("directPolicyCount", { count: group.directPolicyCount })}</RelationshipLink></td>
-      <td><WorkspaceTime value={group.createdAt} /></td>
+      <td><WorkspaceTime value={group.createdAt} compact /></td>
     </>}
   />;
 }
@@ -122,7 +126,7 @@ function GroupMemberTable({ members, authoritativeTotal, directoryComplete = tru
   const relationship = useTranslations("RelationshipDirectory");
   return <WorkspaceRelationshipDirectory title={t("members")} searchLabel={g("searchMembers")} items={members}
     controls="always"
-    loading={loading ? { label: g("loadingMembers"), rows: 3 } : undefined}
+    loading={loading ? { label: g("loadingMembers"), rows: 3, columns: ["identity", "text", "status"] } : undefined}
     status={(shown, loaded) => !directoryComplete && authoritativeTotal !== undefined
       ? relationship("partialResults", { shown, loaded, total: authoritativeTotal })
       : authoritativeTotal === undefined ? relationship("loadedResults", { shown, loaded }) : relationship("completeResults", { shown, total: authoritativeTotal })}
@@ -130,7 +134,7 @@ function GroupMemberTable({ members, authoritativeTotal, directoryComplete = tru
     busy={Boolean(loadMore?.disabled)} loadMore={loadMore ? { label: g("loadMoreMembers"), disabled: loadMore.disabled, reason: loadMore.reason, onClick: loadMore.onInvoke } : undefined}
     emptyTitle={g(directoryComplete ? "noMembers" : "noLoadedMembers")} emptyDescription={g(directoryComplete ? "noMembersHint" : "noLoadedMembersHint")}
     keywords={(member) => [member.userId, member.description ?? "", a(member.identityType), member.state ? a(`states.${member.state}`) : ""].join(" ")}
-    columns={[t("name"), a("userType"), t("state")]} row={(member, blocked) => <>
+    compact={["main", "summary", "status"]} columns={[t("name"), a("userType"), t("state")]} row={(member, blocked) => <>
       <td data-label={t("name")}>
         <Table.PrimaryAction disabled={blocked} onClick={() => onOpen(member.userId)}>{member.name}</Table.PrimaryAction>
         {member.description && <small>{member.description}</small>}
@@ -142,7 +146,8 @@ function GroupMemberTable({ members, authoritativeTotal, directoryComplete = tru
     </>} />;
 }
 
-function GroupPolicyTable({ policies, onOpen }: {
+function GroupPolicyTable({ policies, onOpen, filtered }: {
+  filtered: boolean;
   policies: GroupPolicyRecord[];
   onOpen(policyId: string): void;
 }) {
@@ -151,9 +156,10 @@ function GroupPolicyTable({ policies, onOpen }: {
   const relationship = useTranslations("RelationshipDirectory");
   const showDocumentEffect = policies.some((policy) => policy.documentEffect !== undefined);
   const columns = [t("name"), t("type"), t("version"), ...(showDocumentEffect ? [t("documentEffect")] : [])];
+  const collection = useTranslations("Collection");
   return <WorkspaceRelationshipDirectory title={t("permissions")} searchLabel={g("searchPolicies")} items={policies}
     status={(shown) => relationship("completeResults", { shown, total: policies.length })} footerNote={relationship("completeScope")}
-    emptyTitle={g("noPolicies")} keywords={(policy) => [policy.policyId, policy.description ?? "", policy.kind ? t(policy.kind) : ""].join(" ")} columns={columns} row={(policy, blocked) => <>
+    emptyTitle={filtered ? collection("noMatchingItems") : g("noPolicies")} keywords={(policy) => [policy.policyId, policy.description ?? "", policy.kind ? t(policy.kind) : ""].join(" ")} compact={showDocumentEffect ? ["main", "summary", "detail", "status"] : ["main", "summary", "value"]} columns={columns} row={(policy, blocked) => <>
       <td data-label={t("name")}>
         <Table.PrimaryAction disabled={blocked} onClick={() => onOpen(policy.policyId)}>{policy.name}</Table.PrimaryAction>
         {policy.description && <small>{policy.description}</small>}
@@ -213,10 +219,8 @@ function GroupMembers({ group, controls, onOpen }: {
 
   return <>
     {group.membersAvailability === "refreshing" && <Alert status="info">{g("refreshingMembers")}</Alert>}
-    {group.membersAvailability === "loading" || group.members.length > 0 || group.membersDirectoryComplete === false
-      ? <GroupMemberTable members={group.members} authoritativeTotal={group.memberCount} directoryComplete={group.membersDirectoryComplete}
-          loadMore={controls.loadMoreMembers} loading={group.membersAvailability === "loading"} onOpen={onOpen} />
-      : <EmptyState compact icon={<UsersRound />} title={g("noMembers")} description={g("noMembersHint")} />}
+    <GroupMemberTable members={group.members} authoritativeTotal={group.memberCount} directoryComplete={group.membersDirectoryComplete}
+        loadMore={controls.loadMoreMembers} loading={group.membersAvailability === "loading"} onOpen={onOpen} />
   </>;
 }
 
@@ -284,10 +288,8 @@ export function GroupDetail({ group, controls, workflow, editTriggerRef, actionF
             <GroupMembers group={group} controls={controls} onOpen={onOpenMember} />
           </Tabs.Content>
           <Tabs.Content inset="none" value="policies">
-            <DirectoryScope label={denyOnly ? t("policiesWithDeny") : undefined} empty={!displayedPolicies.length}>
-              {displayedPolicies.length > 0
-                ? <GroupPolicyTable policies={displayedPolicies} onOpen={onOpenPolicy} />
-                : <EmptyState compact icon={<FileText />} title={g("noPolicies")} />}
+            <DirectoryScope label={denyOnly ? t("policiesWithDeny") : undefined}>
+              <GroupPolicyTable filtered={denyOnly} policies={displayedPolicies} onOpen={onOpenPolicy} />
             </DirectoryScope>
           </Tabs.Content>
         </Tabs.Root>

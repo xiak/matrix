@@ -10,7 +10,8 @@
   src: url("/fonts/InterVariable.woff2") format("woff2");
   font-style: normal;
   font-weight: 100 900;
-  font-display: swap;
+  /* Keep first-paint text metrics when the preloaded face arrives late. */
+  font-display: optional;
 }
 
 *,
@@ -54,9 +55,21 @@ a {
   -webkit-tap-highlight-color: transparent;
 }
 
-a {
-  color: inherit;
+a { color: inherit; }
+
+/* Plain links get the base hover. Text-link variants use the same color
+   token while navigation, cards and controls keep their own states. */
+:where(a, [role="link"], [data-text-link]) {
+  --xiak-link-color: var(--xiak-link-rest, var(--xiak-color-accent-text));
   text-decoration: none;
+  transition: color var(--xiak-motion-fast) var(--xiak-ease-standard);
+}
+
+@media (hover: hover) {
+  :where(a[href], [role="link"], [data-text-link]):hover:not(:disabled, [aria-disabled="true"]) {
+    --xiak-link-color: var(--xiak-color-accent-text-hover);
+    color: var(--xiak-link-color);
+  }
 }
 
 p {
@@ -65,6 +78,11 @@ p {
 
 strong {
   font-weight: var(--xiak-font-weight-semibold);
+}
+
+code {
+  font-family: var(--xiak-font-mono);
+  font-size: inherit;
 }
 
 ::selection {

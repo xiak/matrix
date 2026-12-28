@@ -2,6 +2,11 @@ package devopsbuildv1
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -170,10 +175,107 @@ func ValidateCompletion(request Request, value Completion) error {
 	if err != nil || value.APIVersion != APIVersion || value.Kind != CompletionKind ||
 		value.ExecutionID != executionID ||
 		!validRunnerFence(value.ExecutionID, value.FencingToken) ||
-		ValidateReceipt(request, value.Receipt) != nil {
+		value.Receipt.RunnerProof != (RunnerProof{}) || ValidateReceipt(request, value.Receipt) != nil {
 		return ErrInvalidDocument
 	}
 	return nil
+}
+
+// RunnerProof is attached only by the authenticated execution gateway.
+// The runner signs its original completion. The gateway additionally binds
+// that proof into the persisted receipt digest consumed by later stages.
+type RunnerProof struct {
+	FencingToken  uint64 `json:"fencingToken"`
+	RequestDigest string `json:"requestDigest"`
+	PublicKey     string `json:"publicKey"`
+	Signature     string `json:"signature"`
+}
+
+func runnerKey(der []byte) (any, x509.SignatureAlgorithm, error) {
+	if len(der) == 0 || len(der) > 2048 {
+		return nil, 0, ErrInvalidDocument
+	}
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, 0, ErrInvalidDocument
+	}
+	switch key.(type) {
+	case *ecdsa.PublicKey:
+		return key, x509.ECDSAWithSHA256, nil
+	case *rsa.PublicKey:
+		return key, x509.SHA256WithRSAPSS, nil
+	case ed25519.PublicKey:
+		return key, x509.PureEd25519, nil
+	}
+	return nil, 0, ErrInvalidDocument
+}
+
+// ValidRunnerKey rejects unsupported public keys before releasing source.
+func ValidRunnerKey(der []byte) bool { _, _, err := runnerKey(der); return err == nil }
+
+func (proof RunnerProof) verifies(receipt Receipt) bool {
+	if !devopsv1.IsPoolRunner(receipt.ExecutorID) || proof.FencingToken == 0 || proof.FencingToken > devopsv1.MaximumContractInteger ||
+		devopsv1.ValidateDigest("requestDigest", proof.RequestDigest) != nil || len(proof.PublicKey) > 2731 || len(proof.Signature) > 1366 || proof.Signature == "" {
+		return false
+	}
+	enc := base64.RawURLEncoding.Strict()
+	der, e := enc.DecodeString(proof.PublicKey)
+	if e != nil || enc.EncodeToString(der) != proof.PublicKey {
+		return false
+	}
+	key, alg, e := runnerKey(der)
+	if e != nil {
+		return false
+	}
+	sig, e := enc.DecodeString(proof.Signature)
+	if e != nil || enc.EncodeToString(sig) != proof.Signature {
+		return false
+	}
+	receipt.RunnerProof = RunnerProof{}
+	receipt.ContentDigest = DigestReceipt(receipt)
+	id := executionIdentity(receipt.CommandID, receipt.InputDigest, receipt.PipelineRevisionDigest, receipt.SourceArchiveDigest)
+	msg, e := completionBytes(proof.RequestDigest, Completion{APIVersion: APIVersion, Kind: CompletionKind, ExecutionID: id, FencingToken: proof.FencingToken, Receipt: receipt})
+	if e != nil {
+		return false
+	}
+	cert := x509.Certificate{PublicKey: key}
+	return cert.CheckSignature(alg, msg, sig) == nil
+}
+
+// AttestReceipt is called with the public key pinned by the gateway when
+// the slot acquired this fence. A self-asserted key is never a trust root.
+func AttestReceipt(request Request, receipt Receipt, fence uint64, key, signature []byte) (Receipt, error) {
+	digest, e := DigestRequest(request)
+	if e != nil || request.RunnerSet == "" || receipt.RunnerProof != (RunnerProof{}) || ValidateReceipt(request, receipt) != nil || len(key) > 2048 || len(signature) > 1024 {
+		return Receipt{}, ErrInvalidReceipt
+	}
+	receipt.RunnerProof = RunnerProof{FencingToken: fence, RequestDigest: digest, PublicKey: base64.RawURLEncoding.EncodeToString(key), Signature: base64.RawURLEncoding.EncodeToString(signature)}
+	receipt.ContentDigest = DigestReceipt(receipt)
+	if ValidateReceipt(request, receipt) != nil {
+		return Receipt{}, ErrInvalidReceipt
+	}
+	return receipt, nil
+}
+
+// CompletionSigningBytes binds a pooled runner's terminal evidence to the
+// entire immutable submission. ExecutionID alone omits e.g. tenant and slots.
+func CompletionSigningBytes(request Request, value Completion) ([]byte, error) {
+	digest, err := DigestRequest(request)
+	if err != nil || request.RunnerSet == "" || !devopsv1.PoolAllows(request.RunnerSet, value.Receipt.ExecutorID) {
+		return nil, ErrInvalidDocument
+	}
+	if ValidateCompletion(request, value) != nil {
+		return nil, ErrInvalidDocument
+	}
+	return completionBytes(digest, value)
+}
+
+func completionBytes(digest string, value Completion) ([]byte, error) {
+	doc, err := encodeDocument(value)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte("matrix-devops-pool-completion-v1\x00"+digest+"\x00"), doc...), nil
 }
 
 func EncodeAssignment(value Assignment) ([]byte, error) {

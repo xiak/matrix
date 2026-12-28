@@ -34,3 +34,32 @@ describe("PasswordInput", () => {
     expect(input.getAttribute("aria-describedby")).toBe("policy");
   });
 });
+
+it("shows live rules outside the form, preserves focus on Escape and closes on blur", async () => {
+  const user = userEvent.setup();
+  const field = (met: boolean) => <form><PasswordInput aria-label="New password" aria-describedby="hint" capsLockLabel="Caps Lock"
+    showLabel="Show" hideLabel="Hide" guidance={{ title: "Rules", counter: met ? "18 / 128" : "0 / 128",
+      metLabel: "Met", pendingLabel: "Pending", items: [{ key: "length", label: "Length", met }] }} /></form>;
+  const { container, rerender } = render(field(false));
+  const input = screen.getByLabelText("New password");
+  expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  await user.click(input);
+  // jsdom gives the anchor a zero area, so Popper marks the portal detached.
+  const popup = screen.getByRole("tooltip", { hidden: true });
+  expect(container.contains(popup)).toBe(false);
+  expect(input.getAttribute("aria-describedby")).toBe(`hint ${popup.id}`);
+  expect(popup.textContent).toContain("Pending");
+  rerender(field(true));
+  expect(popup.textContent).toContain("Met");
+  expect(popup.textContent).toContain("18 / 128");
+  fireEvent.keyUp(input, { key: "CapsLock", modifierCapsLock: true });
+  expect(popup.textContent).toContain("Caps Lock");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  await user.click(input);
+  await user.tab();
+  expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  expect(input.getAttribute("aria-describedby")).toBe("hint");
+});

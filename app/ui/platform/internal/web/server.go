@@ -34,6 +34,7 @@ var transportProblemContent embed.FS
 
 var inlineScript = regexp.MustCompile(`(?is)<script(?:\s[^>]*)?>(.*?)</script>`)
 var directoryKey = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var enterpriseKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 var clientViewQueryKeys = map[string]struct{}{
 	"association": {}, "category": {}, "check": {}, "environment": {},
@@ -158,15 +159,16 @@ func validStaticQuery(request *http.Request, assetName string) bool {
 			if route != "console/access/user-sso" || viewKeys != 1 || !directoryKey.MatchString(entries[0]) {
 				return false
 			}
-		case "view", "item":
-			if route != "console" || values.Get("view") != "products" {
+		case "section":
+			if route != "console/access/settings" || viewKeys != 1 ||
+				(entries[0] != "personal-security" && entries[0] != "account-security" && entries[0] != "sign-in") {
 				return false
 			}
-			if values.Has("item") {
-				if viewKeys != 2 || !directoryKey.MatchString(values.Get("item")) {
-					return false
-				}
-			} else if viewKeys != 1 {
+		case "service", "view", "item", "action":
+			if route == "console/access/tenants" && key == "action" && viewKeys == 1 && entries[0] == "create" {
+				continue
+			}
+			if route != "console" || !validOverviewQuery(values, viewKeys) {
 				return false
 			}
 		default:
@@ -176,6 +178,29 @@ func validStaticQuery(request *http.Request, assetName string) bool {
 		}
 	}
 	return true
+}
+
+// Only the overview document hosts these destinations. The query describes
+// the visible screen, never the account or permission used by the API.
+func validOverviewQuery(values url.Values, count int) bool {
+	if values.Has("service") {
+		view := values.Get("view")
+		return values.Get("service") == "devops" &&
+			(count == 1 || count == 2 && (view == "pipelines" || view == "environments"))
+	}
+	switch values.Get("view") {
+	case "products":
+		return count == 1 || count == 2 && directoryKey.MatchString(values.Get("item"))
+	case "enterprises":
+		if values.Has("id") {
+			return enterpriseKey.MatchString(values.Get("id")) &&
+				(count == 2 || count == 3 && values.Get("action") == "add")
+		}
+		return count == 1 || count == 2 && values.Get("action") == "create"
+	case "organization", "status", "grants":
+		return count == 1
+	}
+	return false
 }
 
 func validStaticQueryValue(key, value string) bool {

@@ -45,14 +45,7 @@ func FetchMerge(ctx context.Context, client *http.Client, token []byte, run devo
 		pr.Base.Ref != binding.Spec.TrustedDefaultBranch || pr.Base.RepoID != repo.ID || pr.Head.RepoID != repo.ID {
 		return domain.ErrPublicationDenied
 	}
-	var policy protection
-	status, err = providerJSON(ctx, client, origin, api+"/branch_protections/"+url.PathEscape(pr.Base.Ref), token, &policy)
-	if err != nil || status != http.StatusOK || policy.Branch != pr.Base.Ref {
-		return domain.ErrPublicationDenied
-	}
-	var reviews []pullReview
-	status, err = providerJSON(ctx, client, origin, pull+"/reviews?limit=50&page=1", token, &reviews)
-	if err != nil || status != http.StatusOK || !policy.permits(pr.Author.ID, pr.Head.SHA, reviews) {
+	if permitted, e := approvedPull(ctx, client, token, origin, api, pull, pr.Base.Ref, pr.Author.ID, pr.Head.SHA); e != nil || !permitted {
 		return domain.ErrPublicationDenied
 	}
 	branch := plumbing.ReferenceName("refs/heads/" + binding.Spec.TrustedDefaultBranch)
@@ -74,6 +67,100 @@ func FetchMerge(ctx context.Context, client *http.Client, token []byte, run devo
 	}
 	_, err = archiveCommit(ctx, gitRepo, commit, out)
 	return err
+}
+
+func approvedPull(ctx context.Context, client *http.Client, token []byte, origin, api, pull, branch string, author int64, head string) (bool, error) {
+	var policy protection
+	status, err := providerJSON(ctx, client, origin, api+"/branch_protections/"+url.PathEscape(branch), token, &policy)
+	if err != nil || status != http.StatusOK || policy.Branch != branch {
+		return false, domain.ErrPublicationDenied
+	}
+	var reviews []pullReview
+	status, err = providerJSON(ctx, client, origin, pull+"/reviews?limit=50&page=1", token, &reviews)
+	if err != nil || status != http.StatusOK || reviews == nil || len(reviews) >= 50 {
+		return false, domain.ErrPublicationDenied
+	}
+	return policy.permits(author, head, reviews), nil
+}
+
+// ObserveMerge never fetches a tree or changes a ref. A second pull and
+// branch read fences head/base movement while we are collecting reviews.
+// No snapshot is suitable for bypassing provider-side merge checks.
+func ObserveMerge(ctx context.Context, client *http.Client, token []byte, source devops.SourceConnectionSpec, q domain.MergeProbe) (domain.MergeObservation, error) {
+	var none domain.MergeObservation
+	origin, managed := sourcetrust.PublicOrigin(source.EndpointOrigin)
+	b := q.Binding
+	if !managed || source.AdapterID != AdapterID || !q.Matches(q.Scope, b.SourceConnectionID, source) || len(token) < 32 || client == nil || client.CheckRedirect == nil {
+		return none, domain.ErrPublicationDenied
+	}
+	if _, _, err := fetchRepositoryURL(origin, b.RepositoryPath); err != nil {
+		return none, domain.ErrPublicationDenied
+	}
+	api := "/api/v1/repos/" + b.RepositoryPath
+	get := func(path string, dst any) bool {
+		code, err := providerJSON(ctx, client, origin, path, token, dst)
+		return err == nil && code == http.StatusOK
+	}
+	var repo repositoryResponse
+	if !get(api, &repo) || !repositoryMatches(devops.SourceConnection{Spec: source}, devops.RepositoryBinding{Spec: b}, repo) || repo.Permissions == nil || !repo.Permissions.Pull {
+		return none, domain.ErrPublicationDenied
+	}
+	pull := api + "/pulls/" + strconv.FormatUint(q.Number, 10)
+	read := func() (domain.MergeObservation, int64, error) {
+		var pr struct {
+			pullRequest
+			State     string       `json:"state"`
+			Author    userResponse `json:"user"`
+			Mergeable *bool        `json:"mergeable"`
+			Draft     bool         `json:"draft"`
+		}
+		if !get(pull, &pr) || pr.Number != int64(q.Number) || pr.Base.Ref != b.TrustedDefaultBranch || pr.Head.RepoID != repo.ID || pr.Base.RepoID != repo.ID || !validSHA1(pr.Head.SHA) || !validSHA1(pr.Base.SHA) {
+			return none, 0, domain.ErrPublicationDenied
+		}
+		o := domain.MergeObservation{Head: pr.Head.SHA, Base: pr.Base.SHA}
+		switch {
+		case pr.Merged:
+			o.State = "MERGED"
+		case pr.State == "closed":
+			o.State = "CLOSED"
+		case pr.State == "open":
+			var branch struct {
+				Name   string `json:"name"`
+				Commit struct {
+					ID string `json:"id"`
+				} `json:"commit"`
+			}
+			if !get(api+"/branches/"+url.PathEscape(b.TrustedDefaultBranch), &branch) || branch.Name != b.TrustedDefaultBranch || !validSHA1(branch.Commit.ID) {
+				return none, 0, domain.ErrPublicationDenied
+			}
+			o.State = "OPEN"
+			o.Base = branch.Commit.ID
+			if !pr.Draft && o.Base == pr.Base.SHA {
+				o.Mergeable = pr.Mergeable
+			}
+		default:
+			return none, 0, domain.ErrPublicationDenied
+		}
+		return o, pr.Author.ID, nil
+	}
+	first, author, err := read()
+	if err != nil || first.Mergeable == nil || !*first.Mergeable {
+		return first, err
+	}
+	approved, err := approvedPull(ctx, client, token, origin, api, pull, b.TrustedDefaultBranch, author, first.Head)
+	if err != nil {
+		return none, err
+	}
+	last, again, err := read()
+	if err != nil {
+		return none, err
+	}
+	if author != again || first.Base != last.Base || first.Head != last.Head {
+		last.Mergeable = nil
+		return last, nil
+	}
+	last.ReviewsSatisfied = approved
+	return last, nil
 }
 
 type protection struct {

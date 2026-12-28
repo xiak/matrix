@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
 import { KeyRound } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, Checkbox, ContentPage, LoadingNotice, Table, Typography, useUnsavedChanges } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, Checkbox, ContentPage, LoadingNotice, Table, Typography, useUnsavedChanges, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { AccessKeyAccess, AccessKeyDirectory, AccessKeyStatus } from "../domain/accessKeys";
 import type { IamAction } from "../domain/accounts";
@@ -182,13 +182,13 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
   const networkUnchanged = active.kind === "network" && networkDraftResult?.ok &&
     accessKeyNetworkRestrictionsEqual(active.access.key.networkRestrictions, networkDraftResult.restrictions);
 
-  return <Card>
+  return <Card variant="plain">
     <Card.Header className={styles.flowHeader}><div><h2 className={styles.focusHeading} ref={heading} tabIndex={-1}>{activeTitle}</h2><Typography.Text tone="muted">{t("keyInlineWorkflow")}</Typography.Text></div><Badge status="success">LIVE</Badge></Card.Header>
     <Card.Body className={styles.flowBody}>
       {error ? <Alert status="danger"><span>{t(`keyLiveErrors.${error}`)}</span>{error === "unavailable" && (active.kind === "create" || active.kind === "recover-mutation") ? <span className={styles.operationReference}><strong>{t("keyOperationReference")}</strong><code>{active.kind === "create" ? active.requestId : active.intent.requestId}</code></span> : null}</Alert> : null}
       {active.kind === "create" ? <>
         <dl className={styles.reviewFacts}>
-          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div>
+          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div>
           <div><dt>{t("state")}</dt><dd>{t(owner.enabled ? "enabled" : "disabled")}</dd></div>
         </dl>
         {retryingOriginal ? <div className={styles.operationReference}><strong>{t("keyOperationReference")}</strong><code>{active.requestId}</code></div> : null}
@@ -211,12 +211,12 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
       </> : null}
       {active.kind === "status" ? <>
         <Alert status={active.status === "DISABLED" ? "warning" : "info"}>{t(active.status === "DISABLED" ? "keyDisableImpact" : "keyEnableImpact")}</Alert>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div><div><dt>{t("state")}</dt><dd>{t(active.access.key.status === "ENABLED" ? "enabled" : "disabled")} → {t(active.status === "ENABLED" ? "enabled" : "disabled")}</dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div><div><dt>{t("state")}</dt><dd>{t(active.access.key.status === "ENABLED" ? "enabled" : "disabled")} → {t(active.status === "ENABLED" ? "enabled" : "disabled")}</dd></div></dl>
         {!actionCapability?.available && actionCapability?.restrictionReason ? <Alert status="warning">{restrictions(actionCapability.restrictionReason)}</Alert> : null}
         <div className={styles.actions}><Button disabled={busy || !actionCapability?.available} onClick={() => void run()}>{busy ? t("keyLiveSaving") : t(active.status === "ENABLED" ? "enable" : "disable")}</Button><Button disabled={busy} onClick={onClose} variant="ghost">{t("cancel")}</Button></div>
       </> : null}
       {active.kind === "network" ? <>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div></dl>
         <AccessKeyNetworkDraftField id={networkFieldId} issue={networkIssue} value={networkDraft} onChange={(value) => { setNetworkDraft(value); setNetworkIssue(null); }} />
         <Alert status="info">{network("liveKeyReviewBoundary")}</Alert>
         {!actionCapability?.available && actionCapability?.restrictionReason ? <Alert status="warning">{restrictions(actionCapability.restrictionReason)}</Alert> : null}
@@ -224,7 +224,7 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
       </> : null}
       {active.kind === "delete" ? <>
         <Alert status="danger">{t("keyDeleteImpact")}</Alert>
-        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div><div><dt>{t("state")}</dt><dd>{t("disabled")}</dd></div></dl>
+        <dl className={styles.reviewFacts}><div><dt>{t("keyId")}</dt><dd><code>{active.access.key.id}</code></dd></div><div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div><div><dt>{t("state")}</dt><dd>{t("disabled")}</dd></div></dl>
         {!actionCapability?.available && actionCapability?.restrictionReason ? <Alert status="warning">{restrictions(actionCapability.restrictionReason)}</Alert> : null}
         <Checkbox checked={deleteConfirmed} onChange={(event) => setDeleteConfirmed(event.target.checked)}>{t("keyDeleteAcknowledge")}</Checkbox>
         <div className={styles.actions}><Button disabled={busy || !deleteConfirmed || active.access.key.status !== "DISABLED" || !actionCapability?.available} onClick={() => void run()} variant="danger">{busy ? t("keyLiveSaving") : t("deleteConfirm")}</Button><Button disabled={busy} onClick={onClose} variant="ghost">{t("cancel")}</Button></div>
@@ -233,7 +233,7 @@ function LiveKeyWorkflow({ flow, owner, directory, client, retryingOriginal, onC
         <Alert status={active.intent.phase === "unknown" ? "warning" : "info"}>{t(active.intent.phase === "unknown" ? "keyMutationUnknown" : "keyMutationCompleted")}</Alert>
         <dl className={styles.reviewFacts}>
           <div><dt>{t("keyId")}</dt><dd><code>{active.intent.accessKeyId}</code></dd></div>
-          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><span>{owner.loginName} · {owner.id}</span></dd></div>
+          <div><dt>{t("owner")}</dt><dd><strong>{owner.name}</strong><UserReference label={t("owner")} userId={owner.id} username={owner.loginName} /></dd></div>
           <div><dt>{t("keyOperationReference")}</dt><dd><code>{active.intent.requestId}</code></dd></div>
           <div><dt>{t("keyResourceVersion")}</dt><dd>{active.intent.accessKeyResourceVersion}</dd></div>
           {active.intent.operation === "set-status" ? <div><dt>{t("state")}</dt><dd>{t(active.intent.status === "ENABLED" ? "enabled" : "disabled")}</dd></div> : null}
@@ -421,7 +421,7 @@ export function LiveAccessCredentials({ client, scene, createIntent = null, muta
 
   if (!owner) return <section className={styles.root}>
     <ContentPage.Heading title={t("keys")} scrollKey="live-access-key-user-directory" />
-    <HelpDisclosure label={t("accessKeyHelp")}>{t("keyBoundary")}</HelpDisclosure>
+    {!scene.canListUsers || scene.directoryFailures?.users ? <HelpDisclosure label={t("accessKeyHelp")}>{t("keyBoundary")}</HelpDisclosure> : null}
     {recoveryError ? <Alert status="danger">{t("keyRecoveryStorageUnavailable")}</Alert> : null}
     {createIntent ? <Alert status="warning">{currentCreateIntent
       ? t("keyLivePendingOwner", { id: currentCreateIntent.userId })
@@ -556,7 +556,8 @@ export function LiveAccessCredentials({ client, scene, createIntent = null, muta
         onInspectRecovered={(keyId) => { setFlow(null); const found = directory.items.find((item) => item.key.id === keyId); if (found) void openKey(found); else void load(owner.id); }} /> : null}
       {!flow && (directory || loading) ? <>
         {loading && !directory ? <LoadingNotice label={t("keyLiveLoading")} /> : null}
-        <Card><Card.Header className={styles.directoryHeader}><div><Typography.Title as="h2" level={3}>{t("keyDirectory")}</Typography.Title><Typography.Text tone="muted">{t("keyDirectoryHint", { name: owner.loginName })}</Typography.Text></div>{directory ? <Badge status={directory.items.length >= 2 ? "warning" : "neutral"}>{t("keyQuota", { count: directory.items.length })}</Badge> : null}</Card.Header><Card.Body className={styles.tableBody}>{!directory || directory.items.length ? <Table aria-label={t("keys")} aria-busy={!directory || undefined} mobileLayout="stack"><thead><tr><th scope="col">{t("keyId")}</th><th scope="col">{t("keyCredentialState")}</th><th scope="col">{t("keyManagementState")}</th><th scope="col">{t("created")}</th><th scope="col">{t("keySecuritySignals")}</th></tr></thead><tbody>{directory ? directory.items.map((item) => <tr key={item.key.id}><td data-label={t("keyId")}><Table.PrimaryAction onClick={() => void openKey(item)}>{item.key.id}</Table.PrimaryAction></td><td data-label={t("keyCredentialState")}><AccessKeyCredentialStateBadge value={item.key.credentialState} /></td><td data-label={t("keyManagementState")}><Badge status={item.key.credentialState === "CURRENT" && item.key.status === "ENABLED" ? "success" : "neutral"}>{t(item.key.status === "ENABLED" ? "enabled" : "disabled")}</Badge></td><td data-label={t("created")}><WorkspaceTime value={item.key.createdAt} /></td><td data-label={t("keySecuritySignals")}><AccessKeySecuritySignals account={accountNetwork} keyValue={item.key} usage={item.usage} /></td></tr>) : <Table.LoadingRows columns={5} rows={2} />}</tbody></Table> : <div className={styles.emptyKeys}><KeyRound aria-hidden="true" /><strong>{t("keyEmpty")}</strong><span>{t("keyEmptyHint")}</span></div>}</Card.Body></Card>
+        <Card variant="plain"><Card.Header className={styles.directoryHeader}><div><Typography.Title as="h2" level={3}>{t("keyDirectory")}</Typography.Title><Typography.Text tone="muted">{t("keyDirectoryHint", { name: owner.loginName })}</Typography.Text></div>{directory ? <Badge status={directory.items.length >= 2 ? "warning" : "neutral"}>{t("keyQuota", { count: directory.items.length })}</Badge> : null}</Card.Header><Card.Body className={styles.tableBody}><Table compact={["main", "status", "detail", "detail", "detail"]} empty={directory?.items.length === 0 && <div className={styles.emptyKeys}><KeyRound aria-hidden="true" /><strong>{t("keyEmpty")}</strong><span>{t("keyEmptyHint")}</span></div>}
+          aria-label={t("keys")} aria-busy={!directory || undefined} mobileLayout="stack"><Table.Head labels={[t("keyId"), t("keyCredentialState"), t("keyManagementState"), t("created"), t("keySecuritySignals")]} /><tbody>{directory ? directory.items.map((item) => <Table.Row key={item.key.id}><td data-label={t("keyId")}><Table.PrimaryAction onClick={() => void openKey(item)}>{item.key.id}</Table.PrimaryAction></td><td data-label={t("keyCredentialState")}><AccessKeyCredentialStateBadge value={item.key.credentialState} /></td><td data-label={t("keyManagementState")}><Badge status={item.key.credentialState === "CURRENT" && item.key.status === "ENABLED" ? "success" : "neutral"}>{t(item.key.status === "ENABLED" ? "enabled" : "disabled")}</Badge></td><td data-label={t("created")}><WorkspaceTime value={item.key.createdAt} /></td><td data-label={t("keySecuritySignals")}><AccessKeySecuritySignals account={accountNetwork} keyValue={item.key} usage={item.usage} /></td></Table.Row>) : <Table.LoadingRows columns={["text", "status", "status", "date", "text"]} labels={[t("keyId"), t("keyCredentialState"), t("keyManagementState"), t("created"), t("keySecuritySignals")]} rows={2} />}</tbody></Table></Card.Body></Card>
         {directory ? <><ProgrammaticAccessGuide client={authorizationProfiles} owner={owner} onInspectPermissions={onInspectPermissions} /><RotationGuide /></> : null}
       </> : null}
     </>}

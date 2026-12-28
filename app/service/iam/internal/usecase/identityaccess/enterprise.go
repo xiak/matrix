@@ -122,21 +122,27 @@ func (c EnterpriseCommand) validate() error {
 	}
 	switch c.Operation {
 	case OpenEnterprise, AddEnterpriseAccount:
-		if iamv1.ValidateCreateAccountRequest(c.Account.AccountRequest(c.RequestID)) != nil || authority.ValidatePassword(c.Account.InitialPassword) != nil {
+		if iamv1.ValidateCreateAccountRequest(c.Account.AccountRequest(c.RequestID)) != nil {
 			return ErrInvalidArgument
+		}
+		if authority.ValidatePassword(c.Account.InitialPassword) != nil {
+			return ErrPasswordRejected
 		}
 		if c.Operation == OpenEnterprise {
 			a := c.Administrator
 			if c.ResourceVersion != 0 || iamv1.ValidateEnterpriseName(c.DisplayName) != nil || !authority.CanSetAccountLimit(iamv1.Enterprise{}, c.AccountLimit) ||
 				iamv1.ValidateCreateUserRequest(iamv1.CreateUserRequest{LoginName: a.LoginName, DisplayName: a.DisplayName, InitialPassword: a.InitialPassword, RequestID: c.RequestID}) != nil ||
-				authority.ValidatePassword(a.InitialPassword) != nil || a.LoginName == c.Account.RootLoginName {
+				a.LoginName == c.Account.RootLoginName {
 				return ErrInvalidArgument
+			}
+			if authority.ValidatePassword(a.InitialPassword) != nil {
+				return ErrPasswordRejected
 			}
 			first, second := a.InitialPassword.CopyBytes(), c.Account.InitialPassword.CopyBytes()
 			defer clear(first)
 			defer clear(second)
 			if bytes.Equal(first, second) {
-				return ErrInvalidArgument
+				return ErrPasswordRejected
 			}
 		}
 	case SetEnterpriseLimit:

@@ -91,7 +91,8 @@ export async function prepare(page, origin, login, password) {
   await combo.click();
   await page.getByRole("option", { name: "50", exact: true }).click();
   const rows = page.locator("main tbody tr");
-  const names = () => rows.locator('button[aria-label^="查看用户 "]').allTextContents();
+  // Count the profile action, excluding the separate user-ID popover on each row.
+  const names = () => rows.locator('button[aria-label^="查看用户 "]:not([aria-haspopup="dialog"])').allTextContents();
   await rows.nth(49).waitFor({ state: "attached" });
   const expected = await names();
   assert.equal(expected.length, 50);
@@ -161,10 +162,10 @@ async function typeAddress(page) {
 function observeLoad() {
   const users = location.pathname === "/console/access/users/";
   if (!users && location.pathname !== "/console/applications/") return;
-  const selector = users ? 'main tbody button[aria-label^="查看用户 "]' : 'main tbody a[href*="?resource="]';
+  const selector = users ? 'main tbody button[aria-label^="查看用户 "]:not([aria-haspopup="dialog"])' : 'main tbody a[href*="?resource="]';
   window.directoryLoad = {};
   const observer = new MutationObserver(() => {
-    if (document.querySelectorAll(selector).length !== (users ? 10 : 50)) return;
+    if (document.querySelectorAll(selector).length !== 10) return;
     const load = window.directoryLoad;
     load.rows ??= performance.now();
     if (users && ![...document.querySelectorAll("main button")].some(b => b.textContent.includes("创建用户") && !b.disabled)) return;
@@ -210,7 +211,7 @@ function observeAction({ event, target, count }) {
 }
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-const namesOf = page => page.locator('main tbody button[aria-label^="查看用户 "]').allTextContents();
+const namesOf = page => page.locator('main tbody button[aria-label^="查看用户 "]:not([aria-haspopup="dialog"])').allTextContents();
 
 async function timeAction(page, event, target, act, count) {
   await page.evaluate(observeAction, { event, target, count });
@@ -258,6 +259,13 @@ const services = Array.from({ length: 128 }, (_, i) => serviceName(i + 1));
 async function resources(page) {
   const names = () => page.locator('main tbody a[href*="?resource="]').allTextContents();
   const load = await loadDirectory(page);
+  assert.deepEqual(await names(), services.slice(0, 10));
+  // Exercise the default page and then the full authorized window without
+  // changing the four server reads or the subsequent latency budgets.
+  const picker = page.getByRole("combobox", { name: "每页条数" });
+  await picker.click();
+  await page.getByRole("option", { name: "50", exact: true }).click();
+  await page.locator('main tbody a[href*="?resource="]').nth(49).waitFor();
   assert.deepEqual(await names(), services.slice(0, 50));
   async function move(label, offset) {
     const expected = [...services, "directory-tail"].slice(offset, offset + 50);

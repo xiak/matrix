@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { Check, MapPin } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ConsoleScopeScene } from "../scenes/consoleScene";
-import { HeaderPopover, HeaderPopoverHeader, HeaderPopoverTrigger } from "./HeaderPopover";
+import { HeaderPopover, HeaderPopoverHeader, HeaderPopoverTrigger, useHeaderPopover } from "./HeaderPopover";
 import styles from "./ScopeSwitcher.module.css";
 
 type RegionSwitcherProps = Readonly<{
@@ -71,17 +71,11 @@ export function RegionSwitcher({ onRegionChange, onOpenChange, open, regionId, s
   const t = useTranslations("RegionScope");
   const pickerId = "global-region-scope";
   const selectedName = regionId === "all" ? t("all") : scope.regions.find((item) => item.id === regionId)?.name ?? t("unspecified");
-  const trigger = useRef<HTMLButtonElement>(null);
 
-  function closeAndRestoreFocus() {
-    onOpenChange(false);
-    trigger.current?.focus();
-  }
+  const { root, trigger, closeAndRestoreFocus } = useHeaderPopover(open, onOpenChange);
 
   return (
-    <div className={styles.picker} onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) onOpenChange(false);
-    }}>
+    <div className={styles.picker} ref={root}>
       <HeaderPopoverTrigger
         aria-label={t("trigger", { name: selectedName })}
         compactLabel={t("label")}
@@ -101,12 +95,7 @@ export function RegionSwitcher({ onRegionChange, onOpenChange, open, regionId, s
         variant="selection"
       />
       {open ? (
-        <HeaderPopover align="end" id={pickerId} label={t("title")} onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
-          event.preventDefault();
-          event.stopPropagation();
-          closeAndRestoreFocus();
-        }} size="compact">
+        <HeaderPopover align="end" id={pickerId} label={t("title")} size="compact">
           <HeaderPopoverHeader action={<MapPin aria-hidden="true" className={styles.scopeIcon} />} description={scope.organization.name} title={t("title")} />
           <RegionOptions onChange={(id) => { onRegionChange(id); closeAndRestoreFocus(); }} options={scope.regions} value={regionId} />
           <p className={styles.scopeHint}>{t("hint")}</p>

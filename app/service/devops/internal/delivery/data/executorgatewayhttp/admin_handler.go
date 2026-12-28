@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -52,6 +53,14 @@ func (handler *adminHandler) ServeHTTP(response http.ResponseWriter, request *ht
 		writeEmpty(response, http.StatusUnauthorized)
 		return
 	}
+	until, err := PeerDeadline(request.TLS, time.Now())
+	if err != nil {
+		writeEmpty(response, http.StatusUnauthorized)
+		return
+	}
+	ctx, cancel := context.WithDeadline(request.Context(), until)
+	defer cancel()
+	request = request.WithContext(ctx)
 	if requestHasExternalAuthority(request) {
 		writeEmpty(response, http.StatusBadRequest)
 		return

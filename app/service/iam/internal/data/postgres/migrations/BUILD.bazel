@@ -54,6 +54,8 @@ matrix_go_library(
         "000027_notification_subscriptions/verify.sql",
         "000028_federation/up.sql",
         "000028_federation/verify.sql",
+        "000029_project_actors/up.sql",
+        "000029_project_actors/verify.sql",
     ],
     importpath = "github.com/xiak/matrix/app/service/iam/internal/data/postgres/migrations",
     visibility = ["//app/service/iam:__subpackages__"],
@@ -68,5 +70,9 @@ go_test(
     name = "migrations_test",
     srcs = ["source_test.go"],
     embed = [":migrations"],
-    deps = ["//api/iam/v1:iam"],
+    deps = [
+        "//api/iam/v1:iam",
+        "//app/service/internal/postgresmigration",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

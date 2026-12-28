@@ -29,7 +29,13 @@ describe("AccountMenu", () => {
 
     const dialog = screen.getByRole("dialog", { name: "账号菜单" });
     expect(dialog.textContent).toContain("preview-admin");
-    expect(dialog.textContent).toContain("principal-admin");
+    expect(dialog.textContent).not.toContain("principal-admin");
+    const reference = within(dialog).getByRole("button", { name: "查看用户 ID · preview-admin" });
+    await user.click(reference);
+    expect(within(dialog).getByRole("dialog", { name: "preview-admin" }).textContent).toContain("principal-admin");
+    await user.keyboard("{Escape}");
+    expect(dialog.textContent).not.toContain("principal-admin");
+    expect(document.activeElement).toBe(reference);
     expect(dialog.textContent).toContain("Xiak 科技");
     const tenant = screen.getByRole("group", { name: "当前租户" });
     expect(tenant.textContent).toContain("org-xiak");

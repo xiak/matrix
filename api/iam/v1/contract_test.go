@@ -3696,7 +3696,7 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 		current, found := LookupAuthorizationProfile(product)
 		expectedRevision := uint64(4)
 		if product == ProductPaaS {
-			expectedRevision = 15
+			expectedRevision = 17
 		}
 		if !found || current.Revision != expectedRevision {
 			t.Fatal("missing explicit new product revision")
@@ -3707,9 +3707,11 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 		}
 		for _, action := range current.Actions {
 			ref := AuthorizationProfileReference{Product: product, Revision: current.Revision, ContentDigest: currentDigest}
-			roleAllowed := action.Scope == AuthorityScopeTenant &&
+			deliveryConsent := slices.Contains([]Action{ActionPaaSDeliveryBind, ActionPaaSDeliveryUnbind, ActionPaaSDeliveryReleaseBind, ActionPaaSDeliveryReleaseUnbind, ActionPaaSDeliveryRollbackBind, ActionPaaSDeliveryRollbackUnbind}, action.Action)
+			deliveryService := slices.Contains([]Action{ActionPaaSDeliveryObserve, ActionPaaSDeliveryRelease, ActionPaaSDeliveryReleaseRevision, ActionPaaSDeliveryRollback}, action.Action)
+			roleAllowed := action.Scope == AuthorityScopeTenant && !deliveryConsent &&
 				action.Action != ActionPaaSTerminalSessionCreate && action.Action != ActionPaaSTerminalSessionClose
-			if CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectUser) != nil ||
+			if (CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectUser) != nil) != deliveryService ||
 				(CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectRole) == nil) != roleAllowed ||
 				CheckAuthorizationProfileSubject(current, ref, action.Action, SubjectServiceAccount) == nil {
 				t.Fatal("product granted an undeclared subject capability", action.Action)
@@ -3722,7 +3724,7 @@ func TestRoleBusinessProfilesRequireExplicitCurrentCapabilities(t *testing.T) {
 			if slices.IndexFunc(archives[index].Actions, func(value AuthorizationProfileAction) bool {
 				return value.Action == action.Action
 			}) < 0 {
-				if product != ProductPaaS || (action.Action != ActionPaaSApplicationLabelSet && action.Action != ActionPaaSApplicationLabelDelete &&
+				if product != ProductPaaS || (!deliveryConsent && !deliveryService && action.Action != ActionPaaSApplicationLabelSet && action.Action != ActionPaaSApplicationLabelDelete &&
 					action.Action != ActionPaaSTerminalSessionCreate && action.Action != ActionPaaSTerminalSessionClose) {
 					t.Fatal("current product added an unexpected action", action.Action)
 				}
@@ -4687,7 +4689,7 @@ func TestHistoricalDecisionProfileDoesNotBorrowCurrentHead(t *testing.T) {
 
 func TestPaaSProfileDeclaresCompletePlatformProduct(t *testing.T) {
 	profile, found := LookupAuthorizationProfile(ProductPaaS)
-	if !found || profile.Revision != 15 {
+	if !found || profile.Revision != 17 {
 		t.Fatal("missing current PaaS role, tag, and AccessKey-capable declaration")
 	}
 	expected := map[Action]struct {
@@ -4771,7 +4773,7 @@ func TestPaaSProfileDeclaresCompletePlatformProduct(t *testing.T) {
 		expected, keyAction := keyActions[action.Action]
 		for _, method := range []UserAuthenticationMethod{UserAuthenticationAccessKey, UserAuthenticationLoginSession} {
 			allowed := CheckAuthorizationProfileUserAuthentication(profile, reference, action.Action, method) == nil
-			if allowed != (method == UserAuthenticationLoginSession || keyAction) {
+			if allowed != (method == UserAuthenticationLoginSession && !slices.Contains([]Action{ActionPaaSDeliveryObserve, ActionPaaSDeliveryRelease, ActionPaaSDeliveryReleaseRevision, ActionPaaSDeliveryRollback}, action.Action) || keyAction) {
 				t.Fatal("PaaS action acquired the wrong USER credential carriers", action.Action, method)
 			}
 		}
@@ -7348,6 +7350,9 @@ func TestPolicyCompilationRequestCompatibilityAcrossDeclaredTargets(t *testing.T
 					if action.Scope == AuthorityScopeInstallationProbe {
 						subject = SubjectServiceAccount
 					}
+					if action.SubjectTypes != nil && !slices.Contains(action.SubjectTypes, subject) {
+						subject = action.SubjectTypes[0]
+					}
 					if err := CheckPolicyCompilationRequest(document, compilation, digest, []AuthorizationProfile{frozen}, current, request, subject); err != nil {
 						t.Fatalf("same explicit meaning rejected: %s/%s/%s: %v", action.Action, effect, shape.Mode, err)
 					}
@@ -9382,6 +9387,17 @@ func TestIAMOpenAPICredentialBoundaries(t *testing.T) {
 	}
 	if parameters, exists := identity["parameters"]; exists {
 		t.Fatalf("service identity endpoint exposes selector parameters: %#v", parameters)
+	}
+	path := mustIAMObject(t, paths["/v1/internal/service-identity:verify-profile"], "service profile path")
+	verify := mustIAMObject(t, path["post"], "service profile verification")
+	if !reflect.DeepEqual(verify["security"], identitySecurity) || verify["parameters"] != nil {
+		t.Fatal("profile verification must use only the service identity credential")
+	}
+	request := mustIAMObject(t, verify["requestBody"], "profile reference body")
+	content := mustIAMObject(t, request["content"], "profile reference content")
+	media := mustIAMObject(t, content["application/json"], "profile reference JSON")
+	if request["required"] != true || mustIAMObject(t, media["schema"], "profile reference")["$ref"] != "#/components/schemas/AuthorizationProfileReference" {
+		t.Fatal("profile verification must require an exact profile reference")
 	}
 
 	authorizationRequest := mustIAMObject(t, iamOpenAPISchemas(t, document)["AuthorizationRequest"], "authorization request schema")

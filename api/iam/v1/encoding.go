@@ -97,6 +97,33 @@ func (value *UserManagementCompletion) UnmarshalJSON(source []byte) error {
 	return nil
 }
 
+func (value *PasswordInputRequirements) UnmarshalJSON(source []byte) error {
+	// Missing or null flags must not silently relax the form to false.
+	var decoded struct {
+		APIVersion       string `json:"apiVersion"`
+		Kind             string `json:"kind"`
+		MinimumLength    int    `json:"minimumLength"`
+		MaximumLength    int    `json:"maximumLength"`
+		MaximumUTF8Bytes int    `json:"maximumUTF8Bytes"`
+		RequireLowercase *bool  `json:"requireLowercase"`
+		RequireUppercase *bool  `json:"requireUppercase"`
+		RequireDigit     *bool  `json:"requireDigit"`
+		RequireSymbol    *bool  `json:"requireSymbol"`
+	}
+	if value == nil || contractjson.DecodeObjectBytes(source, MaxRequestBytes, &decoded) != nil ||
+		decoded.RequireLowercase == nil || decoded.RequireUppercase == nil || decoded.RequireDigit == nil || decoded.RequireSymbol == nil {
+		return contractjson.ErrInvalidDocument
+	}
+	result := PasswordInputRequirements{APIVersion: decoded.APIVersion, Kind: decoded.Kind, MinimumLength: decoded.MinimumLength,
+		MaximumLength: decoded.MaximumLength, MaximumUTF8Bytes: decoded.MaximumUTF8Bytes, RequireLowercase: *decoded.RequireLowercase,
+		RequireUppercase: *decoded.RequireUppercase, RequireDigit: *decoded.RequireDigit, RequireSymbol: *decoded.RequireSymbol}
+	if ValidatePasswordInputRequirements(result) != nil {
+		return contractjson.ErrInvalidDocument
+	}
+	*value = result
+	return nil
+}
+
 func (value *PasswordRequirements) UnmarshalJSON(source []byte) error {
 	type wire PasswordRequirements
 	var decoded wire

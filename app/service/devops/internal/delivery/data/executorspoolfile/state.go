@@ -30,7 +30,42 @@ const (
 	phaseCancelled phase = "CANCELLED"
 )
 
+// RunnerPeer is supplied by the authenticated transport. Pool slots pin the
+// public key for one fence, never the certificate URI or a private credential.
+type RunnerPeer struct {
+	ID        string
+	PublicKey []byte
+	Signature []byte
+}
+
+func (p RunnerPeer) matches(state stateRecord) bool {
+	return p.ID == state.RunnerID && bytes.Equal(state.RunnerKey, p.PublicKey)
+}
+
+func (p RunnerPeer) validClaim() bool {
+	if devopsv1.ValidateID("runnerId", p.ID) != nil || len(p.Signature) != 0 {
+		return false
+	}
+	if !devopsv1.IsPoolRunner(p.ID) {
+		return len(p.PublicKey) == 0
+	}
+	return devopsbuildv1.ValidRunnerKey(p.PublicKey)
+}
+
+func (p RunnerPeer) verifies(request devopsbuildv1.Request, token uint64, receipt devopsbuildv1.Receipt) bool {
+	if p.ID != receipt.ExecutorID {
+		return false
+	}
+	if request.RunnerSet == "" {
+		return len(p.PublicKey) == 0 && len(p.Signature) == 0
+	}
+	_, err := devopsbuildv1.AttestReceipt(request, receipt, token, p.PublicKey, p.Signature)
+	return err == nil
+}
+
 type stateRecord struct {
+	RunnerKey             []byte                 `json:"runnerKey,omitempty"`
+	RunnerSignature       []byte                 `json:"runnerSignature,omitempty"`
 	Format                string                 `json:"format"`
 	Kind                  string                 `json:"kind"`
 	Version               uint64                 `json:"version"`
@@ -68,6 +103,7 @@ func initialState(request devopsbuildv1.Request) (stateRecord, error) {
 
 func nextState(previous stateRecord) stateRecord {
 	return stateRecord{
+		RunnerKey:             previous.RunnerKey,
 		Format:                stateFormat,
 		Kind:                  stateKind,
 		Version:               previous.Version + 1,
@@ -143,6 +179,23 @@ func validateState(request devopsbuildv1.Request, value stateRecord) error {
 	if value.RunnerID != "" && !devopsv1.PoolAllows(request.RunnerSet, value.RunnerID) {
 		return ErrUnavailable
 	}
+	// Historical, already installed entries have no key. A live pool claim
+	// always pins a key, and the same fence may never drop or replace it.
+	if len(value.RunnerKey) > 0 {
+		peer := RunnerPeer{ID: value.RunnerID, PublicKey: value.RunnerKey}
+		if request.RunnerSet == "" || !peer.validClaim() {
+			return ErrUnavailable
+		}
+		if value.Phase == phaseTerminal {
+			peer.Signature = value.RunnerSignature
+			if value.Receipt == nil || !peer.verifies(request, value.FencingToken, *value.Receipt) {
+				return ErrUnavailable
+			}
+		}
+	}
+	if len(value.RunnerSignature) > 0 && (value.Phase != phaseTerminal || len(value.RunnerKey) == 0) {
+		return ErrUnavailable
+	}
 	switch value.Phase {
 	case phaseQueued:
 		if value.Version != 1 || value.CancellationRequested || value.RunnerID != "" ||
@@ -164,7 +217,7 @@ func validateState(request devopsbuildv1.Request, value stateRecord) error {
 			value.FencingToken == 0 ||
 			value.FencingToken > devopsv1.MaximumContractInteger ||
 			value.LeaseExpiresAt != nil || value.Receipt == nil ||
-			devopsbuildv1.ValidateReceipt(request, *value.Receipt) != nil {
+			value.Receipt.RunnerProof != (devopsbuildv1.RunnerProof{}) || devopsbuildv1.ValidateReceipt(request, *value.Receipt) != nil || value.Receipt.ExecutorID != value.RunnerID {
 			return ErrUnavailable
 		}
 	case phaseCancelled:
@@ -190,6 +243,10 @@ func validateTransition(
 		next.ExecutionID != previous.ExecutionID ||
 		next.RequestDigest != previous.RequestDigest ||
 		(previous.CancellationRequested && !next.CancellationRequested) {
+		return ErrUnavailable
+	}
+	if previous.FencingToken == next.FencingToken && !bytes.Equal(previous.RunnerKey, next.RunnerKey) ||
+		len(previous.RunnerKey) > 0 && len(next.RunnerKey) == 0 {
 		return ErrUnavailable
 	}
 	switch previous.Phase {
@@ -256,6 +313,13 @@ func observation(
 	case phaseTerminal:
 		value.State = devopsbuildv1.ExecutionTerminal
 		value.Receipt = copyReceipt(state.Receipt)
+		if len(state.RunnerKey) > 0 {
+			proven, err := devopsbuildv1.AttestReceipt(request, *value.Receipt, state.FencingToken, state.RunnerKey, state.RunnerSignature)
+			if err != nil {
+				return devopsbuildv1.Observation{}, ErrUnavailable
+			}
+			value.Receipt = &proven
+		}
 	case phaseCancelled:
 		value.State = devopsbuildv1.ExecutionCancelled
 	default:
@@ -290,6 +354,11 @@ func digestState(value stateRecord) string {
 		receiptDigest = value.Receipt.ContentDigest
 	}
 	writeStateString(digest, receiptDigest)
+	if len(value.RunnerKey) > 0 {
+		writeStateString(digest, "pooled-runner-signature-v1")
+		writeStateString(digest, string(value.RunnerKey))
+		writeStateString(digest, string(value.RunnerSignature))
+	}
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }
 

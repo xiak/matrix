@@ -6,11 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -355,5 +357,82 @@ func TestWorkloadRejectsWrongPrincipalAndRotatesWithoutOverlap(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("owner survived retirement")
+	}
+}
+
+func TestServicePeerRequiresOneFreshIdentityAndVerifiedPurpose(t *testing.T) {
+	now := time.Now().UTC()
+	certificate, key, _ := clientMaterialFixture(t, now, clientIdentity, nil)
+	pair, err := tls.X509KeyPair(certificate, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(pair.Certificate[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := tls.ConnectionState{Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{pair.Leaf}, VerifiedChains: [][]*x509.Certificate{{pair.Leaf, ca}}}
+	const peer = "spiffe://matrix.test/paas/observer"
+	config, err := serviceTLS(peer, clientIdentity, x509.ExtKeyUsageClientAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = config.VerifyConnection(state); err != nil {
+		t.Fatal("client identity refused", err)
+	}
+	if ServicePeer(&state, peer, x509.ExtKeyUsageClientAuth, now) || ServicePeer(&state, clientIdentity, x509.ExtKeyUsageServerAuth, now) || ServicePeer(&state, clientIdentity, x509.ExtKeyUsageClientAuth, pair.Leaf.NotAfter) {
+		t.Fatal("misattributed peer or certificate expiry ignored")
+	}
+	for name, mutate := range map[string]func(*tls.ConnectionState){
+		"unknown issuer":        func(s *tls.ConnectionState) { s.VerifiedChains = nil },
+		"legacy handshake":      func(s *tls.ConnectionState) { s.Version = tls.VersionTLS12 },
+		"no peer":               func(s *tls.ConnectionState) { s.PeerCertificates = nil },
+		"another verified leaf": func(s *tls.ConnectionState) { s.VerifiedChains = [][]*x509.Certificate{{ca, ca}} },
+		"second workload": func(s *tls.ConnectionState) {
+			c := *pair.Leaf
+			c.URIs = append(c.URIs, c.URIs[0])
+			s.PeerCertificates = []*x509.Certificate{&c}
+		},
+		"also server": func(s *tls.ConnectionState) {
+			c := *pair.Leaf
+			c.ExtKeyUsage = append(c.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
+			s.PeerCertificates = []*x509.Certificate{&c}
+		},
+		"extra address": func(s *tls.ConnectionState) {
+			c := *pair.Leaf
+			c.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+			s.PeerCertificates = []*x509.Certificate{&c}
+		},
+		"retired authority": func(s *tls.ConnectionState) {
+			root := *ca
+			root.NotAfter = now
+			s.VerifiedChains = [][]*x509.Certificate{{pair.Leaf, &root}}
+		},
+	} {
+		s := state
+		mutate(&s)
+		if config.VerifyConnection(s) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	if _, err := serviceTLS(peer, peer, x509.ExtKeyUsageClientAuth); err == nil {
+		t.Fatal("shared service identity")
+	}
+}
+
+func TestServiceAddressRequiresExplicitPrivateEndpoint(t *testing.T) {
+	root := t.TempDir()
+	if _, err := serviceAddress(root); err == nil {
+		t.Fatal("accepted unprovisioned service")
+	}
+	for _, addr := range []string{"127.0.0.1:8043", "[fd00::10]:8443", "10.10.1.1:443", "0.0.0.0:443", "example.test:443", "https://127.0.0.1:443", "[::ffff:127.0.0.1]:443", "127.0.0.1:0", "203.0.113.2:443"} {
+		if err := os.WriteFile(filepath.Join(root, "address"), []byte(addr), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a, err := serviceAddress(root)
+		valid := addr == "127.0.0.1:8043" || addr == "[fd00::10]:8443" || addr == "10.10.1.1:443"
+		if (err == nil) != valid || valid && a.String() != addr {
+			t.Error("endpoint", addr, err)
+		}
 	}
 }

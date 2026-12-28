@@ -20,6 +20,35 @@ func (c *Current) exact(ctx context.Context, id string) (paas.Deployment, error)
 	return d, nil
 }
 
+// InspectTarget uses the operator's credential for the application and the
+// authorized deployment projection. No lookup by a display name is valid.
+func (c *Current) InspectTarget(ctx context.Context, n domain.Node) (domain.ImpactTarget, error) {
+	var fail domain.ImpactTarget
+	var app paas.Application
+	var target paas.DeploymentReleaseImpact
+	h := n.Hosting
+	if h == nil || !domain.ID(h.Application) || !domain.ID(h.Deployment) ||
+		!c.get(ctx, "applications/"+h.Application, &app) || string(app.Metadata.ID) != h.Application ||
+		string(app.Metadata.Scope.TenantID) != c.identity.TenantID ||
+		!c.get(ctx, "deployments/"+h.Deployment+"/release-impact", &target) ||
+		target.TenantID != app.Metadata.Scope.TenantID || target.ApplicationID != app.Metadata.ID ||
+		string(target.DeploymentID) != h.Deployment {
+		return fail, domain.Unavailable
+	}
+	if target.Generation != h.Generation || string(target.RevisionID) != h.Revision ||
+		target.Health == "HEALTHY" && (target.Phase != paas.DeploymentReady || target.ObservedGeneration != target.Generation ||
+			target.ObservedRevisionID != target.RevisionID || target.DesiredState != paas.DeploymentDesiredRunning) {
+		return fail, domain.Replan
+	}
+	for _, component := range target.Components {
+		if component.ArtifactDigest == n.Artifact {
+			return domain.ImpactTarget{Unit: n.Key, Application: h.Application, Deployment: h.Deployment, Revision: h.Revision, Generation: h.Generation,
+				ResourceVersion: target.ResourceVersion, Phase: string(target.Phase), Health: target.Health, ObservedAt: target.ObservedAt, Digest: target.Digest}, nil
+		}
+	}
+	return fail, domain.Replan
+}
+
 // Verify the immutable candidate belongs to the same application. A rollout
 // cannot smuggle in a different component, binding, resource limit or endpoint.
 func (c *Current) Candidate(ctx context.Context, n domain.Node, s domain.Step) error {

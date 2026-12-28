@@ -4,14 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { Alert, Badge, Button, Card, ContentPage, FormField, Input, Select, Table, TableSkeleton, Typography } from "@ui/xiak";
+import { Alert, Badge, Button, Card, ContentPage, FormField, Input, Select, Table, TablePagination, useTableHistory, defaultTablePageSize, Typography, LoadingNotice } from "@ui/xiak";
 import { siteCommand, type DeliveryRoute, type SiteCommand, type SiteStatus, exchange, timeline, subscriptionName, type Timeline, type Subscription, type Producer } from "../repositories/eventExchange";
 import styles from "./AuditWorkspace.module.css";
 
 type Props = { credential: string; tenantId: string; onBack: () => void };
 
+const eventSlot = Symbol("audit events");
+type TimelineWindow = { cursors: string[]; pageSize: number };
+
 export function EventTimeline({ credential, tenantId, onBack }: Props) {
   const t = useTranslations("AuditService.events");
+  const directory = useTranslations("AuditService.directory");
+  const collection = useTranslations("Collection");
   const format = useFormatter();
   const expire = useExpireEffectiveCredential();
   const [page, setPage] = useState<Timeline>();
@@ -37,30 +42,36 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
   const [prefix, setPrefix] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
-  const [attempt, setAttempt] = useState<{ cursor?: string }>({});
+  const visit = useTableHistory<TimelineWindow, Timeline["entries"]>(eventSlot, true, tenantId);
+  const [attempt, setAttempt] = useState<TimelineWindow>(visit.position ?? { cursors: [], pageSize: defaultTablePageSize });
+  const entries = page?.entries ?? (busy && visit.position === attempt ? visit.display : undefined);
   const [confirm, setConfirm] = useState(false);
   const active = useRef<symbol | undefined>(undefined);
 
   useEffect(() => {
     const id = Symbol();
     active.current = id;
-    timeline(credential, tenantId, attempt.cursor).then((data) => {
-      if (active.current === id) setPage(data);
+    timeline(credential, tenantId, attempt.pageSize, attempt.cursors.at(-1)).then((data) => {
+      if (active.current !== id) return;
+      setPage(data);
+      visit.remember(attempt, data.entries.map(({ requestId, action, outcome, result, resourceId, decisionId, operationId, occurredAt }) =>
+        ({ requestId, action, outcome, result, resourceId, decisionId, operationId, occurredAt })));
     }, (err) => {
       if (active.current !== id) return;
       if (err instanceof HttpProblem && err.status === 401) expire(credential);
+      visit.forget();
       setError(t("readError"));
     }).finally(() => { if (active.current === id) setBusy(false); });
     return () => { active.current = undefined; };
-  }, [attempt, credential, tenantId, expire, t]);
+  }, [attempt, credential, tenantId, expire, t, visit]);
 
-  function reload(cursor?: string) {
+  function reload(cursors: string[] = [], pageSize = attempt.pageSize) {
     setConfirm(false);
     setStatus(undefined);
     setPage(undefined);
     setError("");
     setBusy(true);
-    setAttempt({ cursor });
+    setAttempt({ cursors, pageSize });
   }
 
   function selectRoute(nextName: string, nextProducer: Producer = producer) {
@@ -127,26 +138,33 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
     <Card>
       <Card.Header className={styles.directoryHeader}>
         <Typography.Title as="h2" level={3}>{t("facts")}</Typography.Title>
-        <div className={styles.queryBar}>
+        <div className={styles.queryActions}>
           <Button variant="secondary" disabled={busy} onClick={() => reload()}>{t("refresh")}</Button>
-          {page?.nextCursor && <Button disabled={busy} onClick={() => reload(page.nextCursor)}>{t("next")}</Button>}
         </div>
       </Card.Header>
       <Card.Body className={styles.stack}>
         <Typography.Text tone="muted">{t("notice")}</Typography.Text>
         {error && <Alert status="danger" role="alert">{error}</Alert>}
-        {!page && busy && <TableSkeleton rows={3} />}
-        {page && (page.entries.length ? <Table aria-label={t("facts")} className={styles.auditTable}>
-          <thead><tr>{(["phase", "target", "reference", "time"] as const).map((key) => <th key={key} scope="col">{t(key)}</th>)}</tr></thead>
-          <tbody>{page.entries.map((e, i) => <tr key={e.requestId + e.action + i}>
-            <td><Badge status={e.outcome ? (e.outcome === "SUCCEEDED" ? "success" : "warning") : e.result === "DENIED" ? "danger" : e.result === "ACCEPTED" ? "info" : "success"}>
+        {!entries && busy && <LoadingNotice label={directory("loading")} />}
+        <Table compact={["main", "detail", "detail", "value"]} empty={entries && !entries.length && t("empty")} aria-label={t("facts")} aria-busy={busy || undefined} className={styles.timelineTable} mobileLayout="grid">
+          <Table.Head labels={[t("phase"), t("target"), t("reference"), t("time")]} />
+          <tbody>{!entries ? busy && <Table.LoadingRows rows={3} columns={["status", "text", "text", "date"]}
+            labels={[t("phase"), t("target"), t("reference"), t("time")]} /> : entries.map((e, i) => <Table.Row key={e.requestId + e.action + i}>
+            <td data-label={t("phase")}><Badge status={e.outcome ? (e.outcome === "SUCCEEDED" ? "success" : "warning") : e.result === "DENIED" ? "danger" : e.result === "ACCEPTED" ? "info" : "success"}>
               {e.outcome ? t("run") + " · " + e.outcome : t(e.result === "DENIED" ? "denial" : e.result === "ACCEPTED" ? "created" : "ready")}
             </Badge></td>
-            <td>{e.resourceId || e.decisionId}</td><td>{e.operationId || e.requestId}</td>
-            <td>{format.dateTime(new Date(e.occurredAt), { dateStyle: "short", timeStyle: "medium" })}</td>
-          </tr>)}</tbody>
-        </Table> : <Typography.Text>{t("empty")}</Typography.Text>)}
+            <td data-label={t("target")}>{e.resourceId || e.decisionId}</td><td data-label={t("reference")}>{e.operationId || e.requestId}</td>
+            <td data-label={t("time")}>{format.dateTime(new Date(e.occurredAt), { dateStyle: "short", timeStyle: "medium" })}</td>
+          </Table.Row>)}</tbody>
+        </Table>
       </Card.Body>
+      {(page || busy) && <Table.Footer>
+        <TablePagination mode="cursor" pageSize={attempt.pageSize} disabled={busy} loading={!entries}
+          labels={{ summary: collection("page", { page: attempt.cursors.length + 1 }), pageSize: collection("pageSize"), previous: collection("previous"), next: t("next") }}
+          onPageSizeChange={(size) => reload([], size)}
+          previous={attempt.cursors.length ? () => reload(attempt.cursors.slice(0, -1)) : undefined}
+          next={page?.nextCursor ? () => reload([...attempt.cursors, page.nextCursor!]) : undefined} />
+      </Table.Footer>}
     </Card>
     {page && <Card>
       <Card.Header><Typography.Title as="h2" level={3}>{t("subscription")}</Typography.Title></Card.Header>
@@ -168,7 +186,7 @@ export function EventTimeline({ credential, tenantId, onBack }: Props) {
           <FormField label={t("rate")}><Input aria-label={t("rate")} inputMode="numeric" disabled={busy} maxLength={3} value={rate} onChange={e => setRate(e.target.value)} /></FormField>
           {action("preview")}
         </div>}
-        <div className={styles.queryBar}>
+        <div className={styles.queryActions}>
           {status?.canApprove && state === "PREVIEWED" && action("approve")}
           {status?.canOperate && <>
             {state === "UNREGISTERED" && action("register")}
@@ -272,7 +290,7 @@ function FileSource({ credential, tenantId }: Pick<Props, "credential" | "tenant
         {data?.canRevoke && <Button variant="secondary" onClick={() => confirm ? void run("revoke") : setConfirm(true)}>{t(confirm ? "confirm" : "revoke")}</Button>}
         {confirm && <Button variant="secondary" onClick={() => setConfirm(false)}>{t("cancel")}</Button>}
       </div>
-      {busy && <Typography.Text role="status">{t("loading")}</Typography.Text>}
+      {busy && <Card.Loading label={t("loading")} rows={2} />}
       {error && <Alert status="danger" role="alert">{t("error")}</Alert>}
       {data && <>
         <div className={styles.subscriptionControls} role="status">
@@ -287,12 +305,12 @@ function FileSource({ credential, tenantId }: Pick<Props, "credential" | "tenant
           {data.receipt && <Typography.Text>{t("head")} {data.receipt}</Typography.Text>}
         </div>
         {data.verified && <Typography.Text>{t("verified", { count: data.position })}</Typography.Text>}
-        {data.recent.length > 0 && <Table aria-label={t("recent")} className={styles.auditTable}>
-          <thead><tr>{(["seq", "when", "http", "id"] as const).map(k => <th key={k} scope="col">{t(k)}</th>)}</tr></thead>
-          <tbody>{data.recent.map(item => <tr key={item.sequence}><td>{item.sequence}</td>
-            <td>{format.dateTime(new Date(item.occurredAt), { dateStyle: "short", timeStyle: "medium" })}</td>
-            <td>{item.method} · {item.status}</td><td>{item.requestId}</td></tr>)}</tbody>
-        </Table>}
+        <Table compact={["main", "summary", "value", "detail"]} empty={!data.recent.length && t("noVisits")} aria-label={t("recent")} className={styles.timelineTable} mobileLayout="grid">
+          <thead><Table.Row header>{(["seq", "when", "http", "id"] as const).map(k => <th key={k} scope="col">{t(k)}</th>)}</Table.Row></thead>
+          <tbody>{data.recent.map(item => <Table.Row key={item.sequence}><td data-label={t("seq")}>{item.sequence}</td>
+            <td data-label={t("when")}>{format.dateTime(new Date(item.occurredAt), { dateStyle: "short", timeStyle: "medium" })}</td>
+            <td data-label={t("http")}>{item.method} · {item.status}</td><td data-label={t("id")}>{item.requestId}</td></Table.Row>)}</tbody>
+        </Table>
       </>}
     </Card.Body>
   </Card>;

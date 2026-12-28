@@ -4,10 +4,15 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "nethttp",
     srcs = [
+        "changes.go",
         "delivery.go",
         "handler.go",
         "protocol.go",
+        "release_flow.go",
+        "requirement.go",
         "run_control.go",
+        "sbom.go",
+        "software_release.go",
         "source_ingress.go",
         "webhook_relay.go",
     ],

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
@@ -113,4 +114,94 @@ func (t mainlineTx) executorStatus(ctx context.Context, state mainline.Timeline)
 		return nil, domain.ErrPublicationDenied
 	}
 	return x.Status(), nil
+}
+
+// Owner inspection and workload inspection share one consistent, bounded
+// projection. Use the activated revision rather than a mutable draft.
+// The newest assignment must still belong to this owner and installation.
+func readDeliveryRoute(ctx context.Context, tx pgx.Tx, tenant devops.TenantID, owner devops.SubjectRef, pipeline devops.ResourceID) (domain.DeliveryRoute, mainline.RouteObservation, error) {
+	var route domain.DeliveryRoute
+	var observation mainline.RouteObservation
+	var assignment, profile []byte
+	var ready string
+	var pausedPool bool
+	route.Pool.Tenant, route.Pool.Owner = tenant, owner
+	err := tx.QueryRow(ctx, `SELECT v.id,v.repository_binding_id,v.repository_binding_digest,c.connection_id,c.public_key,pool.pool_id,
+		a.document,x.profile,pool.paused,a.paused,x.seen_at>transaction_timestamp()-interval '45 seconds',x.ready_for
+	FROM delivery.pipelines p
+	JOIN delivery.pipeline_revisions v ON v.tenant_id=p.tenant_id AND v.id=p.active_revision_id
+		AND v.content_digest=p.active_revision_digest AND v.project_id=p.project_id AND v.pipeline_id=p.id
+	JOIN delivery.repository_bindings b ON b.tenant_id=v.tenant_id AND b.id=v.repository_binding_id AND b.content_digest=v.repository_binding_digest
+	JOIN delivery.source_connections s ON s.tenant_id=b.tenant_id AND s.id=b.source_connection_id
+	JOIN delivery.mainline_enrollments e ON e.tenant_id=p.tenant_id AND e.pipeline_id=p.id AND e.revision_digest=v.content_digest
+	JOIN LATERAL (SELECT * FROM delivery.executor_assignments
+		WHERE tenant_id=p.tenant_id AND pipeline_id=p.id AND revision_digest=v.content_digest ORDER BY version DESC LIMIT 1) a ON true
+	JOIN delivery.delivery_executors x ON x.tenant_id=a.tenant_id AND x.id=a.executor_id AND x.connection_id=s.id AND x.principal=$3
+	JOIN delivery.executor_registrations r ON r.tenant_id=x.tenant_id AND r.executor_id=x.id AND r.principal=x.principal
+		AND r.connection_id=x.connection_id AND r.document=x.profile
+	JOIN delivery.executor_capacity c ON c.tenant_id=x.tenant_id AND c.connection_id=x.connection_id AND c.principal=x.principal
+	JOIN delivery.executor_pools pool ON pool.tenant_id=c.tenant_id AND pool.connection_id=c.connection_id AND pool.principal=c.principal
+	WHERE p.tenant_id=$1 AND p.id=$2 AND a.document->'enrollment'=e.document
+		AND e.document#>>'{destination,projectId}'=p.project_id AND x.profile->'binding'=b.document->'spec' AND x.profile->'source'=s.document->'spec'
+		AND NOT EXISTS(SELECT FROM delivery.executor_assignments newer
+			WHERE newer.tenant_id=x.tenant_id AND newer.executor_id=x.id AND newer.version>a.version)`,
+		tenant, pipeline, owner).Scan(&route.RevisionID, &route.BindingID, &route.BindingDigest, &route.Pool.Connection, &route.Pool.Signer, &route.Pool.Pool,
+		&assignment, &profile, &pausedPool, &observation.Paused, &observation.Online, &ready)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return route, observation, mainline.ErrStale
+	}
+	if err != nil {
+		return route, observation, err
+	}
+	var p domain.ExecutorProfile
+	a := &route.Assignment
+	if decodeDocument("Assignment", assignment, a) != nil || decodeDocument("ExecutorProfile", profile, &p) != nil || p.Validate() != nil ||
+		p.ID != a.Command.ExecutorID || p.Digest() != a.Command.ProfileDigest || p.PublicKey != route.Pool.Signer || p.Binding.SourceConnectionID != route.Pool.Connection ||
+		p.Scope != a.Enrollment.Destination.Scope || p.RegistryPin != a.Enrollment.Destination.RegistryPin || p.Repository != a.Enrollment.Destination.Repository ||
+		a.Pipeline != pipeline || a.Command.Paused != observation.Paused || a.Command.Deploy && p.Target != a.Enrollment.Target {
+		return route, observation, domain.ErrPublicationDenied
+	}
+	if _, err = route.ID(); err != nil {
+		return route, observation, err
+	}
+	observation.Version = a.Version
+	// Assignment pause is shown independently of a pool-wide drain.
+	observation.Ready = !pausedPool && observation.Online && !observation.Paused && ready == a.Digest()
+	return route, observation, nil
+}
+
+func (t mainlineTx) DeliveryRoute(ctx context.Context) (domain.DeliveryRoute, error) {
+	if t.auth.List || t.auth.Subject.Kind != devops.SubjectUser || t.auth.Action != iam.ActionDevOpsPipelineRead || t.auth.Resource.Kind != iam.ResourcePipeline {
+		return domain.DeliveryRoute{}, domain.ErrPublicationDenied
+	}
+	route, _, err := readDeliveryRoute(ctx, t.tx, t.auth.TenantID, t.auth.Subject, devops.ResourceID(t.auth.Resource.ID))
+	return route, err
+}
+
+// Only a service decision for the exact route can access this path. Never
+// construct a user authorization from the role, or return the owner's profile.
+func (r *ControlPlaneRepository) ReadDelegatedRoute(ctx context.Context, expected domain.DeliveryRoute, d iam.AuthorizationDecision) (mainline.RouteObservation, error) {
+	var empty, out mainline.RouteObservation
+	id, err := expected.ID()
+	if err != nil || iam.ValidateAuthorizationDecision(d) != nil || !d.Allowed || d.Subject == nil || d.Subject.Type != iam.SubjectRole || d.Subject.RoleSession == nil ||
+		d.Subject.RoleSession.SourceServicePrincipalID != "service-devops" || string(d.TenantID) != string(expected.Pool.Tenant) ||
+		d.Action != iam.ActionDevOpsRouteDiscover || d.ResourceMode != iam.AuthorizationResourceInstance ||
+		d.Resource != (iam.ResourceReference{Kind: iam.ResourceDevOpsDeliveryRoute, ID: id}) {
+		return empty, domain.ErrPublicationDenied
+	}
+	err = r.withinTenantTransaction(ctx, expected.Pool.Tenant, func(tx pgx.Tx) error {
+		actual, observed, e := readDeliveryRoute(ctx, tx, expected.Pool.Tenant, expected.Pool.Owner, expected.Assignment.Pipeline)
+		if e != nil {
+			return e
+		}
+		if actual != expected {
+			return mainline.ErrStale
+		}
+		out = observed
+		return nil
+	})
+	if err != nil {
+		return empty, err
+	}
+	return out, nil
 }

@@ -185,6 +185,65 @@ func TestDeploymentListIsBoundedAndTenantScoped(t *testing.T) {
 	}
 }
 
+func TestDeploymentHealthNeedsFreshProofForEveryReplica(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	rt := deploymentRuntimeSnapshotFixture(at)
+	d := Deployment{Metadata: ResourceMetadata{ID: "deployment-a", Scope: rt.Scope}, Generation: 2,
+		Spec: DeploymentSpec{ApplicationRevisionID: "revision-a", DesiredState: DeploymentDesiredRunning,
+			Components: []DeploymentComponent{{Name: "web", Replicas: 2}}},
+		Status: DeploymentStatus{Phase: DeploymentReady, ObservedGeneration: 2, ObservedApplicationRevisionID: "revision-a"}}
+	expect := func(want string, verified bool) {
+		t.Helper()
+		if got, _, ok := rt.EvidenceFor(d, at); got != want || ok != verified {
+			t.Fatalf("health=%s runtimeVerified=%t, want %s/%t", got, ok, want, verified)
+		}
+	}
+	expect("UNKNOWN", false)
+	o := &rt.Value.Observation
+	o.Instances = append(o.Instances, o.Instances[0])
+	expect("UNKNOWN", false)
+	second := &o.Instances[1]
+	second.ID = "instance-abcdef0123456789abcdef0123456789"
+	expect("HEALTHY", true)
+	second.Health = DeploymentInstanceHealthNone
+	expect("UNKNOWN", true)
+	rt.State = MeasurementStale
+	expect("UNKNOWN", false)
+	rt.State = MeasurementAvailable
+	second.State = DeploymentInstancePaused
+	expect("UNKNOWN", false)
+	second.State = DeploymentInstanceRunning
+	second.Health = DeploymentInstanceHealthUnhealthy
+	expect("UNHEALTHY", true)
+	second.State = DeploymentInstancePaused
+	expect("UNHEALTHY", false)
+	second.State = DeploymentInstanceRunning
+	second.Health = DeploymentInstanceHealthHealthy
+	second.ComponentName = "other"
+	expect("UNKNOWN", false)
+	second.ComponentName = "web"
+	o.ObservedAt = at.Add(time.Second)
+	expect("UNKNOWN", false)
+	o.ObservedAt = at
+	o.Generation = 1
+	expect("UNKNOWN", false)
+	o.Generation = 2
+	d.Status.ObservedApplicationRevisionID = "old"
+	expect("UNKNOWN", false)
+	d.Status.ObservedApplicationRevisionID = "revision-a"
+	rt.Scope.TenantID = "other"
+	expect("UNKNOWN", false)
+	rt.Scope = d.Metadata.Scope
+	d.Status.Phase = DeploymentDegraded
+	expect("UNKNOWN", true)
+	d.Status.Phase = DeploymentApplying
+	expect("UNKNOWN", false)
+	d.Status.Phase = DeploymentReady
+	expect("HEALTHY", true)
+	rt.Value.ValidUntil = at
+	expect("UNKNOWN", false)
+}
+
 func deploymentRuntimeSnapshotFixture(now time.Time) DeploymentRuntimeSnapshot {
 	return DeploymentRuntimeSnapshot{
 		APIVersion: APIVersion,

@@ -34,6 +34,7 @@ import (
 )
 
 type operator struct {
+	access  *gatewayAccess
 	workers *mainline.Fleet
 	root    string // Per-route journal and immutable approval.
 	account string // Installation-owned secrets, outside every build root.
@@ -105,9 +106,14 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	if hosting {
 		product, file = "paas", "hosting-token"
 	}
-	token, err := o.read(file)
-	if err != nil || len(token) == 0 {
-		return domain.ErrPublicationDenied
+	method := http.MethodGet
+	if cmd != nil {
+		method = http.MethodPost
+	}
+	access, operation := o.access.product(hosting), method+" "+origin+"/"+path
+	token, fingerprint, err := access.load(o, file, operation)
+	if err != nil {
+		return err
 	}
 	defer clear(token)
 	var roots *x509.CertPool
@@ -122,9 +128,7 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	c := client(roots)
 	defer c.CloseIdleConnections()
 	var raw []byte
-	method := http.MethodGet
 	if cmd != nil {
-		method = http.MethodPost
 		if raw, err = json.Marshal(cmd); err != nil {
 			return domain.ErrPublicationDenied
 		}
@@ -152,6 +156,9 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && !(hosting && cmd != nil && resp.StatusCode == http.StatusAccepted) {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return access.reject(fingerprint, operation, resp.StatusCode)
+		}
 		if resp.StatusCode == http.StatusConflict {
 			return mainline.ErrStale
 		}
@@ -165,8 +172,8 @@ func (o operator) send(ctx context.Context, origin, path string, cmd, dst any, h
 	}
 	return nil
 }
-func (o operator) source(ctx context.Context, grant request, a mainline.Approval) (mainline.Approval, mainline.Source, error) {
-	var s mainline.Source
+func (o operator) source(ctx context.Context, grant request, a mainline.Approval) (mainline.Approval, domain.MainlineSource, error) {
+	var s domain.MainlineSource
 	get := func(collection string, id devops.ResourceID, dst any) bool {
 		return devops.ValidateID(collection, string(id)) == nil && o.exchange(ctx, grant, collection+"/"+string(id), nil, dst) == nil
 	}
@@ -178,40 +185,60 @@ func (o operator) source(ctx context.Context, grant request, a mainline.Approval
 	}
 	return a, s, nil
 }
-func (o operator) fetch(ctx context.Context, s mainline.Source, commit string) ([]byte, error) {
+func (o operator) withSource(origin string, work func(*http.Client, []byte) error) error {
 	cert, err := o.read("git.crt")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	roots, err := sourcetrust.EndpointPool(s.Connection.Spec.EndpointOrigin, cert, time.Now().UTC())
+	roots, err := sourcetrust.EndpointPool(origin, cert, time.Now().UTC())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	secret, err := o.read("fetch")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer clear(secret)
 	c := client(roots)
 	defer c.CloseIdleConnections()
+	return work(c, secret)
+}
+
+func (o operator) inspectMerge(ctx context.Context, env environment, q domain.MergeProbe) (domain.MergeObservation, error) {
+	var answer domain.MergeObservation
+	if !q.Matches(env.Scope, env.Connection, env.Source) {
+		return answer, domain.ErrPublicationDenied
+	}
+	err := o.withSource(env.Source.EndpointOrigin, func(c *http.Client, secret []byte) error {
+		var e error
+		answer, e = gitea.ObserveMerge(ctx, c, secret, env.Source, q)
+		return e
+	})
+	return answer, err
+}
+
+func (o operator) fetch(ctx context.Context, s domain.MainlineSource, commit string) ([]byte, error) {
 	var archive bytes.Buffer
-	if err := gitea.FetchMerge(ctx, c, secret, s.Run, s.Binding, s.Connection, commit, &archive); err != nil {
+	if err := o.withSource(s.Connection.Spec.EndpointOrigin, func(c *http.Client, secret []byte) error {
+		return gitea.FetchMerge(ctx, c, secret, s.Run, s.Binding, s.Connection, commit, &archive)
+	}); err != nil {
 		return nil, err
 	}
 	return archive.Bytes(), nil
 }
 
-func (o operator) run(ctx context.Context, grant request, approval mainline.Approval, beforePublish func() error) (domain.ArtifactVersion, error) {
+func (o operator) run(ctx context.Context, grant request, approval mainline.Approval, beforePublish func() error) (domain.ArtifactVersion, *domain.GoInventory, error) {
 	work := filepath.Join(o.root, "workspace")
 	if err := os.Mkdir(work, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return domain.ArtifactVersion{}, mainline.ErrBuild
+		return domain.ArtifactVersion{}, nil, mainline.ErrBuild
 	}
 	if i, err := os.Lstat(work); err != nil || !i.IsDir() || i.Mode().Perm() != 0700 {
-		return domain.ArtifactVersion{}, mainline.ErrBuild
+		return domain.ArtifactVersion{}, nil, mainline.ErrBuild
 	}
 	journal := mainlinefile.Journal{Root: o.root}
+	var inventory *domain.GoInventory
 	service := mainline.Service{
-		Current: func(ctx context.Context) (mainline.Approval, mainline.Source, error) {
+		Current: func(ctx context.Context) (mainline.Approval, domain.MainlineSource, error) {
 			return o.source(ctx, grant, approval)
 		},
 		Fetch: o.fetch,
@@ -229,6 +256,10 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 		},
 		Package: func(input domain.MainlineInput, raw []byte) (string, func(context.Context, bool) error, error) {
 			image, err := oci.Build(input, raw)
+			if err != nil {
+				return "", nil, err
+			}
+			inventory, err = oci.Inventory(raw)
 			if err != nil {
 				return "", nil, err
 			}
@@ -264,7 +295,11 @@ func (o operator) run(ctx context.Context, grant request, approval mainline.Appr
 			return journal.Record(v, confirmed)
 		},
 	}
-	return service.Deliver(ctx)
+	v, err := service.Deliver(ctx)
+	if err != nil {
+		return domain.ArtifactVersion{}, nil, err
+	}
+	return v, inventory, nil
 }
 
 func (o operator) reconcile(ctx context.Context, mode string) error {
@@ -317,8 +352,15 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 	}
 	c := current.Candidate
 	var handoff domain.Handoff
+	var inventory *domain.GoInventory
 	transition := func(phase domain.DeliveryPhase, v *domain.ArtifactVersion) error {
 		change := domain.Transition{RunID: c.RunID, Commit: c.Commit, Expected: current.Version, Phase: phase, Artifact: v, Handoff: handoff}
+		if phase == domain.Published {
+			if inventory == nil || inventory.Validate() != nil {
+				return mainline.ErrEvidence
+			}
+			change.Inventory = inventory
+		}
 		s := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(secret, change.SigningBytes(e)))}
 		var next domain.Delivery
 		reportCtx := ctx
@@ -366,7 +408,7 @@ func (o operator) reconcile(ctx context.Context, mode string) error {
 		return err
 	}
 	approval := mainline.Approval{RunID: c.RunID, MergeCommit: c.Commit, Destination: grant.Destination}
-	v, err := o.run(ctx, grant, approval, func() error { return transition(domain.Publishing, nil) })
+	v, inventory, err := o.run(ctx, grant, approval, func() error { return transition(domain.Publishing, nil) })
 	if err != nil {
 		phase := domain.BuildFailed
 		if current.Phase == domain.Publishing {
@@ -393,15 +435,16 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	op := operator{root: root, access: &gatewayAccess{}}
 	if os.Args[1] == "serve" {
-		if err := (operator{root: root}).serve(ctx); err != nil {
+		if err := op.serve(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, "executor configuration rejected")
 			os.Exit(1)
 		}
 		return
 	}
 	for ctx.Err() == nil {
-		err := (operator{root: root}).reconcile(ctx, os.Args[1])
+		err := op.reconcile(ctx, os.Args[1])
 		delay := 4 * time.Second
 		if err != nil {
 			// Never include source, filesystem, transport or registry errors.

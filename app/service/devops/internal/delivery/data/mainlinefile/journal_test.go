@@ -1,14 +1,66 @@
 package mainlinefile
 
 import (
+	"crypto/ed25519"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
+
+func TestPrivateBuildReceiptRequiresOriginalBytesAfterRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("owner-only executable staging requires the installed Linux agent")
+	}
+	j := Journal{Root: t.TempDir()}
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	digest := domain.ContentDigest([]byte("approved"))
+	e := domain.Enrollment{PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Destination: domain.Destination{Scope: devops.ResourceScope{TenantID: "tenant-one"}, ProjectID: "shop", PipelineID: "pipeline-one", RevisionDigest: digest, RegistryPin: digest, Repository: "team/freight"}}
+	raw := []byte("isolated checkout executable")
+	c := domain.Transition{Phase: domain.Built, Task: digest, Expected: 1, RunID: "freight", Commit: strings.Repeat("c", 40), Build: &domain.BuildEvidence{SourceDigest: digest, BinaryDigest: domain.ContentDigest(raw), ManifestDigest: digest, Toolchain: devops.Go126OfflineToolchainImageDigest}}
+	s := domain.SignedTransition{Change: c, Signature: hex.EncodeToString(ed25519.Sign(key, c.SigningBytes(e)))}
+	if got, err := j.Staged(digest, e); err != nil || got != nil {
+		t.Fatal("absent result misrepresented")
+	}
+	for range 2 {
+		if err := j.Stage(s, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := (Journal{Root: j.Root}).Staged(digest, e)
+	if err != nil || got == nil || got.Signature != s.Signature {
+		t.Fatal("lost original result", err)
+	}
+	binary, err := (Journal{Root: j.Root}).Binary(digest, c.Build.BinaryDigest)
+	if err != nil || string(binary) != string(raw) {
+		t.Fatal("publisher lost original bytes", err)
+	}
+	if _, err := j.Binary(digest, domain.ContentDigest([]byte("different"))); err == nil {
+		t.Fatal("published a mismatched binary")
+	}
+	if _, err := j.Binary("../outside", c.Build.BinaryDigest); err == nil {
+		t.Fatal("accepted a path as a task digest")
+	}
+	other := e
+	other.Destination.Repository = "team/tax"
+	if _, err := j.Staged(digest, other); err == nil {
+		t.Fatal("accepted a different assignment")
+	}
+	if err := os.WriteFile(filepath.Join(j.Root, "build-"+digest[7:]+".bin"), []byte("tampered"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := j.Binary(digest, c.Build.BinaryDigest); err == nil || len(data) != 0 {
+		t.Fatal("released tampered bytes")
+	}
+	if _, err := j.Staged(digest, e); err == nil || j.Stage(s, raw) == nil {
+		t.Fatal("corruption was hidden by a retry")
+	}
+}
 
 func TestPublicationFenceSurvivesConcurrentConfirmationAndRestart(t *testing.T) {
 	root := t.TempDir()

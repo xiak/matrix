@@ -155,3 +155,62 @@ func TestOnlyOwnedAdministeredRepositoriesAreOffered(t *testing.T) {
 		t.Fatal("partial catalog accepted")
 	}
 }
+
+func TestIntegrationObservationRejectsAChangeDuringReviewAndUnavailableEvidence(t *testing.T) {
+	const origin = "https://127.0.0.1:23000"
+	const api = "/api/v1/repos/team/service"
+	source := devops.SourceConnectionSpec{AdapterID: AdapterID, EndpointOrigin: "https://git-23000-" + strings.Repeat("a", 48) + ".managed.matrix.invalid:13306", FetchCredentialRef: "read", ReportCredentialRef: "report", WebhookSecretRef: "secret"}
+	q := domain.MergeProbe{Scope: devops.ResourceScope{TenantID: "tenant"}, ConnectionDigest: domain.SourceSpecDigest(source), Number: 1, Binding: devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "42", RepositoryPath: "team/service", TrustedDefaultBranch: "main"}}
+	v := domain.IntegrationInput{Probe: q, Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Check: devops.PipelineRunSucceeded, Current: true, Ready: true}
+	token := bytes.Repeat([]byte("r"), 32)
+	for _, tc := range []struct{ attempt, want string }{
+		{"stable", "CHECKED"}, {"advance", "BASE_CHANGED"}, {"amend", "HEAD_CHANGED"}, {"withdraw", "REVIEW_REQUIRED"}, {"unreadable", "UNVERIFIED"}, {"conflict", "NOT_MERGEABLE"}, {"wrong-repo", "UNVERIFIED"},
+	} {
+		t.Run(tc.attempt, func(t *testing.T) {
+			head, base := v.Head, v.Base
+			c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" || r.URL.Scheme+"://"+r.URL.Host != origin || r.Header.Get("Authorization") != "token "+string(token) {
+					t.Fatal("unexpected action or authority")
+				}
+				var value any
+				status := 200
+				switch r.URL.Path {
+				case api:
+					value = repositoryResponse{ID: 42, FullName: "team/service", DefaultBranch: "main", URL: origin + "/api", HTMLURL: origin + "/team/service", CloneURL: origin + "/team/service.git", ObjectFormatName: "sha1", Permissions: &permission{Pull: true}}
+				case api + "/pulls/1":
+					id := int64(42)
+					if tc.attempt == "wrong-repo" {
+						id = 99
+					}
+					value = map[string]any{"number": 1, "state": "open", "mergeable": tc.attempt != "conflict", "user": userResponse{ID: 1}, "head": hookBranch{RepoID: id, SHA: head}, "base": hookBranch{RepoID: 42, Ref: "main", SHA: base}}
+				case api + "/branches/main":
+					value = map[string]any{"name": "main", "commit": map[string]string{"id": base}}
+				case api + "/branch_protections/main":
+					no := false
+					value = protection{Branch: "main", Required: 1, DismissStale: true, Push: &no}
+				case api + "/pulls/1/reviews":
+					value = []pullReview{{User: userResponse{ID: 2}, Official: true, State: "APPROVED", Commit: v.Head, Dismissed: tc.attempt == "withdraw"}}
+					switch tc.attempt {
+					case "advance":
+						base = strings.Repeat("c", 40)
+					case "amend":
+						head = strings.Repeat("d", 40)
+					case "unreadable":
+						status = 403
+					}
+				default:
+					t.Fatalf("unexpected path %q", r.URL.Path)
+				}
+				raw, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+			})}
+			obs, err := ObserveMerge(t.Context(), c, token, source, q)
+			if item := v.Assess(obs); item.Status != tc.want || (err != nil) != (tc.want == "UNVERIFIED") {
+				t.Fatalf("got %+v, %v; expected %s", item, err, tc.want)
+			}
+		})
+	}
+}

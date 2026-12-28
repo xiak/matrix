@@ -10,10 +10,11 @@ import (
 
 func TestServiceRoleTemplateCatalogBindsAnExactLeastPrivilegePolicyVersion(t *testing.T) {
 	templates, err := BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal("release-owned service role template catalog is invalid", err)
 	}
-	template := templates[0]
+	template := templates[index]
 	ceiling, err := SystemPolicyVersion(iamv1.SystemPolicyManagedServiceInstallationReader)
 	if err != nil || iamv1.CheckServiceRoleTemplate(template, iamv1.AllAuthorizationProfiles()) != nil || template.Status != iamv1.ServiceRoleTemplateActive ||
 		template.Version != 3 ||
@@ -41,8 +42,149 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	directory, err := BuiltInServiceRoleTemplates()
 	archive, archiveErr := BuiltInServiceRoleTemplateArchive()
 	policies, profiles, policyErr := builtInServiceRolePolicyVersions()
-	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 1 || len(archive) != 3 || len(policies) != 3 {
+	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 17 || len(archive) != 84 || len(policies) != 3 {
 		t.Fatal("service role template archive is unavailable", err, archiveErr, policyErr)
+	}
+	if !slices.ContainsFunc(archive, func(item iamv1.ServiceRoleTemplate) bool {
+		return item.ID == paasDeploymentDeliveryObserverTemplateID && item.Version == 1 && item.ContentDigest == "sha256:a9d7af353185df7e0596bf8cbe370c612db82cc61e12aca1dd7b19c12b664dc6"
+	}) {
+		t.Fatal("legacy deployment read grant changed")
+	}
+	if !slices.ContainsFunc(archive, func(item iamv1.ServiceRoleTemplate) bool {
+		return item.ID == devOpsPoolObserverTemplateID && item.Version == 1 && item.ContentDigest == "sha256:2f74549b5539f6cd48c5f188b5a788a0a09fde30f75989a90a423febabcc9a69"
+	}) {
+		t.Fatal("lost the original DevOps observer consent")
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsPoolObserverTemplateID:  "sha256:2e683ed58eb2d4bd53219cd6fc62d15817168e50ad7a7eb5eee23c4aada66a26",
+		devOpsPoolHeartbeatTemplateID: "sha256:b8ae7fcbd288acdd9c048f6c2de6b79ace2a6a17131455fbaf87aed700f83611",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 4 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsPoolClaimTemplateID:     "sha256:555c68a39a5876936321df2fdf87f3e20c2e4a17876739e27307b54ce4167dc7",
+		devOpsPoolReceiptTemplateID:   "sha256:6f7953f220016e8316a1287d506c6715192eee339fd869788ba0b78a246008a8",
+		devOpsPoolHeartbeatTemplateID: "sha256:10c58dcf95ba84e768d3e544bdb97cc44c79af65857022d4bb6ea49897f150b8",
+		devOpsPoolObserverTemplateID:  "sha256:a5d2c357c63ba0c4f76253fcbcc34256df4605ee17f459c85b3006e52bd32c3a",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 5 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsPoolClaimTemplateID:     "sha256:fc6278a7d3dd35da3dd007a4e79c90dda58212196a165876590eea078fc02002",
+		devOpsPoolHeartbeatTemplateID: "sha256:a7c03cb25a24d0de0d18ee6df3ccbfd8f569694f879ace3b056241a38a5e2730",
+		devOpsPoolObserverTemplateID:  "sha256:e4cccc8552c45ccfacc9c1b2deb83fd8e016d5e2af562b438f375fa5efda548f",
+		devOpsPoolReceiptTemplateID:   "sha256:2fde6672661d83b93741d1594fce40b6e984ac8a8e1aa4032b4bc9601fb131f4",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 6 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteObserverTemplateID: "sha256:273f2e9de6cf0d9ac2b00b05e9885d96b8b01898678a01391af1b3f07bff7a17",
+		devOpsPoolClaimTemplateID:     "sha256:58045520a5b9915be4b2e3d8c55c4fb09ce19bd7e8303f76f97234ace4f34594",
+		devOpsPoolHeartbeatTemplateID: "sha256:3fd0b0f82ab2f06893de6d350e191da8992c9d91a20f9384f04cdf425b65b2fb",
+		devOpsPoolObserverTemplateID:  "sha256:a7348e4d1f255d9d9513ee6da3312240ecbed6fb349add08b39c13737ca86a83",
+		devOpsPoolReceiptTemplateID:   "sha256:c913ba12a3c61fb2a562d7d1cd48454ef1a51058c1779e24ac686baf56316c4f",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 7 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteHeartbeatTemplateID: "sha256:a5f860ab82b4a56829e5a336e92c5488c89fc3fb616b6613d5d70e6f9eb0a999",
+		devOpsRouteObserverTemplateID:  "sha256:8951a7ff9a81c1cc4ce72a1b099d0c5442ea4822011bed78547ecb91ab9542d8",
+		devOpsPoolClaimTemplateID:      "sha256:91d6563deeac6945f0d31a73b5e8de3311e7b26dcea148f81616ca2a32f8e8fc",
+		devOpsPoolHeartbeatTemplateID:  "sha256:411aef094d12c18649c46c9a8f42ff79afec6b08cdcdec3e70f7b929ce9dcfcd",
+		devOpsPoolObserverTemplateID:   "sha256:a7cbcea9b2e4a082af85507cab025c94da093e8d9c36f4835be928941093522d",
+		devOpsPoolReceiptTemplateID:    "sha256:550270fdda04fb00908a3299a392a62ddd479e02c7ced94c589dbc77b694e5a1",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 8 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteBuildClaimTemplateID:   "sha256:180d66dd9dda5098b239792dea85d13923f8e737db362cca165ab37e9ca92478",
+		devOpsRouteBuildReceiptTemplateID: "sha256:6cfd338f74c0d3d926ef0bc827aafe98aed0c9310dff130ca960a7903b8122cb",
+		devOpsRouteHeartbeatTemplateID:    "sha256:0c75d7c50546ab309df449edd768f86509e870975bc7f1c8feeb446fc2f7eeb5",
+		devOpsRouteObserverTemplateID:     "sha256:cfd4613b3c8e9c4fc382a553817a99a36144ffd63d13a7bcf2ba4d75cd48996e",
+		devOpsPoolClaimTemplateID:         "sha256:bc665081765ed009042150c93102f0f397acc021750c3554f62682adc38721da",
+		devOpsPoolHeartbeatTemplateID:     "sha256:ad99811fd0d4b3c155b7d04963812536ee34430bc7cda77632fcd4e6e5badf4e",
+		devOpsPoolObserverTemplateID:      "sha256:c59b99d1217ed70cdc7b4745bd6bb26052aeca042bd7282f52c19da0617fda6d",
+		devOpsPoolReceiptTemplateID:       "sha256:0572d16df7eca0720add7ad602d7ebc0895f37368d31cb749222a9861d2d15a6",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 9 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteBuildClaimTemplateID:       "sha256:00f6c6c18ac6d60a93927969410d4b65f0c1a16ccb26824ae4b1bab903f39313",
+		devOpsRouteBuildReceiptTemplateID:     "sha256:085abc030f6c5c9f98fde678c25649668e1993c8ff99cda09e0d4a812beddb99",
+		devOpsRouteHeartbeatTemplateID:        "sha256:6f7fb1e4c5382b081217a3aeddf354664b27c3b0c7f9101e4b1d19f8d027d0fb",
+		devOpsRouteObserverTemplateID:         "sha256:467c9e00ee33939b28c30093e336d2fdaa3207d8d13d092aa852c798c9ba1a75",
+		devOpsRoutePublicationReadTemplateID:  "sha256:a17965e03681ee10eea8a04534bdd77ffb94553f0c22eab6e74e4fc696a9ff83",
+		devOpsRoutePublicationWriteTemplateID: "sha256:587e3cd28c64a978bb52065fc715a9c731c01e3a47e5feff2313836133754f5f",
+		devOpsPoolClaimTemplateID:             "sha256:594dfcc86294aa33ed36081f42bb86da3c11bf3be33081fe4280c7ef602c6e93",
+		devOpsPoolHeartbeatTemplateID:         "sha256:ee46c3e33e09bf4bdee33df8c781c3243aa779fc4411c2cdc45c7f161b76182a",
+		devOpsPoolObserverTemplateID:          "sha256:c9d9063dbd05418a4a6e3a734561a2dc5c103282d778d479dc03fe6732c42327",
+		devOpsPoolReceiptTemplateID:           "sha256:0caee1d080d13430e3b6ce505b5efbfdf1ff022d72701b32e0f742b6fd1f5522",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 10 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteBuildClaimTemplateID:       "sha256:6ccaf1877cc18ce392f852099d45c5551df43db5633c10cec568e029cfeb0fcd",
+		devOpsRouteBuildReceiptTemplateID:     "sha256:39ee47052761e632452dc97096cad545f7d1a205a999017ce486ae059dd1caaf",
+		devOpsRouteHeartbeatTemplateID:        "sha256:322d90551eeeba323ee7920c309722eea687f6728cec77ac3b821ac2aa67b9dc",
+		devOpsRouteHostingObserverTemplateID:  "sha256:347248213305d9eb03dd759ed5d02224d6671ac298e328edcc743ad51ee84da1",
+		devOpsRouteObserverTemplateID:         "sha256:582565f047d507e26cbe3d6fc851f6516768046d838b06701ed0f71a2fdd50fa",
+		devOpsRoutePublicationReadTemplateID:  "sha256:afd938c9257eda88fc7775c94755c781eb87501c361b61dcfa02e335ee1e0711",
+		devOpsRoutePublicationWriteTemplateID: "sha256:a28f926bf66130ec1cc092c43311994b1ff2e27716aec9581618c3bb8d64daa1",
+		devOpsPoolClaimTemplateID:             "sha256:5e55db71fedb5d3d0731b6271b450d817d2f969a0a827a201c4c7f31fafe4bd0",
+		devOpsPoolHeartbeatTemplateID:         "sha256:f45f657cadcd167beafa439650e3f8ae3b78b7495b4eb88d5f032510d91f252a",
+		devOpsPoolObserverTemplateID:          "sha256:3b47391f975415dc73908d16785c6bf2a57a5ac3bfb11a597af6883dccd72d43",
+		devOpsPoolReceiptTemplateID:           "sha256:bb666ccf76e34c0c0ffea2c8f67af314e059b0a83f7e4337071a583a79c86be4",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 11 consent changed or offered to new callers for %s", id)
+		}
+	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteBuildClaimTemplateID:       "sha256:6890b0f2ff9c7d85e59d9605a6abe4768847af2e97e570cc9fafa0fb3b75ec14",
+		devOpsRouteBuildReceiptTemplateID:     "sha256:2f0d8e22be5f44ae294b58945defc05cdfc0a0af34cf34a0b20ec0d37104556e",
+		devOpsRouteHeartbeatTemplateID:        "sha256:114d9dcc28e48e2df102224ebb23c96a0bbdc476596f23efe951c8ca5b3c717b",
+		devOpsRouteHostingObserverTemplateID:  "sha256:6db392789be25430361713f5e85b2d506ab86ba55770a532e579d055abf27c86",
+		devOpsRouteHostingReleaseTemplateID:   "sha256:a857291e4dd1ab2f6c4f120746b09913e9b42f2f9be1e1cccaf0b6f1883031cb",
+		devOpsRouteHostingRollbackTemplateID:  "sha256:43ccceeeb11a76d641c34e2dcf6983072c768799125b2a227957f5bfd6a5bb27",
+		devOpsRouteObserverTemplateID:         "sha256:72ceb0810b1f03d92b6b3345b4b016b35c729ace1f9f186ce29726dbccf66f17",
+		devOpsRoutePublicationReadTemplateID:  "sha256:37cb1a94b1c2d24459dd23433b70a14889a20d9af1cf09c0c65fb74b22bb5d23",
+		devOpsRoutePublicationWriteTemplateID: "sha256:56bcc22cb69748685b0aa89c6dd3d7e3c2e1b7c9de504fad117d38c451f0f7b7",
+		devOpsPoolClaimTemplateID:             "sha256:4d54a7d0ec711b83f4e9e64efd247a59cbd23f7d6a85ba664a0d84e1fb580dd1",
+		devOpsPoolHeartbeatTemplateID:         "sha256:37aea6dbb1f80c094c4938c9095f87d8eb0494f4f375af833a63e3b4d2bd0096",
+		devOpsPoolObserverTemplateID:          "sha256:3527553a19d0c17a66b6f4f87595a6bf1cb098bb7ffe6e06d20dc42df86e599d",
+		devOpsPoolReceiptTemplateID:           "sha256:2a1a23932a98d469c56383b4ce386a4e45664951d8338bcd7fd12b395ca5fa44",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 12 consent changed or offered to new callers for %s", id)
+		}
+	}
+	archive = slices.DeleteFunc(archive, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
+	directory = slices.DeleteFunc(directory, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
+	if len(archive) != 3 || len(directory) != 1 {
+		t.Fatal("lost managed service archive")
 	}
 	if !reflect.DeepEqual(archive[2], directory[0]) {
 		t.Fatal("directory did not select the current immutable template")
@@ -68,14 +210,67 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	}
 }
 
+func TestDeliveryServiceRolesAreSinglePurpose(t *testing.T) {
+	templates, err := BuiltInServiceRoleTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		id                   iamv1.ServiceRoleTemplateID
+		version              uint64
+		resource             iamv1.ResourceKind
+		action, bind, unbind iamv1.Action
+	}{
+		{paasDeploymentDeliveryReleaseTemplateID, 1, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseBind, iamv1.ActionPaaSDeliveryReleaseUnbind},
+		{paasDeploymentDeliveryRollbackTemplateID, 1, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryRollback, iamv1.ActionPaaSDeliveryRollbackBind, iamv1.ActionPaaSDeliveryRollbackUnbind},
+		{paasDeploymentDeliveryObserverTemplateID, 2, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryObserve, iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind},
+		{devOpsRouteBuildClaimTemplateID, 5, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
+		{devOpsRouteBuildReceiptTemplateID, 5, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
+		{devOpsRoutePublicationReadTemplateID, 4, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
+		{devOpsRoutePublicationWriteTemplateID, 4, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationWrite, iamv1.ActionDevOpsRoutePublicationWriteBind, iamv1.ActionDevOpsRoutePublicationWriteUnbind},
+		{devOpsRouteHostingObserverTemplateID, 3, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingObserve, iamv1.ActionDevOpsRouteHostingObserveBind, iamv1.ActionDevOpsRouteHostingObserveUnbind},
+		{devOpsRouteHostingRollbackTemplateID, 2, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingRollback, iamv1.ActionDevOpsRouteHostingRollbackBind, iamv1.ActionDevOpsRouteHostingRollbackUnbind},
+		{devOpsRouteHostingReleaseTemplateID, 2, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingRelease, iamv1.ActionDevOpsRouteHostingReleaseBind, iamv1.ActionDevOpsRouteHostingReleaseUnbind},
+		{devOpsRouteHeartbeatTemplateID, 6, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHeartbeat, iamv1.ActionDevOpsRouteHeartbeatBind, iamv1.ActionDevOpsRouteHeartbeatUnbind},
+		{devOpsRouteObserverTemplateID, 7, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteDiscover, iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind},
+		{devOpsPoolObserverTemplateID, 11, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
+		{devOpsPoolHeartbeatTemplateID, 10, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
+		{devOpsPoolClaimTemplateID, 9, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind},
+		{devOpsPoolReceiptTemplateID, 9, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind},
+	} {
+		index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == want.id })
+		if index < 0 {
+			t.Fatal("missing pool consent", want.id)
+		}
+		template := templates[index]
+		ceiling, err := SystemPolicyVersion(template.Spec.PolicyVersion.PolicyID)
+		product, purpose := iamv1.ProductDevOps, iamv1.ServiceDevOps
+		if want.resource == iamv1.ResourceDeployment {
+			product, purpose = iamv1.ProductPaaS, iamv1.ServicePaaS
+		}
+		actions := []iamv1.Action{want.action}
+		if want.id == paasDeploymentDeliveryReleaseTemplateID {
+			actions = append(actions, iamv1.ActionPaaSDeliveryReleaseRevision)
+		}
+		if err != nil || template.Version != want.version || template.Spec.Product != product || template.Spec.ServicePurpose != purpose ||
+			template.Spec.MaxSessionDurationSeconds != 60 || template.Spec.PolicyVersion.VersionID != ceiling.ID ||
+			template.Spec.PolicyVersion.ContentDigest != ceiling.ContentDigest || len(ceiling.Document.Statements) != 1 ||
+			!slices.Equal(ceiling.Document.Statements[0].Actions, actions) ||
+			!slices.Equal(template.Spec.Workloads, []iamv1.ServiceRoleWorkloadSpec{{ResourceKind: want.resource, BindAction: want.bind, UnbindAction: want.unbind}}) {
+			t.Fatal("expanded delivery delegation", want.id, err)
+		}
+	}
+}
+
 func TestServiceRoleTemplateCatalogReturnsIsolatedCopies(t *testing.T) {
 	first, err := BuiltInServiceRoleTemplates()
 	if err != nil {
 		t.Fatal(err)
 	}
+	original := first[0].Spec.Workloads[0].ResourceKind
 	first[0].Spec.Workloads[0].ResourceKind = iamv1.ResourceApplication
 	second, err := BuiltInServiceRoleTemplates()
-	if err != nil || second[0].Spec.Workloads[0].ResourceKind != iamv1.ResourceServiceInstallation {
+	if err != nil || second[0].Spec.Workloads[0].ResourceKind != original {
 		t.Fatal("caller mutation changed the release-owned service role template")
 	}
 }

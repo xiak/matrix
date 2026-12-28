@@ -1,68 +1,139 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { useTranslations } from "next-intl";
-import { Plus } from "lucide-react";
-import { Alert, HelpDisclosure, FormField, Button, Input, PasswordInput, Select, Table, Typography } from "@ui/xiak";
+import { Landmark, LockKeyhole, Plus, UserRound } from "lucide-react";
+import { Alert, HelpDisclosure, FormField, Button, Input, Select, Table, Typography, UserReference, Wizard } from "@ui/xiak";
 import { useAccountAccess } from "../application/AccountAccessProvider";
-import { withinNewPasswordProductBounds } from "../domain/passwordEntry";
+import { checkNewPassword } from "../domain/passwordEntry";
+import { usePasswordRequirements } from "../application/usePasswordRequirements";
+import { NewPasswordField } from "./NewPasswordField";
 import { useAccessDraft } from "./useAccessDraft";
 import { RelationshipLink, WorkspaceDetail, WorkspaceRelationshipDirectory, WorkspaceTime } from "./AccessWorkspaceUi";
-import type { CapabilityRestriction } from "../domain/accounts";
+import type { CapabilityRestriction, CreateAccountLifecycleCommand } from "../domain/accounts";
 import type { AccountUserScene } from "../scenes/accountAccessScene";
 import styles from "./AccountAccessRenderer.module.css";
 
-const loginPattern = "[a-z][a-z0-9._\\-]{2,63}";
-
-function PasswordField({ value, onChange, autoFocus = false }: { value: string; onChange(value: string): void; autoFocus?: boolean }) {
+export function CreateTenantWorkspace({ disabled, pending, busy, feedback, onCreate, onClose, onCreated }: {
+  disabled: boolean;
+  pending?: boolean;
+  busy: boolean;
+  feedback?: ReactNode;
+  onCreate(input: Omit<CreateAccountLifecycleCommand, "requestId">): Promise<boolean>;
+  onClose(): void;
+  onCreated(): void | Promise<void>;
+}) {
   const t = useTranslations("AccountAccess");
-  const auth = useTranslations("Auth");
-  const id = useId();
-  return <FormField id={id} label={t("initialPassword")} hint={t("passwordHint")}>
-    <PasswordInput autoFocus={autoFocus} aria-describedby={`${id}-hint`} id={id} autoComplete="new-password" onChange={(event) => onChange(event.target.value)} required value={value} showLabel={auth("showPassword")} hideLabel={auth("hidePassword")} capsLockLabel={auth("capsLock")} />
-  </FormField>;
-}
-
-export function CreateTenantWorkspace({ onClose }: { onClose(): void }) {
-  const access = useAccountAccess();
-  const t = useTranslations("AccountAccess");
+  const provision = useTranslations("Enterprise");
   const formId = useId();
   const form = useRef<HTMLFormElement>(null);
-  const [password, setPassword] = useState("");
+  const policy = usePasswordRequirements("account-creation");
+  const [accountId, setAccountId] = useState("");
+  const [accountName, setAccountName] = useState("");
   const [loginName, setLoginName] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [attempted, setAttempted] = useState(false);
+  const [review, setReview] = useState(false);
+  const [created, setCreated] = useState(false);
+  const frozen = created || pending || disabled;
+  const requestLeave = useAccessDraft({
+    dirty: !created && !pending && Boolean(accountId || accountName || displayName || loginName || password),
+    busy, form, title: t("discardTenantTitle"), description: t("discardTenantHint")
+  });
+  function cancel() { requestLeave(onClose); }
+  // The navigation guard must see the acknowledged, clean draft before leaving.
+  const finishCreation = useEffectEvent(onCreated);
+  useEffect(() => { if (created && !busy) void finishCreation(); }, [created, busy]);
+  const hasFeedback = !!feedback;
   useEffect(() => {
-    if (!access.error || access.busy) return;
+    if (!hasFeedback || busy || review) return;
     const alert = form.current?.querySelector<HTMLElement>('[role="alert"]');
     alert?.focus({ preventScroll: true });
     alert?.scrollIntoView?.({ block: "nearest" });
-  }, [access.busy, access.error]);
+  }, [busy, hasFeedback, review]);
+
+  const fields = [
+    { id: "tenant", label: t("accountName"), value: accountName, set: setAccountName, placeholder: provision("tenantSample") },
+    { id: "id", label: t("accountId"), value: accountId, set: setAccountId, placeholder: t("accountIdPlaceholder"),
+      hint: provision("tenantIdHint"), pattern: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, rule: provision("idRule") },
+    { id: "name", label: provision("rootName"), value: displayName, set: setDisplayName, placeholder: provision("personSample") },
+    { id: "login", label: t("primaryLogin"), value: loginName, set: setLoginName, placeholder: t("primaryPlaceholder"),
+      hint: t("primaryLoginHint"), maxLength: 64, pattern: /^[a-z][a-z0-9._-]{2,63}$/, rule: t("loginHint") }
+  ].map(field => ({
+    ...field, id: formId + "-" + field.id,
+    error: !field.value.trim() ? provision("requiredField", { name: field.label }) :
+      field.pattern && !field.pattern.test(field.value) ? field.rule : undefined
+  }));
+  const validPassword = checkNewPassword(password, policy.rules).valid;
+  function edit() {
+    if (busy || frozen) return;
+    setReview(false);
+    setAttempted(false);
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (access.busy || access.loading || !withinNewPasswordProductBounds(password)) return;
-    const fields = new FormData(event.currentTarget);
+    if (busy || frozen) return;
+    const invalid = fields.find(field => field.error);
+    if (invalid || !validPassword) {
+      setAttempted(true);
+      setReview(false);
+      document.getElementById(invalid?.id ?? formId + "-password")?.focus();
+      return;
+    }
+    if (!review) { setReview(true); return; }
     const initialPassword = password;
     setPassword("");
-    if (await access.execute({
-      kind: "create-account", id: String(fields.get("accountId") ?? "").trim(),
-      displayName: String(fields.get("accountName") ?? "").trim(),
+    const applied = await onCreate({
+      id: accountId.trim(), displayName: accountName.trim(),
       rootLoginName: loginName.trim(), rootDisplayName: displayName.trim(), initialPassword
-    })) onClose();
+    });
+    if (applied) setCreated(true);
+    else { setReview(false); setAttempted(false); }
   }
-  return <WorkspaceDetail title={t("createTenantTitle")} onBack={onClose}>
-    <form aria-busy={access.busy || undefined} aria-label={t("createTenantTitle")} className={styles.form} id={formId} onSubmit={submit} ref={form}>
-      <FormField id={formId + "-id"} label={t("accountId")} hint={t("accountIdHint")}><Input aria-describedby={formId + "-id-hint"} id={formId + "-id"} autoComplete="off" maxLength={128} name="accountId" pattern={"[A-Za-z0-9][A-Za-z0-9._:\\-]{0,127}"} placeholder={t("accountIdPlaceholder")} required /></FormField>
-      <FormField id={formId + "-tenant"} label={t("accountName")}><Input id={formId + "-tenant"} maxLength={128} name="accountName" required /></FormField>
-      <FormField id={formId + "-login"} label={t("primaryLogin")} hint={t("loginHint") + " " + t("primaryLoginHint")}><Input aria-describedby={formId + "-login-hint"} id={formId + "-login"} autoComplete="off" maxLength={64} minLength={3} name="loginName" pattern={loginPattern} placeholder={t("primaryPlaceholder")} required value={loginName} onChange={(event) => setLoginName(event.target.value)} /></FormField>
-      <FormField id={formId + "-name"} label={t("displayName")}><Input id={formId + "-name"} maxLength={128} name="displayName" required value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></FormField>
-      <PasswordField onChange={setPassword} value={password} />
-      <HelpDisclosure label={t("tenantHelp")}>{t("tenantNotice")}</HelpDisclosure>
-      {access.error ? <Alert status="danger" tabIndex={-1}>{t(`errors.${access.error}`)}</Alert> : null}
-      <div className={styles.actions}>
-        <Button disabled={access.busy || access.loading || !withinNewPasswordProductBounds(password)} type="submit">{t(access.busy ? "creating" : "confirmTenant")}</Button>
-        <Button disabled={access.busy} onClick={onClose} type="button" variant="secondary">{t("cancel")}</Button>
-      </div>
-    </form>
+
+  const aside = review
+    ? <Wizard.Preview title={provision("firstSignIn")}><p>{provision("signInOwner")}</p></Wizard.Preview>
+    : <Wizard.Preview title={provision("preview")} items={[
+      { id: "tenant", icon: <Landmark aria-hidden="true" />, active: true,
+        name: accountName.trim() || t("accountName"), detail: accountId.trim() || provision("pendingName") },
+      { id: "owner", icon: <UserRound aria-hidden="true" />, active: true,
+        name: displayName.trim() || t("tenantOwner"), detail: loginName.trim() || provision("ownerHint") }
+    ]} />;
+  const title = t("openTenant");
+  return <WorkspaceDetail title={title} onBack={cancel} variant="plain">
+    <Wizard label={title} formRef={form} currentStep={review ? 1 : 0} onStepChange={frozen ? undefined : edit}
+      steps={[{ id: "tenant", label: t("tenantInformation") }, { id: "review", label: provision("review") }]}
+      title={provision(review ? "review" : "extraTitle")} description={t(review ? "tenantReviewHint" : "tenantNotice")}
+      busy={busy} onSubmit={submit} aside={aside}
+      hint={<><LockKeyhole aria-hidden="true" />{provision("secretHint")}</>}
+      actions={<>
+        <Button disabled={busy} onClick={cancel} type="button" variant="ghost">{t("cancel")}</Button>
+        {review && <Button disabled={busy || frozen} onClick={edit} variant="secondary">{provision("previous")}</Button>}
+        <Button loading={busy} disabled={busy || frozen} type="submit">
+          {review ? t(busy ? "creating" : "confirmTenant") : provision("next")}
+        </Button>
+      </>}>
+      {review ? <Wizard.Review>
+        <div><dt>{t("accountName")}</dt><dd>{accountName.trim()}</dd></div>
+        <div><dt>{t("accountId")}</dt><dd><code>{accountId.trim()}</code></dd></div>
+        <div><dt>{t("tenantOwner")}</dt><dd>{displayName.trim()} · <code>{loginName.trim()}</code></dd></div>
+      </Wizard.Review> : <div className={styles.stack}>
+        {feedback}
+        <FormField.Group>
+          {fields.map(({ id, label, hint, placeholder, maxLength, value, set, error }) => {
+            const issue = attempted ? error : undefined;
+            return <FormField key={id} id={id} label={label} hint={hint ?? "\u00a0"} error={issue} replaceHintOnError>
+              <Input id={id} placeholder={placeholder} disabled={frozen || busy} autoComplete="off" spellCheck={false}
+                required maxLength={maxLength ?? 128} value={value} onChange={event => set(event.target.value)}
+                aria-invalid={!!issue} aria-describedby={id + (issue ? "-error" : "-hint")} />
+            </FormField>;
+          })}
+          <NewPasswordField id={formId + "-password"} label={provision("rootPassword")} policy={policy}
+            disabled={frozen || busy} value={password} onChange={setPassword} placeholder={provision("passwordSample")} attempted={attempted} />
+        </FormField.Group>
+      </div>}
+    </Wizard>
   </WorkspaceDetail>;
 }
 
@@ -122,7 +193,7 @@ export function UserDirectPolicies({ user }: { user: AccountUserScene }) {
     {user.attachments.length > 0 ? <>
       <WorkspaceRelationshipDirectory title={t("directPolicyAttachments")} searchLabel={workspace("searchUserPolicies")}
         items={user.attachments.map((attachment) => ({ ...attachment, name: attachment.label }))}
-        columns={[t("attachmentPolicy"), policy("scope"), t("actions")]}
+        compact={["main", "summary", "action"]} columns={[t("attachmentPolicy"), policy("scope"), t("actions")]}
         status={(shown, loaded) => relationship("completeResults", { shown, total: loaded })} footerNote={relationship("completeScope")}
         emptyTitle={t("noDirectPolicyAttachments")} keywords={(attachment) => attachment.policyId}
         row={(attachment, blocked) => <>
@@ -141,7 +212,7 @@ export function UserDirectPolicies({ user }: { user: AccountUserScene }) {
     {reviewingPolicy && relationIntent ? <section aria-label={t(relationIntent.kind === "attach" ? "attachmentReviewTitle" : "revocationReviewTitle")} className={styles.policyAttachmentReview}>
       <h3 ref={reviewHeading} tabIndex={-1} className={styles.stepTitle}>{t(relationIntent.kind === "attach" ? "attachmentReviewTitle" : "revocationReviewTitle")}</h3>
       <dl className={styles.facts}>
-        <div><dt>{t("attachmentTarget")}</dt><dd>{relationIntent.userQualifiedName}<small>{relationIntent.userId}</small></dd></div>
+        <div><dt>{t("attachmentTarget")}</dt><dd><UserReference label={t("attachmentTarget")} userId={relationIntent.userId} username={relationIntent.userQualifiedName} /></dd></div>
         <div><dt>{t("attachmentPolicy")}</dt><dd>{relationIntent.policyDisplayName}<small>{relationIntent.policyId}</small></dd></div>
         <div><dt>{t("attachmentScope")}</dt><dd>{t(relationIntent.policyScope === "INSTALLATION" ? "installationScope" : "tenantScope")}</dd></div>
         {relationIntent.kind === "attach" ? <div><dt>{t("attachmentVersion")}</dt><dd>{relationIntent.defaultVersionId} · {t("attachmentRevision", { revision: relationIntent.policyResourceVersion })}</dd></div>
@@ -215,6 +286,8 @@ export function UserSignInSecurity({ user, onDelete, onStatus, statusDisabled, s
   const [password, setPassword] = useState("");
   const [confirmStatus, setConfirmStatus] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
+  const passwordId = useId();
+  const policy = usePasswordRequirements(resettingPassword ? "user-reset" : null, user.id);
   const [reviewingReset, setReviewingReset] = useState(false);
   const resetReviewHeading = useRef<HTMLHeadingElement>(null);
   const passwordRow = useRef<HTMLElement>(null);
@@ -245,10 +318,10 @@ export function UserSignInSecurity({ user, onDelete, onStatus, statusDisabled, s
           onClick={() => { setResettingPassword(true); setReviewingReset(false); setConfirmStatus(false); }} size="small" variant="secondary">{t("resetPassword")}</Button>
       </div>
       {resetReason ? <p className={styles.note}>{resetReason}</p> : user.state === "passwordChangeRequired" ? <p className={styles.note}>{t("initialPasswordNextSignIn")}</p> : null}
-      {resettingPassword && !reviewingReset ? <form className={styles.form} onSubmit={(event) => { event.preventDefault(); if (withinNewPasswordProductBounds(password) && !disabled) setReviewingReset(true); }}>
-        <PasswordField autoFocus onChange={setPassword} value={password} />
+      {resettingPassword && !reviewingReset ? <form className={styles.form} onSubmit={(event) => { event.preventDefault(); if (checkNewPassword(password, policy.rules).valid && !disabled) setReviewingReset(true); }}>
+        <NewPasswordField id={passwordId} policy={policy} label={t("initialPassword")} autoFocus onChange={setPassword} value={password} />
         <p className={styles.note}>{t("resetHint")}</p>
-        <div className={styles.actions}><Button disabled={disabled || !withinNewPasswordProductBounds(password)} type="submit">{t("reviewReset")}</Button><Button disabled={disabled} onClick={closeReset} variant="ghost">{t("cancel")}</Button></div>
+        <div className={styles.actions}><Button disabled={disabled || !checkNewPassword(password, policy.rules).valid} type="submit">{t("reviewReset")}</Button><Button disabled={disabled} onClick={closeReset} variant="ghost">{t("cancel")}</Button></div>
       </form> : null}
       {resettingPassword && reviewingReset ? <section aria-label={t("resetReviewTitle")} className={styles.policyAttachmentReview}>
         <h3 ref={resetReviewHeading} tabIndex={-1} className={styles.stepTitle}>{t("resetReviewTitle")}</h3>

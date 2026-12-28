@@ -1,9 +1,11 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -223,6 +225,7 @@ func TestReleaseApprovalAndRecovery(t *testing.T) {
 	if err != nil || len(r.Steps) != 2 || len(r.Regression) != 50 || r.Steps[0].Unit != "service-00" || r.Steps[1].Batch != 2 {
 		t.Fatal(r, err)
 	}
+	t.Run("bounded release impact", func(t *testing.T) { checkImpact(t, d, r) })
 	slices.Reverse(p.Changes)
 	if same, err := d.Preview(p); err != nil || same.Digest != r.Digest {
 		t.Fatal("unstable approval")
@@ -260,5 +263,107 @@ func TestReleaseApprovalAndRecovery(t *testing.T) {
 	restored, err := r.FinalDesign(d)
 	if err != nil || restored.Revision != d.Revision+1 || restored.Node("service-00").Hosting.Generation != 79 || restored.Node("service-02").Hosting.Generation != 77 || d.Node("service-00").Hosting.Generation != 77 || restored.Node("service-00").Artifact != d.Node("service-00").Artifact {
 		t.Fatal("recovery drift")
+	}
+}
+
+func checkImpact(t *testing.T, d Design, r Rollout) {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var bindings []Binding
+	resources := map[string]Instance{}
+	for _, l := range d.Links {
+		n := d.Node(l.From)
+		if l.Kind != "BINDS" || n.Source == "CUSTOMER" {
+			continue
+		}
+		resource, version := n.Resource, n.ExpectedVersion
+		if n.Source == "NEW" {
+			resource, version = "live-"+n.Key, 1
+		}
+		b := Binding{Acquire: Acquire{Target: Target{Project: d.Project, System: d.System, Environment: d.Environment, Revision: d.Revision, Unit: l.To, Input: l.Input},
+			Resource: resource, Version: version}, ID: "binding-" + l.To + "-" + l.Input, Node: l.From, State: "ACTIVE", VersionNumber: 1,
+			User: "secret-user", Sealed: "secret-material", Namespace: "secret-namespace"}
+		bindings = append(bindings, b)
+		resources[resource] = Instance{ID: resource, Version: version, Ready: true, Offering: n.Offering, Region: d.Region, Engine: n.Version}
+	}
+	scope, err := d.ImpactScope("tenant-a", r, bindings)
+	if err != nil || !slices.Equal(scope.Deploy, []string{"service-00", "service-02"}) || len(scope.Regression) != 48 ||
+		len(scope.Targets) != 3 || slices.Contains(scope.Regression, "service-00") ||
+		!slices.Equal(scope.Observe, []string{"cache", "db", "events", "pay"}) || len(scope.Bindings) != 5 ||
+		len(scope.Unknown) != 48 || !slices.Contains(scope.Unknown, "pay") {
+		t.Fatal("unexpected impact", scope, err)
+	}
+	targets := slices.Clone(scope.Targets)
+	for i := range targets {
+		v := &targets[i]
+		v.ResourceVersion = 7
+		v.Phase, v.Health, v.ObservedAt, v.Digest = "READY", "HEALTHY", at, Digest(v.Unit)
+	}
+	targets[1].Health = "UNKNOWN"
+	first, err := d.VerifyImpact(scope, targets, resources, at)
+	if err != nil || len(first.Unknown) != 49 || !slices.Contains(first.Unknown, "service-01") || first.Digest == scope.PreviewDigest {
+		t.Fatal("missing evidence", err)
+	}
+	raw, err := json.Marshal(first)
+	if err != nil || strings.Contains(string(raw), "secret-") || strings.Contains(string(raw), "binding-service") {
+		t.Fatal("private binding data in assessment")
+	}
+	slices.Reverse(bindings)
+	check := func(wantSame bool) {
+		t.Helper()
+		current, err := d.ImpactScope("tenant-a", r, bindings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := d.VerifyImpact(current, targets, resources, at.Add(time.Minute))
+		if err != nil || (first.Digest == v.Digest) != wantSame {
+			t.Fatal("unexpected decision digest", err)
+		}
+	}
+	targets[0].ObservedAt = at.Add(time.Second)
+	check(true)
+	targets[0].ResourceVersion++
+	check(false)
+	targets[0].ResourceVersion--
+	bindings[0].ID = "new-binding"
+	check(false)
+	bindings[0].VersionNumber++
+	check(false)
+	targets[0].Generation++
+	if _, err := d.VerifyImpact(scope, targets, resources, at); err != Replan {
+		t.Fatal("generation drift", err)
+	}
+	targets[0].Generation--
+	delete(resources, bindings[0].Resource)
+	if _, err := d.VerifyImpact(scope, targets, resources, at); err != Replan {
+		t.Fatal("missing live resource", err)
+	}
+	for _, change := range []func(*Binding){
+		func(b *Binding) { b.Environment = "other" },
+		func(b *Binding) { b.Node = "other" },
+		func(b *Binding) { b.Revision++ },
+		func(b *Binding) { b.State = "RELEASED" },
+	} {
+		changed := slices.Clone(bindings)
+		change(&changed[0])
+		if _, err := d.ImpactScope("tenant-a", r, changed); err != Replan {
+			t.Fatal("invalid binding accepted", err)
+		}
+	}
+}
+
+func TestImpactDoesNotFollowAnObservedDependencyIntoAnotherConsumer(t *testing.T) {
+	d := sample(4)
+	// Two unrelated pairs share a dependency. Remove the inter-pair edges.
+	d.Links = slices.DeleteFunc(d.Links, func(l Link) bool { return l.Kind == "RELEASE" || l.Kind == "REQUIRES" || l.Kind == "BINDS" })
+	d.Links = append(d.Links, Link{Kind: "REQUIRES", From: "pay", To: "service-00", Version: "v1"}, Link{Kind: "REQUIRES", From: "pay", To: "service-02", Version: "v1"})
+	d.Nodes[4].Hosting = &Hosting{Application: "orders", Deployment: "blue", Revision: "old", Generation: 1}
+	r, err := d.Preview(Proposal{Project: d.Project, System: d.System, Environment: d.Environment, Revision: d.Revision, Changes: []Change{{Unit: "service-00", Revision: "new", Version: "r1", Artifact: Digest("new")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.ImpactScope("tenant", r, nil)
+	if err != nil || !slices.Equal(out.Deploy, []string{"service-00"}) || !slices.Equal(out.Regression, []string{"service-01"}) ||
+		!slices.Equal(out.Observe, []string{"pay"}) {
+		t.Fatal(out, err)
 	}
 }

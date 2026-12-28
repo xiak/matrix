@@ -1506,6 +1506,117 @@ func ValidateApplicationRevision(value ApplicationRevision) error {
 	return errors.Join(problems...)
 }
 
+func (c DeliveryObserverCommand) Valid() bool {
+	if c.Action == "BIND" {
+		expires, err := time.Parse(time.RFC3339, c.ExpiresAt)
+		return c.BindingID == "" && c.Generation > 0 && c.ResourceVersion > 0 && c.Generation <= 1<<53-1 && c.ResourceVersion <= 1<<53-1 &&
+			ValidateID("projectId", c.ProjectID) == nil && err == nil && expires.UTC().Format(time.RFC3339) == c.ExpiresAt &&
+			c.Template != nil && c.Template.ID == "paas.deployment-delivery-observer" && c.Template.Version == 2 && ValidateDigest("contentDigest", c.Template.ContentDigest) == nil
+	}
+	if c.Template != nil || c.Generation != 0 || c.ResourceVersion != 0 || c.ExpiresAt != "" || len(c.BindingID) != 68 || !strings.HasPrefix(c.BindingID, "wrb-") || ValidateDigest("bindingId", "sha256:"+c.BindingID[4:]) != nil {
+		return false
+	}
+	return c.Action == "CHECK" && ValidateID("projectId", c.ProjectID) == nil || c.Action == "REVOKE" && c.ProjectID == ""
+}
+
+const (
+	DeliveryRelease  = "RELEASE"
+	DeliveryRollback = "ROLLBACK"
+)
+
+var releaseIdentity = regexp.MustCompile(`^artifact-[0-9a-f]{64}$`)
+var releaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var deliveryRepository = regexp.MustCompile(`^team/[a-z0-9]+([._-][a-z0-9]+)*$`)
+
+func ValidDeliveryRepository(repository string) bool {
+	return len(repository) <= 128 && deliveryRepository.MatchString(repository)
+}
+
+func (r ReleaseArtifactRequest) Valid() bool {
+	return r.ExpectedGeneration != 0 && ValidateID("application", string(r.ApplicationID)) == nil && ValidateID("component", r.Component) == nil &&
+		releaseIdentity.MatchString(string(r.ArtifactID)) && releaseCommit.MatchString(r.MergeCommit) && ValidDeliveryRepository(r.Repository) &&
+		ValidateDigest("registry", r.RegistryPin) == nil && ValidateDigest("manifest", r.ManifestDigest) == nil
+}
+
+func (s DeliveryPermitScope) Valid(purpose string) bool {
+	expires, err := time.Parse(time.RFC3339, s.ExpiresAt)
+	if err != nil || expires.UTC().Format(time.RFC3339) != s.ExpiresAt || s.Generation == 0 || s.Generation >= 1<<53-1 || s.ResourceVersion == 0 || s.ResourceVersion >= 1<<53-1 ||
+		ValidateID("projectId", s.ProjectID) != nil || ValidateID("pipelineId", s.PipelineID) != nil || ValidateID("applicationId", string(s.ApplicationID)) != nil || ValidateID("revisionId", string(s.RevisionID)) != nil || ValidateID("component", s.Component) != nil || !ValidDeliveryRepository(s.Repository) || ValidateDigest("registryPin", s.RegistryPin) != nil {
+		return false
+	}
+	switch purpose {
+	case DeliveryRelease:
+		return s.SourceGeneration == 0 && s.SourceRevisionID == ""
+	case DeliveryRollback:
+		return s.SourceGeneration > 0 && s.SourceGeneration+1 == s.Generation && s.SourceRevisionID != s.RevisionID && ValidateID("sourceRevisionId", string(s.SourceRevisionID)) == nil
+	}
+	return false
+}
+
+func (c DeliveryPermitCommand) Valid() bool {
+	if c.Action == "REVOKE" {
+		return c.Template == nil && c.Scope == nil && (DeliveryObserverCommand{Action: "REVOKE", BindingID: c.BindingID}).Valid()
+	}
+	if c.Action != "BIND" || c.BindingID != "" || c.Template == nil || c.Scope == nil || c.Template.Version != 1 || ValidateDigest("contentDigest", c.Template.ContentDigest) != nil {
+		return false
+	}
+	return c.Template.ID == "paas.deployment-delivery-release" && c.Scope.Valid(DeliveryRelease) || c.Template.ID == "paas.deployment-delivery-rollback" && c.Scope.Valid(DeliveryRollback)
+}
+
+func (q DeliveryProbe) Valid(now time.Time) bool {
+	return !now.IsZero() && q.Until.Location() == time.UTC && now.Before(q.Until) && !q.Until.After(now.Add(5*time.Second)) &&
+		ValidateID("installationId", q.InstallationID) == nil && ValidateID("tenantId", string(q.TenantID)) == nil &&
+		ValidateID("deploymentId", string(q.DeploymentID)) == nil &&
+		(DeliveryObserverCommand{Action: "CHECK", BindingID: q.BindingID, ProjectID: q.ProjectID}).Valid() &&
+		strings.HasPrefix(q.Correlation, "slot-") && ValidateDigest("correlation", "sha256:"+q.Correlation[5:]) == nil
+}
+
+func (q DeliveryProbe) Digest() string {
+	raw, _ := json.Marshal(q)
+	sum := sha256.Sum256(append([]byte("matrix.paas.delivery-probe.v1\n"), raw...))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// A point-in-time observation confers neither readiness nor deployment rights.
+func (q DeliveryProbe) Accepts(v DeliveryProof, now time.Time) bool {
+	o := v.Observation
+	return q.Valid(now) && v.RequestDigest == q.Digest() && v.ExpiresAt.Location() == time.UTC &&
+		now.Before(v.ExpiresAt) && !v.ExpiresAt.After(now.Add(24*time.Hour)) &&
+		o.CheckedAt.Location() == time.UTC && !o.CheckedAt.After(now) && !o.CheckedAt.Before(q.Until.Add(-5*time.Second)) && o.CheckedAt.Before(q.Until) &&
+		o.CheckedAt.Before(v.ExpiresAt) && ValidateID("decisionId", o.DecisionID) == nil &&
+		o.Generation > 0 && o.ResourceVersion > 0 && o.ObservedGeneration <= o.Generation && contains(DeploymentPhases(), o.Phase) &&
+		ValidateID("revisionId", string(o.RevisionID)) == nil &&
+		(o.ObservedGeneration == 0 && o.ObservedRevisionID == "" || o.ObservedGeneration > 0 && ValidateID("observedRevisionId", string(o.ObservedRevisionID)) == nil) &&
+		(o.Phase != DeploymentReady && o.Phase != DeploymentStopped || o.ObservedGeneration == o.Generation && o.ObservedRevisionID == o.RevisionID)
+}
+
+func (q DeliveryEffect) Valid(now time.Time) bool {
+	s := q.Scope
+	if !q.Probe.Valid(now) || q.Mode != "APPLY" && q.Mode != "LOOKUP" || !s.Valid(q.Purpose) || q.Probe.ProjectID != s.ProjectID ||
+		q.BindingID == q.Probe.BindingID || !(DeliveryPermitCommand{Action: "REVOKE", BindingID: q.BindingID}).Valid() || ValidateDigest("intent", q.Intent) != nil {
+		return false
+	}
+	r := q.Release
+	if q.Purpose == DeliveryRollback {
+		return r == nil
+	}
+	return r != nil && r.ApplicationID == s.ApplicationID && r.Component == s.Component && r.RegistryPin == s.RegistryPin && r.Repository == s.Repository && r.ExpectedGeneration == s.Generation &&
+		r.Valid()
+}
+
+func (q DeliveryEffect) Digest() string {
+	raw, _ := json.Marshal(q)
+	sum := sha256.Sum256(append([]byte("matrix.paas.delivery-effect.v1\n"), raw...))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (q DeliveryEffect) Accepts(v DeliveryReceipt, now time.Time) bool {
+	return q.Valid(now) && v.RequestDigest == q.Digest() && v.Generation == q.Scope.Generation+1 &&
+		ValidateID("revision", string(v.RevisionID)) == nil && v.RevisionID != q.Scope.RevisionID &&
+		(q.Purpose != DeliveryRollback || v.RevisionID == q.Scope.SourceRevisionID) && contains(OperationStates(), v.State) &&
+		strings.HasPrefix(string(v.OperationID), "operation-") && ValidateDigest("operation", "sha256:"+string(v.OperationID)[10:]) == nil
+}
+
 func ValidateDeployment(value Deployment) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "Deployment" {

@@ -58,7 +58,7 @@
 }
 .conditions { --xiak-table-scroll-max-height: 12rem; }
 .conditionTable { table-layout: fixed; min-width: 0; font-size: var(--xiak-font-size-caption); }
-/* Condition columns stay aligned when the enclosing Action switches to stacked rows. */
+/* These three fields are compared side by side, even inside a disclosure. */
 .conditionTable > thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .conditionTable > tbody { display: table-row-group; }
 .conditionTable tr { display: table-row; padding: 0; border: 0; }
@@ -74,7 +74,7 @@
   line-height: var(--xiak-line-height-caption);
   overflow-wrap: anywhere;
 }
-.conditionTable thead th { background: var(--xiak-color-bg-panel-hover); color: var(--xiak-color-text-muted); }
+.conditionTable thead th { background: var(--xiak-color-table-header); color: var(--xiak-color-text-muted); }
 .conditionTable thead th:first-child { width: 45%; }
 .conditionTable thead th:last-child { width: 16%; }
 .conditionTable tbody tr + tr > * { border-block-start: var(--xiak-border-subtle); }
@@ -87,27 +87,12 @@
   .details { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-spacing-default); padding-inline: var(--xiak-panel-padding); }
 }
 @container xiak-table (max-width: 35rem) {
-  .table .summary {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--xiak-spacing-micro) var(--xiak-spacing-tight);
-    padding: var(--xiak-spacing-narrow) var(--xiak-panel-padding) var(--xiak-spacing-tight);
-  }
-  .summary td { padding: 0; }
-  .summary[data-expanded] { box-shadow: inset 0.125rem 0 var(--xiak-color-accent-text); }
-  .summary[data-expanded] > td:first-child { box-shadow: none; }
-  .summary .disclose { width: 100%; }
-  .summary .resource, .summary .scope { font-size: var(--xiak-font-size-caption); }
-  .summary .resource { padding-inline-start: calc(var(--xiak-control-chevron-size) + var(--xiak-spacing-narrow)); }
-  .summary .scope { text-align: end; }
-  .summary td[data-label]::before, .summary .subject, .summary .count { display: none; }
-  .table .inspection { padding: 0; }
-}
-@container xiak-table (max-width: 19rem) {
-  .conditionTable > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .conditionTable, .conditionTable > tbody { display: block; width: 100%; }
-  .conditionTable tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--xiak-spacing-micro) var(--xiak-spacing-tight); padding-block: var(--xiak-spacing-narrow); }
-  .conditionTable tbody tr + tr { border-block-start: var(--xiak-border-subtle); }
-  .conditionTable tbody tr > * { display: block; padding: 0; border: 0; }
-  .conditionTable tbody th { grid-column: 1 / -1; }
-  .conditionTable tbody td:last-child { text-align: end; }
+  .table, .conditionTable { --xiak-table-column-width: auto; }
+  /* The inspection still spans five native columns. Allocate the two
+     visible tracks explicitly so opening it cannot shrink the action. */
+  .table .actionColumn { width: calc(100cqi - 4rem); }
+  .table th.count { width: 4rem; }
+  .table .disclose { max-width: 100%; }
+  .conditionTable thead th:first-child { width: 40%; }
+  .conditionTable thead th:last-child { width: 28%; }
 }

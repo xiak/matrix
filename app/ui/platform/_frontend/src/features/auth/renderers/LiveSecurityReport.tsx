@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Download, FilePlus2 } from "lucide-react";
-import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, Input, Table, TableSkeleton, Tabs, Typography } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, Card, ContentPage, FormField, Input, UserReference, Table, Tabs, Typography } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { SecurityReportClient } from "../application/AccountAccessProvider";
 import { accountSecurityReportLimits, type AccountSecurityReport, type AccountSecurityReportAccess, type AccountSecurityReportCreation } from "../domain/securityReports";
@@ -62,23 +62,24 @@ function SecurityReportDocument({ report, actions }: { report: AccountSecurityRe
     requestAnimationFrame(() => tabs.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
   }
   const users = report.users.map((user) => ({ ...user, name: user.displayName }));
+  const usernames = new Map(users.map((user) => [user.id, user.loginName]));
   const accessKeys = report.accessKeys.map((key) => ({ ...key, name: key.id }));
   return <Tabs.Root value={section} onValueChange={setSection}>
-    <Card><Tabs.Bar actions={actions}><Tabs.List variant="underline" ref={tabs} aria-label={t("reportSections")}>
+    <Card variant="plain"><Tabs.Bar actions={actions}><Tabs.List variant="underline" className={styles.reportTabs} ref={tabs} aria-label={t("reportSections")}>
       <Tabs.Trigger value="overview">{t("overviewTab")}</Tabs.Trigger>
       <Tabs.Trigger value="users">{t("usersTab", { count: report.users.length })}</Tabs.Trigger>
       <Tabs.Trigger value="accessKeys">{t("accessKeysTab", { count: report.accessKeys.length })}</Tabs.Trigger>
     </Tabs.List></Tabs.Bar></Card>
-    <Tabs.Content className={styles.stack} value="overview">
-      <Card>
-        <Card.Header><div><Typography.Title as="h2" level={3}>{t("scopeTitle")}</Typography.Title><Typography.Text tone="muted">{t("scopeHint")}</Typography.Text></div><Badge status="success">{live("verifiedSnapshot")}</Badge></Card.Header>
+    <Tabs.Content className={styles.reportSections} value="overview">
+      <Card variant="plain" className={styles.reportSection}>
+        <Card.Header description={t("scopeHint")} actions={<Badge status="success">{live("verifiedSnapshot")}</Badge>}><Typography.Title as="h2" level={3}>{t("scopeTitle")}</Typography.Title></Card.Header>
         <Card.Body className={styles.securityReportBody}>
-          <dl className={styles.securityReportSummary} aria-label={t("limitsTitle")}>
-            <div><dt>{t("users")}</dt><dd><Table.PrimaryAction type="button" aria-label={t("usersTab", { count: report.metadata.userCount })} onClick={() => showRows("users")}>{report.metadata.userCount}</Table.PrimaryAction> / {accountSecurityReportLimits.users}</dd></div>
-            <div><dt>{t("accessKeys")}</dt><dd><Table.PrimaryAction type="button" aria-label={t("accessKeysTab", { count: report.metadata.accessKeyCount })} onClick={() => showRows("accessKeys")}>{report.metadata.accessKeyCount}</Table.PrimaryAction> / {accountSecurityReportLimits.accessKeys}</dd></div>
+          <Card.Facts layout="summary" className={styles.securityReportSummary} aria-label={t("limitsTitle")}>
+            <div><dt>{t("users")}</dt><dd><Table.PrimaryAction type="button" className={styles.reportCount} aria-label={t("usersTab", { count: report.metadata.userCount })} onClick={() => showRows("users")}>{report.metadata.userCount}</Table.PrimaryAction> / {accountSecurityReportLimits.users}</dd></div>
+            <div><dt>{t("accessKeys")}</dt><dd><Table.PrimaryAction type="button" className={styles.reportCount} aria-label={t("accessKeysTab", { count: report.metadata.accessKeyCount })} onClick={() => showRows("accessKeys")}>{report.metadata.accessKeyCount}</Table.PrimaryAction> / {accountSecurityReportLimits.accessKeys}</dd></div>
             <div><dt>{t("rows")}</dt><dd>{report.metadata.rowCount} / {accountSecurityReportLimits.rows}</dd></div>
             <div><dt>{t("content")}</dt><dd>{report.metadata.csvBytes.toLocaleString()} B</dd></div>
-          </dl>
+          </Card.Facts>
           <Alert status="info">{live("integrityVerified")}</Alert>
           <dl className={styles.activityEvidence} aria-label={live("integrityTitle")}>
             <div><dt>{live("documentDigest")}</dt><dd><code>{report.metadata.documentDigest}</code></dd></div>
@@ -86,8 +87,8 @@ function SecurityReportDocument({ report, actions }: { report: AccountSecurityRe
           </dl>
         </Card.Body>
       </Card>
-      <Card>
-        <Card.Header><div><Typography.Title as="h2" level={3}>{t("evidenceTitle")}</Typography.Title><Typography.Text tone="muted">{t("evidenceHint")}</Typography.Text></div></Card.Header>
+      <Card variant="plain" className={styles.reportSection}>
+        <Card.Header description={t("evidenceHint")}><Typography.Title as="h2" level={3}>{t("evidenceTitle")}</Typography.Title></Card.Header>
         <Card.Body className={styles.securityReportBody}>
           <ul className={styles.securityChecks}>
             {report.coverage.map((coverage) => <li key={coverage.source}><div className={styles.securityCheckCopy}><div className={styles.securityCheckHeading}><strong>{t(`coverageSources.${coverage.source}.title`)}</strong><Badge status={coverage.state === "COMPLETE" ? "success" : "neutral"}>{t(`coverage.${coverage.state}`)}</Badge></div><p>{t(`coverageSources.${coverage.source}.hint`)}</p></div></li>)}
@@ -97,16 +98,16 @@ function SecurityReportDocument({ report, actions }: { report: AccountSecurityRe
     </Tabs.Content>
     <Tabs.Content value="users">
       <WorkspaceCollection embedded title={t("userEvidenceTitle")} description={t("userEvidenceHint")} items={users}
-        columns={[t("user"), t("status"), t("rootIdentity"), t("mfa"), t("passwordLogin")]}
+        compact={["main", "status", "detail", "detail", "detail"]} columns={[t("user"), t("status"), t("rootIdentity"), t("mfa"), t("passwordLogin")]}
         keywords={(user) => `${user.loginName} ${user.displayName} ${user.status} ${user.mfa.enrollmentState} ${user.lastPasswordLogin.state}`}
-        row={(user) => <><td><strong>{user.displayName}</strong><small><code>{user.loginName}</code> · {user.id}</small></td><td><Badge status={user.status === "ACTIVE" ? "success" : "neutral"}>{t(`states.${user.status}`)}</Badge>{user.mustChangePassword ? <small>{t("mustChangePassword")}</small> : null}</td><td>{user.root ? <Badge status="info">{t("root")}</Badge> : t("member")}</td><td><span>{t(`mfaStates.${user.mfa.enrollmentState}`)}</span><small>{t("resourceVersion", { version: user.resourceVersion })}</small></td><td><Badge status={user.lastPasswordLogin.state === "OBSERVED" ? "success" : user.lastPasswordLogin.state === "UNKNOWN" ? "warning" : "neutral"}>{t(`observations.${user.lastPasswordLogin.state}`)}</Badge>{user.lastPasswordLogin.observedAt ? <small><WorkspaceTime value={user.lastPasswordLogin.observedAt} /></small> : null}</td></>}
+        row={(user) => <><td><strong>{user.displayName}</strong><small><UserReference userId={user.id} username={user.loginName} /></small></td><td><Badge status={user.status === "ACTIVE" ? "success" : "neutral"}>{t(`states.${user.status}`)}</Badge>{user.mustChangePassword ? <small>{t("mustChangePassword")}</small> : null}</td><td>{user.root ? <Badge status="info">{t("root")}</Badge> : t("member")}</td><td><span>{t(`mfaStates.${user.mfa.enrollmentState}`)}</span><small>{t("resourceVersion", { version: user.resourceVersion })}</small></td><td><Badge status={user.lastPasswordLogin.state === "OBSERVED" ? "success" : user.lastPasswordLogin.state === "UNKNOWN" ? "warning" : "neutral"}>{t(`observations.${user.lastPasswordLogin.state}`)}</Badge>{user.lastPasswordLogin.observedAt ? <small><WorkspaceTime value={user.lastPasswordLogin.observedAt} /></small> : null}</td></>}
         footerNote={t("userEvidenceHint")} />
     </Tabs.Content>
     <Tabs.Content value="accessKeys">
       <WorkspaceCollection embedded title={t("keyEvidenceTitle")} description={t("keyEvidenceHint")} items={accessKeys}
-        columns={[t("accessKey"), t("owner"), workspace("keyCredentialState"), workspace("keyManagementState"), t("network"), t("authorizationObservation")]}
+        compact={["main", "summary", "status", "detail", "detail", "detail"]} columns={[t("accessKey"), t("owner"), workspace("keyCredentialState"), workspace("keyManagementState"), t("network"), t("authorizationObservation")]}
         keywords={(key) => `${key.id} ${key.userId} ${key.credentialState ?? "LEGACY_UNRECORDED"} ${key.status} ${key.networkRestrictions.allowedSourceCidrs.join(" ")} ${key.lastAuthorization?.product ?? ""} ${key.lastAuthorization?.action ?? ""}`}
-        row={(key) => <><td><code>{key.id}</code><small>{t("resourceVersion", { version: key.resourceVersion })} · <WorkspaceTime value={key.createdAt} /></small></td><td><code>{key.userId}</code></td><td><AccessKeyCredentialStateBadge value={key.credentialState} /></td><td><Badge status={key.credentialState === "CURRENT" && key.status === "ENABLED" ? "success" : "neutral"}>{t(`keyStates.${key.status}`)}</Badge></td><td>{key.networkRestrictions.allowedSourceCidrs.length ? key.networkRestrictions.allowedSourceCidrs.map((cidr) => <code key={cidr}>{cidr}</code>) : t("allNetworks")}</td><td><Badge status={key.lastAuthorization ? key.lastAuthorization.allowed ? "success" : "warning" : "neutral"}>{key.lastAuthorization ? t(key.lastAuthorization.allowed ? "allowed" : "denied") : t("observations.NOT_OBSERVED_IN_RETAINED_IAM_STATE")}</Badge>{key.lastAuthorization ? <><small>{key.lastAuthorization.product} · <code>{key.lastAuthorization.action}</code></small><small>{t("sourceIp")} · <code>{key.lastAuthorization.sourceIp}</code></small><small><WorkspaceTime value={key.lastAuthorization.evaluatedAt} /></small></> : null}</td></>}
+        row={(key) => <><td><code>{key.id}</code><small>{t("resourceVersion", { version: key.resourceVersion })} · <WorkspaceTime value={key.createdAt} /></small></td><td><UserReference userId={key.userId} username={usernames.get(key.userId)} /></td><td><AccessKeyCredentialStateBadge value={key.credentialState} /></td><td><Badge status={key.credentialState === "CURRENT" && key.status === "ENABLED" ? "success" : "neutral"}>{t(`keyStates.${key.status}`)}</Badge></td><td>{key.networkRestrictions.allowedSourceCidrs.length ? key.networkRestrictions.allowedSourceCidrs.map((cidr) => <code key={cidr}>{cidr}</code>) : t("allNetworks")}</td><td><Badge status={key.lastAuthorization ? key.lastAuthorization.allowed ? "success" : "warning" : "neutral"}>{key.lastAuthorization ? t(key.lastAuthorization.allowed ? "allowed" : "denied") : t("observations.NOT_OBSERVED_IN_RETAINED_IAM_STATE")}</Badge>{key.lastAuthorization ? <><small>{key.lastAuthorization.product} · <code>{key.lastAuthorization.action}</code></small><small>{t("sourceIp")} · <code>{key.lastAuthorization.sourceIp}</code></small><small><WorkspaceTime value={key.lastAuthorization.evaluatedAt} /></small></> : null}</td></>}
         footerNote={t("keyEvidenceHint")} />
     </Tabs.Content>
   </Tabs.Root>;
@@ -273,41 +274,41 @@ function LiveSecurityReportGeneration({ authorizationPending, blockedIntent, cli
   const retryingOriginal = Boolean(currentIntent && !busy);
   const scopeHelp = <HelpDisclosure label={t("scopeTitle")}>
       <p>{t("scopeHint")}</p>
-      <dl className={styles.securityReportSummary} aria-label={t("limitsTitle")}>
+      <Card.Facts layout="summary" className={styles.securityReportSummary} aria-label={t("limitsTitle")}>
         <div><dt>{preview("users")}</dt><dd>≤ {accountSecurityReportLimits.users}</dd></div>
         <div><dt>{preview("accessKeys")}</dt><dd>≤ {accountSecurityReportLimits.accessKeys}</dd></div>
         <div><dt>{preview("rows")}</dt><dd>≤ {accountSecurityReportLimits.rows}</dd></div>
         <div><dt>{preview("content")}</dt><dd>≤ 4 MiB</dd></div>
-      </dl>
+      </Card.Facts>
       <p>{t("boundary")}</p>
       <p>{preview("noRealtimeConclusion")}</p>
     </HelpDisclosure>;
-  const lookup = <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{t("knownReportTitle")}</Typography.Title><Typography.Text tone="muted">{t("knownReportHint")}</Typography.Text></div></Card.Header>
+  const lookup = <Card variant="plain" className={styles.reportSection}>
+      <Card.Header description={t("knownReportHint")}><Typography.Title as="h2" level={3}>{t("knownReportTitle")}</Typography.Title></Card.Header>
       <Card.Body>
-        <form className={styles.form} onSubmit={(event) => { event.preventDefault(); const target = knownReportId.trim(); if (target) void read(target); }}>
+        <form className={styles.reportLookup} onSubmit={(event) => { event.preventDefault(); const target = knownReportId.trim(); if (target && !authorizationPending && !busy) void read(target); }}>
           <FormField id={inputId} label={t("reportId")} hint={t("reportIdHint")}><Input id={inputId} autoComplete="off" maxLength={128} onChange={(event) => setKnownReportId(event.target.value)} pattern="[A-Za-z0-9][A-Za-z0-9._:-]{0,127}" required value={knownReportId} /></FormField>
-          <div><Button disabled={Boolean(authorizationPending || busy || !knownReportId.trim())} type="submit" variant="secondary">{t("read")}</Button></div>
+          <Button disabled={Boolean(authorizationPending || busy || !knownReportId.trim())} type="submit" variant="secondary">{t("read")}</Button>
         </form>
       </Card.Body>
     </Card>;
-  const receipt = creation ? <Card>
-      <Card.Header><div><Typography.Title as="h2" level={3}>{t("createdTitle")}</Typography.Title><Typography.Text tone="muted">{t("createdHint")}</Typography.Text></div><Badge status="success">{t(`outcomes.${creation.outcome}`)}</Badge></Card.Header>
-      <Card.Body className={styles.detail}><dl className={styles.facts}>
+  const receipt = creation ? <Card variant="plain" className={styles.reportSection}>
+      <Card.Header description={t("createdHint")} actions={<Badge status="success">{t(`outcomes.${creation.outcome}`)}</Badge>}><Typography.Title as="h2" level={3}>{t("createdTitle")}</Typography.Title></Card.Header>
+      <Card.Body className={styles.detail}><Card.Facts layout="columns">
         <div><dt>{t("reportId")}</dt><dd><code>{creation.metadata.id}</code></dd></div>
         <div><dt>{preview("observedAt")}</dt><dd><WorkspaceTime value={creation.metadata.observedAt} /></dd></div>
         <div><dt>{preview("expiresAt")}</dt><dd><WorkspaceTime value={creation.metadata.expiresAt} /></dd></div>
         <div><dt>{preview("rows")}</dt><dd>{creation.metadata.rowCount}</dd></div>
-      </dl></Card.Body>
+      </Card.Facts></Card.Body>
     </Card> : null;
-  return <div className={styles.stack}>
+  return <div className={styles.reportSections}>
     <ContentPage.Heading title={t("title")} scrollKey={`security-report-live:${client.accountId}:${client.sessionRevision}`} actions={<ContentPage.Commands label={t("pageActions")} primary={{ id: "generate", label: t(retryingOriginal ? "retryOriginal" : "generate"), icon: <FilePlus2 aria-hidden="true" />, disabled: Boolean(writeBlocked || !client.canCreate || creation || busy || blockedIntent), disabledReason: !client.canCreate ? t("createDenied") : creation ? t("singleIntent") : blockedIntent ? t("foreignIntentReason") : undefined, onSelect: () => void generate() }} />} />
     {retryingOriginal && currentIntent ? <Alert status="warning">{t("uncertainIntent", { id: currentIntent.requestId })}</Alert> : null}
     {blockedIntent ? <Alert status="warning">{t("foreignIntent", { id: blockedIntent.requestId })}</Alert> : null}
     {failure ? <Alert status="danger"><strong>{t("errorTitle", { operation: t(`operations.${failure.operation}`) })}</strong><p>{t(`errors.${failure.kind}`)}</p></Alert> : null}
     {downloaded ? <Alert status="success">{t("downloaded")}</Alert> : null}
     {!report && <>{scopeHelp}{lookup}{receipt}</>}
-    {busy === "read" ? <Card><TableSkeleton header label={t("loadingReport")} rows={4} /></Card> : null}
+    {busy === "read" ? <Card variant="plain" className={styles.reportSection}><Card.Loading label={t("loadingReport")} rows={4} /></Card> : null}
     {report && <ContentPage.Detail information={{
       title: preview("detailTitle"), content: <><Badge status={expired ? "warning" : "success"}>{t(expired ? "expired" : "readable")}</Badge><Card.Facts>
           <div><dt>{t("reportId")}</dt><dd><Table.Identifier value={report.metadata.id} /></dd></div>

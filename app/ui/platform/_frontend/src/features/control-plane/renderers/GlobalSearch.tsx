@@ -4,12 +4,11 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { ArrowUpRight, PackageSearch, Search, X } from "lucide-react";
 import { useConsoleNavigation } from "../routes/ConsoleNavigation";
 import { useTranslations } from "next-intl";
-import { Button, EmptyState } from "@ui/xiak";
+import { Button, EmptyState, popoverSurface, usePopover } from "@ui/xiak";
 import type { GlobalSearchResultScene } from "../scenes/consoleScene";
 import { ExperienceIconTile } from "./ExperienceIconTile";
 import styles from "./GlobalSearch.module.css";
 import toolStyles from "./HeaderTool.module.css";
-import popoverStyles from "./HeaderPopover.module.css";
 
 type GlobalSearchProps = Readonly<{
   open: boolean;
@@ -25,6 +24,7 @@ const optionId = (index: number) => `global-search-option-${index}`;
 export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive = false }: GlobalSearchProps) {
   const t = useTranslations("GlobalSearch");
   const navigation = useConsoleNavigation();
+  const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const options = useRef<HTMLDivElement>(null);
@@ -48,7 +48,7 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
-      if (inactive) return;
+      if (inactive || document.querySelector('dialog[open], [aria-modal="true"]')) return;
       onOpenChange(true);
       input.current?.focus();
     };
@@ -61,6 +61,11 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
     const compact = trigger.current && getComputedStyle(trigger.current).display === "flex";
     (compact ? trigger : input).current?.focus();
   }
+
+  usePopover(open, root, reason => {
+    if (reason === "escape") closeAndRestoreFocus();
+    else onOpenChange(false);
+  });
 
   function choose(item: GlobalSearchResultScene) {
     navigation.navigate(item.href, { onAccepted: () => {
@@ -77,11 +82,6 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
       if (event.key === "Escape") event.stopPropagation();
       return;
     }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeAndRestoreFocus();
-    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       onOpenChange(true);
@@ -94,9 +94,7 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
   }
 
   return (
-    <div className={styles.root} inert={inactive} data-open={open ? "true" : undefined} onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) onOpenChange(false);
-    }}>
+    <div className={styles.root} inert={inactive} data-open={open ? "true" : undefined} ref={root}>
       <button aria-expanded={open} aria-label={t("open")} className={`${toolStyles.iconButton} ${styles.mobileTrigger}`} onClick={() => onOpenChange(true)} ref={trigger} title={t("shortcut")} type="button"><Search aria-hidden="true" /></button>
       <div className={styles.field}>
         <Search aria-hidden="true" />
@@ -120,7 +118,7 @@ export function GlobalSearch({ open, onOpenChange, results, onChoose, inactive =
         <Button aria-label={t("close")} className={styles.closeButton} onClick={closeAndRestoreFocus} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
       </div>
       {open ? (
-        <div className={`${styles.panel} ${popoverStyles.enter}`} data-surface="shell">
+        <div className={`${styles.panel} ${popoverSurface}`} data-surface="shell">
           <div className={styles.heading}><strong>{query.trim() ? t("results") : t("quickAccess")}</strong><span aria-live="polite" role="status">{t("count", { count: matches.length })}</span></div>
           <div aria-label={t("results")} className={styles.results} id={panelId} ref={options} role="listbox">
             {matches.map((item, index) => (

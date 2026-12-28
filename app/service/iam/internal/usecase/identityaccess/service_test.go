@@ -744,6 +744,79 @@ func TestPasswordChangeRejectsRecentHistoryAndAStalePreparedHead(t *testing.T) {
 	}
 }
 
+func TestPasswordInputRequirementsBindActionTargetAndLiveSettings(t *testing.T) {
+	ctx := t.Context()
+	tx := newCoreTransaction()
+	service, err := newCoreAuthority(&coreRepository{transaction: tx}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := coreBootstrap(t)
+	if _, err := service.Bootstrap(ctx, document); err != nil {
+		t.Fatal(err)
+	}
+	login, err := service.Login(ctx, iamv1.LoginRequest{LoginName: "admin", Password: document.Administrator.Password, RequestID: "editor-login"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(action iamv1.Action, target string, want iamv1.PasswordInputRequirements, failure error) {
+		t.Helper()
+		actual, err := service.PasswordInputRequirements(ctx, login.Credential, action, target, "editor-read")
+		if !errors.Is(err, failure) || actual != want {
+			t.Fatalf("unexpected rules for %s, %q: %+v %v", action, target, actual, err)
+		}
+	}
+	var none iamv1.PasswordInputRequirements
+	check(iamv1.ActionIAMUserCreate, "", none, ErrForbidden)
+	if _, err := service.ChangePassword(ctx, login.Credential, iamv1.ChangePasswordRequest{
+		CurrentPassword: document.Administrator.Password, NewPassword: coreSecret(t, "User-Input-Requirements-93!"), RequestID: "editor-login-change",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(iamv1.ActionIAMUserRead, "target", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMAccountCreate, "another", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMUserCreate, "another", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMUserPasswordReset, "", none, ErrInvalidArgument)
+	check(iamv1.ActionIAMAccountRootCredentialsRecover, "bad/id", none, ErrInvalidArgument)
+	product := iamv1.PasswordInputRequirements{APIVersion: iamv1.APIVersion, Kind: "PasswordInputRequirements",
+		MinimumLength: 15, MaximumLength: 128, MaximumUTF8Bytes: 512}
+	check(iamv1.ActionIAMAccountCreate, "", product, nil)
+	config := iamv1.AccountPasswordSettings{MinimumLength: 28, RequireLowercase: true, RequireUppercase: true,
+		RequireDigit: true, RequireSymbol: true, HistoryCount: 24, MaxAgeDays: 90, ExpiryMode: iamv1.PasswordExpiryAdminReset}
+	expected := product
+	expected.MinimumLength = 28
+	expected.RequireLowercase, expected.RequireUppercase, expected.RequireDigit, expected.RequireSymbol = true, true, true, true
+	version := uint64(2)
+	tx.userCreationSettings = func(AccountRead) (iamv1.AccountPasswordSettings, uint64, error) {
+		return config, version, nil
+	}
+	check(iamv1.ActionIAMUserCreate, "", expected, nil)
+	version = 0
+	check(iamv1.ActionIAMUserCreate, "", none, ErrUnavailable)
+	tx.passwordTargetSettings = func(read AccountRead, action iamv1.Action, id string) (iamv1.AccountPasswordSettings, error) {
+		if read.AccountID != login.Session.AccountID || read.ActorSessionID != login.Session.ID ||
+			read.ActorPrincipalID != login.Session.PrincipalID || read.DecisionID == "" {
+			t.Fatal("management read omitted actor or authorization binding")
+		}
+		switch {
+		case action == iamv1.ActionIAMUserPasswordReset && id == "member":
+			return config, nil
+		case action == iamv1.ActionIAMAccountRootCredentialsRecover && id == "tenant":
+			return authority.DefaultPasswordSettings(), nil
+		case action == iamv1.ActionIAMAccountRootCredentialsRecover && id == "malformed":
+			return config, nil
+		default:
+			return config, ErrForbidden
+		}
+	}
+	check(iamv1.ActionIAMAccountRootCredentialsRecover, "tenant", product, nil)
+	check(iamv1.ActionIAMAccountRootCredentialsRecover, "malformed", none, ErrUnavailable)
+	check(iamv1.ActionIAMUserPasswordReset, "member", expected, nil)
+	check(iamv1.ActionIAMUserPasswordReset, "unknown", none, ErrForbidden)
+	config.MinimumLength = 14
+	check(iamv1.ActionIAMUserPasswordReset, "member", none, ErrUnavailable)
+}
+
 func TestUserCreationUsesAccountRulesOutsideTheTransaction(t *testing.T) {
 	tx := newCoreTransaction()
 	repository := &coreRepository{transaction: tx}
@@ -2529,7 +2602,8 @@ func TestWorkloadRoleBindingRequiresProductAdmissionPassRoleAndDelegatedCurrentA
 		t.Fatal(err)
 	}
 	templates, err := authority.BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatal("service role template fixture unavailable", err)
 	}
 	const bindingIdempotencyKey = "binding-create"
@@ -2544,7 +2618,7 @@ func TestWorkloadRoleBindingRequiresProductAdmissionPassRoleAndDelegatedCurrentA
 		t.Fatal(err)
 	}
 	request := iamv1.CreateWorkloadRoleBindingRequest{
-		IdempotencyKey: bindingIdempotencyKey, Template: templates[0].Reference(), Authorization: authorization,
+		IdempotencyKey: bindingIdempotencyKey, Template: templates[index].Reference(), Authorization: authorization,
 	}
 	paasCredential := coreServiceCredential(t, bootstrap, iamv1.ServicePaaS)
 	if _, err := service.CreateWorkloadRoleBinding(t.Context(), paasCredential, login.Credential, request); !errors.Is(err, ErrForbidden) || tx.workloadRoleBindingCreation != nil {
@@ -2779,7 +2853,7 @@ func TestWorkloadRoleBindingRequiresProductAdmissionPassRoleAndDelegatedCurrentA
 	}
 	tx.workloadRoleBindingCreation = nil
 	tx.workloadRoleBindingRevocation = nil
-	retiredTemplate := templates[0]
+	retiredTemplate := templates[index]
 	retiredTemplate.Status = iamv1.ServiceRoleTemplateRetired
 	tx.serviceRoleTemplates = []iamv1.ServiceRoleTemplate{retiredTemplate}
 	if _, err := service.CreateWorkloadRoleBinding(t.Context(), paasCredential, login.Credential, request); !errors.Is(err, ErrForbidden) || tx.workloadRoleBindingCreation != nil {
@@ -3743,6 +3817,49 @@ func TestBootstrapReplayUsesSealedInputWithoutReadmittingItsPassword(t *testing.
 	}
 }
 
+func TestServiceProfileProbeRequiresCurrentCallerAndCreatesNoAuthority(t *testing.T) {
+	tx := newCoreTransaction()
+	svc, err := newCoreAuthority(&coreRepository{transaction: tx}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := coreBootstrap(t)
+	if _, err := svc.Bootstrap(t.Context(), doc); err != nil {
+		t.Fatal(err)
+	}
+	cred := coreServiceCredential(t, doc, iamv1.ServicePaaS)
+	other := coreServiceCredential(t, doc, iamv1.ServiceAudit)
+	profile, ok := iamv1.LookupAuthorizationProfile(iamv1.ProductPaaS)
+	_, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
+	if !ok || err != nil {
+		t.Fatal(err)
+	}
+	ref := iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest}
+	before := len(tx.authorizations)
+	if got, e := svc.VerifyServiceProfile(t.Context(), cred, ref); e != nil || got.Purpose != iamv1.ServicePaaS {
+		t.Fatal("matching service", e)
+	}
+	reject := func(c iamv1.Secret, r iamv1.AuthorizationProfileReference, want error) {
+		t.Helper()
+		if got, e := svc.VerifyServiceProfile(t.Context(), c, r); !errors.Is(e, want) || got != (iamv1.ServiceIdentity{}) {
+			t.Fatal("unexpected authority", e)
+		}
+	}
+	reject(other, ref, ErrInvalidArgument)
+	reject(coreSecret(t, "unknown-service-credential"), ref, ErrUnauthenticated)
+	stale := ref
+	stale.Revision--
+	reject(cred, stale, ErrInvalidArgument)
+	altered := ref
+	altered.ContentDigest = "sha256:" + strings.Repeat("1", 64)
+	reject(cred, altered, ErrInvalidArgument)
+	tx.profileErr = ErrUnavailable
+	reject(cred, ref, ErrUnavailable)
+	if len(tx.authorizations) != before || len(tx.sessions) != 0 || len(tx.roleSessions) != 0 {
+		t.Fatal("probe issued authority")
+	}
+}
+
 func TestIAMCoreUsecasesBindCredentialsAndRecordClosedAuthorization(t *testing.T) {
 	repository := &coreRepository{transaction: newCoreTransaction()}
 	sequence := 0
@@ -4343,6 +4460,7 @@ type coreTransaction struct {
 	userManagementCompletionRead     func(AccountRead, iamv1.PrincipalID, iamv1.UserManagementOperation, string, uint64) (iamv1.UserManagementCompletion, error)
 	accountLifecycleCompletionRead   func(AccountRead, iamv1.AccountID, iamv1.AccountLifecycleOperation, string, uint64) (iamv1.AccountLifecycleCompletion, error)
 	userCreationSettings             func(AccountRead) (iamv1.AccountPasswordSettings, uint64, error)
+	passwordTargetSettings           func(AccountRead, iamv1.Action, string) (iamv1.AccountPasswordSettings, error)
 	userCreationMutation             *UserMutation
 	userChange                       func(UserChange) (iamv1.User, error)
 	rootPasswordRead                 func(AccountRead, iamv1.AccountID, uint64) (iamv1.RootIdentity, PasswordReplacementMaterial, error)
@@ -4546,6 +4664,20 @@ func (transaction *coreTransaction) ListServiceLinkedRoles(_ context.Context, re
 		Items: []iamv1.ServiceLinkedRoleListing{{Relation: access.Relation, BindingCount: uint64(len(access.Bindings)), ActiveBindingCount: active}}}, nil
 }
 
+func (transaction *coreTransaction) ActiveWorkloadRoleBinding(_ context.Context, read ServiceLinkedRoleRead, q iamv1.ResolveWorkloadRoleBindingRequest) (*iamv1.WorkloadRoleBinding, error) {
+	if read.AccountID != transaction.organization.ID || read.ActorPrincipalID != transaction.principal.ID || !transaction.hasAuthorizationDecision(read.DecisionID, iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ResourceReference{Kind: iamv1.ResourceRole, ID: string(read.RoleID)}) {
+		return nil, ErrForbidden
+	}
+	if transaction.serviceLinkedRoleAccess != nil {
+		for _, b := range transaction.serviceLinkedRoleAccess.Bindings {
+			if b.RoleID == read.RoleID && b.AccountID == read.AccountID && b.Workload == q.Workload && b.Template == q.Template && b.Status == iamv1.WorkloadRoleBindingActive {
+				return &b, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 func (transaction *coreTransaction) ReadServiceLinkedRole(_ context.Context, read ServiceLinkedRoleRead) (iamv1.ServiceLinkedRoleAccess, error) {
 	transaction.serviceLinkedRoleRead = &read
 	if transaction.serviceLinkedRoleAccess == nil || read.AccountID != transaction.organization.ID ||
@@ -4571,6 +4703,10 @@ func (transaction *coreTransaction) hasAuthorizationDecision(id iamv1.DecisionID
 		}
 	}
 	return false
+}
+
+func (transaction *coreTransaction) ReadPasswordTargetSettings(_ context.Context, read AccountRead, action iamv1.Action, id string) (iamv1.AccountPasswordSettings, error) {
+	return transaction.passwordTargetSettings(read, action, id)
 }
 
 func (transaction *coreTransaction) ReadUserCreationPasswordSettings(_ context.Context, read AccountRead) (iamv1.AccountPasswordSettings, uint64, error) {

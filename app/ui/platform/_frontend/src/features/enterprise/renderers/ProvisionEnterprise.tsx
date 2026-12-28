@@ -3,11 +3,14 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { Building2, Landmark, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
-import { Button, FormField, Input, PasswordInput, Wizard } from "@ui/xiak";
+import { Button, ContentPage, FormField, Input, Wizard } from "@ui/xiak";
+import { checkNewPassword } from "@/features/auth/domain/passwordEntry";
+import { usePasswordRequirements } from "@/features/auth/application/usePasswordRequirements";
+import { NewPasswordField } from "@/features/auth/renderers/NewPasswordField";
 import { useAccessDraft } from "@/features/auth/renderers/useAccessDraft";
 import { useConsoleNavigation } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useEnterpriseCommand } from "../application/useEnterpriseCommand";
-import { type Enterprise, type EnterpriseDetail, validName, validId, validLimit, validLogin, validPassword } from "../domain/enterprise";
+import { type Enterprise, type EnterpriseDetail, validName, validId, validLimit, validLogin } from "../domain/enterprise";
 import { addTenant, openEnterprise } from "../repositories/httpEnterprise";
 import { ProvisionResult } from "./ProvisionResult";
 import { CommandFeedback } from "./EnterpriseFeedback";
@@ -29,7 +32,6 @@ type Step = keyof typeof steps;
 
 export function ProvisionEnterprise({ enterprise }: { enterprise?: Enterprise }) {
   const t = useTranslations("Enterprise");
-  const auth = useTranslations("Auth");
   const iam = useTranslations("AccountAccess");
   const navigation = useConsoleNavigation();
   const form = useRef<HTMLFormElement>(null);
@@ -40,17 +42,22 @@ export function ProvisionEnterprise({ enterprise }: { enterprise?: Enterprise })
   const command = useEnterpriseCommand();
   const order: Step[] = enterprise ? ["tenant", "review"] : ["company", "tenant", "administrator", "review"];
   const step = order[index]!;
+  const policy = usePasswordRequirements(step === "company" || created ? null : "account-creation");
   const title = t(enterprise ? "addTenant" : "open");
   const back = enterprise ? list + "&id=" + encodeURIComponent(enterprise.id) : list;
   const dirty = !created && !command.blocked && (Object.keys(initial) as Field[]).some(k => initial[k] !== draft[k]);
   useAccessDraft({ dirty, busy: command.busy, title: t("leave"), description: t("discard"), form });
 
-  if (created) return <ProvisionResult result={created} tenantId={draft.tenantId.trim()}
-    administrator={enterprise ? undefined : draft.adminLogin.trim()} />;
+  const heading = <ContentPage.Heading title={title} scrollKey={created ? "provisioned" : "provision"}
+    back={{ label: t(enterprise ? "viewCompany" : "returnList"), parentLabel: t(enterprise ? "details" : "list"),
+      disabled: command.busy, onClick: () => navigation.navigate(back, { replace: !!created }) }} />;
+  if (created) return <>{heading}<ProvisionResult result={created} tenantId={draft.tenantId.trim()}
+    administrator={enterprise ? undefined : draft.adminLogin.trim()} /></>;
 
   function error(field: Field) {
     const raw = draft[field];
     const value = raw.trim();
+    if (!value && field !== "rootPassword" && field !== "adminPassword") return t("requiredField", { name: t(field) });
     switch (field) {
       case "id": case "tenantId": return validId(value) ? undefined : t("idRule");
       case "accountLimit": return /^\d+$/.test(value) && validLimit(Number(value)) ? undefined : t("limitRule", { used: 1 });
@@ -58,33 +65,32 @@ export function ProvisionEnterprise({ enterprise }: { enterprise?: Enterprise })
         if (field === "adminLogin" && value && value === draft.rootLogin.trim()) return t("differentLogin");
         return validLogin(value) ? undefined : iam("loginHint");
       case "adminPassword": case "rootPassword":
-        if (field === "adminPassword" && raw && raw === draft.rootPassword) return t("differentPassword");
-        return validPassword(raw) ? undefined : t("passwordRule");
+        return checkNewPassword(raw, policy.rules, field === "adminPassword" ? draft.rootPassword : undefined).valid
+          ? undefined : t("passwordRejected");
       default: return validName(value) ? undefined : t("nameRule");
     }
   }
   function input(field: Field) {
     const id = "provision-" + field;
+    if (field === "adminPassword" || field === "rootPassword") {
+      return <NewPasswordField key={field} id={id} label={t(field)} placeholder={t("passwordSample")} policy={policy}
+        value={draft[field]} onChange={value => setDraft({ ...draft, [field]: value })} attempted={attempted}
+        differentFrom={field === "adminPassword" ? draft.rootPassword : undefined} />;
+    }
     const feedback = attempted ? error(field) : undefined;
-    const secret = field === "adminPassword" || field === "rootPassword";
-    const hint = secret ? t("passwordRule") :
-      field === "accountLimit" ? t("limitHelp") : field === "id" ? t("idHint") :
+    const hint = field === "accountLimit" ? t("limitHelp") : field === "id" ? t("idHint") :
       field === "tenantId" ? t("tenantIdHint") : field === "adminLogin" ? t("adminHint", { id: draft.tenantId.trim() }) :
       field === "rootLogin" ? iam("primaryLoginHint") : "\u00a0";
-    const placeholder = secret ? t("passwordSample") : field === "accountLimit" ? "1" : field === "id" ? t("idSample") :
+    const placeholder = field === "accountLimit" ? "1" : field === "id" ? t("idSample") :
       field === "displayName" ? t("nameSample") : field === "tenantId" ? t("tenantIdSample") :
       field === "tenantName" ? t("tenantSample") : field.endsWith("Name") ? t("personSample") : t("loginSample");
     const props = { id, placeholder, required: true, value: draft[field], "aria-invalid": !!feedback,
       "aria-describedby": id + (feedback ? "-error" : "-hint"),
       onChange: (event: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, [field]: event.target.value }) };
-    return <div key={field} className={secret ? styles.wide : undefined}>
-      <FormField id={id} label={t(field)} hint={hint} error={feedback} replaceHintOnError>
-        {secret ? <PasswordInput {...props} autoComplete="new-password" showLabel={auth("showPassword")}
-          hideLabel={auth("hidePassword")} capsLockLabel={auth("capsLock")} /> :
-          <Input {...props} autoComplete="off" spellCheck={false}
-            inputMode={field === "accountLimit" ? "numeric" : undefined} maxLength={field === "accountLimit" ? 5 : 256} />}
-      </FormField>
-    </div>;
+    return <FormField key={field} id={id} label={t(field)} hint={hint} error={feedback} replaceHintOnError>
+      <Input {...props} autoComplete="off" spellCheck={false}
+          inputMode={field === "accountLimit" ? "numeric" : undefined} maxLength={field === "accountLimit" ? 5 : 256} />
+    </FormField>;
   }
   function changeStep(next: number) {
     if (command.busy || command.blocked) return;
@@ -112,21 +118,28 @@ export function ProvisionEnterprise({ enterprise }: { enterprise?: Enterprise })
     if (result) setCreated(result);
     else setIndex(order.indexOf("tenant"));
   }
-  const review = <dl className={styles.facts}>
+  const review = <Wizard.Review>
     <div><dt>{t("company")}</dt><dd>{enterprise?.displayName ?? draft.displayName.trim()} · {enterprise?.id ?? draft.id.trim()}</dd></div>
     <div><dt>{t("accountLimit")}</dt><dd>{enterprise?.accountLimit ?? draft.accountLimit}</dd></div>
     <div><dt>{t(enterprise ? "extra" : "tenant")}</dt><dd>{draft.tenantName.trim()} · {draft.tenantId.trim()}</dd></div>
     <div><dt>{t("rootLogin")}</dt><dd>{draft.rootName.trim()} · <code>{draft.rootLogin.trim()}</code></dd></div>
     {!enterprise && <div><dt>{t("administrator")}</dt><dd>{draft.adminName.trim()} · <code>{draft.adminLogin.trim()}@{draft.tenantId.trim()}</code></dd></div>}
-  </dl>;
+  </Wizard.Review>;
   const preview = [
-    { icon: Building2, name: enterprise?.displayName ?? draft.displayName, label: t("company"), text: enterprise?.id ?? draft.id },
-    { icon: Landmark, name: draft.tenantName, label: t("tenantName"), text: draft.tenantId },
-    { icon: UserRound, name: draft.rootName, label: t("root"), text: draft.rootLogin || t("ownerHint") },
-    ...enterprise ? [] : [{ icon: ShieldCheck, name: draft.adminName, label: t("administrator"),
+    { step: "company", icon: Building2, name: enterprise?.displayName ?? draft.displayName, label: t("company"), text: enterprise?.id ?? draft.id },
+    { step: "tenant", icon: Landmark, name: draft.tenantName, label: t("tenantName"), text: draft.tenantId },
+    { step: "tenant", icon: UserRound, name: draft.rootName, label: t("root"), text: draft.rootLogin || t("ownerHint") },
+    ...enterprise ? [] : [{ step: "administrator", icon: ShieldCheck, name: draft.adminName, label: t("administrator"),
       text: draft.adminLogin ? draft.adminLogin + "@" + draft.tenantId : t("directorHint") }]
   ];
-  return <Wizard className={styles.wizard} label={title} steps={order.map(id => ({ id, label: t(enterprise && id === "tenant" ? "extra" : id) }))} currentStep={index}
+  const reviewing = step === "review" || command.blocked;
+  const aside = reviewing
+    ? <Wizard.Preview title={t("firstSignIn")}><p>{t(enterprise ? "signInOwner" : "signIn")}</p></Wizard.Preview>
+    : <Wizard.Preview title={t("preview")} items={preview.map(({ step: owner, icon: Icon, name, label, text }) => ({
+      id: label, icon: <Icon aria-hidden="true" />, name: name.trim() || label, detail: text.trim() || t("pendingName"), active: owner === step
+    }))} />;
+
+  return <>{heading}<Wizard aside={aside} label={title} steps={order.map(id => ({ id, label: t(enterprise && id === "tenant" ? "extra" : id) }))} currentStep={index}
     title={t(step === "company" ? "companyTitle" : step === "administrator" ? "adminTitle" : step === "review" ? "review" : enterprise ? "extraTitle" : "firstTitle")}
     formRef={form} description={step === "tenant" ? (enterprise ? t("extraHint", { name: enterprise.displayName }) : t("firstHint")) :
       t(step === "company" ? "companyHint" : step === "administrator" ? "administratorHint" : "reviewHint")}
@@ -139,16 +152,7 @@ export function ProvisionEnterprise({ enterprise }: { enterprise?: Enterprise })
     </>}>
     <div className={styles.stack}>
       <CommandFeedback command={command} refresh={() => navigation.navigate(back, { replace: true })} />
-      {step === "review" || command.blocked ? review : <div className={styles.onboarding}>
-        <div className={styles.fields}>{steps[step].map(input)}</div>
-        <aside className={styles.preview} aria-label={t("preview")}>
-          <h3>{t("preview")}</h3>
-          {preview.map(({ icon: Icon, name, label, text }) => <div key={label} className={styles.previewItem}>
-            <Icon aria-hidden="true" /><div><strong>{name.trim() || label}</strong>
-              <small>{text.trim() || t("pendingName")}</small></div>
-          </div>)}
-        </aside>
-      </div>}
+      {reviewing ? review : <FormField.Group>{steps[step].map(input)}</FormField.Group>}
     </div>
-  </Wizard>;
+  </Wizard></>;
 }

@@ -3,7 +3,10 @@ package executorspoolfile
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -17,6 +20,7 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 )
 
@@ -137,7 +141,7 @@ func TestQueuedCancellationIsDurableIdempotentAndNeverAssigned(t *testing.T) {
 		t.Fatalf("observe cancellation = %#v / %v", observed, err)
 	}
 	assignment, archiveReader, found, err := restarted.Claim(
-		context.Background(), "runner-one", request.StartedAt.Add(time.Second),
+		context.Background(), RunnerPeer{ID: "runner-one"}, request.StartedAt.Add(time.Second),
 	)
 	if err != nil || found || archiveReader != nil || assignment != (devopsbuildv1.Assignment{}) {
 		t.Fatalf("claim cancelled = %#v / %v / %t / %v", assignment, archiveReader, found, err)
@@ -176,7 +180,7 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 	}
 	claimedAt := request.StartedAt.Add(time.Second)
 	assignment, archiveReader, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if err != nil || !found || assignment.Mode != devopsbuildv1.AssignmentExecute ||
 		assignment.FencingToken != 1 || archiveReader == nil {
@@ -188,14 +192,14 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 		t.Fatalf("claimed archive = %d bytes / %v / %v", len(receivedArchive), readErr, closeErr)
 	}
 	if _, _, found, err := spool.Claim(
-		context.Background(), "runner-two", claimedAt.Add(time.Second),
+		context.Background(), RunnerPeer{ID: "runner-two"}, claimedAt.Add(time.Second),
 	); err != nil || found {
 		t.Fatalf("second runner active claim found=%t err=%v", found, err)
 	}
 
 	renewedAt := claimedAt.Add(10 * time.Second)
 	renewal, err := spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, renewedAt,
 	)
 	if err != nil || !renewal.LeaseExpiresAt.Equal(renewedAt.Add(RunnerLeaseDuration)) ||
@@ -207,7 +211,7 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 		t.Fatalf("request cancellation = %#v / %v", cancelling, err)
 	}
 	renewal, err = spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, renewedAt.Add(10*time.Second),
 	)
 	if err != nil || !renewal.CancellationRequested {
@@ -225,13 +229,13 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 	mismatchedRunner.ExecutorID = "runner-two"
 	mismatchedRunner.ContentDigest = devopsbuildv1.DigestReceipt(mismatchedRunner)
 	if _, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, mismatchedRunner, completedAt,
 	); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("mismatched runner receipt error=%v", err)
 	}
 	terminal, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, receipt, completedAt,
 	)
 	if err != nil || terminal.State != devopsbuildv1.ExecutionTerminal ||
@@ -239,7 +243,7 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 		t.Fatalf("complete assignment = %#v / %v", terminal, err)
 	}
 	replayed, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, receipt, completedAt.Add(time.Second),
 	)
 	if err != nil || replayed.Receipt == nil || *replayed.Receipt != receipt {
@@ -249,13 +253,13 @@ func TestRunnerAssignmentRenewalCancellationAndTerminalReplayAreFenced(t *testin
 	changed.ExecutorID = "executor-other"
 	changed.ContentDigest = devopsbuildv1.DigestReceipt(changed)
 	if _, err := spool.Complete(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, changed, completedAt.Add(time.Second),
 	); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed completion error=%v", err)
 	}
 	if _, err := spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, completedAt.Add(time.Second),
 	); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatalf("terminal renewal error=%v", err)
@@ -285,7 +289,7 @@ func TestExpiredAssignmentCanOnlyReturnToSameRunnerInRecoveryModes(t *testing.T)
 	}
 	claimedAt := request.StartedAt.Add(time.Second)
 	first, firstArchive, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if err != nil || !found || firstArchive == nil {
 		t.Fatalf("first claim = %#v / %t / %v", first, found, err)
@@ -293,19 +297,19 @@ func TestExpiredAssignmentCanOnlyReturnToSameRunnerInRecoveryModes(t *testing.T)
 	_ = firstArchive.Close()
 	recoveryAt := first.LeaseExpiresAt.Add(time.Microsecond)
 	if _, _, found, err := spool.Claim(
-		context.Background(), "runner-two", recoveryAt,
+		context.Background(), RunnerPeer{ID: "runner-two"}, recoveryAt,
 	); err != nil || found {
 		t.Fatalf("different runner recovery found=%t err=%v", found, err)
 	}
 	second, secondArchive, found, err := spool.Claim(
-		context.Background(), "runner-one", recoveryAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, recoveryAt,
 	)
 	if err != nil || !found || secondArchive != nil ||
 		second.Mode != devopsbuildv1.AssignmentObserve || second.FencingToken != 2 {
 		t.Fatalf("observe recovery = %#v / %v / %t / %v", second, secondArchive, found, err)
 	}
 	if _, err := spool.Renew(
-		context.Background(), "runner-one", first.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, first.ExecutionID,
 		first.FencingToken, recoveryAt.Add(time.Second),
 	); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatalf("stale first fence renewal error=%v", err)
@@ -315,7 +319,7 @@ func TestExpiredAssignmentCanOnlyReturnToSameRunnerInRecoveryModes(t *testing.T)
 	}
 	thirdAt := second.LeaseExpiresAt.Add(time.Microsecond)
 	third, thirdArchive, found, err := spool.Claim(
-		context.Background(), "runner-one", thirdAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, thirdAt,
 	)
 	if err != nil || !found || thirdArchive != nil ||
 		third.Mode != devopsbuildv1.AssignmentCancel || third.FencingToken != 3 {
@@ -337,7 +341,7 @@ func TestRunnerLeaseNeverCrossesFixedBuildDeadline(t *testing.T) {
 	}
 	claimedAt := request.DeadlineAt.Add(-10 * time.Second)
 	assignment, archiveReader, found, err := spool.Claim(
-		context.Background(), "runner-one", claimedAt,
+		context.Background(), RunnerPeer{ID: "runner-one"}, claimedAt,
 	)
 	if archiveReader != nil {
 		defer archiveReader.Close()
@@ -346,7 +350,7 @@ func TestRunnerLeaseNeverCrossesFixedBuildDeadline(t *testing.T) {
 		t.Fatalf("deadline claim = %#v / %t / %v", assignment, found, err)
 	}
 	renewal, err := spool.Renew(
-		context.Background(), "runner-one", assignment.ExecutionID,
+		context.Background(), RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
 		assignment.FencingToken, request.DeadlineAt.Add(-5*time.Second),
 	)
 	if err != nil || !renewal.LeaseExpiresAt.Equal(request.DeadlineAt) {
@@ -377,7 +381,7 @@ func TestClaimChoosesOldestEligibleExecution(t *testing.T) {
 		}
 	}
 	assignment, archiveReader, found, err := spool.Claim(
-		context.Background(), "runner-one", start.Add(2*time.Second),
+		context.Background(), RunnerPeer{ID: "runner-one"}, start.Add(2*time.Second),
 	)
 	if archiveReader != nil {
 		defer archiveReader.Close()
@@ -633,31 +637,75 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 		t.Fatal(err)
 	}
 	at := req.StartedAt.Add(time.Second)
+	slot := func(id string) (RunnerPeer, ed25519.PrivateKey) {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !devopsv1.IsPoolRunner(id) {
+			der = nil
+		}
+		return RunnerPeer{ID: id, PublicKey: der}, key
+	}
+	one, _ := slot(first)
+	two, key := slot(second)
+	if _, r, ok, err := spool.Claim(ctx, RunnerPeer{ID: first}, at); ok || r != nil || !errors.Is(err, ErrInvalid) {
+		t.Fatal("unsigned claim", err)
+	}
 	for _, id := range []string{foreign, "runner-one", devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("3", 64)} {
-		if _, r, ok, err := spool.Claim(ctx, id, at); ok || r != nil || err != nil {
+		other, _ := slot(id)
+		if _, r, ok, err := spool.Claim(ctx, other, at); ok || r != nil || err != nil {
 			t.Fatal("foreign claim", err)
 		}
 	}
-	a, r, ok, err := spool.Claim(ctx, first, at)
+	if _, body, ok, err := spool.Claim(ctx, one, at); ok || body != nil || !errors.Is(err, ErrUnavailable) {
+		t.Fatal("unconfigured pool delivered source", err)
+	}
+	seen := map[string]bool{}
+	block := "CLAIM"
+	gate := func(ctx context.Context, v domain.VerificationAccess) error {
+		if !v.Valid() || v.Run != req.RunID || v.Input != req.InputDigest || v.Nodes != req.RunnerSet || seen[v.Digest()] ||
+			(v.Fence == 1 && v.Key != domain.ContentDigest(one.PublicKey)) || (v.Fence == 2 && v.Key != domain.ContentDigest(two.PublicKey)) {
+			t.Fatal("unbound request")
+		}
+		seen[v.Digest()] = true
+		if v.Effect == block {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	}
+	spool, err = NewWithVerification(root, gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, body, ok, err := spool.Claim(ctx, one, at); ok || body != nil || err != nil {
+		t.Fatal("denied claim delivered source", err)
+	}
+	block = ""
+	a, r, ok, err := spool.Claim(ctx, one, at)
 	if err != nil || !ok || r == nil {
 		t.Fatal(err)
 	}
 	r.Close()
 	prior := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] partial\n"})
-	if err = spool.AppendLogs(ctx, first, a.ExecutionID, a.FencingToken, prior, at.Add(time.Second)); err != nil {
+	if err = spool.AppendLogs(ctx, one, a.ExecutionID, a.FencingToken, prior, at.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := spool.ReadLogs(ctx, req, 0); err != nil || found {
 		t.Fatal("provisional logs escaped", err)
 	}
-	if _, _, ok, err = spool.Claim(ctx, second, a.LeaseExpiresAt.Add(-time.Microsecond)); err != nil || ok {
+	if _, _, ok, err = spool.Claim(ctx, two, a.LeaseExpiresAt.Add(-time.Microsecond)); err != nil || ok {
 		t.Fatal("early takeover")
 	}
-	restarted, err := New(root)
+	restarted, err := NewWithVerification(root, gate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, r, ok, err := restarted.Claim(ctx, second, a.LeaseExpiresAt)
+	b, r, ok, err := restarted.Claim(ctx, two, a.LeaseExpiresAt)
 	if err != nil || !ok || r == nil || b.FencingToken != 2 || b.Mode != devopsbuildv1.AssignmentExecute || a.Request != b.Request {
 		t.Fatal("no takeover", err)
 	}
@@ -670,23 +718,218 @@ func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testin
 	receipt := receiptFixture(req, devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
 	receipt.ExecutorID = first
 	receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
-	if _, err = restarted.Complete(ctx, first, a.ExecutionID, 1, receipt, at); !errors.Is(err, ErrStaleAssignment) {
+	if _, err = restarted.Complete(ctx, one, a.ExecutionID, 1, receipt, at); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatal(err)
 	}
-	if err = restarted.AppendLogs(ctx, first, a.ExecutionID, 1, prior, at); !errors.Is(err, ErrStaleAssignment) {
+	if err = restarted.AppendLogs(ctx, one, a.ExecutionID, 1, prior, at); !errors.Is(err, ErrStaleAssignment) {
 		t.Fatal(err)
 	}
 	current := spoolLogBatch(req, 0, devopsbuildv1.LogProgress{}, []string{"[stdout] recovered\n"})
-	if err = restarted.AppendLogs(ctx, second, b.ExecutionID, 2, current, at); err != nil {
+	block = "RENEW"
+	if _, e := restarted.Renew(ctx, two, b.ExecutionID, 2, at); !errors.Is(e, ErrStaleAssignment) {
+		t.Fatal("denied renewal", e)
+	}
+	block = "LOG"
+	if e := restarted.AppendLogs(ctx, two, b.ExecutionID, 2, current, at); !errors.Is(e, ErrStaleAssignment) {
+		t.Fatal("denied logs", e)
+	}
+	block = ""
+	if err = restarted.AppendLogs(ctx, two, b.ExecutionID, 2, current, at); err != nil {
 		t.Fatal(err)
 	}
 	receipt.ExecutorID = second
 	receipt.ContentDigest = devopsbuildv1.DigestReceipt(receipt)
-	if _, err = restarted.Complete(ctx, second, b.ExecutionID, 2, receipt, at); err != nil {
+	sign := func(in devopsbuildv1.Request, fence uint64, priv ed25519.PrivateKey) RunnerPeer {
+		msg, e := devopsbuildv1.CompletionSigningBytes(in, devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: b.ExecutionID, FencingToken: fence, Receipt: receipt})
+		if e != nil {
+			t.Fatal(e)
+		}
+		peer := two
+		peer.Signature = ed25519.Sign(priv, msg)
+		return peer
+	}
+	rotated, otherKey := slot(second)
+	if _, err := restarted.Renew(ctx, rotated, b.ExecutionID, 2, at); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatal("a different key renewed the lease", err)
+	}
+	if err := restarted.AppendLogs(ctx, rotated, b.ExecutionID, 2, current, at); !errors.Is(err, ErrStaleAssignment) {
+		t.Fatal("a different key wrote logs", err)
+	}
+	changed := req
+	changed.RunnerSet = second
+	for _, bad := range []RunnerPeer{two, sign(req, 1, key), sign(req, 2, otherKey), sign(changed, 2, key)} {
+		if _, e := restarted.Complete(ctx, bad, b.ExecutionID, 2, receipt, at); !errors.Is(e, ErrInvalid) {
+			t.Fatal("missing, stale or substituted proof accepted", e)
+		}
+	}
+	signed := sign(req, 2, key)
+	block = "RECEIPT"
+	if _, e := restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); !errors.Is(e, ErrStaleAssignment) {
+		t.Fatal("denied receipt", e)
+	}
+	block = ""
+	if _, err = restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); err != nil {
 		t.Fatal(err)
+	}
+	restarted, err = New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = restarted.Complete(ctx, signed, b.ExecutionID, 2, receipt, at); err != nil {
+		t.Fatal("lost reply", err)
+	}
+	if _, err = restarted.Complete(ctx, two, b.ExecutionID, 2, receipt, at); !errors.Is(err, ErrConflict) {
+		t.Fatal("unsigned replay", err)
 	}
 	got, found, err := restarted.ReadLogs(ctx, req, 0)
 	if err != nil || !found || !reflect.DeepEqual(got, current) {
 		t.Fatal("wrong winning logs", err)
+	}
+}
+
+func TestPooledClaimFailsClosedAcrossOutageAndConcurrentCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, src := executionFixture(t, 'a', fixtureStart())
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.RunnerSet = devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("a", 64)
+	peer := RunnerPeer{ID: req.RunnerSet, PublicKey: key}
+	waiting, release := make(chan struct{}), make(chan struct{})
+	offline := true
+	spool, err := NewWithVerification(spoolRoot(t), func(ctx context.Context, v domain.VerificationAccess) error {
+		if offline {
+			return errors.New("authority unavailable")
+		}
+		close(waiting)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Create(ctx, submissionFrame(t, req, src)); err != nil {
+		t.Fatal(err)
+	}
+	at := req.StartedAt.Add(time.Second)
+	if _, r, found, err := spool.Claim(ctx, peer, at); !errors.Is(err, ErrUnavailable) || found || r != nil {
+		t.Fatal("authority outage released source", err)
+	}
+	offline = false
+	done := make(chan error, 1)
+	go func() {
+		_, body, ok, err := spool.Claim(ctx, peer, at)
+		if body != nil {
+			body.Close()
+		}
+		if ok || body != nil {
+			err = errors.New("late decision released source")
+		}
+		done <- err
+	}()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Cancellation must be able to commit while IAM is still in flight.
+	if _, err := spool.Cancel(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPooledCancellationWhileReceiptAuthorizationIsInFlight(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		name := "success"
+		if cancelled {
+			name = "cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			req, src := executionFixture(t, 'a', fixtureStart())
+			pub, priv, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := x509.MarshalPKIXPublicKey(pub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.RunnerSet = devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("a", 64)
+			peer := RunnerPeer{ID: req.RunnerSet, PublicKey: key}
+			root := spoolRoot(t)
+			var spool *Spool
+			seen := false
+			spool, err = NewWithVerification(root, func(ctx context.Context, v domain.VerificationAccess) error {
+				if v.Effect == "CLAIM" {
+					return nil
+				}
+				if (v.Effect == "CANCELLED") != cancelled || seen {
+					t.Fatal("unexpected receipt authorization", v.Effect)
+				}
+				seen = true
+				// The worker observes a cancellation while the independently signed
+				// answer is already on its way through the IAM round trip.
+				_, e := spool.Cancel(ctx, req)
+				return e
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := spool.Create(ctx, submissionFrame(t, req, src)); err != nil {
+				t.Fatal(err)
+			}
+			at := req.StartedAt.Add(time.Second)
+			a, body, ok, err := spool.Claim(ctx, peer, at)
+			if err != nil || !ok {
+				t.Fatal("claim", err)
+			}
+			body.Close()
+			r := receiptFixture(req, devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
+			if cancelled {
+				r = receiptFixture(req, devopsbuildv1.ConclusionCancelled, devopsbuildv1.StepConclusionCancelled, devopsbuildv1.StepConclusionNotRun)
+			}
+			r.ExecutorID = peer.ID
+			r.ContentDigest = devopsbuildv1.DigestReceipt(r)
+			msg, err := devopsbuildv1.CompletionSigningBytes(req, devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: a.ExecutionID, FencingToken: a.FencingToken, Receipt: r})
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer.Signature = ed25519.Sign(priv, msg)
+			_, err = spool.Complete(ctx, peer, a.ExecutionID, a.FencingToken, r, at.Add(time.Second))
+			if !seen {
+				t.Fatal("receipt did not pass through the control plane")
+			}
+			if !cancelled {
+				if !errors.Is(err, ErrStaleAssignment) {
+					t.Fatal("success after concurrent cancellation", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("lost valid signed cancellation", err)
+			}
+			reopened, err := New(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reopened.Complete(ctx, peer, a.ExecutionID, a.FencingToken, r, at.Add(time.Minute)); err != nil {
+				t.Fatal("retry after restart", err)
+			}
+		})
 	}
 }

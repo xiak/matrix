@@ -27,6 +27,8 @@ type Config struct {
 type Client struct {
 	http              *authorityhttp.Client
 	serviceCredential iamv1.Secret
+	profileRequest    []byte
+	observers         observerSessions
 }
 
 func NewClient(config Config) (*Client, error) {
@@ -37,7 +39,21 @@ func NewClient(config Config) (*Client, error) {
 	if !config.ServiceCredential.Present() {
 		return nil, errors.New("DevOps service credential is required")
 	}
-	return &Client{http: httpClient, serviceCredential: config.ServiceCredential}, nil
+	// Pin the product's compiled contract. The result of a probe must
+	// never override it or act as a permission to access a tenant.
+	profile, ok := iamv1.LookupAuthorizationProfile(iamv1.ProductDevOps)
+	if !ok || profile.CallingService != iamv1.ServiceDevOps {
+		return nil, port.ErrAuthorizationUnavailable
+	}
+	_, digest, err := iamv1.CanonicalizeAuthorizationProfile(profile)
+	if err != nil {
+		return nil, port.ErrAuthorizationUnavailable
+	}
+	ref, err := json.Marshal(iamv1.AuthorizationProfileReference{Product: profile.Product, Revision: profile.Revision, ContentDigest: digest})
+	if err != nil {
+		return nil, port.ErrAuthorizationUnavailable
+	}
+	return &Client{http: httpClient, serviceCredential: config.ServiceCredential, profileRequest: ref}, nil
 }
 
 func (client *Client) Ready(ctx context.Context) error {
@@ -45,7 +61,7 @@ func (client *Client) Ready(ctx context.Context) error {
 		return port.ErrAuthorizationUnavailable
 	}
 	response, err := client.http.Do(
-		ctx, http.MethodGet, "/v1/service-identity", nil, "",
+		ctx, http.MethodPost, "/v1/internal/service-identity:verify-profile", bytes.NewReader(client.profileRequest), "application/json",
 		client.serviceCredential, iamv1.Secret{},
 	)
 	if err != nil {
@@ -91,9 +107,17 @@ func (client *Client) Authorize(
 	if err != nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable
 	}
+	decision, err := client.decide(ctx, subjectCredential, iamRequest)
+	if err != nil {
+		return port.Authorization{}, err
+	}
+	return authorizationFromDecision(request, decision)
+}
+
+func (client *Client) decide(ctx context.Context, subjectCredential iamv1.Secret, iamRequest iamv1.AuthorizationRequest) (iamv1.AuthorizationDecision, error) {
 	body, err := json.Marshal(iamRequest)
 	if err != nil {
-		return port.Authorization{}, port.ErrAuthorizationUnavailable
+		return iamv1.AuthorizationDecision{}, port.ErrAuthorizationUnavailable
 	}
 	defer clear(body)
 	response, err := client.http.Do(
@@ -101,20 +125,68 @@ func (client *Client) Authorize(
 		client.serviceCredential, subjectCredential,
 	)
 	if err != nil {
-		return port.Authorization{}, port.ErrAuthorizationUnavailable
+		return iamv1.AuthorizationDecision{}, port.ErrAuthorizationUnavailable
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return port.Authorization{}, authorizationStatusError(response.StatusCode)
+		return iamv1.AuthorizationDecision{}, authorizationStatusError(response.StatusCode)
 	}
 	var decision iamv1.AuthorizationDecision
 	if !authorityhttp.ResponseIsJSON(response) ||
 		iamv1.DecodeRequest(response.Body, &decision) != nil ||
 		iamv1.ValidateAuthorizationDecision(decision) != nil ||
 		iamv1.CheckAuthorizationDecisionForRequest(decision, iamRequest) != nil {
-		return port.Authorization{}, port.ErrAuthorizationUnavailable
+		return iamv1.AuthorizationDecision{}, port.ErrAuthorizationUnavailable
 	}
-	return authorizationFromDecision(request, decision)
+	return decision, nil
+}
+
+func (client *Client) VerifyProjectReview(ctx context.Context, credential string, q iamv1.VerifyProjectReviewRequest) (iamv1.ProjectReview, error) {
+	var result iamv1.ProjectReview
+	if iamv1.ValidateVerifyProjectReviewRequest(q) != nil {
+		return result, port.ErrAuthorizationUnavailable
+	}
+	err := client.projectReceipt(ctx, credential, "/v1/internal/project-reviews:verify", q, &result)
+	if err != nil {
+		return iamv1.ProjectReview{}, err
+	}
+	return result, nil
+}
+
+func (client *Client) ResolveProjectActors(ctx context.Context, credential string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+	var result iamv1.ProjectActors
+	if iamv1.ValidateResolveProjectActorsRequest(q) != nil {
+		return result, port.ErrUnauthenticated
+	}
+	err := client.projectReceipt(ctx, credential, "/v1/internal/project-actors:resolve", q, &result)
+	if err != nil {
+		return iamv1.ProjectActors{}, err
+	}
+	return result, nil
+}
+
+func (client *Client) projectReceipt(ctx context.Context, credential, path string, q, result any) error {
+	subject, err := parseBearer(credential)
+	if err != nil {
+		return port.ErrUnauthenticated
+	}
+	body, err := json.Marshal(q)
+	if err != nil {
+		return port.ErrAuthorizationUnavailable
+	}
+	defer clear(body)
+	response, err := client.http.Do(ctx, http.MethodPost, path, bytes.NewReader(body), "application/json", client.serviceCredential, subject)
+	if err != nil {
+		return port.ErrAuthorizationUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return authorizationStatusError(response.StatusCode)
+	}
+	if !authorityhttp.ResponseIsJSON(response) || iamv1.DecodeRequest(response.Body, result) != nil {
+		return port.ErrAuthorizationUnavailable
+	}
+	return nil
 }
 
 func authorizationFromDecision(
@@ -122,7 +194,7 @@ func authorizationFromDecision(
 	decision iamv1.AuthorizationDecision,
 ) (port.Authorization, error) {
 	if !decision.Allowed {
-		return port.Authorization{}, port.ErrPermissionDenied
+		return port.Authorization{}, port.ErrActionDenied
 	}
 	if decision.Subject == nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable

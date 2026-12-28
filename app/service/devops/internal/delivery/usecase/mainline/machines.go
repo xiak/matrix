@@ -51,6 +51,8 @@ func (f *Fleet) Reconcile(ctx context.Context, infra Machines) error {
 		if err == nil {
 			s.node.InstanceID = next
 			s.seen = time.Time{}
+			s.connectedAt = time.Time{}
+			s.authenticatedUntil = time.Time{}
 			s.vacant = time.Time{}
 			s.node.Power = "COLD"
 			if next != "" {
@@ -86,6 +88,8 @@ func (f *Fleet) planPower(live map[string]string) []powerChange {
 				s.lost = now
 			}
 			s.seen = time.Time{}
+			s.connectedAt = time.Time{}
+			s.authenticatedUntil = time.Time{}
 			s.started = now
 			s.vacant = time.Time{}
 			s.node.InstanceID = instance

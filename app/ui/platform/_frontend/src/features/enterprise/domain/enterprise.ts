@@ -1,5 +1,4 @@
 import type { Account, CreateAccountLifecycleCommand } from "@/features/auth/domain/accounts";
-import { withinNewPasswordProductBounds } from "@/features/auth/domain/passwordEntry";
 
 export type Enterprise = {
   id: string;
@@ -32,7 +31,6 @@ export const validId = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.
 export const validName = (value: string) => value.trim() === value && value.length > 0 &&
   new TextEncoder().encode(value).length <= 128 && !/\p{Cc}/u.test(value);
 export const validLogin = (value: string) => /^[a-z][a-z0-9._-]{2,63}$/.test(value);
-export const validPassword = (value: string) => withinNewPasswordProductBounds(value) && !/\p{Cc}/u.test(value);
 export const validLimit = (value: number, used = 1) => Number.isSafeInteger(value) && value >= used && value <= 10000;
 
 // Preorder keeps each subtree contiguous. A detached cycle (including self-parenting)

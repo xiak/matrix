@@ -1,5 +1,5 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { createRef, Suspense, useImperativeHandle, useState, type ComponentProps } from "react";
+import { createContext, createRef, Suspense, useContext, useImperativeHandle, useState, type ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { afterEach, expect, vi } from "vitest";
@@ -20,7 +20,9 @@ const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), query: "
 
 export { navigation };
 
-vi.mock("next/navigation", () => ({ useRouter: () => navigation, useSearchParams: () => new URLSearchParams(navigation.query) }));
+// Committing a query in Next also updates consumers below memoized boundaries.
+const SearchQuery = createContext<string | null>(null);
+vi.mock("next/navigation", () => ({ useRouter: () => navigation, useSearchParams: () => new URLSearchParams(useContext(SearchQuery) ?? navigation.query) }));
 vi.mock("next/link", () => ({
   default: ({ onNavigate, onClick, href, children, replace, scroll, ...props }: ComponentProps<"a"> & { replace?: boolean; scroll?: boolean; onNavigate?(event: { preventDefault(): void }): void }) => <a {...props} href={href} data-replace={replace} data-scroll={scroll} onClick={event => {
     onClick?.(event);
@@ -256,7 +258,7 @@ export async function renderConsole({
     const [href, setHref] = useState(consoleRouteHref({ section, view: initialView, product }));
     useImperativeHandle(controls, () => ({ replaceRepository: setActiveRepository, setHref }), []);
     if (heldRoute && href === heldRoute.href && !heldRoute.ready) throw heldRoute.promise;
-    return <ConsoleShellRenderer auditWorkspace={auditWorkspace} header={header} accountRepository={accountRepository} experience={experience} repository={activeRepository} selection={parseControlPlanePathname(new URL(href, "https://matrix.invalid").pathname)} />;
+    return <SearchQuery.Provider value={navigation.query}><ConsoleShellRenderer auditWorkspace={auditWorkspace} header={header} accountRepository={accountRepository} experience={experience} repository={activeRepository} selection={parseControlPlanePathname(new URL(href, "https://matrix.invalid").pathname)} /></SearchQuery.Provider>;
   }
   const view = render(
     <LocaleProvider><SessionProvider repository={iam}>
@@ -265,7 +267,7 @@ export async function renderConsole({
   );
   await user.type(screen.getByLabelText("密码", { exact: true }), "renderer-test-password");
   await user.click(screen.getByRole("button", { name: "登录控制台" }));
-  // Sign-in replaces the anonymous route. Drive the authenticated instance.
+  // The protected route stays mounted while its session becomes authenticated.
   if (!controls.current) throw new Error("Console route did not mount");
   const { replaceRepository, setHref } = controls.current;
   function commitRoute(target: string) {

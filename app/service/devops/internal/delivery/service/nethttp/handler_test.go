@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +94,24 @@ func TestHandlerCreatesProjectWithExactIAMAuthorityAndNoCallerTenant(t *testing.
 	}
 	if workflow.createProjectCalls != 1 {
 		t.Fatalf("forged authority headers reached workflow %d times", workflow.createProjectCalls)
+	}
+}
+
+func TestProjectQuotaIsNotATransientQueueFailure(t *testing.T) {
+	workflow := newFakeWorkflow(t)
+	workflow.err = pipelineconfiguration.ErrProjectCapacityExceeded
+	handler := mustHandler(t, &fakeAuthorizer{}, workflow)
+	request := jsonRequest(t, http.MethodPost, "/v1/projects", devopsv1.CreateDevOpsProjectRequest{
+		ID: "project-two", Name: "project-two",
+	})
+	request.Header.Set("Authorization", "Bearer caller-credential")
+	request.Header.Set("Idempotency-Key", "create-project-two")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	assertProblem(t, response, http.StatusTooManyRequests, devopsv1.ErrorResourceExhausted)
+	var problem devopsv1.Problem
+	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil || problem.Retryable || response.Header().Get("Retry-After") != "" {
+		t.Fatalf("quota failure must not cause automatic retries: %s", response.Body)
 	}
 }
 
@@ -872,6 +892,124 @@ func (a *workspaceIAM) Authorize(ctx context.Context, r port.AuthorizationReques
 	}
 	return d, err
 }
+func (workspaceRows) ChangeRows(_ context.Context, q mainline.ChangeFilter, anchor devopsv1.ResourceID, _ mainline.ProjectChange, _ int) ([]mainline.ProjectChange, error) {
+	if anchor != "" {
+		return nil, nil
+	}
+	now := time.Unix(1000, 0).UTC()
+	rows := []mainline.ProjectChange{}
+	for index, pipeline := range []devopsv1.ResourceID{"visible", "hidden", "visible"} {
+		if q.Pipeline != "" && q.Pipeline != pipeline {
+			continue
+		}
+		rows = append(rows, mainline.ProjectChange{PipelineID: pipeline, BindingID: "source", InputDigest: domain.ContentDigest([]byte{byte(index)}),
+			RunID: devopsv1.ResourceID("pipeline-run-" + strings.Repeat(string(rune('a'+index)), 48)), Number: 42, Head: strings.Repeat("1", 40), Revision: domain.ContentDigest([]byte("pipeline")),
+			StartedAt: now.Add(-time.Duration(index) * time.Second), UpdatedAt: now, CheckState: devopsv1.PipelineRunSucceeded})
+	}
+	return rows, nil
+}
+
+func (workspaceRows) FlowEvidence(context.Context, []devopsv1.ResourceID, []devopsv1.ResourceID) ([]mainline.RunEvidence, error) {
+	return nil, nil
+}
+
+func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
+	a := &workspaceIAM{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string, status int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/changes"+query, nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "first-proof") {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	run := "/pipeline-run-" + strings.Repeat("a", 48)
+	for _, query := range []string{"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
+		get(query, 400)
+	}
+	if a.calls != 0 {
+		t.Fatal("invalid filters reached IAM")
+	}
+	var page mainline.ChangePage
+	if err := json.Unmarshal(get("?q=MR+%2342&status=SUCCEEDED", 200), &page); err != nil || page.ProjectID != "shop" || page.Scope.TenantID != "tenant-authorized" || len(page.Items) != 2 || a.calls != 4 {
+		t.Fatalf("unexpected change page or duplicate IAM call: %v (%d) %+v", err, a.calls, page)
+	}
+	get("?after="+run[1:]+"."+strings.Repeat("0", 64), 409)
+	get(run+"?pipelineId=visible", 403)
+	if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
+		t.Fatal("detail did not request exact run authority")
+	}
+	get(run+"?pipelineId=hidden", 403)
+	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
+		t.Fatal("continued past pipeline refusal")
+	}
+	for _, suffix := range []string{"/supply-chain", "/sbom"} {
+		get(run+suffix, 400)
+		get(run+suffix+"?pipelineId=visible&tenantId=foreign", 400)
+		get(run+suffix+"?pipelineId=hidden", 403)
+		if a.request.Action != iamv1.ActionDevOpsPipelineRead {
+			t.Fatal("artifact lookup continued past pipeline refusal", suffix)
+		}
+		get(run+suffix+"?pipelineId=visible", 403)
+		if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
+			t.Fatal("artifact lookup did not require the exact run", suffix)
+		}
+	}
+	a.mismatch = true
+	get("", 403)
+}
+
+func TestCycloneDXDownloadMatchesVerifiedReceiptAndRequiresAnInventory(t *testing.T) {
+	digest := domain.ContentDigest([]byte("manifest"))
+	proof := mainline.SupplyChain{InventoryStatus: "MISSING", ArtifactID: "artifact-" + digest[7:], ManifestDigest: digest,
+		RecordedAt: time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC), MergeCommit: strings.Repeat("1", 40)}
+	read := func(export bool) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		writeSupplyChain(w, httptest.NewRequest(http.MethodGet, "/", nil), proof, export)
+		return w
+	}
+	var summary struct{ InventoryStatus, SBOMDigest string }
+	w := read(false)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &summary) != nil || summary.InventoryStatus != "MISSING" || summary.SBOMDigest != "" || bytes.Contains(w.Body.Bytes(), []byte(`"inventory":`)) || read(true).Code != 409 {
+		t.Fatal("a missing inventory was exported or presented as empty")
+	}
+	proof.InventoryStatus = "VERIFIED"
+	proof.Inventory = &domain.GoInventory{BinaryDigest: domain.ContentDigest([]byte("binary")), GoVersion: "go1.26.12", Module: "example.org/freight", Modules: []domain.LinkedModule{
+		{Path: "example.org/lib", Version: "v1.0.0", Replacement: &domain.ModuleVersion{Path: "example.org/patch", Version: "v1.0.1"}},
+		{Path: "example.org/tariff", Version: "v1.2.0", Local: true},
+	}}
+	if json.Unmarshal(read(false).Body.Bytes(), &summary) != nil || summary.InventoryStatus != "VERIFIED" {
+		t.Fatal("inventory unavailable")
+	}
+	out := read(true)
+	if out.Code != 200 || out.Header().Get("Content-Type") != "application/vnd.cyclonedx+json" || out.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(out.Header().Get("Content-Disposition"), proof.ArtifactID+".cdx.json") || domain.ContentDigest(out.Body.Bytes()) != summary.SBOMDigest {
+		t.Fatal("unexpected bytes or download headers")
+	}
+	type component struct{ Name, Version string }
+	var doc struct {
+		BomFormat, SpecVersion string
+		Metadata               struct{ Component component }
+		Components             []component
+		Compositions           []struct{ Aggregate string }
+	}
+	if json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.BomFormat != "CycloneDX" || doc.SpecVersion != "1.6" || doc.Metadata.Component != (component{proof.ArtifactID, proof.ManifestDigest}) ||
+		len(doc.Compositions) != 1 || doc.Compositions[0].Aggregate != "incomplete" || !slices.Contains(doc.Components, component{"example.org/patch", "v1.0.1"}) ||
+		!slices.Contains(doc.Components, component{"example.org/tariff", ""}) || slices.Contains(doc.Components, component{"example.org/tariff", "v1.2.0"}) {
+		t.Fatal("incorrect coverage or effective versions", doc)
+	}
+}
+
 func TestWorkspaceSeparatesCollectionAndInstanceGrants(t *testing.T) {
 	a := &workspaceIAM{}
 	h, err := NewHandler(a, newFakeWorkflow(t), Config{
@@ -904,4 +1042,602 @@ func TestWorkspaceSeparatesCollectionAndInstanceGrants(t *testing.T) {
 		check("", 403)
 		a.err = nil
 	}
+}
+
+// No runs are visible in this pipeline. An empty workbench still has an
+// explicit flows array, while the existing worker must not receive one.
+func (workspaceRows) Snapshot(context.Context) (mainline.Timeline, error) {
+	return mainline.Timeline{PipelineID: "orders", ProjectID: "shop", Checks: []mainline.Check{}, Deliveries: []domain.Delivery{}, Artifacts: []domain.ArtifactVersion{}}, nil
+}
+
+func TestWorkbenchViewRequiresSinglePipelineDecision(t *testing.T) {
+	a := &fakeAuthorizer{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string, scope bool, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/pipelines/orders/delivery"+query, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		if scope {
+			req.Header.Set("Matrix-Tenant-ID", "tenant-requested")
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		if response.Code != want || response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), `"flows":[]`) != (want == 200 && query != "") {
+			t.Fatalf("%s: %d %s", query, response.Code, response.Body.String())
+		}
+	}
+	for _, q := range []string{"?view=", "?view=other", "?view=workbench&view=workbench", "?view=workbench&tenantId=a", "?View=workbench", "?view=%77orkbench"} {
+		get(q, false, 400)
+	}
+	const view = "?view=workbench"
+	get(view, true, 400)
+	if a.calls != 0 {
+		t.Fatal("ambiguous workbench reached IAM")
+	}
+	get("", false, 200)
+	get(view, false, 200)
+	if a.calls != 2 || a.request.List || a.request.Action != iamv1.ActionDevOpsPipelineRead || a.request.Resource != (iamv1.ResourceReference{Kind: iamv1.ResourcePipeline, ID: "orders"}) {
+		t.Fatal("incorrect authority")
+	}
+	a.driftRequestID = true
+	get(view, false, 503)
+	a.err = port.ErrPermissionDenied
+	get(view, false, 403)
+}
+
+func (workspaceRows) ReleaseFlow(_ context.Context, id devopsv1.ResourceID, _ string) (domain.ReleaseFlow, string, error) {
+	return domain.ReleaseFlow{Project: id, State: "EMPTY"}, "", nil
+}
+func (workspaceRows) ReleaseSource(_ context.Context, id devopsv1.ResourceID, auth port.Authorization, _ devopsv1.ResourceID) (mainline.ReleaseSource, error) {
+	return mainline.ReleaseSource{Repository: "team/" + auth.Resource.ID, Timeline: mainline.Timeline{PipelineID: devopsv1.ResourceID(auth.Resource.ID), ProjectID: id}}, nil
+}
+func (workspaceRows) SaveRelease(_ context.Context, f domain.ReleaseFlow, action, key, request string, decisions []string) error {
+	if action != "SAVE" || len(decisions) != 5 || f.Version != 1 || key == "" || request == "" {
+		return errors.New("incomplete decision set")
+	}
+	return nil
+}
+
+type releaseHistory struct {
+	workspaceRows
+	flow   domain.ReleaseFlow
+	lookup func(iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)
+}
+
+func (r *releaseHistory) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(r, time.Time{})
+}
+func (r *releaseHistory) ReleaseFlow(_ context.Context, id devopsv1.ResourceID, _ string) (domain.ReleaseFlow, string, error) {
+	if r.flow.Version == 0 {
+		return domain.ReleaseFlow{Project: id, State: "EMPTY"}, "", nil
+	}
+	return r.flow, "", nil
+}
+func (r *releaseHistory) ReleaseActorDecisions(_ context.Context, _ mainline.ReleaseView) (map[string]string, error) {
+	return map[string]string{"user-authorized": "saved", "user-two": "approved", "unrelated": "other"}, nil
+}
+func (r *releaseHistory) ResolveProjectActors(ctx context.Context, token string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+	if _, ok := ctx.Deadline(); !ok || token != "Bearer console" {
+		return iamv1.ProjectActors{}, errors.New("missing deadline or viewer")
+	}
+	return r.lookup(q)
+}
+
+type permissionViewer struct {
+	fakeAuthorizer
+	check func(port.AuthorizationRequest, *port.Authorization) error
+}
+
+func (a *permissionViewer) Authorize(ctx context.Context, request port.AuthorizationRequest) (port.Authorization, error) {
+	d, err := a.fakeAuthorizer.Authorize(ctx, request)
+	if err == nil && a.check != nil {
+		err = a.check(request, &d)
+	}
+	return d, err
+}
+
+func TestReviewTaskDoesNotDiscloseAnotherUsersBatch(t *testing.T) {
+	viewer := &permissionViewer{}
+	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 5, State: "WAITING_APPROVAL", Enforced: true, Author: "another-editor", Expires: time.Now().UTC().Add(time.Hour), Digest: domain.ContentDigest([]byte("private")),
+		Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "one", Kind: "VERIFY", Pipeline: "freight"}, {ID: "two", Kind: "VERIFY", Pipeline: "tax"}}}}}
+	history.lookup = func(iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		t.Fatal("resolved names for hidden batch")
+		return iamv1.ProjectActors{}, nil
+	}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: history, Actors: history}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func(suffix string, want int, status string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/release-review"+suffix, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		var item map[string]any
+		if response.Code != want || response.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(response.Body.Bytes(), &item) != nil ||
+			(want == 200 && (len(item) != 4 || item["projectId"] != "shop" || item["version"] != float64(5) || item["mode"] != "ENFORCED" || item["status"] != status)) ||
+			strings.Contains(response.Body.String(), history.flow.Digest) || strings.Contains(response.Body.String(), "another-editor") || strings.Contains(response.Body.String(), "freight") {
+			t.Fatalf("review status %d: %s", response.Code, response.Body.String())
+		}
+	}
+	query("?subject=other", 400, "")
+	query("?tenantId=other", 400, "")
+	if viewer.calls != 0 {
+		t.Fatal("authority selectors reached IAM")
+	}
+	var deny error = port.ErrActionDenied
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.List || q.Credential != "Bearer console" {
+			t.Fatal("incorrect authority")
+		}
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsPipelineRead:
+			return nil
+		case iamv1.ActionDevOpsReleaseReview:
+			return deny
+		default:
+			t.Fatal("unrelated permission probed", q.Action)
+			return nil
+		}
+	}
+	query("", 200, "DENIED")
+	deny = port.ErrAuthorizationUnavailable
+	query("", 503, "")
+	history.flow.StartedBy = "user-authorized"
+	query("", 200, "SELF")
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsPipelineRead && q.Resource.ID == "tax" {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	query("", 403, "")
+}
+
+func TestSoftwareReleaseRejectsScopeInjectionAndCrossActionGrants(t *testing.T) {
+	viewer := &permissionViewer{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t),
+		Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(path, body string, want int) {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		r := httptest.NewRequest(method, "/v1/projects/shop/pipelines/freight/releases"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Idempotency-Key", "freight-design")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "secret-design") {
+			t.Fatalf("path %s status %d (want %d) body %s", path, w.Code, want, w.Body.String())
+		}
+	}
+
+	for _, path := range []string{"?tenantId=other", "?after=", "?after=x&after=x", "/v1?owner=other", "/v1?after=x", "/x..y", "/v1.", "/v%2F1"} {
+		request(path, "", 400)
+	}
+	digest := domain.ContentDigest([]byte("artifact"))
+	publish := `{"action":"PUBLISH","expectedVersion":1,"manifestDigest":"` + digest + `"}`
+	save := `{"action":"SAVE","expectedVersion":0,"title":"Freight","notes":"secret-design","prerelease":false,"runId":"pipeline-run-` + strings.Repeat("2", 48) + `","inputDigest":"` + digest + `","manifestDigest":"` + digest + `"}`
+	for _, body := range []string{strings.Replace(publish, "PUBLISH", "DEPLOY", 1), strings.Replace(publish, "expectedVersion", "ExpectedVersion", 1),
+		publish[:len(publish)-1] + `,"prerelease":null}`, publish[:len(publish)-1] + `,"actor":"foreign"}`, publish[:len(publish)-1] + `,"action":"PUBLISH"}`,
+		save[:len(save)-1] + `,"target":"prod"}`, strings.Replace(save, "false", "null", 1), strings.Replace(save, `,"prerelease":false`, "", 1)} {
+		request("/v1", body, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid release reached authorization")
+	}
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.List {
+			t.Fatal("distribution must authorize an instance")
+		}
+		d.DecisionID = "allow-" + string(q.Action)
+		switch q.Action {
+		case iamv1.ActionDevOpsDistributionEdit, iamv1.ActionDevOpsDistributionPublish:
+			return port.ErrActionDenied
+		case iamv1.ActionDevOpsDistributionRead, iamv1.ActionDevOpsProjectRead:
+			if q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+				t.Fatal("unexpected project")
+			}
+		case iamv1.ActionDevOpsPipelineRead:
+			if q.Resource.ID != "freight" || q.Resource.Kind != iamv1.ResourcePipeline {
+				t.Fatal("unexpected pipeline")
+			}
+		default:
+			t.Fatal("unexpected permission", q.Action)
+		}
+		return nil
+	}
+	request("/v1.2.0", save, 403)
+	request("/v1.2.0", publish, 403)
+	request("?after=unrelated", "", 400)
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsDistributionRead {
+			d.Subject.ID = "foreign"
+		}
+		return nil
+	}
+	request("/v1.2.0", "", 503)
+}
+
+func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) {
+	viewer := &permissionViewer{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t),
+		Mainline: &mainline.Ledger{Store: workspaceRows{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(path, body string, want int) {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		r := httptest.NewRequest(method, "/v1/projects/shop/requirements"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Idempotency-Key", "freight-design")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "secret-design") {
+			t.Fatalf("path %s status %d (want %d) body %s", path, w.Code, want, w.Body.String())
+		}
+	}
+	for _, path := range []string{"?tenantId=other", "?runId=", "?release=", "?release=x&release=y", "/rate?release=x", "?after=x&after=y", "/Wrong", "/rate?version=0", "/rate?version=01", "/rate?version=1&version=2", "/rate?version=9007199254740992", "/rate?subject=reader"} {
+		request(path, "", 400)
+	}
+	const decide = `{"action":"APPROVE","expectedVersion":1,"reason":"secret-design"}`
+	const save = `{"action":"SAVE","expectedVersion":0,"title":"Freight","design":"secret-design","criteria":"4999 and 5000","release":"cart","risk":"HIGH","plannedAt":"2027-03-12T10:30:00Z","changes":[]}`
+	request("/rate?version=1", decide, 400)
+	for _, body := range []string{
+		decide[:len(decide)-1] + `,"action":"RETURN"}`,
+		decide[:len(decide)-1] + `,"actor":"someone"}`,
+		decide[:len(decide)-1] + `,"title":""}`,
+		decide[:len(decide)-1] + `,"changes":null}`,
+		strings.Replace(decide, "expectedVersion", "ExpectedVersion", 1),
+		save[:len(save)-1] + `,"reason":""}`,
+		strings.Replace(save, "2027-03-12", "2027-02-30", 1),
+		strings.Replace(save, `,"changes":[]`, "", 1),
+		strings.Replace(save, `[]`, `[{"tenantId":"other"}]`, 1),
+	} {
+		request("/rate", body, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid request reached IAM")
+	}
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.List || q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+			t.Fatal("non project permission", q.Action)
+		}
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsRequirementRead:
+			d.DecisionID = "permitted-" + string(q.Action)
+			return nil
+		case iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsRequirementReview:
+			return port.ErrActionDenied
+		default:
+			t.Fatal("unrelated permission", q.Action)
+			return nil
+		}
+	}
+	request("/rate", save, 403)
+	request("/rate", decide, 403)
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Action == iamv1.ActionDevOpsRequirementRead {
+			d.Subject.ID = "another-user"
+		}
+		return nil
+	}
+	request("/rate", "", 503)
+	viewer.check = nil // All three allows have the same decision ID.
+	request("/rate", save, 503)
+}
+
+func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
+	viewer := &permissionViewer{}
+	history := &releaseHistory{flow: domain.ReleaseFlow{Project: "shop", Version: 7, State: "DRAFT", Graph: &domain.ReleaseGraph{
+		Nodes: []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: "freight"}, {ID: "b", Kind: "VERIFY", Pipeline: "tax"}, {ID: "c", Kind: "VERIFY"}},
+		Edges: []domain.ReleaseEdge{},
+	}}}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: history}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, query string, spoof bool, status int) mainline.ReleasePermissionPreview {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v1/projects/shop/release-permissions"+query, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		if spoof {
+			req.Header.Set("Matrix-Tenant-ID", "tenant-two")
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		var preview mainline.ReleasePermissionPreview
+		if response.Code != status || response.Header().Get("Cache-Control") != "no-store" ||
+			status == 200 && json.Unmarshal(response.Body.Bytes(), &preview) != nil ||
+			status != 200 && strings.Contains(response.Body.String(), "permissions") {
+			t.Fatalf("preview status=%d want=%d body=%s", response.Code, status, response.Body.String())
+		}
+		return preview
+	}
+	call("DELETE", "", false, 405)
+	call("POST", "", false, 400)
+	call("GET", "?user=other", false, 400)
+	call("GET", "", true, 400)
+	if viewer.calls != 0 {
+		t.Fatal("spoofed viewer reached IAM")
+	}
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		if q.Credential != "Bearer console" || q.List {
+			t.Fatal("non-instance or changed credential")
+		}
+		if q.Action == iamv1.ActionDevOpsPipelineActivate && q.Resource.ID == "tax" ||
+			strings.HasPrefix(string(q.Action), "devops.release.") && q.Action != iamv1.ActionDevOpsReleaseReview {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	result := call("GET", "", false, 200)
+	if result.Version != 7 || result.Project != "shop" || result.Mode != "PREVIEW" || result.PipelineCount != 2 ||
+		result.CurrentAction != iamv1.ActionDevOpsPipelineActivate || result.CurrentGranted || len(result.Permissions) != 8 ||
+		result.Permissions[3].Action != iamv1.ActionDevOpsReleaseReview {
+		t.Fatal(result)
+	}
+	for _, item := range result.Permissions {
+		if item.Granted != (item.Action == iamv1.ActionDevOpsReleaseReview) {
+			t.Fatal("wrong viewer permissions", item)
+		}
+	}
+	for _, failure := range []struct {
+		name   string
+		status int
+	}{
+		{"unreadable-pipeline", 403}, {"transport", 403}, {"tenant-drift", 503}, {"subject-drift", 503}, {"logout", 401}, {"outage", 503}, {"project-revoked", 403}, {"saved-concurrently", 409},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			reads := 0
+			viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+				if q.Action == iamv1.ActionDevOpsProjectRead {
+					reads++
+				}
+				if failure.name == "project-revoked" && reads > 1 {
+					return port.ErrActionDenied
+				}
+				if failure.name == "unreadable-pipeline" && q.Action == iamv1.ActionDevOpsPipelineRead {
+					return port.ErrActionDenied
+				}
+				if q.Action == iamv1.ActionDevOpsReleaseExecute {
+					switch failure.name {
+					case "transport":
+						return port.ErrPermissionDenied
+					case "tenant-drift":
+						d.TenantID = "foreign"
+					case "subject-drift":
+						d.Subject.ID = "foreign"
+					case "logout":
+						return port.ErrUnauthenticated
+					case "outage":
+						return port.ErrAuthorizationUnavailable
+					case "saved-concurrently":
+						history.flow.Version++
+					}
+				}
+				return nil
+			}
+			call("GET", "", false, failure.status)
+		})
+	}
+}
+
+func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.T) {
+	a := &fakeAuthorizer{}
+	history := &releaseHistory{}
+	calls := 0
+	history.lookup = func(q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		calls++
+		if q.ProjectID != "shop" || q.ViewerDecisionID != "decision-authorized" || len(q.DecisionIDs) != 1 || q.DecisionIDs[0] != "saved" {
+			t.Fatal("wrong receipt scope", q)
+		}
+		return iamv1.ProjectActors{TenantID: "tenant-authorized", ProjectID: "shop", ViewerDecisionID: q.ViewerDecisionID, Actors: []iamv1.ProjectActor{{ID: "user-authorized", DecisionID: "saved", Username: "operator"}}}, nil
+	}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: history, Actors: history}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(body, query string, key, spoof bool, want int) string {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		request := httptest.NewRequest(method, "/v1/projects/shop/release-flow"+query, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		if key {
+			request.Header.Set("Idempotency-Key", "edit-release")
+		}
+		if spoof {
+			request.Header.Set("Matrix-Tenant-ID", "tenant-two")
+		}
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, request)
+		if response.Code != want || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("got %d %s want %d", response.Code, response.Body.String(), want)
+		}
+		return response.Body.String()
+	}
+	const draft = `{"action":"SAVE","expectedVersion":0,"graph":{"nodes":[{"id":"a","kind":"VERIFY","pipelineId":"tax","x":0,"y":1},{"id":"b","kind":"VERIFY","pipelineId":"freight","x":30,"y":20}],"edges":[]}}`
+	check("", "?projectId=shop", false, false, 400)
+	check("", "?actors=user-two", false, false, 400)
+	check(strings.Replace(draft, `"action":`, `"actors":[{"id":"user-two"}],"action":`, 1), "", true, false, 400)
+	check("", "", false, true, 400)
+	check(draft, "", false, false, 400)
+	check(strings.Replace(draft, `"x":0`, `"x":0,"shell":"other"`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"nodes":`, `"planRequired":"true","nodes":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"action":`, `"planStatus":"OPEN","action":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"nodes":`, `"planRequired":false,"nodes":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"nodes":`, `"planRequired":null,"nodes":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"action":`, `"plan":null,"action":`, 1), "", true, false, 400)
+	const planned = `{"action":"START","expectedVersion":1,"inputs":[{"pipelineId":"a","runId":"aa"},{"pipelineId":"b","runId":"bb"}],"plan":{"release":"2027.1","opensAt":"2027-01-01T00:00:00Z","closesAt":"2027-01-02T00:00:00Z","requirements":[{"id":"checkout","version":2}]}}`
+	if !releaseDocument([]byte(planned), &domain.ReleaseCommand{}) {
+		t.Fatal("rejected UTC plan")
+	}
+	for _, v := range []string{"00.000Z", "00.0000000001Z", "00+00:00", "00+02:00"} {
+		check(strings.Replace(planned, "00Z", v, 1), "", true, false, 400)
+	}
+	if a.calls != 0 {
+		t.Fatal("ambiguous envelope reached IAM")
+	}
+	if got := check("", "", false, false, 200); !strings.Contains(got, `"candidates":[],"steps":[]`) || a.calls != 1 || a.request.Action != iamv1.ActionDevOpsProjectRead {
+		t.Fatal("unbound empty graph", got)
+	}
+	if got := check(draft, "", true, false, 200); !strings.Contains(got, `"state":"DRAFT"`) || calls != 1 || !strings.Contains(got, `"actors":[{"id":"user-authorized","username":"operator"}]`) || a.calls != 6 || a.request.Action != iamv1.ActionDevOpsPipelineActivate {
+		t.Fatal("missing per-pipeline checks", got)
+	}
+	check(`{"action":"ACTIVATE","expectedVersion":2}`, "", true, false, 409)
+	check(`{"action":"APPROVE","expectedVersion":0}`, "", true, false, 400)
+	check(`{"action":"ACTIVATE"}`, "", true, false, 400)
+	check(`{"action":"START","expectedVersion":1,"inputs":[]}`, "", true, false, 400)
+	if calls != 1 {
+		t.Fatal("invalid command attempted actor lookup")
+	}
+	// A pre-projection version carries only IDs, including three roles held by the same user.
+	history.flow = domain.ReleaseFlow{Project: "shop", Version: 7, State: "APPROVED", Graph: &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: "freight"}, {ID: "b", Kind: "VERIFY", Pipeline: "tax"}}},
+		Author: "user-authorized", ActivatedBy: "user-authorized", StartedBy: "user-authorized", ApprovedBy: "user-two"}
+	result := iamv1.ProjectActors{TenantID: "tenant-authorized", ProjectID: "shop", ViewerDecisionID: "decision-authorized", Actors: []iamv1.ProjectActor{{ID: "user-two", DecisionID: "approved", Username: "reviewer"}, {ID: "user-authorized", DecisionID: "saved", Username: "operator"}}}
+	history.lookup = func(q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		calls++
+		if len(q.DecisionIDs) != 2 || q.DecisionIDs[0] != "saved" || q.DecisionIDs[1] != "approved" {
+			t.Fatal("expected only the two recorded actors", q)
+		}
+		return result, nil
+	}
+	got := check("", "", false, false, 200)
+	if calls != 2 || !strings.Contains(got, `"actors":[{"id":"user-authorized","username":"operator"},{"id":"user-two","username":"reviewer"}]`) || strings.Contains(got, "decisionId") || !strings.Contains(got, `"approvedBy":"user-two"`) {
+		t.Fatal("old receipt actors", got)
+	}
+	a.err = port.ErrPermissionDenied
+	check("", "", false, false, 403)
+	if calls != 2 {
+		t.Fatal("lookup after denied read")
+	}
+	a.err = nil
+	result.TenantID = "tenant-other"
+	if got := check("", "", false, false, 200); strings.Contains(got, `"actors"`) {
+		t.Fatal("cross tenant response", got)
+	}
+	result.TenantID = "tenant-authorized"
+	result.Actors = result.Actors[:1]
+	result.Actors[0].ID = "unrelated"
+	if got := check("", "", false, false, 200); strings.Contains(got, `"actors"`) {
+		t.Fatal("substituted subject", got)
+	}
+	history.lookup = func(iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+		return iamv1.ProjectActors{}, context.DeadlineExceeded
+	}
+	history.flow = domain.ReleaseFlow{}
+	if got := check(draft, "", true, false, 200); strings.Contains(got, `"actors"`) || !strings.Contains(got, `"author":"user-authorized"`) {
+		t.Fatal("lost write receipt", got)
+	}
+}
+
+type integrationEvidence struct {
+	workspaceRows
+	input domain.IntegrationInput
+	probe func() (domain.MergeObservation, error)
+}
+
+func (s *integrationEvidence) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(s, time.Now())
+}
+func (s *integrationEvidence) Requirement(context.Context, string, uint64, string) (mainline.RequirementRecord, error) {
+	return mainline.RequirementRecord{Item: domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: "quote", Version: 3, State: "REVIEWED"}, Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: "shop", Changes: []domain.RequirementChange{s.input.Change}}}, nil
+}
+func (s *integrationEvidence) IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error) {
+	return []domain.IntegrationInput{s.input}, nil
+}
+func (s *integrationEvidence) ObserveMerge(context.Context, domain.MergeProbe) (domain.MergeObservation, error) {
+	return s.probe()
+}
+
+func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
+	viewer := &permissionViewer{}
+	evidence := &integrationEvidence{input: domain.IntegrationInput{
+		Change:  domain.RequirementChange{Pipeline: "freight", Run: "run-123", InputDigest: domain.ContentDigest([]byte("secret"))},
+		Probe:   domain.MergeProbe{Binding: devopsv1.RepositoryBindingSpec{SourceConnectionID: "source"}, Number: 1},
+		Binding: "repo-freight", Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Ready: true, Current: true, Check: devopsv1.PipelineRunSucceeded}}
+	ledger := &mainline.Ledger{Store: evidence}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := func(suffix string, want int, item string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/requirements/quote/integration"+suffix, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		var out domain.IntegrationReview
+		if resp.Code != want || resp.Header().Get("Cache-Control") != "no-store" || (want != 200 && (strings.Contains(resp.Body.String(), "freight") || strings.Contains(resp.Body.String(), evidence.input.Head))) ||
+			(want == 200 && (json.Unmarshal(resp.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Status != item || (out.Status == "CHECKED") != (item == "CHECKED"))) {
+			t.Fatalf("%s expected %d %s, got %d: %s", suffix, want, item, resp.Code, resp.Body.String())
+		}
+	}
+	for _, bad := range []string{"", "?version=0", "?version=03", "?version=3&tenantId=other", "?version=3&version=3", "?version=3&url=other"} {
+		query(bad, 400, "")
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid selector reached IAM")
+	}
+	blocked := false
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "decision-" + strconv.Itoa(viewer.calls)
+		if q.Action == iamv1.ActionDevOpsSourceConnectionRead && blocked {
+			return port.ErrActionDenied
+		}
+		return nil
+	}
+	query("?version=2", 409, "")
+	const latest = "?version=3"
+	query(latest, 200, "UNVERIFIED")
+	ledger.IntegrationReader = evidence
+	yes := true
+	live := domain.MergeObservation{Head: evidence.input.Head, Base: evidence.input.Base, State: "OPEN", Mergeable: &yes, ReviewsSatisfied: true}
+	blocked = true
+	evidence.probe = func() (domain.MergeObservation, error) { t.Error("probe before authorization"); return live, nil }
+	query(latest, 403, "")
+	blocked = false
+	evidence.probe = func() (domain.MergeObservation, error) { blocked = true; return live, nil }
+	query(latest, 403, "")
+	blocked = false
+	evidence.probe = func() (domain.MergeObservation, error) { return live, context.DeadlineExceeded }
+	query(latest, 200, "UNVERIFIED")
+	evidence.probe = func() (domain.MergeObservation, error) { return live, nil }
+	query(latest, 200, "CHECKED")
+	evidence.probe = func() (domain.MergeObservation, error) { evidence.input.BaseMoved = true; return live, nil }
+	query(latest, 409, "")
 }

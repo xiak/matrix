@@ -54,18 +54,15 @@ func ReconcileHosting(ctx context.Context, api ApplicationHosting, g domain.Enro
 		if rollback {
 			return domain.ErrPublicationDenied
 		}
+		if state.DeploymentHeld {
+			return nil
+		}
 		current, err := deployment()
 		if err != nil {
 			return err
 		}
-		expected, version := target.Generation, target.Version
-		for _, other := range state.Deliveries {
-			if other.Phase == domain.Deployed || other.Phase == domain.RolledBack {
-				if other.Handoff.Generation > expected {
-					expected, version = other.Handoff.Generation, other.Handoff.Observed
-				}
-			}
-		}
+		approvedTarget := releaseTarget(target, state.Deliveries)
+		expected, version := approvedTarget.Generation, approvedTarget.Version
 		if current.Generation != expected || current.Metadata.ResourceVersion != version || current.Status.ObservedGeneration != expected ||
 			current.Status.ObservedApplicationRevisionID != current.Spec.ApplicationRevisionID || current.Status.Phase != paas.DeploymentReady {
 			return ErrStale

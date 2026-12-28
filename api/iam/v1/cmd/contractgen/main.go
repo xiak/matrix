@@ -185,6 +185,10 @@ func buildPaths() object {
 			"getServiceIdentity", "Get the identity bound to the current service credential", "ServiceIdentity",
 			[]any{object{"ServiceCredential": []string{}}}, nil,
 		)},
+		"/v1/internal/service-identity:verify-profile": object{"post": mutationOperation(
+			"verifyServiceProfile", "Return the authenticated service identity only for its exact current product profile. This read issues no permit or session.", "AuthorizationProfileReference", "ServiceIdentity", "200",
+			[]any{object{"ServiceCredential": []string{}}}, nil,
+		)},
 		"/v1/audit-producer:resolve": object{"post": mutationOperation(
 			"resolveAuditProducer", "Prove one Audit event against committed IAM authority", "ResolveAuditProducerRequest", "AuditProducerAuthorization", "200",
 			[]any{object{"ServiceCredential": []string{}}}, nil,
@@ -276,6 +280,11 @@ func buildPaths() object {
 		"/v1/service-linked-roles/{roleId}": object{"get": readOperation(
 			"getServiceLinkedRole", "Read one current-Account service-linked Role relation and a signed page of exact workload binding history.",
 			"ServiceLinkedRoleAccess", nil, append([]any{openapi31.PathIDParameter("roleId")}, accountPageParameters()...))},
+		"/v1/internal/workload-role-bindings:resolve": object{"post": mutationOperation(
+			"resolveWorkloadRoleBinding", "Read current consent for one workload under an authenticated product and user. The authority derives the account and role and checks role read access.",
+			"ResolveWorkloadRoleBindingRequest", "WorkloadRoleBindingResolution", "200",
+			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
+		)},
 		"/v1/internal/workload-role-bindings": object{"post": mutationOperation(
 			"createWorkloadRoleBinding", "Atomically record current-Account consent for one product-verified workload and exact release template; no Account, Role or service selector is accepted.",
 			"CreateWorkloadRoleBindingRequest", "ServiceLinkedRoleAccess", "200",
@@ -394,7 +403,11 @@ func buildPaths() object {
 		"/v1/auth/password": object{"post": mutationOperation(
 			"changePassword", "Change the current user password", "ChangePasswordRequest", "ChangePasswordResponse", "200", nil, nil,
 		)},
-		"/v1/auth/password-requirements": object{"get": readOperation("passwordRequirements", "Observe the actual login session user's effective new-password rules, including forced-change sessions; no identity selector or write permit", "PasswordRequirements", nil, nil)},
+		"/v1/auth/password-requirements":                      object{"get": readOperation("passwordRequirements", "Observe the actual login session user's effective new-password rules, including forced-change sessions; no identity selector or write permit", "PasswordRequirements", nil, nil)},
+		"/v1/password-requirements/account-creation":          object{"get": readOperation("accountCreationPasswordRequirements", "Product rules for provisioning a new account, including enterprise opening and account addition. Requires iam.account.create.", "PasswordInputRequirements", nil, nil)},
+		"/v1/password-requirements/user-creation":             object{"get": readOperation("userCreationPasswordRequirements", "New USER rules in the authenticated account. Requires iam.user.create.", "PasswordInputRequirements", nil, nil)},
+		"/v1/password-requirements/user-reset/{userId}":       object{"get": readOperation("userResetPasswordRequirements", "Rules for this manageable USER. Requires iam.user.reset-password and the target management boundary.", "PasswordInputRequirements", nil, []any{openapi31.PathIDParameter("userId")})},
+		"/v1/password-requirements/root-recovery/{accountId}": object{"get": readOperation("rootRecoveryPasswordRequirements", "Protected identity rules for this recoverable account root. Requires iam.account.recover-root-credentials.", "PasswordInputRequirements", nil, []any{openapi31.PathIDParameter("accountId")})},
 		"/v1/users": object{"get": readOperation("listUsers", "List manageable users and their bounded direct policy attachments in the current account", "UserList", nil, accountPageParameters()), "post": mutationOperation(
 			"createUser", "Create an account user", "CreateUserRequest", "User", "201", nil, nil,
 		)},
@@ -433,6 +446,14 @@ func buildPaths() object {
 		)},
 		"/v1/authorize:diagnose": object{"post": mutationOperation(
 			"diagnoseAuthorization", "Explain one current credential-bound authorization evaluation without issuing or recording a permit", "AuthorizationRequest", "CurrentAccessDiagnosis", "200",
+			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
+		)},
+		"/v1/internal/project-reviews:verify": object{"post": mutationOperation(
+			"verifyProjectReview", "Recheck one saved approval using current policy and the authenticated user's fresh execute and read decisions", "VerifyProjectReviewRequest", "ProjectReview", "200",
+			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
+		)},
+		"/v1/internal/project-actors:resolve": object{"post": mutationOperation(
+			"resolveProjectActors", "Resolve up to four historical project decisions for the authenticated DevOps viewer, without directory access", "ResolveProjectActorsRequest", "ProjectActors", "200",
 			[]any{object{"ServiceCredential": []string{}, "SubjectCredential": []string{}}}, nil,
 		)},
 		"/v1/internal/authorization-subject:resolve": object{"post": mutationOperation(
@@ -550,6 +571,10 @@ func mutationOperation(
 ) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "409", "413", "415", "422", "500", "503")
 	responses[status] = openapi31.JSONResponse("Command completed.", responseSchema)
+	switch operationID {
+	case "createAccount", "createEnterprise", "addEnterpriseAccount", "createUser", "resetUserPassword", "recoverRootCredentials", "changePassword", "changeChallengePassword":
+		responses["422"] = object{"$ref": "#/components/responses/ProblemResponse", "description": "Invalid argument or iam.password.rejected for an inadmissible new password. No blocklist or history detail is disclosed."}
+	}
 	if operationID == "watchPersonalNotifications" {
 		responses["429"] = object{"description": "Inbox observer limit reached. Back off and retry.", "content": object{"application/problem+json": object{"schema": openapi31.Ref("Problem")}}}
 	}
@@ -621,6 +646,9 @@ func readOperation(
 	parameters []any,
 ) object {
 	responses := openapi31.ProblemResponses("401", "403", "500", "503")
+	if responseSchema == "PasswordInputRequirements" {
+		responses = openapi31.ProblemResponses("400", "401", "403", "422", "500", "503")
+	}
 	switch operationID {
 	case "getEnterprise", "getAccountEnterprise", "listEnterpriseAccounts", "listPersonalNotifications":
 		responses = openapi31.ProblemResponses("400", "401", "403", "404", "422", "500", "503")
@@ -816,6 +844,8 @@ func structContracts() map[string]reflect.Type {
 		"ServiceLinkedRoleAccess":                       openapi31.StructType[iamv1.ServiceLinkedRoleAccess](),
 		"ServiceLinkedRoleListing":                      openapi31.StructType[iamv1.ServiceLinkedRoleListing](),
 		"ServiceLinkedRoleList":                         openapi31.StructType[iamv1.ServiceLinkedRoleList](),
+		"ResolveWorkloadRoleBindingRequest":             openapi31.StructType[iamv1.ResolveWorkloadRoleBindingRequest](),
+		"WorkloadRoleBindingResolution":                 openapi31.StructType[iamv1.WorkloadRoleBindingResolution](),
 		"CreateWorkloadRoleBindingRequest":              openapi31.StructType[iamv1.CreateWorkloadRoleBindingRequest](),
 		"RevokeWorkloadRoleBindingRequest":              openapi31.StructType[iamv1.RevokeWorkloadRoleBindingRequest](),
 		"WorkloadRoleCommandResult":                     openapi31.StructType[iamv1.WorkloadRoleCommandResult](),
@@ -865,6 +895,7 @@ func structContracts() map[string]reflect.Type {
 		"AccountSecuritySettings":                       openapi31.StructType[iamv1.AccountSecuritySettings](),
 		"AccountPasswordSettings":                       openapi31.StructType[iamv1.AccountPasswordSettings](),
 		"PasswordRequirements":                          openapi31.StructType[iamv1.PasswordRequirements](),
+		"PasswordInputRequirements":                     openapi31.StructType[iamv1.PasswordInputRequirements](),
 		"ChallengePasswordRequirementsRequest":          openapi31.StructType[iamv1.ChallengePasswordRequirementsRequest](),
 		"SecuritySettingsUpdateIntent":                  openapi31.StructType[iamv1.SecuritySettingsUpdateIntent](),
 		"UpdateAccountSecuritySettingsRequest":          openapi31.StructType[iamv1.UpdateAccountSecuritySettingsRequest](),
@@ -1036,6 +1067,11 @@ func structContracts() map[string]reflect.Type {
 		"AccessDiagnosisSource":                         openapi31.StructType[iamv1.AccessDiagnosisSource](),
 		"AccessDiagnosisRestriction":                    openapi31.StructType[iamv1.AccessDiagnosisRestriction](),
 		"CurrentAccessDiagnosis":                        openapi31.StructType[iamv1.CurrentAccessDiagnosis](),
+		"VerifyProjectReviewRequest":                    openapi31.StructType[iamv1.VerifyProjectReviewRequest](),
+		"ProjectReview":                                 openapi31.StructType[iamv1.ProjectReview](),
+		"ResolveProjectActorsRequest":                   openapi31.StructType[iamv1.ResolveProjectActorsRequest](),
+		"ProjectActor":                                  openapi31.StructType[iamv1.ProjectActor](),
+		"ProjectActors":                                 openapi31.StructType[iamv1.ProjectActors](),
 		"ResolveAuthorizationSubjectRequest":            openapi31.StructType[iamv1.ResolveAuthorizationSubjectRequest](),
 		"AuthorizationSubjectContext":                   openapi31.StructType[iamv1.AuthorizationSubjectContext](),
 		"AuthorizationBatchRequest":                     openapi31.StructType[iamv1.AuthorizationBatchRequest](),
@@ -1139,12 +1175,12 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	if owner == "UserManagementCompletion" && jsonName == "expectedResourceVersion" {
 		return object{"type": "integer", "minimum": 1, "maximum": uint64(9007199254740990)}
 	}
-	if owner == "PasswordRequirements" {
+	if owner == "PasswordRequirements" || owner == "PasswordInputRequirements" {
 		switch jsonName {
 		case "apiVersion":
 			return object{"type": "string", "const": iamv1.APIVersion}
 		case "kind":
-			return object{"type": "string", "const": "PasswordRequirements"}
+			return object{"type": "string", "const": owner}
 		case "maximumLength":
 			return object{"type": "integer", "const": 128}
 		case "maximumUTF8Bytes":
@@ -1155,7 +1191,7 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 			return object{"type": "string", "enum": []string{"ACCOUNT", "PROTECTED_IDENTITY"}}
 		}
 	}
-	if owner == "AccountPasswordSettings" {
+	if owner == "AccountPasswordSettings" || owner == "PasswordInputRequirements" {
 		switch jsonName {
 		case "minimumLength":
 			return object{"type": "integer", "minimum": 15, "maximum": 128}
@@ -1857,13 +1893,17 @@ func applySemanticOverlays(schemas object) {
 		schemas[name].(object)["properties"].(object)["version"].(object)["minimum"] = 1
 		schemas[name].(object)["properties"].(object)["version"].(object)["maximum"] = uint64(9007199254740991)
 	}
-	schemas["ServiceRoleTemplateList"].(object)["properties"].(object)["items"].(object)["maxItems"] = iamv1.DirectoryPageSize
+	schemas["ServiceRoleTemplateList"].(object)["properties"].(object)["items"].(object)["maxItems"] = iamv1.MaxServiceRoleTemplateListItems
 	schemas["ServiceLinkedRole"].(object)["description"] = "Target-Account consent relation between a SERVICE_LINKED Role, an exact release template and one registered installation service principal. It is not a service credential or generic platform grant."
 	schemas["ServiceLinkedRole"].(object)["allOf"] = []any{object{"properties": object{"role": object{"properties": object{"management": object{"const": string(iamv1.RoleServiceLinked)}}}}}}
 	schemas["WorkloadRoleBinding"].(object)["description"] = "Immutable workload consent followed by one terminal revocation. The target Account, Role, template and resource are authority, not caller selectors."
 	schemas["WorkloadRoleBinding"].(object)["oneOf"] = []any{
 		object{"properties": object{"status": object{"const": string(iamv1.WorkloadRoleBindingActive)}, "resourceVersion": object{"const": 1}, "revokedAt": false}},
 		object{"required": []string{"revokedAt"}, "properties": object{"status": object{"const": string(iamv1.WorkloadRoleBindingRevoked)}, "resourceVersion": object{"const": 2}, "revokedAt": object{"type": "string", "format": "date-time"}}},
+	}
+	schemas["WorkloadRoleBindingResolution"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "UNBOUND"}, "binding": false}},
+		object{"required": []string{"binding"}, "properties": object{"status": object{"const": "ACTIVE"}, "binding": object{"type": "object", "properties": object{"status": object{"const": "ACTIVE"}}}}},
 	}
 	schemas["RevokeWorkloadRoleBindingRequest"].(object)["properties"].(object)["resourceVersion"] = object{"const": 1}
 	schemas["WorkloadRoleCommandResult"].(object)["description"] = "Sanitized completion for one current-USER workload consent command under the authenticated service relation. It is not authorization and contains no credential or Account selector."
@@ -1895,6 +1935,7 @@ func applySemanticOverlays(schemas object) {
 			"operation": object{"const": string(iamv1.AccountLifecycleRecoverRootCredentials)}, "expectedResourceVersion": object{"minimum": 1},
 		}},
 	}
+	schemas["PasswordInputRequirements"].(object)["description"] = "Public form hints for an authorized operation. Length counts Unicode code points, with a separate UTF-8 byte limit. No control characters. Letter classes Ll and Lu, digits Nd, symbols P or S. Writes recheck current rules and eligibility."
 	schemas["PasswordRequirements"].(object)["description"] = "Current self-only password rules, measured in Unicode code points and UTF-8 bytes. An observation, never a write permit; final replacement rechecks current qualification and settings."
 	schemas["PasswordRequirements"].(object)["oneOf"] = []any{
 		object{"properties": object{"source": object{"const": "ACCOUNT"}}},

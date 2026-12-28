@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
@@ -36,9 +36,16 @@ describe("RoleSelfServicePreview", () => {
 
     await user.click(screen.getByRole("button", { name: "结束体验角色" }));
     expect(screen.getByText("结束这个体验角色？")).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("button", { name: "取消" })).toBe(document.activeElement));
+    await user.keyboard("{Escape}");
+    const exit = screen.getByRole("button", { name: "结束体验角色" });
+    expect(document.activeElement).toBe(exit);
+    expect(screen.queryByRole("button", { name: "确认结束" })).toBeNull();
+    await user.click(exit);
     await user.click(screen.getByRole("button", { name: "确认结束" }));
     expect(screen.getByRole("heading", { name: "可承担角色" })).toBeTruthy();
     expect(screen.queryByText("MOCK-RS-role-log-reviewer")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "审阅并承担 AssumeLogReviewRole" }));
   });
 
   it("issues a preview session at action time and stops presenting it as active at expiry", () => {

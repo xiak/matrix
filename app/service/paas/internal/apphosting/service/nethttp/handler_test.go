@@ -131,6 +131,214 @@ func TestHandlerUsesOnlyVerifierCredentialForFixedInstallationProbe(t *testing.T
 	}
 }
 
+type observerReader struct {
+	fakeWorkflow
+	err    error
+	access applicationlifecycle.ObserverAccess
+}
+
+func (f *observerReader) DeliveryObserver(_ context.Context, _ port.DeploymentRoleAuthority, a applicationlifecycle.ObserverAccess) (paasv1.DeliveryObserver, error) {
+	f.access = a
+	return paasv1.DeliveryObserver{DeploymentID: a.Deployment, Status: "ACTIVE", Observation: &paasv1.DeliveryObservation{RevisionID: "sensitive-revision"}}, f.err
+}
+func TestDeliveryObserverSeparatesSessionFailuresFromLogin(t *testing.T) {
+	const base = "/v1/deployments/shop/delivery-observer"
+	check := `{"action":"CHECK","projectId":"checkout","bindingId":"wrb-` + strings.Repeat("f", 64) + `"}`
+	for _, tc := range []struct {
+		method, query, body string
+		keys                []string
+		err                 error
+		status              int
+	}{
+		{"GET", "?tenantId=other", "", nil, nil, 400},
+		{"GET", "", "{}", nil, nil, 400},
+		{"GET", "", "", []string{"key"}, nil, 400},
+		{"POST", "", check, []string{"a", "b"}, nil, 400},
+		{"POST", "", check[:len(check)-1] + `,"roleId":"other"}`, nil, nil, 400},
+		{"POST", "", check, nil, port.ErrPermissionDenied, 403},
+		{"POST", "", check, nil, applicationlifecycle.ErrResourceVersionConflict, 409},
+		{"POST", "", check, nil, port.ErrAuthorizationUnavailable, 503},
+		{"POST", "", check, nil, nil, 200},
+	} {
+		auth := &struct {
+			fakeAuthorizer
+			port.DeploymentRoleAuthority
+		}{}
+		w := &observerReader{err: tc.err}
+		h := mustHandler(t, auth, w)
+		req := httptest.NewRequest(tc.method, base+tc.query, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer opaque-credential")
+		req.Header.Set("X-Tenant-ID", "other")
+		req.Header.Set("X-Forwarded-For", "192.0.2.22")
+		for _, key := range tc.keys {
+			req.Header.Add("Idempotency-Key", key)
+		}
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, req)
+		if r.Code != tc.status || r.Header().Get("Cache-Control") != "no-store" || strings.Contains(r.Body.String(), "opaque-credential") || (r.Code == 200) != strings.Contains(r.Body.String(), "sensitive-revision") {
+			t.Fatalf("delivery observer: %d want %d", r.Code, tc.status)
+		}
+		if tc.status == 400 {
+			if w.access.Credential != "" {
+				t.Fatal("invalid request reached the workflow")
+			}
+			continue
+		}
+		if auth.request.Action != port.AuthorizeDeploymentRead || auth.request.Resource.ID != "shop" || auth.request.Resource.Kind != port.ResourceDeployment || auth.request.ResourceMode != iamv1.AuthorizationResourceInstance || w.access.SourceIP != "192.0.2.1" || w.access.Reader.TenantID != "tenant-authorized" || w.access.Installation != "installation-test" || w.access.Deployment != "shop" || w.access.Change == nil || w.access.Change.Action != "CHECK" {
+			t.Fatal("observer scope was not derived from deployment read")
+		}
+	}
+}
+
+type permitIAM struct {
+	fakeAuthorizer
+	port.DeploymentRoleAuthority
+	denied iamv1.Action
+}
+
+func (f *permitIAM) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	if r.Action == f.denied {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	if r.Action == port.AuthorizeApplicationRevisionCreate {
+		if r.Resource.Kind != port.ResourceApplicationRevision || r.ResourceMode != iamv1.AuthorizationResourceCollection || r.CollectionUsage != iamv1.AuthorizationCollectionCreate {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+	} else if r.Resource.Kind != port.ResourceDeployment || r.ResourceMode != iamv1.AuthorizationResourceInstance || r.Resource.ID != "shop" {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	v, e := f.fakeAuthorizer.Authorize(ctx, r)
+	v.DecisionID = string(r.Action)
+	return v, e
+}
+
+type permitWorkflow struct {
+	fakeWorkflow
+	access applicationlifecycle.DeliveryPermissionAccess
+}
+
+func (f *permitWorkflow) DeliveryPermission(_ context.Context, _ port.DeploymentRoleAuthority, a applicationlifecycle.DeliveryPermissionAccess) (paasv1.DeliveryPermit, error) {
+	f.access = a
+	return paasv1.DeliveryPermit{Purpose: a.Purpose, DeploymentID: a.Deployment, Status: "ACTIVE"}, nil
+}
+func TestDeliveryPermissionRequiresOriginalOperatorRights(t *testing.T) {
+	const base = "/v1/deployments/shop/delivery-"
+	for _, tc := range []struct {
+		path   string
+		deny   iamv1.Action
+		status int
+	}{
+		{"release", port.AuthorizeDeploymentRead, 403}, {"release", port.AuthorizeDeploymentUpdate, 403}, {"release", port.AuthorizeApplicationRevisionCreate, 403},
+		{"release", port.AuthorizeDeploymentRollback, 200}, {"rollback", port.AuthorizeDeploymentRollback, 403}, {"rollback", port.AuthorizeApplicationRevisionCreate, 200},
+	} {
+		role := &permitIAM{denied: tc.deny}
+		wf := &permitWorkflow{}
+		h := mustHandler(t, role, wf)
+		d := "sha256:" + strings.Repeat("d", 64)
+		s := paasv1.DeliveryPermitScope{ProjectID: "checkout", PipelineID: "orders", ApplicationID: "orders", Component: "api", Repository: "team/orders", RegistryPin: d, RevisionID: "rev", ResourceVersion: 3, Generation: 2, ExpiresAt: "2027-04-10T12:00:00Z"}
+		expected := port.AuthorizeDeploymentUpdate
+		if tc.path == "rollback" {
+			s.SourceGeneration = 1
+			s.SourceRevisionID = "older"
+			expected = port.AuthorizeDeploymentRollback
+		}
+		body, _ := json.Marshal(paasv1.DeliveryPermitCommand{Action: "BIND", Template: &paasv1.DeliveryPermitTemplate{ID: "paas.deployment-delivery-" + tc.path, Version: 1, ContentDigest: d}, Scope: &s})
+		req := httptest.NewRequest("POST", base+tc.path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer operator-secret")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "permit")
+		req.Header.Set("X-Forwarded-For", "203.0.113.4")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		a := wf.access
+		if rec.Code != tc.status || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "operator-secret") || (rec.Code == 200) != (a.Change != nil) {
+			t.Fatalf("%s deny %s got %d want %d", tc.path, tc.deny, rec.Code, tc.status)
+		}
+		if rec.Code == 200 && (a.SourceIP != "192.0.2.1" || a.Reader.DecisionID != string(port.AuthorizeDeploymentRead) || a.Writer.DecisionID != string(expected) || a.Purpose != strings.ToUpper(tc.path) || a.Deployment != "shop" ||
+			(a.Creator.DecisionID == string(port.AuthorizeApplicationRevisionCreate)) != (tc.path == "release")) {
+			t.Fatal("wrong operator decisions")
+		}
+	}
+	for _, endpoint := range []http.Handler{DeliveryEffectHandler("installation-test", nil, nil), DeliveryObserverHandler("installation-test", nil, nil)} {
+		req := httptest.NewRequest(http.MethodPost, paasv1.DeliveryEffectPath, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer operator-secret")
+		rec := httptest.NewRecorder()
+		endpoint.ServeHTTP(rec, req)
+		if rec.Code != 403 || rec.Body.Len() != 0 {
+			t.Fatal("end-user credential reached a private listener")
+		}
+	}
+}
+
+type impactReader struct {
+	fakeWorkflow
+	impactCalls int
+}
+
+func (f *impactReader) GetDeployment(_ context.Context, a port.Authorization, id paasv1.ResourceID) (paasv1.Deployment, error) {
+	return paasv1.Deployment{Metadata: paasv1.ResourceMetadata{ID: id, Scope: paasv1.ResourceScope{Kind: paasv1.AuthorityTenant, TenantID: a.TenantID}}, Spec: paasv1.DeploymentSpec{ApplicationRevisionID: "server-revision"}}, nil
+}
+func (f *impactReader) GetDeploymentReleaseImpact(_ context.Context, a, b port.Authorization, d paasv1.Deployment) (paasv1.DeploymentReleaseImpact, error) {
+	f.impactCalls++
+	return paasv1.DeploymentReleaseImpact{DeploymentID: d.Metadata.ID, RevisionID: d.Spec.ApplicationRevisionID, TenantID: a.TenantID}, nil
+}
+
+type impactAuthorizer struct {
+	fakeAuthorizer
+	denyRevision bool
+	reads        []port.AuthorizationRequest
+}
+
+func (f *impactAuthorizer) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	f.reads = append(f.reads, r)
+	if r.Action == port.AuthorizeApplicationRevisionRead && f.denyRevision {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	return f.fakeAuthorizer.Authorize(ctx, r)
+}
+
+func TestReleaseImpactUsesBothExactReadDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		query, body string
+		deny        bool
+		status      int
+	}{
+		{"", "", false, 200}, {"", "", true, 403}, {"?revision=attacker", "", false, 400}, {"", "{}", false, 400},
+	} {
+		a := &impactAuthorizer{denyRevision: tc.deny}
+		w := &impactReader{}
+		handler := mustHandler(t, a, w)
+		req := httptest.NewRequest("GET", "/v1/deployments/shop/release-impact"+tc.query, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer opaque-credential")
+		req.Header.Set("X-Tenant-ID", "other")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != tc.status || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("impact: %d %s", response.Code, response.Body.String())
+		}
+		if tc.status == 400 {
+			if len(a.reads) != 0 {
+				t.Fatal("accepted client selector")
+			}
+			continue
+		}
+		if len(a.reads) != 2 || a.reads[0].Action != port.AuthorizeDeploymentRead || a.reads[0].Resource.ID != "shop" ||
+			a.reads[1].Action != port.AuthorizeApplicationRevisionRead || a.reads[1].Resource.ID != "server-revision" {
+			t.Fatal("wrong deployment or revision")
+		}
+		if tc.deny {
+			if w.impactCalls != 0 || strings.Contains(response.Body.String(), "server-revision") {
+				t.Fatal("revision disclosed")
+			}
+		} else if w.impactCalls != 1 || !strings.Contains(response.Body.String(), `"tenantId":"tenant-authorized"`) {
+			t.Fatal("wrong tenant", response.Body.String())
+		}
+	}
+}
+
 func TestHandlerUsesAuthorizedTenantAndSubjectInsteadOfClientHeaders(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	workflow := &fakeWorkflow{}
@@ -447,6 +655,7 @@ func TestAccessKeyRouteAdmissionIsAnExactClosedMap(t *testing.T) {
 		{http.MethodGet, "/v1/configuration-revisions/configuration-revision-a", []iamv1.Action{port.AuthorizeConfigurationRevisionRead}},
 		{http.MethodGet, "/v1/application-revisions/application-revision-a", []iamv1.Action{port.AuthorizeApplicationRevisionRead}},
 		{http.MethodGet, "/v1/deployments/deployment-a", []iamv1.Action{port.AuthorizeDeploymentRead}},
+		{http.MethodGet, "/v1/deployments/deployment-a/release-impact", []iamv1.Action{port.AuthorizeDeploymentRead, port.AuthorizeApplicationRevisionRead}},
 		{http.MethodGet, "/v1/deployments/deployment-a/generations/1", []iamv1.Action{port.AuthorizeDeploymentRead}},
 		{http.MethodGet, "/v1/deployments/deployment-a/generations/9007199254740991", []iamv1.Action{port.AuthorizeDeploymentRead}},
 		{http.MethodGet, "/v1/operations/operation-a", []iamv1.Action{port.AuthorizeOperationRead}},
@@ -1809,6 +2018,10 @@ func (workflow *fakeWorkflow) GetDeployment(context.Context, port.Authorization,
 
 func (workflow *fakeWorkflow) ListDeployments(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.DeploymentList, error) {
 	return paasv1.DeploymentList{}, errors.New("unexpected ListDeployments")
+}
+
+func (workflow *fakeWorkflow) GetDeploymentReleaseImpact(context.Context, port.Authorization, port.Authorization, paasv1.Deployment) (paasv1.DeploymentReleaseImpact, error) {
+	return paasv1.DeploymentReleaseImpact{}, errors.New("unexpected GetDeploymentReleaseImpact")
 }
 
 func (workflow *fakeWorkflow) GetDeploymentRuntime(context.Context, port.Authorization, paasv1.ResourceID) (paasv1.DeploymentRuntimeSnapshot, error) {

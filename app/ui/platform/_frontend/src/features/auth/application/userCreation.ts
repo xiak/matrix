@@ -8,7 +8,7 @@ import type { AccountRepository } from "../repositories/iamRepository";
 export type UserCreationState =
   | { phase: "idle" }
   | { phase: "submitting" | "unknown"; requestId: string; loginName: string; displayName: string }
-  | { phase: "rejected"; reason: "forbidden" | "expired" | "invalid" | "unavailable" }
+  | { phase: "rejected"; reason: "forbidden" | "expired" | "invalid" | "passwordRejected" | "unavailable" }
   | { phase: "applied"; requestId: string; user: User; read: "checking" | "ready" | "unavailable" };
 
 export type UserCreationClient = {
@@ -88,7 +88,8 @@ export function useLiveUserCreation({ active, accountId, credential, rootUserId,
         if (!owns(intent)) return false;
         if (!intent.retrying && failure instanceof HttpProblem && [400, 401, 403, 404, 413, 415, 422].includes(failure.status)) {
           pending.current = null;
-          publish({ phase: "rejected", reason: failure.status === 401 ? "expired" : failure.status === 403 ? "forbidden" : failure.status === 404 ? "unavailable" : "invalid" });
+          publish({ phase: "rejected", reason: failure.status === 401 ? "expired" : failure.status === 403 ? "forbidden" : failure.status === 404 ? "unavailable" :
+            failure.status === 422 && failure.code === "iam.password.rejected" ? "passwordRejected" : "invalid" });
         } else {
           intent.phase = "unknown";
           publish({ phase: "unknown", requestId: intent.command.requestId, loginName: intent.command.loginName, displayName: intent.command.displayName });

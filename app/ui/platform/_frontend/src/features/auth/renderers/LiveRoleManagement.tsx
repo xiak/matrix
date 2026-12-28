@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, HelpDisclosure, Badge, Button, FormField, Input, LoadingNotice, Select, TextArea } from "@ui/xiak";
+import { Alert, HelpDisclosure, Badge, Button, FormField, Input, LoadingFeedback, Skeleton, Select, TextArea } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
 import { accountError, type RoleAccessClient } from "../application/AccountAccessProvider";
 import type { AccountPolicy, PolicyAttachmentChangeOperationExpectation } from "../domain/accounts";
@@ -303,7 +303,7 @@ export function LiveRolePolicyEditor({ access, client, mode, onAccessChanged, on
     operation={{ busy: operation.state.phase === "pending" || operation.state.phase === "checking", clearError: noop }} draft={{ dirty: operation.state.phase === "idle" && (Boolean(selectedId) || review), title: t(mode === "add" ? "addPolicies" : "removePolicies"), description: p("unknownHint") }}>
     <PolicyAttachmentChangeFeedback state={operation.state} onRetryRead={operation.retryRead} />
     <Alert>{t(mode === "add" ? "liveAttachPolicyHint" : "liveRevokePolicyHint")}</Alert>
-    {review ? <>{reviewExpectation ? <PolicyAttachmentReview scope={policyScope} expectation={reviewExpectation} policyName={selectedLabel} policyId={selectedPolicyId} /> : null}<Button variant="ghost" disabled={operation.locked} onClick={() => { operation.reset(); setReview(false); }}>{t("backToSelection")}</Button></> : loading ? <LoadingNotice label={t("policyDirectoryLoading")} /> : !available ? <Alert status="warning">{t("policyDirectoryUnavailable")}</Alert> : choices.length ? <FormField id={`${id}-policy`} label={t(mode === "add" ? "policyToAttach" : "policyToRevoke")} hint={t("singlePolicyCommandHint")}><Select id={`${id}-policy`} disabled={operation.locked} value={selectedId} options={[{ value: "", label: t("choosePolicy") }, ...choices]} onValueChange={(value) => { operation.reset(); setRequestId(requestToken(mode === "add" ? "role-attachment-" : "role-revocation-")); setSelectedId(value); }} /></FormField> : <Alert>{t(mode === "add" ? "noEligiblePolicies" : "noRevocablePolicies")}</Alert>}
+    {review ? <>{reviewExpectation ? <PolicyAttachmentReview scope={policyScope} expectation={reviewExpectation} policyName={selectedLabel} policyId={selectedPolicyId} /> : null}<Button variant="ghost" disabled={operation.locked} onClick={() => { operation.reset(); setReview(false); }}>{t("backToSelection")}</Button></> : loading ? <LoadingFeedback label={t("policyDirectoryLoading")}><Skeleton shape="control" /></LoadingFeedback> : !available ? <Alert status="warning">{t("policyDirectoryUnavailable")}</Alert> : choices.length ? <FormField id={`${id}-policy`} label={t(mode === "add" ? "policyToAttach" : "policyToRevoke")} hint={t("singlePolicyCommandHint")}><Select id={`${id}-policy`} disabled={operation.locked} value={selectedId} options={[{ value: "", label: t("choosePolicy") }, ...choices]} onValueChange={(value) => { operation.reset(); setRequestId(requestToken(mode === "add" ? "role-attachment-" : "role-revocation-")); setSelectedId(value); }} /></FormField> : <Alert>{t(mode === "add" ? "noEligiblePolicies" : "noRevocablePolicies")}</Alert>}
   </WorkspaceInlineForm>;
 }
 

@@ -2,6 +2,7 @@ package executorgatewayhttp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -12,29 +13,42 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorspoolfile"
 )
 
 const (
-	runnerClaimsPath     = "/v1/runner/claims"
-	runnerExecutionsPath = "/v1/runner/executions"
+	runnerProofHeader     = "X-Matrix-Runner-Proof"
+	runnerProofVersion    = "pool-completion-v1"
+	runnerSignatureHeader = "X-Matrix-Runner-Signature"
+	runnerClaimsPath      = "/v1/runner/claims"
+	runnerExecutionsPath  = "/v1/runner/executions"
 )
+
+// Old gateways ignore unknown headers but require an exact media type. Make
+// them reject a signed pool request before allocating a lease or reading code.
+func runnerContentType(mediaType string, pooled bool) string {
+	if pooled {
+		return mediaType + "; proof=" + runnerProofVersion
+	}
+	return mediaType
+}
 
 type RunnerSpool interface {
 	Claim(
 		context.Context,
-		string,
+		executorspoolfile.RunnerPeer,
 		time.Time,
 	) (devopsbuildv1.Assignment, io.ReadCloser, bool, error)
 	Renew(
 		context.Context,
-		string,
+		executorspoolfile.RunnerPeer,
 		string,
 		uint64,
 		time.Time,
 	) (devopsbuildv1.Renewal, error)
 	Complete(
 		context.Context,
-		string,
+		executorspoolfile.RunnerPeer,
 		string,
 		uint64,
 		devopsbuildv1.Receipt,
@@ -42,7 +56,7 @@ type RunnerSpool interface {
 	) (devopsbuildv1.Observation, error)
 	AppendLogs(
 		context.Context,
-		string,
+		executorspoolfile.RunnerPeer,
 		string,
 		uint64,
 		devopsbuildv1.LogBatch,
@@ -81,6 +95,14 @@ func (handler *runnerHandler) ServeHTTP(
 		writeEmpty(response, http.StatusUnauthorized)
 		return
 	}
+	deadline, certErr := PeerDeadline(request.TLS, time.Now())
+	if certErr != nil {
+		writeEmpty(response, http.StatusUnauthorized)
+		return
+	}
+	ctx, cancel := context.WithDeadline(request.Context(), deadline)
+	defer cancel()
+	request = request.WithContext(ctx)
 	if requestHasExternalAuthority(request) {
 		writeEmpty(response, http.StatusBadRequest)
 		return
@@ -90,29 +112,60 @@ func (handler *runnerHandler) ServeHTTP(
 		writeEmpty(response, http.StatusMethodNotAllowed)
 		return
 	}
-	if request.URL.Path == runnerClaimsPath {
-		handler.claim(response, request, runnerID)
+	peer := executorspoolfile.RunnerPeer{ID: runnerID}
+	pooled := devopsv1.IsPoolRunner(runnerID)
+	if pooled {
+		if !hasSingleHeader(request, runnerProofHeader, runnerProofVersion) {
+			writeEmpty(response, http.StatusForbidden)
+			return
+		}
+		peer.PublicKey = request.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo
+		response.Header().Set(runnerProofHeader, runnerProofVersion)
+	} else if len(request.Header.Values(runnerProofHeader)) != 0 {
+		writeEmpty(response, http.StatusBadRequest)
 		return
 	}
-	handler.execution(response, request, runnerID)
+	if pooled && strings.HasSuffix(request.URL.Path, "/complete") {
+		sig := request.Header.Get(runnerSignatureHeader)
+		if sig == "" || len(sig) > 1366 || len(request.Header.Values(runnerSignatureHeader)) != 1 {
+			writeEmpty(response, http.StatusBadRequest)
+			return
+		}
+		peer.Signature, err = base64.RawURLEncoding.Strict().DecodeString(sig)
+		if err != nil || len(peer.Signature) > 1024 || base64.RawURLEncoding.EncodeToString(peer.Signature) != sig {
+			writeEmpty(response, http.StatusBadRequest)
+			return
+		}
+	} else if len(request.Header.Values(runnerSignatureHeader)) != 0 {
+		writeEmpty(response, http.StatusBadRequest)
+		return
+	}
+	if request.URL.Path == runnerClaimsPath {
+		handler.claim(response, request, peer)
+		return
+	}
+	handler.execution(response, request, peer)
 }
 
 func (handler *runnerHandler) claim(
 	response http.ResponseWriter,
 	request *http.Request,
-	runnerID string,
+	peer executorspoolfile.RunnerPeer,
 ) {
 	if !hasSingleHeader(request, "Accept", devopsbuildv1.FramedMediaType) {
 		writeEmpty(response, http.StatusNotAcceptable)
 		return
 	}
-	content, ok := readDocumentRequest(response, request)
+	content, ok := readSizedRequest(
+		response, request, runnerContentType(devopsbuildv1.DocumentMediaType, len(peer.PublicKey) != 0),
+		int64(devopsbuildv1.MaximumDocumentBytes),
+	)
 	if !ok || devopsbuildv1.DecodeClaim(content) != nil {
 		writeEmpty(response, http.StatusBadRequest)
 		return
 	}
 	assignment, archive, found, err := handler.spool.Claim(
-		request.Context(), runnerID, canonicalGatewayTime(handler.now()),
+		request.Context(), peer, canonicalGatewayTime(handler.now()),
 	)
 	if err != nil {
 		if archive != nil {
@@ -162,7 +215,7 @@ func (handler *runnerHandler) claim(
 func (handler *runnerHandler) execution(
 	response http.ResponseWriter,
 	request *http.Request,
-	runnerID string,
+	peer executorspoolfile.RunnerPeer,
 ) {
 	prefix := runnerExecutionsPath + "/"
 	remainder := strings.TrimPrefix(request.URL.Path, prefix)
@@ -183,7 +236,7 @@ func (handler *runnerHandler) execution(
 		writeEmpty(response, http.StatusNotAcceptable)
 		return
 	}
-	content, ok := readSizedRequest(response, request, mediaType, maximumBytes)
+	content, ok := readSizedRequest(response, request, runnerContentType(mediaType, len(peer.PublicKey) != 0), maximumBytes)
 	if !ok {
 		writeEmpty(response, http.StatusBadRequest)
 		return
@@ -194,20 +247,20 @@ func (handler *runnerHandler) execution(
 		return
 	}
 	if parts[1] == "renew" {
-		handler.renew(response, request, runnerID, buildRequest, content)
+		handler.renew(response, request, peer, buildRequest, content)
 		return
 	}
 	if parts[1] == "logs" {
-		handler.logs(response, request, runnerID, buildRequest, parts[0], content)
+		handler.logs(response, request, peer, buildRequest, parts[0], content)
 		return
 	}
-	handler.complete(response, request, runnerID, buildRequest, content)
+	handler.complete(response, request, peer, buildRequest, content)
 }
 
 func (handler *runnerHandler) logs(
 	response http.ResponseWriter,
 	request *http.Request,
-	runnerID string,
+	peer executorspoolfile.RunnerPeer,
 	buildRequest devopsbuildv1.Request,
 	executionID string,
 	content []byte,
@@ -218,7 +271,7 @@ func (handler *runnerHandler) logs(
 		return
 	}
 	if err := handler.spool.AppendLogs(
-		request.Context(), runnerID, executionID,
+		request.Context(), peer, executionID,
 		appendRequest.FencingToken, appendRequest.Batch,
 		canonicalGatewayTime(handler.now()),
 	); err != nil {
@@ -231,7 +284,7 @@ func (handler *runnerHandler) logs(
 func (handler *runnerHandler) renew(
 	response http.ResponseWriter,
 	request *http.Request,
-	runnerID string,
+	peer executorspoolfile.RunnerPeer,
 	buildRequest devopsbuildv1.Request,
 	content []byte,
 ) {
@@ -242,7 +295,7 @@ func (handler *runnerHandler) renew(
 		return
 	}
 	renewal, err := handler.spool.Renew(
-		request.Context(), runnerID, renewalRequest.ExecutionID,
+		request.Context(), peer, renewalRequest.ExecutionID,
 		renewalRequest.FencingToken, canonicalGatewayTime(handler.now()),
 	)
 	if err != nil {
@@ -260,7 +313,7 @@ func (handler *runnerHandler) renew(
 func (handler *runnerHandler) complete(
 	response http.ResponseWriter,
 	request *http.Request,
-	runnerID string,
+	peer executorspoolfile.RunnerPeer,
 	buildRequest devopsbuildv1.Request,
 	content []byte,
 ) {
@@ -270,7 +323,7 @@ func (handler *runnerHandler) complete(
 		return
 	}
 	_, err = handler.spool.Complete(
-		request.Context(), runnerID, completion.ExecutionID,
+		request.Context(), peer, completion.ExecutionID,
 		completion.FencingToken, completion.Receipt,
 		canonicalGatewayTime(handler.now()),
 	)

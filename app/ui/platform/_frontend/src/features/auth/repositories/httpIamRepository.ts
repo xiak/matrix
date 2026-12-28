@@ -1,3 +1,4 @@
+import { productPasswordRequirements, type PasswordRequirements } from "../domain/passwordEntry";
 import { HttpProblem, requestJSON, requestJSONResponse, requestPlatform, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validFederationBindings, validProviderId, type FederationBinding, type FederationProvider, type FederationSource } from "../domain/accounts";
 import { policyDisplayNameValid, policyMetadataResultMatches, policyVersionLimit, userManagementCompletionMatches, userManagementResultMatches } from "../domain/accounts";
@@ -57,6 +58,7 @@ import type {
   RolePolicyAttachment,
   UserPermissionBoundary
 } from "../domain/accounts";
+import { serviceRoleTemplatePurposes } from "../domain/serviceAuthorization";
 import type {
   ServiceLinkedRoleAccess,
   ServiceLinkedRoleDirectory,
@@ -2173,13 +2175,13 @@ function parseAuthorizationProfileDirectory(value: unknown): AuthorizationProfil
   return { accountId: accountIdentifier(wire.accountId), items };
 }
 
-const serviceRolePurposes = new Set<ServiceRoleTemplatePurpose>(["IAM", "PAAS", "AUDIT", "INSTALLATION_VERIFIER"]);
+const serviceRolePurposes = new Set<ServiceRoleTemplatePurpose>(serviceRoleTemplatePurposes);
 const serviceAuthorizationResourceKinds = new Set([
   "ACCOUNT", "USER", "ACCESS_KEY", "POLICY", "ROLE", "ROLE_SESSION", "ORGANIZATION", "PRINCIPAL", "GROUP",
   "GROUP_MEMBERSHIP", "ROLE_BINDING", "WORKLOAD_ROLE_BINDING", "POLICY_ATTACHMENT", "SESSION", "APPLICATION",
   "CONFIGURATION", "CONFIGURATION_REVISION", "APPLICATION_REVISION", "DEPLOYMENT", "OPERATION", "SERVICE_OFFERING",
   "REGION", "QUOTA_ENTITLEMENT", "SERVICE_INSTALLATION", "AUDIT_RECORD", "AUDIT_CHAIN", "INSTALLATION",
-  "EXECUTION_POOL", "EXECUTION_TARGET", "NODE_ENROLLMENT"
+  "EXECUTION_POOL", "EXECUTION_TARGET", "NODE_ENROLLMENT", "DEVOPS_EXECUTOR_POOL", "DEVOPS_DELIVERY_ROUTE"
 ]);
 
 function contentDigest(value: unknown): string {
@@ -2255,7 +2257,8 @@ function parseServiceRoleTemplateDirectory(value: unknown): ServiceRoleTemplateD
   const wire = accountRecord(value);
   exactKeys(wire, ["apiVersion", "kind", "items"]);
   requireAccountKind(wire, "ServiceRoleTemplateList");
-  if (!Array.isArray(wire.items) || wire.items.length > 100 ||
+  // Service templates and account directories have independent limits.
+  if (!Array.isArray(wire.items) || wire.items.length > 116 ||
       new TextEncoder().encode(JSON.stringify(value)).byteLength > 256 * 1024) throw new Error("INVALID_IAM_RESPONSE");
   const items = wire.items.map(parseServiceRoleTemplate);
   if (items.some((item, index) => index > 0 && items[index - 1]!.id >= item.id)) throw new Error("INVALID_IAM_RESPONSE");
@@ -4238,6 +4241,26 @@ function parseLogin(value: unknown): LoginResult {
   throw new Error("INVALID_IAM_RESPONSE");
 }
 
+function parsePasswordRequirements(value: unknown, personal: boolean): PasswordRequirements {
+  const wire = accountRecord(value);
+  requireAccountKind(wire, personal ? "PasswordRequirements" : "PasswordInputRequirements");
+  const fields = ["apiVersion", "kind", "maximumLength", "maximumUTF8Bytes"];
+  exactKeys(wire, [...fields, ...(personal ? ["password", "settingsVersion", "source"] :
+    ["minimumLength", "requireLowercase", "requireUppercase", "requireDigit", "requireSymbol"])]);
+  if (personal && (wire.source !== "ACCOUNT" && wire.source !== "PROTECTED_IDENTITY" ||
+      !Number.isSafeInteger(wire.settingsVersion) || (wire.settingsVersion as number) < 0)) throw new Error("INVALID_IAM_RESPONSE");
+  const rules = personal ? parseAccountPasswordSettings(wire.password) : wire;
+  const { minimumLength, requireLowercase, requireUppercase, requireDigit, requireSymbol } = rules;
+  const { maximumLength, maximumUTF8Bytes } = wire;
+  if (typeof minimumLength !== "number" || !Number.isSafeInteger(minimumLength) ||
+      minimumLength < productPasswordRequirements.minimumLength ||
+      maximumLength !== productPasswordRequirements.maximumLength || minimumLength > maximumLength ||
+      maximumUTF8Bytes !== productPasswordRequirements.maximumUTF8Bytes ||
+      typeof requireLowercase !== "boolean" || typeof requireUppercase !== "boolean" ||
+      typeof requireDigit !== "boolean" || typeof requireSymbol !== "boolean") throw new Error("INVALID_IAM_RESPONSE");
+  return { minimumLength, maximumLength, maximumUTF8Bytes, requireLowercase, requireUppercase, requireDigit, requireSymbol };
+}
+
 export const httpIamRepository: IamRepository = {
   federation: {
     async start(accountId, providerId) {
@@ -4255,6 +4278,19 @@ export const httpIamRepository: IamRepository = {
       // The local session is already closed, even when no safe front-channel destination remains.
       try { return federationDestination(response); } catch { return null; }
     }
+  },
+  async readPasswordRequirements(request, signal) {
+    if (request.purpose === "challenge") {
+      const id = encodeURIComponent(accountIdentifier(request.challengeId));
+      return parsePasswordRequirements(await requestJSON<unknown>(`/api/iam/v1/auth/challenges/${id}/password-requirements`, {
+        method: "POST", credentials: "omit", headers: { "Content-Type": "application/json" }, signal,
+        body: JSON.stringify({ challengeCredential: responseSecret(request.challengeCredential) })
+      }), true);
+    }
+    const target = "targetId" in request ? "/" + encodeURIComponent(accountIdentifier(request.targetId)) : "";
+    const personal = request.purpose === "self";
+    const path = personal ? "/api/iam/v1/auth/password-requirements" : `/api/iam/v1/password-requirements/${request.purpose}${target}`;
+    return parsePasswordRequirements(await requestJSON<unknown>(path, { headers: accountHeaders(request.credential), signal }), personal);
   },
   async restoreSession(includeIdentity = false) {
     try {

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Plus } from "lucide-react";
+import { Layers3, Plus } from "lucide-react";
 import {
   Alert,
   HelpDisclosure,
@@ -11,12 +11,13 @@ import {
   Card,
   ContentPage,
   EmptyState,
-  FormField,
-  Input,
   LoadingNotice,
-  PasswordInput,
+  SearchInput,
   Table,
   TablePagination,
+  useCursorPagination,
+  useTableHistory,
+  type CursorPosition,
   type PageCommandsHandle
 } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
@@ -25,20 +26,23 @@ import {
   type AccountLifecycleClient,
   type AccountLifecycleMutationResult
 } from "../application/AccountAccessProvider";
-import type { Account, AccountAccess } from "../domain/accounts";
-import { withinNewPasswordProductBounds } from "../domain/passwordEntry";
+import type { Account, AccountAccess, CreateAccountLifecycleCommand } from "../domain/accounts";
+import { checkNewPassword } from "../domain/passwordEntry";
+import { usePasswordRequirements } from "../application/usePasswordRequirements";
+import { NewPasswordField } from "./NewPasswordField";
 import { buildAccountTenantScene, isCustomerTenant, type AccountAccessScene, type AccountTenantScene } from "../scenes/accountAccessScene";
-import { TenantIdentityFacts } from "./AccountTenantWorkspace";
+import { TenantIdentityFacts, TenantLifecycleSection } from "./AccountTenantWorkspace";
+import { CreateTenantWorkspace } from "./AccountUserDialogs";
+import { AccountDirectoryReadFailure } from "./AccountReadBoundary";
 import { WorkspaceDetail } from "./AccessWorkspaceUi";
 import styles from "./AccountAccessRenderer.module.css";
 
-const loginPattern = "[a-z][a-z0-9._\\-]{2,63}";
-
 type MutationNotice = "status" | "recovered" | null;
-type MutationFailure = "conflict" | "unknown" | "blocked" | "refresh" | ReturnType<typeof accountError> | null;
+type Rejected = Extract<AccountLifecycleMutationResult, { status: "rejected" }>["reason"];
+type MutationFailure = "unknown" | "blocked" | "refresh" | Rejected | null;
 
-function rejectedFailure(value: MutationFailure): ReturnType<typeof accountError> | null {
-  if (value === "expired" || value === "forbidden" || value === "conflict" || value === "invalid" || value === "unavailable") return value;
+function rejectedFailure(value: MutationFailure): Rejected | null {
+  if (value === "expired" || value === "forbidden" || value === "conflict" || value === "invalid" || value === "passwordRejected" || value === "unavailable") return value;
   return null;
 }
 
@@ -61,100 +65,40 @@ function accountSummary(account: Account, previous?: AccountTenantScene | null):
 function CreateLiveAccount({ client, onBack, onCreated }: {
   client: AccountLifecycleClient;
   onBack(): void;
-  onCreated(account: Account): Promise<void> | void;
+  onCreated(): Promise<void> | void;
 }) {
   const t = useTranslations("AccountAccess");
-  const auth = useTranslations("Auth");
-  const formId = useId();
-  const form = useRef<HTMLFormElement>(null);
-  const [accountId, setAccountId] = useState("");
-  const [accountName, setAccountName] = useState("");
-  const [loginName, setLoginName] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<MutationFailure>(null);
   const [observed, setObserved] = useState<AccountAccess | null>(null);
-  const pending = client.pending;
-  const frozen = Boolean(pending) || !client.ready;
+  const [conflictId, setConflictId] = useState("");
   const rejected = failure === "conflict" ? null : rejectedFailure(failure);
 
-  async function observeConflict(target: string) {
-    try { setObserved(await client.read(target)); }
-    catch { setObserved(null); }
-  }
-
-  async function finish(result: AccountLifecycleMutationResult, target: string) {
-    if (result.status === "applied") {
-      setPassword("");
-      setFailure(null);
-      await onCreated(result.account);
-      return;
-    }
-    if (result.status === "conflict") {
-      setFailure("conflict");
-      await observeConflict(target);
-      return;
-    }
-    if (result.status === "unknown" || result.status === "blocked") {
-      setFailure(result.status);
-      return;
-    }
-    setFailure(result.reason);
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || frozen || !withinNewPasswordProductBounds(password)) return;
-    const target = accountId.trim();
-    const initialPassword = password;
-    setPassword("");
+  async function create(input: Omit<CreateAccountLifecycleCommand, "requestId">) {
+    if (busy || client.pending || !client.ready || !client.canCreate) return false;
     setBusy(true); setFailure(null); setObserved(null);
     try {
-      await finish(await client.create({
-        id: target,
-        displayName: accountName.trim(),
-        rootLoginName: loginName.trim(),
-        rootDisplayName: displayName.trim(),
-        initialPassword,
-        requestId: requestToken("ui-account-create-")
-      }), target);
+      const result = await client.create({ ...input, requestId: requestToken("ui-account-create-") });
+      if (result.status === "applied") return true;
+      if (result.status === "conflict") {
+        setConflictId(input.id);
+        try { setObserved(await client.read(input.id)); }
+        catch { setObserved(null); }
+      }
+      setFailure(result.status === "rejected" ? result.reason : result.status);
+      return false;
     } finally { setBusy(false); }
   }
 
-  useEffect(() => {
-    if (!failure || busy) return;
-    form.current?.querySelector<HTMLElement>('[role="alert"]')?.focus({ preventScroll: true });
-  }, [busy, failure]);
-
-  return <WorkspaceDetail title={t("createTenantTitle")} onBack={onBack}>
-    <form aria-busy={busy || undefined} aria-label={t("createTenantTitle")} className={styles.form} id={formId} onSubmit={submit} ref={form}>
-      <HelpDisclosure label={t("tenantHelp")}>{t("tenantNotice")}</HelpDisclosure>
-      {failure === "conflict" ? <Alert status="warning" tabIndex={-1}>
-        <div className={styles.confirmation}>
-          <strong>{t("tenantMutationConflictTitle")}</strong>
-          <p>{t(observed ? "tenantCreateConflictObserved" : "tenantMutationConflictHint", { account: accountId.trim() })}</p>
-          {observed ? <p>{t("tenantObservedState", { status: t(observed.account.status === "ACTIVE" ? "tenantActive" : "tenantDisabled"), version: observed.account.resourceVersion })}</p> : null}
-        </div>
-      </Alert> : null}
-      {rejected ? <Alert status="danger" tabIndex={-1}>{t(`errors.${rejected}`)}</Alert> : null}
-      <FormField id={`${formId}-id`} label={t("accountId")} hint={t("accountIdHint")}>
-        <Input aria-describedby={`${formId}-id-hint`} disabled={frozen || busy} id={`${formId}-id`} autoComplete="off" maxLength={128} pattern={"[A-Za-z0-9][A-Za-z0-9._:\\-]{0,127}"} placeholder={t("accountIdPlaceholder")} required value={accountId} onChange={(event) => setAccountId(event.target.value)} />
-      </FormField>
-      <FormField id={`${formId}-tenant`} label={t("accountName")}><Input disabled={frozen || busy} id={`${formId}-tenant`} maxLength={128} required value={accountName} onChange={(event) => setAccountName(event.target.value)} /></FormField>
-      <FormField id={`${formId}-login`} label={t("primaryLogin")} hint={`${t("loginHint")} ${t("primaryLoginHint")}`}>
-        <Input aria-describedby={`${formId}-login-hint`} disabled={frozen || busy} id={`${formId}-login`} autoComplete="off" maxLength={64} minLength={3} pattern={loginPattern} placeholder={t("primaryPlaceholder")} required value={loginName} onChange={(event) => setLoginName(event.target.value)} />
-      </FormField>
-      <FormField id={`${formId}-name`} label={t("displayName")}><Input disabled={frozen || busy} id={`${formId}-name`} maxLength={128} required value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></FormField>
-      <FormField id={`${formId}-password`} label={t("initialPassword")} hint={t("passwordHint")}>
-        <PasswordInput disabled={frozen || busy} id={`${formId}-password`} autoComplete="new-password" required value={password} onChange={(event) => setPassword(event.target.value)} showLabel={auth("showPassword")} hideLabel={auth("hidePassword")} capsLockLabel={auth("capsLock")} />
-      </FormField>
-      <div className={styles.actions}>
-        <Button disabled={frozen || busy || !withinNewPasswordProductBounds(password)} type="submit">{t(busy ? "creating" : "confirmTenant")}</Button>
-        <Button disabled={busy} onClick={onBack} type="button" variant="secondary">{t("cancel")}</Button>
-      </div>
-    </form>
-  </WorkspaceDetail>;
+  const feedback = failure === "conflict" ? <Alert status="warning" tabIndex={-1}>
+    <div className={styles.confirmation}>
+      <strong>{t("tenantMutationConflictTitle")}</strong>
+      <p>{t(observed ? "tenantCreateConflictObserved" : "tenantMutationConflictHint", { account: conflictId })}</p>
+      {observed && <p>{t("tenantObservedState", { status: t(observed.account.status === "ACTIVE" ? "tenantActive" : "tenantDisabled"), version: observed.account.resourceVersion })}</p>}
+    </div>
+  </Alert> : rejected ? <Alert status="danger" tabIndex={-1}>{t(`errors.${rejected}`)}</Alert> : null;
+  return <CreateTenantWorkspace onClose={onBack} onCreated={onCreated} onCreate={create}
+    busy={busy} disabled={!client.ready || !client.canCreate} pending={Boolean(client.pending)} feedback={feedback} />;
 }
 
 function LiveAccountDetail({ affiliation, access, client, error, loading, onBack, onRefresh, onUpdated, summary }: {
@@ -169,11 +113,11 @@ function LiveAccountDetail({ affiliation, access, client, error, loading, onBack
   summary: AccountTenantScene | null;
 }) {
   const t = useTranslations("AccountAccess");
-  const auth = useTranslations("Auth");
   const passwordId = useId();
   const exact = access ? buildAccountTenantScene(access) : null;
   const account = exact ?? summary;
   const [confirmation, setConfirmation] = useState<"status" | "recovery" | null>(null);
+  const policy = usePasswordRequirements(confirmation === "recovery" ? "root-recovery" : null, exact?.id);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<MutationFailure>(null);
@@ -217,7 +161,7 @@ function LiveAccountDetail({ affiliation, access, client, error, loading, onBack
 
   async function recover(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!exact || busy || pending || !withinNewPasswordProductBounds(password)) return;
+    if (!exact || busy || pending || !checkNewPassword(password, policy.rules).valid) return;
     const initialPassword = password;
     setPassword("");
     setBusy(true); setFailure(null); setNotice(null);
@@ -230,26 +174,22 @@ function LiveAccountDetail({ affiliation, access, client, error, loading, onBack
     } finally { setBusy(false); }
   }
 
-  return <WorkspaceDetail title={account?.name ?? t("tenantAccounts")} onBack={onBack} information={account ? {
-    title: t("tenantIdentity"), content: <TenantIdentityFacts account={account} />,
-    footer: <p className={styles.note}>{t("tenantLifecycleHint")}</p>
-  } : null}>
-    {loading ? <LoadingNotice label={t("tenantDetailLoading")} /> : null}
+  return <WorkspaceDetail title={account?.name ?? t("tenantAccounts")} onBack={onBack}>
+    {account && <TenantIdentityFacts account={account} affiliation={exact && isCustomerTenant(exact) && affiliation?.(exact.id)} />}
+    {loading && !exact ? <Card.Loading label={t("tenantDetailLoading")} rows={2} /> : null}
     {error ? <Alert status="danger"><div className={styles.confirmation}><span>{t(`errors.${error}`)}</span><Button onClick={() => void onRefresh()} size="small" variant="secondary">{t("retryTenantRead")}</Button></div></Alert> : null}
     {failure === "conflict" ? <Alert status="warning"><div className={styles.confirmation}><strong>{t("tenantMutationConflictTitle")}</strong><p>{t("tenantMutationConflictHint", { account: account?.id ?? "—" })}</p>{exact ? <p>{t("tenantObservedState", { status: t(exact.enabled ? "tenantActive" : "tenantDisabled"), version: exact.resourceVersion })}</p> : null}</div></Alert> : null}
     {failure === "refresh" ? <Alert status="warning">{t("tenantMutationRefreshFailed")}</Alert> : null}
     {rejected ? <Alert status="danger">{t(`errors.${rejected}`)}</Alert> : null}
     {notice ? <Alert status="success">{t(notice === "status" ? "tenantStatusUpdated" : "tenantRootRecovered")}</Alert> : null}
-    {exact ? <Card><Card.Body className={styles.identitySection}>
-      {isCustomerTenant(exact) && affiliation?.(exact.id)}
-      <h3>{t("tenantLifecycle")}</h3>
+    {exact ? <TenantLifecycleSection>
       <div className={styles.actions}>
         <Button disabled={busy || blocked || Boolean(pending) || !exact.canSetStatus} title={!exact.canSetStatus ? restriction(exact.statusRestrictionReason) : undefined} onClick={() => { setConfirmation("status"); setFailure(null); }} variant="secondary">{t(exact.enabled ? "disableTenant" : "enableTenant")}</Button>
         <Button disabled={busy || blocked || Boolean(pending) || !exact.canRecoverRoot} title={!exact.canRecoverRoot ? restriction(exact.recoveryRestrictionReason) : undefined} onClick={() => { setConfirmation("recovery"); setFailure(null); }} variant="secondary">{t("recoverRoot")}</Button>
       </div>
       {!exact.canSetStatus ? <p className={styles.note}>{t("tenantStatusRestriction")}: {restriction(exact.statusRestrictionReason)}</p> : null}
       {!exact.canRecoverRoot ? <p className={styles.note}>{t("tenantRecoveryRestriction")}: {restriction(exact.recoveryRestrictionReason)}</p> : null}
-    </Card.Body></Card> : null}
+    </TenantLifecycleSection> : null}
     {confirmation === "status" && exact ? <Alert status={exact.enabled ? "warning" : "info"}>
       <div className={styles.confirmation}>
         <p>{t(exact.enabled ? "disableTenantHint" : "enableTenantHint")}</p>
@@ -261,16 +201,69 @@ function LiveAccountDetail({ affiliation, access, client, error, loading, onBack
     </Alert> : null}
     {confirmation === "recovery" && exact ? <form aria-label={t("recoverRoot")} className={styles.form} onSubmit={recover}>
       <p className={styles.note}>{t("recoverRootHint")}</p>
-      <FormField id={passwordId} label={t("initialPassword")} hint={t("passwordHint")}>
-        <PasswordInput id={passwordId} autoComplete="new-password" disabled={busy || Boolean(pending)} required value={password} onChange={(event) => setPassword(event.target.value)} showLabel={auth("showPassword")} hideLabel={auth("hidePassword")} capsLockLabel={auth("capsLock")} />
-      </FormField>
+      <NewPasswordField id={passwordId} label={t("initialPassword")} policy={policy}
+        disabled={busy || Boolean(pending)} value={password} onChange={setPassword} />
       <div className={styles.actions}>
-        <Button disabled={busy || Boolean(pending) || !withinNewPasswordProductBounds(password)} type="submit" variant="danger">{t("confirmRecoverRoot")}</Button>
+        <Button disabled={busy || Boolean(pending) || !checkNewPassword(password, policy.rules).valid} type="submit" variant="danger">{t("confirmRecoverRoot")}</Button>
         <Button disabled={busy} onClick={() => setConfirmation(null)} type="button" variant="ghost">{t("cancel")}</Button>
       </div>
     </form> : null}
   </WorkspaceDetail>;
 }
+
+export function useTenantSearch(onChange: (searching: boolean) => void, initial = "") {
+  const t = useTranslations("AccountAccess");
+  const collection = useTranslations("Collection");
+  const [value, setValue] = useState(initial);
+  const input = useRef<HTMLInputElement>(null);
+  const term = value.normalize("NFKC").trim().toLowerCase();
+  function change(next: string) {
+    setValue(next);
+    onChange(!!next.trim());
+  }
+  function clear() {
+    change("");
+    input.current?.focus();
+  }
+  return {
+    value, active: !!term,
+    matches: (tenant: AccountTenantScene) => !term ||
+      [tenant.name, tenant.id, tenant.rootLoginName, tenant.loginAlias].some(field => field?.normalize("NFKC").toLowerCase().includes(term)),
+    search: <SearchInput ref={input} aria-label={t("searchTenants")} placeholder={t("searchTenants")} title={t("tenantSearchHint")}
+      value={value} onChange={event => change(event.target.value)}
+      clearAction={value ? { label: collection("clearSearch"), onClear: clear } : undefined} />,
+    empty: (more?: () => void) => <EmptyState title={t(more ? "noMatchesInWindow" : "noMatchingTenants")}
+      action={<Button variant="secondary" onClick={more ?? clear}>{more ? t("continueSearch") : collection("clearSearch")}</Button>} />
+  };
+}
+
+type TenantWindow = { accounts: AccountTenantScene[]; nextAfter: string | null };
+const tenantList = Symbol("tenant-list");
+type TenantPosition = CursorPosition & { search: string; cursors: Array<string | undefined>; index: number };
+type TenantSummary = Pick<AccountTenantScene, "id" | "name" | "rootLoginName" | "loginAlias" | "enabled">;
+
+export function useTenantVisit(active: boolean) {
+  return useTableHistory<TenantPosition, { rows: TenantSummary[]; page: number; empty: boolean }>(tenantList, active);
+}
+
+const TenantRow = memo(function TenantRow({ id, name, rootLoginName, loginAlias, enabled, onOpen, register }: TenantSummary & {
+  onOpen(id: string): void;
+  register(id: string, node: HTMLButtonElement | null): void;
+}) {
+  const t = useTranslations("AccountAccess");
+  return <Table.Row>
+    <td data-label={t("tenant")}>
+      <Table.PrimaryAction ref={node => register(id, node)} onClick={() => onOpen(id)}>{name}</Table.PrimaryAction>
+      <div className={styles.factMeta}><Table.Identifier value={id} /></div>
+    </td>
+    <td data-label={t("primaryLogin")}>{rootLoginName}</td>
+    <td data-label={t("alias")}>{loginAlias ?? t("aliasUnset")}</td>
+    <td data-label={t("status")}><Badge status={enabled ? "success" : "neutral"}>{t(enabled ? "tenantActive" : "tenantDisabled")}</Badge></td>
+  </Table.Row>;
+});
+
+// Bound automatic cursor reads for sparse searches. The next control continues from the last scanned cursor.
+const searchWindowLimit = 5;
 
 type TenantRoute = {
   accountId?: string;
@@ -278,19 +271,28 @@ type TenantRoute = {
   affiliation?: (id: string) => ReactNode;
 };
 
-function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAfter, accountId, backToList, affiliation }: TenantRoute & {
+function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAfter, prepareCreate, accountId, backToList, affiliation }: TenantRoute & {
   client: AccountLifecycleClient;
-  initialAccounts: AccountTenantScene[];
+  initialAccounts?: AccountTenantScene[];
+  prepareCreate?: boolean;
   initialNextAfter: string | null;
 }) {
   const t = useTranslations("AccountAccess");
   const w = useTranslations("IamWorkspace");
   const collection = useTranslations("Collection");
-  const [accounts, setAccounts] = useState(initialAccounts);
-  const [nextAfter, setNextAfter] = useState(initialNextAfter);
-  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
-  const [pageIndex, setPageIndex] = useState(0);
-  const [listLoading, setListLoading] = useState(false);
+  const history = useTenantVisit(!accountId);
+  const { position } = history;
+  const [returning, setReturning] = useState(!!history.display);
+  const [pages, setPages] = useState<TenantWindow[] | null>(null);
+  const firstPage = { accounts: initialAccounts ?? [], nextAfter: initialNextAfter };
+  const currentPages = pages ?? [firstPage];
+  const nextAfter = currentPages[currentPages.length - 1]!.nextAfter;
+  const accounts = currentPages.length === 1 ? currentPages[0]!.accounts : currentPages.flatMap(page => page.accounts);
+  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>(position?.cursors ?? [undefined]);
+  const [pageIndex, setPageIndex] = useState(position?.index ?? 0);
+  const [reading, setReading] = useState<{ page: number; step?: "previous" | "next" | "size" }>();
+  const readingPage = reading?.page ?? null;
+  const listRequest = useRef(0);
   const [listError, setListError] = useState<ReturnType<typeof accountError> | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(accountId ?? null);
   const [selectedSummary, setSelectedSummary] = useState<AccountTenantScene | null>(null);
@@ -300,6 +302,13 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
   const [creating, setCreating] = useState(false);
   const createActionFocus = useRef<PageCommandsHandle>(null);
   const accountTriggers = useRef(new Map<string, HTMLButtonElement>());
+  const register = useCallback((id: string, node: HTMLButtonElement | null) => {
+    if (node) accountTriggers.current.set(id, node);
+    else accountTriggers.current.delete(id);
+  }, []);
+  const openAccount = useCallback((id: string) => {
+    setSelectedSummary(null); setSelectedAccess(null); setDetailError(null); setDetailLoading(true); setSelectedId(id);
+  }, []);
   const returnToAccount = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (selectedId || !returnToAccount.current) return;
@@ -320,6 +329,13 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
     if (wasCreating && !creating) createActionFocus.current?.focus("create");
   }, [creating]);
 
+  function updateRow(summary: AccountTenantScene) {
+    setPages(current => (current ?? [firstPage]).map(page => ({
+      ...page, accounts: page.accounts.map(item => item.id === summary.id ? summary : item)
+    })));
+  }
+  const updateSelectedRow = useEffectEvent(updateRow);
+
   async function readSelected(accountId = selectedId): Promise<boolean> {
     if (!accountId) return false;
     const request = ++detailRequest.current;
@@ -329,7 +345,7 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
       if (request !== detailRequest.current) return false;
       const summary = buildAccountTenantScene(value);
       setSelectedAccess(value); setSelectedSummary(summary);
-      setAccounts((current) => current.map((item) => item.id === summary.id ? summary : item));
+      updateRow(summary);
       return true;
     } catch (failure) {
       if (request !== detailRequest.current) return false;
@@ -346,7 +362,7 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
       const summary = buildAccountTenantScene(value);
       setSelectedAccess(value);
       setSelectedSummary(summary);
-      setAccounts((current) => current.map((item) => item.id === summary.id ? summary : item));
+      updateSelectedRow(summary);
     }).catch((failure) => {
       if (request !== detailRequest.current) return;
       setDetailError(accountError(failure));
@@ -356,71 +372,153 @@ function LiveAccountDirectoryGeneration({ client, initialAccounts, initialNextAf
     return () => { detailRequest.current += 1; };
   }, [client.identity, selectedId]);
 
-  async function loadPage(after: string | undefined, nextPage: number) {
-    if (listLoading) return;
-    setListLoading(true); setListError(null);
+  function failList(failure: unknown) {
+    const reason = accountError(failure);
+    if (reason === "expired" || reason === "forbidden") setPages([{ accounts: [], nextAfter: null }]);
+    setListError(reason);
+  }
+
+  async function loadPage(after: string | undefined, nextPage: number, step?: "previous" | "next" | "size") {
+    const request = ++listRequest.current;
+    setReading({ page: nextPage, step }); setListError(null);
     try {
       const page = await client.list(after);
-      setAccounts(page.items.map(buildAccountTenantScene));
-      setNextAfter(page.nextAfter);
+      if (request !== listRequest.current) return;
+      setPages([{ accounts: page.items.map(buildAccountTenantScene), nextAfter: page.nextAfter }]);
       setPageIndex(nextPage);
-    } catch (failure) { setListError(accountError(failure)); }
-    finally { setListLoading(false); }
+    } catch (failure) {
+      if (request === listRequest.current) failList(failure);
+    } finally {
+      if (request === listRequest.current) setReading(undefined);
+    }
   }
 
   async function updateAfterMutation(account: Account): Promise<boolean> {
     const summary = accountSummary(account, selectedSummary);
     setSelectedSummary(summary); setSelectedAccess(null);
-    setAccounts((current) => current.map((item) => item.id === account.id ? summary : item));
+    updateRow(summary);
     return readSelected(account.id);
   }
 
   async function refreshAfterCreate() {
     setCreating(false);
-    setListError(null);
-    try {
-      const page = await client.list(cursorStack[pageIndex]);
-      setAccounts(page.items.map(buildAccountTenantScene)); setNextAfter(page.nextAfter);
-    } catch (failure) {
-      // Creation is already confirmed. A failed directory refresh is a separate read failure.
-      setListError(accountError(failure));
-    }
+    await loadPage(cursorStack[pageIndex], pageIndex);
   }
+
+  const pager = useCursorPagination({
+    index: pageIndex,
+    initial: position,
+    first: () => { void loadPage(undefined, 0, "size"); },
+    previous: () => { void loadPage(cursorStack[pageIndex - 1], pageIndex - 1, "previous"); },
+    next: nextAfter ? () => {
+      setCursorStack((current) => [...current.slice(0, pageIndex + 1), nextAfter]);
+      void loadPage(nextAfter, pageIndex + 1, "next");
+    } : undefined
+  });
+  const filter = useTenantSearch(searching => {
+    setReturning(false);
+    pager.reset();
+    if (pageIndex > 0) {
+      // A new query starts at the first authorized window, including after a remote page change.
+      setPageIndex(0);
+      setPages([{ accounts: [], nextAfter: null }]);
+      void loadPage(undefined, 0);
+      return;
+    }
+    if (readingPage !== null && readingPage > 0) {
+      listRequest.current += 1;
+      setReading(undefined);
+    }
+    if (!searching) {
+      if (pages && pages.length > 1) setPages(pages.slice(0, 1));
+      if (nextAfter) setListError(null);
+    }
+  }, position?.search);
+  const tenants = accounts.filter(account => isCustomerTenant(account) && filter.matches(account));
+  const pagination = pager.paginate(tenants);
+  const refreshing = !initialAccounts || readingPage !== null;
+  const scanAfter = filter.active && nextAfter && currentPages.length < searchWindowLimit &&
+    !refreshing && !listError && !creating && !selectedId && tenants.length <= (pagination.offset + 1) * pager.pageSize
+    ? nextAfter : null;
+  const listLoading = refreshing || !!scanAfter;
+  const empty = !tenants.length && !nextAfter && pageIndex === 0 && !listError && !listLoading;
+  if (returning && (!listLoading || listError)) setReturning(false);
+  const restored = returning && listLoading && !listError ? history.display : undefined;
+  const rows = restored?.rows ?? pagination.rows;
+  const pending = listLoading && !restored && !rows.length;
+
+  // The visible slice is enough while IAM checks the current cursor. Never
+  // keep lifecycle permissions, selected accounts or recovery form fields.
+  useLayoutEffect(() => {
+    if (listError || detailError) history.forget();
+    else if (!listLoading && !selectedId && !creating) history.remember({
+      search: filter.value, pageSize: pager.pageSize, offsets: pager.offsets, cursors: cursorStack, index: pageIndex
+    }, {
+      rows: pagination.rows.map(({ id, name, rootLoginName, loginAlias, enabled }) => ({ id, name, rootLoginName, loginAlias, enabled })),
+      page: pagination.page, empty
+    });
+  }, [creating, cursorStack, detailError, empty, filter.value, history, listError, listLoading, pageIndex, pager.offsets,
+    pager.pageSize, pagination.page, pagination.rows, selectedId]);
+
+  // Cursors are independent of the search text. Reuse a pending read as the user types.
+  const appendPage = useEffectEvent((page: TenantWindow) => setPages([...currentPages, page]));
+  useEffect(() => {
+    if (!scanAfter) return;
+    let active = true;
+    void lifecycleClient.current.list(scanAfter).then(page => {
+      if (active) appendPage({ accounts: page.items.map(buildAccountTenantScene), nextAfter: page.nextAfter });
+    }).catch(failure => { if (active) failList(failure); });
+    return () => { active = false; };
+  }, [scanAfter]);
 
   if (creating) return <CreateLiveAccount client={client} onBack={() => setCreating(false)} onCreated={refreshAfterCreate} />;
   if (selectedId) return <LiveAccountDetail affiliation={affiliation} access={selectedAccess} client={client} error={detailError} loading={detailLoading}
     onBack={() => { if (accountId && backToList) { backToList(); return; } detailRequest.current += 1; returnToAccount.current = selectedId; setSelectedId(null); setSelectedAccess(null); setDetailError(null); }}
-    onRefresh={async () => { await readSelected(selectedId); }} onUpdated={updateAfterMutation} summary={selectedSummary} />;
+    onRefresh={async () => { await readSelected(selectedId); }} onUpdated={updateAfterMutation}
+    summary={selectedSummary ?? accounts.find(account => account.id === selectedId) ?? null} />;
 
-  const tenants = accounts.filter(isCustomerTenant);
   const system = accounts.filter((account) => !isCustomerTenant(account));
-  function accountLink(account: AccountTenantScene) {
-    return <Table.PrimaryAction ref={(node) => { if (node) accountTriggers.current.set(account.id, node); else accountTriggers.current.delete(account.id); }}
-      onClick={() => { setSelectedSummary(account); setSelectedAccess(null); setDetailError(null); setDetailLoading(true); setSelectedId(account.id); }}>
-      {account.name}
-    </Table.PrimaryAction>;
-  }
+  const retryList = listError && <Button onClick={() => void loadPage(cursorStack[pageIndex], pageIndex)}
+    size="small" variant="secondary">{t("retryTenantRead")}</Button>;
+  const create = !initialAccounts && prepareCreate
+    ? <ContentPage.Commands label={collection("pageActions")} preparingPrimary={{ label: t("openTenant"), icon: <Plus aria-hidden="true" /> }} />
+    : client.canCreate ? <ContentPage.Commands label={collection("pageActions")} focusRef={createActionFocus} primaryBusy={refreshing}
+      primary={{ id: "create", label: t("openTenant"), icon: <Plus aria-hidden="true" />,
+      disabled: Boolean(client.pending) || !client.ready, onSelect: () => setCreating(true) }} /> : undefined;
   return <>
-      <Card>
-        <ContentPage.Heading title={t("tenantAccounts")} scrollKey="live-tenant-directory" actions={client.canCreate ? <ContentPage.Commands label={collection("pageActions")} focusRef={createActionFocus} primary={{ id: "create", label: t("openTenant"), icon: <Plus aria-hidden="true" />, disabled: listLoading || Boolean(client.pending) || !client.ready, onSelect: () => { setCreating(true); setSelectedId(null); } }} /> : undefined} />
-        <HelpDisclosure label={t("tenantDirectoryHelp")}>{t("tenantLiveBoundary")}</HelpDisclosure>
-        {listError ? <Alert status="danger"><div className={styles.confirmation}><span>{t(`errors.${listError}`)}</span><Button onClick={() => void loadPage(cursorStack[pageIndex], pageIndex)} size="small" variant="secondary">{t("retryTenantRead")}</Button></div></Alert> : null}
-        {listLoading ? <LoadingNotice label={t("loadingTenants")} /> : null}
-        <Table aria-label={t("tenantTable")} mobileLayout="stack"><thead><tr><th scope="col">{t("tenant")}</th><th scope="col">{t("primaryLogin")}</th><th scope="col">{t("alias")}</th><th scope="col">{t("status")}</th></tr></thead>
-          <tbody>{tenants.map((account) => <tr key={account.id}><td data-label={t("tenant")}>{accountLink(account)}<small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></tr>)}</tbody>
-        </Table>
-        {!tenants.length && !listLoading && !listError ? <EmptyState title={t("noTenants")} /> : null}
-        <Table.Footer note={t("tenantScopeHint")}><TablePagination mode="cursor" disabled={listLoading} summary={w("cursorPage", { page: pageIndex + 1 })}
-          previous={{ label: t("firstPage"), disabled: pageIndex === 0, onClick: () => { const next = Math.max(0, pageIndex - 1); void loadPage(cursorStack[next], next); } }}
-          next={{ label: t("nextPage"), disabled: !nextAfter, onClick: () => { if (!nextAfter) return; const next = pageIndex + 1; setCursorStack((current) => { const updated = current.slice(0, next); updated[next] = nextAfter; return updated; }); void loadPage(nextAfter, next); } }} /></Table.Footer>
-      </Card>
+    <ContentPage.Heading title={t("tenantAccounts")} scrollKey="live-tenant-directory" actions={create}
+      refresh={{ label: collection("refresh"), loading: listLoading || Boolean(client.pending),
+        refreshing: !!initialAccounts && readingPage === pageIndex && !listError,
+        onClick: () => void loadPage(cursorStack[pageIndex], pageIndex) }} />
+    <ContentPage.Directory search={filter.search}>
+      {listError && tenants.length > 0 && <Alert status="danger"><div className={styles.confirmation}><span>{t(`errors.${listError}`)}</span>{retryList}</div></Alert>}
+      {listLoading && <LoadingNotice label={t("loadingTenants")} />}
+      <Table compact={["main", "detail", "detail", "status"]} aria-label={t("tenantTable")} aria-busy={listLoading || undefined} className={styles.tenantTable} mobileLayout="grid"
+        empty={!rows.length && !pending && (listError ? <EmptyState title={t(`errors.${listError}`)} action={retryList} /> :
+          filter.active ? filter.empty(pagination.controls.next) :
+          (restored?.empty ?? empty) ? <EmptyState icon={<Layers3 />} title={t("emptyTenants")} description={!client.canCreate && t("emptyTenantsReadOnly")} /> :
+            t("noTenants"))}>
+        <Table.Head labels={[t("tenant"), t("primaryLogin"), t("alias"), t("status")]} />
+        <tbody inert={!!restored || undefined}>{pending ? <Table.LoadingRows rows={5} columns={["identity", "text", "text", "status"]}
+          labels={[t("tenant"), t("primaryLogin"), t("alias"), t("status")]} /> : rows.map(({ id, name, rootLoginName, loginAlias, enabled }) =>
+          <TenantRow key={id} id={id} name={name} rootLoginName={rootLoginName} loginAlias={loginAlias} enabled={enabled}
+            onOpen={openAccount} register={register} />)}</tbody>
+      </Table>
+      <Table.Footer note={t("tenantScopeHint")}><TablePagination {...pagination.controls}
+        loading={pending} disabled={listLoading} pendingStep={reading?.step}
+        labels={{ summary: w("cursorPage", { page: restored?.page ?? pagination.page }), pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} /></Table.Footer>
+    </ContentPage.Directory>
+    <div className={styles.tenantHelp}>
+      <HelpDisclosure label={t("tenantDirectoryHelp")}>{t("tenantLiveBoundary")}</HelpDisclosure>
       {system.length > 0 && <HelpDisclosure label={t("systemAccounts")}>
-        {system.map((account) => <div key={account.id}>{accountLink(account)} · {account.id}</div>)}
+        {system.map((account) => <div key={account.id}><Table.PrimaryAction ref={node => register(account.id, node)}
+          onClick={() => openAccount(account.id)}>{account.name}</Table.PrimaryAction> · {account.id}</div>)}
       </HelpDisclosure>}
+    </div>
   </>;
 }
 
-export function LiveAccountTenants({ client, scene, onCloseCreate, ...route }: TenantRoute & { client: AccountLifecycleClient; scene: AccountAccessScene; onCloseCreate?(): void }) {
+export function LiveAccountTenants({ client, scene, onCloseCreate, ...route }: TenantRoute & { client: AccountLifecycleClient; scene?: AccountAccessScene; prepareCreate?: boolean; onCloseCreate?(): void }) {
   const [binding, setBinding] = useState(() => ({ identity: client.identity, generation: 0 }));
   let current = binding;
   if (binding.identity !== client.identity) {
@@ -429,5 +527,6 @@ export function LiveAccountTenants({ client, scene, onCloseCreate, ...route }: T
   }
   if (onCloseCreate && client.canCreate)
     return <CreateLiveAccount key={current.generation} client={client} onBack={onCloseCreate} onCreated={onCloseCreate} />;
-  return <LiveAccountDirectoryGeneration {...route} client={client} initialAccounts={scene.accounts} initialNextAfter={scene.nextAccountPage} key={current.generation} />;
+  if (!route.accountId && scene?.directoryFailures?.accounts) return <AccountDirectoryReadFailure kind="accounts" />;
+  return <LiveAccountDirectoryGeneration {...route} client={client} initialAccounts={scene?.accounts} initialNextAfter={scene?.nextAccountPage ?? null} key={current.generation} />;
 }

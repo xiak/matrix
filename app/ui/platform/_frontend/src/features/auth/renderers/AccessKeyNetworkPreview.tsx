@@ -94,22 +94,22 @@ export function AccountAccessKeyNetworkPreview({ workspace }: { workspace: Acces
   }
 
   return <section aria-labelledby="access-key-account-network" className={styles.networkSection}>
-    <div className={styles.networkSectionHeading}><div><p>{t("accountEyebrow")}</p><h2 id="access-key-account-network">{t("accountTitle")}</h2><span>{t("accountHint")}</span></div><div className={styles.networkBadges}><Badge status={workspace.settings.accessKeyNetwork.allowedSourceCidrs.length ? "info" : "neutral"}>{t(workspace.settings.accessKeyNetwork.allowedSourceCidrs.length ? "limited" : "allSources")}</Badge><Badge status="warning">MOCK</Badge></div></div>
+    <div className={styles.networkSectionHeading}><div><h2 id="access-key-account-network">{t("accountTitle")}</h2><span>{t("accountHint")}</span></div><div className={styles.networkBadges}><Badge status={workspace.settings.accessKeyNetwork.allowedSourceCidrs.length ? "info" : "neutral"}>{t(workspace.settings.accessKeyNetwork.allowedSourceCidrs.length ? "limited" : "allSources")}</Badge><Badge status="warning">MOCK</Badge></div></div>
     {saved ? <Alert status="success">{t("accountSaved")}</Alert> : null}
     {stage === "verify" ? <SecurityStepUpPreview action="securitySettings" onCancel={() => setStage("review")} onVerified={save} /> : null}
-    {stage === "summary" ? <Card><Card.Header><div className={styles.cardHeading}><ShieldCheck aria-hidden="true" /><div><Typography.Title as="h3" level={3}>{t("accountControl")}</Typography.Title><Typography.Text tone="muted">{t("accountControlHint")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.networkBody}>
+    {stage === "summary" ? <Card variant="plain"><Card.Header><div className={styles.cardHeading}><ShieldCheck aria-hidden="true" /><div><Typography.Title as="h3" level={3}>{t("accountControl")}</Typography.Title><Typography.Text tone="muted">{t("accountControlHint")}</Typography.Text></div></div></Card.Header><Card.Body className={styles.networkBody}>
       <AccessKeyNetworkRestrictionValues value={workspace.settings.accessKeyNetwork} />
       <dl className={styles.networkFacts}><div><dt>{t("settingsVersion")}</dt><dd>v{workspace.settings.accountRuleVersion}</dd></div><div><dt>{t("appliesTo")}</dt><dd>{t("accountKeys")}</dd></div></dl>
       <Alert>{t("accountMockBoundary")}</Alert>
       {!factorReady ? <Alert status="warning">{t("factorRequired")}</Alert> : workspace.personalMfa.reauthenticationRequired ? <Alert status="warning">{t("reauthenticationRequired")}</Alert> : null}
       <div className={styles.actions}><Button disabled={!canChange || access.busy} onClick={start} variant="secondary">{t("editAccount")}</Button></div>
     </Card.Body></Card> : null}
-    {stage === "edit" ? <Card><Card.Header><div><h3 className={styles.focusHeading} ref={heading} tabIndex={-1}>{t("editAccountTitle")}</h3><Typography.Text tone="muted">{t("fullReplacement")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header><Card.Body><form className={styles.networkBody} onSubmit={(event) => { event.preventDefault(); review(); }}>
+    {stage === "edit" ? <Card variant="plain"><Card.Header><div><h3 className={styles.focusHeading} ref={heading} tabIndex={-1}>{t("editAccountTitle")}</h3><Typography.Text tone="muted">{t("fullReplacement")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header><Card.Body><form className={styles.networkBody} onSubmit={(event) => { event.preventDefault(); review(); }}>
       <AccessKeyNetworkDraftField id={id} issue={issue} value={draft} onChange={(value) => { setDraft(value); setIssue(null); }} />
       <HelpDisclosure label={t("emptyNetworkHelp")}>{t("emptyLayerMeaning")}</HelpDisclosure>
       <div className={styles.actions}><Button disabled={access.busy} type="submit">{t("review")}</Button><Button disabled={access.busy} onClick={() => setStage("summary")} type="button" variant="ghost">{t("cancel")}</Button></div>
     </form></Card.Body></Card> : null}
-    {stage === "review" && next ? <Card><Card.Header><div><h3 className={styles.focusHeading} ref={heading} tabIndex={-1}>{t("reviewAccountTitle")}</h3><Typography.Text tone="muted">{t("reviewAccountHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header><Card.Body className={styles.networkBody}>
+    {stage === "review" && next ? <Card variant="plain"><Card.Header><div><h3 className={styles.focusHeading} ref={heading} tabIndex={-1}>{t("reviewAccountTitle")}</h3><Typography.Text tone="muted">{t("reviewAccountHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header><Card.Body className={styles.networkBody}>
       <div className={styles.networkComparison}><section><h4>{t("current")}</h4><AccessKeyNetworkRestrictionValues value={workspace.settings.accessKeyNetwork} /></section><section><h4>{t("afterChange")}</h4><AccessKeyNetworkRestrictionValues value={next} /></section></div>
       {!changed ? <Alert status="info">{t("noChange")}</Alert> : null}
       <Alert status="warning">{t("accountReviewBoundary")}</Alert>
@@ -125,7 +125,7 @@ export function AccessKeyNetworkLayers({ account, keyValue }: { account: AccessK
 
 export function AccessKeyNetworkDetail({ account, keyValue, source = "MOCK" }: { account: AccessKeyAccountNetworkState; keyValue: KeyNetworkValue; source?: "MOCK" | "LIVE" }) {
   const t = useTranslations("AccessKeyNetworkPreview");
-  return <Card><Card.Header><div className={styles.cardHeading}><Network aria-hidden="true" /><div><Typography.Title as="h2" level={3}>{t("keyTitle")}</Typography.Title><Typography.Text tone="muted">{t("keyHint")}</Typography.Text></div></div><Badge status={source === "LIVE" ? "success" : "warning"}>{source}</Badge></Card.Header><Card.Body className={styles.networkBody}>
+  return <Card variant="plain"><Card.Header><div className={styles.cardHeading}><Network aria-hidden="true" /><div><Typography.Title as="h2" level={3}>{t("keyTitle")}</Typography.Title><Typography.Text tone="muted">{t("keyHint")}</Typography.Text></div></div><Badge status={source === "LIVE" ? "success" : "warning"}>{source}</Badge></Card.Header><Card.Body className={styles.networkBody}>
     <AccessKeyNetworkLayers account={account} keyValue={keyValue.networkRestrictions} />
     <Alert status="info">{t(account.status === "ready" ? "andBoundary" : "partialNetworkBoundary")}</Alert>
     <p className={styles.note}>{t("familyBoundary")}</p>
@@ -135,7 +135,7 @@ export function AccessKeyNetworkDetail({ account, keyValue, source = "MOCK" }: {
 export function AccessKeyUsagePreview({ usage, source = "MOCK" }: { usage: AccessKeyUsageObservation; source?: "MOCK" | "LIVE" }) {
   const t = useTranslations("AccessKeyNetworkPreview");
   const authorization = usage.lastAuthorization;
-  return <Card><Card.Header><div><Typography.Title as="h2" level={3}>{t("usageTitle")}</Typography.Title><Typography.Text tone="muted">{t("usageHint")}</Typography.Text></div><Badge status={source === "LIVE" ? "success" : "warning"}>{source}</Badge></Card.Header><Card.Body className={styles.networkBody}>
+  return <Card variant="plain"><Card.Header><div><Typography.Title as="h2" level={3}>{t("usageTitle")}</Typography.Title><Typography.Text tone="muted">{t("usageHint")}</Typography.Text></div><Badge status={source === "LIVE" ? "success" : "warning"}>{source}</Badge></Card.Header><Card.Body className={styles.networkBody}>
     <dl className={styles.networkFacts}><div><dt>{t("observedAt")}</dt><dd><WorkspaceTime value={usage.observedAt} /></dd></div>{authorization ? <><div><dt>{t("lastResult")}</dt><dd><Badge status={authorization.allowed ? "success" : "danger"}>{t(authorization.allowed ? "allowed" : "denied")}</Badge></dd></div><div><dt>Action</dt><dd><code>{authorization.action}</code></dd></div><div><dt>{t("product")}</dt><dd>{authorization.product}</dd></div><div><dt>{t("sourceIp")}</dt><dd><code>{authorization.sourceIp}</code></dd></div><div><dt>{t("evaluatedAt")}</dt><dd><WorkspaceTime value={authorization.evaluatedAt} /></dd></div></> : null}</dl>
     <Alert status="warning">{authorization ? t("observationBoundary") : t("observationUnknown")}</Alert>
   </Card.Body></Card>;
@@ -170,7 +170,7 @@ export function AccessKeyNetworkEditor({ keyValue, onClose }: { keyValue: Access
     if (await access.executeWorkspace({ kind: "save-key-network-preview", id: keyValue.id, resourceVersion: keyValue.resourceVersion, networkRestrictions: next })) onClose();
   }
 
-  return <Card><Card.Header><div><h2 className={styles.focusHeading} ref={heading} tabIndex={-1}>{t(stage === "edit" ? "editKeyTitle" : "reviewKeyTitle")}</h2><Typography.Text tone="muted">{t("keyEditorHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header><Card.Body className={styles.networkBody}>
+  return <Card variant="plain"><Card.Header><div><h2 className={styles.focusHeading} ref={heading} tabIndex={-1}>{t(stage === "edit" ? "editKeyTitle" : "reviewKeyTitle")}</h2><Typography.Text tone="muted">{t("keyEditorHint")}</Typography.Text></div><Badge status="warning">MOCK</Badge></Card.Header><Card.Body className={styles.networkBody}>
     {stage === "edit" ? <form className={styles.networkBody} onSubmit={(event) => { event.preventDefault(); review(); }}><AccessKeyNetworkDraftField id={id} issue={issue} value={draft} onChange={(value) => { setDraft(value); setIssue(null); }} /><HelpDisclosure label={t("emptyNetworkHelp")}>{t("emptyLayerMeaning")}</HelpDisclosure><div className={styles.actions}><Button disabled={access.busy} type="submit">{t("review")}</Button><Button disabled={access.busy} onClick={onClose} type="button" variant="ghost">{t("cancel")}</Button></div></form> : null}
     {stage === "review" && next ? <><dl className={styles.networkFacts}><div><dt>{t("keyId")}</dt><dd><code>{keyValue.id}</code></dd></div><div><dt>{t("keyVersion")}</dt><dd>v{keyValue.resourceVersion}</dd></div></dl><div className={styles.networkComparison}><section><h3>{t("current")}</h3><AccessKeyNetworkRestrictionValues value={keyValue.networkRestrictions} /></section><section><h3>{t("afterChange")}</h3><AccessKeyNetworkRestrictionValues value={next} /></section></div>{!changed ? <Alert status="info">{t("noChange")}</Alert> : null}<Alert status="warning">{t("keyReviewBoundary")}</Alert><div className={styles.actions}><Button disabled={access.busy || !changed} onClick={() => void save()}>{t("applyMock")}</Button><Button disabled={access.busy} onClick={() => setStage("edit")} variant="secondary">{t("backToEdit")}</Button></div></> : null}
   </Card.Body></Card>;

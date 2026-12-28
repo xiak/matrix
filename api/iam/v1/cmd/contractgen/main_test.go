@@ -56,8 +56,25 @@ func TestPasswordOverloadOnlyDocumentsTheBoundedAuthenticationEntrypoints(t *tes
 	}
 }
 
-func TestPasswordRequirementsPublishOnlySelfAndOriginalChallenge(t *testing.T) {
+func TestPasswordRequirementsKeepSelfAndChallengeSeparateFromManagement(t *testing.T) {
 	paths := buildPaths()
+	for path, target := range map[string]string{
+		"account-creation": "", "user-creation": "", "user-reset/{userId}": "userId", "root-recovery/{accountId}": "accountId",
+	} {
+		methods := paths["/v1/password-requirements/"+path].(object)
+		op := methods["get"].(object)
+		if len(methods) != 1 || op["requestBody"] != nil || op["security"] != nil {
+			t.Fatalf("management rules must use authenticated GET: %s", path)
+		}
+		params, _ := op["parameters"].([]any)
+		if target == "" && len(params) != 0 || target != "" && (len(params) != 1 || params[0].(object)["in"] != "path" || params[0].(object)["name"] != target) {
+			t.Fatalf("unexpected management selector: %s", path)
+		}
+		response := op["responses"].(object)["200"].(object)["content"].(object)["application/json"].(object)["schema"].(object)
+		if response["$ref"] != "#/components/schemas/PasswordInputRequirements" {
+			t.Fatalf("management rule response is too broad: %s", path)
+		}
+	}
 	own := paths["/v1/auth/password-requirements"].(object)
 	if len(own) != 1 || own["get"] == nil {
 		t.Fatal("self rules have another method")

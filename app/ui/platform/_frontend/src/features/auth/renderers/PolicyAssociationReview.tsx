@@ -110,7 +110,7 @@ export function PolicyAssociationWizard({ policies, additive = false, workspace,
       progressLabel={complete ? undefined : u("stepCount", { current: step + 1, total: 2 })}
       hint={<><ShieldCheck aria-hidden="true" />{p("mockHint")}</>}
       actions={complete ? <Button type="button" onClick={onBack}>{t("finishAssociations")}<ArrowRight aria-hidden="true" /></Button> : <><Button type="button" variant="ghost" disabled={busy} onClick={cancel}>{w("cancel")}</Button>{step > 0 ? <Button type="button" variant="secondary" disabled={busy} onClick={() => changeStep(step - 1)}>{a("previousStep")}</Button> : null}<Button type="submit" disabled={busy || !changed}>{busy ? a("saving") : step === 0 ? t("review") : t("confirmAssociations")}</Button></>}>
-      {complete ? <Alert status="success">{t("associationSavedScope")}</Alert> : <div className={styles.stack}>
+      {complete ? t("associationSavedScope") : <div className={styles.stack}>
         <section aria-label={t("policySet")} className={styles.policySet}><span className={styles.note}>{t("policySet")}</span><div className={styles.actions}>{policies.map((policy) => <Badge key={policy.id}>{policy.name}</Badge>)}</div></section>
         {step === 0 ? <PolicyTargetSelector workspace={workspace} scene={scene} value={targets} onChange={setTargets} /> : <section aria-label={t("reviewAssociations")}><PolicyAssociationChanges before={initial} after={targets} workspace={workspace} scene={scene} /></section>}
         <PolicySecurityReview policies={policies} />

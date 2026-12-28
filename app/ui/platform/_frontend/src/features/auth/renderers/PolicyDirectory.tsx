@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useDeferredValue, useEffect, useMemo, useState, type Ref } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Plus } from "lucide-react";
 import { Badge, Button, Card, ContentPage, EmptyState, TableSelectionCell, TablePagination, TableToolbar, Select, Table, Tabs, type PageCommandsHandle } from "@ui/xiak";
@@ -34,6 +34,7 @@ export function PolicyDirectory({ workspace, onCreate, onOpen, onAssociate, onPr
   const catalog = useTranslations("AuthorizationProfileCatalog");
   const locale = useLocale();
   const toolbarLabels = useTableToolbarLabels();
+  const search = useRef<HTMLInputElement>(null);
   const describe = usePolicyDescription();
   const { policyDirectoryView, busy } = useAccountAccess();
   const collection = useTranslations("Collection");
@@ -73,7 +74,10 @@ export function PolicyDirectory({ workspace, onCreate, onOpen, onAssociate, onPr
     setView((current) => ({ ...current, page: 1, ...next }));
     if (linkedKind && next.kind) replaceDirectoryQuery({ kind: next.kind });
   };
-  const reset = () => change({ ...defaultPolicyDirectoryView, pageSize: view.pageSize, sort: view.sort });
+  const reset = () => {
+    change({ ...defaultPolicyDirectoryView, pageSize: view.pageSize, sort: view.sort });
+    search.current?.focus();
+  };
   const customOnly = view.kind === "custom";
   return <Tabs.Root className={styles.directory} value={section} onValueChange={(next) => { setSection(next); setSelection([]); if (next === "profiles") setCatalogMounted(true); }}>
     <ContentPage.Heading title={w("policies")} scrollKey="policy-directory" actions={section === "policies" ? <ContentPage.Commands label={collection("pageActions")} focusRef={createFocusRef}
@@ -82,35 +86,33 @@ export function PolicyDirectory({ workspace, onCreate, onOpen, onAssociate, onPr
         actions: [{ id: "associate", label: selected.length > 1 ? t("batchAttach") : w("associateTargets"), onSelect: () => onAssociate(selected, selected.length > 1) }] }}
       primary={{ id: "create", label: t("createCustomPolicy"), icon: <Plus aria-hidden="true" />, disabled: busy, onSelect: onCreate }}
     /> : undefined} />
-    <Card>
-      <div className={styles.directoryHeading}>
-        <Tabs.List aria-label={w("policies")}><Tabs.Trigger value="policies">{w("policies")}</Tabs.Trigger><Tabs.Trigger value="profiles">{catalog("title")}</Tabs.Trigger></Tabs.List>
-      </div>
-      <Tabs.Content value="policies">
+    <Card variant="plain">
+      <Tabs.List aria-label={w("policies")} variant="underline"><Tabs.Trigger value="policies">{w("policies")}</Tabs.Trigger><Tabs.Trigger value="profiles">{catalog("title")}</Tabs.Trigger></Tabs.List>
+      <Tabs.Content value="policies" inset="none">
         <Tabs.Root value={view.kind} onValueChange={(kind) => change({ kind, service: "all", category: "all" })}>
-          <div className={styles.directoryHeading}><Tabs.List aria-label={w("type")}>
+          <Tabs.List className={styles.directoryHeading} aria-label={w("type")}>
             <Tabs.Trigger value="all">{t("allPolicies")}</Tabs.Trigger><Tabs.Trigger value="system">{w("system")}</Tabs.Trigger><Tabs.Trigger value="custom">{w("custom")}</Tabs.Trigger>
-          </Tabs.List></div>
-          <Tabs.Content className={styles.directoryContent} value={view.kind}>
-            <TableToolbar labels={toolbarLabels} search={{ label: t("searchPolicies"), value: view.query, onChange: (query) => change({ query }) }}
+          </Tabs.List>
+          <Tabs.Content inset="none" value={view.kind}>
+            <TableToolbar labels={toolbarLabels} searchRef={search} search={{ label: t("searchPolicies"), placeholder: collection("nameOrId"), value: view.query, onChange: (query) => change({ query }) }}
               status={[t("resultCount", { count: matches.length }), ...(selected.length ? [t("selected", { count: selected.length })] : [])].join(" · ")} filters={customOnly ? [] : [
                 { id: "service", label: t("product"), value: view.service, onChange: (service) => change({ service }), options: [{ value: "all", label: t("allServices") }, ...policyServices.map((value) => ({ value, label: r(`services.${value}`) }))] },
                 { id: "category", label: t("permissionCategory"), value: view.category, onChange: (category) => change({ category }), options: [{ value: "all", label: t("allCategories") }, ...(["global", "product"] as const).map((value) => ({ value, label: t(`categories.${value}`) }))] }
               ]} tools={<Select controlSize="small" aria-label={t("sort")} value={view.sort} onValueChange={(sort) => change({ sort })} options={[{ value: "name", label: t("nameSort") }, { value: "newest", label: t("newest") }, { value: "oldest", label: t("oldest") }]} />} />
-            <Table aria-label={w("policies")} aria-busy={deferredQuery !== view.query} className={styles.policyTable} data-custom-only={customOnly || undefined} mobileLayout="stack">
-              <thead><tr><TableSelectionCell header label={t("selectPage")} checked={allSelected ? true : someSelected ? "mixed" : false} disabled={busy || !visible.length || (!allSelected && new Set([...selection, ...visible.map((row) => row.policy.id)]).size > 30)} onChange={(checked) => setSelection(!checked ? selection.filter((id) => !visible.some((row) => row.policy.id === id)) : [...new Set([...selection, ...visible.map((row) => row.policy.id)])])} />
-                <th scope="col" className={styles.nameCell}>{t("policyName")}</th>{!customOnly ? <><th scope="col" className={styles.productCell}>{t("product")}</th><th scope="col" className={styles.categoryCell}>{t("permissionCategory")}</th></> : null}<th scope="col">{w("description")}</th><th scope="col" className={styles.timeCell}>{t("updatedAt")}</th></tr></thead>
-              <tbody>{visible.map(({ policy, description, services }) => <tr key={policy.id} data-selected={selection.includes(policy.id) || undefined}>
-                <TableSelectionCell label={t("selectPolicy", { name: policy.name })} checked={selection.includes(policy.id)} disabled={busy || !selection.includes(policy.id) && selection.length >= 30} onChange={(checked) => setSelection(checked ? [...selection, policy.id] : selection.filter((id) => id !== policy.id))} />
-                <td data-label={t("policyName")}><div className={styles.policyIdentity}><Table.PrimaryAction title={policy.name} onClick={() => onOpen(policy.id)}>{policy.name}</Table.PrimaryAction>{view.kind === "all" && policy.kind === "custom" ? <Badge>{w("custom")}</Badge> : null}</div></td>
-                {!customOnly ? <><td data-label={t("product")} data-mobile-empty={policy.systemCategory !== "product" || undefined}>{policy.systemCategory === "product" ? <span title={services.map((service) => r(`services.${service}`)).join(" · ")}>{services.map((service) => r(`services.${service}`)).join(" · ")}</span> : "—"}</td><td data-label={t("permissionCategory")} data-mobile-empty={!policy.systemCategory || undefined}>{policy.systemCategory ? t(`categories.${policy.systemCategory}`) : "—"}</td></> : null}
-                <td data-label={w("description")}><span className={styles.description} title={description}>{description || "—"}</span></td>
-                <td data-label={t("updatedAt")}><WorkspaceTime value={policy.updatedAt} /></td>
-              </tr>)}</tbody>
-            </Table>
-            {!matches.length ? <EmptyState title={w("noResults")} description={w("noResultsHint")} action={<Button variant="secondary" onClick={reset}>{toolbarLabels.resetQuery}</Button>} /> : null}
-            <Table.Footer><TablePagination page={page} pages={pages} pageSize={view.pageSize} disabled={busy} onPageChange={(page) => change({ page })} onPageSizeChange={(pageSize) => change({ pageSize })}
-              labels={{ summary: w("page", { page, pages }), pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} /></Table.Footer>
+          <Table compact={customOnly ? ["main", "detail", "summary"] : ["main", "detail", "summary", "detail", "detail"]} empty={!visible.length && <EmptyState title={w("noResults")} description={w("noResultsHint")} action={<Button variant="secondary" onClick={reset}>{toolbarLabels.resetQuery}</Button>} />}
+            aria-label={w("policies")} aria-busy={deferredQuery !== view.query} className={styles.policyTable} data-custom-only={customOnly || undefined} mobileLayout="stack">
+            <thead><Table.Row header><TableSelectionCell header label={t("selectPage")} checked={allSelected ? true : someSelected ? "mixed" : false} disabled={busy || !visible.length || (!allSelected && new Set([...selection, ...visible.map((row) => row.policy.id)]).size > 30)} onChange={(checked) => setSelection(!checked ? selection.filter((id) => !visible.some((row) => row.policy.id === id)) : [...new Set([...selection, ...visible.map((row) => row.policy.id)])])} />
+              <th scope="col" className={styles.nameCell}>{t("policyName")}</th>{!customOnly ? <><th scope="col" className={styles.productCell}>{t("product")}</th><th scope="col" className={styles.categoryCell}>{t("permissionCategory")}</th></> : null}<th scope="col">{w("description")}</th><th scope="col" className={styles.timeCell}>{t("updatedAt")}</th></Table.Row></thead>
+            <tbody>{visible.map(({ policy, description, services }) => <Table.Row key={policy.id} detailLabel={collection("rowDetails", { name: policy.name })} data-selected={selection.includes(policy.id) || undefined}>
+              <TableSelectionCell label={t("selectPolicy", { name: policy.name })} checked={selection.includes(policy.id)} disabled={busy || !selection.includes(policy.id) && selection.length >= 30} onChange={(checked) => setSelection(checked ? [...selection, policy.id] : selection.filter((id) => id !== policy.id))} />
+              <td data-label={t("policyName")}><div className={styles.policyIdentity}><Table.PrimaryAction title={policy.name} onClick={() => onOpen(policy.id)}>{policy.name}</Table.PrimaryAction>{view.kind === "all" && policy.kind === "custom" ? <Badge>{w("custom")}</Badge> : null}</div></td>
+              {!customOnly ? <><td data-label={t("product")}>{policy.systemCategory === "product" ? <span title={services.map((service) => r(`services.${service}`)).join(" · ")}>{services.map((service) => r(`services.${service}`)).join(" · ")}</span> : "—"}</td><td data-label={t("permissionCategory")}>{policy.systemCategory ? t(`categories.${policy.systemCategory}`) : <span data-fold-at="compact">—</span>}</td></> : null}
+              <td data-label={w("description")}><span className={styles.description} title={description}>{description || "—"}</span></td>
+              <td data-label={t("updatedAt")}><WorkspaceTime value={policy.updatedAt} /></td>
+            </Table.Row>)}</tbody>
+          </Table>
+          <Table.Footer><TablePagination page={page} pages={pages} pageSize={view.pageSize} disabled={busy} onPageChange={(page) => change({ page })} onPageSizeChange={(pageSize) => change({ pageSize })}
+            labels={{ summary: matches.length ? w("page", { page, pages }) : "", pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} /></Table.Footer>
           </Tabs.Content>
         </Tabs.Root>
       </Tabs.Content>

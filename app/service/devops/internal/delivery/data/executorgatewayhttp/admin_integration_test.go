@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -26,6 +27,7 @@ import (
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorspoolfile"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
 )
@@ -78,7 +80,7 @@ func TestAdminMTLSClientDrivesDurableExecution(t *testing.T) {
 	)
 	if _, err := spool.Complete(
 		ctx,
-		"runner-one",
+		executorspoolfile.RunnerPeer{ID: "runner-one"},
 		assignment.ExecutionID,
 		assignment.FencingToken,
 		receipt,
@@ -236,7 +238,7 @@ func waitForAssignment(
 	t.Helper()
 	for {
 		assignment, archive, found, err := spool.Claim(
-			ctx, "runner-one", observedAt,
+			ctx, executorspoolfile.RunnerPeer{ID: "runner-one"}, observedAt,
 		)
 		if err != nil {
 			t.Fatalf("claim gateway assignment: %v", err)
@@ -439,7 +441,12 @@ func gatewaySpool(t *testing.T) *executorspoolfile.Spool {
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	spool, err := executorspoolfile.New(root)
+	spool, err := executorspoolfile.NewWithVerification(root, func(ctx context.Context, q domain.VerificationAccess) error {
+		if !q.Valid() {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,4 +530,95 @@ func gatewayReceipt(
 func digestGatewayBytes(value []byte) string {
 	digest := sha256.Sum256(value)
 	return "sha256:" + hex.EncodeToString(digest[:])
+}
+
+func TestObservationRequiresPrivateRouteAndCurrentTrustChain(t *testing.T) {
+	var probes PoolRoutes
+	pki := newGatewayTestPKI(t)
+	id := "pool-" + strings.Repeat("a", 64)
+	for _, bad := range []string{"https://example.test:443", "https://192.0.2.1:443", "http://127.0.0.1:443", "https://127.0.0.1:443/jobs", "https://127.0.0.1:443?redirect"} {
+		if probes.Register(id, bad, pki.adminCertificate, pki.serverRoots) == nil {
+			t.Fatal("invalid observation destination", bad)
+		}
+	}
+	if probes.Register(id, "https://10.0.0.1:4443", pki.adminCertificate, pki.serverRoots) != nil ||
+		probes.Register(id, "https://10.0.0.2:4443", pki.adminCertificate, pki.serverRoots) == nil {
+		t.Fatal("workload route must be unique")
+	}
+	now := time.Now()
+	state := &tls.ConnectionState{Version: tls.VersionTLS13, VerifiedChains: [][]*x509.Certificate{{
+		{NotBefore: now, NotAfter: now.Add(time.Hour)}, {NotBefore: now, NotAfter: now.Add(time.Second)},
+	}}}
+	if end, err := PeerDeadline(state, now); err != nil || !end.Equal(now.Add(time.Second)) {
+		t.Fatal("earliest certificate expiry not applied", err)
+	}
+	if _, err := PeerDeadline(state, now.Add(time.Second)); err == nil {
+		t.Fatal("connection outlived intermediate")
+	}
+}
+
+func TestOnlyPrivateGatewayCanRequestOneBoundDecision(t *testing.T) {
+	now := time.Now()
+	req, _ := gatewayExecutionFixture(t, 'a')
+	node := devopsv1.PoolRunnerPrefix(req.TenantID) + strings.Repeat("a", 64)
+	v := domain.VerificationAccess{Tenant: req.TenantID, Run: req.RunID, Command: req.CommandID,
+		Input: req.InputDigest, Source: req.SourceArchiveDigest, Revision: req.PipelineRevisionDigest,
+		Runner: node, Nodes: node, Fence: 1, Effect: "CLAIM", Request: digestGatewayBytes([]byte("request")),
+		Key: digestGatewayBytes([]byte("slot key")), Nonce: digestGatewayBytes([]byte("challenge"))}
+	if !v.Valid() {
+		t.Fatal("invalid fixture")
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	handler := verificationHandler(func(ctx context.Context, value domain.VerificationAccess) error {
+		attempts++
+		if value != v {
+			t.Fatal("changed request")
+		}
+		return nil
+	})
+	for _, test := range []struct {
+		name string
+		want int
+	}{
+		{"untrusted", 403}, {"worker", 403}, {"expired", 403}, {"user", 403}, {"query", 403}, {"extra", 400}, {"valid", 204},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			uri, _ := url.Parse(gatewayIdentity)
+			if test.name == "worker" {
+				uri, _ = url.Parse(adminIdentity)
+			}
+			leaf := &x509.Certificate{URIs: []*url.URL{uri}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Minute)}
+			if test.name == "expired" {
+				leaf.NotAfter = now.Add(-time.Second)
+			}
+			body := raw
+			if test.name == "extra" {
+				body = append([]byte(`{"bindingId":"caller",`), raw[1:]...)
+			}
+			dst := verificationPath
+			if test.name == "query" {
+				dst += "?actor=other"
+			}
+			r := httptest.NewRequest(http.MethodPost, dst, bytes.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			if test.name == "user" {
+				r.Header.Set("Authorization", "unexpected")
+			}
+			if test.name != "untrusted" {
+				r.TLS = &tls.ConnectionState{Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, r)
+			if rec.Code != test.want || rec.Body.Len() != 0 || (rec.Header().Get(verificationHeader) == v.Digest()) != (test.want == 204) {
+				t.Fatal("unexpected decision", rec.Code)
+			}
+		})
+	}
+	if attempts != 1 {
+		t.Fatalf("reached IAM %d times", attempts)
+	}
 }

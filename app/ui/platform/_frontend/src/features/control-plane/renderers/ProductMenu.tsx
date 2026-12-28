@@ -2,9 +2,19 @@
 
 import type { KeyboardEvent, ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Grid2X2 } from "lucide-react";
-import { HeaderPopover, HeaderPopoverTrigger } from "./HeaderPopover";
+import { ChartNoAxesCombined, Database, DatabaseZap, Grid2X2, MessagesSquare, ScrollText, ShieldCheck, Search, Table2 } from "lucide-react";
+import { managedServiceProducts, type ManagedServiceProductId } from "../domain/managedServiceProduct";
+import { HeaderPopover, HeaderPopoverTrigger, useHeaderPopover } from "./HeaderPopover";
 import styles from "./ProductLauncher.module.css";
+
+const productGlyphs = {
+  identity: ShieldCheck, database: Database, table: Table2, cache: DatabaseZap, search: Search,
+  messages: MessagesSquare, logs: ScrollText, chart: ChartNoAxesCombined
+};
+
+export const managedProductIcons = Object.fromEntries(
+  managedServiceProducts.map(({ id, glyph }) => [id, productGlyphs[glyph]])
+) as Record<ManagedServiceProductId, typeof Database>;
 
 const panelId = "global-product-launcher";
 
@@ -15,18 +25,12 @@ export function ProductMenu({ onOpenChange, open, children, compact }: {
   children(close: () => void, navigate: () => void): ReactNode;
 }) {
   const t = useTranslations("ServiceDirectory");
-  const triggerId = panelId + "-trigger";
-
-  function closeAndRestoreFocus() {
-    onOpenChange(false);
-    document.getElementById(triggerId)?.focus();
-  }
+  const { root, trigger, closeAndRestoreFocus } = useHeaderPopover(Boolean(compact && open), onOpenChange);
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (compact) closeAndRestoreFocus();
       return;
     }
     if (event.key !== "Tab") return;
@@ -38,7 +42,7 @@ export function ProductMenu({ onOpenChange, open, children, compact }: {
   }
 
   return (
-    <div className={styles.root}>
+    <div ref={root} className={styles.root}>
       <HeaderPopoverTrigger
         aria-label={t(open ? "close" : "open")}
         icon={<Grid2X2 />}
@@ -52,12 +56,12 @@ export function ProductMenu({ onOpenChange, open, children, compact }: {
         }}
         open={open}
         panelId={panelId}
-        id={triggerId}
-        tabIndex={open ? -1 : undefined}
+        id={panelId + "-trigger"} ref={trigger}
+        tabIndex={open && !compact ? -1 : undefined}
         title={t(open ? "close" : "open")}
       />
       {open ? (
-        <HeaderPopover align="start" id={panelId} label={t("dialog")} modal onKeyDown={handleKeyDown} size={compact ? "compact" : "catalog"}>
+        <HeaderPopover align={compact ? "end" : "start"} id={panelId} label={t("dialog")} onKeyDown={compact ? undefined : handleKeyDown} size={compact ? "compact" : "catalog"}>
           {children(closeAndRestoreFocus, () => onOpenChange(false))}
         </HeaderPopover>
       ) : null}

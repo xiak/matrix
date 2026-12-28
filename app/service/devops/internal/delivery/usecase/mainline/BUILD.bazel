@@ -4,13 +4,28 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "mainline",
     srcs = [
+        "changes.go",
         "executor.go",
         "fleet.go",
+        "integration.go",
         "ledger.go",
         "machines.go",
+        "pool_heartbeat.go",
+        "pool_observer.go",
+        "pool_verification.go",
         "registration.go",
         "release.go",
+        "release_flow.go",
+        "requirement.go",
+        "route_build.go",
+        "route_delegation.go",
+        "route_effect.go",
+        "route_heartbeat.go",
+        "route_hosting.go",
+        "route_publication.go",
         "service.go",
+        "software_release.go",
+        "workbench.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline",
     visibility = ["//app/service/devops:__subpackages__"],
@@ -25,10 +40,16 @@ matrix_go_library(
 
 go_test(
     name = "mainline_test",
-    srcs = ["service_test.go"],
+    srcs = [
+        "service_test.go",
+        "workbench_test.go",
+    ],
     embed = [":mainline"],
     deps = [
         "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
+        "//api/paas/v1:paas",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/port",
     ],
 )

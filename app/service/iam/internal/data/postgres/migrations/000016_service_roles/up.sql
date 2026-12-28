@@ -54,7 +54,8 @@ ALTER TABLE iam.service_role_templates ENABLE ALWAYS TRIGGER service_role_templa
 DO $service_role_template_registration$
 DECLARE seeds jsonb:=__SERVICE_ROLE_TEMPLATE_SEEDS__; seed jsonb;
 BEGIN
-    IF jsonb_typeof(seeds)<>'array' OR jsonb_array_length(seeds) NOT BETWEEN 1 AND 102 THEN
+    IF jsonb_typeof(seeds)<>'array' OR jsonb_array_length(seeds)<>__SERVICE_ROLE_TEMPLATE_SEED_COUNT__
+       OR (SELECT count(*) FROM jsonb_array_elements(seeds) s WHERE s->>'retainedOnly'='false') NOT BETWEEN 1 AND __SERVICE_ROLE_TEMPLATE_LIST_LIMIT__ THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='service role template catalog is invalid'; END IF;
     LOCK TABLE iam.service_role_templates IN SHARE ROW EXCLUSIVE MODE;
     FOR seed IN SELECT value FROM jsonb_array_elements(seeds) ORDER BY value->>'id',(value->>'version')::bigint LOOP
@@ -129,20 +130,21 @@ CREATE TABLE IF NOT EXISTS iam.service_linked_roles (
     CONSTRAINT service_linked_roles_creation_decision_fk FOREIGN KEY(tenant_id,role_creation_decision_id)
         REFERENCES iam.authorization_decisions(tenant_id,id),
     CONSTRAINT service_linked_roles_pass_decision_fk FOREIGN KEY(tenant_id,role_pass_decision_id)
-        REFERENCES iam.authorization_decisions(tenant_id,id),
-    CONSTRAINT service_linked_roles_valid CHECK(
+        REFERENCES iam.authorization_decisions(tenant_id,id)
+);
+ALTER TABLE iam.service_linked_roles DROP CONSTRAINT IF EXISTS service_linked_roles_valid;
+ALTER TABLE iam.service_linked_roles ADD CONSTRAINT service_linked_roles_valid CHECK(
         role_id ~ '^slr-[0-9a-f]{64}$' AND template_version BETWEEN 1 AND 9007199254740991
         AND template_digest ~ '^sha256:[0-9a-f]{64}$'
         AND service_account_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_installation_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_principal_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        AND service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER')
+        AND service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS')
         AND policy_content_digest ~ '^sha256:[0-9a-f]{64}$'
         AND actor_principal_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND actor_session_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND request_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        AND request_digest ~ '^sha256:[0-9a-f]{64}$')
-);
+        AND request_digest ~ '^sha256:[0-9a-f]{64}$');
 
 CREATE TABLE IF NOT EXISTS iam.workload_role_bindings (
     tenant_id text COLLATE "C" NOT NULL,
@@ -278,15 +280,16 @@ CREATE TABLE IF NOT EXISTS iam.workload_role_binding_index (
     CONSTRAINT workload_role_binding_index_relation_fk FOREIGN KEY(tenant_id,role_id)
         REFERENCES iam.service_linked_roles(tenant_id,role_id),
     CONSTRAINT workload_role_binding_index_service_fk FOREIGN KEY(service_account_id,service_principal_id)
-        REFERENCES iam.service_credentials(tenant_id,principal_id),
-    CONSTRAINT workload_role_binding_index_valid CHECK(
+        REFERENCES iam.service_credentials(tenant_id,principal_id)
+);
+ALTER TABLE iam.workload_role_binding_index DROP CONSTRAINT IF EXISTS workload_role_binding_index_valid;
+ALTER TABLE iam.workload_role_binding_index ADD CONSTRAINT workload_role_binding_index_valid CHECK(
         binding_id ~ '^wrb-[0-9a-f]{64}$' AND role_id ~ '^slr-[0-9a-f]{64}$'
         AND tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_account_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_installation_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_principal_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        AND service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER'))
-);
+        AND service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS'));
 
 CREATE TABLE IF NOT EXISTS iam.service_role_session_evidence (
     tenant_id text COLLATE "C" NOT NULL,
@@ -317,21 +320,22 @@ CREATE TABLE IF NOT EXISTS iam.service_role_session_evidence (
     CONSTRAINT service_role_session_evidence_template_fk FOREIGN KEY(template_id,template_version)
         REFERENCES iam.service_role_templates(id,version),
     CONSTRAINT service_role_session_evidence_policy_fk FOREIGN KEY(policy_id,policy_version_id)
-        REFERENCES iam.policy_versions(policy_id,id),
-    CONSTRAINT service_role_session_evidence_valid CHECK(
+        REFERENCES iam.policy_versions(policy_id,id)
+);
+ALTER TABLE iam.service_role_session_evidence DROP CONSTRAINT IF EXISTS service_role_session_evidence_valid;
+ALTER TABLE iam.service_role_session_evidence ADD CONSTRAINT service_role_session_evidence_valid CHECK(
         session_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND binding_id ~ '^wrb-[0-9a-f]{64}$' AND binding_resource_version BETWEEN 1 AND 9007199254740991
         AND service_account_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_installation_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND service_principal_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        AND service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER')
+        AND service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS')
         AND service_lookup_digest ~ '^sha256:[0-9a-f]{64}$'
         AND template_version BETWEEN 1 AND 9007199254740991
         AND template_digest ~ '^sha256:[0-9a-f]{64}$'
         AND policy_content_digest ~ '^sha256:[0-9a-f]{64}$'
         AND workload_kind ~ '^[A-Z][A-Z0-9_]{0,63}$'
-        AND workload_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
-);
+        AND workload_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$');
 
 -- Extend the existing RoleSession management projection only after the
 -- normalized service evidence owner exists. The public display is derived
@@ -361,7 +365,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $functio
           AND e.service_purpose=s.authority_evidence#>>'{serviceSource,purpose}'
           AND e.service_lookup_digest=s.authority_evidence#>>'{serviceSource,lookupDigest}'
           AND e.service_installation_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-          AND e.service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER')))
+          AND e.service_purpose IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS')))
 $function$;
 
 CREATE TABLE IF NOT EXISTS iam.service_role_session_request_index (
@@ -570,7 +574,7 @@ BEGIN
       OR COALESCE(actor,'') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
       OR COALESCE(actor_session,'') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
       OR COALESCE(service_lookup_digest,'') !~ '^sha256:[0-9a-f]{64}$'
-      OR service_purpose NOT IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER') THEN
+      OR service_purpose NOT IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS') THEN
         RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='service role source lock is invalid'; END IF;
     SELECT * INTO service_index FROM iam.service_credential_index indexed
       WHERE indexed.lookup_digest=service_lookup_digest;
@@ -836,7 +840,7 @@ BEGIN
     IF COALESCE(tenant,'') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
       OR COALESCE(binding_id,'') !~ '^wrb-[0-9a-f]{64}$'
       OR COALESCE(service_lookup_digest,'') !~ '^sha256:[0-9a-f]{64}$'
-      OR service_purpose NOT IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER') THEN
+      OR service_purpose NOT IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS') THEN
         RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='workload role binding revocation target is invalid'; END IF;
 
     SELECT * INTO service_index FROM iam.service_credential_index indexed
@@ -899,7 +903,7 @@ BEGIN
       OR COALESCE(actor,'') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
       OR COALESCE(actor_session,'') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
       OR COALESCE(service_lookup_digest,'') !~ '^sha256:[0-9a-f]{64}$'
-      OR service_purpose NOT IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER')
+      OR service_purpose NOT IN ('IAM','PAAS','AUDIT','INSTALLATION_VERIFIER','DEVOPS')
       OR COALESCE(binding_id,'') !~ '^wrb-[0-9a-f]{64}$'
       OR COALESCE(request_digest,'') !~ '^sha256:[0-9a-f]{64}$'
       OR COALESCE(workload_decision,'') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
@@ -1233,6 +1237,26 @@ BEGIN
     RETURN result;
 END $function$;
 
+-- Exact active membership. A missing binding is not a failed lookup and must
+-- not require paging through the Account's revoked binding history.
+CREATE OR REPLACE FUNCTION iam.active_workload_role_binding(
+    tenant text,actor text,decision text,expected_role text,expected_template text,
+    expected_version bigint,expected_digest text,expected_kind text,expected_id text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+BEGIN
+    PERFORM iam.read_account(tenant,actor);
+    PERFORM iam.assert_allowed_decision(tenant,actor,decision,
+      'iam.service-linked-role.read','ROLE',expected_role,'INSTANCE',NULL);
+    RETURN (
+        SELECT iam.workload_role_binding_snapshot(tenant,b.id)
+        FROM iam.workload_role_bindings b
+        WHERE b.tenant_id=tenant AND b.role_id=expected_role
+          AND b.template_id=expected_template AND b.template_version=expected_version
+          AND b.template_digest=expected_digest AND b.workload_kind=expected_kind
+          AND b.workload_id=expected_id AND b.revoked_at IS NULL
+    );
+END $function$;
+
 CREATE OR REPLACE FUNCTION iam.read_service_linked_role(
     tenant text,actor text,decision text,role_id text,after_id text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
@@ -1281,7 +1305,7 @@ BEGIN
       FROM iam.service_role_templates published GROUP BY published.id) template
     JOIN iam.service_role_templates head
       ON head.id=template.id AND head.version=template.version AND head.status='ACTIVE';
-    IF jsonb_array_length(items)>100 THEN
+    IF jsonb_array_length(items)>__SERVICE_ROLE_TEMPLATE_LIST_LIMIT__ THEN
         RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='service role template directory exceeds its bound'; END IF;
     RETURN jsonb_build_object('apiVersion','iam.matrix.xiak.com/v1','kind','ServiceRoleTemplateList','items',items);
 END $function$;
@@ -1763,6 +1787,7 @@ REVOKE ALL ON FUNCTION iam.prepare_workload_role_binding_revocation(text,text,te
   FROM PUBLIC,matrix_iam_api,matrix_iam_worker,matrix_iam_credential_recovery,matrix_iam_backup_custody,
     matrix_iam_notification_worker,matrix_iam_authentication_recovery;
 REVOKE ALL ON FUNCTION iam.list_service_linked_roles(text,text,text,text),
+  iam.active_workload_role_binding(text,text,text,text,text,bigint,text,text,text),
   iam.read_service_linked_role(text,text,text,text,text)
   FROM PUBLIC,matrix_iam_api,matrix_iam_worker,matrix_iam_credential_recovery,matrix_iam_backup_custody,
     matrix_iam_notification_worker,matrix_iam_authentication_recovery;
@@ -1782,6 +1807,7 @@ GRANT EXECUTE ON FUNCTION iam.create_workload_role_binding(text,text,text,text,t
 GRANT EXECUTE ON FUNCTION iam.prepare_workload_role_binding_revocation(text,text,text,text),
   iam.revoke_workload_role_binding(text,text,text,text,text,text,text,text,text,text,text,text,text,jsonb) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.list_service_linked_roles(text,text,text,text),
+  iam.active_workload_role_binding(text,text,text,text,text,bigint,text,text,text),
   iam.read_service_linked_role(text,text,text,text,text) TO matrix_iam_api;
 GRANT EXECUTE ON FUNCTION iam.list_workload_role_command_results(text,text,text,text,text,bigint,integer)
   TO matrix_iam_api;
@@ -2191,6 +2217,18 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $funct
         AND function_value.proowner='matrix_iam_owner'::regrole AND function_value.prosecdef
         AND function_value.prorettype='jsonb'::regtype AND NOT function_value.proretset
         AND function_value.proargnames=ARRAY['tenant','actor','decision','after_id']
+        AND function_value.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+        AND has_function_privilege('matrix_iam_api',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_worker',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_credential_recovery',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_backup_custody',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_notification_worker',function_value.oid,'EXECUTE')
+        AND NOT has_function_privilege('matrix_iam_authentication_recovery',function_value.oid,'EXECUTE'))
+      AND EXISTS(SELECT 1 FROM pg_proc function_value WHERE function_value.oid=to_regprocedure(
+        'iam.active_workload_role_binding(text,text,text,text,text,bigint,text,text,text)')
+        AND function_value.proowner='matrix_iam_owner'::regrole AND function_value.prosecdef
+        AND function_value.prorettype='jsonb'::regtype AND NOT function_value.proretset
+        AND function_value.proargnames=ARRAY['tenant','actor','decision','expected_role','expected_template','expected_version','expected_digest','expected_kind','expected_id']
         AND function_value.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
         AND has_function_privilege('matrix_iam_api',function_value.oid,'EXECUTE')
         AND NOT has_function_privilege('matrix_iam_worker',function_value.oid,'EXECUTE')

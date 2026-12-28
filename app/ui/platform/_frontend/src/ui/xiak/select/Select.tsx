@@ -4,6 +4,8 @@ import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import * as Popper from "@radix-ui/react-popper";
 import { Check, ChevronDown } from "lucide-react";
+import { DelayedSpinner } from "../progress/Progress";
+import { popoverSurface, usePopover, menuPlacement } from "../popover/Popover";
 import { classNames } from "../utils";
 import controls from "../form/Control.module.css";
 import menu from "../selection-menu/SelectionMenu.module.css";
@@ -87,30 +89,24 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
   const expanded = Boolean(popup) && !disabled;
   function open(button: HTMLButtonElement) {
     if (button.matches(":disabled")) return;
+    const placement = menuPlacement(button);
     setPopup({
-      // A body portal is inert behind a native dialog.
-      container: button.closest("dialog") ?? button.ownerDocument.body,
+      container: placement.container ?? button.ownerDocument.body,
       label: fieldLabel(button),
-      shell: Boolean(button.closest('[data-surface="shell"]'))
+      shell: placement.surface === "shell"
     });
   }
   if (disabled && popup) setPopup(null);
+  usePopover(expanded, list, reason => {
+    if (reason === "escape") close();
+    else setPopup(null);
+  }, trigger);
   useLayoutEffect(() => {
     if (!expanded || !list.current) return;
     const popup = list.current;
-    const owner = popup.ownerDocument;
-    const outside = (event: Event) => {
-      if (event.target instanceof Node && !popup.contains(event.target) && !trigger.current?.contains(event.target)) setPopup(null);
-    };
-    owner.addEventListener("pointerdown", outside, true);
-    owner.addEventListener("focusin", outside, true);
     search.current = { text: "", at: 0 };
     focusChoice(popup, popup.querySelector<HTMLElement>(enabledOption + '[aria-selected="true"]')
       ?? popup.querySelector<HTMLElement>(enabledOption));
-    return () => {
-      owner.removeEventListener("pointerdown", outside, true);
-      owner.removeEventListener("focusin", outside, true);
-    };
   }, [expanded]);
 
   function close(option?: HTMLElement) {
@@ -172,13 +168,16 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
         if (typeof forwardedRef === "function") forwardedRef(element);
         else if (forwardedRef) forwardedRef.current = element;
       }} role="combobox" type="button">
-      <span className={styles.value}>{selected?.label ?? placeholder}</span><ChevronDown aria-hidden="true" className={styles.icon} />
+      <span className={styles.value}>{selected?.label ?? placeholder}</span>
+      {props["aria-busy"] === true || props["aria-busy"] === "true"
+        ? <span className={styles.busyIcon}><DelayedSpinner fallback={<ChevronDown />} /></span>
+        : <ChevronDown aria-hidden="true" className={styles.icon} />}
     </button>
     {popup && createPortal(
       <Popper.Root>
         <Popper.Anchor virtualRef={trigger} />
         <Popper.Content align="start" aria-label={popup.label} aria-labelledby={props["aria-labelledby"]} id={listId}
-          className={classNames(menu.popup, styles.popup, options.length >= 64 && styles.large)} collisionPadding={10}
+          className={classNames(popoverSurface, menu.popup, styles.popup, options.length >= 64 && styles.large)} collisionPadding={10}
           data-surface={popup.shell ? "shell" : undefined} data-state="open"
           onKeyDown={navigate} ref={list} role="listbox" sideOffset={7.5} tabIndex={-1}>
           {options.map((option) => <div aria-selected={option.value === selectedValue} aria-disabled={option.disabled}

@@ -18,6 +18,7 @@ import (
 const maxResourceVersion = uint64(9007199254740991)
 
 type mutation struct {
+	delivery                *deliveryIntent
 	release                 *ReleaseArtifactCommand
 	authorization           port.Authorization
 	deploymentID            paasv1.ResourceID
@@ -113,11 +114,15 @@ func (usecase *Usecase) execute(ctx context.Context, command mutation) (Result, 
 		return Result{}, err
 	}
 
+	run := usecase.repository.WithinTransaction
+	if command.delivery != nil && command.delivery.request.Mode == "LOOKUP" {
+		run = usecase.repository.WithinReadOnlyTransaction
+	}
 	var result Result
 	var transactionErr error
 	for attempt := 0; attempt < usecase.config.MaxTransactionAttempts; attempt++ {
 		result = Result{}
-		transactionErr = usecase.repository.WithinTransaction(
+		transactionErr = run(
 			ctx,
 			command.authorization.TenantID,
 			func(transactionContext context.Context, transaction Transaction) error {
@@ -200,6 +205,14 @@ func (usecase *Usecase) executeInTransaction(
 			Operation:  storedOperation,
 			Replayed:   true,
 		}, nil
+	}
+	if i := command.delivery; i != nil {
+		if i.request.Mode != "APPLY" {
+			return Result{}, ErrDeliveryAbsent
+		}
+		if !found || !matchesTarget(i.grant.Scope, current) || !time.Now().Before(i.until) || i.grant.Purpose == paasv1.DeliveryRollback && spec.ApplicationRevisionID != i.grant.Scope.SourceRevisionID {
+			return Result{}, ErrResourceVersionConflict
+		}
 	}
 	if usecase.config.SalesClosed && (!found || spec.DesiredState != paasv1.DeploymentDesiredStopped) {
 		return Result{}, ErrSalesClosed
@@ -341,6 +354,15 @@ func (usecase *Usecase) executeInTransaction(
 	}); err != nil {
 		return Result{}, err
 	}
+	if i := command.delivery; i != nil {
+		fence, ok := transaction.(deliveryFence)
+		if !ok || !i.authorizedReceipt(operation, generation) || ctx.Err() != nil || !time.Now().Before(i.until) {
+			return Result{}, port.ErrPermissionDenied
+		}
+		if e := fence.ConfirmDelivery(ctx, i.grant, i.request.Probe.BindingID, i.until); e != nil {
+			return Result{}, e
+		}
+	}
 	return Result{Deployment: deployment, Generation: generation, Operation: operation}, nil
 }
 
@@ -399,6 +421,9 @@ func operationAction(command mutation, found bool, spec paasv1.DeploymentSpec) p
 }
 
 func idempotencyFingerprint(command mutation) (string, error) {
+	if command.delivery != nil {
+		return command.delivery.fingerprint(), nil
+	}
 	encoded, err := json.Marshal(idempotencyIdentity{
 		TenantID: command.authorization.TenantID, SubjectType: command.authorization.Subject.Type,
 		SubjectID: command.authorization.Subject.ID, CommandKind: command.kind,

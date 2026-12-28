@@ -172,7 +172,11 @@ The shell owns:
   and correlation-safe global error surface;
 - shared responsive tokens, accessibility behavior, and safe API client.
 
-The bell and the core service directory link to `/console/messages/`.
+The switcher separates core services from authorized installed products.
+Navigation groups use a short label above the first visible item. Empty
+groups disappear. The avatar opens the account menu with the current name
+and role. The notification bell sits between appearance controls and the
+avatar. Core services and the bell both lead to `/console/messages/`.
 
 The personal inbox belongs to the authenticated user, including when that
 user administers the platform. An assumed role cannot read the underlying
@@ -197,6 +201,15 @@ action covers matching receipts across pages. Both the predicate and the
 snapshot boundary come from the displayed list. New arrivals and
 nonmatching messages keep their read state.
 
+Selecting a subject in the table or bell opens its localized details.
+Only an unread message displayed in a visible tab triggers a single
+acknowledgment. The reader offers an explicit retry if that write fails.
+Previous, next and related messages use the displayed page or preview.
+The list keeps its rows during reading even under the unread filter.
+Closing returns to the same filters, cursor and scroll position, moving
+back to the nearest populated page if the last row disappeared. On narrow
+screens the reader replaces the visible table while it is open.
+
 The **Subscriptions** action at `/console/messages/?tab=subscriptions` loads
 the current user's settings on demand. Resource alerts and deployment
 results have independent rules. Each rule covers all currently and
@@ -207,7 +220,7 @@ address. The console accepts no recipient address. Unsubscribing preserves
 prior messages. Security and group membership notifications remain
 independent of these choices.
 
-The product switcher lists only authorized installed products. Application
+The product section lists only authorized installed products. Application
 PaaS opens its existing application, deployment, operation, capacity, and
 configuration experience. DevOps appears only after its signed product
 inventory and readiness are installed. A degraded product remains navigable
@@ -273,6 +286,57 @@ session. A cookie is insufficient without the matching page reference and
 the sealed origin checks. An empty list is a valid result. A missing list,
 an incompatible inventory or a transport failure cannot supply navigation.
 Identity or organization changes discard the previous observation.
+
+Each data component owns its loading feedback. Navigation and data reads
+leave the global and page headers free of animated progress bars. Use the
+shared skeletons for known layouts and a delayed local spinner for an
+otherwise empty region. The full-page indicator is reserved for an empty
+viewport. Progress bars represent measured values.
+
+After the shell admits a directory, its title, query controls and column
+headers stay visible through loading, filtering, empty results and retries.
+The table reserves cells by column type on first load. A same-scope refresh
+keeps the current rows visible and shows activity on the refresh button.
+During remote pagination, the current page summary stays with its rows
+and the initiating control signals the wait. A permission recheck makes
+retained data read-only and removes it if access is lost. Components expose
+their busy state to assistive technology and respect reduced motion.
+The shared table displays empty and error feedback below the headers.
+A confirmed empty result, a search with no matches and a failed read have
+distinct messages. A failed read cannot establish a zero total or authorize
+display of unverified rows. An empty cursor window can still offer a next
+page. Platform status displays the reported health when available. A missing
+observation supplies neither a health verdict nor a warning banner.
+
+Returning through the sidebar restores the last successful table view in
+the current verified session. The shell admits the destination before the
+directory may display a read-only summary for up to two minutes. Enterprise,
+tenant, audit, user, group, role, organization member, application and
+pipeline directories recheck their own data. A changed row keeps its stable
+record identifier. Background reads do not animate the manual refresh
+control. A second navigation cannot commit the previous request's results.
+
+The overview can use the enterprise list without changing its filters.
+Installed products and platform status reuse the shell inventory with
+independent searches. An already loaded product resource can serve the
+first visit to a related directory. A return revalidates it once across
+pending and committed navigation. Session rows remain with their existing
+owner. Table history only identifies the successfully read window. The
+inbox separates its committed filter and cursor from header previews and
+invalidates retained rows when its summary changes. Only a fresh list
+supplies the read boundary for a new acknowledgement.
+
+Only the committed filters, page size and page or cursor position accompany
+the displayed results. Expiring the display fields preserves that position.
+An interrupted read cannot advance it. The shell keeps this history in
+memory, discards it on a change of identity or authority, and removes a
+failed observation. A completed or uncertain command invalidates prior
+directory reads. Rejected audit discovery clears the audit view independently
+of unrelated directories. A full reload starts cold. Saved labels cannot
+authorize details, batch actions or mutations. Relationship directories,
+credential owners and access findings can restore browsing controls only.
+Reports, membership evidence, log bodies, selections, credentials, policy
+documents, command receipts and edit forms stay out of table history.
 
 Required shell states include first load, no authorized product, product ready,
 degraded, unavailable, session expired, IAM unavailable, discovery unavailable,
@@ -555,6 +619,16 @@ The status filter remained legible and subscription actions stayed on
 one line for enabled and disabled topics. On both embedded UI profiles,
 Chromium verified authenticated deep links, reloads, inbox filtering
 and opening the rule editor against the same IAM instance.
+
+In Chromium the standalone and combined exports both opened details
+from the bell and table against the isolated IAM inbox. Browser tests
+intercepted single-read writes to preserve the test account. They checked
+that the selected article was visible before each request and that revisiting
+a message did not send another acknowledgment. Closing restored the filtered
+second page and its scroll offset on desktop and touch screens. A simulated
+network failure left the article open for retry. Component tests covered a
+hidden tab, dismissal before paint, a session change, a new arrival during
+reading and the last unread row disappearing from the last page.
 
 A 53-receipt inbox was checked in two independent Chromium sessions
 against an isolated IAM service. The shared table navigated ten, twenty

@@ -43,8 +43,11 @@ func (t mainlineTx) Activate(ctx context.Context, e domain.Enrollment) error {
 }
 
 func (t mainlineTx) Append(ctx context.Context, d domain.Delivery, s domain.SignedTransition) error {
-	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.mainline_history(tenant_id,pipeline_id,revision_digest,run_id,version,phase,document,receipt,decision_id,request_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.auth.TenantID, t.auth.Resource.ID, d.Candidate.Revision, d.Candidate.RunID, d.Version, d.Phase, d, s, t.auth.DecisionID, t.auth.RequestID)
+	return t.appendHistory(ctx, d, s, nil)
+}
+func (t mainlineTx) appendHistory(ctx context.Context, d domain.Delivery, s domain.SignedTransition, hosting *effectRecord) error {
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.mainline_history(tenant_id,pipeline_id,revision_digest,run_id,version,phase,document,receipt,decision_id,request_id,hosting_evidence)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, t.auth.TenantID, t.auth.Resource.ID, d.Candidate.Revision, d.Candidate.RunID, d.Version, d.Phase, d, s, t.auth.DecisionID, t.auth.RequestID, hosting)
 	if err != nil {
 		return err
 	}
@@ -88,6 +91,19 @@ WHERE p.tenant_id=$1 AND p.id=$2 AND (
 ORDER BY push.commit_id,r.completed_at,r.id`
 
 func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
+	return t.snapshot(ctx, false, "")
+}
+
+// The selected run may predate the recent window. Its own immutable
+// evidence is read separately. The head is needed only to decide whether
+// current executor and approval hints still apply.
+func (t mainlineTx) ChangeSnapshot(ctx context.Context, run devops.ResourceID) (mainline.Timeline, error) {
+	return t.snapshot(ctx, false, run)
+}
+
+// A project-level join needs the candidates and target generations, but no
+// unrelated check history, executor details or artifact browsing window.
+func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus devops.ResourceID) (mainline.Timeline, error) {
 	tenant, id := t.auth.TenantID, devops.ResourceID(t.auth.Resource.ID)
 	state := mainline.Timeline{PipelineID: id, Checks: []mainline.Check{}, Deliveries: []domain.Delivery{}, Artifacts: []domain.ArtifactVersion{}}
 	var raw []byte
@@ -107,24 +123,37 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 		}
 		state.Enrollment = &e
 	}
-	rows, err := t.tx.Query(ctx, `SELECT id,(document#>>'{input,change,number}')::bigint,document#>>'{input,change,headCommit}',state,updated_at
+	if !candidatesOnly && focus == "" {
+		rows, err := t.tx.Query(ctx, `SELECT id,(document#>>'{input,change,number}')::bigint,document#>>'{input,change,headCommit}',state,updated_at
    FROM delivery.pipeline_runs WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY created_at DESC,id LIMIT 24`, tenant, id)
-	if err != nil {
-		return state, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var run mainline.Check
-		if err := rows.Scan(&run.RunID, &run.Number, &run.Head, &run.Phase, &run.UpdatedAt); err != nil {
+		if err != nil {
 			return state, err
 		}
-		run.UpdatedAt = run.UpdatedAt.UTC()
-		state.Checks = append(state.Checks, run)
+		defer rows.Close()
+		for rows.Next() {
+			var run mainline.Check
+			if err := rows.Scan(&run.RunID, &run.Number, &run.Head, &run.Phase, &run.UpdatedAt); err != nil {
+				return state, err
+			}
+			run.UpdatedAt = run.UpdatedAt.UTC()
+			state.Checks = append(state.Checks, run)
+		}
+		if err := rows.Err(); err != nil {
+			return state, err
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return state, err
+	query := "SELECT * FROM (" + candidatesSQL + ") candidates ORDER BY received_at DESC,commit_id LIMIT 24"
+	args := []any{tenant, id}
+	if focus != "" {
+		// Select after resolving a unique successful check per merge. Filtering
+		// inside candidatesSQL could assign the same merge to a different run.
+		query = `WITH candidates AS MATERIALIZED (` + candidatesSQL + `)
+    SELECT * FROM candidates WHERE id=$3 OR commit_id=(
+       SELECT commit_id FROM candidates ORDER BY received_at DESC,commit_id LIMIT 1
+    ) ORDER BY received_at DESC,commit_id LIMIT 3`
+		args = append(args, focus)
 	}
-	rows, err = t.tx.Query(ctx, "SELECT * FROM ("+candidatesSQL+") candidates ORDER BY received_at DESC,commit_id LIMIT 24", tenant, id)
+	rows, err := t.tx.Query(ctx, query, args...)
 	if err != nil {
 		return state, err
 	}
@@ -146,29 +175,12 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 	if err := rows.Err(); err != nil {
 		return state, err
 	}
-	rows, err = t.tx.Query(ctx, `SELECT document FROM delivery.artifact_versions WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY confirmed_at DESC,id LIMIT 24`, tenant, id)
-	if err != nil {
-		return state, err
+	if focus != "" && (len(state.Deliveries) == 0 || state.Deliveries[0].Candidate.RunID != focus) {
+		return state, nil
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var v domain.ArtifactVersion
-		if err := rows.Scan(&raw); err != nil {
-			return state, err
-		}
-		if err := decodeDocument("ArtifactVersion", raw, &v); err != nil {
-			return state, err
-		}
-		key, err := v.CommandID()
-		if err != nil || key != v.ID || v.Destination.Scope.TenantID != tenant || v.Destination.PipelineID != id || devops.ValidateDigest("manifest", v.ManifestDigest) != nil {
-			return state, domain.ErrPublicationDenied
-		}
-		state.Artifacts = append(state.Artifacts, v)
-	}
-	if err := rows.Err(); err != nil {
-		return state, err
-	}
-	if len(state.Deliveries) > 0 {
+	// Project-level acceptance needs a pending rollback on a deployed
+	// head, even when no other delivery details were requested.
+	if len(state.Deliveries) > 0 && (!candidatesOnly || state.Deliveries[0].Phase == domain.Deployed) {
 		err = t.tx.QueryRow(ctx, `SELECT document FROM delivery.rollback_requests WHERE tenant_id=$1 AND pipeline_id=$2 AND revision_digest=$3 AND run_id=$4`, tenant, id, state.Revision, state.Deliveries[0].Candidate.RunID).Scan(&raw)
 		if err == nil {
 			var r domain.RollbackRequest
@@ -180,6 +192,78 @@ func (t mainlineTx) Snapshot(ctx context.Context) (mainline.Timeline, error) {
 			return state, err
 		}
 	}
+	if candidatesOnly {
+		return state, nil
+	}
+	if focus == "" {
+		rows, err = t.tx.Query(ctx, `SELECT document FROM delivery.artifact_versions WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY confirmed_at DESC,id LIMIT 24`, tenant, id)
+		if err != nil {
+			return state, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v domain.ArtifactVersion
+			if err := rows.Scan(&raw); err != nil {
+				return state, err
+			}
+			if err := decodeDocument("ArtifactVersion", raw, &v); err != nil {
+				return state, err
+			}
+			key, err := v.CommandID()
+			if err != nil || key != v.ID || v.Destination.Scope.TenantID != tenant || v.Destination.PipelineID != id || devops.ValidateDigest("manifest", v.ManifestDigest) != nil {
+				return state, domain.ErrPublicationDenied
+			}
+			state.Artifacts = append(state.Artifacts, v)
+		}
+		if err := rows.Err(); err != nil {
+			return state, err
+		}
+	}
 	state.Executor, err = t.executorStatus(ctx, state)
 	return state, err
+}
+
+// FlowEvidence retrieves the union of the two authorized windows in one trip.
+// Only selected candidates participate in the history and artifact joins.
+// One surplus row makes an overlong transition chain a hard failure.
+func (t mainlineTx) FlowEvidence(ctx context.Context, checks, deliveries []devops.ResourceID) ([]mainline.RunEvidence, error) {
+	rows, err := t.tx.Query(ctx, `
+ SELECT r.document,
+        (SELECT jsonb_agg(jsonb_build_object('delivery',step.document,'receipt',step.receipt) ORDER BY step.version)
+           FROM (SELECT h.version,h.document,h.receipt FROM delivery.mainline_history h
+                 WHERE h.tenant_id=r.tenant_id AND h.pipeline_id=r.pipeline_id AND h.run_id=r.id
+                   AND r.id=ANY($4::text[]) ORDER BY h.version LIMIT $5) step),
+        a.document
+ FROM delivery.pipeline_runs r
+ LEFT JOIN delivery.artifact_versions a ON a.tenant_id=r.tenant_id AND a.pipeline_id=r.pipeline_id
+      AND a.run_id=r.id AND r.id=ANY($4::text[])
+ WHERE r.tenant_id=$1 AND r.pipeline_id=$2 AND (r.id=ANY($3::text[]) OR r.id=ANY($4::text[]))`,
+		t.auth.TenantID, t.auth.Resource.ID, checks, deliveries, mainline.MaxFlowSteps+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []mainline.RunEvidence
+	for rows.Next() {
+		var e mainline.RunEvidence
+		var run, records, artifact []byte
+		if err = rows.Scan(&run, &records, &artifact); err != nil {
+			return nil, err
+		}
+		if err = decodeDocument("PipelineRun", run, &e.Run); err != nil {
+			return nil, err
+		}
+		if records != nil {
+			if err = decodeDocument("Delivery history", records, &e.Records); err != nil {
+				return nil, err
+			}
+		}
+		if artifact != nil {
+			if err = decodeDocument("ArtifactVersion", artifact, &e.Artifact); err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, e)
+	}
+	return result, rows.Err()
 }

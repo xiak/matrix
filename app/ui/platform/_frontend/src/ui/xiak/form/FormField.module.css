@@ -1,15 +1,34 @@
 @layer base, xiak, features;
 
 @layer xiak {
+.group { container: xiak-fields / inline-size; margin: 0; padding: 0; min-width: 0; border: none; }
+.group > legend {
+  padding: 0;
+  margin-bottom: var(--xiak-space-16);
+  font-size: var(--xiak-font-size-subtitle);
+  font-weight: var(--xiak-font-weight-semibold);
+  color: var(--xiak-color-text-strong);
+}
+.grid {
+  --xiak-border-control: var(--xiak-border-subtle);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--xiak-space-24) var(--xiak-spacing-comfortable);
+}
+.grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+@container xiak-fields (max-width: 26rem) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
 .field, .implicit { display: grid; align-content: start; min-width: 0; gap: var(--xiak-spacing-narrow); }
 .labelRow { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-narrow); }
-.field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); }
+.field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-label); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); }
 .required { display: none; margin-inline-start: var(--xiak-spacing-narrow); color: var(--xiak-color-danger-text); }
 .required::after { content: "*"; }
 .field:has(:required, [aria-required="true"]) > :is(label, .labelRow) .required { display: inline; }
-.hint, .implicit > small { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
+.hint, .implicit > small { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
 .error { color: var(--xiak-color-danger-text); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); }
 .feedback { display: grid; }
-.feedback > p { grid-area: 1 / 1; overflow-wrap: anywhere; }
+.feedback > p { grid-area: 1 / 1; overflow-wrap: anywhere; font-size: var(--xiak-font-size-caption); }
 .feedback > [aria-hidden="true"] { visibility: hidden; }
 }

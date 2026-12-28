@@ -5,10 +5,24 @@
 .progress::-webkit-progress-bar { border-radius: inherit; background: var(--xiak-color-bg-control-hover); }
 .progress::-webkit-progress-value { border-radius: inherit; background: var(--xiak-color-accent-primary); }
 .progress::-moz-progress-bar { border-radius: inherit; background: var(--xiak-color-accent-primary); }
-.indeterminate { position: relative; display: block; contain: paint; }
-.indicator { display: block; width: 35%; height: 100%; background: var(--xiak-color-accent-primary); will-change: transform; animation: pending var(--xiak-motion-loading) var(--xiak-ease-standard) infinite; }
-@keyframes pending { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
-@media (prefers-reduced-motion: reduce) { .indicator { animation: none; transform: translateX(93%); will-change: auto; } }
+
+.waiting {
+  display: grid;
+  place-items: center;
+  min-height: clamp(6rem, 30dvh, 16rem);
+  color: var(--xiak-color-accent-text);
+}
+.slot, .slot > span { display: grid; place-items: center; }
+.slot > span { grid-area: 1 / 1; }
+.delayed { animation: reveal 0s var(--xiak-motion-spinner-delay) backwards; }
+.fallback { opacity: 0; animation: reveal 0s var(--xiak-motion-spinner-delay) reverse backwards; }
+@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  @layer base {
+    .delayed { animation: reveal 0s var(--xiak-motion-spinner-delay) backwards !important; }
+    .fallback { animation: reveal 0s var(--xiak-motion-spinner-delay) reverse backwards !important; }
+  }
+}
 
 .spinner {
   flex: none;
@@ -19,14 +33,3 @@
 }
 @keyframes spin { to { transform: rotate(1turn); } }
 }
-.waiting {
-  display: grid;
-  place-items: center;
-  min-height: clamp(6rem, 30dvh, 16rem);
-  color: var(--xiak-color-accent-text);
-}
-.slot, .slot > span { display: grid; place-items: center; }
-.slot > span { grid-area: 1 / 1; }
-.delayed { animation: reveal 0s var(--xiak-motion-fast) backwards; }
-.fallback { opacity: 0; animation: reveal 0s var(--xiak-motion-fast) reverse backwards; }
-@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }

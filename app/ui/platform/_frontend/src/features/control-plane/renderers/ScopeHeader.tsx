@@ -10,9 +10,8 @@ import { useSession } from "@/features/auth/application/SessionProvider";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import { ConsoleLink } from "../routes/ConsoleNavigation";
 import { AccountMenu, type AccountIdentity } from "./AccountMenu";
-import { ConsoleBrand, ConsoleHeaderBar } from "./ConsoleHeaderBar";
+import { ConsoleHeaderContent } from "./ConsoleHeaderBar";
 import type { FrameLink } from "./ConsoleFrame";
-import { PersonalNotificationCenter } from "./NotificationCenter";
 import { ProductMenu } from "./ProductMenu";
 import styles from "./ConsoleHeader.module.css";
 
@@ -69,23 +68,18 @@ export function ScopeHeader({ identity, home, platform, manageAccount, auditHref
       else if (await session.logout()) router.replace("/");
     });
   };
-  const left = <div className={styles.navigation}>
-    <ConsoleBrand home={home} inactive={open} />
+  return <ConsoleHeaderContent notifications={role.mode === "USER"} home={home} scope={
+    platform ? <div className={styles.organization}><ShieldCheck aria-hidden="true" /><strong>{t("platform")}</strong></div> :
+      <div className={styles.organization}><Building2 aria-hidden="true" /><strong title={identity.tenant.name}>{identity.tenant.name}</strong></div>
+  } products={
     <ProductMenu open={open} compact onOpenChange={(show) => toggle("products", show)}>
       {(close, accepted) => <MenuContents links={links} products={products} empty={empty} close={close} navigate={accepted} />}
     </ProductMenu>
-    <div className={styles.scope} inert={open}>
-      {platform ? <div className={styles.organization}><ShieldCheck aria-hidden="true" /><strong>{t("platform")}</strong></div> :
-        <div className={styles.organization}><Building2 aria-hidden="true" /><strong title={identity.tenant.name}>{identity.tenant.name}</strong></div>}
-    </div>
-  </div>;
-  return <ConsoleHeaderBar navigation={left} inactive={open} tools={<>
-    {role.mode === "USER" && <PersonalNotificationCenter open={active === "notifications"}
-      onOpenChange={show => setActive(show ? "notifications" : null)} />}
-    <AccountMenu identity={identity} platform={platform} showIdentity open={active === "account"} onOpenChange={(show) => toggle("account", show)}
+  } account={
+    <AccountMenu identity={identity} platform={platform} open={active === "account"} onOpenChange={(show) => toggle("account", show)}
       accessHref={role.mode === "USER" && !platform && manageAccount ? "/console/access/" : null}
       roleAccessHref={role.supported && !platform ? "/console/access/role-access/" : undefined}
       administration={auditHref && !platform ? [{ id: "audit", href: auditHref }] : []}
       roleSessionActive={role.mode !== "USER"} onLogout={logout} revoking={session.phase === "revoking" || role.busy === "exit" || role.mode === "BLOCKED"} />
-  </>} />;
+  } />;
 }

@@ -477,7 +477,10 @@ prepare_console() {
     tls=(--cacert "$SSL_CERT_FILE")
     install -m 600 "$SSL_CERT_FILE" "$node/gateway.crt"
   fi
-  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"mainline-admission"}' "$work/private/retained.json" |
+  # Capacity belongs to a single IAM principal. Establish that tenant
+  # principal before advertising the pool or issuing either scoped session.
+  MATRIX_CONSOLE_ACTION=enroll selection_browser delivery-identity dynamic-order
+  jq -c '{loginName,password,requestId:"mainline-admission"}' "$work/private/delivery-user.json" |
     curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/gateway-token"
   { printf 'Authorization: Bearer '; cat "$node/gateway-token"; printf '\n'; } > "$delivery/api-auth"
@@ -502,7 +505,7 @@ prepare_console() {
   for resource in applications/phase1-application deployments/phase1-deployment; do
     [[ "$(curl -sS "${tls[@]}" --max-time 20 -H "@$delivery/api-auth" --output /dev/null --write-out '%{http_code}' "$MATRIX_PHASE1_EDGE/api/platform/paas/v1/$resource")" == 404 ]]
   done
-  jq -c '{loginName:"admin",password:(.AdministratorPassword | @base64d),requestId:"hosting-admission"}' "$work/private/retained.json" |
+  jq -c '{loginName,password,requestId:"hosting-admission"}' "$work/private/delivery-user.json" |
     curl --silent --show-error --fail --max-time 15 "${tls[@]}" -H 'Content-Type: application/json' --data-binary @- \
       "$MATRIX_PHASE1_EDGE/api/iam/v1/auth/login" | jq -jer '.credential | select(length>32)' > "$node/hosting-token"
   chmod 600 "$node/hosting-token"
@@ -1028,6 +1031,9 @@ verify_shared_pool() {
     gitea "/api/v1/repos/$owner/$name/hooks" | jq -e 'length==1 and .[0].active' >/dev/null
   done
   echo 'PASS console authorized four routes on one shared pool with distinct hosting targets'
+  MATRIX_CONSOLE_ACTION=compose-arm selection_browser compose-arm dynamic-reopened
+  [[ "$(delivery_sql "SELECT document->>'state' FROM delivery.release_flow_versions WHERE project_id='phase1-project' ORDER BY version DESC LIMIT 1")" == ARMED ]]
+  echo 'PASS drag, save and activate three repository checks with conditional human approval'
   MATRIX_CONSOLE_ACTION=pool-stop selection_browser pool-stop dynamic-reopened
   for name in freight packing tax; do service_change "$name"; done
   for _ in $(seq 1 60); do
@@ -1095,7 +1101,7 @@ verify_shared_pool() {
   done
   [[ "$phases" == *'|BUILDING'* ]]
   MATRIX_CONSOLE_ACTION=pool-expand selection_browser pool-expand dynamic-reopened
-  local overlap=0
+  local overlap=0 released=0
   for tick in $(seq 1 350); do
     kill -0 "$watcher"
     phases="$(pool_phases)"
@@ -1104,6 +1110,17 @@ verify_shared_pool() {
       echo 'PASS three concurrent mainline builds after expanding the pool in the console'
       deny_foreign_slot
       crash_busy_node builds
+    fi
+    if [[ "$phases" == $'freight-pipeline|PUBLISHED\npacking-pipeline|PUBLISHED\ntax-pipeline|PUBLISHED' && "$released" == 0 ]]; then
+      MATRIX_CONSOLE_ACTION=compose-prepare selection_browser compose-prepare dynamic-reopened
+      MATRIX_CONSOLE_ACTION=compose-plan selection_browser compose-plan dynamic-reopened
+      MATRIX_CONSOLE_ACTION=compose-start selection_browser compose-start dynamic-reopened
+      MATRIX_CONSOLE_ACTION=compose-approve selection_browser compose-approve dynamic-reopened
+      [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase IN ('DEPLOYING','DEPLOYED') AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 0 ]]
+      jq -e '.execution.selfApproval==403' "$work/evidence/compose-start/report.json" >/dev/null
+      echo 'PASS all three manifests held, review followed actual retry, self approval denied, independent review alone did not deploy'
+      MATRIX_CONSOLE_ACTION=compose-release selection_browser compose-release dynamic-reopened
+      released=1
     fi
     if [[ "$phases" == $'freight-pipeline|DEPLOYED\npacking-pipeline|DEPLOYED\ntax-pipeline|DEPLOYED' ]]; then break; fi
     if [[ "$((tick%15))" == 0 ]]; then printf 'Service phases %s\n' "$phases"; tail -3 "$delivery/watcher-log"; fi
@@ -1120,10 +1137,36 @@ verify_shared_pool() {
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHING' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
   [[ "$(delivery_sql "SELECT count(*) FROM delivery.mainline_history WHERE phase='PUBLISHED' AND pipeline_id IN ('freight-pipeline','packing-pipeline','tax-pipeline')")" == 3 ]]
   echo 'PASS identical source recovered on a surviving node, one publish intent and one confirmed artifact per service'
+  [[ "$released" == 1 ]]
+  MATRIX_CONSOLE_ACTION=compose-verify selection_browser compose-verify dynamic-reopened
+  jq -es '([.[].execution.batch] | unique | length)==1 and
+    (.[0].execution.batch | test("^sha256:[0-9a-f]{64}$")) and
+    .[0].execution.impactChecks==3 and .[3].execution.impactChecks==3 and
+    .[3].execution.inventoryChecks==3 and
+    .[3].execution.members==3 and .[3].execution.releaseState=="SUCCEEDED"' "$work/evidence/"compose-{start,approve,release,verify}/report.json >/dev/null
+  [[ "$(delivery_sql "SELECT string_agg(action,',' ORDER BY version) FROM delivery.release_flow_versions WHERE project_id='phase1-project'")" == SAVE,ACTIVATE,START,APPROVE,RELEASE ]]
   check_service freight 0
   check_service packing 150
   check_service tax 1018
   [[ "$(jq -r .manifestDigest "$work/evidence/freight.json")" != "$(jq -r .manifestDigest "$work/evidence/tax.json")" ]]
+  jq -es --slurpfile batch "$work/evidence/compose-verify/report.json" \
+    '([.[].manifestDigest] | sort) == $batch[0].execution.manifests' "$work/evidence/"{freight,packing,tax}.json >/dev/null
+  echo 'PASS deployed OCI receipts match the reviewed multi-repository batch'
+  MATRIX_CONSOLE_ACTION=compose-accept selection_browser compose-accept dynamic-reopened
+  jq -es '([.[].execution.batch] | unique | length)==1 and
+    ([.[].execution.reviewedVersion] | unique)==[2] and
+    [.[].execution.planStatus]==["OPEN","OPEN","OPEN","COMPLETED","COMPLETED"]' \
+    "$work/evidence/"compose-{start,approve,release,verify,accept}/report.json >/dev/null
+  jq -es '.[0].execution.requirement=={state:"DRAFT", version:1, changes:3} and
+    .[1].execution.requirement=={state:"REVIEWED", version:2, changes:3} and .[1].execution.earlyAcceptance==409 and
+    .[2].execution.requirement=={state:"ACCEPTED", version:3, changes:3}' "$work/evidence/"compose-{prepare,plan,accept}/report.json >/dev/null
+  [[ "$(delivery_sql "SELECT string_agg(action,',' ORDER BY version) FROM delivery.requirement_revisions
+    WHERE tenant_id='organization-default' AND project_id='phase1-project' AND requirement_id='checkout-pricing'")" == SAVE,APPROVE,ACCEPT ]]
+  delivery_sql "SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id='organization-default'
+    AND project_id='phase1-project' AND requirement_id='checkout-pricing' AND version=3" |
+    jq -e --slurpfile batch "$work/evidence/compose-verify/report.json" \
+      '([.[].manifestDigest] | sort) == $batch[0].execution.manifests and ([.[].operationId] | unique | length)==3' >/dev/null
+  echo 'PASS independent business review rejected early acceptance and retained the three verified deployment receipts'
   [[ "$(jq -rs '[.[].manifestDigest] | unique | length' "$work/evidence/"{freight,packing,tax}.json)" == 3 ]]
   [[ "$(awk '$1=="manifest-put" {n++} END{print n+0}' "$delivery/watcher-log")" -eq "$((before_puts+3))" ]]
   for _ in $(seq 1 70); do

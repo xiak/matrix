@@ -157,7 +157,59 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryTimeline")},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":          object{"get": softwareReleaseOperation(false, false)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":    object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
+		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":                     object{"get": supplyOperation(true)},
+		"/v1/projects/{projectId}/changes/{runId}":                          object{"get": projectChangesOperation(true)},
+		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
+			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
+			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
+		"/v1/source-connections/{sourceConnectionId}/pool-receipt": object{
+			"get":  deliveryOperation("planPoolReceipt", "Read IAM delegation for submitting signed MR verification receipts in this pool", "", "PoolReceiptPlan"),
+			"post": deliveryOperation("delegatePoolReceipt", "Bind or revoke consent for submitting signed MR verification receipts", "PoolVerificationCommand", "PoolVerificationReceipt")},
+		"/v1/source-connections/{sourceConnectionId}/pool-heartbeat": object{
+			"get":  deliveryOperation("planPoolHeartbeat", "Read current consent and signed capacity renewal freshness", "", "PoolHeartbeatPlan"),
+			"post": deliveryOperation("delegatePoolHeartbeat", "Manage background capacity renewal for one registered pool", "PoolHeartbeatCommand", "PoolHeartbeatReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-build-claim": object{
+			"get":  deliveryOperation("planRouteBuildClaim", "Inspect one delegated mainline build claim permission", "", "RouteBuildClaimPlan"),
+			"post": deliveryOperation("delegateRouteBuildClaim", "Manage authorization for a mainline build claim only", "RouteTaskCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-build-receipt": object{
+			"get":  deliveryOperation("planRouteBuildReceipt", "Inspect one delegated mainline build receipt permission", "", "RouteBuildReceiptPlan"),
+			"post": deliveryOperation("delegateRouteBuildReceipt", "Manage authorization for a mainline build receipt only", "RouteTaskCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-publication-read": object{
+			"get":  deliveryOperation("planRoutePublicationRead", "Inspect publication read permission on one delivery route", "", "RoutePublicationReadPlan"),
+			"post": deliveryOperation("delegateRoutePublicationRead", "Manage only the publication read grant", "RouteTaskCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-hosting-release": object{
+			"get":  deliveryOperation("planRouteHostingRelease", "Inspect the route's release pairing", "", "RouteHostingReleasePlan"),
+			"post": deliveryOperation("delegateRouteHostingRelease", "Pair or revoke this route's release authorization", "RouteHostingReleaseCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-hosting-rollback": object{
+			"get":  deliveryOperation("planRouteHostingRollback", "Inspect the route's rollback pairing", "", "RouteHostingRollbackPlan"),
+			"post": deliveryOperation("delegateRouteHostingRollback", "Pair or revoke this route's rollback authorization", "RouteHostingRollbackCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-hosting-observer": object{
+			"get":  deliveryOperation("planRouteHostingObserver", "Inspect the DevOps grant paired with a specific hosting approval", "", "RouteHostingPlan"),
+			"post": deliveryOperation("delegateRouteHostingObserver", "Pair or revoke a read-only delivery route grant", "RouteHostingCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-publication-write": object{
+			"get":  deliveryOperation("planRoutePublicationWrite", "Inspect publication write permission on one delivery route", "", "RoutePublicationWritePlan"),
+			"post": deliveryOperation("delegateRoutePublicationWrite", "Manage only the publication write grant", "RouteTaskCommand", "RouteTaskReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-heartbeat": object{
+			"get":  deliveryOperation("planRouteHeartbeat", "Read signed readiness for one registered mainline assignment", "", "RouteHeartbeatPlan"),
+			"post": deliveryOperation("delegateRouteHeartbeat", "Manage renewal of an existing assignment's signed readiness", "RouteHeartbeatCommand", "RouteHeartbeatReceipt")},
+		"/v1/pipelines/{pipelineId}/delivery-delegation": object{
+			"get":  deliveryOperation("planDeliveryObserver", "Inspect read-only consent for the assigned delivery route", "", "RouteDelegationPlan"),
+			"post": deliveryOperation("delegateDeliveryObserver", "Bind, check or revoke one read-only delivery observer", "RouteDelegationCommand", "RouteDelegationReceipt")},
+		"/v1/source-connections/{sourceConnectionId}/pool-delegation": object{
+			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
+			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
+		"/v1/projects/{projectId}/release-review": object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
+		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
+			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
+		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
+		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
 		"/v1/pipelines/{pipelineId}/delivery/activate":    object{"post": deliveryOperation("activateDelivery", "Bind a destination and receipt signing key to the current revision", "DeliveryEnrollment", "DeliveryEnrollment")},
 		"/v1/pipelines/{pipelineId}/delivery/transitions": object{"post": deliveryOperation("recordDeliveryTransition", "Record an authorized signed change at one delivery version", "SignedTransition", "MainlineDelivery")},
 		"/ready": object{
@@ -266,6 +318,12 @@ func buildPaths() object {
 
 func createOperation(operationID, summary, requestSchema, responseSchema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "412", "413", "415", "422", "500", "503")
+	if operationID == "createDevOpsProject" {
+		responses["429"] = object{
+			"description": "Tenant project capacity is exhausted. A quota change is required before retrying.",
+			"content":     object{"application/problem+json": object{"schema": openapi31.Ref("Problem")}},
+		}
+	}
 	responses["201"] = response(
 		"Created resource.", responseSchema,
 		object{"ETag": openapi31.ComponentRef("#/components/headers/ETag"), "Location": openapi31.ComponentRef("#/components/headers/Location")},
@@ -616,15 +674,153 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	return base
 }
 
+func integrationOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
+	responses["200"] = response("Read-only assessment of the exact current inputs. No merge or release is authorized.", "IntegrationReview", nil)
+	return object{"operationId": "reviewRequirementIntegration", "summary": "Check the MR heads, protected baselines and recorded merges for this requirement",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")}, object{"name": "version", "in": "query", "required": true, "schema": openapi31.Ref("RequirementVersion")}}, "responses": responses}
+}
+
+func softwareReleaseOperation(detail, write bool) object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
+	params := []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("pipelineId")}
+	op := object{"responses": responses}
+	schema := "SoftwareReleasePage"
+	if detail {
+		schema = "SoftwareReleaseView"
+		params = append(params, object{"name": "tag", "in": "path", "required": true, "schema": openapi31.Ref("SoftwareReleaseTag")})
+		if write {
+			op["operationId"] = "recordSoftwareRelease"
+			op["summary"] = "Save a draft or publish its frozen release notes and OCI reference without deploying"
+			op["description"] = "Use version zero for a new draft. The first save fixes the run and artifact. Repeating an identical key and command returns the original receipt subject to current access."
+			params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
+			op["requestBody"] = openapi31.JSONRequestBody("SoftwareReleaseCommand")
+		} else {
+			op["operationId"] = "getSoftwareRelease"
+			op["summary"] = "Read the current authorized release and its verified source"
+		}
+	} else {
+		op["operationId"] = "listSoftwareReleases"
+		op["summary"] = "List software releases and drafts by descending creation time and tag"
+		params = append(params, object{"name": "after", "in": "query", "schema": openapi31.Ref("SoftwareReleaseCursor")})
+	}
+	responses["200"] = response("Software distribution only. No deployment status is implied.", schema, nil)
+	op["parameters"] = params
+	return op
+}
+
+func requirementOperation(detail, write bool) object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
+	params := []any{openapi31.PathIDParameter("projectId")}
+	query := func(name string, schema object) object { return object{"name": name, "in": "query", "schema": schema} }
+	op := object{"responses": responses}
+	schema := "RequirementPage"
+	if detail {
+		schema = "RequirementView"
+		params = append(params, object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")})
+		if write {
+			op["operationId"] = "recordRequirementDecision"
+			op["summary"] = "Create or revise a requirement, review its design or record explicit business acceptance"
+			op["description"] = "Supply the current version or zero for a new requirement. Repeat the same key and document to read that decision again, subject to current access."
+			params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
+			op["requestBody"] = openapi31.JSONRequestBody("RequirementCommand")
+		} else {
+			op["operationId"] = "getRequirement"
+			op["summary"] = "Read the selected immutable requirement revision or its current head"
+			params = append(params, query("version", openapi31.Ref("RequirementVersion")))
+		}
+	} else {
+		op["operationId"] = "listRequirements"
+		op["summary"] = "List current project requirements by ID. Specify both pipelineId and runId to look up one exact change."
+		params = append(params, query("after", openapi31.Ref("RequirementCursor")), query("release", object{"type": "string", "minLength": 1, "maxLength": 64, "description": "Exact, case-sensitive release name on the current revision."}), query("pipelineId", openapi31.Ref("ResourceID")), query("runId", object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$"}))
+	}
+	responses["200"] = response("Authorized project requirements.", schema, nil)
+	op["parameters"] = params
+	return op
+}
+
+func projectChangesOperation(detail bool) object {
+	id, summary, schema := "listProjectChanges", "List project checks in descending creation time and run ID order", "ProjectChangePage"
+	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "pipelineId", "in": "query", "required": detail, "schema": openapi31.Ref("ResourceID")}}
+	if detail {
+		id, summary, schema = "getProjectChange", "Read the exact authorized run and its verified delivery receipts", "ProjectChangeDetail"
+		params = append(params, pipelineRunIDParameter())
+	} else {
+		params = append(params,
+			object{"name": "after", "in": "query", "schema": projectCursor(), "description": "Use nextAfter from the same authorized search. Restart on 409."},
+			object{"name": "status", "in": "query", "schema": openapi31.Ref("PipelineRunState"), "description": "Filter the check, independently of deployment."},
+			object{"name": "q", "in": "query", "schema": object{"type": "string", "maxLength": 96, "pattern": "^[!-~]([ -~]*[!-~])?$"}, "description": "Literal case-insensitive match on MR number, head commit, run, pipeline or binding ID."})
+	}
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
+	responses["200"] = response("Authorized project changes.", schema, nil)
+	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
+}
+
+func supplyOperation(download bool) object {
+	op := projectChangesOperation(true)
+	responses := op["responses"].(object)
+	op["operationId"] = "getChangeSupplyChain"
+	op["summary"] = "Reverify the signed publication of one exact authorized change"
+	responses["200"] = response("Source, artifact and inventory of the verified receipt. A missing inventory cannot demonstrate dependency coverage.", "ChangeSupplyChain", nil)
+	if download {
+		op["operationId"] = "getChangeSBOM"
+		op["summary"] = "Reauthorize and export the exact linked Go inventory as CycloneDX 1.6 JSON"
+		responses["200"] = object{"description": "SHA-256 over these exact bytes matches sbomDigest. Uncollected inventory returns 409.", "content": object{
+			"application/vnd.cyclonedx+json": object{"schema": object{"type": "object", "required": []string{"bomFormat", "specVersion", "version", "metadata", "components", "compositions"},
+				"properties": object{"bomFormat": object{"const": "CycloneDX"}, "specVersion": object{"const": "1.6"}, "version": object{"const": 1}}}}}}
+	}
+	return op
+}
+
+func projectCursor() object {
+	return object{"type": "string", "pattern": "^pipeline-run-[0-9a-f]{48}[.][0-9a-f]{64}$"}
+}
+
 func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+	}
+	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
+		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
+	}
+	if output == "DeliveryRead" {
+		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
+	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
 	if input != "" {
 		params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
 		op["description"] = "Idempotency-Key is sha256:<hex> of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
+	}
+	if input == "PoolVerificationCommand" {
+		op["description"] = "Confirm one pool and purpose per intent. Use the template digest for BIND and the binding ID for REVOKE. Read back the binding. IAM consent alone never permits execution, release or deployment."
+	}
+	if input == "PoolHeartbeatCommand" {
+		op["description"] = "Use one Idempotency-Key per intent. Confirm the template digest for BIND, the exact binding ID for REVOKE or RESUME. Re-read the plan after every write. No permission to claim a task, publish, or deploy."
+	}
+	if input == "RouteHostingReleaseCommand" || input == "RouteHostingRollbackCommand" {
+		op["description"] = "Use one Idempotency-Key per purpose and intent. BIND confirms the original target authorization and immutable scope. ACTIVE represents a DevOps pairing only. Neither project approval nor rollback confirmation is implied. REVOKE needs only the DevOps binding and route version."
+	}
+	if input == "RouteHostingCommand" {
+		op["description"] = "BIND confirms the route, assignment version, IAM template and exact target binding. REVOKE needs only the DevOps binding and route version. Use one Idempotency-Key per intent. ACTIVE describes the DevOps pairing only. Hosting always rechecks its own consent. No deployment or rollback rights."
+	}
+	if input == "RouteTaskCommand" {
+		op["description"] = "Use one Idempotency-Key per purpose and intent. Confirm the assignment version, workload and either the template digest (BIND) or binding ID (REVOKE). Build claim and receipt are independent. Publication requires separate read and write authorization. Read alone may reconcile a previously authorized upload. None of these grants authorizes deployment."
+	}
+	if input == "RouteHeartbeatCommand" {
+		op["description"] = "Use one Idempotency-Key per intent. Confirm the exact workload and assignment version. BIND confirms the template digest, REVOKE or RESUME the binding ID. Re-read the plan after each write. Requires a registered pool renewal channel and local approval. Never grants task execution, publication or deployment."
+	}
+	if input == "RouteDelegationCommand" {
+		op["description"] = "Use one Idempotency-Key per intent. Confirm workload and assignment version. Bind the exact template digest or check and revoke the current binding ID. Verification reads DevOps assignment state only. It grants no registry or deployment operations."
+	}
+	if input == "PoolDelegationCommand" {
+		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
+	}
+	if input == "ReleaseCommand" || input == "EnforceReleasePermissions" {
+		op["description"] = "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view."
 	}
 	op["parameters"] = params
 	return op
@@ -651,7 +847,10 @@ func deliverySchemas(s object) {
 	run := pattern("^pipeline-run-[a-f0-9]{48}$")
 	id, stamp := ref("ResourceID"), ref("Timestamp")
 	n := object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
-	phase := object{"type": "string", "enum": []string{"PENDING", "BUILDING", "PUBLISHING", "PUBLISHED", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"}}
+	// PENDING is derived from source observations. Only the delegated build
+	// channel may commit BUILT. Neither is a publisher command.
+	reportable := []string{"BUILDING", "PUBLISHING", "PUBLISHED", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOYING", "DEPLOYED", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK", "ROLLBACK_FAILED"}
+	phase := object{"type": "string", "enum": append([]string{"PENDING", "BUILT"}, reportable...)}
 	closed("DeliveryDestination", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "revisionDigest": digest, "registryPin": digest, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$")}, "")
 	closed("DeliveryTarget", object{"applicationId": id, "deploymentId": id, "component": id, "generation": n, "resourceVersion": n})
 	closed("ApplicationHandoff", object{"sourceGeneration": n, "previousRevisionId": id, "expectedResourceVersion": n, "generation": n, "operationId": id, "applicationRevisionId": id, "observedResourceVersion": n}, "operationId", "applicationRevisionId", "observedResourceVersion")
@@ -659,11 +858,305 @@ func deliverySchemas(s object) {
 	closed("MainlineInput", object{"destination": ref("DeliveryDestination"), "runId": run, "inputDigest": digest, "bindingDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest}, "")
 	closed("ArtifactVersion", object{"id": pattern("^artifact-[a-f0-9]{64}$"), "input": ref("MainlineInput"), "manifestDigest": digest}, "")
 	closed("MainlineCandidate", object{"runId": run, "changeNumber": n, "mergeCommit": commit, "headCommit": commit, "baseCommit": commit, "revisionDigest": digest, "inputDigest": digest, "bindingDigest": digest, "pushId": id, "mergeId": id}, "")
-	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": phase, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
+	closed("DeliveryTransition", object{"runId": run, "mergeCommit": commit, "expectedVersion": n, "phase": object{"type": "string", "enum": reportable}, "artifact": ref("ArtifactVersion"), "inventory": ref("GoInventory"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff", "inventory")
+	transition := s["DeliveryTransition"].(object)
+	transition["if"] = object{"properties": object{"phase": object{"const": "PUBLISHED"}}}
+	transition["then"] = object{"required": []string{"artifact"}}
+	transition["else"] = object{"properties": object{"artifact": false, "inventory": false}}
 	closed("SignedTransition", object{"change": ref("DeliveryTransition"), "signature": pattern("^[0-9a-f]{128}$")}, "")
-	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff")}, "artifact", "handoff")
+	closed("BuildEvidence", object{"sourceDigest": digest, "binaryDigest": digest, "manifestDigest": digest, "toolchain": object{"type": "string", "const": devopsv1.Go126OfflineToolchainImageDigest}})
+	closed("MainlineDelivery", object{"candidate": ref("MainlineCandidate"), "phase": phase, "version": n, "attempt": n, "observedAt": stamp, "leaseUntil": stamp, "artifact": ref("ArtifactVersion"), "handoff": ref("ApplicationHandoff"), "build": ref("BuildEvidence")}, "artifact", "handoff", "build")
+	s["MainlineDelivery"].(object)["if"] = object{"properties": object{"phase": object{"const": "BUILT"}}}
+	s["MainlineDelivery"].(object)["then"] = object{"required": []string{"build"}, "properties": object{"artifact": false, "handoff": false}}
+	s["MainlineDelivery"].(object)["else"] = object{"properties": object{"build": false}}
 	closed("DeliveryCheck", object{"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "state": ref("PipelineRunState"), "updatedAt": stamp}, "")
-	closed("DeliveryTimeline", object{"pipelineId": id, "projectId": id, "revisionDigest": object{"oneOf": []any{digest, object{"const": ""}}}, "enrollment": ref("DeliveryEnrollment"), "checks": rows("DeliveryCheck"), "deliveries": rows("MainlineDelivery"), "artifacts": rows("ArtifactVersion")}, "enrollment")
+	pkg := object{"type": "string", "pattern": "^\\./cmd/[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$"}
+	s["DeliveryDestination"].(object)["properties"].(object)["package"] = pkg
+	b := object{"type": "boolean"}
+	closed("DeliveryExecutorCommand", object{"executorId": id, "profileDigest": digest, "revisionDigest": digest, "package": object{"oneOf": []any{pkg, object{"const": ""}}}, "deploy": b, "paused": b, "expectedVersion": n})
+	closed("DeliveryExecutor", object{"id": id, "lastSeen": stamp, "online": b, "ready": b, "version": n, "command": ref("DeliveryExecutorCommand")})
+	closed("DeliveryRollbackRequest", object{"runId": run, "version": n, "artifactId": pattern("^artifact-[a-f0-9]{64}$"), "deploymentId": id, "generation": n, "previousRevisionId": id})
+	enum := func(values ...string) object { return object{"type": "string", "enum": values} }
+	nodeID := pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
+	position := object{"type": "integer", "minimum": 0, "maximum": 4096}
+	list := func(name string, min, max int) object {
+		return object{"type": "array", "minItems": min, "maxItems": max, "items": ref(name)}
+	}
+	closed("ReleaseNode", object{"id": nodeID, "kind": enum("VERIFY", "CONDITION", "APPROVAL", "STOP", "RELEASE"), "x": position, "y": position, "pipelineId": id, "condition": enum("HAS_RETRY", "ALL_FIRST_PASS")}, "pipelineId", "condition")
+	closed("ReleaseEdge", object{"from": nodeID, "to": nodeID, "on": enum("TRUE", "FALSE")}, "on")
+	workloadID := pattern("^pool-[a-f0-9]{64}$")
+	bindingID := pattern("^wrb-[a-f0-9]{64}$")
+	for _, purpose := range []struct{ name, action string }{{"Claim", "claim"}, {"Receipt", "receipt"}} {
+		template := "Pool" + purpose.name + "Template"
+		plan := "Pool" + purpose.name + "Plan"
+		closed(template, object{"id": object{"const": "devops.executor-pool-" + purpose.action, "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7, 8}}, "contentDigest": digest})
+		closed(plan, object{"poolId": id, "workloadId": workloadID, "template": ref(template), "sessionSeconds": object{"type": "integer", "const": 60},
+			"permission": object{"type": "string", "const": "devops.executor-pool." + purpose.action}, "bindingId": bindingID, "status": enum("UNBOUND", "ACTIVE")}, "bindingId")
+		s[plan].(object)["oneOf"] = []any{
+			object{"properties": object{"status": object{"const": "UNBOUND"}, "bindingId": false}},
+			object{"properties": object{"status": object{"const": "ACTIVE"}}, "required": []string{"bindingId"}},
+		}
+	}
+	closed("PoolVerificationReceipt", object{"workloadId": workloadID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
+	closed("PoolVerificationCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["PoolVerificationCommand"].(object)["oneOf"] = []any{
+		object{"properties": object{"action": object{"const": "BIND"}, "bindingId": false}, "required": []string{"templateDigest"}},
+		object{"properties": object{"action": object{"const": "REVOKE"}, "templateDigest": false}, "required": []string{"bindingId"}},
+	}
+	closed("PoolHeartbeatTemplate", object{"id": object{"const": "devops.executor-pool-heartbeat", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7, 8, 9}}, "contentDigest": digest})
+	closed("PoolHeartbeatPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolHeartbeatTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
+		"permission": object{"type": "string", "const": "devops.executor-pool.heartbeat"},
+		"bindingId":  bindingID, "status": enum("UNBOUND", "ACTIVE"), "state": enum("UNCONFIGURED", "INACTIVE", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED"),
+		"observedAt": object{"type": "string", "format": "date-time"}}, "bindingId", "observedAt")
+	s["PoolHeartbeatPlan"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "UNBOUND"}, "state": enum("UNCONFIGURED", "INACTIVE"), "bindingId": false, "observedAt": false}},
+		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("UNCONFIGURED", "PENDING", "PAUSED", "BLOCKED"), "observedAt": false}, "required": []string{"bindingId"}},
+		object{"properties": object{"status": object{"const": "ACTIVE"}, "state": enum("CURRENT", "STALE")}, "required": []string{"bindingId", "observedAt"}},
+	}
+	closed("PoolHeartbeatReceipt", object{"workloadId": workloadID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
+	closed("PoolObserverTemplate", object{"id": object{"const": "devops.executor-pool-observer", "type": "string"}, "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}, "contentDigest": digest})
+	closed("PoolDelegationPlan", object{"poolId": id, "workloadId": workloadID, "template": ref("PoolObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60}, "permission": object{"type": "string", "const": "devops.executor-pool.discover"}})
+	plan := s["PoolDelegationPlan"].(object)
+	plan["properties"].(object)["status"] = enum("UNBOUND", "ACTIVE")
+	plan["properties"].(object)["bindingId"] = bindingID
+	plan["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "UNBOUND"}, "bindingId": false}, "required": []string{"status"}},
+		object{"properties": object{"status": object{"const": "ACTIVE"}}, "required": []string{"status", "bindingId"}},
+	}
+	closed("PoolHeartbeatCommand", object{"action": enum("BIND", "RESUME", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["PoolHeartbeatCommand"].(object)["oneOf"] = []any{
+		object{"properties": object{"action": object{"const": "BIND"}}, "required": []string{"templateDigest"}, "not": object{"required": []string{"bindingId"}}},
+		object{"properties": object{"action": enum("RESUME", "REVOKE")}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
+	}
+	closed("PoolDelegationCommand", object{"action": enum("BIND", "CHECK", "REVOKE"), "workloadId": workloadID, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["PoolDelegationCommand"].(object)["oneOf"] = []any{
+		object{"properties": object{"action": object{"const": "BIND"}}, "required": []string{"templateDigest"}, "not": object{"required": []string{"bindingId"}}},
+		object{"properties": object{"action": enum("CHECK", "REVOKE")}, "required": []string{"bindingId"}, "not": object{"required": []string{"templateDigest"}}},
+	}
+	routeID := pattern("^route-[a-f0-9]{64}$")
+	assignmentVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("RouteObserverTemplate", object{"id": enum("devops.delivery-route-observer"), "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5, 6}}, "contentDigest": digest})
+	routeFields := func() object {
+		return object{
+			"status": enum("UNBOUND", "ACTIVE"), "bindingId": bindingID, "workloadId": routeID, "template": ref("RouteObserverTemplate"), "sessionSeconds": object{"type": "integer", "const": 60},
+			"permission": enum("devops.delivery-route.discover"), "projectId": id, "pipelineId": id, "revisionDigest": digest,
+			"assignmentVersion": assignmentVersion, "executorId": id, "profileDigest": digest, "repositoryBindingId": id, "sourceConnectionId": id,
+			"package": object{"type": "string"}, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$"), "registryPin": digest, "target": ref("DeliveryTarget")}
+	}
+	closed("RouteDelegationPlan", routeFields(), "bindingId", "target")
+	for name, purpose := range map[string]string{"Claim": "claim", "Receipt": "receipt"} {
+		template := "RouteBuild" + name + "Template"
+		closed(template, object{"id": enum("devops.delivery-route-build-" + purpose), "version": object{"type": "integer", "enum": []int{1, 2, 3, 4}}, "contentDigest": digest})
+		fields := routeFields()
+		fields["template"] = ref(template)
+		fields["permission"] = enum("devops.delivery-route.build." + purpose)
+		key := "RouteBuild" + name + "Plan"
+		closed(key, fields, "bindingId", "target")
+		s[key].(object)["oneOf"] = plan["oneOf"]
+	}
+	closed("RouteHostingTemplate", object{"id": enum("devops.delivery-route-hosting-observer"), "version": object{"type": "integer", "enum": []int{1, 2}}, "contentDigest": digest})
+	hosting := routeFields()
+	hosting["template"] = ref("RouteHostingTemplate")
+	hosting["permission"] = enum("devops.delivery-route.hosting.observe")
+	hosting["targetBindingId"] = bindingID
+	hosting["status"] = enum("UNBOUND", "INCOMPLETE", "ACTIVE")
+	closed("RouteHostingPlan", hosting, "bindingId", "targetBindingId")
+	s["RouteHostingPlan"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("UNBOUND"), "bindingId": false, "targetBindingId": false}},
+		object{"properties": object{"status": enum("INCOMPLETE"), "targetBindingId": false}, "required": []string{"bindingId"}},
+		object{"properties": object{"status": enum("ACTIVE")}, "required": []string{"bindingId", "targetBindingId"}},
+	}
+	closed("RouteHostingCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID, "targetBindingId": bindingID}, "templateDigest", "bindingId", "targetBindingId")
+	s["RouteHostingCommand"].(object)["oneOf"] = []any{
+		object{"properties": object{"action": enum("BIND"), "bindingId": false}, "required": []string{"templateDigest", "targetBindingId"}},
+		object{"properties": object{"action": enum("REVOKE"), "templateDigest": false, "targetBindingId": false}, "required": []string{"bindingId"}},
+	}
+	for name, purpose := range map[string]string{"Release": "release", "Rollback": "rollback"} {
+		key := "RouteHosting" + name
+		closed(key+"Template", object{"id": enum("devops.delivery-route-hosting-" + purpose), "version": object{"type": "integer", "const": 1}, "contentDigest": digest})
+		scope := object{"projectId": id, "pipelineId": id, "applicationId": id, "component": id, "registryPin": digest, "repository": hosting["repository"],
+			"generation": assignmentVersion, "resourceVersion": assignmentVersion, "revisionId": id, "expiresAt": object{"type": "string", "format": "date-time", "pattern": "Z$"}}
+		if name == "Rollback" {
+			scope["sourceGeneration"] = assignmentVersion
+			scope["sourceRevisionId"] = id
+		}
+		closed(key+"Scope", scope)
+		fields := routeFields()
+		fields["status"] = hosting["status"]
+		fields["template"] = ref(key + "Template")
+		fields["permission"] = enum("devops.delivery-route.hosting." + purpose)
+		fields["targetBindingId"] = bindingID
+		fields["targetScope"] = ref(key + "Scope")
+		closed(key+"Plan", fields, "bindingId", "targetBindingId", "targetScope")
+		s[key+"Plan"].(object)["oneOf"] = []any{
+			object{"properties": object{"status": enum("UNBOUND"), "bindingId": false, "targetBindingId": false, "targetScope": false}},
+			object{"properties": object{"status": enum("INCOMPLETE"), "targetBindingId": false, "targetScope": false}, "required": []string{"bindingId"}},
+			object{"properties": object{"status": enum("ACTIVE")}, "required": []string{"bindingId", "targetBindingId", "targetScope"}},
+		}
+		closed(key+"Command", object{"action": enum("BIND", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "bindingId": bindingID, "templateDigest": digest, "targetBindingId": bindingID, "targetScope": ref(key + "Scope")}, "templateDigest", "bindingId", "targetBindingId", "targetScope")
+		s[key+"Command"].(object)["oneOf"] = []any{
+			object{"properties": object{"action": enum("BIND"), "bindingId": false}, "required": []string{"templateDigest", "targetBindingId", "targetScope"}},
+			object{"properties": object{"action": enum("REVOKE"), "templateDigest": false, "targetBindingId": false, "targetScope": false}, "required": []string{"bindingId"}},
+		}
+	}
+	closed("RouteTaskCommand", object{"action": enum("BIND", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["RouteTaskCommand"].(object)["oneOf"] = s["PoolVerificationCommand"].(object)["oneOf"]
+	closed("RouteTaskReceipt", object{"workloadId": routeID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
+	for name, purpose := range map[string]string{"Read": "read", "Write": "write"} {
+		template := "RoutePublication" + name + "Template"
+		closed(template, object{"id": enum("devops.delivery-route-publication-" + purpose), "version": object{"type": "integer", "enum": []int{1, 2, 3}}, "contentDigest": digest})
+		fields := routeFields()
+		fields["template"] = ref(template)
+		fields["permission"] = enum("devops.delivery-route.publication." + purpose)
+		key := "RoutePublication" + name + "Plan"
+		closed(key, fields, "bindingId", "target")
+		s[key].(object)["oneOf"] = plan["oneOf"]
+	}
+	closed("RouteHeartbeatTemplate", object{"id": enum("devops.delivery-route-heartbeat"), "version": object{"type": "integer", "enum": []int{1, 2, 3, 4, 5}}, "contentDigest": digest})
+	heartbeatFields := routeFields()
+	heartbeatFields["permission"] = enum("devops.delivery-route.heartbeat")
+	heartbeatFields["template"] = ref("RouteHeartbeatTemplate")
+	heartbeatFields["state"] = enum("UNCONFIGURED", "INACTIVE", "WAITING_POOL", "PENDING", "CURRENT", "STALE", "PAUSED", "BLOCKED")
+	heartbeatFields["observedAt"] = object{"type": "string", "format": "date-time"}
+	closed("RouteHeartbeatPlan", heartbeatFields, "bindingId", "target", "observedAt")
+	s["RouteHeartbeatPlan"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("UNBOUND"), "state": enum("UNCONFIGURED", "INACTIVE"), "bindingId": false, "observedAt": false}},
+		object{"properties": object{"status": enum("ACTIVE"), "state": enum("CURRENT", "STALE")}, "required": []string{"bindingId", "observedAt"}},
+		object{"properties": object{"status": enum("ACTIVE"), "state": enum("UNCONFIGURED", "WAITING_POOL", "PENDING", "BLOCKED", "PAUSED"), "observedAt": false}, "required": []string{"bindingId"}},
+	}
+	closed("RouteHeartbeatCommand", object{"action": enum("BIND", "RESUME", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["RouteHeartbeatCommand"].(object)["oneOf"] = s["PoolHeartbeatCommand"].(object)["oneOf"]
+	closed("RouteHeartbeatReceipt", object{"workloadId": routeID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED")})
+	s["RouteDelegationPlan"].(object)["oneOf"] = plan["oneOf"]
+	closed("RouteDelegationCommand", object{"action": enum("BIND", "CHECK", "REVOKE"), "workloadId": routeID, "expectedVersion": assignmentVersion, "templateDigest": digest, "bindingId": bindingID}, "templateDigest", "bindingId")
+	s["RouteDelegationCommand"].(object)["oneOf"] = s["PoolDelegationCommand"].(object)["oneOf"]
+	closed("RouteObservation", object{"assignmentVersion": assignmentVersion, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}, "ready": object{"type": "boolean"}})
+	closed("RouteDelegationReceipt", object{"workloadId": routeID, "bindingId": bindingID, "status": enum("ACTIVE", "REVOKED"), "verification": enum("VERIFIED", "DENIED", "UNAVAILABLE"), "observation": ref("RouteObservation")}, "verification", "observation")
+	s["RouteDelegationReceipt"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("REVOKED"), "verification": false, "observation": false}},
+		object{"properties": object{"status": enum("ACTIVE"), "verification": enum("VERIFIED")}, "required": []string{"verification", "observation"}},
+		object{"properties": object{"status": enum("ACTIVE"), "verification": enum("DENIED", "UNAVAILABLE"), "observation": false}, "required": []string{"verification"}},
+	}
+	closed("PoolObservation", object{"poolId": id, "version": n, "parallelism": n, "paused": object{"type": "boolean"}, "online": object{"type": "boolean"}, "nodes": ref("NodeObservation")}, "nodes")
+	closed("NodeObservation", object{"status": enum("VERIFIED", "UNAVAILABLE"), "selected": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxPoolNodes}, "connected": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaxPoolNodes}, "observedAt": object{"type": "string", "format": "date-time"}}, "selected", "connected", "observedAt")
+	s["NodeObservation"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "VERIFIED"}}, "required": []string{"selected", "connected", "observedAt"}},
+		object{"properties": object{"status": object{"const": "UNAVAILABLE"}, "connected": false, "selected": false, "observedAt": false}},
+	}
+	closed("PoolDelegationReceipt", object{"bindingId": bindingID, "workloadId": workloadID, "status": enum("ACTIVE", "REVOKED"), "verification": enum("VERIFIED", "DENIED", "UNAVAILABLE", "NOT_APPLICABLE"), "observation": ref("PoolObservation")}, "observation")
+	closed("ReleasePermission", object{"action": enum("devops.release.edit", "devops.release.activate", "devops.release.start", "devops.release.review", "devops.release.execute", "devops.release.cancel", "devops.release.reset", "devops.release.rollback"), "granted": object{"type": "boolean"}})
+	closed("EnforceReleasePermissions", object{"action": enum("ENFORCE"), "expectedVersion": n, "confirmProjectId": id})
+	closed("ReleaseEnforcement", object{"projectId": id, "version": n, "mode": enum("ENFORCED")})
+	closed("ProjectReview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "status": enum("NONE", "READY", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"), "flow": ref("ReleaseView")}, "flow")
+	s["ProjectReview"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": enum("READY"), "flow": object{
+			"required": []string{"digest", "expiresAt", "graph", "author", "activatedBy", "startedBy"},
+			"properties": object{"state": enum("WAITING_APPROVAL"), "approvedBy": false,
+				"candidates": object{"minItems": 2, "maxItems": 8, "items": object{
+					"required":   []string{"runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation"},
+					"properties": object{"phase": enum("PUBLISHED"), "generation": object{"minimum": 1}},
+				}},
+			},
+		}}, "required": []string{"flow"}},
+		object{"properties": object{"status": enum("NONE", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"), "flow": false}},
+	}
+	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
+		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
+	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
+	closed("ReleaseInput", object{"pipelineId": id, "runId": run})
+	reason := object{"type": "string", "minLength": 1, "maxLength": 240}
+	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "plan", "graph", "inputs", "digest", "reason")
+	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
+	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n, "component": id, "resourceVersion": n, "handoff": ref("ApplicationHandoff")}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation", "component", "resourceVersion", "handoff")
+	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
+	s["RequirementID"] = pattern("^[a-z0-9][a-z0-9-]{0,47}$")
+	s["RequirementCursor"] = pattern("^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$")
+	s["RequirementVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	objectID := pattern("^([a-f0-9]{40}|[a-f0-9]{64})$")
+	closed("IntegrationItem", object{"pipelineId": id, "runId": run, "inputDigest": digest, "repositoryBindingId": id,
+		"changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "headCommit": objectID, "baseCommit": objectID, "checkState": ref("PipelineRunState"),
+		"status":      enum("MERGED", "MERGE_UNCONFIRMED", "CHECKED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED", "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED"),
+		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit},
+		"currentHead", "currentBase", "mergeable", "mergeCommit")
+	closed("IntegrationReview", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "version": ref("RequirementVersion"), "observedAt": stamp,
+		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8)})
+	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
+	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
+	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
+	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})
+	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
+	closed("ReleasePlan", object{"release": release, "opensAt": second, "closesAt": second, "requirements": list("PlannedRequirement", 1, 20)})
+	s["ReleasePlan"].(object)["description"] = "Every current requirement for this project release, ordered by ID. All must be reviewed, scheduled in the half-open UTC window of at most 24 hours and cover exactly the verified inputs."
+	risk := enum("LOW", "MEDIUM", "HIGH")
+	changes := list("RequirementChange", 0, 8)
+	decision := enum("APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT")
+	save := object{"title": title, "release": release, "plannedAt": stamp, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "action": enum("SAVE"), "expectedVersion": n}
+	closed("SaveRequirement", save)
+	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
+	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
+	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": enum("DRAFT", "REVIEWED", "RETURNED", "DEFERRED", "ACCEPTED", "DEFECT")}
+	closed("RequirementSummary", summary)
+	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
+	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}
+	for key, field := range summary {
+		requirement[key] = field
+	}
+	closed("RequirementView", requirement, "actors", "reason")
+	s["SoftwareReleaseTag"] = object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "not": pattern("[.][.]|[.]$"), "description": "Case-sensitive distribution label scoped to one project pipeline. Does not create a Git or OCI tag."}
+	s["SoftwareReleaseCursor"] = pattern("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}[.][a-f0-9]{64}$")
+	positive := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("SaveSoftwareRelease", object{"action": enum("SAVE"), "expectedVersion": n, "prerelease": object{"type": "boolean"}, "title": title, "notes": notes, "runId": run, "inputDigest": digest, "manifestDigest": digest})
+	closed("PublishSoftwareRelease", object{"action": enum("PUBLISH"), "expectedVersion": positive, "manifestDigest": digest})
+	s["SoftwareReleaseCommand"] = object{"oneOf": []any{ref("SaveSoftwareRelease"), ref("PublishSoftwareRelease")}}
+	distribution := object{"tag": ref("SoftwareReleaseTag"), "title": title, "prerelease": object{"type": "boolean"}, "version": positive, "state": enum("DRAFT", "PUBLISHED"), "updatedAt": stamp, "manifestDigest": digest}
+	closed("SoftwareReleaseSummary", distribution)
+	closed("SoftwareReleasePage", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "items": list("SoftwareReleaseSummary", 0, 20), "nextAfter": ref("SoftwareReleaseCursor")}, "nextAfter")
+	software := object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "notes": notes, "runId": run, "inputDigest": digest,
+		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "mergeCommit": commit, "repository": pattern("^team/[a-z0-9]+([._-][a-z0-9]+)*$"), "inventoryStatus": enum("MISSING", "VERIFIED"),
+		"author": id, "actor": id, "actors": list("ReleaseActor", 1, 2)}
+	for k, v := range distribution {
+		software[k] = v
+	}
+	closed("SoftwareReleaseView", software, "actors")
+	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	closed("ProjectChange", object{
+		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
+		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
+	}, "replayOfRunId")
+	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "nextAfter": projectCursor()}, "nextAfter")
+	modulePath := object{"type": "string", "maxLength": 256, "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$"}
+	versionText := object{"type": "string", "maxLength": 96, "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$"}
+	closed("GoModuleVersion", object{"path": modulePath, "version": versionText})
+	closed("GoLinkedModule", object{"path": modulePath, "version": versionText, "local": object{"const": true}, "replacement": ref("GoModuleVersion")}, "local", "replacement")
+	s["GoLinkedModule"].(object)["not"] = object{"required": []string{"local", "replacement"}}
+	closed("GoInventory", object{"module": modulePath, "goVersion": pattern("^go1[.]26[.](0|[1-9][0-9]{0,3})$"), "binaryDigest": digest, "modules": list("GoLinkedModule", 0, 256)})
+	s["GoInventory"].(object)["description"] = "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB."
+	closed("ChangeSupplyChain", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
+		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest, "revisionDigest": digest,
+		"signerDigest": digest, "recordedAt": stamp, "checkState": object{"const": "SUCCEEDED"}, "inventoryStatus": enum("MISSING", "VERIFIED"),
+		"inventory": ref("GoInventory"), "sbomDigest": digest}, "inventory", "sbomDigest")
+	s["ChangeSupplyChain"].(object)["if"] = object{"properties": object{"inventoryStatus": object{"const": "VERIFIED"}}}
+	s["ChangeSupplyChain"].(object)["then"] = object{"required": []string{"inventory", "sbomDigest"}}
+	s["ChangeSupplyChain"].(object)["else"] = object{"properties": object{"inventory": false, "sbomDigest": false}}
+	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget")}, "delivery", "target")
+	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
+	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
+	closed("DeliveryFlow", object{
+		"runId": run, "changeNumber": n, "headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"),
+		"startedAt": stamp, "updatedAt": stamp, "completedAt": stamp, "replayOfRunId": run,
+		"reason":  enum("CHECK_FAILED", "CHECK_CANCELLED", "MANUAL_INTERVENTION", "REPLAY_ONLY", "REVISION_CHANGED", "NOT_ENROLLED", "AWAITING_MERGE", "JOINT_RELEASE_PENDING", "PUBLICATION_AUTHORIZATION_REQUIRED", "EXECUTOR_PAUSED", "EXECUTOR_OFFLINE", "EXECUTOR_NOT_READY", "BUILD_FAILED", "PUBLISH_FAILED", "SUPERSEDED", "DEPLOY_FAILED", "ROLLBACK_REQUESTED", "ROLLBACK_FAILED"),
+		"stages":  object{"type": "array", "minItems": 6, "maxItems": 6, "items": ref("DeliveryFlowStage"), "description": "Check, merge, build, publish, deploy and rollback, in order."},
+		"history": object{"type": "array", "maxItems": 13, "items": ref("DeliveryFlowStep"), "description": "Verified consecutive transitions starting at version one. Empty before the first signed transition."},
+	}, "completedAt", "replayOfRunId", "reason")
+	timeline := func() object {
+		return object{"deploymentHeld": b, "pipelineId": id, "projectId": id, "revisionDigest": object{"oneOf": []any{digest, object{"const": ""}}}, "enrollment": ref("DeliveryEnrollment"), "executor": ref("DeliveryExecutor"), "rollbackRequest": ref("DeliveryRollbackRequest"), "checks": rows("DeliveryCheck"), "deliveries": rows("MainlineDelivery"), "artifacts": rows("ArtifactVersion")}
+	}
+	closed("DeliveryTimeline", timeline(), "enrollment", "executor", "rollbackRequest", "deploymentHeld")
+	workbench := timeline()
+	workbench["flows"] = object{"type": "array", "maxItems": 48, "items": ref("DeliveryFlow"), "description": "Union of recent checks and mainline candidates by run ID, newest update first, then ascending run ID."}
+	closed("DeliveryWorkbench", workbench, "enrollment", "executor", "rollbackRequest", "deploymentHeld")
+	s["DeliveryRead"] = object{"oneOf": []any{ref("DeliveryTimeline"), ref("DeliveryWorkbench")}}
 }
 
 func applySemanticOverlays(schemas object) {

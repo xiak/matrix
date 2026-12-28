@@ -229,6 +229,187 @@ func (r RollbackRequest) Matches(e Enrollment, d Delivery) bool {
 // repository, publisher and optional hosting authorization.
 const MaxPoolRoutes = 16
 
+// PoolWorkload identifies a single capacity owner across service sessions.
+// Pool names can repeat across connections and operators. Capacity changes
+// and scaling preserve identity, while replacing the signing key does not.
+type PoolWorkload struct {
+	Tenant     devops.TenantID
+	Connection devops.ResourceID
+	Owner      devops.SubjectRef
+	Pool       devops.ResourceID
+	Signer     string
+}
+
+func (w PoolWorkload) ID() (string, error) {
+	if devops.ValidateID("tenant", string(w.Tenant)) != nil || devops.ValidateID("connection", string(w.Connection)) != nil ||
+		devops.ValidateSubjectRef(w.Owner) != nil || w.Owner.Kind != devops.SubjectUser ||
+		devops.ValidateID("pool", string(w.Pool)) != nil || !validSignerAndTarget(w.Signer, DeliveryTarget{}) {
+		return "", ErrPublicationDenied
+	}
+	key, _ := json.Marshal([6]string{"matrix.devops.executor-pool.v1", string(w.Tenant), string(w.Connection), w.Owner.ID, string(w.Pool), w.Signer})
+	return "pool-" + strings.TrimPrefix(ContentDigest(key), "sha256:"), nil
+}
+
+// VerificationWindow permits a bounded number of empty MR polls on an
+// installed roster. It grants no task, source, build or publication access.
+// Renewal identifies a single signed observation made by this exact agent.
+type VerificationWindow struct {
+	Workload string     `json:"workloadId"`
+	Renewal  string     `json:"renewalDigest"`
+	Policy   PoolPolicy `json:"policy"`
+	Pending  int        `json:"pending"`
+}
+
+func (v VerificationWindow) ValidFor(w PoolWorkload) bool {
+	id, err := w.ID()
+	return err == nil && v.Workload == id && devops.ValidateDigest("renewal", v.Renewal) == nil &&
+		v.Policy.ID == w.Pool && !v.Policy.Paused && v.Policy.Nodes != "" && devops.ValidPoolNodes(w.Tenant, v.Policy.Nodes) &&
+		v.Policy.Apply(v.Policy) == nil && v.Pending >= 0 && v.Pending <= v.Policy.Parallelism
+}
+
+// VerificationAccess describes exactly one operation on an authenticated
+// MR slot. The gateway derives every field, including the key, from its
+// durable request, current lease and TLS peer. It never supplies a pool,
+// role, user credential or policy. The authority finds these independently.
+type VerificationAccess struct {
+	Tenant   devops.TenantID   `json:"tenantId"`
+	Run      devops.ResourceID `json:"runId"`
+	Command  string            `json:"commandId"`
+	Input    string            `json:"inputDigest"`
+	Source   string            `json:"sourceDigest"`
+	Revision string            `json:"revisionDigest"`
+	Nodes    string            `json:"runnerSet"`
+	Runner   string            `json:"runnerId"`
+	Key      string            `json:"runnerKeyDigest"`
+	Fence    uint64            `json:"fencingToken"`
+	Request  string            `json:"requestDigest"`
+	Effect   string            `json:"effect"`
+	Evidence string            `json:"evidenceDigest,omitempty"`
+	Nonce    string            `json:"nonce"`
+}
+
+func (v VerificationAccess) Valid() bool {
+	switch v.Effect {
+	case "CLAIM", "RENEW":
+		if v.Evidence != "" {
+			return false
+		}
+	case "LOG", "RECEIPT", "CANCELLED":
+		if devops.ValidateDigest("evidence", v.Evidence) != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	return devops.ValidateID("tenant", string(v.Tenant)) == nil && devops.ValidatePipelineRunID("run", v.Run) == nil &&
+		devops.ValidateID("command", v.Command) == nil && strings.HasPrefix(v.Command, string(v.Run)+":verify:") &&
+		v.Nodes != "" && devops.ValidPoolNodes(v.Tenant, v.Nodes) && devops.PoolAllows(v.Nodes, v.Runner) &&
+		v.Fence > 0 && v.Fence <= devops.MaximumContractInteger && devops.ValidateDigest("input", v.Input) == nil &&
+		devops.ValidateDigest("source", v.Source) == nil && devops.ValidateDigest("revision", v.Revision) == nil &&
+		devops.ValidateDigest("key", v.Key) == nil && devops.ValidateDigest("request", v.Request) == nil &&
+		devops.ValidateDigest("nonce", v.Nonce) == nil
+}
+
+// The digest correlates one short-lived decision, never a bearer token.
+func (v VerificationAccess) Digest() string {
+	raw, _ := json.Marshal(v)
+	return ContentDigest(append([]byte("matrix.devops.mr-slot.v1\x00"), raw...))
+}
+
+// NodeChallenge binds one read to the current selection. It carries no role,
+// session, node secret, repository path or right to start work.
+type NodeChallenge struct {
+	Workload string `json:"workloadId"`
+	Version  uint64 `json:"version"`
+	Selected string `json:"nodeIds"`
+	Nonce    string `json:"nonce"`
+}
+
+func (q NodeChallenge) ValidFor(w PoolWorkload) bool {
+	id, err := w.ID()
+	return err == nil && id == q.Workload && q.Version > 0 && q.Version <= devops.MaximumContractInteger &&
+		q.Selected != "" && devops.ValidPoolNodes(w.Tenant, q.Selected) && devops.ValidateDigest("nonce", q.Nonce) == nil
+}
+
+// NodeReport attests only to the live connections in this challenge. A report
+// cannot renew a lease or substitute for a signed capacity advertisement.
+type NodeReport struct {
+	Connected  int       `json:"connected"`
+	ObservedAt time.Time `json:"observedAt"`
+	Signature  string    `json:"signature"`
+}
+
+func (r NodeReport) SigningBytes(q NodeChallenge) []byte {
+	raw, _ := json.Marshal(struct {
+		Query NodeChallenge `json:"query"`
+		Count int           `json:"count"`
+		At    time.Time     `json:"at"`
+	}{q, r.Connected, r.ObservedAt})
+	return append([]byte("matrix.devops.pool-node-observation.v1\n"), raw...)
+}
+
+func (r NodeReport) Verify(w PoolWorkload, q NodeChallenge, now time.Time) error {
+	if !q.ValidFor(w) || r.Connected < 0 || r.Connected > strings.Count(q.Selected, ",")+1 ||
+		r.ObservedAt.IsZero() || r.ObservedAt.Before(now.Add(-5*time.Second)) || r.ObservedAt.After(now.Add(5*time.Second)) {
+		return ErrPublicationDenied
+	}
+	key, err := hex.DecodeString(w.Signer)
+	sig, sigErr := hex.DecodeString(r.Signature)
+	if err != nil || len(key) != ed25519.PublicKeySize || sigErr != nil || !ed25519.Verify(key, r.SigningBytes(q), sig) {
+		return ErrPublicationDenied
+	}
+	return nil
+}
+
+// A renewal cannot enroll a pool, edit its catalog or renew another grant.
+// The signed answer only contains the transient state of the existing slots.
+type HeartbeatChallenge struct {
+	Resume         bool   `json:"resume,omitempty"`
+	Workload       string `json:"workloadId"`
+	BindingDigest  string `json:"bindingDigest"`
+	CapacityDigest string `json:"capacityDigest"`
+	Version        uint64 `json:"version"`
+	Nonce          string `json:"nonce"`
+}
+
+func (q HeartbeatChallenge) ValidFor(w PoolWorkload) bool {
+	id, err := w.ID()
+	return err == nil && q.Workload == id && q.Version > 0 && q.Version <= devops.MaximumContractInteger &&
+		devops.ValidateDigest("binding", q.BindingDigest) == nil && devops.ValidateDigest("capacity", q.CapacityDigest) == nil &&
+		devops.ValidateDigest("nonce", q.Nonce) == nil
+}
+
+type CapacityRenewal struct {
+	Nodes      []PoolNode `json:"nodes"`
+	ObservedAt time.Time  `json:"observedAt"`
+	Signature  string     `json:"signature"`
+}
+
+func (r CapacityRenewal) SigningBytes(q HeartbeatChallenge) []byte {
+	r.Signature = ""
+	raw, _ := json.Marshal(struct {
+		Challenge HeartbeatChallenge `json:"challenge"`
+		Answer    CapacityRenewal    `json:"answer"`
+	}{q, r})
+	return append([]byte("matrix.devops.pool-capacity-renewal.v1\n"), raw...)
+}
+
+func (r CapacityRenewal) Renew(w PoolWorkload, q HeartbeatChallenge, c Capacity, policy PoolPolicy, now time.Time) (Capacity, error) {
+	if !q.ValidFor(w) || policy.ID != w.Pool || policy.Paused != q.Resume || policy.Version != q.Version || policy.Apply(policy) != nil ||
+		c.Scope.TenantID != w.Tenant || c.Connection != w.Connection || c.PublicKey != w.Signer || c.Digest() != q.CapacityDigest ||
+		r.ObservedAt.IsZero() || r.ObservedAt.Before(now.Add(-5*time.Second)) || r.ObservedAt.After(now.Add(5*time.Second)) {
+		return Capacity{}, ErrPublicationDenied
+	}
+	key, err := hex.DecodeString(w.Signer)
+	sig, sigErr := hex.DecodeString(r.Signature)
+	c.Nodes = slices.Clone(r.Nodes)
+	if err != nil || len(key) != ed25519.PublicKeySize || sigErr != nil || c.Validate() != nil || c.Digest() != q.CapacityDigest ||
+		!c.Supports(policy) || !ed25519.Verify(key, r.SigningBytes(q), sig) {
+		return Capacity{}, ErrPublicationDenied
+	}
+	return c, nil
+}
+
 type PoolPolicy struct {
 	ID             devops.ResourceID `json:"id"`
 	Nodes          string            `json:"nodeIds,omitempty"`
@@ -261,6 +442,15 @@ func (p PoolPolicy) Target(demand, healthy int) int {
 		return 0
 	}
 	return min(healthy, p.Parallelism, max(p.MinNodes, demand))
+}
+
+func (p PoolPolicy) ResumeOnly(next PoolPolicy) bool {
+	if !p.Paused || next.Paused || p.Version == 0 || p.Apply(next) != nil {
+		return false
+	}
+	p.Paused = false
+	p.Version++
+	return p == next
 }
 
 // The requested version is the successor, or an exact retry of the last

@@ -7,12 +7,16 @@ import { previewExperienceSnapshot } from "../repositories/previewExperienceSnap
 
 describe("ConsoleApplications", () => {
   it("labels the application preview as a local fixture rather than a server or authorization result", async () => {
-    await renderConsole({ section: "applications", experience: previewExperienceSnapshot });
+    const { user } = await renderConsole({ section: "applications", experience: previewExperienceSnapshot });
 
     expect(screen.getByRole("heading", { level: 2, name: "应用目录" })).toBeTruthy();
     expect(screen.getByText("隔离 MOCK")).toBeTruthy();
-    expect(screen.getByText(/本地导航 fixture.*不是服务端列表或授权结果/)).toBeTruthy();
-    expect(screen.getByText(/提前验收真实目录的信息层级.*不代表当前身份已通过服务端授权/)).toBeTruthy();
+    expect(screen.getByText(/仅展示样例应用.*不代表实际访问权限/)).toBeTruthy();
+    expect(screen.getByText(/样例仅含一个窗口.*每个窗口重新鉴权/)).toBeTruthy();
+    const help = screen.getByText("目录与权限说明");
+    await user.click(help);
+    expect(help.closest("details")?.open).toBe(true);
+    expect(screen.getByText(/本地样例.*模拟权限检查.*不会请求真实服务或生成安全游标/)).toBeTruthy();
     expect(screen.getByRole("table", { name: "当前身份可见的应用目录" })).toBeTruthy();
     expect(screen.getByRole("link", { name: /结算 API/ }).getAttribute("href")).toContain("resource=app-checkout-api");
     expect(screen.queryByRole("searchbox")).toBeNull();
@@ -24,7 +28,9 @@ describe("ConsoleApplications", () => {
     expect(screen.getByRole("heading", { level: 2, name: "应用目录" })).toBeTruthy();
     expect(await screen.findByRole("heading", { level: 3, name: "暂时不可用" })).toBeTruthy();
     expect(screen.getByText(/不会展示旧数据或体验 MOCK/)).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "当前身份可见的应用目录" })).toBeNull();
+    const table = screen.getByRole("table", { name: "当前身份可见的应用目录" });
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(4);
+    expect(within(table).queryByRole("cell")).toBeNull();
     expect(screen.queryByRole("searchbox", { name: "搜索资源" })).toBeNull();
     expect(screen.queryByText("结算 API")).toBeNull();
   });
@@ -44,9 +50,9 @@ describe("ConsoleApplications", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
-  it("renders the strict LIVE Application directory without inventing totals, search or page size", async () => {
+  it("offers local page sizes without sending a limit or inventing totals in the LIVE Application directory", async () => {
     const listApplications = vi.fn().mockResolvedValue(liveApplicationDirectoryPage);
-    await renderConsole({ section: "applications", listApplications });
+    const { user } = await renderConsole({ section: "applications", listApplications });
 
     const resourceLink = await screen.findByRole("link", { name: "live-checkout" });
     const table = screen.getByRole("table", { name: "当前身份可见的应用目录" });
@@ -56,8 +62,49 @@ describe("ConsoleApplications", () => {
     expect(screen.getByText("第 1 个授权窗口")).toBeTruthy();
     expect(screen.getByText(/不包含总数、页大小或权限/)).toBeTruthy();
     expect(screen.queryByRole("searchbox")).toBeNull();
-    expect(screen.queryByRole("combobox")).toBeNull();
+    const size = screen.getByRole("combobox", { name: "每页条数" });
+    expect(size.textContent).toBe("10");
+    await user.click(size);
+    await user.click(screen.getByRole("option", { name: "50" }));
+    expect(size.textContent).toBe("50");
+    expect(listApplications).toHaveBeenCalledOnce();
     expect(listApplications).toHaveBeenCalledWith("renderer-test-memory-only-session", undefined);
+  });
+
+  it("paginates inside each authorized window and rechecks the boundary for a full 50-row page", async () => {
+    const directory = (start: number, count: number, nextAfter: string | null): ApplicationDirectoryPage => ({
+      items: Array.from({ length: count }, (_, i) => {
+        const { application } = liveApplicationReadSnapshot;
+        const name = "service-" + String(start + i).padStart(3, "0");
+        return { ...application, metadata: { ...application.metadata, id: "app-" + name, name } };
+      }), nextAfter
+    });
+    const first = directory(1, 50, "pc1.first-window");
+    const second = directory(51, 50, "pc1.second-window");
+    const tail = directory(101, 29, null);
+    const listApplications = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+      .mockResolvedValueOnce(tail).mockResolvedValueOnce(second);
+    const { user } = await renderConsole({ section: "applications", listApplications });
+    const rows = () => within(screen.getByRole("table")).getAllByRole("link").map(item => item.textContent);
+    const click = async (name: string) => user.click(screen.getByRole("button", { name }));
+    await screen.findByRole("link", { name: "service-001" });
+    expect(rows()).toHaveLength(10);
+    await click("下一页");
+    expect(rows()[0]).toBe("service-011");
+    await user.click(screen.getByRole("combobox", { name: "每页条数" }));
+    await user.click(screen.getByRole("option", { name: "50" }));
+    expect(rows()).toHaveLength(50);
+    expect(rows()[0]).toBe("service-001");
+    expect(listApplications).toHaveBeenCalledOnce();
+    await click("下一个授权窗口");
+    await screen.findByRole("link", { name: "service-051" });
+    expect(rows()).toHaveLength(50);
+    await click("下一个授权窗口");
+    await screen.findByRole("link", { name: "service-129" });
+    expect(rows()).toHaveLength(29);
+    await click("上一个授权窗口");
+    await screen.findByRole("link", { name: "service-051" });
+    expect(listApplications.mock.calls.map(([, cursor]) => cursor)).toEqual([undefined, first.nextAfter, second.nextAfter, first.nextAfter]);
   });
 
   it("continues through an empty authorized window and re-authorizes previous windows", async () => {
@@ -70,12 +117,17 @@ describe("ConsoleApplications", () => {
     const { user } = await renderConsole({ section: "applications", listApplications });
 
     expect(await screen.findByText("当前窗口没有可见应用")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "当前身份可见的应用目录" });
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(4);
+    expect(within(table).queryByRole("cell")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一个授权窗口" }));
     expect(await screen.findByRole("link", { name: "live-checkout" })).toBeTruthy();
     expect(listApplications).toHaveBeenNthCalledWith(2, "renderer-test-memory-only-session", nextAfter);
 
     await user.click(screen.getByRole("button", { name: "上一个授权窗口" }));
     expect(await screen.findByText("当前窗口没有可见应用")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "当前身份可见的应用目录" })).toBe(table);
+    expect(within(table).queryByRole("cell")).toBeNull();
     expect(listApplications).toHaveBeenNthCalledWith(3, "renderer-test-memory-only-session", undefined);
   });
 
@@ -205,7 +257,7 @@ describe("ConsoleApplications", () => {
     expect(await screen.findByText(/不会沿用旧数据或开放管理操作/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "重新读取" }));
 
-    expect(await screen.findByRole("heading", { level: 2, name: "live-checkout" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 2, name: "live-checkout" })).toBe(document.activeElement);
     expect(readApplication).toHaveBeenCalledTimes(2);
     expect(readApplication.mock.calls.every(([, id]) => id === "app-live-checkout")).toBe(true);
   });
@@ -242,7 +294,9 @@ describe("ConsoleApplications", () => {
     expect(screen.getByRole("button", { name: "管理标签" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "部署与版本" })).toBeTruthy();
     expect(screen.getByRole("table", { name: "部署组件状态" })).toBeTruthy();
-    expect(screen.getAllByText("revision-checkout-v2-8-0")).toHaveLength(2);
+    const revisions = screen.getAllByText("revision-checkout-v2-8-0");
+    expect(revisions).toHaveLength(2);
+    expect(revisions.map((value) => value.closest("dd")?.previousElementSibling?.textContent)).toEqual(["期望修订", "已观察修订"]);
     expect(screen.getByText('"17"')).toBeTruthy();
     expect(screen.getByRole("button", { name: "更新部署" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "更多部署操作" })).toBeTruthy();
@@ -252,8 +306,10 @@ describe("ConsoleApplications", () => {
     navigation.query = "resource=app-checkout-api";
     const { user } = await renderConsole({ section: "applications", experience: previewExperienceSnapshot });
 
-    await user.click(screen.getByText("体验 MOCK 读取状态 · 读取成功"));
-    await user.click(screen.getByRole("combobox", { name: "模拟返回结果" }));
+    const disclosure = screen.getByText("体验 MOCK 读取状态 · 读取成功");
+    await user.click(disclosure);
+    const scenario = screen.getByRole("combobox", { name: "模拟返回结果" });
+    await user.click(scenario);
     await user.click(screen.getByRole("option", { name: "403 · 不确认资源是否存在" }));
 
     expect(screen.getByRole("heading", { level: 1, name: "应用服务" })).toBeTruthy();
@@ -265,7 +321,9 @@ describe("ConsoleApplications", () => {
     expect(screen.queryByRole("button", { name: "管理标签" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    await user.click(screen.getByRole("combobox", { name: "模拟返回结果" }));
+    expect(disclosure.closest("details")?.open).toBe(true);
+    expect(screen.getByRole("combobox", { name: "模拟返回结果" })).toBe(scenario);
+    await user.click(scenario);
     await user.click(screen.getByRole("option", { name: "503 · 身份服务不可用" }));
     expect(screen.getByText(/页面不会沿用旧数据或开放管理操作/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "重新读取" })).toBeTruthy();
@@ -526,8 +584,12 @@ describe("ConsoleApplications", () => {
   });
 
   it("retains entity search parameters through sign-in without accepting a query redirect", async () => {
-    navigation.query = "id=resource%2Fexample&returnTo=https%3A%2F%2Foutside.invalid";
-    const { loginDestination } = await renderConsole({ section: "resources", experience: previewExperienceSnapshot });
-    expect(loginDestination).toBe("/console/resources/?" + navigation.query);
+    navigation.query = "resource=app-live-checkout&returnTo=https%3A%2F%2Foutside.invalid";
+    const readApplication = vi.fn().mockResolvedValue(liveApplicationReadSnapshot);
+    const { loginDestination } = await renderConsole({ section: "applications", readApplication });
+    expect(await screen.findByRole("heading", { name: "live-checkout" })).toBeTruthy();
+    expect(readApplication).toHaveBeenCalledWith("renderer-test-memory-only-session", "app-live-checkout");
+    expect(loginDestination).toBeUndefined();
+    expect(navigation.push).not.toHaveBeenCalled();
   });
 });

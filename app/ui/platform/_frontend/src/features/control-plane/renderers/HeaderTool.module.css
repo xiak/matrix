@@ -29,4 +29,9 @@
 .iconButton:active:not(:disabled) { background: var(--xiak-color-header-pressed); }
 .iconButton:disabled { color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 
+.iconButton > svg {
+  width: var(--xiak-header-trigger-icon-size);
+  height: var(--xiak-header-trigger-icon-size);
+}
+
 @media (prefers-reduced-motion: reduce) { .iconButton { transition: none; } }

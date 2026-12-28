@@ -3,8 +3,14 @@ package executorgatewayhttp
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -30,6 +36,7 @@ var (
 )
 
 type RunnerClient struct {
+	signer     crypto.Signer
 	origin     string
 	runnerID   string
 	httpClient *http.Client
@@ -64,6 +71,17 @@ func NewRunnerClient(
 	if err != nil {
 		return nil, errors.New("executor runner client certificate is invalid")
 	}
+	var signer crypto.Signer
+	if devopsv1.IsPoolRunner(identityID) {
+		var ok bool
+		signer, ok = certificate.PrivateKey.(crypto.Signer)
+		if !ok {
+			return nil, ErrRunnerInvalid
+		}
+		if _, err := poolSignatureOptions(signer); err != nil {
+			return nil, err
+		}
+	}
 	tlsConfig := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		MaxVersion:   tls.VersionTLS13,
@@ -92,7 +110,7 @@ func NewRunnerClient(
 		},
 	}
 	return &RunnerClient{
-		origin: canonicalOrigin, runnerID: identityID, httpClient: client,
+		origin: canonicalOrigin, runnerID: identityID, signer: signer, httpClient: client,
 	}, nil
 }
 
@@ -117,7 +135,7 @@ func (client *RunnerClient) Claim(
 	}
 	response, err := client.post(
 		ctx, client.origin+runnerClaimsPath,
-		devopsbuildv1.DocumentMediaType, devopsbuildv1.FramedMediaType, content,
+		devopsbuildv1.DocumentMediaType, devopsbuildv1.FramedMediaType, content, nil,
 	)
 	if err != nil {
 		return devopsbuildv1.Assignment{}, false, err
@@ -165,7 +183,7 @@ func (client *RunnerClient) Renew(
 	target := client.executionTarget(assignment.ExecutionID, "renew")
 	response, err := client.post(
 		ctx, target, devopsbuildv1.DocumentMediaType,
-		devopsbuildv1.DocumentMediaType, content,
+		devopsbuildv1.DocumentMediaType, content, nil,
 	)
 	if err != nil {
 		return devopsbuildv1.Renewal{}, err
@@ -196,23 +214,33 @@ func (client *RunnerClient) Complete(
 		receipt.ExecutorID != client.runnerID {
 		return ErrRunnerInvalid
 	}
-	content, err := devopsbuildv1.EncodeCompletion(
-		assignment.Request,
-		devopsbuildv1.Completion{
-			APIVersion:   devopsbuildv1.APIVersion,
-			Kind:         devopsbuildv1.CompletionKind,
-			ExecutionID:  assignment.ExecutionID,
-			FencingToken: assignment.FencingToken,
-			Receipt:      receipt,
-		},
-	)
+	completion := devopsbuildv1.Completion{
+		APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind,
+		ExecutionID: assignment.ExecutionID, FencingToken: assignment.FencingToken, Receipt: receipt,
+	}
+	content, err := devopsbuildv1.EncodeCompletion(assignment.Request, completion)
 	if err != nil {
 		return ErrRunnerInvalid
+	}
+	var signature []byte
+	if client.signer != nil {
+		msg, err := devopsbuildv1.CompletionSigningBytes(assignment.Request, completion)
+		if err != nil {
+			return ErrRunnerInvalid
+		}
+		opts, err := poolSignatureOptions(client.signer)
+		if err != nil {
+			return err
+		}
+		signature, err = crypto.SignMessage(client.signer, rand.Reader, msg, opts)
+		if err != nil {
+			return ErrRunnerInvalid
+		}
 	}
 	target := client.executionTarget(assignment.ExecutionID, "complete")
 	response, err := client.post(
 		ctx, target, devopsbuildv1.DocumentMediaType,
-		devopsbuildv1.DocumentMediaType, content,
+		devopsbuildv1.DocumentMediaType, content, signature,
 	)
 	if err != nil {
 		return err
@@ -258,12 +286,24 @@ func (client *RunnerClient) Publish(
 	target := client.executionTarget(assignment.ExecutionID, "logs")
 	response, err := client.post(
 		ctx, target, devopsbuildv1.LogDocumentMediaType,
-		devopsbuildv1.LogDocumentMediaType, content,
+		devopsbuildv1.LogDocumentMediaType, content, nil,
 	)
 	if err != nil {
 		return err
 	}
 	return closeEmptyRunnerResponse(response, http.StatusNoContent)
+}
+
+func poolSignatureOptions(signer crypto.Signer) (crypto.SignerOpts, error) {
+	switch signer.Public().(type) {
+	case *ecdsa.PublicKey:
+		return crypto.SHA256, nil
+	case *rsa.PublicKey:
+		return &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}, nil
+	case ed25519.PublicKey:
+		return crypto.Hash(0), nil
+	}
+	return nil, ErrRunnerInvalid
 }
 
 func (client *RunnerClient) executionTarget(executionID, action string) string {
@@ -276,7 +316,7 @@ func (client *RunnerClient) post(
 	target string,
 	contentType string,
 	accept string,
-	content []byte,
+	content, signature []byte,
 ) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(
 		ctx, http.MethodPost, target, bytes.NewReader(content),
@@ -285,14 +325,24 @@ func (client *RunnerClient) post(
 		return nil, ErrRunnerInvalid
 	}
 	request.ContentLength = int64(len(content))
-	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Content-Type", runnerContentType(contentType, client.signer != nil))
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", "matrix-devops-runner/v1")
+	if client.signer != nil {
+		request.Header.Set(runnerProofHeader, runnerProofVersion)
+		if len(signature) > 0 {
+			request.Header.Set(runnerSignatureHeader, base64.RawURLEncoding.EncodeToString(signature))
+		}
+	}
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		return nil, ErrRunnerOutcomeUnknown
+	}
+	if client.signer != nil && response.StatusCode >= 200 && response.StatusCode < 300 && !responseHasSingleHeader(response, runnerProofHeader, runnerProofVersion) {
+		_ = response.Body.Close()
 		return nil, ErrRunnerOutcomeUnknown
 	}
 	return response, nil

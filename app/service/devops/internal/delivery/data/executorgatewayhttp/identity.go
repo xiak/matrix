@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 )
 
 func parseSPIFFEIdentity(value string) (*url.URL, error) {
@@ -30,6 +31,24 @@ func peerSPIFFEIdentity(state *tls.ConnectionState) (*url.URL, error) {
 		return nil, errors.New("executor peer is not mutually authenticated")
 	}
 	return certificateSPIFFEIdentity(state.PeerCertificates[0])
+}
+
+// PeerDeadline bounds an observation by the actual chain on this connection.
+// TLS checks it at handshake time. A reused HTTP connection can outlive it.
+func PeerDeadline(state *tls.ConnectionState, now time.Time) (time.Time, error) {
+	if state == nil || state.Version != tls.VersionTLS13 || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return time.Time{}, errors.New("missing authenticated peer")
+	}
+	var deadline time.Time
+	for _, cert := range state.VerifiedChains[0] {
+		if cert == nil || now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+			return time.Time{}, errors.New("peer certificate outside its validity window")
+		}
+		if deadline.IsZero() || cert.NotAfter.Before(deadline) {
+			deadline = cert.NotAfter
+		}
+	}
+	return deadline, nil
 }
 
 func certificateSPIFFEIdentity(leaf *x509.Certificate) (*url.URL, error) {

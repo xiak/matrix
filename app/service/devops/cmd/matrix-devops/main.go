@@ -1,21 +1,29 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	iamhttp "github.com/xiak/matrix/app/service/devops/internal/delivery/data/iamhttp"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/paashttp"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	devopshttp "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
@@ -28,6 +36,7 @@ import (
 )
 
 const (
+	projectLimitEnvironment          = "MATRIX_DEVOPS_PROJECT_LIMIT_PER_TENANT"
 	databaseDSNFileEnvironment       = "MATRIX_DEVOPS_DATABASE_DSN_FILE"
 	iamEndpointEnvironment           = "MATRIX_DEVOPS_IAM_ENDPOINT"
 	serviceCredentialFileEnvironment = "MATRIX_DEVOPS_SERVICE_CREDENTIAL_FILE"
@@ -36,6 +45,7 @@ const (
 )
 
 type configuration struct {
+	projectLimitPerTenant uint32
 	databaseDSNFile       string
 	iamEndpoint           string
 	serviceCredentialFile string
@@ -102,7 +112,9 @@ func run(ctx context.Context) error {
 	}
 	closed := os.Getenv("MATRIX_PRODUCT_SALES_CLOSED") != ""
 	workflow, err := pipelineconfiguration.NewUsecase(
-		repository, pipelineconfiguration.Config{SalesClosed: closed, MaxTransactionAttempts: 5},
+		repository, pipelineconfiguration.Config{
+			SalesClosed: closed, MaxTransactionAttempts: 5, ProjectLimitPerTenant: config.projectLimitPerTenant,
+		},
 	)
 	if err != nil {
 		return err
@@ -132,8 +144,92 @@ func run(ctx context.Context) error {
 		return err
 	}
 	ingress.SalesClosed = closed
+	probes, _, err := loadPoolRoutes("MATRIX_DEVOPS_POOL_PROBE_DIRECTORY", false)
+	if err != nil {
+		return err
+	}
+	heartbeats, pools, err := loadPoolRoutes("MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	windows, scheduled, err := loadPoolRoutes("MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, p := range scheduled {
+		id, _ := p.ID()
+		if !heartbeats.Configured(id) || os.Getenv("MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY") == "" {
+			return errors.New("MR scheduling requires the same installed renewal pool and slot authority")
+		}
+	}
+	builders, buildPools, err := loadPoolRoutes("MATRIX_DEVOPS_DELIVERY_BUILD_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, pool := range buildPools {
+		id, _ := pool.ID()
+		if !windows.Configured(id) || !heartbeats.Configured(id) {
+			return errors.New("mainline builds require installed renewal and worker scheduling for the same pool")
+		}
+	}
+	publishers, publicationPools, err := loadPoolRoutes("MATRIX_DEVOPS_DELIVERY_PUBLICATION_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, pool := range publicationPools {
+		id, _ := pool.ID()
+		if !builders.Configured(id) {
+			return errors.New("publication requires the installed build authority for the same pool")
+		}
+	}
+	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
+		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Publisher: publishers, Publications: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
+	readers, readerPools, err := loadPoolRoutes("MATRIX_DEVOPS_INTEGRATION_READER_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	if len(readerPools) > 0 {
+		ledger.IntegrationReader, err = readers.IntegrationRoutes(readerPools)
+		if err != nil {
+			return err
+		}
+	}
+	signers, hostingPools, err := loadPoolRoutes("MATRIX_DEVOPS_DELIVERY_SIGNING_DIRECTORY", true)
+	if err != nil {
+		return err
+	}
+	for _, pool := range hostingPools {
+		id, err := pool.ID()
+		if err != nil || !publishers.Configured(id) {
+			return errors.New("hosting signing requires publication for the same pool")
+		}
+	}
+	ledger.Effects = repository
+	ledger.HostingStore = repository
+	if dir := os.Getenv("MATRIX_DEVOPS_HOSTING_OBSERVER_DIRECTORY"); dir != "" {
+		ledger.Installation = os.Getenv("MATRIX_DEVOPS_INSTALLATION_ID")
+		observer, err := paashttp.NewObserver(dir, ledger.Installation)
+		if err != nil {
+			return err
+		}
+		ledger.Hosting = observer
+	}
+	if dir := os.Getenv("MATRIX_DEVOPS_HOSTING_WRITER_DIRECTORY"); dir != "" {
+		if ledger.Hosting == nil || len(hostingPools) == 0 {
+			return errors.New("hosting writer requires the independent observer and signing authorities")
+		}
+		writer, err := paashttp.NewWriter(dir, ledger.Installation)
+		if err != nil {
+			return err
+		}
+		ledger.Writer = writer
+		ledger.Signer = signers
+	} else if len(hostingPools) != 0 {
+		return errors.New("hosting signer configured without writer")
+	}
+
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
-		Mainline:      &mainline.Ledger{Store: repository, SalesClosed: closed},
+		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,
 		Readiness: func(readinessContext context.Context) (devopsv1.Readiness, error) {
 			readiness, checkErr := repository.Readiness(readinessContext)
@@ -153,6 +249,19 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(pools) > 0 && !closed {
+		life, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); ledger.RunHeartbeats(life, pools) }()
+		defer func() { stop(); <-done }()
+	}
+	if dir, configured := os.LookupEnv("MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY"); configured {
+		addr, security, private, err := executorgatewayhttp.VerificationListener(dir, ledger.VerifySlot)
+		if err != nil {
+			return err
+		}
+		return processhttp.ServeTLSWithBackground(ctx, addr, private, security, func(life context.Context) error { return processhttp.Serve(life, config.listenAddress, handler) })
+	}
 	return processhttp.Serve(ctx, config.listenAddress, handler)
 }
 
@@ -169,5 +278,73 @@ func loadConfiguration() (configuration, error) {
 		config.listenAddress == "" {
 		return configuration{}, errors.New("DevOps process configuration is incomplete")
 	}
+	if raw, configured := os.LookupEnv(projectLimitEnvironment); configured {
+		limit, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || limit == 0 || strconv.FormatUint(limit, 10) != raw {
+			return configuration{}, errors.New("DevOps tenant project limit is invalid")
+		}
+		config.projectLimitPerTenant = uint32(limit)
+	}
 	return config, nil
+}
+
+// Each route has its own CA and client credential. Changing an endpoint or a
+// trust root requires changing the private installation, never the UI request.
+func loadPoolRoutes(env string, heartbeat bool) (*executorgatewayhttp.PoolRoutes, []domain.PoolWorkload, error) {
+	probes := &executorgatewayhttp.PoolRoutes{}
+	var pools []domain.PoolWorkload
+	dir, set := os.LookupEnv(env)
+	if !set {
+		return probes, nil, nil
+	}
+	bad := errors.New("invalid DevOps private pool route configuration")
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return nil, nil, bad
+	}
+	raw, err := processconfig.ReadFile(filepath.Join(dir, "routes.json"), 256<<10, true)
+	var spec struct {
+		Routes []struct {
+			Pool *struct {
+				Tenant     devopsv1.TenantID   `json:"tenantId"`
+				Owner      string              `json:"ownerId"`
+				Connection devopsv1.ResourceID `json:"connectionId"`
+				ID         devopsv1.ResourceID `json:"poolId"`
+				Key        string              `json:"publicKey"`
+			} `json:"pool,omitempty"`
+			Workload string `json:"workloadId"`
+			Origin   string `json:"origin"`
+		} `json:"routes"`
+	}
+	if err != nil || devopsv1.Decode(bytes.NewReader(raw), &spec) != nil || len(spec.Routes) == 0 || len(spec.Routes) > 1024 {
+		return nil, nil, bad
+	}
+
+	for _, route := range spec.Routes {
+		if devopsv1.ValidateID("workload", route.Workload) != nil || !filepath.IsLocal(route.Workload) || filepath.Base(route.Workload) != route.Workload {
+			return nil, nil, bad
+		}
+		if (route.Pool != nil) != heartbeat {
+			return nil, nil, bad
+		}
+		if v := route.Pool; v != nil {
+			pool := domain.PoolWorkload{Tenant: v.Tenant, Connection: v.Connection, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: v.Owner}, Pool: v.ID, Signer: v.Key}
+			if id, e := pool.ID(); e != nil || id != route.Workload {
+				return nil, nil, bad
+			}
+			pools = append(pools, pool)
+		}
+		read := func(name string) ([]byte, error) {
+			return processconfig.ReadFile(filepath.Join(dir, route.Workload, name), 16384, true)
+		}
+		ca, c := read("ca.pem")
+		crt, t := read("client.crt")
+		key, k := read("client.key")
+		roots := x509.NewCertPool()
+		pair, err := tls.X509KeyPair(crt, key)
+		clear(key)
+		if c != nil || t != nil || k != nil || !roots.AppendCertsFromPEM(ca) || err != nil || probes.Register(route.Workload, route.Origin, pair, roots) != nil {
+			return nil, nil, bad
+		}
+	}
+	return probes, pools, nil
 }

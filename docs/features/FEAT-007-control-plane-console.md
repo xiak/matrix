@@ -266,6 +266,16 @@ supply detail views, survive a session change or mask a later expiration.
 
 ### Browser evidence for the shared controls
 
+The platform-only Go host served the embedded enterprise directory in
+Chromium at 1440 × 900. With 18 enterprises in an isolated IAM database,
+the first page contained ten records. The header measured 44 px and the
+sidebar 188 px. Search, detail, refresh, return and the create form all
+used the same shell. The test gateway returned unavailable responses for
+platform readiness and the audit summary to verify that unrelated panels
+could not block the directory. Those endpoints were outside this check.
+The [DevOps acceptance](devops/FEAT-015-delivery.md#单制品发行的验收边界)
+covers navigation in both installed-product layouts.
+
 At the initial baseline the inventory covered 186 TSX files with render
 sites. The public controls now include `NativeSelect` for native option
 collections and `Spinner` for localized busy states. The selected theme
@@ -566,7 +576,7 @@ warm-up. The table pools samples by nearest rank. Passes use each original
 20-sample gate, including failed runs. Rows without a budget are diagnostic.
 
 | Journey in ms (p50 / p95) | Baseline | Candidate | Passes out of 6 | Faster p50 |
-|---|---:|---:|---:|
+|---|---:|---:|---:|---:|
 | Expand from 10 to 50 | 8.9 / 11.6 | 2.6 / 3.5 | 6 → 6 | 6 / 6 |
 | Open page size selector | 7.1 / 10.2 | 6.9 / 8.5 | 6 → 6 | 4 / 6 |
 | Open selector to 50 rows | 37.2 / 45.2 | 34.0 / 44.0 | — | 6 / 6 |
@@ -1359,11 +1369,12 @@ missing/unexpected/changed diagnostics rather than rewritten asset payloads.
 
 The static transport and presentation query contracts are deliberately
 separate. The host admits only bounded, singleton presentation keys used by the
-console: entity workspaces (`id`, `tab`, `resource`, `method`), directory state
+console. These include workspace navigation (`view`, `action`, `item`, `service`,
+`section`), entity workspaces (`id`, `tab`, `resource`, `method`), directory state
 (`scope`, `state`, `association`, `q`, `kind`, `retention`, `check`, `category`,
-`read`, `topic`, `environment`) and the shared `region` selector. It does not
-duplicate route-specific enum or dependency semantics; React owns their
-normalization and visible filter feedback. Next's `_rsc` token is admitted only
+`read`, `topic`, `environment`) and the shared `region` selector. The static host checks
+the admitted overview, tenant, security, DevOps and SSO query combinations.
+React owns filter normalization and visible feedback. Next's `_rsc` token is admitted only
 on exported text segments. Invalid UTF-8, control characters, duplicate or
 empty values, unknown keys and authority selectors are rejected. Queries never
 select different static content or grant API authority; every API independently
@@ -1460,13 +1471,114 @@ the active task reachable. The login route and every authenticated route must
 remain keyboard usable, visibly focused, reduced-motion compatible, and
 readable at 360 CSS pixels without horizontal page scrolling.
 
-Table-backed directories use the public `Table.Footer` and `TablePagination`
-composition: the page summary stays on the left and page-size plus icon-only
-navigation controls stay on the right, including one-page directory results.
-Embedded relationship and evidence lists use the adaptive controls described below. A complete
-client snapshot may expose its true page count and page size. A server cursor
-uses the same visual control but does not invent a total or offer a page-size
-choice the backend cannot honor. Selection always applies to the visible page.
+The shell builds navigation from the current identity and the authorized
+product list. IAM keeps the permitted portal shortcuts in its context menu.
+A layout change must preserve each permission check and the route of every
+shortcut. Permission changes apply to the header and the empty-state action
+together.
+
+`ContentPage` owns the page heading and action area. Use `Card` with
+`variant="plain"` for a full-width section and retain an accessible table
+name even when the page title makes a second visible heading redundant.
+A populated enterprise directory keeps onboarding in the header. Names
+and IDs align with the first column heading in both the directory and
+the overview. The company mark appears on the detail page. The tenant
+limit dialog uses the shared panel radius and control sizes independently
+of the surrounding table. An empty directory presents onboarding once
+below the illustration. Filtering retains the query and hides pagination
+when the result count reaches zero.
+Opening a company or starting onboarding captures only the search text,
+page and page size in the current session. Returning reloads the directory
+and restores the available page and scroll position. A new session starts
+with an unfiltered list. Long IDs use the table's expandable identifier.
+Details, onboarding and tenant creation use the shared heading and return
+control. A tenant limit or a failed read cannot expose a creation form.
+
+The platform tenant directory distinguishes a successfully read empty
+collection from an empty cursor page and from a failed read. The first
+keeps one permitted action in the empty state. Cursor pages retain their
+navigation. Protected accounts and recovery instructions stay below the
+directory. An unresolved operation or recovery error takes priority above
+the current task. Expanding help must keep the main action in place.
+
+Enterprise and standalone tenant onboarding share `FormField.Group` and
+`Wizard.Footer`. Fields use two columns when space permits, with 16px
+between rows and 24px between columns. A group at or below 26rem wide
+(520px at the default scale) uses one column.
+The last unpaired field spans the row. The action bar keeps the focused
+input visible and leaving a dirty form requires confirmation. Installed
+products and platform status share a product table. A failed readiness
+check leaves readable product data accessible and can be retried.
+Tenant identity, product details and platform status use the summary
+layout of `Card.Facts`. A customer's enterprise link is the last fact. It
+requires a verified tenant read and cannot enable either lifecycle action.
+
+Enterprise and IAM workflows use `Wizard` to separate progress, fields
+and actions with spacing and two subtle rules. The full step list shows
+the current label once. At 40rem and below it gives way to a progress
+indicator and the current heading. The full-page action bar stays at the
+bottom of the available content area through short and scrolling steps.
+Embedded reviews and results keep their actions beside the content.
+Step changes focus the heading, and returning to edit a policy focuses its
+name. Fields that receive focus behind the action bar scroll just far
+enough to clear it. A completed IAM workflow replaces progress and
+editing hints with a single result and its next actions. An unresolved
+request retains its recovery path.
+
+`Statistic.Group` presents related overview metrics on one muted surface.
+Short separators divide the metrics. The layout wraps into two columns
+or one as the available width shrinks. A secondary link or retry sits
+outside the metric link and shares the space reserved for its hint.
+Retrying a failed metric reloads only its source. A single divider
+separates the main directory from recent activity or account shortcuts.
+Recent activity excludes the platform's own audit reads and describes
+only the window that was read.
+
+Direct entry to the audit directory consumes the authorized first page
+once, within the current credential and scope. Refresh, filter changes and
+cursor navigation each request a fresh page. Pending rows keep their
+current page number and cannot open a detail until the read finishes.
+An unavailable service offers retry. A denied read exposes no records.
+The filter form uses three, two or one column according to its width.
+On small screens the result aligns with the event name and the time and
+sequence use the full row below it.
+
+The frame and `@ui/xiak` own overlay appearance and interaction. A feature
+provides the trigger, content, and task state.
+
+- Use `SelectionMenu` for choices, `ActionMenu` for commands, and `Select` for
+  form choices. A custom anchored panel uses `popoverSurface` and `usePopover`.
+  These surfaces share an opaque theme background, border, radius, shadow and
+  reduced-motion behavior. An outside press or focus moving away dismisses
+  the panel without redirecting focus. Escape returns focus to the trigger.
+  `App.Base` hosts portalled controls in the shell's stacking context.
+  A menu inside a drawer or dialog stays inside its focus boundary.
+  On touch, a tap to dismiss a command menu cannot also activate a row below it.
+- Use `Drawer` when an inline panel becomes a blocking compact surface. It
+  preserves the form subtree, isolates sibling controls and covers the full
+  viewport including the header. The backdrop and Escape dismiss the drawer.
+  Use `Dialog` for a task that requires an explicit decision. A dialog above
+  a drawer takes over its mask and focus until dismissed. Backdrop clicks
+  leave the task intact and a pending mutation blocks dismissal.
+
+Table-backed directories use `Table.Footer` and `TablePagination`. The page
+summary stays on the left and page size and navigation stay together on the
+right, including when all results fit on one page. A complete client
+snapshot with no matches omits the local page counter. Cursor navigation
+and continuation actions remain reachable when the loaded subset has no
+matches. A server cursor never implies an unknown total or a page size the
+server cannot honor. Embedded relationship and evidence lists use the
+adaptive controls described below.
+
+IAM directories use the shared `TableToolbar`. Search and structured
+conditions are independent. Applied conditions and their clear action
+share a row below the filters, so selecting a value leaves the fields in
+place. Escape closes a nested select before collapsing filters and
+returning focus to the trigger. Resetting a search with no matches returns
+focus to the input. On compact screens, rows retain field labels and
+group related values under the identity. Selection applies to the visible
+page. User directories without batch support omit selection controls and
+explain the restriction beside the result count.
 
 ### Unified cloud UX system and preview
 
@@ -1489,6 +1601,22 @@ verification remains deferred until the other UX acceptance is reviewed;
 the separate one-click MOCK entry remains available meanwhile.
 
 #### Product service-enablement experience
+
+The managed service catalog uses one responsive table for product identity,
+engine version, availability, published shapes and actions. Each supported
+offering links to specifications and its own workspace. Both
+destinations use the product service reference. The catalog does not read
+activation status. Small screens retain labelled fields and both links in
+each record. The specifications table and instance directory share the
+page gutter. Quota records align purchased, in-use and available counts
+across rows. Their status and activation time remain with each entitlement.
+
+Product overview places the offering identity and actions above one
+`Statistic.Group`. Its four links keep the product scope and apply the
+available-quota or ready-instance filter where indicated. First-use
+details share the page surface with one muted band for the account.
+The gate keeps activation, quota, resource access and authorization
+recovery separate.
 
 First-use enablement is an Account-scoped service state, separate from quota
 entitlement, human IAM grants and resource-level service-role consent. The
@@ -2392,159 +2520,323 @@ Matrix Cloud header -> Service directory
 
 The visual contract is owned by semantic tokens and `@ui/xiak`; feature
 renderers compose these primitives without competing control dimensions.
-The default theme retains the preferred Figma 125% text and control size at
-100% browser zoom, with compact content spacing and information cards.
-`--xiak-ui-scale: 1.25` sets the root font to 125% of the user's
-browser font preference. With the standard 16px browser font, one rem is 20px.
-Fonts, controls, icons, panel widths, radii, spacing and scrollbars use rem;
-structural borders retain a crisp 1px hairline. No root CSS zoom or transform
-is involved. The following are the resulting CSS dimensions under that default:
+At 100% browser zoom and a 16px browser font preference, the shared
+`--xiak-ui-scale` makes one rem equal 20 CSS pixels. Navigation and content
+respond to available width, pointer type and language. The Chinese platform
+console at 1440 × 900 with a fine pointer is the reference for the following
+measurements. Text and controls follow the same root scale.
 
-| Component or region | Contract | UX purpose |
+| Region | Layout | Interaction |
 | --- | --- | --- |
-| Global header | `55px` high; `37.5px` controls/avatars, `20px` glyphs and `13.75px` chevrons; `17.5px` primary spacing and `12.5px` utility spacing | Persistent brand, search, scope, message-center bell and identity with proportional compact controls |
-| Header brand | `34 × 25.5px` standalone M with one rounded stroke in a `4:3` view box. The square home link measures `40px` (`55px` on touch). Browser and home-screen icons center the same M on a dark tile. | Match the visible height of the rail's `25px` glyphs and center the target on the same axis, with no vertical header divider; retain the localized name, tooltip, hover, pressed and keyboard-focus states |
-| Header typography | `13.75px / 20px` navigation and avatar text; `16.25px` page and product identity | Local Inter and system CJK fallback; header-specific semantic tokens keep popup and body controls at their own density |
-| Header count badge | `20px` height; `12.5px` numeric font and `15px` line height | Keep numbers independently centered; multiple digits expand horizontally |
-| Header search and scope | `600px` maximum inline search; `200px` region selector; both `37.5px` high | Inputs, glyphs and text share the header scale; compact search opens below the bar |
-| Login brand | Up to `600px` at the approved `1020:172` aspect ratio; compact header below `950px` | One visible brand placement per viewport |
-| Login composition | `1500px` maximum split layout; `50px` fields and submit (`55px` touch); `550px` maximum compact form | Focused sign-in with visible labels and a separate MOCK entry |
-| Favorite-service rail | `70px` wide; `40px` targets | Service shortcuts with independent overflow scrolling |
-| Service directory | Full viewport below the global header, with a `55px` toolbar, `40px` search/close controls and `50px` minimum two-line product entries | Search aligns with the result headings and each entry keeps its description and favorite action |
-| Product context navigation | `300px` content plus `1px` divider; `40px` single-line rows (`55px` touch) | Labels and actionable counts; descriptions remain hover and assistive-text hints |
-| Page context bar | `55px` minimum at the default desktop scale, `16.25px` title and `40px` compact action-menu target. The rail Home icon is centered in this row. Its centered `32px` divider segment shares the product-heading baseline without joining that heading's full-width border. | One persistent page/object title with parent navigation and actions. Product shortcuts scroll below the rail header. The two desktop header bands total `110px`. |
-| Primary controls | `30px` small, `40px` default, `50px` large; touch `45/55/55px` | Consistent density across buttons, inputs and menus |
-| Status badge | `25px` minimum height | Labels can wrap within narrow table cells |
-| Card field list | `35px` minimum row, `13.75px` labels and `15px` values | Labels share a column, values wrap and adjacent fields have a divider. Lists up to `270px` wide stack each label above its value. |
-| Resource table | `40px` header and `45px` minimum row on desktop, `45/55px` on touch. Standard cell padding is `5 × 15px`. | Comparison tables scroll within their labelled region. Adaptive directories fit their columns to the region and show labelled records at `700px` or narrower. Long version and session IDs expand in place with pointer, touch or keyboard. |
-| Form dialog | `750px` desktop width; `10px` compact viewport inset | Fixed title/footer with independently scrolling fields |
-| Context workspace | `450px` default; `400–575px` adjustable | Inspect or review while retaining the source page |
-| Content canvas | Fluid workspace; `20px` desktop gutter; compact `20px` block and `15px` inline inset | Align page titles and content while keeping the established control/font scale |
-| Panel geometry | `7.5px` panel/dialog radius; `6.25px` controls and `3.75px` small radius; `15px` panel inset and composition gap | One theme-owned geometry scale |
-| Overview metrics | `120px` minimum card height, `25px` values, `13.75px/20px` labels and hints, `10px` grid gap | Four cards above the overview's main/aside split; each metric grid independently changes to two columns at `900px` and one at `450px` |
-| Main/aside composition | `300px` supporting column and `15px` gap, stacked at `960px` of page content | Keep secondary product information alongside the recent-instance panel when space permits |
-| Empty states | `160px` standard or `120px` compact minimum height; theme-sized icons and `13.75px/20px` descriptions | Communicate absence without stretching a card to fill the canvas |
+| Header | One 44px bar with a Matrix mark and product identity | Product switcher, language, appearance, notifications and the account menu stay available during navigation. |
+| Navigation | One 188px sidebar, 38px navigation rows | Section headings group available destinations. The active item uses a full-width selection. The collapse control and compact drawer preserve navigation. |
+| Title and actions | A 21px heading with actions aligned to the right | Keep a single title and return path. Place the primary action and refresh next to the page context. |
+| Directory | A 24px desktop inset shared by the heading, filters, header row and table. Use 16px in compact mode. | A record title opens details. Keep the identifier separate. Filter the authorized set before pagination. |
+| Table | One header row, aligned status and time cells and a common footer | Page size and navigation stay in the footer. Changing size respects the server cursor boundary. Keep the empty, loading and denied states distinct. |
+| Content | A flat directory or a set of related panels with shared spacing | Preserve a narrow table's primary action and expose any hidden fields through its detail view. |
+| Inspector | A bounded, independently scrollable panel | Keyboard focus stays in a modal and returns to its opener on dismissal. |
 
-At an 882px DEV viewport in Chinese, the five account identity fields occupied
-183px and all six policy directory columns fit the 770px table region. The
-first policy row measured 79px with its version collapsed. Browser checks
-covered full identifier disclosure by keyboard and touch, Chinese and English
-directory layouts, and nested policy statements down to a 360px viewport.
+The product-specific launcher rail is reserved for views with independent
+shortcuts. It must not duplicate the contextual sidebar. The organization
+editor can reserve space for its canvas. A long English label can occupy
+more width than its Chinese counterpart. Coarse pointers receive larger
+hit targets. Users who request reduced motion can switch views without
+waiting for animated transitions.
 
-The theme is owned by `src/styles/tokens.css` through the existing semantic
-`--xiak-*` contract. Dark canvas, panel, header and navigation use `#2c2c2c`.
-Unfilled hover, selected compact tabs and input surfaces use `#383838`.
-Dividers use `#444444`, as do filled controls and selected compact tabs on hover.
-Pressed controls use `#4d4d4d`.
-Navigation selection uses `#394360` with `#4a5878` hover. Focus uses `#0c8ce9`;
-filled actions use `#0a6dc2` with white text and dark-surface links use `#a8d7fa`.
-Light mode uses the same neutral and blue vocabulary; mixed mode keeps the
-workspace light and global shell dark. Portalled controls inherit their owning
-surface, including while a theme changes. Status colors retain their semantics.
+The shared `--xiak-*` tokens in `src/styles/tokens.css` own color, type,
+focus, spacing, control size and motion. The dark canvas uses `#1e1f23`,
+the navigation surface `#26272b` and the selected row `#34353b`. Mixed mode
+applies dark surfaces to navigation and light surfaces to content. Portalled
+controls inherit the theme of the surface that opened them. Semantic tokens
+distinguish normal, hover, pressed, disabled and focused controls. Links
+change color on hover. Forced colors retain an outline for keyboard focus.
 
-Local variable Inter supplies Latin text at `400/450/500/550/650` weights, with
-system CJK fallback. Body and page/product title text is `16.25px`, controls and metadata
-`13.75px`, and large-action labels `15px`. Shared Input, Select, Button, compact tabs,
-field labels and Radio/Checkbox use `13.75px/20px` at weight 450. Field labels
-and hints have a `5px` gap. Compact tabs and menu options use `30px` rows.
-Compact tabs have `5px` gaps, `10px` inline padding and `6.25px` corners.
-Their selected label uses weight 550. The IAM policy and permission-capability
-directories share a full-width tab row above the catalog. Its `15px` labels
-align with the panel text and keep the same weight when switching. The selected
-label and its persistent underline use the accent text color. Each tab has a
-`40px` desktop target and a `55px` touch target, with a separate keyboard focus
-outline. Disabled controls retain their appearance on hover.
-Focus is a theme-scaled `0.125rem` outline; transitions retain `90ms` duration
-and respect reduced motion. Card headers and footers use `10px` block and
-`15px` inline inset, with control-sized supporting text. Card bodies use `15px`
-inset. Metric hints and empty-state descriptions wrap rather than truncate;
-longer English copy may grow a metric row above its minimum height. Loading
-metric grids follow the same density and independent container breakpoints.
+The [Semi web interface](https://semi.design/zh-CN/start/introduction) informs
+the visual hierarchy. Local Inter supplies Latin text. System Chinese fonts
+include PingFang SC, Hiragino Sans GB and Microsoft YaHei. The Matrix mark,
+browser icons and font are local static-export assets. The font's SIL license
+ships under `public/licenses`. The server serves WOFF2 as `font/woff2`
+independently of the host MIME registry.
 
-The control-radius token also owns the header home target, account trigger,
-both account avatars, search fields/results, region choices, product-directory
-links/favorite buttons and product icon tiles. The header avatar fills its
-37.5px trigger exactly, inherits its 6.25px radius, and paints one border;
-its panel counterpart uses the same radius at the standard control size
-(40px on desktop, 55px on touch). Hover/expanded and pressed
-avatar surfaces use header interaction tokens, with the shared focus outline
-and reduced-motion behavior. Tiny keycaps/code fragments keep the small-radius
-token, cards/dialogs keep the panel token, and circular step markers use the
-pill token rather than an independent radius value.
+Both the platform-only and combined exports must match their respective Go
+hosts byte for byte. A directory visit must use its admitted route and
+current session, including on a direct load or refresh. The delivery
+workbench and software release directory use the same shell. The
+[DevOps delivery acceptance](devops/FEAT-015-delivery.md) owns the
+release, evidence and deployment checks.
 
-Product and IAM navigation use `40px` single-line rows, `13.75px/20px` strong
-text at weight 400, and no inter-row gap. The `20px` glyph sits in a `30px` slot
-followed by a `10px` label gap. The full-width target has `15px` inline inset;
-its selection is inset `2.5px` vertically and `10px` horizontally, producing
-`280 × 35px` paint. Long labels truncate; descriptions remain in link titles
-and accessible descriptions. The product title uses `16.25px/27.5px`, weight
-500, beside the same `30px` icon slot as navigation rows. The footer uses `13.75px/20px` text.
-The rail retains filled selection without a separate edge marker.
+Page headings and scrolling content use the same inline spacing and
+reserve the same space for a scrollbar. The organization workspace keeps
+its own scrolling regions. In Chromium the 72 preview routes at 1440,
+1024, 390 and 320px in light Chinese and dark English with touch passed
+576 layout checks. Both edges aligned within one CSS pixel. Header controls
+remained visible and the document and main region had no horizontal
+overflow. A separate pass with reduced motion covered each route in
+Chinese at 1440px in light mode, 1280px in mixed mode and 390px in dark
+touch mode. Each had a single primary heading and aligned edges. The
+preview made no API calls.
 
-Radio and Checkbox use `15px` glyphs, `5px` radio dots, `10px` checkmarks,
-`2.5px` checkbox corners, `7.5px` label gaps and `30px` desktop label targets.
-Options have `15px` horizontal separation. Multiline labels align their glyph
-with the first text line. Touch controls use `15px/22.5px` text, `17.5px` choice
-glyphs, `55px` label/tab targets and a `70px` header. Scrollbars use a `10px`
-transparent track, inset rounded thumb, hover/pressed states and no endpoint
-arrows; standards-based thin scrollbars remain the fallback.
+The live enterprise empty state, first opening step and isolated tenant
+policy list retained that alignment at 13 widths. Inline spacing measured
+24px on desktop and 16px on small screens. The live platform portal and
+isolated enterprise portal covered navigation, permission-specific links,
+light and dark themes and English labels. Desktop collapse, keyboard
+restoration and crossing the 1150px drawer boundary retained the
+authorized destinations. The enterprise directory used the live empty
+state and browser-only responses of five and 53 enterprises. The checks
+covered no-match recovery, long IDs, a second-page
+return using both the header and browser history, a full tenant allocation,
+denied reads and the leave confirmation in both creation workflows. Chromium
+opened enterprise links directly in both embedded hosts, reloaded the
+organization workspace and confirmed that the isolated enterprise identity
+could not open the platform directory. The four onboarding steps reached
+review at 320px, 360px and 1440px in touch mode, with 55px controls
+and one row of actions. At 1440 × 900 and 390 × 844px, each theme
+preserved the same action bar position across all four steps. The tenant
+limit dialog and success page used the shared button sizes. Browser-only responses
+covered the directory, details, creation receipt and return to the new
+company. No enterprise command reached the live service. On the local
+development server, required-field validation focused the first invalid
+input and preserved the action position at six viewport sizes.
 
-Container breakpoints use root-relative units so the shell drawer starts at
-`1150px`, the rail disappears at `775px`, and compact global search starts at
-`900px`. Media-query em thresholds include the fixed 1.25 theme factor because
-media font units use the browser's initial font size. Viewport-sized surfaces
-still use viewport units and bounded scrolling. Search focus restoration and
-workspace focus trapping inspect the rendered CSS mode; workspace pointer
-resizing measures in rem. Radix's numeric popup offsets and edge padding use
-the corresponding enlarged pixel values.
+The user, group, role and policy wizards retained their action bar at the
+top and bottom of the scroll range across 12 viewport sizes in Chinese
+and English, including a 568 × 320px landscape viewport. Opening each of
+the three tenant disclosures at 1440px, 390px and 320px moved the
+primary action by 0px.
+A 101-tenant browser fixture covered cursor navigation and returning from
+the last tenant with one read per window. The direct entry test includes
+React's development mount replay. Readiness failure and retry were tested
+with a readable inventory. The shared component tests exercise the read-only
+state and the transition between empty and populated results.
 
-The horizontal signature, header lockup, standalone M, browser icons and Inter
-font are local static-export assets; the font's SIL license ships under
-`public/licenses`. The server returns WOFF2 as `font/woff2` independently of
-host MIME registration. No external font or image service is required.
+Chromium exercised a simulated tenant read failure and recovery on the
+live platform home at 320, 360, 390, 811, 1030, 1151 and 1440px. The
+metric group height changed by 0px at each width with touch and a fine
+pointer. Only the tenant count was read again. Direct platform activity
+entry used one ten-record query. Invalid actor input issued no request.
+Filter application, cursor navigation and returning from a record restored
+the expected page, focus and scroll position. The English overview,
+activity table and query controls fit 320 to 1440px in light and dark
+themes. Tests cover the platform and tenant query scopes, refresh after
+initial admission, rejected access and pending pagination.
 
-Theme acceptance evidence: the focused shell, content-frame, header-control
-and activation suite passes six files / 183 cases. Production TypeScript, owning-file lint,
-architecture and 312 semantic contrast
-pairs, nine Node export-boundary cases, and UI Go test/vet pass. Preview unset
-and zero export the same 369 files byte-for-byte,
-including 69 HTML pages and 66 normalized segment files, matching the Go embed.
-Authenticated Chrome checks at 100% browser scale resolve the root to 20px,
-header to 55px, rail to 70px, product content to 300px, rows to 40px and navigation icons
-to 20px. Controls resolve to `13.75px/20px`; inputs are 40px, tabs/options 30px,
-and radio glyphs/dots 15/5px. The sidebar stays inline at 1151px and becomes a
-drawer at 1150px. Its opaque panel slides from the rail edge using the same
-160ms transition as the backdrop fade. Browser frame samples at 360–1150px
-showed a stationary content area throughout opening, dismissal and an
-interrupted close. Reduced-motion mode switches immediately. Crossing back
-to the inline layout clears the open drawer state.
-At 360px, access-analysis tabs use two columns with 5px gaps,
-the document remains 360px wide, and keyboard focus reaches the last IAM item
-within the drawer's independent 10px-scrollbar region. Isolated MOCK checks
-cover the 1440px shell, a 450px right workspace and keyboard resizing to
-400/575px, with bounded select popups. At 360px the workspace fills the
-viewport, wraps keyboard focus, and compact search restores its trigger focus.
-Light, mixed and dark themes and Chinese/English appearance controls fit the
-360px viewport without horizontal overflow. The header brand resolves to a
-40px home link and 34px symbol, centered at x=34.5px above the 70px rail,
-accounting for its 1px divider;
-there is no separator between it and the product launcher. The 37.5px header
-avatar and its trigger share the same rectangle and 6.25px corners; at 360px
-the account popup stays within the viewport and Escape returns focus to its
-trigger. For the local admin account whose tenant name equals its ID, the
-three-action popup measured 400 × 376px in Chinese and English on desktop.
-At a 360px viewport the English popup measured 340 × 426px with a fine
-pointer. On touch its 55px action and radio targets stayed reachable by
-scrolling within the popup. Authenticated
-Chrome at 1743px and 1440px resolves the overview to four 120px metric cards,
-a 160px empty state and a 300px supporting card. At 1280px the metric grid
-uses two columns, and at 360px one column, without page overflow. English
-metrics grow to 137px at 1440px without clipped copy; light, mixed and dark
-surfaces retain their palette. Product catalog and IAM cards have no
-horizontal overflow at desktop widths, and IAM remains bounded at 360px.
-Keyboard activation returns to the console overview; both existing
-overview-identity transition cases pass. These visual checks do not replace
-the existing real-IAM security or release gates.
+Chromium exercised the user, group and policy directories against an
+isolated IAM deployment. Both embedded hosts fit the table and search
+hint at nine viewport widths from 320 to 2560px, using Chinese with a
+fine pointer and English with touch. A direct role request with the same
+enterprise administrator returned to the enterprise workspace. The role
+directory itself was exercised in preview. At 833px, applying a condition
+did not move either user filter or any of the three policy filters. Checks covered
+the nested Escape sequence, keyboard focus after clearing conditions,
+page navigation on narrow screens and the absence of unsupported bulk
+selectors. An 80-user browser fixture used one directory read for the
+initial ten rows, a change to fifty rows, the last thirty rows, the
+return trip and four searches. Tests also cover loading more groups with
+no local match and restoring the policy selection after a query reset.
+
+Chromium exercised enterprise onboarding through review and back on the
+embedded control-plane host at six widths from 320 to 1440px. Neither
+password appeared in review. With isolated IAM, both hosts exercised
+user and group drafts, validation, review and discard. At ten widths
+from 320 to 1920px, the required user inputs kept their positions on
+validation in light Chinese and dark English layouts. No enterprise,
+user or group was submitted. Role creation and policy authoring were
+checked in preview only. Returning to edit retained the selected action
+and resource. At 320px the focused resource input cleared the action bar
+by 15px for both direct entry and Tab navigation. The 72 preview routes
+retained their page headings and fit the viewport at 1440px and 390px
+in light mode, and 1151px and 320px in dark mode.
+
+In isolated preview, Chromium followed the specification and workspace
+links for all seven products, enabled each using preview consent and
+opened its quotas and instances. It exercised denied enablement, failure
+and retry for PostgreSQL, including Back from the available-quota view.
+An English touch run checked the catalog and activated overview at
+16 widths from 320 to 1920px. At 320px, Chinese and English instance
+records allowed the region and status the full row width. These preview
+checks issued no API requests and do not establish live product access.
+For the live negative case, a platform administrator and an isolated
+enterprise administrator without product admission each followed five
+direct links on the combined host. The console showed restricted access
+without rendering product tables, enablement or installation actions.
+
+Chromium checked 15 preview destinations across ten widths from 320 to
+1920px in light Chinese and dark English. Both passes kept the page within
+the viewport and the service trends visible with aligned metric columns.
+The preview issued no API requests. The interaction pass followed the firing
+and degraded links, removed the filters and returned to monitoring. It also
+cleared a keyword within the healthy resource filter, opened an environment's
+run history, reset a trace search and returned focus to the unread selector
+after reading a message. These scenarios use the isolated preview snapshot.
+
+The combined embedded host blocked each of eight direct destinations for
+both the platform administrator and an isolated enterprise administrator
+without product admission. No preview records appeared. The platform
+inventory returned HTTP 200 and the regional capability endpoint returned
+HTTP 404, so the populated region layout has preview coverage only. The
+control-plane host retained dashboard, audit, enterprise directory and
+organization access. The combined host retained IAM directory interactions.
+
+The application detail view uses the shared content layout. A single rule
+and 24px gutters separate deployment and tag work from the resource facts.
+When space is limited the facts follow the main column. Embedded wizards
+retain the change target, current value, proposed value and concurrency
+information through review. Retrying a failed read brings the resource title
+back into view. Chromium exercised 90 layout cases in each of light Chinese
+and dark English across widths from 320 to 1920px. The isolated preview
+issued no API calls. It exercised denied and unavailable reads, a simulated
+version conflict, uncertain delivery and retry, and a tag update. At 320px
+the focused title cleared the content header by 8px in both languages.
+
+On the combined host, direct application, detail and installation links
+remained restricted for the platform and isolated enterprise administrators
+without product admission. A separate browser run used local product and
+managed-service responses with the isolated identity. It traversed 129
+applications in windows of 50, 50 and 29, read the second window again,
+opened its last row and recovered from 403 and 503 without retaining
+metadata. The application center displayed dependency preflight blockers
+and required a new review after refreshing the same design. Tests also
+invalidate approval on edit and reset rollback confirmation on reload.
+These fixtures establish UI behavior only. No product command was sent to
+the installation.
+
+The personal security page groups login credentials, the notification
+address and the authenticator without nested panel outlines. Settings use
+8px between related values, 16px within a section and 24px across sections.
+On narrow screens the address precedes the authenticator. An active
+authenticator operation retains its workflow even during a state refresh.
+Self-service password errors replace the field hint and return focus to
+the invalid input. Session confirmations focus Cancel, and cancellation
+returns to the row action or the overflow menu trigger.
+
+Chromium exercised both embedded hosts with a platform administrator and
+an isolated enterprise administrator. It checked password draft retention
+and discard, disclosure expansion and session reload at widths from 320
+to 1440px. Invalid length and mismatched confirmation moved the password
+submit button by 0px relative to the form at 320, 390 and 1440px. The
+browser blocked business writes during these checks. Isolated Chinese
+light and English dark previews exercised single and bulk session
+confirmation, kept the current session, filtered key owners and opened
+security editors. Those previews sent no API requests.
+
+The shared status badge wraps long labels within its parent. At 320px this
+keeps service authorization, role SSO, user SSO and access analysis from
+clipping English labels. Across 72 preview destinations, Chromium verified
+the requested path and console content before checking page width, hidden
+card overflow and badge fit at 1440, 390 and 320px in light Chinese and
+dark English. All 432 layout cases passed without API requests. On the
+local installation, both test identities retained access to personal
+security and their sessions. Direct links to account security, account
+aliases and key administration remained restricted for both identities.
+The platform administrator opened the enterprise form from the empty
+directory and navigated back without provisioning an enterprise.
+
+Access analysis and security reports use borderless sections, aligned
+coverage rows and a responsive summary. Preview directories keep their
+search, filter, page and page size on return from detail. Focus returns
+to the originating row or to search if a review removed the finding
+from the active filter. Switching accounts or sessions resets this state.
+The current scan status stays visible when sample guidance is collapsed.
+
+At widths from 320 to 1440px, Chromium exercised report retention filters,
+expired evidence, review, pagination and return focus with local preview
+data. With isolated clients, the live renderers accepted known identifiers
+by keyboard and moved focus from the user total to the user evidence tab.
+Direct links to both pages on the embedded hosts remained restricted for
+the platform administrator and the isolated enterprise administrator.
+Neither saw preview data. These checks do not establish live report
+issuance or write access.
+
+User and role SSO share the sign-in steps and prerequisites layout.
+The two paths retain separate trust, mapping and authorization text.
+The current path is marked in the comparison. The shared
+`Card.Comparison` aligns facts across options in wide containers and
+stacks each option with its own field names in narrow ones. Cross-account
+collaboration uses the same layout for role assumption and direct resource
+sharing. Its organization tab stays separate from account provisioning.
+
+Chromium exercised user SSO, role SSO, cross-account collaboration and
+organization governance at ten widths from 320 to 1440px in light Chinese
+and dark English. It checked field and step alignment, tab selection by
+pointer and keyboard, and a single row of tabs at 320px. All 80 preview
+layouts rendered without API calls. Direct links to the three preview
+routes on the embedded hosts remained inaccessible to the platform
+administrator and the isolated enterprise administrator. No provider,
+trust, invitation, guardrail or session issuance is implemented here.
+
+The member role directory, review and active session share the same
+identity summary and role rows in preview and live mode. Cancelling review
+returns focus to the original role when it is still eligible. Exit
+confirmation focuses Cancel and accepts Escape before submission. The
+service authorization directory retains the current account cursor or
+template search and page when returning from detail. A client replacement
+discards the old detail and its directory state. The template, account,
+binding and runtime stages show separate statuses. Only the isolated
+diagnosis preview offers scenario selection. Changing the scenario clears
+its previous result while keeping the new request evidence visible.
+
+Chromium covered 28 preview states at ten widths from 320 to 1440px in
+Chinese light and English dark modes. These included role conflicts,
+uncertain results, session revocation review and six diagnosis scenarios.
+The preview made no API calls. In isolated client tests the live service
+directory restored focus on page two and reused the template snapshot.
+Replacing the client removed the selected detail and search text.
+With the embedded hosts connected to the live platform and an isolated
+enterprise, the enterprise administrator reached the role directory.
+The platform administrator could not open that directory. Neither account
+could open service authorization or diagnosis, or see preview data there.
+These checks cover UI behavior only and do not issue credentials or
+establish live service consent or diagnosis.
+
+Policy configuration review groups the subject and resource fields above
+a single request summary. Scenario help stays with the preset on narrow
+screens. Selecting a role session disables user presets in place. Returning
+to the fields preserves the worksheet until an input changes. Product
+permission details share a summary and action list with the tenant catalog.
+The internal publishing walkthrough remains limited to preview.
+
+The policy editor uses the same JSON feedback for new policies and new
+versions. Invalid input keeps focus in the editor and a correction clears
+the error. The visual editor restores the statement selector after a change
+in the statement count and focuses the safe choice on removal. The shared
+wizard also reveals focused buttons, links and disclosures above its
+sticky footer.
+
+Chromium checked 28 states at ten widths from 320 to 1440px in light
+Chinese and dark English, including six sample worksheets, the product
+walkthrough and policy review. The 560 preview layouts made no API calls.
+On the embedded hosts the platform and isolated enterprise administrators
+could not open any of the three preview pages. The isolated administrator
+could open product details through the tenant policy catalog, inspect the
+digest and return to the selected product. The publishing walkthrough was
+absent. These checks do not evaluate policy decisions or publish versions.
+
+These layout checks leave the IAM security and release gates independent.
+
+The installed DevOps workspace uses one shared page heading with the
+version and refresh action. Project, pipeline and environment summaries
+use the same facts layout. The setup steps distinguish selected choices
+from the command that submits them. Closing a draft restores focus to
+its entry point. Rollback review focuses cancellation first and restores
+the trigger on cancellation. The native project and repository fields,
+disabled fieldsets, consent checks and permission gates remain in force.
+
+Chromium exercised 15 installed component states with isolated responses
+at ten widths from 320 to 1440px in light Chinese and dark English with
+touch. These 300 layouts included denied access, closed sales, partial
+discovery, pool and repository choices, pipeline logs and rollback review.
+The live platform administrator and isolated enterprise administrator
+could not open an unavailable delivery workspace on the embedded hosts.
+These checks grant no service permissions and run no delivery or rollback.
+
+The shared full-page empty state provides a localized 404 page and an
+explicit retry for an ordinary render failure. Both hosts returned HTTP
+404 for an unknown console URL. Keyboard navigation reached the console
+link in Chinese and English at six viewport sizes down to 320 × 215px.
+The render error keeps the previous operation warning visible in the
+scrollable content and the retry action reachable on short screens.
+The isolated retry ran once on Enter without a reload or business request.
 
 Four page compositions are admitted: a cloud overview with readiness and
 attention-first metrics; a collection page with local search, filters, table,
@@ -2554,6 +2846,15 @@ panel. New products must adopt one of these compositions before adding a new
 template. A new public component requires demonstrated reuse or an existing
 accessible interaction contract that warrants one owner; feature-specific charts, pipeline rows, and alert
 summaries remain product composites meanwhile.
+
+ContentLayout owns the introductory heading and actions, and separates
+the main column from the supporting column with a single rule. The rule
+moves above the supporting content when the columns stack. In the
+monitoring view, each service keeps its trend, availability, P95 latency,
+error rate and status at every supported width. The full alert list
+identifies acknowledged items separately from the firing count. Operation
+and log details use the same wrapping facts layout. The region list keeps
+the installer boundary visible once below the rows.
 
 The compact information-flow revision uses one page context bar for lists,
 details and creation workflows. ContentPage owns one persistent title element,
@@ -2566,8 +2867,8 @@ their feature providers through an action-only portal. Input does not subscribe
 the shell or title frame to draft changes, while return actions use the current
 draft guard. Pending navigation masks outgoing actions; cancellation restores
 the original context. ContentPage owns the header-to-content gutter for every
-composition: compact canvases retain a `20px` block inset and `15px` inline
-inset. Console navigation disables framework document-scroll adjustment because
+composition. Compact canvases use a `16px` inset on all sides.
+Console navigation disables framework document-scroll adjustment because
 the stable ContentPage viewport owns route scroll position; navigation must not
 consume that inset or make content touch the context header. Same-path
 collections, details and workflows contribute distinct scroll keys, replacing
@@ -2816,8 +3117,8 @@ hash assets and genuine unknown-asset 404; superseded bundles are not retained
 as an in-tree compatibility implementation. Signed-install upgrade/browser
 acceptance remains with its owning integration gate.
 
-Header open/close state is subscribed only by Header and its backdrop/inert
-boundaries, not by the service-page renderer. IAM navigation subscribes to
+Header and the full-screen catalog's inert boundary subscribe to open/close
+state independently of the service-page renderer. IAM navigation subscribes to
 stable capabilities independently of form pending/error state. Message details and their destination
 links mount only when expanded. Optimizations must preserve region and locale
 updates, permission changes, focus restoration and modal isolation. Measure
@@ -3058,6 +3359,33 @@ their bounded format through associated help, and quota quantity accepts only
 integers from one through eight. Shared Alert, FormField, Input, Select and
 Button retain the same theme and locale behavior throughout those workflows.
 
+New passwords use a shared `NewPasswordField` backed by the public
+`PasswordInput`. Enterprise and tenant provisioning, IAM user creation,
+user reset, root recovery, self-service change, forced change and challenge
+change read the applicable public constraints from IAM. The read is scoped
+to the current session or challenge and the target account or user where
+required. A change of scope invalidates the pending read. Typing evaluates
+Unicode code points, byte length, printable characters and enabled character
+categories locally. Enterprise provisioning also checks the two initial
+passwords differ. No typed password is sent to the requirements endpoint.
+If requirements cannot be read, the field shows the product bounds and a
+notice that full checks run on submit. IAM retains the final decision,
+including password history and prohibited values.
+
+The focus-triggered rule list shares the local dialog or drawer boundary,
+reserves the sticky action bar during placement and leaves the form geometry
+unchanged. Escape dismisses it without moving focus. Blur restores the field
+hint or its first unmet requirement. Ordinary sign-in, current-password and
+confirmation inputs do not display new-password rules.
+
+Authenticated Chromium checks against an isolated IAM copy covered enterprise
+provisioning, user creation, user reset, root recovery and self-service rule
+reads. Both provisioning fields shared one request. For widths 320, 360, 390,
+568, 768, 1024, 1280 and 1440 CSS pixels, opening the list kept the action bar
+in place, left the focused field and footer unobstructed and did not cause
+horizontal page overflow. The existing installation without the new
+provisioning endpoint exercised the fallback without a business write.
+
 The login renderer composes the shared Brand and appearance controls with
 account-login and mandatory-password-change forms. Public PasswordInput owns
 reveal/conceal and Caps Lock feedback, FormField owns label/help association,
@@ -3083,9 +3411,10 @@ The interaction contract includes:
   icons, gaps and inset, with semantic tokens for geometry and state colors. Both chevrons turn on
   expansion. The brand/navigation and utility groups stretch across the same
   Header content height and center their controls; brand dimensions do not
-  define a different group height. Parent components retain their panel state,
-  selection, dismissal
-  policy and focus restoration; responsive variants do not duplicate triggers;
+  define a different group height. Compact products, account, notifications,
+  region and search results leave the workspace undimmed and interactive.
+  One press switches to an adjacent trigger. Responsive layouts reuse the
+  same triggers and preserve selection.
 - search uses an accessible combobox and active-descendant listbox with result
   counts, an explicit empty state, arrow-key selection, and direct navigation
   to the owning page. Clicking an already-focused input reopens the results
@@ -3094,8 +3423,7 @@ The interaction contract includes:
   returns to the visible search trigger;
 - the full-screen service directory paints its opaque surface and available
   content together, without a separate dimming backdrop or whole-panel
-  opacity/translation entrance. Compact Header popovers retain their motion
-  and backdrop dismissal. The directory focuses keyword search on open. Its Header
+  opacity/translation entrance. The directory focuses keyword search on open. Its Header
   trigger toggles it open/closed, and its top-right X also dismisses it;
   either dismissal restores trigger focus. Selecting a service navigates to
   that workspace. Blank-space clicks, blur, Escape, and global
@@ -4411,13 +4739,13 @@ browser warning/error log remained empty. The viewport was reset after the audit
 | IAM capability catalog display paging | The shared LIVE/MOCK product directory displays only the current 10-row local page from the complete bounded snapshot, while product search resets to page 1 and detail return retains its prior page/focus. The Action pager remains independent and the footer explicitly avoids claiming backend paging. Its toolbar now keeps one persistent search and discloses exact authority-scope, admitted-subject and USER-credential filters only on request; active conditions remain visible as removable chips. One domain projection owns the sealed legacy credential ceiling for catalog search/filtering, declaration rows and AccessKey carrier inspection, so an omitted method set remains login-session-only and a non-USER Action has no USER credential. Filtering resets only the Action page and changes neither the declaration nor digest. Source and synchronized embed are pushed at `e79cb85d1`; the complete 57-file/931-case frontend suite and three normalization cases, type/lint/architecture/228-pair style gates, 42-route export, 233-file embedded equivalence and repository Go test/vet passed. Desktop and `390 × 844` DEV checks selected the AccessKey carrier, returned only the five exact USER-admitted declarations, kept document/body at the 390px viewport, and showed no Dialog, overflow or browser warning/error. Follow-up source/embed `4d7ea249c` gives the platform workspace the same continuous card hierarchy as the User directory: section identity and boundary, the shared toolbar, rows and the shared footer no longer sit in separately indented blocks. The product collection now discloses calling-service and authority-scope conditions from that toolbar; a four-profile behavior case proves `PAAS` plus platform-installation scope returns only `paas`, while clearing restores all four declarations and focus to the stable trigger. Shared-toolbar follow-up `66e86549e` establishes a full-width progressive filter workspace for every consumer: search, disclosure and result count remain on the stable first row; the disclosed workspace owns labelled controls, the clear action and individually removable applied conditions. Density correction `d34aa3ebd` keeps that structure but returns each condition to the standard input height and a bounded `220–260px` width, wrapping on wider layouts and becoming full-width only in the small-container layout. The complete 80-file/2,107-case frontend suite, eight export tests, type/lint/architecture/234-pair style gates, 59-page export with 57 normalized segment files, 322-file embed equality and PaaS Go test/vet passed. Built-in-browser checks covered both the User directory and permission catalog, exercised filtering and clearing, and emitted no warning/error. This remains DEV MOCK evidence, not real-IAM browser acceptance; exact IAM contract and UX acceptance are owned by [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM Action declaration review | The capability directory, selected policy-editor declarations and MOCK product-onboarding review share a read-only list of Actions. Each summary identifies the Action and its resource and scope. Wider containers also show admitted subjects and a condition count. Opening an Action lists targets, admitted subjects, user credentials and any declared result resource or bounded batch checks as labelled properties. A legacy value is marked beside the field that inherited it. Trusted conditions align each exact key with its declared source and value type. Actions without conditions show a single empty value. Narrow layouts put rules before conditions. The editor opens a single explicitly requested declaration directly. Onboarding mounts only the current local page. Its validation stage presents one diagnostics snapshot containing the immutable `product@revision` plus digest, unique condition fact sources, the calling service's PEP responsibility and an explicit “runtime evidence not verified” state. It does not invent an online validation result, PEP attestation, publish command or permit. Source/embed `ef480a5e4` makes the same-route workflow own its scroll transition: opening it from a scrolled product detail explicitly reveals the workflow title, every stage reveals its focused heading below the sticky page header, and leaving restores the original focused trigger in view instead of inheriting the previous content `scrollTop`. A `360 × 800` DEV check kept viewport/document/body at 360px, rendered no Dialog and emitted no browser warning/error; the unreleased publish control remained disabled and no repository write occurred. A 1,202-Action behavior case still proves only the current page mounts. The focused 198-case workspace suite, full 58-file/1,010-case frontend suite, three export-normalization tests, type/lint/architecture/228-pair theme gates, 45-page export with 43 normalized route files and 249-file embed equality, plus repository Go test/vet passed. This is isolated MOCK evidence, not trusted registry publishing or LIVE IAM/PEP browser acceptance; contract interpretation remains in [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM service authorization | LIVE service authorization is tenant-first in IAM and resource-first in the owning product. The role workspace reads the current Account's `ServiceLinkedRoleAccess` relations and keeps platform templates on a separate lazy tab. A selected managed-service installation keeps its stable product facts mounted while a local card reads the released `managedservice.installation-reader@v1` template, the matching current-Account relation and the exact `SERVICE_INSTALLATION` binding from cumulative fixed IAM source `a464299b6656becc73054cd53b4a31b44104540b`; Verification `36779942782` completed with all 14 tasks successful. The browser uses only the three customer read routes with the current `LOGIN_SESSION`, sends no Account selector, and requires the full `{id,version,contentDigest}`, purpose and workload identity to match. Template release, Account relation, exact resource binding and a future issued service session remain independent facts, so an Account may be shown as authorized while the current instance remains unbound. Account is only a response assertion, opaque cursors stay within one Account/Role, malformed or duplicate facts fail closed, and only the remote card loads or fails locally with no Dialog or MOCK fallback. `SERVICE_LINKED` Roles never enter ordinary role-edit, trust, attachment or boundary UI. The isolated product-resource preview completes the same three-step authorization review with a visibly labelled browser-memory-only success state that resets on refresh and never calls IAM, writes a role/binding or issues credentials. A bound instance also owns an inline exact-unbind review: it fixes the Account, resource and binding, states that only the current resource binding is removed, preserves the Account relation, and refuses to promise immediate invalidation of existing short-lived sessions. It displays the number of other bindings known to the current browser-only MOCK as operation-impact context without presenting it as an authoritative backend total. A multi-resource behavior case binds two exact resources under one Account, unbinds one, and proves the Account relation and the other binding remain active. Cancellation and completion restore focus to a surviving action and no Dialog is used. An unmounted strict product client now adapts fixed IAM source `92ea765b`: bind sends only the exact template reference, unbind sends only resource version on the exact installation/binding path, both retain a caller-owned idempotency key for unknown-result replay, and successful-looking receipts fail closed unless their complete fields, route identities, template digest, lifecycle version and UTC-microsecond times agree. The methods deliberately remain outside the mounted provider and LIVE UI because independent Verification `36701340805` has not passed. Account-relation revoke/delete and service-session actions remain absent from the service-authorization LIVE surface, and `/v1/internal/*` is never called. The existing browser-memory bind and exact-unbind reviews include an explicit result-recovery rehearsal without mounting LIVE writes. A network loss or `500`/`503`/`504` freezes the same path, body and request ID and offers only equal replay or return without claiming success. `SERVICE_ROLE_CONFLICT` and `404` return to an authoritative reread before any new user intent, while `IDEMPOTENCY_CONFLICT` stops as a client-state mismatch instead of retrying. `401` preserves the original command across future reauthentication, `403` stops, and `400`/`415` require a corrected contract plus a fresh review. The receipt still does not grant later business permission. The observation surface now also explains one service request as four independent outcomes: trusted-service authentication, `sourceType=SERVICE_ACCOUNT` short-lived-session issuance, product-PEP re-authorization and product-owned business execution. Every stage remains explicitly not verified/issued/evaluated/executed; the runtime chain exposes no credential, internal endpoint or permit. A separate isolated sample may show a non-secret session ID, lifecycle and revoke capability with a disabled review, but it cannot turn configuration state into a request permit. Desktop renders a compact 2 × 2 trace while `390 × 844` uses one column with viewport/document/body all 390px, no Dialog and no warning/error. A shared ownership region appears before either the account-relation or platform-template tab in both the isolated MOCK and strict read directory. It presents product-team definition and PEP enforcement, IAM validation/trusted publication, and tenant directory consumption/product-resource consent as a non-actionable three-stage boundary; it exposes no upload, publish, consent or revocation control and does not turn a tenant into a product registrar. Because the responsibility model is stable page context, it remains visible while either remote directory region loads or fails locally. The current-account observation now leads with a tenant-readable four-stage status summary: exact platform template, current-Account relation, exact resource binding and runtime observation are independent; the first three may be valid while runtime remains unobserved. It concludes only that the configuration relation is valid, never that a service session was issued or a business request succeeded. In alignment with the IAM owner, the MOCK states that a `REVOKED` exact binding forbids new issuance while refusing to promise immediate termination of an existing session; the session sample exposes only public non-secret identity/lifecycle/capability fields and no temporary credential, private issuance/result route or internal decision evidence. That four-stage summary stays mounted while technical evidence uses three content-area tabs for authorization configuration, exact resource bindings and runtime boundary. Only the selected technical region is visible, so mobile keeps the essential status stable without rendering one long undifferentiated evidence stream; the tabs introduce no refetch or contract change. Current source and synchronized embed are pushed at `0835f3b1c`. The focused MOCK/LIVE service-authorization run passed 9 cases, followed by the complete 62-file/1061-case frontend suite and three normalization cases, type/lint/architecture/228-pair style gates, 45-route export, 43 normalized paths, 249-file embed equality and repository Go test/vet. Desktop and `390 × 844` DEV showed the shared responsibility model before the directory tabs; the compact view measured viewport/document/body at 390px with no overflow or Dialog and an empty browser warning/error log. The shared chain used by LIVE Account/template views, product-resource cards and the isolated MOCK now also requires the fourth runtime stage explicitly; medium content widths render 2 × 2 and small containers render one column. Source/embed milestone `fc7c3b54` passed the current 55-file/889-case and complete export/embed/Go gates. This stage itself adds no service-authorization-page session request/revoke or product-PEP result; the exact session sample alignment is recorded in the next row. Cumulative IAM source `a464299b6656becc73054cd53b4a31b44104540b` keeps the production read wire/API unchanged, adds immutable-history, concurrent-count and exact-filter evidence, and has terminal-success Verification `36779942782`; this accepts only the three customer read routes, so LIVE bind/unbind stays closed pending its own fixed source and terminal evidence. This is strict read-client and accepted read-source evidence plus unmounted strict write-client preparation and isolated-MOCK UX evidence; it is not real-IAM browser, accepted backend bind/unbind or release acceptance. Exact semantics and exclusions are owned by [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
-| IAM service-session preview alignment | The fixed administrator RoleSession source `5435ea97faecc965b5010d0b7129b0bd26e45898` defines the public `USER | SERVICE_ACCOUNT` source union, `UNREVOKED | EXPIRED | REVOKED` lifecycle and per-session revoke capability. The isolated service-authorization preview now reuses that exact non-secret vocabulary for its local samples: service lineage is limited to installation/principal/purpose, terminal records expose no revoke review, and `UNREVOKED` is explicitly not current usability because source, binding or Policy state may have changed. It still sends no query or revoke request, creates no request ID, shows no credential/private lineage/product-PEP result and keeps final submission disabled; real LIVE query/revoke remains owned by Role detail. Source and synchronized embed are fixed at `a7c22679`; the current 55-file/889-case frontend, normalization, type/lint/architecture/228-pair style, 41-page export, 228-file embed and repository Go test/vet gates passed. Exact semantics and release exclusions belong to [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
+| IAM service-session preview alignment | The fixed administrator RoleSession source `5435ea97faecc965b5010d0b7129b0bd26e45898` defines the public `USER` or `SERVICE_ACCOUNT` source union, `UNREVOKED`, `EXPIRED` or `REVOKED` lifecycle and per-session revoke capability. The isolated service-authorization preview now reuses that exact non-secret vocabulary for its local samples: service lineage is limited to installation/principal/purpose, terminal records expose no revoke review, and `UNREVOKED` is explicitly not current usability because source, binding or Policy state may have changed. It still sends no query or revoke request, creates no request ID, shows no credential/private lineage/product-PEP result and keeps final submission disabled; real LIVE query/revoke remains owned by Role detail. Source and synchronized embed are fixed at `a7c22679`; the current 55-file/889-case frontend, normalization, type/lint/architecture/228-pair style, 41-page export, 228-file embed and repository Go test/vet gates passed. Exact semantics and release exclusions belong to [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM settings responsibility navigation | The long settings stream now starts with three stable local anchors for sign-in identity, personal security and account security. Each control focuses and scrolls to an already-mounted heading without changing route, introducing local state or refetching the current identity; LIVE and explicit MOCK map to their existing sections. A focused behavior case proves all three transitions with an unchanged identity-read count. At `390 × 844` in the light theme, the labels stay on one compact row and focus reaches the account alias, security notification and account MFA rule. Source is pushed at `87b0b4b4`; the same complete 861-case/export/embed/Go gate above passed. This changes information flow only and does not add a settings API. |
 | IAM policy-version preview | Policy versions now use the same content-area interaction grammar as policy association and permission-boundary workflows. A version number opens read-only content inline; each non-default custom version exposes one overflow menu instead of three adjacent row buttons. Default-version review, full JSON comparison, affected identities, deletion and localized retry errors stay inside the policy detail with deterministic focus restoration and no dialog. The behavior case passed, and the full 121-case workspace run completed every case except one unrelated pre-existing tag-authoring test that reached 5033ms at the unchanged five-second boundary; its isolated rerun passed in 2.51s. Production export/equivalence and the Go host passed. Real DEV browser inspection at the default compact viewport and `360 × 800` reported no dialog, warning/error or page overflow. The data and mutations remain explicitly MOCK; IAM contract ownership remains in [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM role/trust/session preview | Role metadata, policy attachment, boundary, trust and session settings remain content-area workflows; destructive deletion alone retains focused confirmation. The administrator session tab remains a non-secret directory, separate from member assumption. The isolated role model is now explicitly customer-managed: creation, trust editing and assumption accept only same-account `USER` identities and use the fixed IAM-006 `TrustPolicyDocument` shape. The former generic service-role fixture and free-form service-principal success path are removed rather than hidden. Service-linked access remains in the dedicated trusted-template, Account-consent and exact-resource-binding workflow. `iam.role.assume` stays a separate caller grant, not a result of trust. Access analysis no longer turns a synthetic Role into a configured external entry; it exposes evidence-source readiness and routes service access back to the separate authorization model. The focused four-file IAM run passed 329 cases; the complete frontend gate passed 63 files/1,101 cases plus three export-normalization cases, typecheck, lint, architecture, 228-pair theme styles, 46 generated routes, 44 normalized segment files and 254-file embedded-export equality. Full repository Go test/vet also passed. A fresh DEV browser exercised the Role directory/detail/create entry, service authorization and access analysis at desktop and `390 × 844`; fixed headings appeared before data regions, document/body widths matched the 390px viewport, no Dialog remained and the fresh warning/error log stayed empty. This is isolated-MOCK UX and strict-client evidence, not LIVE trust mutation, service consent or installed-release acceptance. Feature semantics remain in [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM external-federation readiness | Replacement-first removes the superseded browser-only `IdentityProvider`, `ExternalIdentityPreview`, `RoleSsoMappingPreview`, fake provider Role and assertion-mapping access-analysis entry. Role SSO and User SSO remain bookmarkable information-architecture pages, but now show only their distinct target journey, security gates, enablement prerequisites and an explicit `planned · backend not connected` state. They expose no fake directory, identifier, issuer, subject, claim rule, configuration form, test connection, enablement, login, success state or write command. Generic customer-Role create/edit admits only current-account `USER` trust; it cannot manufacture a provider or service principal that the backend wire does not support. Access analysis likewise reports evidence-source readiness without generating a configured external entry from a synthetic Role. This follows IAM's deferred boundary for `IdentityProvider` / `ExternalIdentity` and preserves the backend-owned path for a future fixed contract instead of turning uncertainty into a product surface. Exact external-integration ownership remains in [FEAT-IAM-012](iam/FEAT-IAM-012-external-integrations.md). |
 | IAM member role self-service preview | The preview-only account menu opens a dedicated member route, separate from the administrator Role/session directory. Its exact Assume-only actor discovers eligible roles and reviews the source User, Account, Role version and duration without management reads. Denial, a known-fresh conflict and uncertain issuance have different recovery paths; an unknown original request is queried, and a credential-lost committed session is revoked before a new request ID is offered. No real credential is shown or stored, and the Header login stays unchanged. MOCK issuance now starts at the actual action time; the selected lifetime and a background-tab wake-up transition the identity to an expired, non-actionable state. The complete 756-case frontend run, 41-page export, 228-file embed match and Go/static gates passed. A `390px` DEV check found no document overflow or new warning/error. Source and embed are pushed at `e6ec141b`; preview semantics remain owned by [FEAT-IAM-010](iam/FEAT-IAM-010-console.md), while the separate LIVE client is recorded in the row below. |
-| IAM Role and administrator-session management | The non-preview account repository strictly consumes Role list/read/create plus administrator RoleSession list/read/revoke from the fixed IAM-006 sources. Stable page chrome, heading, guidance, search and status controls render immediately; the session endpoint is not requested until its detail tab is selected, and only the session data region owns initial skeleton feedback. Role creation is a content-area, three-step workflow over exact same-account USER principals. It creates only Role metadata and the first immutable USER trust version: no policy attachment, permission boundary, password, long-lived key or temporary credential is implied. The adapter sends no Account selector and validates exact ownership, submitted metadata, ACTIVE state and initial trust; an unknown create result freezes the original payload and requestId and permits only an equivalent retry. Desktop commands share the title region and compact layouts expose the same actions through the common overflow menu. The administrator session directory now consumes fixed IAM source `5435ea97faecc965b5010d0b7129b0bd26e45898`: exact session, source-user or service-principal search composes with the closed `USER | SERVICE_ACCOUNT` source type and server lifecycle filters, while opaque continuation supports empty windows without inventing totals or completion. The strict source projection displays minimum User identity or immutable service installation/principal/purpose lineage; it rejects ambiguous mixed sources, private lineage and invented fields. Before either isolated MOCK or strict LIVE data, one shared stable guide explains that a source identifies who requested the temporary identity rather than where Role permissions originate: USER still requires Role trust plus separate `iam.role.assume`, while SERVICE_ACCOUNT uses exact installation/principal/purpose service authorization and is neither a tenant User nor a long-lived credential. The guide issues no request or command and invents no session row; it collapses from two columns to one in a narrow container. Member self-service remains USER-only. The adapter validates exact ownership, ordering, bounds, versions, timestamps, canonical trust digest, Role capability shapes, observed session lifecycle, source/session agreement and per-session revoke capability and never falls back to MOCK. Revocation stays inline and changes only the exact RoleSession, not the source identity or service authorization relationship. An uncertain revoke result is owned above keyed list/detail navigation and retains its original requestId across cancellation, tab remounts, returning to the Role directory and re-entering the same Role/Session; compare-and-set updates reject late callbacks, and Account/credential changes invalidate the intent. A later `REVOKED` read is not presented as proof that the uncertain command caused it, while authoritative `EXPIRED` is terminal and never offers revoke retry. Query and continuation requests use separate generations so a late old page cannot overwrite a newer filter. Source and synchronized embed are fixed at `aecdaac1c493929724813430e39c24bb9aad7a0e`; the complete 62-file/1,061-case frontend suite plus three normalization cases, typecheck, lint, architecture, 228-pair theme styles, 45-route export, 249-file embed equality and full repository Go test/vet passed. Desktop and `390 × 844` DEV verified the shared guide, responsive two-column/one-column hierarchy, zero horizontal overflow or Dialog and an empty warning/error log. This remains strict-client and isolated-MOCK UX evidence, not real-IAM process or release acceptance. Exact semantics and exclusions are owned by [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
+| IAM Role and administrator-session management | The non-preview account repository strictly consumes Role list/read/create plus administrator RoleSession list/read/revoke from the fixed IAM-006 sources. Stable page chrome, heading, guidance, search and status controls render immediately; the session endpoint is not requested until its detail tab is selected, and only the session data region owns initial skeleton feedback. Role creation is a content-area, three-step workflow over exact same-account USER principals. It creates only Role metadata and the first immutable USER trust version: no policy attachment, permission boundary, password, long-lived key or temporary credential is implied. The adapter sends no Account selector and validates exact ownership, submitted metadata, ACTIVE state and initial trust; an unknown create result freezes the original payload and requestId and permits only an equivalent retry. Desktop commands share the title region and compact layouts expose the same actions through the common overflow menu. The administrator session directory now consumes fixed IAM source `5435ea97faecc965b5010d0b7129b0bd26e45898`: exact session, source-user or service-principal search composes with the closed `USER` or `SERVICE_ACCOUNT` source type and server lifecycle filters, while opaque continuation supports empty windows without inventing totals or completion. The strict source projection displays minimum User identity or immutable service installation/principal/purpose lineage; it rejects ambiguous mixed sources, private lineage and invented fields. Before either isolated MOCK or strict LIVE data, one shared stable guide explains that a source identifies who requested the temporary identity rather than where Role permissions originate: USER still requires Role trust plus separate `iam.role.assume`, while SERVICE_ACCOUNT uses exact installation/principal/purpose service authorization and is neither a tenant User nor a long-lived credential. The guide issues no request or command and invents no session row; it collapses from two columns to one in a narrow container. Member self-service remains USER-only. The adapter validates exact ownership, ordering, bounds, versions, timestamps, canonical trust digest, Role capability shapes, observed session lifecycle, source/session agreement and per-session revoke capability and never falls back to MOCK. Revocation stays inline and changes only the exact RoleSession, not the source identity or service authorization relationship. An uncertain revoke result is owned above keyed list/detail navigation and retains its original requestId across cancellation, tab remounts, returning to the Role directory and re-entering the same Role/Session; compare-and-set updates reject late callbacks, and Account/credential changes invalidate the intent. A later `REVOKED` read is not presented as proof that the uncertain command caused it, while authoritative `EXPIRED` is terminal and never offers revoke retry. Query and continuation requests use separate generations so a late old page cannot overwrite a newer filter. Source and synchronized embed are fixed at `aecdaac1c493929724813430e39c24bb9aad7a0e`; the complete 62-file/1,061-case frontend suite plus three normalization cases, typecheck, lint, architecture, 228-pair theme styles, 45-route export, 249-file embed equality and full repository Go test/vet passed. Desktop and `390 × 844` DEV verified the shared guide, responsive two-column/one-column hierarchy, zero horizontal overflow or Dialog and an empty warning/error log. This remains strict-client and isolated-MOCK UX evidence, not real-IAM process or release acceptance. Exact semantics and exclusions are owned by [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM member Role self-service | The non-preview console consumes the fixed IAM-006 USER self-service contract for assumable-role discovery, AssumeRole, by-request lookup/revoke, CurrentRoleIdentity and Role logout. Source identity, discovery heading and the temporary-access boundary now remain mounted before directory data; only role cards own delayed skeleton feedback. An initial directory failure keeps the current USER identity, states that no RoleSession was created and retries in place, while an already verified directory survives later errors. The one-time Role credential becomes effective for product requests only after exact identity verification, is never persisted, and cannot be reconstructed from equal replay or by-request results. While ROLE or exit recovery is active, the shell hides USER IAM administration and blocks manual USER/session routes from reusing source authority. Logout stops product use immediately, preserves the same request IDs under uncertainty, and restores USER mode only after exact source `/auth/me` revalidation; the explicit fallback revalidates the source before revoking the original issuance. The original DEV MOCK remains independently checkable. Source and synchronized embed are pushed at `c0ad4901`; the 50-file/842-case frontend gate, three normalization cases, type/lint/architecture/228-pair styles, 41-page export, synchronized embed and repository Go test/vet passed. A `390 × 844` MOCK check measured viewport/document/body at 390px with no dialog or browser warning/error; LIVE delay/failure browser acceptance remains open. Exact contract and failure semantics belong to [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | IAM AccessKey lifecycle, network governance and authorization observation | The former account-wide key table remains replaced by a User selector and exact per-User directory. Stable title, boundary and rotation guidance render before data; only the user/key/account-security regions load, and a failure in the account layer leaves known key evidence visible instead of flashing or replacing the whole page. The strict LIVE adapter consumes fixed IAM source `91649497a0c53be1174d8835326a2df51fe74a55`: per-User list/read/create/set-status/delete, mandatory key `networkRestrictions`, required `usage.observedAt`, optional historical `lastAuthorization`, complete account password/session/key-network settings and dedicated `iam.access-key.set-network-restrictions`. Creation freezes the exact User version, requestId and canonical key networks, so no unrestricted key is created before a follow-up patch; uncertain replay keeps the same intent and never reissues the Secret. Account and key CIDR layers remain separate and are explained as cross-layer AND/layer-local OR. Key network editing uses the exact key version in the content area and never reuses the status action or a Dialog. The account-level editor now uses the fixed full-`AccountSecuritySettings` replacement contract in the same content area: stable account facts stay mounted, only dynamic regions load, and review plus password/TOTP step-up never opens a Dialog. It freezes the complete MFA/password/session/network target and factor revision, persists no password or TOTP, ends the calling login Session on success, and recovers an uncertain PUT only by the original request after a fresh login; a 404 keeps the command locked and never authorizes a new write. Historical Allow/Deny is not a current permit, business result, health or safe-delete signal; absent evidence stays unknown, and the browser never discovers or submits its own IP. The original explicit MOCK workspace remains available with the same information architecture and no LIVE fallback. Source/embed `63b4643bc` established the initial fixed read/key-mutation slice; IAM [Verification 37106511260](https://github.com/xiak/matrix/actions/runs/37106511260) completed all 15 jobs successfully for that fixed source. Exact-client ownership follow-up `41b9d9b54` binds directory, detail, workflow, errors, one-time Secret and lazy authorization-Profile results to the concrete client and User. Recovery-lineage follow-ups `e820ed0fa` and `89a8ea754` then consume fixed IAM source `147586689a9f0bcad3254f743b11c51dba35c1b5`: `credentialState` is separate from management `status`; `RECOVERY_FENCED` cannot be repaired by enable or network editing and instead leads to disable/delete plus creation of a new key. Strict LIVE and explicit MOCK share this hierarchy without fallback. The complete frontend gate now passes 63 files/1,162 cases plus three export-normalization cases, type/lint/architecture/228-pair style checks, 47 generated pages, 45 normalized segment files, 259-file embed equality and PaaS UI Go test/vet. Desktop and `390 × 844` DEV checks verified the dual-state directory/detail, compact action menu, zero document overflow and empty browser warning/error logs. Test-only follow-up `f25977b6f` leaves the production wire and signed A/B bytes unchanged; [Verification 38055454202](https://github.com/xiak/matrix/actions/runs/38055454202) verified its exact SHA with all 17 jobs successful. Real-IAM UI mutation, product PEP enforcement and this branch's own combined acceptance remain open; the console does not inherit the IAM branch's signed installation evidence. Exact semantics and exclusions belong to [FEAT-IAM-010](iam/FEAT-IAM-010-console.md). |
 | AccessKey product boundary preview | The AccessKey workspace separates credential lifecycle, product credential-carrier admission and effective authorization. Its default-collapsed programmatic-access region reads the current authorization Profile directory only when opened and lists only exact Actions whose declaration admits `USER` plus `ACCESS_KEY`; an omitted authentication-method set retains the sealed login-session ceiling and cannot be treated as broad support. The shared Table and Footer paginate the bounded result instead of mounting an eventual product-wide list. Copy states that product acceptance is not a grant: every request still revalidates the key, User, current policies, target resource, conditions and explicit denies. Only after that exact carrier set is non-empty, the surface offers one next-task link for the same User: MOCK and LIVE both open that exact User's detail, while MOCK deep-links directly to its permission-source tab so direct attachments, group inheritance, explicit Deny and the permission boundary are inspected together instead of seeding an unrelated generic Action. The link explicitly remains a policy/group source inspection and never claims a request-time permit. The browser neither retains the Secret, creates a signature nor sends a test business request. A denied, unavailable, expired or absent catalog remains unknown and never falls back to a fixture. Fixed IAM implementation `b6d15c89a` and status owner `018f34ec5` advance PaaS to revision 9 with digest `sha256:14aa8bee8819bde9b1a5434774b26308866ea1a17d9ccfd3cc3ccf252cb297c6`. The isolated MOCK copies only the six exact `USER + ACCESS_KEY` declarations: the five TENANT collection-create Actions `paas.application.create`, `paas.configuration.create`, `paas.configuration-revision.create`, `paas.application-revision.create` and `paas.deployment.create`, plus instance `paas.application.read`. The read retains its exact `APPLICATION` resource, prefix-capable instance shape and product-owned `resource.tag/environment` condition; Configuration, Revision, Deployment, Operation and Audit reads, lists and label writes remain outside the carrier set. No Action is inferred from method, namespace, collection shape or sibling support. One default-collapsed MOCK-only disclosure groups public outcomes by operation type instead of repeating a table per Action or turning the browser into a client. The create group retains `202 Operation`; the exact no-query/no-body GET group adds `200 Application` and post-authorization `404 NOT_FOUND`; both show `400 INVALID_ARGUMENT`, `401 UNAUTHENTICATED`, `403 PERMISSION_DENIED`, `409 CONFLICT` and `503 IDENTITY_UNAVAILABLE` with only verified nonce semantics. The UI does not expose internal subject resolution, signatures, nonces, request digests or Account selectors, and the LIVE surface still receives only the lazy read-only catalog client with no product call, Secret or fallback path. Independent CI `36853816880`, APISIX edge coverage and signed installation acceptance remain unfinished, therefore this is not LIVE product integration or release acceptance. Source and synchronized embed are pushed at `28c4202e2`; the two focused revision-9 cases and complete 57-file/931-case frontend suite passed with three normalization cases, type/lint/architecture/228-pair style gates, 42-route export, 233-file embed equality and full repository Go test/vet. Desktop and `390 × 844` DEV verified all six exact Actions, distinct create/read outcome groups, the exact `principal-lin` permission-source destination, labelled stacked rows, zero Dialog or overflow and a clean browser warning/error log. The owner-directory follow-up removes the repeated per-row management column and makes the User identity the single semantic detail entry while retaining search, complete-versus-cursor paging, disabled loading state and accessible names. Source/embed `818750989` passed the current 57-file/933-case suite plus three normalization cases and all existing type/lint/architecture/228-pair style, 42-route, 233-file embed and repository Go test/vet gates. Desktop and `390 × 844` DEV showed only the two informative User/status columns, exact navigation to the selected User's key directory, no Dialog or horizontal overflow, and no new browser warning/error after a clean reload. Revision 10 implementation `35e15da224e68bf0aa39d311254e123734b832f1`, evidence `452d021e17347feabbd6204c8d703c25fa45d38e` and digest `sha256:759bd751d03fc8ddceb69f6a5e827328401dcbd47d73a1e568a0b76c5a517256` are pushed but remain outside the accepted Action set until independent Verification `36858924218` reaches a successful terminal state. Revision 11 implementation `05336ad368996a500c0769fe62767204bd9333d0`, evidence `dcddcebd7f7a109f034a9d365bd85562e69a839e` and digest `sha256:ba8b808cc72c4ff1eb34d9eb933b5cde4ee95dde0f1a5c361058c2dab6937b48` are fixed, but independent CI `36864073811` remains pending; its Deployment writes therefore appear only in the isolated MOCK below and are not LIVE acceptance. The Audit follow-up at `1ecd350f6` copies only the fixed r3 carrier from implementation `620960989`: `audit.record.read` and `audit.integrity.verify`, both TENANT Collection-List, USER/ROLE and ACCESS_KEY/LOGIN_SESSION, with no condition. The same MOCK-only result disclosure explains `AuditRecordPage`, `ChainVerification` and public 401/403/409/422/503 semantics while marking every Audit Nonce result as unknown; it does not sign, send a request or expose an Account selector. Independent Verification `36876149921` remains pending, and the not-yet-fixed r4 source-IP condition remains absent. The current 57-file/940-case frontend suite, normalization, type/lint/architecture/228-pair style, 42-route export, 233-file embed and repository Go test/vet gates passed. Desktop and `390 × 844` DEV showed all four operation groups with no Dialog, page overflow or browser warning/error. The information-density follow-up at `f5364f6a7` replaces the four simultaneously mounted outcome tables with one labelled operation selector and one result table; changing among PaaS create/read and Audit query/integrity replaces the result in place and sends no request. Focused cases prove inactive results leave the DOM, while the complete 57-file/940-case frontend, export/embed and Go gates remain green. Desktop and `390 × 844` DEV mounted exactly one table with no scroll jump, Dialog, page overflow or browser warning/error. |
@@ -4822,8 +5150,15 @@ and is not inherited as a new backend acceptance result.
   table filters, plus 360px Chinese/English theme controls without page overflow.
   Directory checks at 1468 x 866 and 360 x 800 verify full-viewport coverage below
   the Header, opacity 1, no entrance animation or dimming overlay, search focus,
-  repeated trigger/X closure and background isolation. Fresh light-theme opening,
-  dark/mixed surfaces and compact account-panel motion/backdrop are also checked.
+  repeated trigger/X closure and background isolation. Chromium checks on
+  platform and isolated enterprise sessions confirmed that compact product and
+  account menus share the same opaque surface, shadow and radius, switch with
+  one press and leave the workspace at its original brightness. At 360 and
+  390 CSS pixels, checks covered touch dismissal over a member row, keyboard
+  focus return, a retained department draft and a single visible mask when
+  inspecting tenant details from the properties drawer. The preview verified
+  region, notifications, search, the full directory and a portalled quota
+  picker whose first Escape leaves the installation drawer open.
   Account sections are browser-verified in light, dark and mixed with matching
   muted small-text/regular labels, shared 16px padding and full-width 1px rules.
   Desktop and 360px Chinese/English

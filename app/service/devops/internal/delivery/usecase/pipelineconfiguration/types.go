@@ -18,6 +18,7 @@ import (
 var traceParentPattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var (
+	ErrProjectCapacityExceeded = errors.New("tenant project capacity exhausted")
 	ErrSalesClosed             = errors.New("product sales closed")
 	ErrInvalidArgument         = errors.New("invalid delivery configuration command")
 	ErrNotFound                = errors.New("delivery configuration resource not found")
@@ -135,6 +136,7 @@ type Submission struct {
 type Transaction interface {
 	TransactionTime(context.Context) (time.Time, error)
 	FindMutation(context.Context, string) (StoredMutation, bool, error)
+	ProjectCapacityReached(context.Context, uint32) (bool, error)
 	LoadProject(context.Context, devopsv1.ResourceID) (devopsv1.DevOpsProject, bool, error)
 	LoadSourceConnection(context.Context, devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error)
 	LoadRepositoryBinding(context.Context, devopsv1.ResourceID) (devopsv1.RepositoryBinding, bool, error)
@@ -157,6 +159,8 @@ type Repository interface {
 }
 
 type Config struct {
+	// Zero preserves installations without a configured project ceiling.
+	ProjectLimitPerTenant  uint32
 	SalesClosed            bool
 	MaxTransactionAttempts int
 }

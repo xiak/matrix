@@ -8,6 +8,7 @@ import (
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/domain"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/port"
 )
 
@@ -309,6 +310,42 @@ func (usecase *Usecase) GetDeploymentRuntime(
 	})
 }
 
+// GetDeploymentReleaseImpact rechecks the target inside the same snapshot as
+// its immutable revision and runtime proof after both IAM decisions.
+func (usecase *Usecase) GetDeploymentReleaseImpact(ctx context.Context, target, revision port.Authorization, initial paasv1.Deployment) (paasv1.DeploymentReleaseImpact, error) {
+	var zero paasv1.DeploymentReleaseImpact
+	if port.ValidateAuthorization(revision) != nil || target.TenantID != revision.TenantID ||
+		target.InstallationID != revision.InstallationID || !target.Subject.Equal(revision.Subject) ||
+		target.TenantID != initial.Metadata.Scope.TenantID {
+		return zero, port.ErrPermissionDenied
+	}
+	return readResource(ctx, usecase, target, func(ctx context.Context, tx Transaction) (paasv1.DeploymentReleaseImpact, bool, error) {
+		d, found, err := tx.LoadDeployment(ctx, initial.Metadata.ID)
+		if err != nil || !found {
+			return zero, false, err
+		}
+		if d.Metadata.Scope != initial.Metadata.Scope || d.Metadata.ID != initial.Metadata.ID ||
+			d.Metadata.ResourceVersion != initial.Metadata.ResourceVersion || d.Generation != initial.Generation ||
+			d.Spec.ApplicationRevisionID != initial.Spec.ApplicationRevisionID {
+			return zero, false, ErrResourceVersionConflict
+		}
+		r, err := tx.LoadApplicationRevision(ctx, d.Spec.ApplicationRevisionID)
+		if err != nil {
+			return zero, false, err
+		}
+		rt, found, err := tx.LoadDeploymentRuntime(ctx, d.Metadata.ID)
+		if err != nil || !found {
+			return zero, false, err
+		}
+		at, err := tx.TransactionTime(ctx)
+		if err != nil {
+			return zero, false, err
+		}
+		out, err := domain.ReleaseImpact(d, r, rt, at)
+		return out, err == nil, err
+	})
+}
+
 func (usecase *Usecase) GetDeploymentGeneration(
 	ctx context.Context,
 	authorization port.Authorization,
@@ -359,7 +396,7 @@ func readResource[T any](
 	var transactionErr error
 	for attempt := 0; attempt < usecase.config.MaxTransactionAttempts; attempt++ {
 		value, found = zero, false
-		transactionErr = usecase.repository.WithinTransaction(
+		transactionErr = usecase.repository.WithinReadOnlyTransaction(
 			ctx,
 			authorization.TenantID,
 			func(transactionContext context.Context, transaction Transaction) error {

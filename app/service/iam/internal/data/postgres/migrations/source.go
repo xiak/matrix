@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
@@ -13,15 +14,9 @@ import (
 	"github.com/xiak/matrix/app/service/internal/postgresmigration"
 )
 
-// Profile seeds are embedded twice in IAM's atomic migration/verification
-// source. Keep explicit headroom below the shared 4 MiB SQL executor budget;
-// a release with a larger catalog needs a non-embedded installation protocol.
+// Hold the profile archive to its release budget even when earlier
+// registrations are retained for installed policies.
 const maxAuthorizationProfileSeedBytes = iamv1.MaxProductAuthorizationReleaseCatalogBytes
-
-// The public directory remains capped at 100 current template heads. IAM also
-// retains two published built-in predecessor versions so existing consent can
-// keep issuing sessions without reducing the signed product catalog budget.
-const maxServiceRoleTemplateSeedItems = iamv1.DirectoryPageSize + 2
 
 var (
 	//go:embed 000001_authority/bootstrap.sql
@@ -122,6 +117,10 @@ var (
 	federationUpSQL string
 	//go:embed 000028_federation/verify.sql
 	federationVerifySQL string
+	//go:embed 000029_project_actors/up.sql
+	projectActorsUpSQL string
+	//go:embed 000029_project_actors/verify.sql
+	projectActorsVerifySQL string
 )
 
 func Source() postgresmigration.Source {
@@ -153,15 +152,25 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	if err != nil || strings.Count(authorityUpSQL, profilePlaceholder) != 1 || strings.Count(authorityVerifySQL, profilePlaceholder) != 1 {
 		return postgresmigration.Source{Context: "iam"}
 	}
-	profileLiteral := "'" + strings.ReplaceAll(profileSeeds, "'", "''") + "'::jsonb"
-	authoritySQL := strings.Replace(authorityUpSQL, profilePlaceholder, profileLiteral, 1)
-	templateSeeds, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
+	// Apply and its final verification run in a single transaction. Pass the
+	// signed profile archive once, unconditionally replacing any session value.
+	// The standalone verifier never depends on a session setting.
+	profileLiteral := "'" + strings.ReplaceAll(profileSeeds, "'", "''") + "'"
+	const localProfiles = "pg_catalog.current_setting('matrix_iam.release_profiles')::jsonb"
+	authoritySQL := "SET LOCAL matrix_iam.release_profiles = " + profileLiteral + ";\n" +
+		strings.Replace(authorityUpSQL, profilePlaceholder, localProfiles, 1)
+	templateSeeds, seedCount, err := serviceRoleTemplateSeeds(catalog.ServiceRoleTemplates)
 	const templatePlaceholder = "__SERVICE_ROLE_TEMPLATE_SEEDS__"
-	if err != nil || strings.Count(serviceRolesUpSQL, templatePlaceholder) != 1 || strings.Count(serviceRolesVerifySQL, templatePlaceholder) != 1 {
+	const countPlaceholder = "__SERVICE_ROLE_TEMPLATE_SEED_COUNT__"
+	const limitPlaceholder = "__SERVICE_ROLE_TEMPLATE_LIST_LIMIT__"
+	if err != nil || strings.Count(serviceRolesUpSQL, countPlaceholder) != 1 || strings.Count(serviceRolesUpSQL, limitPlaceholder) != 2 ||
+		strings.Count(serviceRolesUpSQL, templatePlaceholder) != 1 || strings.Count(serviceRolesVerifySQL, templatePlaceholder) != 1 {
 		return postgresmigration.Source{Context: "iam"}
 	}
 	templateLiteral := "'" + strings.ReplaceAll(templateSeeds, "'", "''") + "'::jsonb"
-	serviceRolesSQL := strings.Replace(serviceRolesUpSQL, templatePlaceholder, templateLiteral, 1)
+	serviceRolesSQL := strings.Replace(serviceRolesUpSQL, countPlaceholder, strconv.Itoa(seedCount), 1)
+	serviceRolesSQL = strings.ReplaceAll(serviceRolesSQL, limitPlaceholder, strconv.Itoa(iamv1.MaxServiceRoleTemplateListItems))
+	serviceRolesSQL = strings.Replace(serviceRolesSQL, templatePlaceholder, templateLiteral, 1)
 	serviceRolesVerification := strings.Replace(serviceRolesVerifySQL, templatePlaceholder, templateLiteral, 1)
 	const rulePlaceholder = "__PERSONAL_INBOX_RULES__"
 	rules, err := json.Marshal(authority.PersonalNotificationRules())
@@ -171,13 +180,13 @@ func SourceWithProductAuthorization(catalog iamv1.ProductAuthorizationReleaseCat
 	ruleLiteral := "'" + strings.ReplaceAll(string(rules), "'", "''") + "'::jsonb"
 	inboxSQL := strings.Replace(inboxUpSQL, rulePlaceholder, ruleLiteral, 1) + "\n" + subscriptionsUpSQL
 	inboxVerification := strings.Replace(inboxVerifySQL, rulePlaceholder, ruleLiteral, 1) + "\n" + subscriptionsVerifySQL
-	verification := strings.Replace(authorityVerifySQL, profilePlaceholder, profileLiteral, 1) + "\n" + tenantAccountsVerifySQL + "\n" + localRecoveryVerifySQL + "\n" + policyVerifySQL + "\n" + groupsVerifySQL + "\n" + rolesVerifySQL + "\n" + accessKeysVerifySQL + "\n" + totpVerifySQL + "\n" + securityMailVerifySQL + "\n" + authenticationRecoveryVerifySQL + "\n" + authenticationRecoveryInspectionVerifySQL + "\n" + serviceRolesVerification + "\n" + securityReportsVerifySQL + "\n" + accessAnalyzersVerifySQL + "\n" + accessAnalysisVerifySQL + "\n" + accessDispositionVerifySQL + "\n" + policyAttachmentChangesVerifySQL + "\n" + accessKeyListAuthorizationVerifySQL + "\n" + accessKeyCredentialStateVerifySQL + "\n" + releaseProductAuthorityVerifySQL + "\n" + enterpriseVerifySQL + "\n" + inboxVerification + "\n" + federationVerifySQL
+	remainingChecks := "\n" + tenantAccountsVerifySQL + "\n" + localRecoveryVerifySQL + "\n" + policyVerifySQL + "\n" + groupsVerifySQL + "\n" + rolesVerifySQL + "\n" + accessKeysVerifySQL + "\n" + totpVerifySQL + "\n" + securityMailVerifySQL + "\n" + authenticationRecoveryVerifySQL + "\n" + authenticationRecoveryInspectionVerifySQL + "\n" + serviceRolesVerification + "\n" + securityReportsVerifySQL + "\n" + accessAnalyzersVerifySQL + "\n" + accessAnalysisVerifySQL + "\n" + accessDispositionVerifySQL + "\n" + policyAttachmentChangesVerifySQL + "\n" + accessKeyListAuthorizationVerifySQL + "\n" + accessKeyCredentialStateVerifySQL + "\n" + releaseProductAuthorityVerifySQL + "\n" + enterpriseVerifySQL + "\n" + inboxVerification + "\n" + federationVerifySQL + "\n" + projectActorsVerifySQL
 	return postgresmigration.Source{
 		Context: "iam", BootstrapSQL: bootstrapSQL,
 		// IAM owns one commit boundary across schema, retained-state changes and
 		// its final invariant verification. A late failure exposes none of them.
-		UpSQL:         "BEGIN;\n" + policyCutoverPreflight + "\n" + authoritySQL + "\n" + tenantAccountsUpSQL + "\n" + localRecoveryUpSQL + "\n" + policySQL + "\n" + groupsUpSQL + "\n" + rolesUpSQL + "\n" + accessKeysUpSQL + "\n" + totpUpSQL + "\n" + securityMailUpSQL + "\n" + authenticationRecoveryUpSQL + "\n" + authenticationRecoveryInspectionUpSQL + "\n" + serviceRolesSQL + "\n" + securityReportsUpSQL + "\n" + accessAnalyzersUpSQL + "\n" + accessAnalysisUpSQL + "\n" + accessDispositionUpSQL + "\n" + policyAttachmentChangesUpSQL + "\n" + accessKeyListAuthorizationUpSQL + "\n" + accessKeyCredentialStateUpSQL + "\n" + releaseProductAuthorityUpSQL + "\n" + enterpriseUpSQL + "\n" + inboxSQL + "\n" + federationUpSQL + "\n" + verification + "\nCOMMIT;",
-		VerifySQL:     verification,
+		UpSQL:         "BEGIN;\n" + policyCutoverPreflight + "\n" + authoritySQL + "\n" + tenantAccountsUpSQL + "\n" + localRecoveryUpSQL + "\n" + policySQL + "\n" + groupsUpSQL + "\n" + rolesUpSQL + "\n" + accessKeysUpSQL + "\n" + totpUpSQL + "\n" + securityMailUpSQL + "\n" + authenticationRecoveryUpSQL + "\n" + authenticationRecoveryInspectionUpSQL + "\n" + serviceRolesSQL + "\n" + securityReportsUpSQL + "\n" + accessAnalyzersUpSQL + "\n" + accessAnalysisUpSQL + "\n" + accessDispositionUpSQL + "\n" + policyAttachmentChangesUpSQL + "\n" + accessKeyListAuthorizationUpSQL + "\n" + accessKeyCredentialStateUpSQL + "\n" + releaseProductAuthorityUpSQL + "\n" + enterpriseUpSQL + "\n" + inboxSQL + "\n" + federationUpSQL + "\n" + projectActorsUpSQL + "\n" + strings.Replace(authorityVerifySQL, profilePlaceholder, localProfiles, 1) + remainingChecks + "\nCOMMIT;",
+		VerifySQL:     strings.Replace(authorityVerifySQL, profilePlaceholder, profileLiteral+"::jsonb", 1) + remainingChecks,
 		ExecutionRole: "matrix_iam_migrator",
 	}
 }
@@ -249,7 +258,7 @@ func supportedAdditionalAuthorizationProfile(profile iamv1.AuthorizationProfile)
 	return iamv1.CheckTenantProductAuthorizationProfile(profile) == nil
 }
 
-func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, error) {
+func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, int, error) {
 	type seed struct {
 		ID            iamv1.ServiceRoleTemplateID     `json:"id"`
 		Version       uint64                          `json:"version"`
@@ -259,25 +268,35 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 		RetainedOnly  bool                            `json:"retainedOnly"`
 	}
 	templates, err := authority.BuiltInServiceRoleTemplateArchive()
-	if err != nil || len(templates) != 3 {
-		return "", errors.New("invalid service role template registration set")
+	if err != nil {
+		return "", 0, errors.New("invalid service role template registration set")
 	}
 	type templateKey struct {
 		id      iamv1.ServiceRoleTemplateID
 		version uint64
 	}
-	retained := make(map[templateKey]bool, len(templates)-1)
-	for _, template := range templates[:len(templates)-1] {
+	heads, err := authority.BuiltInServiceRoleTemplates()
+	if err != nil {
+		return "", 0, err
+	}
+	retained := make(map[templateKey]bool, len(templates))
+	for _, template := range templates {
 		retained[templateKey{template.ID, template.Version}] = true
+	}
+	for _, head := range heads {
+		delete(retained, templateKey{head.ID, head.Version})
 	}
 	for _, template := range additional {
 		if iamv1.ValidateServiceRoleTemplate(template) != nil {
-			return "", errors.New("invalid additional service role template registration")
+			return "", 0, errors.New("invalid additional service role template registration")
 		}
 		templates = append(templates, template)
 	}
-	if len(templates) > maxServiceRoleTemplateSeedItems {
-		return "", errors.New("invalid service role template registration set")
+	// Historical built-in assertions never occupy a directory slot. Only
+	// trusted built-in history may exceed the public directory bound.
+	if len(additional) > iamv1.MaxProductServiceRoleTemplates ||
+		len(templates)-len(retained) > iamv1.MaxServiceRoleTemplateListItems {
+		return "", 0, errors.New("invalid service role template registration set")
 	}
 	slices.SortFunc(templates, func(left, right iamv1.ServiceRoleTemplate) int {
 		if order := cmp.Compare(left.ID, right.ID); order != 0 {
@@ -290,17 +309,17 @@ func serviceRoleTemplateSeeds(additional []iamv1.ServiceRoleTemplate) (string, e
 	for index, template := range templates {
 		key := templateKey{template.ID, template.Version}
 		if index > 0 && key == previous {
-			return "", errors.New("duplicate service role template registration")
+			return "", 0, errors.New("duplicate service role template registration")
 		}
 		canonical, digest, err := iamv1.CanonicalizeServiceRoleTemplateSpec(template.Spec)
 		if err != nil || digest != template.ContentDigest {
-			return "", errors.New("invalid service role template registration")
+			return "", 0, errors.New("invalid service role template registration")
 		}
 		seeds = append(seeds, seed{template.ID, template.Version, canonical, digest, template.Status, retained[key]})
 		previous = key
 	}
 	encoded, err := json.Marshal(seeds)
-	return string(encoded), err
+	return string(encoded), len(seeds), err
 }
 
 // Archive insertion and current selection are distinct release decisions.
@@ -431,6 +450,22 @@ func systemPolicySQL(additional []iamv1.ProductServiceRolePolicy) (string, error
 		{LegacyRole: "PAAS_VIEWER", PolicyID: iamv1.SystemPolicyPaaSViewer, DisplayName: "PaaSViewer"},
 		{LegacyRole: "AUDIT_READER", PolicyID: iamv1.SystemPolicyAuditReader, DisplayName: "AuditReader"},
 		{LegacyRole: "INSTALLATION_VERIFIER", PolicyID: iamv1.SystemPolicyInstallationVerifier, DisplayName: "InstallationVerifier"},
+		{PolicyID: iamv1.SystemPolicyPaaSDeploymentDeliveryObserver, DisplayName: "PaaSDeploymentDeliveryObserver"},
+		{PolicyID: iamv1.SystemPolicyPaaSDeploymentDeliveryRollback, DisplayName: "PaaSDeploymentDeliveryRollback"},
+		{PolicyID: iamv1.SystemPolicyPaaSDeploymentDeliveryRelease, DisplayName: "PaaSDeploymentDeliveryRelease"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteBuildClaim, DisplayName: "DevOpsRouteBuildClaim"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteBuildReceipt, DisplayName: "DevOpsRouteBuildReceipt"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRoutePublicationRead, DisplayName: "DevOpsRoutePublicationRead"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRoutePublicationWrite, DisplayName: "DevOpsRoutePublicationWrite"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHostingObserver, DisplayName: "DevOpsRouteHostingObserver"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHostingRollback, DisplayName: "DevOpsRouteHostingRollback"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHostingRelease, DisplayName: "DevOpsRouteHostingRelease"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteHeartbeat, DisplayName: "DevOpsRouteHeartbeat"},
+		{PolicyID: iamv1.SystemPolicyDevOpsRouteObserver, DisplayName: "DevOpsRouteObserver"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolClaim, DisplayName: "DevOpsPoolClaim"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolReceipt, DisplayName: "DevOpsPoolReceipt"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolHeartbeat, DisplayName: "DevOpsPoolHeartbeat"},
+		{PolicyID: iamv1.SystemPolicyDevOpsPoolObserver, DisplayName: "DevOpsPoolObserver"},
 		{PolicyID: iamv1.SystemPolicyManagedServiceInstallationReader, DisplayName: "ManagedServiceInstallationReader"},
 		{PolicyID: iamv1.SystemPolicyGroupReader, DisplayName: "GroupReader"},
 		{PolicyID: iamv1.SystemPolicyEnterpriseAdministrator, DisplayName: "EnterpriseAdministrator"},

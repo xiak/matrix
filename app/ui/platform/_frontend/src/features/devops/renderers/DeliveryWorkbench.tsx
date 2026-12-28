@@ -1,0 +1,414 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import {
+  CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
+  Minus, RotateCcw, SquareTerminal
+} from "lucide-react";
+import { Alert, Badge, Button, Dialog, EmptyState, NativeSelect, SearchInput, Spinner, Table } from "@ui/xiak";
+import { HttpProblem } from "@/infrastructure/http/jsonRequest";
+import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
+import type { ChangeSelection } from "./changeNavigation";
+import styles from "./DeliveryWorkbench.module.css";
+
+type Delivery = Timeline["deliveries"][number];
+type Stage = ChangeFlow["stages"][number];
+type Props = {
+  entry?: ChangeSelection;
+  timeline: Timeline;
+  pending: boolean;
+  onRollback: (runId: string) => void;
+  readLog: ReturnType<typeof deliveryClient>["log"];
+  onExpired: () => void;
+};
+
+const stageIcons = { SUCCEEDED: CheckCircle2, RUNNING: CircleDashed, FAILED: CircleX, CANCELLED: Minus,
+  WAITING: Clock3, SKIPPED: Minus, BLOCKED: LockKeyhole };
+
+function statusOf(flow: ChangeFlow, item?: Delivery) {
+  switch (flow.reason) {
+    case "REPLAY_ONLY": case "REVISION_CHANGED": case "NOT_ENROLLED": case "AWAITING_MERGE": case "JOINT_RELEASE_PENDING":
+    case "PUBLICATION_AUTHORIZATION_REQUIRED":
+    case "EXECUTOR_PAUSED": case "EXECUTOR_OFFLINE": case "EXECUTOR_NOT_READY": case "ROLLBACK_REQUESTED":
+      return flow.reason;
+    default: return item?.phase ?? flow.checkState;
+  }
+}
+
+export function Outcome({ value }: { value: ReturnType<typeof statusOf> }) {
+  const t = useTranslations("PipelineConsole");
+  const tone = ["SUCCEEDED", "PUBLISHED", "DEPLOYED"].includes(value) ? "success" :
+    value.endsWith("FAILED") ? "danger" :
+    ["CANCELLED", "SUPERSEDED", "REPLAY_ONLY", "NOT_ENROLLED"].includes(value) ? "neutral" :
+    value.startsWith("EXECUTOR_") || value === "PUBLICATION_AUTHORIZATION_REQUIRED" ||
+      ["ROLLED_BACK", "MANUAL_INTERVENTION", "REVISION_CHANGED"].includes(value) ? "warning" : "info";
+  return <Badge status={tone}>{t(value)}</Badge>;
+}
+
+export function moveSelection(event: KeyboardEvent<HTMLOListElement>, select?: (index: number) => void) {
+  const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+  const index = buttons.findIndex((button) => button === event.target);
+  if (index === -1 || event.altKey || event.ctrlKey || event.metaKey) return;
+  let next: number;
+  switch (event.key) {
+    case "ArrowDown": case "ArrowRight": next = index + 1; break;
+    case "ArrowUp": case "ArrowLeft": next = index - 1; break;
+    case "Home": next = 0; break;
+    case "End": next = buttons.length - 1; break;
+    default: return;
+  }
+  event.preventDefault();
+  const button = buttons[next];
+  button?.focus();
+  if (button && select) select(next);
+  else button?.click();
+}
+
+export function DeliveryWorkbench(props: Props) {
+  const changes = useTranslations("ProjectChanges");
+  const { flows, deliveries, enrollment } = props.timeline;
+  const t = useTranslations("PipelineConsole");
+  const locale = useLocale();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<ReturnType<typeof statusOf> | "">("");
+  const [selection, setSelection] = useState(props.entry?.runId ?? flows[0]?.runId);
+  const list = useRef<HTMLOListElement>(null);
+  const byRun = new Map(deliveries.map((delivery) => [delivery.candidate.runId, delivery]));
+  const rows = flows.map((flow) => {
+    const item = byRun.get(flow.runId);
+    return { flow, item, status: statusOf(flow, item) };
+  });
+  const statuses = new Set(rows.map((row) => row.status));
+  if (filter) statuses.add(filter);
+  const search = query.trim().toLowerCase();
+  const matches = rows.filter(({ flow, item, status }) => (!filter || filter === status) &&
+    (!search || [`mr #${flow.changeNumber}`, flow.runId, flow.headCommit, item?.candidate.mergeCommit,
+      item?.artifact?.manifestDigest, item?.build?.sourceDigest, item?.build?.binaryDigest, item?.build?.manifestDigest,
+      item?.build?.toolchain].some((key) => key?.toLowerCase().includes(search))));
+  const selected = matches.find(({ flow }) => flow.runId === selection);
+  const currentId = selected?.flow.runId;
+  useLayoutEffect(() => {
+    // Filtering or a newer run can move the selected row outside the list.
+    // Scroll the list only, leaving the page and keyboard focus where they are.
+    const container = list.current;
+    const button = container?.querySelector('[aria-pressed="true"]');
+    if (!container || !button) return;
+    const bounds = container.getBoundingClientRect();
+    const row = button.getBoundingClientRect();
+    if (row.top < bounds.top) container.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) container.scrollTop += row.bottom - bounds.bottom;
+  }, [currentId, flows, filter, search]);
+  if (!flows.length) return <EmptyState compact title={selection ? changes("unselected") : t("noRuns")} icon={<GitPullRequest />}
+    description={selection ? changes("choose") : t(enrollment ? "awaitChange" : "disabled")} />;
+
+  return <section className={styles.board} aria-label={t("workbench")}>
+    <div className={styles.toolbar}>
+      <div className={styles.caption}>
+        <GitPullRequest aria-hidden /><strong>{t("changes")}</strong>
+        <span aria-live="polite">{matches.length} / {flows.length}</span>
+      </div>
+      <SearchInput name="flow-search" aria-label={t("search")} placeholder={t("search")} value={query}
+        autoComplete="off" onChange={(event) => setQuery(event.currentTarget.value)}
+        clearAction={{ label: t("clearSearch"), onClear: () => setQuery("") }} />
+      <NativeSelect name="flow-status" aria-label={t("filterStatus")} value={filter}
+        onChange={(event) => setFilter(event.currentTarget.value as typeof filter)}>
+        <option value="">{t("allStates")}</option>
+        {[...statuses].map((status) => <option key={status} value={status}>{t(status)}</option>)}
+      </NativeSelect>
+    </div>
+    {matches.length > 0 ? <div className={styles.split}>
+      <ol ref={list} className={styles.runs} aria-label={t("changes")} onKeyDown={moveSelection}>
+        {matches.map(({ flow, status }, index) => {
+          const active = flow.runId === currentId;
+          return <li key={flow.runId}>
+            <Button variant="ghost" className={styles.row} aria-pressed={active} data-run-id={flow.runId}
+              aria-label={`MR #${flow.changeNumber} · ${t(status)} · ${flow.headCommit.slice(0, 8)} · ${flow.runId.slice(-8)}`}
+              tabIndex={active || (!currentId && index === 0) ? 0 : -1} onClick={() => setSelection(flow.runId)}>
+              <span><strong><GitPullRequest aria-hidden />MR #{flow.changeNumber}</strong><Outcome value={status} /></span>
+              <span><code title={flow.headCommit}>{flow.headCommit.slice(0, 8)}</code>
+                <time dateTime={flow.updatedAt}>{new Date(flow.updatedAt).toLocaleString(locale,
+                  { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></span>
+            </Button>
+          </li>;
+        })}
+      </ol>
+      {selected ? <RunDetails key={selected.flow.runId} {...props} {...selected} /> :
+        <EmptyState compact title={changes("unselected")} description={changes("choose")} />}
+    </div> : <EmptyState compact title={t("noMatches")} action={<Button variant="ghost"
+      onClick={() => { setQuery(""); setFilter(""); }}>{t("resetFilters")}</Button>} />}
+  </section>;
+}
+
+function focusStage(flow: ChangeFlow) {
+  if (flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED") return "PUBLISH";
+  if (flow.stages.some((stage) => stage.key === "ROLLBACK" && stage.state !== "SKIPPED")) return "ROLLBACK";
+  if (flow.stages.some((stage) => stage.key === "MERGE" && stage.state === "BLOCKED")) return "CHECK";
+  return flow.stages.find((stage) => !["SUCCEEDED", "SKIPPED"].includes(stage.state))?.key ??
+    flow.stages.slice().reverse().find((stage) => stage.state === "SUCCEEDED")?.key ?? "CHECK";
+}
+
+type ProjectReview = {
+  evidence: ChangeEvidence; stage?: Stage["key"];
+  choose?: (stage: Stage["key"]) => void;
+  openPipeline?: () => void;
+  related?: () => void;
+  artifactActions?: ReactNode;
+};
+type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
+  | (Pick<Props, "timeline" | "entry" | "onRollback"> & { flow: ChangeFlow; item?: Delivery; review?: never })
+  | { review: ProjectReview; timeline?: never; entry?: never; onRollback?: never }
+);
+
+function BuildEvidence({ build }: { build: NonNullable<Delivery["build"]> }) {
+  const t = useTranslations("SupplyChain");
+  const fields = [
+    ["source", build.sourceDigest], ["binary", build.binaryDigest], ["manifest", build.manifestDigest], ["toolchain", build.toolchain]
+  ] as const;
+  return <dl className={styles.buildDigests} data-build-evidence="BUILT">
+    {fields.map(([key, value]) => <div key={key}>
+      <dt>{t(key)}</dt><dd><Table.Identifier value={value} /></dd>
+    </div>)}
+  </dl>;
+}
+
+export function RunDetails(props: DetailProps) {
+  const { timeline, pending, onRollback, readLog, onExpired, review, entry } = props;
+  const { flow, item } = props.review ? { flow: props.review.evidence.flow, item: props.review.evidence.delivery } : props;
+  const status = statusOf(flow, item);
+  const changes = useTranslations("ProjectChanges");
+  const detail = useRef<HTMLElement>(null);
+  const [drawer, setDrawer] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const project = Boolean(review);
+  useLayoutEffect(() => {
+    const root = detail.current;
+    if (!project || !root || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([box]) => {
+      if (!box) return;
+      const narrow = box.contentRect.width < 800;
+      setCompact(narrow);
+      if (!narrow) setDrawer(false);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [project]);
+  const t = useTranslations("PipelineConsole");
+  const locale = useLocale();
+  const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
+  const [choice, setChoice] = useState<Stage["key"] | undefined>(entry?.runId === flow.runId ? entry.stage : undefined);
+  const active = review?.stage ?? choice ?? focusStage(flow);
+  const select = review?.choose ?? setChoice;
+  const target = review ? review.evidence.target : timeline?.enrollment?.target;
+  // The latest delivery's handoff is replaced on rollback. Keep both receipts distinct.
+  const deployment = flow.history.slice().reverse().find(({ phase }) => phase.startsWith("DEPLOY"));
+  const rollback = flow.history.slice().reverse().find(({ phase }) => phase.startsWith("ROLL"));
+  const receipt = active === "DEPLOY" ? deployment : active === "ROLLBACK" ? rollback : undefined;
+  const handoff = receipt?.handoff;
+  const fromGeneration = active === "ROLLBACK" ? deployment?.handoff?.generation : handoff?.sourceGeneration;
+  const artifact = item?.artifact;
+  const observed = {
+    CHECK: flow.completedAt,
+    PUBLISH: flow.history.find(({ phase }) => phase === "PUBLISHED")?.observedAt,
+    DEPLOY: deployment?.observedAt,
+    ROLLBACK: rollback?.observedAt
+  };
+  const isLatest = item && item === timeline?.deliveries[0];
+  const evidence = <>
+    <div className={styles.inspect} data-step={active}>
+      <div className={styles.caption}><Files aria-hidden /><strong>{t(`stage.${active}`)}</strong>
+        <span>{t(`stageState.${flow.stages.find(({ key }) => key === active)!.state}`)}</span>
+      </div>
+      <dl className={styles.facts}>
+        {active === "CHECK" && <>
+          <dt>{t("checks")}</dt><dd>{t(flow.checkState)}</dd>
+          <dt>{t("started")}</dt><dd>{date(flow.startedAt)}</dd>
+          {flow.completedAt && <><dt>{t("checkCompleted")}</dt><dd>{date(flow.completedAt)}</dd></>}
+        </>}
+        {active === "MERGE" && item && <><dt>{t("merge")}</dt><dd><code>{item.candidate.mergeCommit}</code></dd></>}
+        {active === "BUILD" && item && <>
+          <dt>{t("merge")}</dt><dd><code>{item.candidate.mergeCommit}</code></dd>
+          <dt>{t("buildAttempts")}</dt><dd>{t("attempt", { count: item.attempt })}</dd>
+        </>}
+        {active === "PUBLISH" && artifact && <>
+          <dt>{t("destination")}</dt><dd>{artifact.input.destination.repository}</dd>
+          <dt>{t("digest")}</dt><dd><code>{artifact.manifestDigest}</code></dd>
+        </>}
+        {receipt && handoff && target && <>
+          <dt>{t("target")}</dt><dd>{target.applicationId} / {target.deploymentId} / {target.component}</dd>
+          <dt>{t("generation")}</dt><dd>{fromGeneration} → {handoff.generation}</dd>
+          <dt>{t("observed")}</dt><dd>{t(receipt.phase)} · {date(receipt.observedAt)}</dd>
+          {handoff.operationId && <><dt>{t("operation")}</dt><dd>{handoff.operationId}</dd>
+            <dt>{t("revision")}</dt><dd>{handoff.applicationRevisionId}</dd></>}
+        </>}
+      </dl>
+      {item?.build && (active === "BUILD" || active === "PUBLISH") && <BuildEvidence build={item.build} />}
+      {((active === "MERGE" || active === "BUILD") && !item || active === "PUBLISH" && !artifact && !item?.build && item?.phase !== "PUBLISHING" ||
+        (active === "DEPLOY" || active === "ROLLBACK") && !handoff) && <p>{t("noReceipt")}</p>}
+    </div>
+    {isLatest && onRollback && timeline?.executor && target && item.handoff && artifact && item.version > 0 &&
+      ["DEPLOYED", "DEPLOY_FAILED"].includes(item.phase) && (timeline.rollbackRequest ?
+        <Badge status="info">{t("rollbackQueued")}</Badge> : !pending &&
+        <Rollback key={item.version} handoff={item.handoff} target={target} online={timeline.executor.online}
+          confirm={() => onRollback(flow.runId)} />)}
+    <div className={styles.tools}>
+      <details className={styles.trace}>
+        <summary>{t("identifiers")}</summary>
+        <dl className={styles.facts}>
+          <dt>{t("run")}</dt><dd><code>{flow.runId}</code></dd>
+          {flow.replayOfRunId && <><dt>{t("sourceRun")}</dt><dd><code>{flow.replayOfRunId}</code></dd></>}
+          {review && <>
+            <dt>{changes("binding")}</dt><dd><code>{review.evidence.repositoryBindingId}</code></dd>
+            <dt>{changes("input")}</dt><dd><code>{review.evidence.inputDigest}</code></dd>
+          </>}
+          <dt>{t("head")}</dt><dd><code>{flow.headCommit}</code></dd>
+          <dt>{t("pipelineRevision")}</dt><dd><code>{flow.revisionDigest}</code></dd>
+          {artifact && <><dt>{t("version")}</dt><dd><code>{artifact.id}</code></dd></>}
+        </dl>
+      </details>
+      {!pending && <RunLog runId={flow.runId} readLog={readLog} onExpired={onExpired} />}
+    </div>
+    {review?.openPipeline && <Button data-action="open-pipeline" size="small" variant="secondary"
+      onClick={review.openPipeline}>{changes("openPipeline")}</Button>}
+  </>;
+  return <section ref={detail} className={styles.detail} data-flow-id={flow.runId} aria-label={t("runDetails")}
+    data-review={review ? compact ? "compact" : "wide" : undefined}>
+    <div className={styles.heading}>
+      <div className={review?.artifactActions ? styles.summary : styles.inline}>
+        <strong>MR #{flow.changeNumber}</strong>
+        {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
+        <Outcome value={status} />
+        <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>
+        <time dateTime={flow.updatedAt}>{t("updated")} {date(flow.updatedAt)}</time>
+      </div>
+      {(review?.related || review?.artifactActions) && <div className={styles.changeActions}>
+        {review.related && <Button data-action="related-requirements" size="small" variant="secondary"
+          onClick={review.related}>{changes("related")}</Button>}
+        {review.artifactActions}
+      </div>}
+    </div>
+    {flow.reason && <p className={styles.reason} role="status"
+      data-publication-authorization={flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED" ? "required" : undefined}>
+      {t(`reasons.${flow.reason}`)}
+    </p>}
+    {item?.phase === "PUBLISHING" && <p className={styles.reason} role="status" data-publication-verification="pending">
+      {t("publicationPending")}
+    </p>}
+    {review && !item && flow.checkState === "SUCCEEDED" && !flow.reason &&
+      <p className={styles.reason} role="status">{changes("noMerge")}</p>}
+    <ol className={styles.stages} aria-label={t("stages")}
+      onKeyDown={(event) => moveSelection(event, (i) => { if (flow.stages[i]) select(flow.stages[i].key); })}>
+      {flow.stages.map(({ key, state }) => {
+        const Icon = stageIcons[state];
+        const at = key === "MERGE" || key === "BUILD" ? undefined : observed[key];
+        return <li key={key} data-result={state}>
+          <Button variant="ghost" className={styles.stage} data-stage={key} data-state={state}
+            aria-label={`${t(`stage.${key}`)} ${t(`stageState.${state}`)}`}
+            aria-pressed={active === key} tabIndex={active === key ? 0 : -1} onClick={() => {
+              select(key);
+              if (review && compact) setDrawer(true);
+            }}>
+            <strong><Icon aria-hidden />{t(`stage.${key}`)}</strong>
+            <span className={styles.node} title={t(`stageState.${state}`)}>
+              <Icon aria-hidden />
+              {state !== "SUCCEEDED" ? t(`stageState.${state}`) : at ?
+                <time dateTime={at} title={date(at)}>{new Date(at).toLocaleTimeString(locale, { hourCycle: "h23" })}</time> :
+                key === "BUILD" && item ? t("attemptNumber", { count: item.attempt }) :
+                key === "MERGE" && item ? <code title={item.candidate.mergeCommit}>{item.candidate.mergeCommit.slice(0, 7)}</code> :
+                t("stageState.SUCCEEDED")}
+            </span>
+          </Button>
+        </li>;
+      })}
+    </ol>
+    {review && compact ? <>
+      <Button variant="secondary" data-action="stage-details" aria-haspopup="dialog"
+        onClick={() => setDrawer(true)}>{changes("details")} · {t(`stage.${active}`)}</Button>
+      <Dialog title={t(`stage.${active}`)} open={drawer} closeLabel={changes("close")}
+        onClose={() => setDrawer(false)}>{evidence}</Dialog>
+    </> : review ? <aside className={styles.evidence}>{evidence}</aside> : evidence}
+    {flow.history.length > 0 && <div className={styles.receipts}>
+      <div className={styles.caption}><History aria-hidden /><strong>{t("history")}</strong></div>
+      <ol aria-label={t("history")}>
+        {flow.history.map((event) => <li key={event.version} data-version={event.version} data-phase={event.phase}>
+          <span>v{event.version}</span><span>{t(event.phase)}</span>
+          <span>{t("attemptNumber", { count: event.attempt })}</span>
+          <time dateTime={event.observedAt}>{date(event.observedAt)}</time>
+        </li>)}
+      </ol>
+    </div>}
+  </section>;
+}
+
+function Rollback({ handoff, target, online, confirm }: {
+  handoff: NonNullable<Delivery["handoff"]>;
+  target: NonNullable<NonNullable<Timeline["enrollment"]>["target"]>;
+  online: boolean;
+  confirm: () => void;
+}) {
+  const t = useTranslations("PipelineConsole");
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) return <Button variant="secondary" size="small" disabled={!online} onClick={() => setConfirming(true)}>
+    <RotateCcw aria-hidden />{t("rollback")}
+  </Button>;
+  return <div className={styles.restore} role="group" aria-label={t("confirmRollback")}>
+    <strong>{target.deploymentId} / {target.component} · {t("generation")} {handoff.generation}</strong>
+    <p>{t("previous")} <code>{handoff.previousRevisionId}</code> · {t("generation")} {handoff.sourceGeneration}</p>
+    <p>{t("restoreHint")}</p>
+    <div className={styles.caption}>
+      <Button variant="danger" disabled={!online} onClick={confirm}>{t("confirmRollback")}</Button>
+      <Button variant="ghost" onClick={() => setConfirming(false)}>{t("noRollback")}</Button>
+    </div>
+  </div>;
+}
+
+// Log reads have their own permission and lifetime. Unmount on run or identity change.
+function RunLog({ runId, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { runId: string }) {
+  const t = useTranslations("PipelineConsole");
+  const [page, setPage] = useState<Awaited<ReturnType<typeof readLog>>>();
+  const [error, setError] = useState<"denied" | "logUnavailable">();
+  const [loading, setLoading] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  async function read(cursor: number) {
+    const controller = new AbortController();
+    active.current = controller;
+    setLoading(true);
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setPage(undefined);
+      setError("logUnavailable");
+      setLoading(false);
+    }, 15000);
+    controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+    try {
+      const value = await readLog(runId, cursor, controller.signal);
+      if (!controller.signal.aborted) setPage(value);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setPage(undefined);
+      if (e instanceof HttpProblem && e.status === 401) { onExpired(); return; }
+      setError(e instanceof HttpProblem && e.status === 403 ? "denied" : "logUnavailable");
+    } finally {
+      clearTimeout(timeout);
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+  const open = Boolean(page || loading || error);
+  return <div className={styles.log}>
+    <Button size="small" variant="ghost" aria-expanded={open} onClick={() => {
+      if (!open) return void read(0);
+      active.current?.abort();
+      setPage(undefined);
+      setError(undefined);
+      setLoading(false);
+    }}><SquareTerminal aria-hidden />{t("logs")}{loading && <Spinner />}</Button>
+    {error && <Alert status="warning">{t(error)}</Alert>}
+    {page && <>
+      {page.truncated && <p>{t("expired")}</p>}
+      <pre tabIndex={0} aria-label={t("logs")}>{page.content || t("noLog")}</pre>
+      {page.next !== null && <Button size="small" variant="secondary" disabled={loading}
+        onClick={() => void read(page.next ?? 0)}>{t("next")}</Button>}
+    </>}
+  </div>;
+}

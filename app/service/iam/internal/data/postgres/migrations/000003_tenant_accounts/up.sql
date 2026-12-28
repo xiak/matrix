@@ -2402,6 +2402,39 @@ BEGIN
 END
 $function$;
 
+-- Observe the same eligible target as a reset/recovery without loading the
+-- target's credential, history or any completion. Versions stay server-side.
+CREATE OR REPLACE FUNCTION iam.read_password_target_settings(tenant text, actor text, actor_session_id text,
+    decision text, action_name text, target_id text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+DECLARE current_version bigint;
+BEGIN
+    IF action_name='iam.user.reset-password' THEN
+        PERFORM iam.assert_allowed_decision(tenant,actor,decision,action_name,'USER',target_id,'INSTANCE',NULL);
+        PERFORM set_config('matrix.iam_tenant_id',tenant,true);
+        SELECT p.resource_version INTO current_version FROM iam.principals p
+            WHERE p.tenant_id=tenant AND p.id=target_id;
+        IF FOUND THEN
+            PERFORM iam.lock_managed_user(tenant,actor,actor_session_id,decision,action_name,target_id,current_version);
+            RETURN iam.user_password_settings(tenant,target_id);
+        END IF;
+    ELSIF action_name='iam.account.recover-root-credentials' THEN
+        PERFORM iam.assert_allowed_decision(tenant,actor,decision,action_name,'ACCOUNT',target_id,'INSTANCE',NULL);
+        PERFORM set_config('matrix.iam_tenant_id',target_id,true);
+        SELECT a.resource_version INTO current_version FROM iam.accounts a WHERE a.id=target_id;
+        IF FOUND THEN
+            PERFORM iam.lock_recoverable_root(target_id,current_version);
+            RETURN iam.default_password_settings();
+        END IF;
+    END IF;
+    RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='password target is unavailable';
+END
+$function$;
+REVOKE ALL ON FUNCTION iam.read_password_target_settings(text,text,text,text,text,text)
+    FROM PUBLIC,matrix_iam_worker,matrix_iam_notification_worker,matrix_iam_credential_recovery,
+        matrix_iam_authentication_recovery,matrix_iam_backup_custody;
+GRANT EXECUTE ON FUNCTION iam.read_password_target_settings(text,text,text,text,text,text) TO matrix_iam_api;
+
 DROP FUNCTION IF EXISTS iam.read_password_reset(text,text,text,text,bigint);
 CREATE OR REPLACE FUNCTION iam.read_password_reset(tenant text, actor text, decision text, actor_session_id text,
     user_id text, expected_version bigint)
@@ -2617,7 +2650,8 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $funct
       AND to_regprocedure('iam.read_password_reset(text,text,text,text,bigint)') IS NULL
       AND to_regprocedure('iam.lock_managed_user(text,text,text,bigint)') IS NULL
       AND iam.user_password_reset_completion_contract_ready()
-      AND (SELECT count(*)=4 FROM pg_catalog.pg_proc p JOIN (VALUES
+      AND (SELECT count(*)=5 FROM pg_catalog.pg_proc p JOIN (VALUES
+        ('iam.read_password_target_settings(text,text,text,text,text,text)',true,'jsonb',false,'tenant,actor,actor_session_id,decision,action_name,target_id'),
         ('iam.read_user_password_reset_completion(text,text,text,text,text,bigint)',true,'jsonb',false,'tenant,actor,decision,user_id,command_id,expected_version'),
         ('iam.lock_managed_user(text,text,text,text,text,text,bigint)',false,'void',false,'tenant,actor,actor_session_id,decision,action_name,user_id,expected_version'),
         ('iam.read_password_reset(text,text,text,text,text,bigint)',true,

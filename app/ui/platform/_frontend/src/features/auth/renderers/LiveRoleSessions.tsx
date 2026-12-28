@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ActionMenu, Alert, HelpDisclosure, Badge, Button, EmptyState, LoadingNotice, Table, TablePagination, TableToolbar } from "@ui/xiak";
+import { ActionMenu, Alert, HelpDisclosure, Badge, Button, EmptyState, LoadingNotice, Table, TablePagination, TableToolbar, UserReference, useTableHistory } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { accountError, type RoleAccessClient, type RoleSessionRevokeIntent } from "../application/AccountAccessProvider";
 import type { RoleCapability, RoleSessionDirectory, RoleSessionFilter, RoleSessionFilterLifecycle, RoleSessionListing, RoleSessionSource } from "../domain/roles";
@@ -23,8 +23,8 @@ function replaceSession(directory: RoleSessionDirectory | null, item: RoleSessio
 function SessionSourceSummary({ source, sessionId }: { source: RoleSessionSource; sessionId?: string }) {
   const t = useTranslations("RoleWorkspace");
   return source.type === "USER" ? <>
-    <strong>{source.user.loginName}</strong>
-    <small><Badge status="neutral">{t("sourceTypes.USER")}</Badge> {source.user.displayName} · <code>{source.user.id}</code></small>
+    <UserReference userId={source.user.id} username={source.user.loginName} label={t("caller")} />
+    <small><Badge status="neutral">{t("sourceTypes.USER")}</Badge> {source.user.displayName}</small>
     {sessionId ? <small><code>{sessionId}</code></small> : null}
   </> : <>
     <strong><code>{source.servicePrincipal.principalId}</code></strong>
@@ -33,6 +33,7 @@ function SessionSourceSummary({ source, sessionId }: { source: RoleSessionSource
   </>;
 }
 
+const roleSessionSlot = Symbol("role sessions");
 export function LiveRoleSessions({ client, roleId, listCapability, revokeIntent, onRevokeIntentChange }: {
   client: RoleAccessClient;
   roleId: string;
@@ -41,11 +42,17 @@ export function LiveRoleSessions({ client, roleId, listCapability, revokeIntent,
   onRevokeIntentChange(expectedRequestId: string | null, intent: RoleSessionRevokeIntent | null): void;
 }) {
   const t = useTranslations("RoleWorkspace"), w = useTranslations("IamWorkspace"), a = useTranslations("AccountAccess"), toolbarLabels = useTableToolbarLabels();
+  const history = useTableHistory<{ source: RoleSessionFilter["sourceType"]; lifecycle: RoleSessionFilterLifecycle; pageSize: number }>(
+    roleSessionSlot, true, JSON.stringify([client.accountId, roleId]));
   const [queryKind, setQueryKind] = useState<RoleSessionFilter["exactKind"]>("session"), [query, setQuery] = useState(""), [appliedQuery, setAppliedQuery] = useState("");
-  const [sourceType, setSourceType] = useState<RoleSessionFilter["sourceType"]>("ALL");
-  const [lifecycle, setLifecycle] = useState<RoleSessionFilterLifecycle>("UNREVOKED"), [directory, setDirectory] = useState<RoleSessionDirectory | null>(null);
+  const [sourceType, setSourceType] = useState<RoleSessionFilter["sourceType"]>(history.position?.source ?? "ALL");
+  const [lifecycle, setLifecycle] = useState<RoleSessionFilterLifecycle>(history.position?.lifecycle ?? "UNREVOKED"), [directory, setDirectory] = useState<RoleSessionDirectory | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading"), [completedRequest, setCompletedRequest] = useState(""), [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null), [page, setPage] = useState(1), [pageSize, setPageSize] = useState(10), [refresh, setRefresh] = useState(0);
+  const [error, setError] = useState<string | null>(null), [page, setPage] = useState(1), [pageSize, setPageSize] = useState(history.position?.pageSize ?? 10), [refresh, setRefresh] = useState(0);
+  useLayoutEffect(() => {
+    if (phase === "error") history.forget();
+    else if (phase === "ready" && !query) history.remember({ source: sourceType, lifecycle, pageSize });
+  }, [history, lifecycle, pageSize, phase, query, sourceType]);
   const ownedRevokeIntent = revokeIntent?.accountId === client.accountId && revokeIntent.roleId === roleId && revokeIntent.item.session.roleId === roleId ? revokeIntent : null;
   const directoryRegion = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null), returnFocus = useRef<string | null>(null);
   const previousIntentOpen = useRef(ownedRevokeIntent?.open ?? false), requests = useRef(0), pageRequests = useRef(0);
@@ -147,19 +154,19 @@ export function LiveRoleSessions({ client, roleId, listCapability, revokeIntent,
       tools={<Button size="small" variant="ghost" disabled={pending} onClick={() => { resetDirectoryQuery(); setRefresh((value) => value + 1); }}>{a("refresh")}</Button>} />
     {!queryValid ? <Alert status="warning">{t("exactIdInvalid")}</Alert> : null}
     {phase === "loading" ? <LoadingNotice label={t("loadingSessions")} /> : null}
-    {phase === "error" ? <EmptyState title={t("sessionDirectoryUnavailable")} description={error ?? undefined} action={<Button variant="secondary" onClick={() => { setError(null); setRefresh((value) => value + 1); }}>{t("retry")}</Button>} /> : null}
-    {phase === "loading" || (phase === "ready" && items.length) ? <>
-      <Table aria-label={t("liveSessions")} aria-busy={pending || loadingMore || undefined} mobileLayout="stack">
-        <thead><tr><th scope="col">{t("caller")}</th><th scope="col">{t("sessionStatus")}</th><th scope="col">{t("issued")}</th><th scope="col">{t("expires")}</th></tr></thead>
-        <tbody>{phase === "loading" ? <Table.LoadingRows columns={4} rows={4} /> : items.slice((current - 1) * pageSize, current * pageSize).map((item) => {
+    <Table compact={["main", "action", "detail", "detail"]} empty={phase === "error" ? <EmptyState title={t("sessionDirectoryUnavailable")} description={error ?? undefined} action={<Button variant="secondary" onClick={() => { setError(null); setRefresh((value) => value + 1); }}>{t("retry")}</Button>} /> :
+        phase === "ready" && !items.length ? <EmptyState title={directory?.nextAfter ? t("emptySessionWindow") : t("noMatchingSessions")} description={directory?.nextAfter ? t("emptySessionWindowHint") : t("noMatchingSessionsHint")} action={directory?.nextAfter ? <Button variant="secondary" disabled={pending || loadingMore} onClick={() => void loadMore()}>{t("continueSessionScan")}</Button> : undefined} /> : null}
+      aria-label={t("liveSessions")} aria-busy={pending || loadingMore || undefined} mobileLayout="stack">
+        <Table.Head labels={[t("caller"), t("sessionStatus"), t("issued"), t("expires")]} />
+        <tbody>{phase === "error" ? null : phase === "loading" ? <Table.LoadingRows columns={["identity", "status", "date", "date"]} labels={[t("caller"), t("sessionStatus"), t("issued"), t("expires")]} rows={4} /> : items.slice((current - 1) * pageSize, current * pageSize).map((item) => {
           const resumesPending = ownedRevokeIntent?.phase === "unknown" && ownedRevokeIntent.item.session.id === item.session.id;
           const blockedByPending = Boolean(revokeIntent) && !resumesPending;
-          return <tr key={item.session.id}><td data-label={t("caller")}><SessionSourceSummary source={item.source} sessionId={item.session.id} /></td><td data-label={t("sessionStatus")}><div className={styles.rowActionCell}><Badge status={item.lifecycle === "UNREVOKED" ? "success" : "neutral"}>{t(`liveLifecycle.${item.lifecycle}`)}</Badge><span data-live-session-actions={item.session.id}><ActionMenu iconOnly label={t("sessionActions", { id: item.session.id })} actions={[{ id: "revoke", label: t(resumesPending ? "resumeUnknownRevoke" : "revoke"), danger: true, disabledReason: blockedByPending ? t("pendingRevokeAnother") : item.revokeCapability.available ? undefined : t("revokeUnavailable"), onSelect: () => { returnFocus.current = item.session.id; if (resumesPending && ownedRevokeIntent) onRevokeIntentChange(ownedRevokeIntent.requestId, { ...ownedRevokeIntent, open: true }); else onRevokeIntentChange(null, { accountId: client.accountId, roleId, item, requestId: `ui-role-session-revoke-${crypto.randomUUID()}`, phase: "confirm", open: true }); } }]} /></span></div></td><td data-label={t("issued")}><WorkspaceTime value={item.session.issuedAt} /></td><td data-label={t("expires")}><WorkspaceTime value={item.session.expiresAt} /></td></tr>;
+          return <Table.Row key={item.session.id}><td data-label={t("caller")}><SessionSourceSummary source={item.source} sessionId={item.session.id} /></td><td data-label={t("sessionStatus")}><div className={styles.rowActionCell}><Badge status={item.lifecycle === "UNREVOKED" ? "success" : "neutral"}>{t(`liveLifecycle.${item.lifecycle}`)}</Badge><span data-live-session-actions={item.session.id}><ActionMenu iconOnly label={t("sessionActions", { id: item.session.id })} actions={[{ id: "revoke", label: t(resumesPending ? "resumeUnknownRevoke" : "revoke"), danger: true, disabledReason: blockedByPending ? t("pendingRevokeAnother") : item.revokeCapability.available ? undefined : t("revokeUnavailable"), onSelect: () => { returnFocus.current = item.session.id; if (resumesPending && ownedRevokeIntent) onRevokeIntentChange(ownedRevokeIntent.requestId, { ...ownedRevokeIntent, open: true }); else onRevokeIntentChange(null, { accountId: client.accountId, roleId, item, requestId: `ui-role-session-revoke-${crypto.randomUUID()}`, phase: "confirm", open: true }); } }]} /></span></div></td><td data-label={t("issued")}><WorkspaceTime value={item.session.issuedAt} /></td><td data-label={t("expires")}><WorkspaceTime value={item.session.expiresAt} /></td></Table.Row>;
         })}</tbody>
       </Table>
-      {(phase === "loading" || directory?.nextAfter || items.length > 10) && <Table.Footer note={t("liveSessionPageHint")}><TablePagination page={current} pages={pages} pageSize={pageSize} disabled={pending || loadingMore} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} trailing={directory?.nextAfter ? <Button size="small" variant="secondary" disabled={pending || loadingMore} onClick={() => void loadMore()}>{t("loadMore")}</Button> : null} labels={{ summary: w("page", { page: current, pages }), pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} /></Table.Footer>}
+    {phase !== "error" ? <>
+      {(phase === "loading" || directory?.nextAfter || items.length > 10) && <Table.Footer note={t("liveSessionPageHint")}><TablePagination loading={phase === "loading"} page={current} pages={pages} pageSize={pageSize} disabled={pending || loadingMore} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} trailing={directory?.nextAfter ? <Button size="small" variant="secondary" disabled={pending || loadingMore} onClick={() => void loadMore()}>{t("loadMore")}</Button> : null} labels={{ summary: w("page", { page: current, pages }), pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} /></Table.Footer>}
     </> : null}
-    {phase === "ready" && !items.length ? <EmptyState title={directory?.nextAfter ? t("emptySessionWindow") : t("noMatchingSessions")} description={directory?.nextAfter ? t("emptySessionWindowHint") : t("noMatchingSessionsHint")} action={directory?.nextAfter ? <Button variant="secondary" disabled={pending || loadingMore} onClick={() => void loadMore()}>{t("continueSessionScan")}</Button> : undefined} /> : null}
     {error && phase === "ready" ? <Alert status="warning">{error}</Alert> : null}
   </div>;
 }

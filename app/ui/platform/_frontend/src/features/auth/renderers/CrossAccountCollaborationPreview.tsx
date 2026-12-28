@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Card, Typography } from "@ui/xiak";
+import { Badge, Card } from "@ui/xiak";
 import styles from "./AccountAccessRenderer.module.css";
 
 type CollaborationStep = "invite" | "accept" | "trust" | "authorize" | "session" | "revoke";
@@ -17,72 +17,56 @@ export function CrossAccountCollaborationPreview({ accountId }: { accountId: str
   const titleId = useId();
   const steps: CollaborationStep[] = ["invite", "accept", "trust", "authorize", "session", "revoke"];
 
-  return <section aria-labelledby={titleId}>
-    <Card>
-      <Card.Header className={styles.securityCheckHeading}>
-        <div className={styles.stack}>
-          <Typography.Title as="h2" id={titleId} level={3}>{t("title")}</Typography.Title>
-          <Typography.Text tone="muted">{t("description")}</Typography.Text>
-        </div>
-        <Badge status="neutral">{t("concept")}</Badge>
+  return <section aria-labelledby={titleId} className={styles.identitySections}>
+    <Card variant="plain">
+      <Card.Header description={t("description")}>
+        <h2 id={titleId} className={styles.stepTitle}>{t("title")}</h2>
       </Card.Header>
-      <Card.Body className={styles.stack}>
-        <Alert status="info">{t("boundary")}</Alert>
-        <dl className={styles.facts}>
+      <Card.Body stacked>
+        <Card.Facts layout="summary" className={styles.identityFacts}>
           <div><dt>{t("resourceOwner")}</dt><dd><code>{accountId}</code></dd></div>
           <div><dt>{t("state")}</dt><dd><Badge status="warning">{t("notConnected")}</Badge></dd></div>
           <div><dt>{t("prerequisite")}</dt><dd>{t("twoAccounts")}</dd></div>
-        </dl>
-        <section aria-labelledby={`${titleId}-modes`} className={styles.stack}>
-          <div className={styles.securityEvidenceHeading}>
-            <Typography.Title as="h3" id={`${titleId}-modes`} level={3}>{t("modes.title")}</Typography.Title>
-            <Typography.Text tone="muted">{t("modes.description")}</Typography.Text>
-          </div>
-          <div className={styles.crossAccountModes}>
-            <article className={styles.crossAccountMode}>
-              <div className={styles.crossAccountModeHeading}>
-                <strong>{t("modes.role.title")}</strong>
-                <Badge status="neutral">{t("modes.role.status")}</Badge>
-              </div>
-              <p>{t("modes.role.description")}</p>
+        </Card.Facts>
+        <p className={styles.identityNote}>{t("boundary")}</p>
+      </Card.Body>
+    </Card>
+    <section aria-labelledby={`${titleId}-modes`}>
+      <Card variant="plain">
+        <Card.Header description={t("modes.description")}>
+          <h3 id={`${titleId}-modes`} className={styles.stepTitle}>{t("modes.title")}</h3>
+        </Card.Header>
+        <Card.Body stacked>
+          <Card.Comparison>
+            {(["role", "resource"] as const).map((mode) => <article key={mode} aria-labelledby={`${titleId}-${mode}`}>
+              <header>
+                <strong id={`${titleId}-${mode}`}>{t(`modes.${mode}.title`)}</strong>
+                <Badge status="neutral">{t(`modes.${mode}.status`)}</Badge>
+                <p>{t(`modes.${mode}.description`)}</p>
+              </header>
               <dl>
-                <div><dt>{t("modes.surface")}</dt><dd>{t("modes.role.surface")}</dd></div>
-                <div><dt>{t("modes.identity")}</dt><dd>{t("modes.role.identity")}</dd></div>
-                <div><dt>{t("modes.authorization")}</dt><dd>{t("modes.role.authorization")}</dd></div>
+                <div><dt>{t("modes.surface")}</dt><dd>{t(`modes.${mode}.surface`)}</dd></div>
+                <div><dt>{t("modes.identity")}</dt><dd>{t(`modes.${mode}.identity`)}</dd></div>
+                <div><dt>{t("modes.authorization")}</dt><dd>{t(`modes.${mode}.authorization`)}</dd></div>
               </dl>
-            </article>
-            <article className={styles.crossAccountMode}>
-              <div className={styles.crossAccountModeHeading}>
-                <strong>{t("modes.resource.title")}</strong>
-                <Badge status="warning">{t("modes.resource.status")}</Badge>
-              </div>
-              <p>{t("modes.resource.description")}</p>
-              <dl>
-                <div><dt>{t("modes.surface")}</dt><dd>{t("modes.resource.surface")}</dd></div>
-                <div><dt>{t("modes.identity")}</dt><dd>{t("modes.resource.identity")}</dd></div>
-                <div><dt>{t("modes.authorization")}</dt><dd>{t("modes.resource.authorization")}</dd></div>
-              </dl>
-            </article>
-          </div>
-          <Alert status="warning">{t("modes.resourceBoundary")}</Alert>
-        </section>
-        <div className={styles.securityEvidenceHeading}>
-          <Typography.Title as="h3" level={3}>{t("roleJourney")}</Typography.Title>
-          <Typography.Text tone="muted">{t("roleJourneyHint")}</Typography.Text>
-        </div>
-        <ol className={styles.securityChecks}>
-          {steps.map((step, index) => <li key={step}>
-            <Badge status="neutral">{index + 1}</Badge>
-            <div className={styles.securityCheckCopy}>
-              <div className={styles.securityCheckHeading}>
-                <strong>{t(`steps.${step}.title`)}</strong>
-                <Badge status="neutral">{t("required")}</Badge>
-              </div>
-              <p>{t(`steps.${step}.detail`)}</p>
-            </div>
+            </article>)}
+          </Card.Comparison>
+          <p className={styles.identityNote}>{t("modes.resourceBoundary")}</p>
+        </Card.Body>
+      </Card>
+    </section>
+    <Card variant="plain">
+      <Card.Header description={t("roleJourneyHint")}>
+        <h3 className={styles.stepTitle}>{t("roleJourney")}</h3>
+      </Card.Header>
+      <Card.Body stacked>
+        <ol className={styles.identitySteps}>
+          {steps.map((step) => <li key={step}>
+            <strong>{t(`steps.${step}.title`)}</strong>
+            <p>{t(`steps.${step}.detail`)}</p>
           </li>)}
         </ol>
-        <Alert status="warning">{t("revocationBoundary")}</Alert>
+        <p className={styles.identityNote}>{t("revocationBoundary")}</p>
       </Card.Body>
     </Card>
   </section>;

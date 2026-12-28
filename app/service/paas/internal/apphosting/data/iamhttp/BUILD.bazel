@@ -3,10 +3,14 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "iamhttp",
-    srcs = ["client.go"],
+    srcs = [
+        "client.go",
+        "delivery.go",
+    ],
     importpath = "github.com/xiak/matrix/app/service/paas/internal/apphosting/data/iamhttp",
     visibility = ["//app/service/paas:__subpackages__"],
     deps = [
+        "//api/contractjson",
         "//api/iam/v1:iam",
         "//api/paas/v1:paas",
         "//app/service/internal/authorityhttp",

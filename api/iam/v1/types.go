@@ -253,6 +253,20 @@ type AccountPasswordSettings struct {
 	ExpiryMode       PasswordExpiryMode `json:"expiryMode"`
 }
 
+// PasswordInputRequirements is the public admission projection for an
+// authorized management form. It never identifies a user or grants a write.
+type PasswordInputRequirements struct {
+	APIVersion       string `json:"apiVersion"`
+	Kind             string `json:"kind"`
+	MinimumLength    int    `json:"minimumLength"`
+	MaximumLength    int    `json:"maximumLength"`
+	MaximumUTF8Bytes int    `json:"maximumUTF8Bytes"`
+	RequireLowercase bool   `json:"requireLowercase"`
+	RequireUppercase bool   `json:"requireUppercase"`
+	RequireDigit     bool   `json:"requireDigit"`
+	RequireSymbol    bool   `json:"requireSymbol"`
+}
+
 // PasswordRequirements describes this authenticated USER's current rules.
 // It is an observation, not a permit or another user's security settings.
 type PasswordRequirements struct {
@@ -1152,6 +1166,47 @@ type AuthorizationDecision struct {
 	RequestTags     []AuthorizationTag             `json:"requestTags,omitempty"`
 	ResourceTags    []AuthorizationTag             `json:"resourceTags,omitempty"`
 	CorrelationID   string                         `json:"correlationId,omitempty"`
+}
+
+// ResolveProjectActorsRequest contains only decision references. A product
+// cannot nominate an account, login or arbitrary principal to look up.
+type ResolveProjectActorsRequest struct {
+	ProjectID        string   `json:"projectId"`
+	ViewerDecisionID string   `json:"viewerDecisionId"`
+	DecisionIDs      []string `json:"decisionIds"`
+}
+
+type ProjectActor struct {
+	DecisionID string `json:"decisionId"`
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+}
+
+type ProjectActors struct {
+	TenantID         AccountID      `json:"tenantId"`
+	ProjectID        string         `json:"projectId"`
+	ViewerDecisionID string         `json:"viewerDecisionId"`
+	Actors           []ProjectActor `json:"actors"`
+}
+
+// VerifyProjectReviewRequest identifies the viewer, current execution
+// decision and original approval solely through immutable IAM receipts.
+type VerifyProjectReviewRequest struct {
+	ProjectID         string `json:"projectId"`
+	ViewerDecisionID  string `json:"viewerDecisionId"`
+	ExecuteDecisionID string `json:"executeDecisionId"`
+	ReviewDecisionID  string `json:"reviewDecisionId"`
+}
+
+// ProjectReview confirms current eligibility for this one execution. It is
+// neither an approval nor a bearer credential.
+type ProjectReview struct {
+	TenantID          AccountID `json:"tenantId"`
+	ProjectID         string    `json:"projectId"`
+	ViewerDecisionID  string    `json:"viewerDecisionId"`
+	ExecuteDecisionID string    `json:"executeDecisionId"`
+	ReviewDecisionID  string    `json:"reviewDecisionId"`
+	ReviewerID        string    `json:"reviewerId"`
 }
 
 // ResolveAuthorizationSubjectRequest asks IAM to authenticate the service and

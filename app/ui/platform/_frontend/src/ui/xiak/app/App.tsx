@@ -29,7 +29,7 @@ function Layer({ className, ...props }: ComponentPropsWithoutRef<"div">) {
 }
 
 function Base({ className, ...props }: ComponentPropsWithoutRef<"div">) {
-  return <div className={classNames(styles.base, className)} {...props} />;
+  return <div className={classNames(styles.base, className)} data-popover-root="" {...props} />;
 }
 
 export const App = Object.assign(AppRoot, {

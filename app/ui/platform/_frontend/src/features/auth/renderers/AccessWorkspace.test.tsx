@@ -343,11 +343,17 @@ describe("selection-driven user directory", () => {
   }
   it("keeps criteria distinct from an empty-result reset", async () => {
     const { user } = await openBatch();
+    const table = screen.getByRole("table", { name: "租户用户列表" });
     await user.type(screen.getByRole("searchbox", { name: "搜索用户" }), "lin");
     await select(user, "筛选用户状态", "已禁用");
     expect(screen.getByText("没有匹配的用户")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "清除筛选" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "下一页" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("table", { name: "租户用户列表" })).toBe(table);
+    expect(within(table).queryByRole("cell")).toBeNull();
+    expect(within(table).getByRole("checkbox")).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("button", { name: "重置查询" }));
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "搜索用户" }));
     expect((screen.getByRole("searchbox", { name: "搜索用户" }) as HTMLInputElement).value).toBe("");
   });
   it("retains the user query but clears batch targets across details", async () => {
@@ -402,7 +408,7 @@ describe("selection-driven user directory", () => {
     const directory = Array.from({ length: 55 }, (_, index) => userAccess("operator-" + (100 + index)));
     const listUsers = vi.fn().mockResolvedValue({ items: directory, nextAfter: null });
     const { user } = await open("users", { users: directory, repository: { listUsers, executeUserBatch: vi.fn() } });
-    const rows = () => screen.getByRole("table", { name: "租户用户列表" }).querySelectorAll("tbody tr");
+    const rows = () => screen.getByRole("table", { name: "租户用户列表" }).querySelectorAll<HTMLTableRowElement>("tbody tr");
     const child = () => screen.getByRole("checkbox", { name: "选择用户 operator-100" }) as HTMLInputElement;
     expect(rows()).toHaveLength(10);
     const sizePicker = screen.getByRole("combobox", { name: "每页条数" });
@@ -421,7 +427,11 @@ describe("selection-driven user directory", () => {
     const summary = rows()[0]!.querySelector("summary")!;
     fireEvent.click(summary);
     expect(summary.closest("details")!.open).toBe(true);
+    const disclosure = within(rows()[0]!).getByRole("button", { name: "operator-100 的详细信息" });
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     filter("operator-154");
+    expect(disclosure.isConnected).toBe(false);
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(rows()[0]!.textContent).toContain("operator-154");
     expect(screen.queryByText("operator-100")).toBeNull();
@@ -432,6 +442,7 @@ describe("selection-driven user directory", () => {
     expect(screen.getByRole("table", { name: "租户用户列表" }).getAttribute("aria-busy")).not.toBe("true");
     expect(child().disabled).toBe(false);
     expect(rows()[0]!.querySelector("details[open]")).toBeNull();
+    expect(within(rows()[0]!).getByRole("button", { name: "operator-100 的详细信息" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("operator-154")).toBeNull();
     await user.click(screen.getByRole("button", { name: "下一页" }));
     expect(rows()).toHaveLength(5);
@@ -480,6 +491,34 @@ describe("selection-driven user directory", () => {
     expect(screen.queryByText("已选 1 位用户")).toBeNull();
     expect(screen.queryByText("operator-154")).toBeNull();
     expect(screen.getByText("operator-100")).toBeTruthy();
+  });
+
+  it("clears selection even when a search still matches the entire first page", async () => {
+    const directory = Array.from({ length: 50 }, (_, index) => userAccess("operator-" + (100 + index)));
+    directory.push(userAccess("dispatch"));
+    const { user } = await open("users", { users: directory, repository: { executeUserBatch: vi.fn() } });
+    await select(user, "每页条数", "50");
+    const table = screen.getByRole("table", { name: "租户用户列表" });
+    const search = screen.getByRole("searchbox", { name: "搜索用户" });
+    const change = (value: string) => fireEvent.change(search, { target: { value } });
+    const first = () => within(table).getByRole("checkbox", { name: "选择用户 operator-100" }) as HTMLInputElement;
+    await user.click(first());
+    expect(first().checked).toBe(true);
+    change("operator-");
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(50);
+    expect(first().checked || first().disabled).toBe(false);
+    expect(screen.queryByText("已选 1 位用户")).toBeNull();
+    await user.click(first());
+    change("dispatch");
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(table.textContent).toContain("dispatch");
+    expect(screen.queryByText("已选 1 位用户")).toBeNull();
+    change("");
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect(within(table).getByRole("checkbox", { name: "选择用户 dispatch" })).toHaveProperty("disabled", true);
+    await waitFor(() => expect(table.querySelectorAll("tbody tr")).toHaveLength(50));
+    expect(first().checked || first().disabled).toBe(false);
+    expect(table.textContent).not.toContain("dispatch");
   });
 
   it("keeps a replacement search when a prepared page is waiting for paint", async () => {
@@ -577,7 +616,9 @@ describe("selection-driven user directory", () => {
   it("keeps live single-user management reachable without pretending to support bulk requests", async () => {
     const { user, repository } = await open("users", { live: true });
     expect(screen.getByRole("button", { name: "更多操作" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText(/当前连接未提供批量操作/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "选择用户 lin" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "用户列表与批量操作说明" }));
+    expect(screen.getByText(/当前连接未提供批量操作/).hidden).toBe(false);
     await user.click(screen.getByRole("button", { name: "查看用户 lin" }));
     expect(await screen.findByRole("heading", { level: 1, name: "lin" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "返回列表" })).toBeTruthy();
@@ -597,16 +638,16 @@ describe("service-based policy document exploration", () => {
     const user = userEvent.setup();
     render(<LocaleProvider><PolicyDocumentViewer document={source} /></LocaleProvider>);
     let summary = within(screen.getByRole("table", { name: "策略摘要" }));
-    expect(summary.getAllByRole("button")).toHaveLength(10);
+    expect(summary.getAllByRole("button", { name: /^查看.+的(允许|拒绝)操作$/ })).toHaveLength(10);
     expect(summary.getAllByText("7 个服务")).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "下一页" }));
     summary = within(screen.getByRole("table", { name: "策略摘要" }));
-    expect(summary.getAllByRole("button")).toHaveLength(4);
+    expect(summary.getAllByRole("button", { name: /^查看.+的(允许|拒绝)操作$/ })).toHaveLength(4);
     expect(summary.queryByText("允许")).toBeNull();
     expect(summary.getByText("7 个服务")).toBeTruthy();
     await user.click(summary.getByRole("button", { name: "查看访问管理的拒绝操作" }));
     await user.click(screen.getByRole("button", { name: "返回服务摘要" }));
-    expect(within(screen.getByRole("table", { name: "策略摘要" })).getAllByRole("button")).toHaveLength(4);
+    expect(within(screen.getByRole("table", { name: "策略摘要" })).getAllByRole("button", { name: /^查看.+的(允许|拒绝)操作$/ })).toHaveLength(4);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "查看访问管理的拒绝操作" }));
     expect((screen.getByRole("button", { name: "下一页" }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -755,13 +796,21 @@ describe("policy creation entry and directory contract", () => {
     expect(screen.getByRole("heading", { name: "体验 IAM 策略声明" })).toBeTruthy();
     expect(screen.getByText(/审阅与完成体验均不调用真实 IAM/)).toBeTruthy();
     expect(repository.listAuthorizationProfiles).not.toHaveBeenCalled();
-    // This journey checks authoring/review boundaries, not per-keystroke entry.
     fireEvent.change(screen.getByRole("textbox", { name: "策略名称" }), { target: { value: "DemoReader" } });
+    const json = screen.getByRole("textbox", { name: "策略声明 JSON" }) as HTMLTextAreaElement;
+    const initial = json.value;
+    fireEvent.change(json, { target: { value: "{" } });
+    await user.click(screen.getByRole("button", { name: "审阅策略" }));
+    expect(document.activeElement).toBe(json);
+    expect(document.getElementById(json.getAttribute("aria-describedby")!)?.textContent).toContain("策略 JSON 语法无效");
+    fireEvent.change(json, { target: { value: initial } });
+    expect(json.getAttribute("aria-invalid")).toBeNull();
+    expect(screen.queryByText(/策略 JSON 语法无效/)).toBeNull();
     await user.click(screen.getByRole("tab", { name: "可视化编辑" }));
     await user.click(await screen.findByRole("radio", { name: /paas.application.read/ }));
     fireEvent.change(screen.getByRole("textbox", { name: "资源 ID 或前缀" }), { target: { value: "app-demo" } });
     await user.click(screen.getByRole("button", { name: "审阅策略" }));
-    expect(screen.getByRole("heading", { name: "审阅新策略" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "审阅新策略" }));
     const summary = screen.getByRole("region", { name: "声明摘要" });
     expect(within(summary).getByText("paas.application.read", { selector: "code" })).toBeTruthy();
     expect(within(summary).getByText("app-demo", { selector: "code" })).toBeTruthy();
@@ -786,8 +835,16 @@ describe("policy creation entry and directory contract", () => {
     await user.click(screen.getByRole("tab", { name: "可视化编辑" }));
     await user.click(await screen.findByRole("radio", { name: /paas.application.read/ }));
     fireEvent.change(screen.getByRole("textbox", { name: "资源 ID 或前缀" }), { target: { value: "app-first" } });
+    const current = screen.getByRole("combobox", { name: "当前声明" });
+    expect(document.activeElement).toBe(current);
     await user.click(screen.getByRole("button", { name: "添加声明" }));
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "新声明的产品与资源类型" }));
     await user.click(screen.getByRole("radio", { name: /paas.application.read/ }));
+    expect(document.activeElement).toBe(current);
+    await user.click(screen.getByRole("button", { name: "移除声明" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "保留声明" }));
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(current);
     fireEvent.change(screen.getByRole("textbox", { name: "资源 ID 或前缀" }), { target: { value: "app-second" } });
     await user.click(screen.getByRole("button", { name: "审阅策略" }));
     const summary = screen.getByRole("region", { name: "声明摘要" });
@@ -798,6 +855,20 @@ describe("policy creation entry and directory contract", () => {
     expect(within(summary).getByText("app-second", { selector: "code" })).toBeTruthy();
     expect(within(summary).queryByText("app-first", { selector: "code" })).toBeNull();
   });
+  it("restores policy search focus without losing selected policies when a query matches nothing", async () => {
+    const { user } = await open("policies");
+    const selection = () => screen.getByRole("checkbox", { name: "选择 MatrixReadOnlyAccess" });
+    await user.click(selection());
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "no-such-policy");
+    await screen.findByText("没有匹配的结果");
+    expect(screen.getByRole("checkbox", { name: "选择本页策略" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "下一页" })).toHaveProperty("disabled", true);
+    expect(within(screen.getByRole("table", { name: "策略" })).queryByRole("cell")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重置查询" }));
+    expect(document.activeElement).toBe(search);
+    await waitFor(() => expect(selection()).toHaveProperty("checked", true));
+  });
   it("matches CAM directory columns and omits preset metadata in custom view", async () => {
     const { user } = await open("policies");
     const headings = () => within(screen.getByRole("table", { name: "策略" })).getAllByRole("columnheader").slice(1).map((cell) => cell.textContent).filter(Boolean);
@@ -806,11 +877,11 @@ describe("policy creation entry and directory contract", () => {
     expect(within(table).getByRole("checkbox", { name: "选择本页策略" }).closest("th")?.textContent).toBe("选择本页策略");
     expect(headings()).toEqual(["策略名", "所属产品", "权限级别", "描述", "上次修改时间"]);
     const customRow = within(table).getByRole("button", { name: "AssumeLogReviewRole" }).closest("tr")!;
-    expect(customRow.cells[2]?.getAttribute("data-mobile-empty")).toBe("true");
-    expect(customRow.cells[3]?.getAttribute("data-mobile-empty")).toBe("true");
+    expect(customRow.cells[2]?.textContent).toBe("—");
+    expect(customRow.cells[3]?.textContent).toBe("—");
     expect(customRow.cells[4]?.getAttribute("data-label")).toBe("描述");
     const productRow = within(table).getByRole("button", { name: "MatrixAuditReadOnly" }).closest("tr")!;
-    expect(productRow.cells[2]?.hasAttribute("data-mobile-empty")).toBe(false);
+    expect(productRow.cells[2]?.textContent).not.toBe("—");
     await select(user, "权限级别", "全局权限");
     await user.click(screen.getByRole("tab", { name: "自定义策略" }));
     expect(headings()).toEqual(["策略名", "描述", "上次修改时间"]);
@@ -858,6 +929,8 @@ describe("policy creation entry and directory contract", () => {
     expect(screen.getByText("校验契约并受信发布")).toBeTruthy();
     expect(screen.getByText("消费目录并分配权限")).toBeTruthy();
     const trigger = screen.getByRole("button", { name: "查看内部接入流程（MOCK）" });
+    await user.click(screen.getByText("产品声明与接入职责"));
+    expect(screen.getByRole("button", { name: "查看内部接入流程（MOCK）" })).toBe(trigger);
     scrollIntoView.mockClear();
     await user.click(trigger);
 
@@ -1455,10 +1528,10 @@ describe("CAM-style access workspace", () => {
     expect(repository.workspace!.read).not.toHaveBeenCalled();
     expect(repository.workspace!.execute).not.toHaveBeenCalled();
   });
-  it("uses the shared stacked mobile contract for compact workspace directories", async () => {
+  it("keeps role names and trust entry labels in the compact mobile grid", async () => {
     await open("roles");
     const directory = await screen.findByRole("table", { name: "角色" });
-    expect(directory.getAttribute("data-mobile-layout")).toBe("stack");
+    expect(directory.getAttribute("data-mobile-layout")).toBe("grid");
     expect(within(directory).queryByRole("columnheader", { name: "操作" })).toBeNull();
     expect(within(directory).getByRole("button", { name: "ProductionLogReviewRole" }).closest("td")?.getAttribute("data-label")).toBe("名称");
     expect(within(directory).getByText("客户角色（CUSTOMER）").closest("td")?.getAttribute("data-label")).toBe("信任入口");
@@ -2049,7 +2122,12 @@ describe("CAM-style access workspace", () => {
     await user.click(within(workflow).getByRole("checkbox", { name: option }));
     await user.click(within(workflow).getByRole("button", { name: "下一步：审阅" }));
     expect(within(workflow).getByRole("region", { name: `${change} · 1` }).textContent).toContain(option);
-    expect(within(workflow).getByText("principal-lin")).toBeTruthy();
+    expect(within(workflow).queryByText("principal-lin")).toBeNull();
+    const target = within(workflow).getByRole("button", { name: /查看用户 ID.*lin/ });
+    await user.click(target);
+    expect(within(screen.getByRole("dialog")).getByText("principal-lin")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(target);
     expect(within(workflow).getByText("org-xiak")).toBeTruthy();
     if (kind === "policies") {
       expect(within(workflow).getByRole("region", { name: `${change} · 1` }).textContent).toContain("policy-read · 预设策略 · 默认版本 v1");
@@ -2289,6 +2367,34 @@ describe("CAM-style access workspace", () => {
     expect(within(table).queryByRole("columnheader", { name: "成员" })).toBeNull();
     expect(within(table).getByRole("columnheader", { name: "直接关联策略" })).toBeTruthy();
     expect(within(table).getByText("2 项直接关联")).toBeTruthy();
+  });
+  it("keeps a live group continuation usable when no loaded group matches the search", async () => {
+    const group = (name: string): GroupAccess => ({
+      group: { id: name, accountId: account.id, name, description: "", resourceVersion: 1,
+        createdAt: "2026-09-11T08:00:00Z", updatedAt: "2026-09-11T08:00:00Z" },
+      capabilities: [capability("iam.group.read", "GROUP", name)], policyAttachments: []
+    });
+    const listGroups = vi.fn()
+      .mockResolvedValueOnce({ items: [group("Finance")], nextAfter: "group-page-2" })
+      .mockResolvedValueOnce({ items: [group("Release")], nextAfter: null });
+    const { user } = await open("groups", { live: true, repository: { listGroups } });
+    await screen.findByRole("button", { name: "Finance" });
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "release");
+    expect(await screen.findByText("没有匹配的结果")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "下一页" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "Finance" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "载入更多用户组" }));
+    expect(await screen.findByRole("button", { name: "Release" })).toBeTruthy();
+    expect(listGroups.mock.lastCall).toContain("group-page-2");
+    expect(screen.queryByRole("button", { name: "Finance" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "载入更多用户组" })).toBeNull();
+    expect(screen.queryByText(/可继续载入下一页/)).toBeNull();
+    await user.type(search, "xyz");
+    await user.click(await screen.findByRole("button", { name: "重置查询" }));
+    expect(document.activeElement).toBe(search);
+    expect(await screen.findByRole("button", { name: "Finance" })).toBeTruthy();
+    expect(listGroups).toHaveBeenCalledTimes(2);
   });
   it("keeps the group directory structure mounted while live rows load or fail", async () => {
     let resolveGroups!: (page: { items: GroupAccess[]; nextAfter: null }) => void;
@@ -2850,7 +2956,9 @@ describe("CAM-style access workspace", () => {
     expect(screen.getByText("0 项直接关联")).toBeTruthy();
     expect(repository.workspace!.execute).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "新建用户组" }));
-    await screen.findByRole("heading", { name: "用户组已创建" });
+    expect(await screen.findByRole("heading", { name: "用户组已创建" })).toBe(document.activeElement);
+    expect(screen.getByText("Platform Operators")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "新建用户组" })).toBeNull();
     const created = (await extension.read("preview")).groups.at(-1)!;
     expect(created.memberIds).toEqual([]);
     expect(created.policyIds).toEqual([]);
@@ -3024,14 +3132,14 @@ describe("CAM-style access workspace", () => {
     await user.click(await screen.findByRole("button", { name: "生成本地检查表" }));
     expect(screen.queryByText("策略允许")).toBeNull();
     expect(screen.getByText("本地输入需要修正")).toBeTruthy();
-    expect(screen.getAllByText(/找不到该用户 fixture/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/找不到该样例用户/).length).toBeGreaterThan(0);
     expect(screen.getByText("NOT_EVALUATED")).toBeTruthy();
   });
   it("keeps fixed evidence visible and generates a clearly non-authoritative access diagnosis", async () => {
     const { user, repository, extension } = await open("access-diagnosis", { users: reviewUsers });
     const before = await extension.read("preview");
     expect(screen.getByText(/结果不是 Decision、permit、授权凭证或资源存在性证明/)).toBeTruthy();
-    expect(screen.getByText("合成身份 fixture")).toBeTruthy();
+    expect(screen.getByText("合成身份")).toBeTruthy();
     expect(screen.getByText("USER · principal-lin")).toBeTruthy();
     expect(screen.getByText("logs · r1")).toBeTruthy();
     expect(screen.getByText("logs:search")).toBeTruthy();
@@ -3064,6 +3172,9 @@ describe("CAM-style access workspace", () => {
   it("replaces a stale diagnosis when the synthetic scenario changes and explains deny sources", async () => {
     const { user } = await open("access-diagnosis", { users: reviewUsers });
     await user.click(screen.getByRole("button", { name: "生成 MOCK 诊断" }));
+    expect(screen.getByText("ALLOWED · MOCK")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "更换场景" }));
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "合成场景" }));
     expect(screen.getByText("ALLOWED · MOCK")).toBeTruthy();
     await select(user, "合成场景", "显式拒绝样例");
     expect(screen.queryByRole("heading", { name: "诊断解释" })).toBeNull();
@@ -3217,7 +3328,7 @@ describe("CAM-style access workspace", () => {
     expect(screen.queryByText("策略允许")).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "本地策略配置检查表" }));
     const coverage = screen.getByRole("region", { name: "检查范围" });
-    expect(within(coverage).getByText("输入 fixture")).toBeTruthy();
+    expect(within(coverage).getByText("输入信息")).toBeTruthy();
     expect(within(coverage).getByText("关联策略文档")).toBeTruthy();
     expect(within(coverage).getByText("权限边界配置")).toBeTruthy();
     expect(within(coverage).getByText("运行时授权")).toBeTruthy();
@@ -3231,6 +3342,9 @@ describe("CAM-style access workspace", () => {
     expect(within(table).getByText("ProductionLogReader")).toBeTruthy();
     expect(within(table).getByText("DeliveryTeam")).toBeTruthy();
     expect(within(table).queryByText("MATCH")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "调整输入" }));
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "身份类型" }));
+    expect(table.isConnected).toBe(true);
     await select(user, "用户", "chen");
     expect(screen.queryByRole("heading", { name: "本地策略配置检查表" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "生成本地检查表" }));
@@ -3301,15 +3415,17 @@ describe("CAM-style access workspace", () => {
   });
   it("keeps disabled and unreferenced user fixtures separate from runtime authorization", async () => {
     const { user } = await open("policy-configuration", { users: reviewUsers.map((entry) => entry.user.id === "principal-lin" ? { ...entry, user: { ...entry.user, status: "DISABLED" } } : entry) });
-    expect(screen.getByText(/本地用户 fixture 标记为停用/)).toBeTruthy();
+    expect(screen.getByText(/样例用户已停用/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "生成本地检查表" }));
     expect(screen.queryByText("策略允许", { exact: true })).toBeNull();
     expect(screen.getByText(/NOT_EVALUATED：未调用后端 PDP/)).toBeTruthy();
     await select(user, "查看本地配置场景", "未关联策略文档");
-    expect(screen.queryByText(/本地用户 fixture 标记为停用/)).toBeNull();
+    expect(screen.queryByText(/样例用户已停用/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "生成本地检查表" }));
     expect(screen.queryByText("默认拒绝", { exact: true })).toBeNull();
-    expect(screen.queryByRole("table", { name: "配置声明清单" })).toBeNull();
+    const emptyWorksheet = screen.getByRole("table", { name: "配置声明清单" });
+    expect(within(emptyWorksheet).getAllByRole("columnheader")).toHaveLength(4);
+    expect(within(emptyWorksheet).queryByRole("cell")).toBeNull();
     expect(screen.getByText("未找到关联策略声明")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "查看用户 wu" }));
     expect(screen.getByLabelText("Entity destination").textContent).toBe("principal-wu");
@@ -3622,12 +3738,12 @@ describe("CAM-style access workspace", () => {
     const { repository, extension } = await open("providers");
     const before = await extension.read("preview");
     expect(within(screen.getByRole("region", { name: "联合身份边界" })).getByRole("article", { name: "角色 SSO" }).getAttribute("aria-current")).toBe("step");
-    const journey = screen.getByRole("region", { name: "目标登录链路" });
+    const journey = screen.getByRole("region", { name: "角色登录流程" });
     expect(within(journey).getByText("验证并解析外部断言")).toBeTruthy();
     expect(within(journey).getByText(/目标角色仍须独立验证/)).toBeTruthy();
     expect(within(journey).getByText("独立检查承担角色权限")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "开放配置前置条件" })).toBeTruthy();
-    expect(screen.getAllByText("规划中 · 后端未接入")).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "启用条件" })).toBeTruthy();
+    expect(screen.getAllByText("规划中 · 尚未接入")).toHaveLength(1);
     expect(screen.getAllByText("角色 SSO")).toHaveLength(1);
     expect(document.body.textContent).not.toMatch(/EnterpriseSSO|AuditAssertionRule|external-subject/);
     expect(screen.queryByRole("table")).toBeNull();
@@ -4351,11 +4467,18 @@ describe("CAM-style access workspace", () => {
     const federationBoundary = screen.getByRole("region", { name: "联合身份边界" });
     expect(within(federationBoundary).getByRole("article", { name: "用户 SSO" }).getAttribute("aria-current")).toBe("step");
     expect(within(federationBoundary).getByText(/身份提供商只负责协议信任/)).toBeTruthy();
-    expect(screen.getAllByText("规划中 · 后端未接入")).toHaveLength(1);
+    for (const name of ["身份提供商", "用户 SSO", "角色 SSO"]) {
+      const mode = within(federationBoundary).getByRole("article", { name });
+      expect(within(mode).getByText("可信输入")).toBeTruthy();
+      expect(within(mode).getByText("身份结果")).toBeTruthy();
+      expect(within(mode).getByText("权限来源")).toBeTruthy();
+      expect(mode.hasAttribute("aria-current")).toBe(name === "用户 SSO");
+    }
+    expect(screen.getAllByText("规划中 · 尚未接入")).toHaveLength(1);
     expect(screen.getByText("账号级身份提供商")).toBeTruthy();
-    expect(screen.getByText("登录 Session")).toBeTruthy();
+    expect(screen.getByText("登录会话")).toBeTruthy();
     expect(screen.getByText("用户权限")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "启用前置" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "启用条件" })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/EnterpriseSSO|external-subject|JWKS|EntityDescriptor|签名公钥|客户端 Secret|私钥/);
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("button", { name: /配置|连接|启用|登录/ })).toBeNull();
@@ -4592,17 +4715,19 @@ describe("CAM-style access workspace", () => {
     const { user, repository } = await open("federations");
     expect(await screen.findByRole("heading", { level: 2, name: "跨账号与组织能力" })).toBeTruthy();
     expect(screen.getByText(/当前账号仍是隔离的资源与身份边界/)).toBeTruthy();
-    const preview = screen.getByRole("region", { name: "跨账号协作信任链路" });
+    const preview = screen.getByRole("region", { name: "协作范围" });
     expect(within(preview).getByText(/不发送邀请、不创建账号关系、不签发会话/)).toBeTruthy();
     expect(within(preview).getByText("org-xiak")).toBeTruthy();
-    expect(within(preview).getByRole("heading", { level: 3, name: "先选择正确的跨账号模式" })).toBeTruthy();
+    expect(within(preview).getByRole("heading", { level: 3, name: "协作方式对比" })).toBeTruthy();
     expect(within(preview).getByRole("heading", { level: 3, name: "角色承担协作链路" })).toBeTruthy();
-    expect(within(preview).getByText("承担目标账号 Role")).toBeTruthy();
-    expect(within(preview).getByText("直接共享一个业务资源")).toBeTruthy();
+    const roleMode = within(preview).getByRole("article", { name: "承担目标账号角色" });
+    const resourceMode = within(preview).getByRole("article", { name: "直接共享一个业务资源" });
+    expect(within(roleMode).getByText("切换为目标账号的角色")).toBeTruthy();
+    expect(within(resourceMode).getByText("来源主体保持原账号身份")).toBeTruthy();
     expect(within(preview).getByText(/对应产品的资源详情，不是 IAM 通用编辑器/)).toBeTruthy();
-    expect(within(preview).getByText(/当前没有任何产品发布可消费的资源策略或 ACL 契约/)).toBeTruthy();
+    expect(within(preview).getByText(/暂不支持直接共享或匿名访问/)).toBeTruthy();
     expect(within(preview).getByText("外部账号确认主体与意图")).toBeTruthy();
-    expect(within(preview).getByText(/Role trust 与外部主体的承担权限都必须满足/)).toBeTruthy();
+    expect(within(preview).getByText(/目标角色必须信任外部身份，外部身份也必须有权承担该角色/)).toBeTruthy();
     expect(within(preview).getByText(/任一账号撤销协作后/)).toBeTruthy();
     expect(within(preview).queryByRole("button")).toBeNull();
     expect(screen.queryByText(/企业微信|导入为子用户|模拟关联/)).toBeNull();
@@ -4737,13 +4862,14 @@ describe("CAM-style access workspace", () => {
     const { user, repository, extension } = await open("security-reports");
     const before = await extension.read("preview");
     expect(screen.getByRole("heading", { name: "安全报告" })).toBeTruthy();
-    expect(screen.getByText(/没有报告列表 API/)).toBeTruthy();
+    expect(screen.getByText(/此目录仅展示本地样例。真实报告需要通过报告 ID 查询/)).toBeTruthy();
     const directory = screen.getByRole("table", { name: "安全报告" });
-    expect(directory.getAttribute("data-mobile-layout")).toBe("stack");
+    expect(directory.getAttribute("data-mobile-layout")).toBe("grid");
     expect(within(directory).getByText("可读取")).toBeTruthy();
     expect(within(directory).getByText("即将到期")).toBeTruthy();
-    expect(within(directory).getByText("已到期")).toBeTruthy();
+    expect(within(directory).getByText("已到期").closest("td")?.getAttribute("data-label")).toBe("保留状态");
 
+    await user.type(screen.getByRole("searchbox"), "directory");
     await select(user, "保留状态", "已到期");
     expect(within(directory).getAllByRole("row")).toHaveLength(2);
     await user.click(within(directory).getByRole("button", { name: "security-report-mock-directory-expired" }));
@@ -4753,6 +4879,11 @@ describe("CAM-style access workspace", () => {
     expect(screen.queryByRole("button", { name: "下载 CSV v2" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "返回列表" }));
 
+    const restored = screen.getByRole("table", { name: "安全报告" });
+    await waitFor(() => expect(document.activeElement).toBe(within(restored).getByRole("button", { name: "security-report-mock-directory-expired" })));
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("directory");
+    expect(within(restored).getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByText("1 份本地样例")).toBeTruthy();
     await select(user, "保留状态", "可读取");
     await user.click(within(screen.getByRole("table", { name: "安全报告" })).getByRole("button", { name: "security-report-mock-directory-recent" }));
     expect(screen.getByRole("heading", { name: "账号安全报告" })).toBeTruthy();
@@ -4884,13 +5015,13 @@ describe("CAM-style access workspace", () => {
     await user.click(screen.getByRole("tab", { name: "未使用访问 (123)" }));
     expect(screen.getByText(/当前真实数据不满足该前提/)).toBeTruthy();
     expect(screen.getByText(/123 条样例由浏览器确定性生成/)).toBeTruthy();
-    expect(screen.getByText(/不是服务端总数、游标、排序或容量验收/)).toBeTruthy();
+    expect(screen.getByText(/搜索和翻页都在本地完成/)).toBeTruthy();
     expect(screen.getByText(/归档与取消归档只改变当前浏览器会话中的样例状态/)).toBeTruthy();
     expect(screen.queryByText(/页面没有归档、取消归档/)).toBeNull();
     expect(screen.getByText(/只有归档和取消归档可在当前 MOCK 会话内切换/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "扫描与证据新鲜度" })).toBeTruthy();
     expect(screen.getByText("上一份证据 · 非最新")).toBeTruthy();
-    expect(screen.getByText(/不能闪成空列表/)).toBeTruthy();
+    expect(screen.getByText(/最近一次扫描失败，仍显示上次成功的结果/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /开始扫描|重新扫描|重试扫描/ })).toBeNull();
     const table = screen.getByRole("table", { name: "未使用访问发现样例" });
     expect(table.getAttribute("data-mobile-layout")).toBe("stack");
@@ -4977,6 +5108,22 @@ describe("CAM-style access workspace", () => {
     await user.click(screen.getByRole("tab", { name: "未使用访问 (123)" }));
     expect(screen.getByRole("table", { name: "未使用访问发现样例" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "返回列表" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    const secondPage = within(screen.getByRole("table", { name: "未使用访问发现样例" }));
+    const selected = secondPage.getAllByRole("button")[0]!;
+    const selectedName = selected.textContent!;
+    await user.click(selected);
+    await user.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(screen.getByText("第 2 / 5 页")).toBeTruthy();
+    const returned = screen.getByRole("button", { name: selectedName });
+    await waitFor(() => expect(document.activeElement).toBe(returned));
+    await user.click(returned);
+    await user.click(screen.getByRole("button", { name: "归档发现" }));
+    await user.click(screen.getByRole("button", { name: "确认归档（MOCK）" }));
+    await user.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(screen.queryByRole("button", { name: selectedName })).toBeNull();
+    expect(screen.getByText("第 2 / 4 页")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox")));
     expect(await extension.read("preview")).toEqual(before);
     expect(repository.execute).not.toHaveBeenCalled();
     expect(repository.workspace!.execute).not.toHaveBeenCalled();
@@ -5057,7 +5204,7 @@ describe("CAM-style access workspace", () => {
     const user = userEvent.setup();
     render(<LocaleProvider><AccessReportPreview kind="security" workspace={workspace} scene={scene} currentSession={{ id: "preview-session", organizationId: "org-xiak", principalId: scene.currentUserId, status: "ACTIVE", issuedAt: "2026-09-09T02:00:00Z", expiresAt: "2026-09-09T03:00:00Z" }} onBack={vi.fn()} /></LocaleProvider>);
     expect(screen.getByRole("heading", { name: "生成账号安全报告" })).toBeTruthy();
-    expect(screen.getByText(/只验证 AccountSecurityReport 的信息架构与操作顺序/)).toBeTruthy();
+    expect(screen.getByText(/此预览不会生成文件或调用真实服务/)).toBeTruthy();
     expect(screen.getByText("org-xiak")).toBeTruthy();
     expect(screen.getByText(/POST 只携带 requestId 和固定 formatVersion=2/)).toBeTruthy();
     expect(screen.getByText(/整个生成请求失败/)).toBeTruthy();

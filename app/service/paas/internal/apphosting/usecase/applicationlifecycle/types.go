@@ -11,6 +11,8 @@ import (
 )
 
 var (
+	ErrDeliveryAbsent               = errors.New("no operation for the exact authorized delivery intent")
+	ErrDeliveryUnconfirmed          = errors.New("delivery result requires lookup by original intent")
 	ErrSalesClosed                  = errors.New("product sales closed")
 	ErrNotFound                     = errors.New("application lifecycle resource not found")
 	ErrInvalidArgument              = errors.New("application lifecycle request is invalid")

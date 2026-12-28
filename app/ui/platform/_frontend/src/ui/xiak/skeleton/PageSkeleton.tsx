@@ -1,24 +1,58 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { useContentPageLoading } from "../content/ContentPage";
+import { createContext, useContext, type ReactNode } from "react";
+import { Brand } from "../brand/Brand";
 import { Skeleton } from "./Skeleton";
+import { DelayedSpinner } from "../progress/Progress";
+import { Table, type TableCellShape, type CompactTracks } from "../table/Table";
 import styles from "./PageSkeleton.module.css";
 
 export type PageSkeletonLayout = "dashboard" | "table" | "cards" | "list" | "access";
 
+const HasLoadingBoundary = createContext(false);
+
+function LoadingMark() {
+  return <div className={styles.mark}><Brand variant="loading" decorative /></div>;
+}
+
+// Keep one animation timeline across prerender, session and route remounts.
+// CSS starts the delay at first paint, even before hydration.
+export function FullPageLoadingBoundary({ children }: { children: ReactNode }) {
+  return <div className={styles.boundary}>
+    <HasLoadingBoundary.Provider value={true}>{children}</HasLoadingBoundary.Provider>
+    <LoadingMark />
+  </div>;
+}
+
+// Only for an otherwise empty viewport. Mounted workspaces own local feedback.
+export function FullPageLoader({ label }: { label: string }) {
+  const hosted = useContext(HasLoadingBoundary);
+  return <main className={styles.fullPage}>
+    <LoadingFeedback label={label} />
+    {!hosted && <LoadingMark />}
+  </main>;
+}
+
+// Reserve only the empty workspace. The surrounding navigation and title
+// keep their own dimensions and never receive a second progress indicator.
+export function ContentLoader({ label }: { label: string }) {
+  return <div className={styles.contentLoader} role="status" aria-live="polite" aria-atomic="true">
+    <span className={styles.label} data-visible="false">{label}</span>
+    <DelayedSpinner />
+  </div>;
+}
+
 // A destination/region acknowledges the wait immediately and reserves its
 // final geometry with a local placeholder. Stable parent controls stay mounted.
 export function LoadingFeedback({ label, children }: { label: string; children?: ReactNode }) {
-  useContentPageLoading(label);
   return <div className={styles.root} role="status" aria-live="polite" aria-atomic="true">
     <p className={styles.label} data-visible="false">{label}</p>
     {children}
   </div>;
 }
 
-// Short reads are announced immediately. The nearest ContentPage owns their
-// visual progress so transient text never enters and leaves the content flow.
+// Announce a local read alongside its skeleton, existing rows or busy button.
+// When the region is otherwise empty, use RegionSpinner or ContentLoader.
 export function LoadingNotice({ label }: { label: string }) {
   return <LoadingFeedback label={label} />;
 }
@@ -34,18 +68,47 @@ function CardPlaceholders({ cards }: { cards: number }) {
   </div>;
 }
 
-export function TableSkeleton({ label, rows = 4, header = true }: { label?: string; rows?: number; header?: boolean }) {
-  const panel = <div className={styles.panel}>
-    {header ? <div className={styles.panelHeader}><Skeleton className={styles.title} /><Skeleton className={styles.action} /></div> : null}
-    {Array.from({ length: rows }, (_, index) => <div className={styles.row} key={index}>
-      <div className={styles.identity}><Skeleton className={styles.line} /><Skeleton className={styles.caption} /></div>
-      <Skeleton className={styles.cell} /><Skeleton className={styles.cell} /><Skeleton className={styles.status} />
+// Fallback for routes whose actual view has not mounted yet. Once mounted,
+// use the real Table, toolbar and footer and only swap its pending rows.
+export function TableSkeleton({ compact, label, rows = 4, header = true, columns = ["identity", "text", "date", "status"], labels }: {
+  compact?: CompactTracks; label?: string; rows?: number; header?: boolean; columns?: readonly TableCellShape[]; labels?: readonly string[];
+}) {
+  const panel = <div aria-hidden="true">
+    {header && <div className={styles.panelHeader}><Skeleton className={styles.search} shape="control" /><Skeleton className={styles.action} /></div>}
+    <Table compact={compact} aria-label={label ?? ""} mobileLayout="grid" placeholder>
+      {labels && <Table.Head labels={labels} />}
+      <tbody><Table.LoadingRows columns={columns} labels={labels} rows={rows} /></tbody>
+    </Table>
+  </div>;
+  return label ? <LoadingFeedback label={label}>{panel}</LoadingFeedback> : panel;
+}
+
+// Callers keep their real search, view selector and canvas mounted.
+export function TreeSkeleton({ levels = [0, 1, 2, 2, 1, 1] }: { levels?: readonly number[] }) {
+  return <div aria-hidden="true" className={styles.tree}>
+    {levels.map((depth, i) => <div key={i}>
+      {Array.from({ length: Math.min(depth, 6) }, (_, j) => <i key={j} />)}
+      <Skeleton shape="icon" /><Skeleton />
     </div>)}
   </div>;
-  if (!label) return panel;
-  return <LoadingFeedback key={label} label={label}>
-    <div aria-hidden="true">{panel}</div>
-  </LoadingFeedback>;
+}
+
+export function ChartSkeleton({ hierarchy = false }: { hierarchy?: boolean }) {
+  return <div aria-hidden="true" className={styles.chart}>
+    {hierarchy ? <div className={styles.nodes}>
+      {[0, 1, 2, 3].map(i => <div key={i}><Skeleton shape="icon" /><Skeleton /></div>)}
+    </div> : <DelayedSpinner />}
+  </div>;
+}
+
+// The media element must stay mounted to receive metadata and ready events.
+export function VideoRegion({ children, loading, label, poster, ratio = "16:9" }: {
+  children: ReactNode; loading: boolean; label: string; poster?: ReactNode; ratio?: "16:9" | "4:3" | "1:1";
+}) {
+  return <div className={styles.video} data-ratio={ratio} aria-busy={loading || undefined}>
+    {children}
+    {loading && <div role="status" aria-label={label}>{poster ?? <DelayedSpinner />}</div>}
+  </div>;
 }
 
 export function CardGridSkeleton({ label, cards = 3 }: { label: string; cards?: number }) {

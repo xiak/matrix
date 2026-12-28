@@ -3,37 +3,66 @@
   container-type: inline-size;
 }
 
-.shellBase {
+.host, .shellBase {
   isolation: isolate;
+  --console-divider: color-mix(in srgb, var(--xiak-color-text-strong) 9%, transparent);
+  --xiak-color-bg-content: var(--xiak-color-bg-panel);
+  --xiak-color-header-divider: var(--console-divider);
+  --xiak-border-subtle: var(--xiak-border-width) solid var(--console-divider);
+  --console-brand-width: var(--xiak-layout-sider-width);
+  --xiak-sider-icon-width: 56px;
+  --xiak-sider-target: 36px;
 }
-
-.globalBackdrop {
-  position: fixed;
-  inset: var(--xiak-layout-header-height) 0 0;
-  z-index: var(--xiak-z-global-backdrop);
-  border: 0;
-  padding: 0;
-  background: var(--xiak-color-bg-overlay);
+.shellBase { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+/* The persistent header is a sibling of the shell. Let the mobile drawer
+   cover it, including the top row with the drawer's own close button. */
+.shellBase[data-sidebar-overlay-open="true"] { isolation: auto; }
+.host:has(> [data-single]) { --console-brand-width: var(--xiak-layout-context-width); }
+.host:has(> [data-rail-only], > [data-collapsed]) { --xiak-layout-rail-width: var(--xiak-sider-icon-width); }
+.host:has(> [data-rail-only], > [data-collapsed]) { --console-brand-width: var(--xiak-layout-rail-width); }
+.shellBase[data-single] { --console-brand-width: var(--xiak-layout-context-width); }
+.shellBase[data-collapsed], .shellBase[data-rail-only] {
+  --xiak-layout-rail-width: var(--xiak-sider-icon-width);
+  --console-brand-width: var(--xiak-layout-rail-width);
 }
 
 /* A continuous page uses the rail and toolbar as its structural boundaries. */
 .shellBase[data-continuous] {
-  --xiak-color-bg-sider: var(--xiak-color-bg-panel);
-  --console-divider: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent);
+  --xiak-shadow-panel: none;
 }
-.shellBase[data-continuous] .sider { border-right-color: transparent; }
-.shellBase[data-continuous] .contextHeader,
-.shellBase[data-continuous] .pageHeader { border-bottom-color: var(--console-divider); }
 .shellBase[data-continuous] .rail { border-right-color: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
 .shellBase[data-continuous] .railHeader::after { background: color-mix(in srgb, var(--xiak-color-text-strong) 8%, transparent); }
 .workspaceBody {
   background: var(--xiak-color-bg-panel);
-  --xiak-border-subtle: var(--xiak-border-width) var(--xiak-border-style) var(--console-divider);
 }
+.waitingBody {
+  padding: 0;
+  background: var(--xiak-color-bg-panel);
+}
+.waitingMessage {
+  display: grid;
+  min-height: 100%;
+  place-items: center;
+  padding: var(--xiak-space-24);
+}
+.shellBase[data-prerender][data-optional-back]:not([data-show-back]) .pageHeader :is(button:has(+ svg + h1), svg:has(+ h1)) { display: none; }
+.shellBase[data-console-pending][data-single] .rail,
+.shellBase[data-console-pending][data-rail-only] :is(.contextMenu, .mobileMenuButton) { display: none; }
+.shellBase[data-console-pending] .mobileMenuButton {
+  width: var(--xiak-control-height-small);
+  height: var(--xiak-control-height-small);
+  flex: none;
+  place-items: center;
+}
+.shellBase[data-console-pending] .mobileMenuButton svg {
+  width: var(--xiak-icon-size);
+  height: var(--xiak-icon-size);
+}
+.placeholderText { width: 56%; }
+.placeholderTitle { display: inline-block; width: 4.2rem; height: 0.75rem; vertical-align: middle; }
 
 .shellBase[data-rail-only] {
-  --xiak-layout-rail-width: 56px;
-  --xiak-rail-target-size: 36px;
+  --xiak-rail-target-size: var(--xiak-sider-target);
   --xiak-content-header-height: 54px;
 }
 .shellBase[data-rail-only] .sider { width: var(--xiak-layout-rail-width); min-width: 0; border: 0; }
@@ -42,7 +71,7 @@
 .shellBase[data-rail-only] .railItems { padding-block-start: 0; gap: var(--xiak-spacing-default); }
 .shellBase[data-rail-only] .workspaceBody { padding: 0; overflow: hidden; scrollbar-gutter: auto; }
 .shellBase[data-rail-only] .workspaceBody > div { height: 100%; }
-.shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-comfortable); }
+.shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-comfortable); scrollbar-gutter: auto; }
 .shellBase[data-rail-only] .rail :is(a,button) > svg { width: 20px; height: 20px; }
 .shellBase[data-rail-only] .pageHeader :is(button:has(+ svg + h1) span, svg:has(+ h1)) { display: none; }
 .shellBase[data-rail-only] .pageHeader button:has(+ svg + h1) { width: 30px; padding: 0; }
@@ -51,10 +80,12 @@
   .shellBase[data-rail-only] .pageHeader { padding-inline: var(--xiak-spacing-tight); gap: var(--xiak-spacing-narrow); }
 }
 
-.sider {
-  border-color: var(--xiak-color-border-subtle);
-}
+.sider { border: 0; }
 
+.collapseButton {
+  align-self: flex-start;
+  margin: var(--xiak-space-8) calc((var(--xiak-sider-icon-width) - var(--xiak-sider-target)) / 2) var(--xiak-spacing-default);
+}
 .rail {
   overflow: hidden;
   border-color: var(--xiak-color-border-global);
@@ -173,17 +204,6 @@
   background: var(--xiak-color-bg-sider);
 }
 
-/* The slide has a box only in drawer mode. Its travel depends on the open
-   state, so crossing the layout breakpoint cannot start an exit transition. */
-.contextSlide {
-  display: contents;
-  transform: translateX(-100%);
-}
-
-.shellBase[data-sidebar-overlay-open="true"] .contextSlide {
-  transform: translateX(0);
-}
-
 .contextHeader {
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: var(--xiak-spacing-tight);
@@ -209,14 +229,11 @@
 
 .contextHeader strong {
   min-width: 0;
-  overflow: hidden;
   font-size: var(--xiak-font-size-page-context);
   font-weight: var(--xiak-font-weight-medium);
-  line-height: 1.375rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: var(--xiak-line-height-control);
+  overflow-wrap: anywhere;
 }
-
 
 .contextCloseButton {
   display: none;
@@ -229,17 +246,19 @@
   flex-direction: column;
   gap: 0;
   overflow: auto;
-  padding-block: var(--xiak-spacing-tight);
+  padding-block: var(--xiak-space-16) var(--xiak-space-8);
 }
 
 .contextNavigation > p {
-  margin: var(--xiak-spacing-tight) 0 0;
-  padding: var(--xiak-spacing-tight) var(--xiak-spacing-default);
+  flex: none;
+  margin: var(--xiak-spacing-comfortable) 0 0;
+  padding: var(--xiak-spacing-narrow) var(--xiak-navigation-inset);
   color: var(--xiak-color-text-subtle);
   font-size: var(--xiak-font-size-caption);
   font-weight: var(--xiak-font-weight-medium);
   line-height: var(--xiak-line-height-control);
 }
+.contextNavigation > p:first-child { margin-block-start: 0; }
 
 .contextItem {
   position: relative;
@@ -248,24 +267,23 @@
   flex: none;
   min-height: var(--xiak-navigation-item-height);
   min-width: 0;
-  grid-template-columns: 1.5rem minmax(0, 1fr);
+  grid-template-columns: var(--xiak-navigation-icon) minmax(0, 1fr);
   gap: var(--xiak-spacing-tight);
   align-items: center;
-  border-radius: var(--xiak-radius-control);
-  padding: var(--xiak-spacing-narrow) var(--xiak-spacing-default);
-  color: var(--xiak-color-text-strong);
+  padding: var(--xiak-spacing-narrow) var(--xiak-navigation-inset);
+  color: var(--xiak-color-text-base);
   font-size: var(--xiak-font-size-control);
   font-weight: var(--xiak-font-weight-navigation);
-  line-height: var(--xiak-line-height-control);
+  line-height: var(--xiak-line-height-navigation);
   outline: none;
   transition: color var(--xiak-motion-fast) var(--xiak-ease-standard);
 }
 
-.contextItem:has(> em) { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
+.contextItem:has(> em) { grid-template-columns: var(--xiak-navigation-icon) minmax(0, 1fr) auto; }
 
 .contextItemButton {
   width: 100%;
-  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+  grid-template-columns: var(--xiak-navigation-icon) minmax(0, 1fr) auto;
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -275,9 +293,8 @@
 
 .contextItem::before {
   position: absolute;
-  inset: var(--xiak-spacing-micro) var(--xiak-spacing-tight);
+  inset: 0;
   z-index: -1;
-  border-radius: var(--xiak-radius-control);
   background: transparent;
   content: "";
   pointer-events: none;
@@ -287,28 +304,13 @@
 .contextItem:hover {
   color: var(--xiak-color-text-strong);
 }
-.contextItem:hover::before { background: var(--xiak-color-bg-item-hover); }
+.contextItem:hover::before { background: var(--xiak-color-sider-hover); }
 
 .contextItem[data-selected="true"] {
-  color: var(--xiak-color-accent-text);
-  font-weight: var(--xiak-font-weight-semibold);
+  color: var(--xiak-color-text-strong);
+  font-weight: var(--xiak-font-weight-medium);
 }
-.contextItem::after {
-  position: absolute;
-  inset-inline-start: var(--xiak-spacing-tight);
-  inset-block: var(--xiak-spacing-tight);
-  width: var(--xiak-spacing-micro);
-  border-radius: var(--xiak-radius-pill);
-  background-color: currentColor;
-  transform: scaleY(0);
-  transition: transform var(--xiak-motion-panel) var(--xiak-ease-enter);
-  content: "";
-  pointer-events: none;
-}
-.contextItem[data-selected="true"]::after { transform: scaleY(1); }
-.contextItem[data-selected="true"]::before { background: var(--xiak-color-accent-haze); }
-.contextItem[data-selected="true"]:hover::before { background: var(--xiak-color-accent-haze-hover); }
-.contextItem[data-selected="true"]:active::before { background: var(--xiak-color-accent-haze); }
+.contextItem[data-selected="true"]::before { background: var(--xiak-color-sider-selected); }
 .contextItem:active::before { background: var(--xiak-color-bg-control-pressed); }
 
 .contextItem:focus-visible::before {
@@ -316,19 +318,20 @@
   outline-offset: -0.125rem;
 }
 
-.contextIcon { display: grid; width: 1.5rem; height: 1.5rem; place-items: center; }
+.contextIcon { display: grid; place-items: center; color: var(--xiak-color-label); }
+.contextItem:hover .contextIcon { color: inherit; }
+.contextItem[data-selected="true"] .contextIcon { color: var(--xiak-color-accent-text); }
 
 .contextIcon > svg {
-  width: var(--xiak-icon-size);
-  height: var(--xiak-icon-size);
+  width: var(--xiak-navigation-icon);
+  height: var(--xiak-navigation-icon);
   stroke-width: 1.75;
 }
 
 .contextLabel {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .settingsBranch { display: grid; flex: none; min-width: 0; }
@@ -371,12 +374,12 @@
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
   font-weight: var(--xiak-font-weight-navigation);
-  line-height: var(--xiak-line-height-control);
+  line-height: var(--xiak-line-height-navigation);
   outline: none;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-.settingsChild::before {
+.settingsChildren .settingsChild::before {
   position: absolute;
   left: calc(-1 * var(--xiak-spacing-tight));
   content: "";
@@ -386,10 +389,9 @@
   border-top: var(--xiak-border-subtle);
 }
 
-.settingsChild:hover { background: var(--xiak-color-bg-item-hover); color: var(--xiak-color-text-strong); }
+.settingsChild:hover { background: var(--xiak-color-sider-hover); color: var(--xiak-color-text-strong); }
 .settingsChild:active { background: var(--xiak-color-bg-control-pressed); }
-.settingsChild[data-selected="true"] { background: var(--xiak-color-accent-haze); color: var(--xiak-color-text-strong); }
-.settingsChild[data-selected="true"]:hover { background: var(--xiak-color-accent-haze-hover); }
+.settingsChild[data-selected="true"] { background: var(--xiak-color-sider-selected); color: var(--xiak-color-text-strong); }
 .settingsChild:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
 
 .contextItem em {
@@ -410,8 +412,10 @@
 }
 
 .mobileMenuButton {
-  display: none;
+  display: var(--console-menu-display, none);
+  margin-inline-start: var(--xiak-header-icon-margin);
 }
+.mobileMenuButton:focus-visible { outline-offset: 0; }
 
 .pageCanvas {
   width: 100%;
@@ -469,97 +473,45 @@
   z-index: 2;
 }
 
-.overlayBackdrop,
-.workspaceBackdrop {
-  display: none;
+.pageHeader {
+  position: relative;
+  border-bottom-color: var(--console-page-divider, var(--console-divider));
+  --xiak-font-size-page-context: var(--console-page-title, var(--xiak-font-size-subtitle));
 }
-
-.pageHeader { position: relative; }
-.navigationProgress { position: absolute; inset: auto 0 0; height: var(--xiak-navigation-progress-height); border-radius: 0; }
 .shellBase a[data-navigation-pending="true"] { color: var(--xiak-color-accent-text); }
 .contextItem[data-navigation-pending="true"]::before { background: var(--xiak-color-bg-item-hover); }
 
 @container matrix-control-shell (max-width: 57.5rem) {
+  .shellBase { --console-menu-display: grid; }
+  .host:has(> [data-sidebar-overlay-open]:not([data-single])), .shellBase:not([data-single]) { --console-brand-width: var(--xiak-layout-rail-width); }
   .sider {
     width: var(--xiak-layout-rail-width);
     min-width: var(--xiak-layout-rail-width);
   }
 
+  .shellBase[data-single] .sider { width: 0; min-width: 0; }
   .contextMenu {
     position: fixed;
-    top: var(--xiak-layout-header-height);
-    bottom: 0;
-    left: var(--xiak-layout-rail-width);
-    z-index: var(--xiak-z-overlay);
-    width: min(var(--xiak-layout-context-width), calc(100vw - var(--xiak-layout-rail-width)));
-    overflow: clip;
-    background: transparent;
+    inset: 0 auto 0 0;
+    width: min(16rem, 88vw);
+    border-right: var(--xiak-border-subtle);
     visibility: hidden;
     pointer-events: none;
-    transition: visibility 0s linear var(--xiak-motion-panel);
-  }
-
-  .contextSlide {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    flex-direction: column;
-    border-right: var(--xiak-border-subtle);
-    background: var(--xiak-color-bg-sider);
-    transition: transform var(--xiak-motion-panel) var(--xiak-ease-standard);
   }
 
   .shellBase[data-sidebar-overlay-open="true"] .contextMenu {
     visibility: visible;
-    transition-delay: 0s;
-  }
-
-  .shellBase[data-sidebar-overlay-open="true"] .contextSlide {
     pointer-events: auto;
   }
 
-  .contextCloseButton,
-  .mobileMenuButton {
-    display: grid;
-  }
-
-  .overlayBackdrop,
-  .shellBase[data-workspace-overlay-open="true"] .workspaceBackdrop {
-    position: fixed;
-    inset: var(--xiak-layout-header-height) 0 0 var(--xiak-layout-rail-width);
-    z-index: var(--xiak-z-backdrop);
-    display: block;
-    border: 0;
-    padding: 0;
-    background: var(--xiak-color-bg-overlay);
-  }
-
-  .overlayBackdrop {
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transition:
-      opacity var(--xiak-motion-panel) var(--xiak-ease-standard),
-      visibility 0s linear var(--xiak-motion-panel);
-  }
-
-  .shellBase[data-sidebar-overlay-open="true"] .overlayBackdrop {
-    visibility: visible;
-    opacity: 1;
-    pointer-events: auto;
-    transition-delay: 0s;
-  }
+  .collapseButton { display: none; }
+  .contextCloseButton { display: grid; }
 
   .workspacePane[data-visible="true"] {
     position: fixed;
-    top: var(--xiak-layout-header-height);
-    right: 0;
-    bottom: 0;
-    z-index: var(--xiak-z-overlay);
-    width: min(25rem, calc(100vw - var(--xiak-layout-rail-width)));
-    max-width: calc(100vw - var(--xiak-layout-rail-width));
-    border-top: var(--xiak-border-subtle);
-    box-shadow: var(--xiak-shadow-elevated);
+    inset: 0 0 0 auto;
+    width: min(25rem, 94vw);
+    max-width: 100vw;
   }
 
   .workspaceResizeHandle {
@@ -577,27 +529,92 @@
   .rail {
     display: none;
   }
-
-  .contextMenu {
-    left: 0;
-    width: min(17.75rem, 88vw);
-  }
-
-  .overlayBackdrop,
-  .shellBase[data-workspace-overlay-open="true"] .workspaceBackdrop {
-    left: 0;
-  }
-
-  .workspacePane[data-visible="true"] {
-    width: 100vw;
-    max-width: 100vw;
-  }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .contextMenu,
-  .contextSlide,
-  .overlayBackdrop {
-    transition: none;
+/* A single directory fits beside a tablet form. Product workspaces that
+   also need the shortcut rail keep the wider drawer breakpoint. */
+@container matrix-control-shell (min-width: 35rem) {
+  /* Pass shell state through the content container. Its own width can
+     shrink when the navigation opens as the browser gets wider. */
+  .shellBase[data-single] { --console-menu-display: none; }
+  .shellBase[data-single] .sider {
+    width: var(--xiak-layout-context-width);
+    min-width: var(--xiak-layout-context-width);
+  }
+  .shellBase[data-single] .contextMenu {
+    position: static;
+    width: auto;
+    border: none;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .shellBase[data-single] .contextHeader { display: none; }
+  .shellBase[data-single] .collapseButton { display: inline-grid; }
+
+  /* The directory keeps the same links and scroll container at both widths. */
+  .shellBase[data-collapsed] .sider {
+    --xiak-layout-context-width: var(--xiak-sider-icon-width);
+    --xiak-navigation-icon: 1rem;
+    --xiak-navigation-item-height: max(2.1rem, var(--xiak-rail-target-size));
+    z-index: var(--xiak-z-rail);
+  }
+  .shellBase[data-collapsed] .contextNavigation { scrollbar-width: none; }
+  .shellBase[data-collapsed] .contextNavigation > p {
+    height: 0;
+    padding: 0;
+    margin-block-start: var(--xiak-spacing-tight);
+    overflow: hidden;
+  }
+  .shellBase[data-collapsed] .contextNavigation > p:first-child { margin: 0; }
+  .shellBase[data-collapsed] .contextItem {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    gap: 0;
+  }
+  .shellBase[data-collapsed] .contextItem::before {
+    width: var(--xiak-sider-target);
+    height: var(--xiak-sider-target);
+    margin: auto;
+    border-radius: var(--xiak-radius-control);
+  }
+  .shellBase[data-collapsed] .contextItem:is([data-selected="true"], [aria-expanded="true"])::before {
+    background: var(--xiak-color-sider-selected);
+  }
+  .shellBase[data-collapsed] .contextLabel {
+    position: fixed;
+    inset-inline-start: calc(var(--xiak-sider-icon-width) + var(--xiak-spacing-tight));
+    translate: 0 var(--console-menu-scroll, 0px);
+    z-index: var(--xiak-z-popover);
+    max-width: min(20rem, 60vw);
+    border-radius: var(--xiak-radius-control);
+    padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight);
+    background: var(--xiak-color-bg-tooltip);
+    color: var(--xiak-color-text-tooltip);
+    font-size: var(--xiak-font-size-small);
+    font-weight: var(--xiak-font-weight-regular);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .shellBase[data-collapsed] .contextItem:focus-visible:not([aria-expanded="true"]) .contextLabel { opacity: 1; }
+  @media (hover: hover) {
+    .shellBase[data-collapsed] .contextItem:hover:not([aria-expanded="true"]) .contextLabel {
+      opacity: 1;
+      transition: opacity 0s var(--xiak-motion-fast);
+    }
+  }
+  .shellBase[data-collapsed] .contextItem em {
+    position: absolute;
+    inset: 0 var(--xiak-spacing-narrow) auto auto;
+    font-size: var(--xiak-font-size-caption);
+    line-height: 1;
+    min-width: 0;
+  }
+
+  .shellBase:not([data-rail-only]) {
+    --xiak-content-header-height-compact: var(--xiak-content-header-height);
+    --console-page-divider: transparent;
+    --console-page-title: var(--xiak-font-size-page-title);
   }
 }

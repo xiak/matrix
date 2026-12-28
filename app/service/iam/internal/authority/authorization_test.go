@@ -173,14 +173,15 @@ func roleSessionContextForTest(now time.Time) RoleSessionContext {
 func serviceRoleSessionContextForTest(t *testing.T, now time.Time) RoleSessionContext {
 	t.Helper()
 	templates, err := BuiltInServiceRoleTemplates()
-	if err != nil || len(templates) != 1 {
+	index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product == iamv1.ProductManagedService })
+	if err != nil || index < 0 {
 		t.Fatalf("load service-role template: count=%d err=%v", len(templates), err)
 	}
 	permission, err := SystemPolicyVersion(iamv1.SystemPolicyManagedServiceInstallationReader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := templates[0]
+	template := templates[index]
 	identity := iamv1.ServiceIdentity{APIVersion: iamv1.APIVersion, Kind: "ServiceIdentity",
 		InstallationID: "installation-platform", AccountID: "organization-platform",
 		PrincipalID: "service-paas", Purpose: iamv1.ServicePaaS}
@@ -939,7 +940,8 @@ func TestDeclaredModesBindBothDecisionsAndRejectUntrustedProfileContexts(t *test
 						} else {
 							decision, err = Decide(subject, profile.CallingService, request, "mode-decision", now)
 						}
-						if err != nil || decision.Allowed != granted || iamv1.CheckAuthorizationDecisionForRequest(decision.AuthorizationDecision, request) != nil {
+						allowed := granted && (action.SubjectTypes == nil || slices.Contains(action.SubjectTypes, iamv1.SubjectUser) || action.Scope == iamv1.AuthorityScopeInstallationProbe)
+						if err != nil || decision.Allowed != allowed || iamv1.CheckAuthorizationDecisionForRequest(decision.AuthorizationDecision, request) != nil {
 							t.Fatalf("granted=%v binding=%+v err=%v", granted, decision.AuthorizationDecision, err)
 						}
 					}
@@ -1031,7 +1033,12 @@ func TestCatalogConfinementIsEnforcedByActualDecisions(t *testing.T) {
 					context.InstallationID = "installation-example"
 					decision, err = Decide(context, service, request, "decision-catalog", now)
 				}
-				wantAllowed := service == definition.CallingService
+				subjectType := iamv1.SubjectUser
+				if definition.AuthorityScope == iamv1.AuthorityScopeInstallationProbe {
+					subjectType = iamv1.SubjectServiceAccount
+				}
+				profile, _ := iamv1.LookupAuthorizationProfile(definition.Product)
+				wantAllowed := service == definition.CallingService && iamv1.CheckAuthorizationProfileSubject(profile, request.Profile, definition.Action, subjectType) == nil
 				if err != nil || decision.Allowed != wantAllowed {
 					t.Fatalf("caller=%s decision=%+v err=%v", service, decision, err)
 				}

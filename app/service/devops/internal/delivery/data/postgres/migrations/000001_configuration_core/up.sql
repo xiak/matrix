@@ -610,6 +610,8 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_runs (
 
 CREATE INDEX IF NOT EXISTS pipeline_runs_tenant_queue_idx
     ON delivery.pipeline_runs (tenant_id, state, created_at, id);
+CREATE INDEX IF NOT EXISTS pipeline_runs_project_changes_idx
+    ON delivery.pipeline_runs (tenant_id, project_id, created_at DESC, id DESC);
 
 DROP POLICY IF EXISTS owner_schema_upgrade ON delivery.pipeline_runs;
 CREATE POLICY owner_schema_upgrade ON delivery.pipeline_runs
@@ -1578,6 +1580,26 @@ CREATE TABLE IF NOT EXISTS delivery.delivery_executors (
         profile->>'publicKey' ~ '^[a-f0-9]{64}$') IS TRUE),
     CHECK (ready_for='' OR ready_for ~ '^sha256:[a-f0-9]{64}$')
 );
+-- A service attestation is not the user-authenticated worker heartbeat.
+-- Keep its consent, fence and proof separate from the legacy admission path.
+ALTER TABLE delivery.delivery_executors
+    ADD COLUMN IF NOT EXISTS build_claim jsonb,
+    ADD COLUMN IF NOT EXISTS build_receipt jsonb,
+    ADD COLUMN IF NOT EXISTS publication_read jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_release jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_rollback jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_binding jsonb,
+    ADD COLUMN IF NOT EXISTS hosting_target text COLLATE "C",
+    ADD COLUMN IF NOT EXISTS hosting_since timestamptz,
+    ADD COLUMN IF NOT EXISTS hosting_due timestamptz,
+    ADD COLUMN IF NOT EXISTS publication_write jsonb,
+    ADD COLUMN IF NOT EXISTS route_binding jsonb,
+    ADD COLUMN IF NOT EXISTS route_blocked boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS route_generation bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS route_intent text,
+    ADD COLUMN IF NOT EXISTS route_prior_intents text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN IF NOT EXISTS route_seen_at timestamptz,
+    ADD COLUMN IF NOT EXISTS route_proof jsonb;
 CREATE TABLE IF NOT EXISTS delivery.executor_assignments (
     tenant_id text COLLATE "C" NOT NULL,
     executor_id text COLLATE "C" NOT NULL,
@@ -1615,6 +1637,19 @@ CREATE TABLE IF NOT EXISTS delivery.executor_capacity (
     CHECK ((document->>'sourceConnectionId'=connection_id AND document#>>'{scope,tenantId}'=tenant_id
         AND document->>'publicKey'=public_key) IS TRUE)
 );
+-- The existing tenant/connection/owner row fences ordinary advertisement and
+-- delegated renewal. Never store a user token, role credential or private key.
+ALTER TABLE delivery.executor_capacity
+ ADD COLUMN IF NOT EXISTS heartbeat_binding jsonb,
+ ADD COLUMN IF NOT EXISTS mr_claim_binding jsonb,
+ ADD COLUMN IF NOT EXISTS mr_receipt_binding jsonb,
+ ADD COLUMN IF NOT EXISTS heartbeat_blocked boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS heartbeat_generation bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS heartbeat_due_at timestamptz,
+ ADD COLUMN IF NOT EXISTS heartbeat_decision text,
+ ADD COLUMN IF NOT EXISTS heartbeat_version bigint,
+ ADD COLUMN IF NOT EXISTS heartbeat_intent text,
+ ADD COLUMN IF NOT EXISTS heartbeat_prior_intents text[] NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS delivery.executor_registrations (
     tenant_id text COLLATE "C" NOT NULL,
     connection_id text COLLATE "C" NOT NULL,
@@ -1661,6 +1696,147 @@ ALTER TABLE delivery.executor_pools ADD CONSTRAINT executor_pools_parallelism_ch
      AND cardinality(string_to_array(runner_set,',')) BETWEEN parallelism AND 8));
 ALTER TABLE delivery.executor_pools ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_pools FORCE ROW LEVEL SECURITY;
+-- The project adopts split authority once. No edit to a signed flow,
+-- no global default switch, and no implicit downgrade on an older binary.
+CREATE TABLE IF NOT EXISTS delivery.release_permission_policies (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 0 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    key_digest text NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) >= 3 AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id)
+);
+ALTER TABLE delivery.release_permission_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_permission_policies FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS delivery.requirement_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    requirement_id text COLLATE "C" NOT NULL CHECK (requirement_id ~ '^[a-z0-9][a-z0-9-]{0,47}$'),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('SAVE','APPROVE','RETURN','DEFER','ACCEPT','REPORT_DEFECT')),
+    authority text NOT NULL,
+    owner_decision text NOT NULL CHECK (owner_decision <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) BETWEEN 3 AND 35
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    acceptance jsonb,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,requirement_id,version),
+    UNIQUE (tenant_id,project_id,requirement_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects,
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'id'=requirement_id AND (document->>'version')::bigint=version
+        AND document->>'actor'=actor_id AND document->>'action'=action
+        AND (document->>'updatedAt')::timestamptz=recorded_at
+        AND jsonb_array_length(document->'changes') BETWEEN 0 AND 8
+        AND document->>'state'=CASE action
+            WHEN 'SAVE' THEN 'DRAFT' WHEN 'APPROVE' THEN 'REVIEWED' WHEN 'RETURN' THEN 'RETURNED'
+            WHEN 'DEFER' THEN 'DEFERRED' WHEN 'ACCEPT' THEN 'ACCEPTED' WHEN 'REPORT_DEFECT' THEN 'DEFECT' END
+        AND authority=CASE action
+            WHEN 'SAVE' THEN 'devops.requirement.edit' WHEN 'DEFER' THEN 'devops.requirement.edit'
+            WHEN 'APPROVE' THEN 'devops.requirement.review' WHEN 'RETURN' THEN 'devops.requirement.review'
+            ELSE 'devops.requirement.accept' END) IS TRUE),
+    CHECK (CASE WHEN action='ACCEPT' THEN (jsonb_array_length(acceptance)>0 AND
+        jsonb_array_length(acceptance)=jsonb_array_length(document->'changes')) IS TRUE
+        ELSE acceptance IS NULL OR acceptance='null'::jsonb END)
+);
+CREATE INDEX IF NOT EXISTS requirement_heads_idx
+    ON delivery.requirement_revisions(tenant_id,project_id,requirement_id,version DESC);
+CREATE INDEX IF NOT EXISTS requirement_release_lookup
+    ON delivery.requirement_revisions(tenant_id,project_id,(document->>'release'),requirement_id,version DESC);
+ALTER TABLE delivery.requirement_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.requirement_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_requirement_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior delivery.requirement_revisions%ROWTYPE;
+    link jsonb;
+    attestation jsonb;
+    n integer := 0;
+BEGIN
+    SELECT * INTO prior FROM delivery.requirement_revisions
+    WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND requirement_id=NEW.requirement_id
+    ORDER BY version DESC LIMIT 1;
+    IF NEW.version<>COALESCE(prior.version,0)+1 THEN
+        RAISE EXCEPTION 'requirement version changed' USING ERRCODE='40001';
+    END IF;
+    IF NEW.action='SAVE' THEN
+        IF prior.action='ACCEPT' OR NEW.actor_id IS DISTINCT FROM NEW.document->>'owner'
+           OR NEW.decision_ids[1]<>NEW.owner_decision THEN
+            RAISE EXCEPTION 'invalid requirement owner' USING ERRCODE='42501';
+        END IF;
+    ELSIF prior.version IS NULL OR NEW.owner_decision<>prior.owner_decision
+       OR (NEW.action<>'DEFER' AND NEW.actor_id=prior.document->>'owner')
+       OR NEW.document - ARRAY['version','updatedAt','reason','actor','action','state'] IS DISTINCT FROM
+          prior.document - ARRAY['version','updatedAt','reason','actor','action','state']
+       OR NOT (CASE NEW.action
+           WHEN 'APPROVE' THEN prior.action='SAVE'
+           WHEN 'RETURN' THEN prior.action='SAVE'
+           WHEN 'DEFER' THEN prior.action IN ('SAVE','APPROVE')
+           WHEN 'ACCEPT' THEN prior.action='APPROVE'
+           WHEN 'REPORT_DEFECT' THEN prior.action IN ('APPROVE','ACCEPT') END) THEN
+        RAISE EXCEPTION 'invalid requirement decision' USING ERRCODE='42501';
+    END IF;
+    FOR link IN SELECT value FROM jsonb_array_elements(NEW.document->'changes') LOOP
+        IF NOT EXISTS (SELECT FROM delivery.pipeline_runs r WHERE r.tenant_id=NEW.tenant_id
+            AND r.project_id=NEW.project_id AND r.id=link->>'runId' AND r.pipeline_id=link->>'pipelineId'
+            AND r.input_digest=link->>'inputDigest') THEN
+            RAISE EXCEPTION 'invalid requirement input' USING ERRCODE='42501';
+        END IF;
+        IF NEW.action='ACCEPT' THEN
+            attestation := NEW.acceptance->n;
+            IF NOT EXISTS (SELECT FROM delivery.mainline_history h WHERE h.tenant_id=NEW.tenant_id
+                AND h.pipeline_id=link->>'pipelineId' AND h.run_id=link->>'runId' AND h.run_id=attestation->>'runId'
+                AND h.version=(attestation->>'version')::bigint AND h.phase='DEPLOYED'
+                AND h.document#>>'{handoff,operationId}'=attestation->>'operationId'
+                AND h.document#>>'{artifact,manifestDigest}'=attestation->>'manifestDigest'
+                AND NOT EXISTS (SELECT FROM delivery.mainline_history later WHERE later.tenant_id=h.tenant_id
+                    AND later.pipeline_id=h.pipeline_id AND later.run_id=h.run_id AND later.version>h.version)
+                AND NOT EXISTS (SELECT FROM delivery.rollback_requests b WHERE b.tenant_id=h.tenant_id
+                    AND b.pipeline_id=h.pipeline_id AND b.run_id=h.run_id)) THEN
+                RAISE EXCEPTION 'deployment receipt changed' USING ERRCODE='40001';
+            END IF;
+        END IF;
+        n:=n+1;
+    END LOOP;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_requirement_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER requirement_revision BEFORE INSERT ON delivery.requirement_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_requirement_revision();
+
+CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('SAVE','ACTIVATE','DEACTIVATE','START','APPROVE','REJECT','CANCEL','RESET','RELEASE')),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) >= 2 AND array_position(decision_ids,NULL) IS NULL),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,version),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document->>'projectId'=project_id AND (document->>'version')::bigint=version
+        AND document->>'state' IN ('DRAFT','ARMED','WAITING_APPROVAL','APPROVED','BLOCKED','REJECTED','CANCELLED','RELEASING')
+        AND jsonb_typeof(document->'graph')='object') IS TRUE)
+);
+ALTER TABLE delivery.release_flow_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_flow_versions FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.rollback_requests (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1681,6 +1857,86 @@ ALTER TABLE delivery.executor_registrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.executor_registrations FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.rollback_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.rollback_requests FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_flow_versions ADD COLUMN IF NOT EXISTS release_action text;
+ALTER TABLE delivery.rollback_requests ADD COLUMN IF NOT EXISTS release_decision_id text;
+
+CREATE OR REPLACE FUNCTION delivery.check_release_authority() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    project text;
+    checked boolean;
+    required_action text;
+    prior jsonb;
+    instant timestamptz;
+BEGIN
+    IF TG_TABLE_NAME='release_flow_versions' THEN
+        project := NEW.project_id;
+        checked := NEW.release_action IS NOT NULL;
+        -- A writer that does not understand the schedule cannot drop it
+        -- during activation, approval or execution of an existing graph.
+        SELECT document INTO prior FROM delivery.release_flow_versions
+          WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
+          ORDER BY version DESC LIMIT 1;
+        IF prior#>>'{graph,planRequired}'='true' OR NEW.document#>>'{graph,planRequired}'='true'
+           OR NEW.document ? 'plan' THEN
+            IF NEW.version<>COALESCE((prior->>'version')::bigint,0)+1
+               OR (NEW.action='SAVE' AND prior IS NOT NULL AND prior->>'state'<>'DRAFT')
+               OR (NEW.action<>'SAVE' AND prior->'graph' IS DISTINCT FROM NEW.document->'graph')
+               OR (NEW.action IN ('START','APPROVE','REJECT','RELEASE','CANCEL')) <> (NEW.document ? 'plan')
+               OR (NEW.document ? 'plan' AND (jsonb_typeof(NEW.document->'plan')<>'object'
+                   OR NEW.document#>>'{graph,planRequired}' IS DISTINCT FROM 'true')) THEN
+                RAISE EXCEPTION 'release plan policy changed' USING ERRCODE='40001';
+            END IF;
+            IF NEW.action IN ('APPROVE','REJECT','RELEASE','CANCEL') AND
+                (NEW.document->'plan' IS DISTINCT FROM prior->'plan'
+                 OR NEW.document->'members' IS DISTINCT FROM prior->'members'
+                 OR NEW.document->'digest' IS DISTINCT FROM prior->'digest'
+                 OR NEW.document->'expiresAt' IS DISTINCT FROM prior->'expiresAt') THEN
+                RAISE EXCEPTION 'frozen release changed' USING ERRCODE='40001';
+            END IF;
+            IF NEW.action IN ('START','APPROVE','RELEASE') THEN
+                instant := clock_timestamp();
+                IF (instant < (NEW.document->>'expiresAt')::timestamptz
+                    AND (NEW.document->>'expiresAt')::timestamptz <= (NEW.document#>>'{plan,closesAt}')::timestamptz
+                    AND (NEW.action<>'RELEASE' OR instant >= (NEW.document#>>'{plan,opensAt}')::timestamptz)) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'release window closed' USING ERRCODE='40001';
+                END IF;
+            END IF;
+        END IF;
+        required_action := CASE NEW.action
+            WHEN 'SAVE' THEN 'devops.release.edit'
+            WHEN 'ACTIVATE' THEN 'devops.release.activate'
+            WHEN 'DEACTIVATE' THEN 'devops.release.activate'
+            WHEN 'START' THEN 'devops.release.start'
+            WHEN 'APPROVE' THEN 'devops.release.review'
+            WHEN 'REJECT' THEN 'devops.release.review'
+            WHEN 'RELEASE' THEN 'devops.release.execute'
+            WHEN 'CANCEL' THEN 'devops.release.cancel'
+            WHEN 'RESET' THEN 'devops.release.reset' END;
+        IF checked AND (NEW.release_action IS DISTINCT FROM required_action
+            OR NULLIF(NEW.decision_ids[2],'') IS NULL OR NEW.decision_ids[1]=NEW.decision_ids[2]) THEN
+            RAISE EXCEPTION 'invalid release authority' USING ERRCODE='42501';
+        END IF;
+    ELSE
+        SELECT project_id INTO STRICT project FROM delivery.pipelines
+            WHERE tenant_id=NEW.tenant_id AND id=NEW.pipeline_id;
+        checked := NULLIF(NEW.release_decision_id,'') IS NOT NULL;
+        IF checked AND NEW.release_decision_id=NEW.decision_id THEN
+            RAISE EXCEPTION 'invalid rollback authority' USING ERRCODE='42501';
+        END IF;
+    END IF;
+    IF checked IS DISTINCT FROM EXISTS (SELECT FROM delivery.release_permission_policies
+        WHERE tenant_id=NEW.tenant_id AND project_id=project) THEN
+        RAISE EXCEPTION 'project release authority changed' USING ERRCODE='40001';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_release_authority() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER release_authority BEFORE INSERT ON delivery.release_flow_versions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_release_authority();
+CREATE OR REPLACE TRIGGER rollback_authority BEFORE INSERT ON delivery.rollback_requests
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_release_authority();
+
 CREATE TABLE IF NOT EXISTS delivery.mainline_history (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1701,6 +1957,12 @@ CREATE TABLE IF NOT EXISTS delivery.mainline_history (
         receipt#>>'{change,phase}'=phase AND receipt#>>'{change,runId}'=run_id AND
         (receipt#>>'{change,expectedVersion}')::bigint=version-1) IS TRUE)
 );
+-- A signed effect and its immutable inputs share a commit. A newer merge
+-- must not hide an uncertain outcome for the previous run.
+ALTER TABLE delivery.mainline_history ADD COLUMN IF NOT EXISTS hosting_evidence jsonb;
+CREATE INDEX IF NOT EXISTS hosting_pending_lookup ON delivery.mainline_history
+    (tenant_id,pipeline_id,revision_digest,run_id,version DESC)
+    WHERE hosting_evidence IS NOT NULL AND phase IN ('DEPLOYING','ROLLING_BACK');
 CREATE TABLE IF NOT EXISTS delivery.artifact_versions (
     tenant_id text COLLATE "C" NOT NULL,
     pipeline_id text COLLATE "C" NOT NULL,
@@ -1715,6 +1977,125 @@ CREATE TABLE IF NOT EXISTS delivery.artifact_versions (
     CHECK ((document->>'id'=id AND document#>>'{input,runId}'=run_id AND document->>'manifestDigest' ~ '^sha256:[0-9a-f]{64}$' AND
         document#>>'{input,destination,pipelineId}'=pipeline_id AND document#>>'{input,destination,scope,tenantId}'=tenant_id) IS TRUE)
 );
+CREATE INDEX IF NOT EXISTS artifact_versions_pipeline_recent_idx
+    ON delivery.artifact_versions(tenant_id,pipeline_id,confirmed_at DESC,id);
+
+-- Distribution is an append-only decision over one confirmed package.
+-- It grants no write path to a deployment, a registry or a Git reference.
+CREATE TABLE IF NOT EXISTS delivery.software_release_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    tag text COLLATE "C" NOT NULL CHECK (tag ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+        AND tag NOT LIKE '%..%' AND right(tag,1) <> '.'),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    artifact_id text COLLATE "C" NOT NULL,
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    authority text NOT NULL CHECK (authority IN ('devops.distribution.edit','devops.distribution.publish')),
+    author_decision text NOT NULL CHECK (author_decision <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids)=5
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,pipeline_id,tag,version),
+    UNIQUE (tenant_id,project_id,pipeline_id,tag,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,pipeline_id,project_id) REFERENCES delivery.pipelines(tenant_id,id,project_id),
+    FOREIGN KEY (tenant_id,artifact_id) REFERENCES delivery.artifact_versions(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'pipelineId'=pipeline_id AND document->>'tag'=tag AND document->>'artifactId'=artifact_id
+        AND (document->>'version')::bigint=version AND document->>'actor'=actor_id
+        AND (document->>'updatedAt')::timestamptz=recorded_at
+        AND length(document->>'title') BETWEEN 1 AND 120 AND length(document->>'notes') BETWEEN 1 AND 1500
+        AND jsonb_typeof(document->'prerelease')='boolean'
+        AND document->>'state'=CASE authority WHEN 'devops.distribution.edit' THEN 'DRAFT' ELSE 'PUBLISHED' END) IS TRUE)
+);
+CREATE INDEX IF NOT EXISTS software_release_creation
+    ON delivery.software_release_revisions(tenant_id,project_id,pipeline_id,recorded_at DESC,tag DESC) WHERE version=1;
+ALTER TABLE delivery.software_release_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.software_release_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_software_release_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior delivery.software_release_revisions%ROWTYPE;
+    mutable text[] := ARRAY['version','actor','state','updatedAt'];
+BEGIN
+    IF (SELECT count(DISTINCT id) FROM unnest(NEW.decision_ids) id) <> 5 THEN
+        RAISE EXCEPTION 'independent distribution decisions required' USING ERRCODE='23514';
+    END IF;
+    SELECT * INTO prior FROM delivery.software_release_revisions
+    WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND pipeline_id=NEW.pipeline_id AND tag=NEW.tag
+    ORDER BY version DESC LIMIT 1;
+    IF NEW.version<>COALESCE(prior.version,0)+1 OR prior.document->>'state'='PUBLISHED' THEN
+        RAISE EXCEPTION 'software release version changed' USING ERRCODE='40001';
+    END IF;
+    IF NEW.version=1 THEN
+        IF NEW.authority<>'devops.distribution.edit' OR NEW.author_decision IS DISTINCT FROM NEW.decision_ids[1]
+            OR NEW.document->>'author' IS DISTINCT FROM NEW.actor_id OR NOT EXISTS (
+                SELECT FROM delivery.artifact_versions v
+                JOIN delivery.mainline_history h USING (tenant_id,pipeline_id,run_id,version)
+                WHERE v.tenant_id=NEW.tenant_id AND v.pipeline_id=NEW.pipeline_id AND v.id=NEW.artifact_id
+                    AND h.phase='PUBLISHED' AND h.document->'artifact'=v.document
+                    AND v.run_id=NEW.document->>'runId'
+                    AND v.document#>>'{input,destination,projectId}'=NEW.project_id
+                    AND v.document#>>'{input,destination,repository}'=NEW.document->>'repository'
+                    AND v.document#>>'{input,mergeCommit}'=NEW.document->>'mergeCommit'
+                    AND v.document#>>'{input,inputDigest}'=NEW.document->>'inputDigest'
+                    AND v.document->>'manifestDigest'=NEW.document->>'manifestDigest'
+                    AND NEW.document->>'inventoryStatus'=CASE WHEN jsonb_typeof(h.receipt#>'{change,inventory}')='object'
+                        THEN 'VERIFIED' ELSE 'MISSING' END
+            ) THEN
+            RAISE EXCEPTION 'unconfirmed release artifact' USING ERRCODE='23514';
+        END IF;
+    ELSE
+        IF NEW.authority='devops.distribution.edit' THEN
+            mutable := mutable || ARRAY['title','notes','prerelease'];
+        END IF;
+        IF NEW.author_decision<>prior.author_decision OR NEW.recorded_at<prior.recorded_at
+            OR (NEW.document-mutable) IS DISTINCT FROM (prior.document-mutable) THEN
+            RAISE EXCEPTION 'immutable release evidence' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_software_release_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER software_release_revision BEFORE INSERT ON delivery.software_release_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_software_release_revision();
+
+-- An observation is evidence about an existing publication, never a new
+-- deployment phase. A second grant cannot relabel the original observation.
+CREATE TABLE IF NOT EXISTS delivery.hosting_observations (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL,
+    artifact_id text COLLATE "C" NOT NULL,
+    binding_id text COLLATE "C" NOT NULL CHECK (binding_id ~ '^wrb-[a-f0-9]{64}$'),
+    route_id text COLLATE "C" NOT NULL CHECK (route_id ~ '^route-[a-f0-9]{64}$'),
+    assignment_version bigint NOT NULL CHECK (assignment_version>0),
+    pool_generation bigint NOT NULL CHECK (pool_generation>0),
+    route_generation bigint NOT NULL CHECK (route_generation>0),
+    renewal_signature text NOT NULL CHECK (renewal_signature ~ '^[a-f0-9]{128}$'),
+    dispatch_id text NOT NULL,
+    commit_id text NOT NULL CHECK (commit_id<>dispatch_id),
+    request jsonb NOT NULL,
+    proof jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,artifact_id,binding_id),
+    FOREIGN KEY (tenant_id,artifact_id) REFERENCES delivery.artifact_versions(tenant_id,id),
+    FOREIGN KEY (tenant_id,pipeline_id,run_id,version) REFERENCES delivery.mainline_history(tenant_id,pipeline_id,run_id,version),
+    CHECK ((request->>'tenantId'=tenant_id AND request->>'bindingId' ~ '^wrb-[a-f0-9]{64}$'
+        AND request->>'bindingId' <> binding_id AND request->>'correlationId' ~ '^slot-[a-f0-9]{64}$'
+        AND proof->>'requestDigest' ~ '^sha256:[a-f0-9]{64}$'
+        AND proof#>>'{observation,decisionId}' <> ''
+        AND recorded_at < (request->>'until')::timestamptz AND recorded_at < (proof->>'expiresAt')::timestamptz) IS TRUE)
+);
+ALTER TABLE delivery.hosting_observations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.hosting_observations FORCE ROW LEVEL SECURITY;
+
 ALTER TABLE delivery.mainline_enrollments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.mainline_enrollments FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.mainline_history ENABLE ROW LEVEL SECURITY;
@@ -1778,8 +2159,8 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests',
-        'mainline_enrollments', 'mainline_history', 'artifact_versions'
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'requirement_revisions', 'software_release_revisions',
+        'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
         IF NOT EXISTS (
@@ -4355,6 +4736,43 @@ GRANT EXECUTE ON FUNCTION delivery.claim_source_fetch_task(text, integer)
 -- A reconciliation must use exactly the submission originally dispatched,
 -- even when a policy has since changed. Freeze the eligible slots on first claim.
 ALTER TABLE delivery.pipeline_run_tasks ADD COLUMN IF NOT EXISTS runner_set text NOT NULL DEFAULT '';
+-- A fixed tenant and exact input are required. The product API cannot
+-- list worker tasks, open archives or change the worker lease.
+CREATE OR REPLACE FUNCTION delivery.live_verification(
+    requested_run text, requested_command text, requested_input text,
+    requested_source text, requested_revision text, requested_nodes text, requested_effect text
+) RETURNS TABLE (
+    connection_id text, principal jsonb, pool_id text, public_key text,
+    pool_version bigint, assignment_version bigint, worker_fence bigint, cancelling boolean, binding jsonb
+) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $verify$
+    SELECT p.connection_id, p.principal, p.pool_id, c.public_key, p.version, a.version, k.fencing_token,
+           v.cancellation_requested_at IS NOT NULL, CASE WHEN requested_effect IN ('RECEIPT','CANCELLED') THEN c.mr_receipt_binding ELSE c.mr_claim_binding END
+      FROM delivery.pipeline_runs v
+      JOIN delivery.pipeline_run_tasks k ON k.tenant_id=v.tenant_id AND k.run_id=v.id AND k.input_digest=v.input_digest
+      JOIN delivery.source_archives s ON s.tenant_id=v.tenant_id AND s.run_id=v.id AND s.input_digest=v.input_digest
+      JOIN LATERAL (
+          SELECT x.executor_id,x.version,x.paused FROM delivery.executor_assignments x
+           WHERE x.tenant_id=v.tenant_id AND x.pipeline_id=v.pipeline_id AND x.revision_digest=v.pipeline_revision_digest
+           ORDER BY x.version DESC LIMIT 1
+      ) a ON true
+      JOIN delivery.executor_registrations r ON r.tenant_id=v.tenant_id AND r.executor_id=a.executor_id
+      JOIN delivery.executor_pools p ON p.tenant_id=r.tenant_id AND p.connection_id=r.connection_id AND p.principal=r.principal
+      JOIN delivery.executor_capacity c ON c.tenant_id=p.tenant_id AND c.connection_id=p.connection_id AND c.principal=p.principal
+     WHERE v.tenant_id=delivery.current_tenant_id() AND v.id=requested_run AND v.input_digest=requested_input
+       AND v.pipeline_revision_digest=requested_revision AND v.state='VERIFYING' AND v.stage='VERIFY'
+       AND k.status='INTENT' AND k.stage='VERIFY' AND k.command_id=requested_command
+       AND k.lease_owner IS NOT NULL
+       AND k.runner_set<>'' AND k.runner_set=requested_nodes AND p.runner_set=k.runner_set
+       AND s.archive_digest=requested_source
+       AND ((v.cancellation_requested_at IS NOT NULL AND requested_effect IN ('RENEW','CANCELLED'))
+         OR (v.cancellation_requested_at IS NULL AND k.lease_expires_at>statement_timestamp()
+           AND (requested_effect IN ('RENEW','LOG','RECEIPT','CANCELLED') OR
+             (requested_effect='CLAIM' AND NOT a.paused AND NOT p.paused
+                AND c.seen_at>statement_timestamp()-interval '45 seconds'))))
+$verify$;
+REVOKE ALL ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text) TO matrix_devops_api;
+
 DROP FUNCTION IF EXISTS delivery.claim_build_task(text,integer);
 CREATE OR REPLACE FUNCTION delivery.claim_build_task(
     requested_worker_id text,
@@ -6071,8 +6489,9 @@ BEGIN
                 'tenantId', 'runId', 'commandId', 'inputDigest',
                 'sourceArchiveDigest', 'pipelineRevisionId',
                 'pipelineRevisionDigest', 'executorId', 'executorProfile',
-                'toolchainImageDigest', 'conclusion', 'steps', 'contentDigest'
+                'toolchainImageDigest', 'conclusion', 'steps', 'contentDigest', 'runnerProof'
            ]) <> '{}'::jsonb
+           OR (authorized_runners <> '') IS DISTINCT FROM (submitted_receipt ? 'runnerProof')
            OR EXISTS (
                 SELECT 1
                   FROM unnest(ARRAY[
@@ -6162,6 +6581,25 @@ BEGIN
                 MESSAGE = 'build receipt authority is invalid';
         END IF;
 
+        -- A pooled receipt must carry the proof verified by the worker.
+        -- Preserve non-pool digests. Only a new claim can change the slot fence.
+        IF authorized_runners <> '' AND (
+            jsonb_typeof(submitted_receipt->'runnerProof') IS DISTINCT FROM 'object'
+            OR ((submitted_receipt->'runnerProof') - ARRAY['requestDigest','fencingToken','publicKey','signature']) <> '{}'::jsonb
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,requestDigest}') IS DISTINCT FROM 'string'
+            OR (submitted_receipt#>>'{runnerProof,requestDigest}') COLLATE "C" !~ '^sha256:[0-9a-f]{64}$'
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,fencingToken}') IS DISTINCT FROM 'number'
+            OR (submitted_receipt#>>'{runnerProof,fencingToken}') COLLATE "C" !~ '^[1-9][0-9]{0,15}$'
+            OR (submitted_receipt#>>'{runnerProof,fencingToken}')::numeric > 9007199254740991
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,publicKey}') IS DISTINCT FROM 'string'
+            OR length(submitted_receipt#>>'{runnerProof,publicKey}') > 2731
+            OR (submitted_receipt#>>'{runnerProof,publicKey}') COLLATE "C" !~ '^[A-Za-z0-9_-]+$'
+            OR jsonb_typeof(submitted_receipt#>'{runnerProof,signature}') IS DISTINCT FROM 'string'
+            OR length(submitted_receipt#>>'{runnerProof,signature}') > 1366
+            OR (submitted_receipt#>>'{runnerProof,signature}') COLLATE "C" !~ '^[A-Za-z0-9_-]+$'
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='pooled runner proof is invalid';
+        END IF;
         expected_receipt_digest := 'sha256:' || encode(sha256(
             int8send(octet_length(convert_to(
                 'matrix-devops-build-receipt-v1', 'UTF8'
@@ -6214,6 +6652,14 @@ BEGIN
             || int8send(octet_length(convert_to(
                 submitted_receipt#>>'{steps,1,conclusion}', 'UTF8'
             ))::bigint) || convert_to(submitted_receipt#>>'{steps,1,conclusion}', 'UTF8')
+            || CASE WHEN authorized_runners = '' THEN ''::bytea ELSE
+                int8send(71::bigint) || convert_to(submitted_receipt#>>'{runnerProof,requestDigest}', 'UTF8')
+                || int8send((submitted_receipt#>>'{runnerProof,fencingToken}')::bigint)
+                || int8send(octet_length(submitted_receipt#>>'{runnerProof,publicKey}')::bigint)
+                || convert_to(submitted_receipt#>>'{runnerProof,publicKey}', 'UTF8')
+                || int8send(octet_length(submitted_receipt#>>'{runnerProof,signature}')::bigint)
+                || convert_to(submitted_receipt#>>'{runnerProof,signature}', 'UTF8')
+            END
         ), 'hex');
         IF submitted_receipt->>'contentDigest' IS DISTINCT FROM
             expected_receipt_digest THEN
@@ -8801,10 +9247,13 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests TO matrix_devops_api;
-GRANT UPDATE (seen_at,document) ON delivery.executor_capacity TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;
+GRANT UPDATE (seen_at,document,mr_claim_binding,mr_receipt_binding,heartbeat_binding,heartbeat_blocked,heartbeat_generation,heartbeat_due_at,heartbeat_decision,heartbeat_version,heartbeat_intent,heartbeat_prior_intents) ON delivery.executor_capacity TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.delivery_executors, delivery.executor_assignments TO matrix_devops_api;
-GRANT UPDATE (seen_at,ready_for) ON delivery.delivery_executors TO matrix_devops_api;
+GRANT UPDATE (seen_at,ready_for,build_claim,build_receipt,publication_read,publication_write,hosting_release,hosting_rollback,hosting_binding,hosting_target,hosting_since,hosting_due,route_binding,route_blocked,route_generation,route_intent,route_prior_intents,route_seen_at,route_proof) ON delivery.delivery_executors TO matrix_devops_api;
 GRANT SELECT ON delivery.projects TO matrix_devops_api;
 GRANT SELECT ON delivery.source_connections TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_bindings TO matrix_devops_api;

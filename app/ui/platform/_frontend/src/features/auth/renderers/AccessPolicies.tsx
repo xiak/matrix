@@ -105,12 +105,12 @@ function PolicyVersionHistory({ policy, usageCount, workspace, scene, onWorkflow
   return <div aria-label={t("versions")} className={styles.stack} ref={history} role="group" tabIndex={-1}>
     <p className={styles.note}>{t("versionHistoryHint", { count: policy.versions.length, limit: policyVersionLimit })}</p>
     {policy.kind === "custom" && policy.versions.length >= policyVersionLimit ? <Alert status="warning">{t("errors.versionLimit")}</Alert> : null}
-    <Table aria-label={t("versions")} mobileLayout="stack">
-      <thead><tr><th scope="col">{t("version")}</th><th scope="col">{t("created")}</th></tr></thead>
-      <tbody>{[...policy.versions].reverse().map((item) => <tr key={item.id}>
+    <Table compact={["main", "value"]} aria-label={t("versions")} mobileLayout="stack">
+      <thead><Table.Row header><th scope="col">{t("version")}</th><th scope="col">{t("created")}</th></Table.Row></thead>
+      <tbody>{[...policy.versions].reverse().map((item) => <Table.Row key={item.id}>
         <td data-label={t("version")}><div className={styles.rowActionCell}><span><Table.PrimaryAction data-version-inspect={item.id} aria-label={t("inspectVersion", { version: item.id })} onClick={() => open({ action: "inspect", version: item.id })}>v{item.id}</Table.PrimaryAction> {item.id === policy.defaultVersion ? <Badge status="success">{t("defaultVersion")}</Badge> : null}</span>{policy.kind === "custom" && item.id !== policy.defaultVersion ? <PolicyVersionActions version={item.id} onIntent={open} /> : null}</div></td>
         <td data-label={t("created")}><WorkspaceTime value={item.createdAt} /></td>
-      </tr>)}</tbody>
+      </Table.Row>)}</tbody>
     </Table>
   </div>;
 }
@@ -136,15 +136,13 @@ function PolicyUseSection({ title, hint, empty, subjects, onOpen }: { title: str
   return <section className={styles.stack}>
     <h3>{title} ({subjects.length})</h3>
     <p className={styles.note}>{hint}</p>
-    {subjects.length ? <>
       {(subjects.length > 1 || query || deferredQuery) && <TableToolbar labels={toolbarLabels} search={{ label: t("usageSearch"), placeholder: t("usageSearchPlaceholder"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
         status={t("usageResults", { shown: filtered.length, total: subjects.length })} />}
-      {visible.length ? <Table aria-label={title} aria-busy={filtering || undefined} mobileLayout="stack"><thead><tr><th scope="col">{t("name")}</th><th scope="col">{t("type")}</th></tr></thead><tbody>{visible.map((subject) => <tr key={subject.view + subject.id}><td data-label={t("name")}><Table.PrimaryAction disabled={filtering} onClick={() => onOpen(subject.view, subject.id)}>{subject.name}</Table.PrimaryAction></td><td data-label={t("type")}>{t(subject.view === "users" ? "subusers" : subject.view)}</td></tr>)}</tbody></Table>
-        : <EmptyState title={t("noResults")} description={t("noResultsHint")} action={<Button onClick={clearSearch} variant="secondary">{toolbarLabels.resetQuery}</Button>} />}
+      <Table compact={["main", "value"]} empty={!subjects.length ? empty : !visible.length && <EmptyState title={t("noResults")} description={t("noResultsHint")} action={<Button onClick={clearSearch} variant="secondary">{toolbarLabels.resetQuery}</Button>} />}
+        aria-label={title} aria-busy={filtering || undefined} mobileLayout="stack"><thead><Table.Row header><th scope="col">{t("name")}</th><th scope="col">{t("type")}</th></Table.Row></thead><tbody>{visible.map((subject) => <Table.Row key={subject.view + subject.id}><td data-label={t("name")}><Table.PrimaryAction disabled={filtering} onClick={() => onOpen(subject.view, subject.id)}>{subject.name}</Table.PrimaryAction></td><td data-label={t("type")}>{t(subject.view === "users" ? "subusers" : subject.view)}</td></Table.Row>)}</tbody></Table>
       {subjects.length > 10 && <Table.Footer note={t("usagePageHint")}><TablePagination page={currentPage} pages={pages} pageSize={pageSize} disabled={filtering}
         onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
         labels={{ summary: t("page", { page: currentPage, pages }), pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /></Table.Footer>}
-    </> : <p className={styles.note}>{empty}</p>}
   </section>;
 }
 

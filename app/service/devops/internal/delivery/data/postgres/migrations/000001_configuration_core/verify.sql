@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('requirement_revisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('requirement_revisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -142,6 +142,34 @@ BEGIN
            AND policy.qual = 'true'
     ) OR has_table_privilege('matrix_devops_worker','delivery.executor_assignments','SELECT')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_pools','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.hosting_observations','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.hosting_observations','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.hosting_observations','UPDATE,DELETE,TRUNCATE')
+      OR has_any_column_privilege('matrix_devops_api','delivery.hosting_observations','UPDATE')
+      OR (SELECT count(*) FROM pg_policy WHERE polrelid='delivery.hosting_observations'::regclass) <> 1
+      OR NOT EXISTS (SELECT FROM pg_policies WHERE schemaname='delivery' AND tablename='hosting_observations'
+            AND policyname='tenant_isolation' AND cmd='ALL'
+            AND qual='(tenant_id = delivery.current_tenant_id())' AND with_check=qual)
+      OR EXISTS (SELECT FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_fetcher',
+            'matrix_devops_source_observer','matrix_devops_check_reporter']) r(name)
+            WHERE has_table_privilege(r.name,'delivery.hosting_observations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+               OR has_any_column_privilege(r.name,'delivery.hosting_observations','SELECT,INSERT,UPDATE'))
+      OR has_table_privilege('matrix_devops_worker','delivery.requirement_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.requirement_revisions','UPDATE,DELETE,TRUNCATE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.requirement_revisions'::regclass AND tgname='requirement_revision' AND tgenabled='O')
+      OR has_table_privilege('matrix_devops_worker','delivery.software_release_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.software_release_revisions','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.software_release_revisions','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.software_release_revisions','UPDATE,DELETE,TRUNCATE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.software_release_revisions'::regclass AND tgname='software_release_revision' AND tgenabled='O')
+      OR has_table_privilege('matrix_devops_worker','delivery.release_flow_versions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR has_table_privilege('matrix_devops_worker','delivery.release_permission_policies','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.release_flow_versions','INSERT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.release_permission_policies','INSERT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.release_flow_versions','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.release_permission_policies','SELECT')
       OR NOT has_column_privilege('matrix_devops_api','delivery.executor_pools','recycle_seconds','UPDATE')
       OR NOT has_column_privilege('matrix_devops_api','delivery.executor_pools','min_nodes','UPDATE')
       OR NOT has_column_privilege('matrix_devops_api','delivery.executor_pools','runner_set','UPDATE')
@@ -153,12 +181,31 @@ BEGIN
       OR has_column_privilege('matrix_devops_api','delivery.executor_pools','last_claim_at','UPDATE')
       OR has_function_privilege('matrix_devops_api','delivery.executor_room(text,text,text,boolean)','EXECUTE')
       OR has_function_privilege('matrix_devops_worker','delivery.executor_room(text,text,text,boolean)','EXECUTE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.release_flow_versions'::regclass AND tgname='release_authority' AND tgenabled='O')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.rollback_requests'::regclass AND tgname='rollback_authority' AND tgenabled='O')
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.mainline_history'::regclass AND tgname='mainline_capacity' AND tgenabled='O')
       OR has_table_privilege('matrix_devops_api','delivery.executor_registrations','UPDATE,DELETE,TRUNCATE')
+      OR has_table_privilege('matrix_devops_api','delivery.release_flow_versions','UPDATE,DELETE,TRUNCATE')
+      OR has_table_privilege('matrix_devops_api','delivery.release_permission_policies','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_api','delivery.rollback_requests','UPDATE,DELETE,TRUNCATE')
+      OR NOT has_function_privilege('matrix_devops_api','delivery.live_verification(text,text,text,text,text,text,text)','EXECUTE')
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_observer',
+           'matrix_devops_source_fetcher','matrix_devops_check_reporter']) AS role(name)
+          WHERE has_function_privilege(role.name,'delivery.live_verification(text,text,text,text,text,text,text)','EXECUTE'))
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['mr_claim_binding','mr_receipt_binding','heartbeat_binding','heartbeat_blocked','heartbeat_generation',
+             'heartbeat_due_at','heartbeat_decision','heartbeat_version','heartbeat_intent','heartbeat_prior_intents']) AS h(col)
+          WHERE NOT has_column_privilege('matrix_devops_api','delivery.executor_capacity',h.col,'UPDATE')
+             OR has_column_privilege('matrix_devops_worker','delivery.executor_capacity',h.col,'UPDATE'))
       OR has_column_privilege('matrix_devops_api','delivery.executor_capacity','public_key','UPDATE')
+      OR NOT has_column_privilege('matrix_devops_api','delivery.mainline_history','hosting_evidence','INSERT')
+      OR has_column_privilege('matrix_devops_api','delivery.mainline_history','hosting_evidence','UPDATE')
       OR has_table_privilege('matrix_devops_worker','delivery.executor_capacity','SELECT')
       OR has_table_privilege('matrix_devops_api','delivery.executor_assignments','UPDATE,DELETE,TRUNCATE')
+      OR EXISTS (SELECT 1 FROM unnest(ARRAY['build_claim','build_receipt','publication_read','publication_write','hosting_release','hosting_rollback','hosting_binding','hosting_target','hosting_since','hosting_due','route_binding','route_blocked','route_generation','route_intent','route_prior_intents','route_seen_at','route_proof']) AS h(col)
+          WHERE NOT has_column_privilege('matrix_devops_api','delivery.delivery_executors',h.col,'UPDATE')
+             OR EXISTS (SELECT 1 FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_check_reporter',
+                  'matrix_devops_source_fetcher','matrix_devops_source_observer']) AS actor(name)
+                WHERE has_column_privilege(actor.name,'delivery.delivery_executors',h.col,'UPDATE')))
       OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','profile','UPDATE')
       OR has_column_privilege('matrix_devops_api','delivery.delivery_executors','principal','UPDATE')
     THEN
@@ -472,6 +519,8 @@ BEGIN
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, requested_state text, requested_reason text, submitted_receipt jsonb, submitted_run_document jsonb, submitted_audit_event jsonb'),
             ('record_build_worker_heartbeat',
              'requested_worker_id text'),
+            ('live_verification',
+              'requested_run text, requested_command text, requested_input text, requested_source text, requested_revision text, requested_nodes text, requested_effect text'),
             ('claim_build_task',
              'requested_worker_id text, requested_lease_seconds integer'),
             ('renew_build_task',

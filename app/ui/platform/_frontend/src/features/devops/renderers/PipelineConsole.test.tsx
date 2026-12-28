@@ -1,13 +1,18 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { installedRoutes } from "../repositories/delivery";
+import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { proposedScope } from "../repositories/hostingPermissions";
+import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
+import { registrationClient } from "../repositories/registration";
+import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); window.history.replaceState(null, ""); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 const body = (id: string) => ({ metadata: { id, scope: { tenantId: "tenant" }, resourceVersion: 1 } });
 const missing = () => Response.json({ code: "NOT_FOUND" }, { status: 404 });
@@ -18,17 +23,31 @@ const observedAt = "2026-12-20T01:02:03Z";
 const destination = { scope: { tenantId: "tenant" }, projectId: "sales", pipelineId: "orders", repository: "team/orders", revisionDigest: digest };
 const candidate = { runId, headCommit: "e".repeat(40), mergeCommit: commit, changeNumber: 23, revisionDigest: digest };
 const artifact = { id: "artifact-" + "e".repeat(64), input: { runId, destination, mergeCommit: commit }, manifestDigest: digest };
+const receipt = (phase: string, version: number, handoff?: object) => ({ phase, version, attempt: 1, observedAt, handoff });
+const published = [receipt("BUILDING", 1), receipt("PUBLISHING", 2), receipt("PUBLISHED", 3)];
+const deploying = { sourceGeneration: 1, generation: 2, expectedResourceVersion: 3, previousRevisionId: "revision-1" };
+const deployed = { ...deploying, observedResourceVersion: 5, operationId: "deploy-23", applicationRevisionId: "revision-2" };
+const deployingHistory = [...published, receipt("DEPLOYING", 4, deploying), receipt("DEPLOYED", 5, deployed)];
+const rolling = { ...deploying, generation: 3, expectedResourceVersion: 5 };
+const stages = (...statuses: string[]) => ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"]
+  .map((key, i) => ({ key, state: statuses[i] ?? "SKIPPED" }));
+const flow = {
+  runId, changeNumber: 23, headCommit: candidate.headCommit, revisionDigest: digest, checkState: "SUCCEEDED",
+  startedAt: observedAt, updatedAt: observedAt, completedAt: observedAt,
+  stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED"), history: published
+};
 const state = {
+  flows: [flow],
   pipelineId: "orders", projectId: "sales", revisionDigest: digest, enrollment: { destination },
   checks: [{ runId, state: "SUCCEEDED", headCommit: candidate.headCommit, changeNumber: 23, updatedAt: observedAt }],
-  deliveries: [{ candidate, phase: "PUBLISHED", attempt: 2, observedAt, artifact }], artifacts: [artifact]
+  deliveries: [{ candidate, phase: "PUBLISHED", attempt: 1, version: 3, observedAt, artifact }], artifacts: [artifact]
 };
-const view = (id = "tenant") => <LocaleProvider><PipelineConsole routes={installedRoutes} tenant={id} credential="browser" directory={{
+const view = (id = "tenant", salesClosed = false, routes = installedRoutes) => <LocaleProvider><PipelineConsole routes={routes} salesClosed={salesClosed} tenant={id} credential="browser" directory={{
   projects: [{ id: "sales", name: "Sales" }], connections: [{ id: "source", name: "commerce" }],
   pipelines: ["orders", "dispatch", "another-pipeline"].map((key) => ({ id: key, projectId: "sales", name: key }))
 }} project="sales" hosting canProvision canCreate onCreated={() => {}} /></LocaleProvider>;
 function load(id = "orders") {
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: id } });
+  fireEvent.change(screen.getByRole("combobox", { name: /^流水线$|^Pipeline$/ }), { target: { value: id } });
   fireEvent.click(screen.getByRole("button", { name: /查看|刷新|View|Refresh/ }));
 }
 
@@ -41,15 +60,146 @@ it("correlates the MR with the immutable artifact and renders log output as text
   const page = render(view());
   expect(fetcher).not.toHaveBeenCalled();
   load();
-  await screen.findByText(artifact.id);
-  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/platform/devops/v1/pipelines/orders/delivery");
-  expect(screen.getAllByText("MR #23")).toHaveLength(2);
+  await screen.findByRole("region", { name: /运行详情|Run details/ });
+  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/platform/devops/v1/pipelines/orders/delivery?view=workbench");
+  const detail = within(screen.getByRole("region", { name: /运行详情|Run details/ }));
+  expect(detail.getByText("MR #23")).toBeTruthy();
+  expect(detail.getByText(digest, { selector: "[data-step] code" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /日志|Logs/ }));
   await screen.findByText("<b>private output</b>");
   expect(fetcher.mock.calls[1]?.[0]).toContain(runId + "/logs?afterSequence=0");
   page.rerender(view("other"));
   expect(screen.queryByText(artifact.id)).toBeNull();
   expect(screen.queryByText("<b>private output</b>")).toBeNull();
+});
+
+const buildResult = {
+  sourceDigest: "sha256:" + "1".repeat(64), binaryDigest: "sha256:" + "2".repeat(64),
+  manifestDigest: "sha256:" + "3".repeat(64), toolchain: "sha256:" + "4".repeat(64)
+};
+const builtDelivery = { candidate: { ...candidate, inputDigest: digest }, phase: "BUILT", attempt: 1, version: 2, observedAt, build: buildResult };
+const builtFlow = { ...flow, reason: "PUBLICATION_AUTHORIZATION_REQUIRED",
+  stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "BLOCKED", "WAITING"),
+  history: [receipt("BUILDING", 1), receipt("BUILT", 2)] };
+const builtTimeline = { ...state, flows: [builtFlow], deliveries: [builtDelivery], artifacts: [] };
+const publishingFlow = { ...flow, stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "RUNNING", "WAITING"),
+  history: [...builtFlow.history, receipt("PUBLISHING", 3)] };
+const publishingDelivery = { candidate: builtDelivery.candidate, phase: "PUBLISHING", attempt: 1, version: 3, observedAt };
+const publishingTimeline = { ...state, flows: [publishingFlow], deliveries: [publishingDelivery], artifacts: [] };
+const verifiedFlow = { ...flow, history: [...publishingFlow.history, receipt("PUBLISHED", 4)] };
+const verifiedTimeline = { ...state, flows: [verifiedFlow], deliveries: [{ ...state.deliveries[0], version: 4 }] };
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "shows built evidence at the blocked publication and build stages without claiming publication via $devops", async (routes) => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(builtTimeline))
+      .mockResolvedValueOnce(Response.json(publishingTimeline)).mockResolvedValueOnce(Response.json(verifiedTimeline));
+    vi.stubGlobal("fetch", fetch);
+    render(view("tenant", false, routes));
+    load();
+    const filter = await screen.findByRole("combobox", { name: /运行状态|Run status/ });
+    expect(document.querySelector('[data-stage=PUBLISH][data-state=BLOCKED]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector("[data-publication-authorization=required]")?.textContent).toMatch(/尚未发布|not been published/);
+    expect(document.querySelector("[data-phase=BUILT]")?.textContent).toMatch(/构建完成|Build complete/);
+    expect(screen.queryByText(/已启用自动发布|已发布|Automatic publication enabled|^Published$/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ })).toBeNull();
+    fireEvent.change(filter, { target: { value: builtFlow.reason } });
+    const search = document.querySelector('[name="flow-search"]')!;
+    fireEvent.change(search, { target: { value: buildResult.binaryDigest } });
+    for (const stage of ["PUBLISH", "BUILD"]) {
+      selectStage(stage);
+      const panel = document.querySelector<HTMLElement>(`[data-step=${stage}] [data-build-evidence=BUILT]`)!;
+      for (const value of Object.values(buildResult)) expect(within(panel).getByLabelText(value)).toBeTruthy();
+      expect(document.querySelector(`[data-step=${stage}]`)?.textContent).not.toMatch(/暂无回执|No receipt/);
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.change(filter, { target: { value: "" } });
+    fireEvent.change(search, { target: { value: "" } });
+    load();
+    await waitFor(() => expect(document.querySelector("[data-publication-verification=pending]")).toBeTruthy());
+    expect(document.querySelector("[data-stage=PUBLISH][data-state=RUNNING]")).toBeTruthy();
+    expect(document.querySelector("[data-stage=BUILD][data-state=SUCCEEDED]")).toBeTruthy();
+    expect(document.querySelector("[data-build-evidence], [data-publication-authorization]")).toBeNull();
+    expect(screen.queryByText(/已启用自动发布|已发布|Automatic publication enabled|^Published$/)).toBeNull();
+    expect(screen.queryByText(artifact.id)).toBeNull();
+    expect(screen.queryByText("team/orders", { selector: "strong" })).toBeNull();
+    load();
+    await screen.findByText("team/orders", { selector: "strong" });
+    expect(document.querySelector("[data-publication-verification]")).toBeNull();
+    expect(document.querySelector("[data-build-evidence], [data-publication-authorization]")).toBeNull();
+    expect(screen.queryByText(buildResult.binaryDigest)).toBeNull();
+  });
+
+it("rejects unverified build evidence, mismatched attempts and premature publication in the workbench", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = deliveryClient("tenant", "browser", installedRoutes);
+  const reject = async (result: object) => {
+    fetch.mockResolvedValueOnce(Response.json(result));
+    await expect(client.timeline("orders", "sales", new AbortController().signal)).rejects.toThrow("INVALID_DELIVERY_TIMELINE");
+  };
+  for (const build of [null, undefined, { ...buildResult, extra: digest },
+    ...Object.keys(buildResult).map((key) => ({ ...buildResult, [key]: "sha256:" + "X".repeat(64) }))]) {
+    await reject({ ...builtTimeline, deliveries: [{ ...builtDelivery, build }] });
+  }
+  for (const patch of [{ reason: undefined }, { stages: flow.stages },
+    { stages: stages("SUCCEEDED", "SUCCEEDED", "RUNNING", "BLOCKED") },
+    { stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "BLOCKED", "SUCCEEDED") },
+    { history: [receipt("BUILDING", 1), { ...receipt("BUILT", 2), build: buildResult }] },
+    { history: [{ ...receipt("BUILDING", 1), attempt: 2 }, receipt("BUILT", 2)] },
+    { history: [receipt("PUBLISHING", 1), receipt("BUILT", 2)] }]) {
+    await reject({ ...builtTimeline, flows: [{ ...builtFlow, ...patch }] });
+  }
+  await reject({ ...builtTimeline, artifacts: [artifact] });
+  await reject({ ...builtTimeline, deliveries: [{ ...builtDelivery, artifact }] });
+  await reject({ ...state, deliveries: [{ ...state.deliveries[0], build: buildResult }] });
+  await reject({ ...state, flows: [{ ...flow, reason: builtFlow.reason }] });
+  await reject({ ...publishingTimeline, artifacts: [artifact] });
+  await reject({ ...publishingTimeline, deliveries: [{ ...publishingDelivery, artifact }] });
+  await reject({ ...publishingTimeline, deliveries: [{ ...publishingDelivery, build: buildResult }] });
+  for (const patch of [{ stages: flow.stages }, { reason: builtFlow.reason },
+    { stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "RUNNING", "SUCCEEDED") }]) {
+    await reject({ ...publishingTimeline, flows: [{ ...publishingFlow, ...patch }] });
+  }
+  await reject({ ...publishingTimeline, deliveries: [{ ...publishingDelivery, attempt: 2 }],
+    flows: [{ ...publishingFlow, history: [...builtFlow.history, { ...receipt("PUBLISHING", 3), attempt: 2 }] }] });
+  await reject({ ...verifiedTimeline, deliveries: [{ ...verifiedTimeline.deliveries[0], attempt: 2 }],
+    flows: [{ ...verifiedFlow, history: [...publishingFlow.history, { ...receipt("PUBLISHED", 4), attempt: 2 }] }] });
+  await reject({ ...state, flows: [{ ...flow, history: [...builtFlow.history, receipt("PUBLISHED", 3)] }] });
+});
+
+it("distinguishes published artifacts held for a joint release in the status filter and deployment step", async () => {
+  const held = { ...flow, reason: "JOINT_RELEASE_PENDING", stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "BLOCKED") };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...state, deploymentHeld: true, flows: [held] })));
+  render(view());
+  load();
+  const filter = await screen.findByRole("combobox", { name: /运行状态|Run status/ });
+  fireEvent.change(filter, { target: { value: "JOINT_RELEASE_PENDING" } });
+  expect(screen.getByRole("button", { name: /MR #23/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /部署 受阻|Deploy Blocked/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText(/已启用自动发布|Automatic delivery enabled/)).toBeNull();
+});
+
+it("keeps the same pipeline visible while refreshing and clears it on loss of access", async () => {
+  let finish!: (response: Response) => void;
+  const second = new Promise<Response>(resolve => { finish = resolve; });
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockReturnValueOnce(second);
+  vi.stubGlobal("fetch", fetcher);
+  render(view());
+  load();
+  const current = await screen.findByRole("region", { name: /运行详情|Run details/ });
+  const refresh = screen.getByRole("button", { name: /^刷新$|^Refresh$/ });
+  const icon = refresh.querySelector("svg");
+  fireEvent.click(refresh);
+  expect(refresh.getAttribute("aria-busy")).toBe("true");
+  expect(refresh.querySelector("svg")).toBe(icon);
+  expect(refresh).toHaveProperty("disabled", true);
+  expect(screen.getByRole("region", { name: /运行详情|Run details/ })).toBe(current);
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  fireEvent.click(refresh);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  finish(Response.json({}, { status: 403 }));
+  await waitFor(() => expect(current.isConnected).toBe(false));
+  expect(refresh).toHaveProperty("disabled", false);
 });
 
 it("blocks paths, foreign receipts and expired sessions without retaining the previous success", async () => {
@@ -61,7 +211,7 @@ it("blocks paths, foreign receipts and expired sessions without retaining the pr
   load("../secrets");
   expect(fetcher).not.toHaveBeenCalled();
   load();
-  await screen.findByText(artifact.id);
+  await screen.findByText("team/orders", { selector: "strong" });
   load();
   await screen.findByText(/无法确认交付|could not be verified/);
   expect(screen.queryByText(artifact.id)).toBeNull();
@@ -72,16 +222,26 @@ it("blocks paths, foreign receipts and expired sessions without retaining the pr
 
 it("shows the observed rollback and removes it if the revision no longer matches", async () => {
   const target = { applicationId: "quotes", deploymentId: "store", component: "web", generation: 1, resourceVersion: 2 };
-  const reply = (revision: string) => Response.json({ ...state, enrollment: { destination, target }, deliveries: [{
-    ...state.deliveries[0], phase: "ROLLED_BACK", handoff: { generation: 3, sourceGeneration: 1, expectedResourceVersion: 4,
-      observedResourceVersion: 6, operationId: "restore-23", previousRevisionId: "revision-1", applicationRevisionId: revision }
-  }] });
+  const reply = (revision: string) => {
+    const handoff = { ...rolling, observedResourceVersion: 6, operationId: "restore-23", applicationRevisionId: revision };
+    return Response.json({ ...state, enrollment: { destination, target },
+      deliveries: [{ ...state.deliveries[0], phase: "ROLLED_BACK", version: 7, handoff }],
+      flows: [{ ...flow, stages: stages(...Array(6).fill("SUCCEEDED")),
+        history: [...deployingHistory, receipt("ROLLING_BACK", 6, rolling), receipt("ROLLED_BACK", 7, handoff)] }]
+    });
+  };
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply("revision-1")).mockResolvedValueOnce(reply("revision-2")));
   render(view());
   load();
   await screen.findByText("restore-23");
   expect(screen.getByText("quotes / store / web")).toBeTruthy();
   expect(screen.getByText("revision-1")).toBeTruthy();
+  expect(screen.getByText("2 → 3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^部署 成功$|^Deploy Success$/ }));
+  expect(screen.getByText("deploy-23")).toBeTruthy();
+  expect(screen.getByText("revision-2")).toBeTruthy();
+  expect(screen.getByText("1 → 2")).toBeTruthy();
+  expect(screen.queryByText("restore-23")).toBeNull();
   load();
   await screen.findByText(/无法确认交付|could not be verified/);
   expect(screen.queryByText("restore-23")).toBeNull();
@@ -91,15 +251,15 @@ it("ignores a delayed reply after switching the pipeline", async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
   vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(Response.json({
-    projectId: "shipping", pipelineId: "dispatch", revisionDigest: "", checks: [], deliveries: [], artifacts: []
+    projectId: "sales", pipelineId: "dispatch", revisionDigest: "", flows: [], checks: [], deliveries: [], artifacts: []
   })));
   render(view());
   load();
   load("dispatch");
-  await screen.findByText("shipping / dispatch");
+  await screen.findByText("sales / dispatch");
   finish(Response.json(state));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(screen.getByText("shipping / dispatch")).toBeTruthy();
+  expect(screen.getByText("sales / dispatch")).toBeTruthy();
   expect(screen.queryByText(artifact.id)).toBeNull();
 });
 
@@ -116,9 +276,141 @@ const slot = {
 const command = { executorId: "node-one", profileDigest: digest, revisionDigest: digest, package: "./cmd/orders", paused: false, deploy: true, expectedVersion: 0 };
 const assigned = { id: "node-one", ready: true, version: 1, command, online: true, lastSeen: observedAt };
 const configured = {
-  ...state, checks: [], deliveries: [], artifacts: [], executor: assigned,
+  ...state, checks: [], deliveries: [], artifacts: [], flows: [], executor: assigned,
   enrollment: { destination: { ...destination, package: command.package }, target: slot.profile.target }
 };
+
+const replayId = "pipeline-run-" + "a".repeat(48);
+const replay = {
+  ...flow, runId: replayId, replayOfRunId: runId, reason: "REPLAY_ONLY", history: [],
+  stages: stages("SUCCEEDED", "BLOCKED", "BLOCKED", "BLOCKED", "BLOCKED")
+};
+// An older delivery can outlive the 24-check window. A replay can share both MR and commit.
+const paired = {
+  ...configured,
+  checks: [{ ...state.checks[0], runId: replayId }],
+  deliveries: [{ ...state.deliveries[0], phase: "DEPLOYED", version: 5, handoff: deployed }],
+  artifacts: [artifact],
+  flows: [replay, { ...flow, stages: stages(...Array(5).fill("SUCCEEDED")), history: deployingHistory }]
+};
+
+it("keeps the selected immutable run and filters across refresh and isolates a replay of the same commit", async () => {
+  const requests = vi.fn().mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(paired));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  load();
+  const list = within(await screen.findByRole("list", { name: /代码变更|Changes/ }));
+  const inspect = () => within(screen.getByRole("region", { name: /运行详情|Run details/ }));
+  const rollback = () => screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ });
+  expect(rollback()).toBeNull();
+  expect(inspect().queryByText(artifact.id)).toBeNull();
+  expect(inspect().queryByText("deploy-23")).toBeNull();
+  const [first, second] = list.getAllByRole("button");
+  first!.focus();
+  fireEvent.keyDown(first!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(second);
+  expect(inspect().getByText("deploy-23")).toBeTruthy();
+  expect(rollback()).toBeTruthy();
+  fireEvent.click(rollback()!);
+  fireEvent.click(first!);
+  expect(screen.queryByRole("group", { name: /确认回滚|Confirm rollback/ })).toBeNull();
+  fireEvent.click(second!);
+  const search = screen.getByRole("searchbox");
+  const filter = screen.getByRole("combobox", { name: /运行状态|Run status/ });
+  fireEvent.change(search, { target: { value: "MR #23" } });
+  fireEvent.change(filter, { target: { value: "DEPLOYED" } });
+  expect(list.getAllByRole("button")).toHaveLength(1);
+  const stages = inspect().getByRole("list", { name: /交付阶段|Delivery stages/ });
+  const nodes = within(stages).getAllByRole("button");
+  expect(nodes).toHaveLength(6);
+  fireEvent.keyDown(nodes[4]!, { key: "ArrowLeft" });
+  expect(inspect().getByText("team/orders")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^刷新$|^Refresh$/ }));
+  await waitFor(() => expect(rollback()).toBeTruthy());
+  expect((search as HTMLInputElement).value).toBe("MR #23");
+  expect((filter as HTMLSelectElement).value).toBe("DEPLOYED");
+  fireEvent.change(filter, { target: { value: "" } });
+  expect(inspect().getByText("team/orders")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "no match" } });
+  expect(screen.getByText(/没有匹配的运行|No matching runs/)).toBeTruthy();
+  expect(rollback()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /清除筛选|Clear filters/ }));
+  expect(inspect().getByText("deploy-23")).toBeTruthy();
+  expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("aborts a run's pending log read when the selection changes and never mixes log pages", async () => {
+  let finish!: (response: Response) => void;
+  const requests = vi.fn().mockResolvedValueOnce(Response.json(paired))
+    .mockResolvedValueOnce(Response.json({ runId: replayId, afterSequence: 0, nextSequence: 1, hasMore: true,
+      chunks: [{ content: "page one", sequence: 1 }], truncated: true }))
+    .mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  load();
+  fireEvent.click(await screen.findByRole("button", { name: /日志|Logs/ }));
+  await screen.findByText("page one");
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  expect(requests.mock.calls[2]?.[0]).toContain(replayId + "/logs?afterSequence=1");
+  fireEvent.click(screen.getByRole("button", { name: /MR #23.*(已部署|Deployed)/ }));
+  expect(requests.mock.calls[2]?.[1].signal.aborted).toBe(true);
+  finish(Response.json({ runId: replayId, afterSequence: 1, nextSequence: 2, hasMore: false,
+    chunks: [{ content: "late page", sequence: 2 }], truncated: false }));
+  await screen.findByText("deploy-23");
+  expect(screen.queryByText(/page one|late page/)).toBeNull();
+});
+
+it("keeps rollback on the newest delivery only and clears the workbench when refresh loses authorization", async () => {
+  const oldId = "pipeline-run-" + "c".repeat(48);
+  const prior = { ...deployed, operationId: "previous-deployment" };
+  const oldArtifact = { ...artifact, id: "artifact-" + "d".repeat(64), input: { ...artifact.input, runId: oldId } };
+  const old = { ...paired.deliveries[0], candidate: { ...candidate, runId: oldId }, handoff: prior, artifact: oldArtifact };
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...paired, checks: [], deliveries: [...paired.deliveries, old],
+    flows: [paired.flows[1], { ...paired.flows[1], runId: oldId, history: [...deployingHistory.slice(0, 4), receipt("DEPLOYED", 5, prior)] }] }))
+    .mockResolvedValueOnce(Response.json({ code: "DENIED" }, { status: 403 }));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  load();
+  const action = /回滚部署|Roll back deployment/;
+  await screen.findByRole("button", { name: action });
+  const runs = within(screen.getByRole("list", { name: /代码变更|Changes/ })).getAllByRole("button");
+  fireEvent.click(runs[1]!);
+  expect(screen.getByText("previous-deployment")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: action })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^刷新$|^Refresh$/ }));
+  await screen.findByText(/当前身份无权|cannot read/);
+  expect(screen.queryByText("previous-deployment")).toBeNull();
+  expect(screen.queryByText(artifact.id)).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("requires a bounded, complete workbench response on the combined gateway without a machine fallback", async () => {
+  const bad = [
+    { projectId: "other" }, { deploymentHeld: "true" }, { flows: undefined }, { flows: [] }, { flows: [flow, flow] },
+    { flows: Array(49).fill(flow) }, { checks: [...state.checks, ...state.checks] },
+    ...[{ changeNumber: 24 }, { reason: "DIAGNOSTIC" }, { revisionDigest: "sha256:" + "9".repeat(64) },
+      { checkState: "QUEUED" }, { completedAt: "unknown" }, { history: [] },
+      { history: [...published].reverse() }, { stages: [...flow.stages].reverse() }, { stages: stages("UNKNOWN") },
+      { history: [receipt("PENDING", 1), ...published.slice(1)] },
+      { history: [receipt("BUILDING", 1, deploying), ...published.slice(1)] }
+    ].map((patch) => ({ flows: [{ ...flow, ...patch }] }))
+  ];
+  const f = vi.fn();
+  for (const patch of bad) f.mockResolvedValueOnce(Response.json({ ...state, ...patch }));
+  f.mockResolvedValueOnce(Response.json({ ...paired, deliveries: [{ ...paired.deliveries[0],
+    handoff: { ...deployed, operationId: "unrelated" } }] }));
+  f.mockResolvedValueOnce(Response.json(paired));
+  vi.stubGlobal("fetch", f);
+  const api = deliveryClient("tenant", "browser", { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  const read = () => api.timeline("orders", "sales", new AbortController().signal);
+  for (let i = 0; i <= bad.length; i++) await expect(read()).rejects.toThrow("INVALID_DELIVERY_TIMELINE");
+  expect((await read()).flows).toEqual(paired.flows);
+  expect(f).toHaveBeenCalledTimes(bad.length + 2);
+  for (const [path, request] of f.mock.calls) {
+    expect(path).toBe("/api/devops/v1/pipelines/orders/delivery?view=workbench");
+    expect(request.headers.Authorization).toBe("Bearer browser");
+  }
+});
 
 async function enterSetup() {
   render(view());
@@ -127,6 +419,19 @@ async function enterSetup() {
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /选择仓库|Use repository/ }));
 }
+it("returns focus to the originating action after cancelling a pipeline or pool draft", () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  render(view());
+  for (const name of [/创建流水线|Create pipeline/, /管理执行器池|Manage executor pool/]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name }));
+    fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name }));
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("rejects an executor advertised outside the effective tenant", async () => {
   const f = vi.fn().mockResolvedValueOnce(Response.json([{ ...slot, profile: { ...slot.profile, scope: { tenantId: "another" } } }]));
   vi.stubGlobal("fetch", f);
@@ -206,17 +511,13 @@ it("needs explicit repository consent and refuses a stale hosting generation bef
 });
 
 it("requires a separate rollback confirmation and discards that confirmation on a query change", async () => {
-  const delivery = { ...state.deliveries[0], phase: "DEPLOYED", version: 8, handoff: {
-    sourceGeneration: 1, generation: 2, expectedResourceVersion: 3, observedResourceVersion: 5,
-    previousRevisionId: "orders-r1", operationId: "deploy-one", applicationRevisionId: "orders-r2"
-  } };
-  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...configured, deliveries: [delivery], artifacts: [artifact] }));
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...paired, flows: [paired.flows[1], replay] }));
   vi.stubGlobal("fetch", f);
   render(view());
   load();
   fireEvent.click(await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ }));
   await screen.findByRole("button", { name: /确认回滚|Confirm rollback/ });
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "another-pipeline" } });
+  fireEvent.change(screen.getByRole("combobox", { name: /^流水线$|^Pipeline$/ }), { target: { value: "another-pipeline" } });
   expect(screen.queryByRole("button", { name: /确认回滚|Confirm rollback/ })).toBeNull();
   expect(f).toHaveBeenCalledTimes(1);
 });
@@ -226,6 +527,2283 @@ const shared = {
   capacity: { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest, repositories: [slot.profile.binding], hosting: true },
   policy: { id: "commerce", version: 4, parallelism: 1, paused: false }
 };
+const workloadId = "pool-" + "1".repeat(64);
+const bindingId = "wrb-" + "2".repeat(64);
+
+const routePin = "sha256:" + "f".repeat(64);
+const routeTimeline = { ...configured, enrollment: {
+  ...configured.enrollment, destination: { ...configured.enrollment.destination, registryPin: routePin }
+} };
+const routeWorkload = "route-" + "1".repeat(64);
+const routeGrant = {
+  workloadId: routeWorkload, status: "UNBOUND", sessionSeconds: 60, permission: "devops.delivery-route.discover",
+  template: { id: "devops.delivery-route-observer", version: 1, contentDigest: digest },
+  projectId: "sales", pipelineId: "orders", revisionDigest: digest, assignmentVersion: 1, executorId: "node-one",
+  profileDigest: digest, sourceConnectionId: "source", repositoryBindingId: "orders-main", package: command.package,
+  repository: "team/orders", registryPin: routePin, target: slot.profile.target
+};
+const activeRoute = { ...routeGrant, status: "ACTIVE", bindingId };
+const routeReceipt = { workloadId: routeWorkload, bindingId, status: "ACTIVE", verification: "VERIFIED",
+  observation: { assignmentVersion: 1, paused: false, online: false, ready: false } };
+const revokedRoute = { workloadId: routeWorkload, bindingId, status: "REVOKED" };
+const routeButton = (action: string, kind = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-delivery-' + kind + '="' + action + '"]')!;
+const waitRoute = (status: string) => waitFor(() =>
+  expect(document.querySelector('[data-delivery-delegation="' + status + '"]')).toBeTruthy());
+const checkRoute = (verification: string) => waitFor(() =>
+  expect(document.querySelector('[data-delivery-verification="' + verification + '"]')).toBeTruthy());
+function confirmRoute(action: "BIND" | "REVOKE") {
+  fireEvent.click(routeButton(action));
+  fireEvent.click(routeButton(action, "confirm"));
+}
+const openRoute = (...replies: (object | number)[]) => openDelivery("delivery-delegation", ...replies);
+async function openDelivery(entry: "delivery-delegation" | "delivery-heartbeat" | "delivery-build" | "delivery-publication" |
+  "hosting-observer" | "route-hosting", ...replies: (object | number)[]) {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(routeTimeline));
+  for (const value of replies) f.mockResolvedValueOnce(typeof value === "number"
+    ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: value }) : Response.json(value));
+  vi.stubGlobal("fetch", f);
+  load();
+  const trigger = await screen.findByRole("button", { name: entry === "route-hosting" ? /后台托管核对|Background checks/ :
+    entry === "hosting-observer" ? /托管核对授权|Hosting observation access/ :
+    entry === "delivery-build" ? /主干构建授权|Mainline build access/ :
+    entry === "delivery-publication" ? /制品发布授权|Publication access/ :
+    entry === "delivery-heartbeat" ? /交付就绪续报|Delivery readiness/ : /交付授权|Delivery access/ });
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger);
+  return f;
+}
+
+const observer = {
+  deploymentId: "prod", generation: 2, resourceVersion: 5, installationId: "mxi-1234", sourcePrincipalId: "service-devops",
+  status: "UNBOUND", template: { id: "paas.deployment-delivery-observer", version: 1, contentDigest: digest }
+} as const;
+const observerExpiry = (minutes: number) => new Date(Date.now() + minutes * 60000).toISOString().slice(0, 19) + "Z";
+const permitTimeline = { ...paired, enrollment: routeTimeline.enrollment };
+const permitPlan = (purpose: "release" | "rollback") => ({
+  ...observer, purpose: purpose.toUpperCase(), revisionId: "revision-2",
+  template: { id: "paas.deployment-delivery-" + purpose, version: 1 as const, contentDigest: digest }
+});
+const releasePlan = permitPlan("release");
+const rollbackPlan = permitPlan("rollback");
+function permitScope(expiresAt: string, rollback = false) {
+  return {
+    projectId: "sales", pipelineId: "orders", applicationId: "orders", component: "web",
+    repository: "team/orders", registryPin: routePin, generation: 2, resourceVersion: 5, revisionId: "revision-2", expiresAt,
+    ...(rollback ? { sourceGeneration: 1, sourceRevisionId: "revision-1" } : {})
+  };
+}
+const permitRow = (purpose: string) => document.querySelector<HTMLElement>('[data-hosting-purpose="' + purpose + '"]')!;
+const permitButton = (purpose: string, action: string, attr = "action") =>
+  permitRow(purpose).querySelector<HTMLButtonElement>('button[data-permit-' + attr + '="' + action + '"]');
+const waitPermit = (purpose: string, status: string) => waitFor(() =>
+  expect(permitRow(purpose).querySelector('[data-hosting-status="' + status + '"]')).toBeTruthy());
+function submitPermit(purpose: string, action: "BIND" | "REVOKE") {
+  fireEvent.click(permitButton(purpose, action)!);
+  fireEvent.click(permitButton(purpose, action, "confirm")!);
+}
+async function openPermits(timeline: object, ...replies: (object | number)[]) {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(timeline));
+  for (const reply of replies) f.mockResolvedValueOnce(typeof reply === "number"
+    ? Response.json({ code: "GRANT_CHANGED", detail: "private detail" }, { status: reply }) : Response.json(reply));
+  vi.stubGlobal("fetch", f);
+  load();
+  const trigger = await screen.findByRole("button", { name: /发布与回滚授权|Release and rollback access/ });
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger);
+  await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+  return f;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "keeps single-generation hosting permits independent on $hosting and confirms the exact rollback source", async routes => {
+    const end = observerExpiry(90);
+    const release = { ...releasePlan, status: "ACTIVE", bindingId, scope: permitScope(end) };
+    const rollback = { ...rollbackPlan, status: "ACTIVE", bindingId: "wrb-" + "4".repeat(64), scope: permitScope(end, true) };
+    render(view("tenant", false, routes));
+    const f = await openPermits({ ...permitTimeline, executor: undefined }, releasePlan, rollbackPlan,
+      release, release, rollback, rollback, { ...rollbackPlan, status: "REVOKED", bindingId: rollback.bindingId }, rollbackPlan);
+    for (const purpose of ["release", "rollback"]) {
+      const input = permitRow(purpose).querySelector<HTMLInputElement>('[name="permit-expires-at"]')!;
+      expect(Math.abs(Date.parse(input.value + "Z") - Date.now() - 3600000)).toBeLessThan(5000);
+      for (const minutes of [-1, 1441]) {
+        fireEvent.change(input, { target: { value: observerExpiry(minutes).slice(0, 19) } });
+        expect(permitButton(purpose, "BIND")!.disabled).toBe(true);
+      }
+      fireEvent.change(input, { target: { value: end.slice(0, 19) } });
+      const count = f.mock.calls.length;
+      fireEvent.click(permitButton(purpose, "BIND")!);
+      const scope = permitRow(purpose);
+      for (const value of ["tenant", "sales / orders", "orders / web", "prod", "team/orders", routePin, "revision-2", "service-devops"]) {
+        expect(scope.textContent).toContain(value);
+      }
+      expect(scope.querySelector("time")?.dateTime).toBe(end);
+      expect(scope.textContent?.includes("revision-1")).toBe(purpose === "rollback");
+      fireEvent.keyDown(permitButton(purpose, "BIND", "confirm")!, { key: "Escape" });
+      expect(f.mock.calls.length).toBe(count);
+      expect(document.activeElement).toBe(permitButton(purpose, "BIND"));
+      submitPermit(purpose, "BIND");
+      await waitPermit(purpose, "ACTIVE");
+    }
+    submitPermit("rollback", "REVOKE");
+    await waitPermit("rollback", "UNBOUND");
+    await waitPermit("release", "ACTIVE");
+    expect(f.mock.calls.slice(1).map(([path, req]) => {
+      expect(req.headers.Authorization).toBe("Bearer browser");
+      if (req.method === "GET") expect(req.body).toBeUndefined();
+      return [path, req.method];
+    })).toEqual(["release", "rollback", "release", "release", "rollback", "rollback", "rollback", "rollback"]
+      .map((purpose, index) => [routes.hosting + "deployments/prod/delivery-" + purpose, [2, 4, 6].includes(index) ? "POST" : "GET"]));
+    const writes = f.mock.calls.filter(([, req]) => req.method === "POST");
+    expect(writes.map(([, req]) => JSON.parse(req.body))).toEqual([
+      { action: "BIND", template: releasePlan.template, scope: release.scope },
+      { action: "BIND", template: rollbackPlan.template, scope: rollback.scope },
+      { action: "REVOKE", bindingId: rollback.bindingId }
+    ]);
+    const keys = writes.map(([, req]) => req.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+  });
+
+it("requires the exact hosted receipt for rollback permits and accepts a failed deployment with a verified source", async () => {
+  const failed = {
+    ...permitTimeline,
+    deliveries: [{ ...paired.deliveries[0], phase: "DEPLOY_FAILED" }],
+    flows: [replay, { ...paired.flows[1], stages: stages("SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "SUCCEEDED", "FAILED"),
+      reason: "DEPLOY_FAILED", history: [...deployingHistory.slice(0, 4), receipt("DEPLOY_FAILED", 5, deployed)] }]
+  };
+  render(view());
+  const f = await openPermits(failed, releasePlan, rollbackPlan,
+    { ...rollbackPlan, resourceVersion: 6 }, { ...releasePlan, resourceVersion: 6 });
+  expect(permitButton("rollback", "BIND")).toBeTruthy();
+  fireEvent.click(permitButton("rollback", "REFRESH")!);
+  await screen.findByText(/两项授权的部署信息不一致|two records differ/i);
+  expect(permitButton("release", "BIND")).toBeNull();
+  expect(permitButton("rollback", "BIND")).toBeNull();
+  fireEvent.click(permitButton("release", "REFRESH")!);
+  await screen.findByText(/未找到唯一匹配|do not identify/);
+  expect(permitButton("release", "BIND")).toBeTruthy();
+  expect(permitButton("rollback", "BIND")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("never infers a rollback permit source from another revision, generation, or ambiguous history", async () => {
+  const end = observerExpiry(30);
+  const current = { ...rollbackPlan, purpose: "ROLLBACK" } as const;
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(permitTimeline)));
+  const timeline = await deliveryClient("tenant", "browser", installedRoutes).timeline("orders", "sales", new AbortController().signal);
+  expect(proposedScope(timeline, current, end)).toEqual(permitScope(end, true));
+  for (const changed of [{ generation: 3 }, { revisionId: "another" }, { resourceVersion: 7 }]) {
+    expect(proposedScope(timeline, { ...current, ...changed }, end)).toBeUndefined();
+  }
+  expect(proposedScope({ ...timeline, deliveries: [] }, current, end)).toBeUndefined();
+  const conflicting = { ...state.deliveries[0]!, phase: "DEPLOYED", version: 5, handoff: { ...deployed, previousRevisionId: "other" } } as const;
+  expect(proposedScope({ ...timeline, deliveries: [...timeline.deliveries, conflicting] }, current, end)).toBeUndefined();
+  expect(proposedScope({ ...timeline, enrollment: configured.enrollment }, current, end)).toBeUndefined();
+});
+
+it.each([{ projectId: "elsewhere" }, { pipelineId: "private-pipeline" }])(
+  "hides and locks other project or pipeline permits even after expiry %j", async other => {
+    const scope = { ...permitScope(observerExpiry(-1)), ...other, repository: "team/private" };
+    render(view());
+    const f = await openPermits(routeTimeline, { ...releasePlan, status: "EXPIRED", bindingId, scope }, rollbackPlan);
+    expect(permitButton("release", "REVOKE")).toBeNull();
+    expect(permitButton("release", "BIND")).toBeNull();
+    expect(permitRow("release").textContent).not.toContain("team/private");
+    expect(permitButton("rollback", "BIND")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+it("shows the old permit scope for removal only and permits clearing an incomplete grant after sales close", async () => {
+  const scope = { ...permitScope(observerExpiry(60)), repository: "team/old", component: "retired", registryPin: digest };
+  const incomplete = { ...rollbackPlan, status: "INCOMPLETE", bindingId };
+  render(view("tenant", true));
+  const f = await openPermits(permitTimeline, { ...releasePlan, status: "ACTIVE", bindingId: "wrb-" + "1".repeat(64), scope },
+    incomplete, { ...incomplete, status: "REVOKED" }, rollbackPlan);
+  await waitPermit("release", "STALE");
+  fireEvent.click(permitButton("release", "REVOKE")!);
+  for (const original of ["team/old", "retired", digest]) expect(permitRow("release").textContent).toContain(original);
+  fireEvent.keyDown(permitButton("release", "REVOKE", "confirm")!, { key: "Escape" });
+  submitPermit("rollback", "REVOKE");
+  await waitPermit("rollback", "UNBOUND");
+  expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual({ action: "REVOKE", bindingId });
+  expect(permitButton("rollback", "BIND")).toBeNull();
+  expect(permitButton("release", "REVOKE")).toBeTruthy();
+});
+
+it.each([401, 403, 409])("clears outdated hosting permits on %i without resending or reading observer access", async code => {
+  render(view());
+  const f = await openPermits(permitTimeline, { ...releasePlan, status: "STALE", bindingId, scope: {
+    ...permitScope(observerExpiry(45)), revisionId: "original-revision", generation: 1, resourceVersion: 3
+  } }, rollbackPlan, code, releasePlan);
+  submitPermit("release", "REVOKE");
+  await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+  expect(permitRow("release").querySelector("[data-hosting-status]")).toBeNull();
+  expect(permitRow("release").textContent).not.toContain("original-revision");
+  expect(permitRow("release").textContent).not.toContain("private detail");
+  expect(permitButton("release", "REVOKE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  if (code === 401) expect(expire).toHaveBeenCalledWith("browser");
+  else {
+    fireEvent.click(permitButton("release", "REFRESH")!);
+    await waitPermit("release", "UNBOUND");
+    expect(f.mock.calls[4]![0]).toBe(installedRoutes.hosting + "deployments/prod/delivery-release");
+  }
+});
+
+it("reuses a permit key only for an identical confirmed retry and drops an inconsistent authoritative read", async () => {
+  const end = observerExpiry(30);
+  const current = { ...releasePlan, status: "ACTIVE", bindingId, scope: permitScope(end) };
+  render(view());
+  const f = await openPermits(permitTimeline, releasePlan, rollbackPlan, 503, releasePlan, current,
+    { ...current, bindingId: "wrb-" + "c".repeat(64) }, releasePlan, 409);
+  const changeEnd = (expiry: string) => fireEvent.change(permitRow("release").querySelector("input")!, {
+    target: { value: expiry.slice(0, 19) }
+  });
+  changeEnd(end);
+  for (let i = 0; i < 3; i++) {
+    if (i === 2) changeEnd(observerExpiry(35));
+    submitPermit("release", "BIND");
+    await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+    expect(permitRow("release").querySelector("[data-hosting-status]")).toBeNull();
+    expect(permitButton("release", "BIND")).toBeNull();
+    if (i < 2) {
+      fireEvent.click(permitButton("release", "REFRESH")!);
+      await waitPermit("release", "UNBOUND");
+    }
+  }
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => req.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(3);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
+it("rejects malformed or cross-purpose permit replies and never acquires rollback from a release scope", async () => {
+  const scope = permitScope(observerExpiry(60));
+  const active = { ...releasePlan, status: "ACTIVE", bindingId, scope };
+  const invalid = [rollbackPlan, { ...releasePlan, sourcePrincipalId: "another" }, { ...releasePlan, deploymentId: "another" },
+    { ...releasePlan, template: rollbackPlan.template }, { ...releasePlan, bindingId }, { ...active, bindingId: undefined },
+    { ...active, scope: { ...scope, registryPin: "" } }, { ...active, scope: { ...scope, expiresAt: observedAt + ".000" } },
+    { ...active, scope: permitScope(scope.expiresAt, true) }];
+  render(view());
+  const f = await openPermits(permitTimeline, invalid[0]!, { ...rollbackPlan, status: "ACTIVE", bindingId, scope }, ...invalid.slice(1));
+  expect(permitButton("rollback", "REVOKE")).toBeNull();
+  expect(permitRow("rollback").querySelector("[data-hosting-status]")).toBeNull();
+  for (let i = 0; i < invalid.length; i++) {
+    if (i > 0) fireEvent.click(permitButton("release", "REFRESH")!);
+    await waitFor(() => expect(permitButton("release", "REFRESH")?.disabled).toBe(false));
+    expect(permitRow("release").querySelector("[data-hosting-status]")).toBeNull();
+    expect(permitRow("release").querySelector("input")).toBeNull();
+  }
+  expect(f.mock.calls.slice(1).every(([, req]) => req.method === "GET")).toBe(true);
+});
+
+const boundObserver = (expiresAt = observerExpiry(60)) => ({
+  ...observer, bindingId, projectId: "sales", expiresAt, status: "ACTIVE" as const
+});
+const observation = {
+  generation: 2, resourceVersion: 5, observedGeneration: 1, revisionId: "revision-2", observedRevisionId: "revision-1",
+  phase: "APPLYING", decisionId: "decision-42", checkedAt: "2026-12-21T04:00:31.123456Z"
+};
+const hostButton = (action: string, attr = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-hosting-' + attr + '="' + action + '"]');
+const waitHost = (value: string) => waitFor(() => expect(document.querySelector('[data-hosting-observer="' + value + '"]')).toBeTruthy());
+function hostConfirm(action: "BIND" | "REVOKE") {
+  fireEvent.click(hostButton(action)!);
+  fireEvent.click(hostButton(action, "confirm")!);
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "authorizes only the live hosting version on $hosting and checks without a write key", async routes => {
+    const current = boundObserver(observerExpiry(90));
+    const replies = [current, current, { ...current, observation }, { ...observer, status: "REVOKED", bindingId }, observer];
+    render(view("tenant", false, routes));
+    const f = await openDelivery("hosting-observer", observer, ...replies);
+    await waitHost("UNBOUND");
+    const endpoint = routes.hosting + "deployments/prod/delivery-observer";
+    const expires = document.querySelector<HTMLInputElement>('[name="hosting-expires-at"]')!;
+    const d = within(screen.getByRole("dialog"));
+    expect(d.getByText(/第 1 代.*3|Gen 1.*3/)).toBeTruthy();
+    expect(d.getByText(/第 2 代.*5|Gen 2.*5/)).toBeTruthy();
+    for (const minute of [-1, 1500]) {
+      fireEvent.change(expires, { target: { value: observerExpiry(minute).slice(0, 19) } });
+      expect(hostButton("BIND")!.disabled).toBe(true);
+    }
+    fireEvent.change(expires, { target: { value: current.expiresAt.slice(0, 19) } });
+    fireEvent.click(hostButton("BIND")!);
+    expect(d.getByText("service-devops")).toBeTruthy();
+    expect(d.getByText("tenant")).toBeTruthy();
+    expect(d.getByText("sales")).toBeTruthy();
+    fireEvent.keyDown(hostButton("BIND", "confirm")!, { key: "Escape" });
+    expect(f.mock.calls).toHaveLength(2);
+    expect(document.activeElement).toBe(hostButton("BIND"));
+    hostConfirm("BIND");
+    await waitHost("ACTIVE");
+    const posted = (i: number) => JSON.parse(f.mock.calls[i]![1].body);
+    expect(posted(2)).toEqual({ action: "BIND", generation: 2, resourceVersion: 5, template: observer.template,
+      expiresAt: current.expiresAt, projectId: "sales" });
+    expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+    fireEvent.click(hostButton("CHECK")!);
+    await screen.findByText("decision-42");
+    expect(posted(4)).toEqual({ action: "CHECK", bindingId, projectId: "sales" });
+    expect(document.querySelector('[data-hosting-observation] time')?.getAttribute("datetime")).toBe(observation.checkedAt);
+    expect(d.getByText("revision-2")).toBeTruthy();
+    expect(d.getByText("revision-1")).toBeTruthy();
+    fireEvent.click(hostButton("REVOKE")!);
+    expect(f.mock.calls).toHaveLength(5);
+    fireEvent.click(hostButton("REVOKE", "confirm")!);
+    await waitHost("UNBOUND");
+    expect(posted(5)).toEqual({ action: "REVOKE", bindingId });
+    expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+    expect(f.mock.calls.slice(1).map(([path, req]) => {
+      expect(path).toBe(endpoint);
+      expect(req.headers.Authorization).toBe("Bearer browser");
+      if (req.method === "GET") expect(req.body).toBeUndefined();
+      return req.method;
+    })).toEqual(["GET", "POST", "GET", "POST", "POST", "GET"]);
+    const key = (i: number) => f.mock.calls[i]![1].headers["Idempotency-Key"];
+    expect(key(2)).toBeTruthy();
+    expect(key(5)).toBeTruthy();
+    expect(key(2)).not.toBe(key(5));
+    for (const i of [1, 3, 4, 6]) expect(key(i)).toBeUndefined();
+  }
+);
+
+it("reads and removes an installed v1 hosting observer before explicitly consenting to v2", async () => {
+  const current = { ...observer, template: { ...observer.template, version: 2, contentDigest: routePin } };
+  const old = boundObserver();
+  const next = { ...boundObserver(observerExpiry(45)), template: current.template, bindingId: "wrb-" + "3".repeat(64) };
+  render(view());
+  const f = await openDelivery("hosting-observer", old, { ...old, observation },
+    { ...observer, status: "REVOKED", bindingId }, current, next, next);
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  hostConfirm("REVOKE");
+  await waitHost("UNBOUND");
+  fireEvent.change(document.querySelector('[name="hosting-expires-at"]')!, { target: { value: next.expiresAt.slice(0, 19) } });
+  hostConfirm("BIND");
+  await waitHost("ACTIVE");
+  expect(f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(req.body))).toEqual([
+    { action: "CHECK", bindingId, projectId: "sales" }, { action: "REVOKE", bindingId },
+    { action: "BIND", projectId: "sales", template: current.template, generation: 2, resourceVersion: 5, expiresAt: next.expiresAt }
+  ]);
+});
+
+it("offers hosting observation for an enrolled target without an executor, never for a targetless pipeline", async () => {
+  const requests = vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(Response.json({ ...routeTimeline, executor: undefined }));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  load();
+  await screen.findByRole("region", { name: /运行详情|Run details/ });
+  expect(document.querySelector("[data-action=hosting-observer]")).toBeNull();
+  expect(document.querySelector("[data-action=route-hosting]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
+  await waitFor(() => expect(document.querySelector("[data-action=hosting-observer]")).toBeTruthy());
+  expect(document.querySelector("[data-action=route-hosting]")).toBeNull();
+  expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("keeps foreign projects read-only, revokes incomplete or expired bindings and waits for authoritative removal", async () => {
+  const foreign = { ...boundObserver(), projectId: "other-project" };
+  const incomplete = { ...observer, bindingId, status: "INCOMPLETE" };
+  const revoked = { ...observer, bindingId, status: "REVOKED" };
+  render(view("tenant", true));
+  const f = await openDelivery("hosting-observer", foreign, { ...foreign, status: "EXPIRED" }, incomplete,
+    revoked, revoked, boundObserver(observerExpiry(-1)), revoked, observer);
+  for (const status of ["ACTIVE", "EXPIRED"]) {
+    await waitHost(status);
+    expect(screen.getByText(/other-project/)).toBeTruthy();
+    expect(hostButton("REVOKE") || hostButton("CHECK") || hostButton("BIND")).toBeNull();
+    fireEvent.click(hostButton("REFRESH")!);
+  }
+  await waitHost("INCOMPLETE");
+  expect(hostButton("BIND") || hostButton("CHECK")).toBeNull();
+  hostConfirm("REVOKE");
+  await waitHost("changed");
+  expect(hostButton("BIND")).toBeNull();
+  fireEvent.click(hostButton("REFRESH")!);
+  await waitHost("EXPIRED");
+  expect(hostButton("CHECK")).toBeNull();
+  hostConfirm("REVOKE");
+  await waitHost("UNBOUND");
+  expect(hostButton("BIND")).toBeNull();
+  const commands = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(req.body));
+  expect(commands).toEqual(Array(2).fill({ action: "REVOKE", bindingId }));
+});
+
+it.each([401, 403, 409, 503])("clears the previous observation and never retries a rejected %i check", async code => {
+  const bound = boundObserver();
+  render(view());
+  const f = await openDelivery("hosting-observer", bound, { ...bound, observation }, code);
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  fireEvent.click(hostButton("CHECK")!);
+  await waitHost(code === 409 ? "changed" : code === 503 ? "unavailable" : "denied");
+  expect(screen.queryByText(/decision-42|private detail/)).toBeNull();
+  expect(hostButton("CHECK") || hostButton("REVOKE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+});
+
+it("drops observations on expiry without polling and leaves only revocation during a sales freeze", async () => {
+  const bound = boundObserver();
+  render(view("tenant", true));
+  const f = await openDelivery("hosting-observer", bound, { ...bound, observation });
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(bound.expiresAt));
+  try {
+    fireEvent.focus(window);
+    await waitHost("EXPIRED");
+    expect(hostButton("CHECK")).toBeNull();
+    expect(hostButton("REVOKE")).toBeTruthy();
+    expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("ignores late observations after a tenant switch and never reuses them on refresh", async () => {
+  const bound = boundObserver();
+  const page = render(view());
+  const f = await openDelivery("hosting-observer", bound, { ...bound, observation }, bound);
+  await waitHost("ACTIVE");
+  fireEvent.click(hostButton("CHECK")!);
+  await screen.findByText("decision-42");
+  fireEvent.click(hostButton("REFRESH")!);
+  await waitHost("ACTIVE");
+  expect(document.querySelector("[data-hosting-observation]")).toBeNull();
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  fireEvent.click(hostButton("CHECK")!);
+  page.rerender(view("other"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json({ ...bound, observation })));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText("decision-42")).toBeNull();
+});
+
+it("reuses a grant key only when the operator reconfirms the same unresolved intent", async () => {
+  render(view());
+  const f = await openDelivery("hosting-observer", observer, 503, observer, 503, observer, 503);
+  await waitHost("UNBOUND");
+  for (let i = 0; i < 3; i++) {
+    if (i === 2) fireEvent.change(document.querySelector('[name="hosting-expires-at"]')!, { target: { value: observerExpiry(30).slice(0, 19) } });
+    hostConfirm("BIND");
+    await waitHost("unknown");
+    expect(hostButton("BIND")).toBeNull();
+    if (i !== 2) {
+      fireEvent.click(hostButton("REFRESH")!);
+      await waitHost("UNBOUND");
+    }
+  }
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => req.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(3);
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[1]).not.toBe(keys[2]);
+});
+
+it("rejects unrelated authorities, malformed bindings and mismatched observations before display", async () => {
+  const grant = boundObserver();
+  const path = "prod";
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const query = (checking: boolean) => hostingObserver(installedRoutes, "browser", "sales", path, false,
+    new AbortController().signal, checking ? { grant, action: "CHECK" } : undefined);
+  for (const diff of [{ sourcePrincipalId: "service-other" }, { deploymentId: "other" }, { bindingId: "wrb-bad" },
+    { expiresAt: "2026-12-20T00:00:00.0Z" }, { template: { ...observer.template, version: 3 } },
+    { status: "UNBOUND" }, { status: "INCOMPLETE" }, { observation }]) {
+    fetch.mockResolvedValueOnce(Response.json({ ...grant, ...diff }));
+    await expect(query(false)).rejects.toThrow();
+  }
+  for (const diff of [{ projectId: "mismatch" }, { installationId: "mxi-other" }, { bindingId: "wrb-" + "1".repeat(64) },
+    { observation: { ...observation, phase: "HEALTHY" } }, { observation: { ...observation, generation: 1 } },
+    { observation: { ...observation, checkedAt: "2026-02-30T00:00:00Z" } }, { observation: undefined }]) {
+    fetch.mockResolvedValueOnce(Response.json({ ...grant, observation, ...diff }));
+    await expect(query(true)).rejects.toThrow();
+  }
+});
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "scopes delivery access to the exact assignment and distinguishes a grant from a successful read through $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await openRoute(routeGrant, { ...routeReceipt, verification: "DENIED", observation: undefined }, routeReceipt,
+      { ...routeReceipt, verification: "UNAVAILABLE", observation: undefined }, revokedRoute, routeGrant);
+    await waitRoute("UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("orders / prod / web");
+    expect(dialog.textContent).toContain("team/orders");
+    expect(dialog.textContent).toContain("60");
+    expect(dialog.querySelector("details")?.open).toBe(false);
+    expect(dialog.querySelector("details")?.textContent).toContain(routePin);
+    expect(routeButton("CHECK")).toBeNull();
+    fireEvent.click(routeButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(routeButton("BIND"));
+    confirmRoute("BIND");
+    await waitRoute("ACTIVE");
+    await checkRoute("DENIED");
+    expect(routeButton("BIND")).toBeNull();
+    expect(routeButton("REVOKE")).toBeTruthy();
+    fireEvent.click(routeButton("CHECK"));
+    await checkRoute("VERIFIED");
+    expect(dialog.textContent).toContain("离线");
+    expect(dialog.textContent).toContain("未就绪");
+    fireEvent.click(routeButton("CHECK"));
+    await checkRoute("UNAVAILABLE");
+    expect(dialog.textContent).not.toContain("离线");
+    fireEvent.click(routeButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(5);
+    fireEvent.click(routeButton("REVOKE", "confirm"));
+    await waitRoute("UNBOUND");
+    expect(dialog.textContent).not.toContain(bindingId);
+    expect(dialog.querySelector("[data-delivery-verification]")).toBeNull();
+    expect(f.mock.calls.slice(1).map(([path]) => path)).toEqual(Array(6).fill(routes.devops + "pipelines/orders/delivery-delegation"));
+    const commands = f.mock.calls.slice(1).filter(([, init]) => init.method === "POST");
+    const expected = { workloadId: routeWorkload, expectedVersion: 1 };
+    expect(commands.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...expected, action: "BIND", templateDigest: digest }, { ...expected, action: "CHECK", bindingId },
+      { ...expected, action: "CHECK", bindingId }, { ...expected, action: "REVOKE", bindingId }
+    ]);
+    const keys = commands.map(([, init]) => init.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(4);
+    for (const [, init] of [f.mock.calls[1]!, f.mock.calls[6]!]) {
+      expect(init.body).toBeUndefined();
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      expect(init.headers["Idempotency-Key"]).toBeUndefined();
+    }
+  });
+
+it("requires an assigned executor and supports the root package without a deployment target", async () => {
+  const unhosted = { ...configured, enrollment: { destination: { ...destination, registryPin: routePin } },
+    executor: { ...assigned, command: { ...command, package: "", deploy: false } } };
+  const f = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(Response.json(unhosted))
+    .mockResolvedValueOnce(Response.json({ ...routeGrant, target: undefined, package: "" }));
+  vi.stubGlobal("fetch", f);
+  render(view());
+  load();
+  await screen.findByText("sales / orders");
+  expect(document.querySelector("[data-action=delivery-delegation]")).toBeNull();
+  expect(document.querySelector("[data-action=delivery-build]")).toBeNull();
+  expect(document.querySelector("[data-action=delivery-publication]")).toBeNull();
+  load();
+  fireEvent.click(await screen.findByRole("button", { name: /交付授权|Delivery access/ }));
+  await waitRoute("UNBOUND");
+  expect(screen.getByRole("dialog").textContent).toContain("未配置");
+  expect(screen.getByRole("dialog").querySelector("code")?.textContent).toBe(".");
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("permits reading and revoking, never binding a delivery grant after sales close", async () => {
+  render(view("tenant", true));
+  const f = await openRoute(activeRoute, routeReceipt, revokedRoute, routeGrant);
+  await waitRoute("ACTIVE");
+  fireEvent.click(routeButton("CHECK"));
+  await checkRoute("VERIFIED");
+  confirmRoute("REVOKE");
+  await waitRoute("UNBOUND");
+  expect(routeButton("BIND").disabled).toBe(true);
+  fireEvent.click(routeButton("BIND"));
+  expect(routeButton("BIND", "confirm")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("rechecks an ambiguous delivery write before replaying only that intent with the same key", async () => {
+  render(view());
+  const f = await openRoute(routeGrant, 503, routeGrant, routeReceipt, revokedRoute, routeGrant, routeReceipt);
+  await waitRoute("UNBOUND");
+  confirmRoute("BIND");
+  await waitRoute("unknown");
+  expect(routeButton("BIND")).toBeNull();
+  fireEvent.click(routeButton("REFRESH"));
+  await waitRoute("UNBOUND");
+  confirmRoute("BIND");
+  await checkRoute("VERIFIED");
+  confirmRoute("REVOKE");
+  await waitRoute("UNBOUND");
+  confirmRoute("BIND");
+  await checkRoute("VERIFIED");
+  const ids = f.mock.calls.filter(([, init]) => init.method === "POST").map(([, init]) => init.headers["Idempotency-Key"]);
+  expect(ids[0]).toBe(ids[1]);
+  expect(ids[3]).not.toBe(ids[0]);
+});
+
+it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"]] as const)(
+  "clears the grant and its verification after a %i recheck", async (code, status) => {
+    render(view());
+    await openRoute(activeRoute, routeReceipt, code);
+    await waitRoute("ACTIVE");
+    fireEvent.click(routeButton("CHECK"));
+    await checkRoute("VERIFIED");
+    fireEvent.click(routeButton("REFRESH"));
+    await waitRoute(status);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).not.toContain(routeWorkload);
+    expect(dialog.textContent).not.toContain("private detail");
+    expect(dialog.querySelector("[data-delivery-verification]")).toBeNull();
+    expect(routeButton("REVOKE")).toBeNull();
+    expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+  });
+
+it("does not switch to a different route after a conflicting check or display a late response in another tenant", async () => {
+  const page = render(view());
+  const f = await openRoute(activeRoute, 409, { ...activeRoute, repositoryBindingId: "other" });
+  await waitRoute("ACTIVE");
+  fireEvent.click(routeButton("CHECK"));
+  await waitRoute("changed");
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(routeButton("REFRESH"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  await waitRoute("changed");
+  expect(routeButton("CHECK")).toBeNull();
+  let finish!: (value: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  fireEvent.click(routeButton("REFRESH"));
+  page.rerender(view("elsewhere"));
+  expect(f.mock.calls[4]![1].signal.aborted).toBe(true);
+  await act(async () => { finish(Response.json(activeRoute)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("rejects foreign, incomplete or inconsistent delivery routes and refuses unverified observation data", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  for (const patch of [
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 8 } }, { permission: unbound.permission },
+    { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
+    { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
+    { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
+    { target: undefined }, { target: { ...routeGrant.target, generation: 2 } }, { target: { ...routeGrant.target, component: "api" } },
+    { target: { ...routeGrant.target, resourceVersion: 4 } }, { unexpected: "secret" }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...routeGrant, ...patch }));
+    await expect(client.deliveryGrant(routeTimeline, "observer")).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json({ ...activeRoute, template: { ...routeGrant.template, version: 2 } }));
+  const plan = await client.deliveryGrant(routeTimeline, "observer");
+  expect(plan.template.version).toBe(2);
+  for (const patch of [
+    { workloadId }, { bindingId: "wrb-" + "3".repeat(64) }, { status: "REVOKED" }, { verification: "OTHER" },
+    { verification: "DENIED" }, { verification: "UNAVAILABLE" }, { observation: undefined }, { observation: verified.observation },
+    { observation: { ...routeReceipt.observation, ready: true } }, { observation: { ...routeReceipt.observation, assignmentVersion: 2 } },
+    { observation: { ...routeReceipt.observation, paused: true } }, { observation: { ...routeReceipt.observation, online: 1 } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...routeReceipt, ...patch }));
+    await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "CHECK", "key")).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json({ ...revokedRoute, verification: "NOT_APPLICABLE" }));
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "REVOKE", "key")).rejects.toThrow();
+  f.mockClear();
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "BIND", "key")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", plan, "RESUME", "key")).rejects.toThrow();
+  await expect(client.deliveryGrant({ ...routeTimeline, pipelineId: "../" }, "observer")).rejects.toThrow();
+  expect(f).not.toHaveBeenCalled();
+});
+
+const routeHeartbeat = {
+  ...routeGrant, state: "INACTIVE", permission: "devops.delivery-route.heartbeat",
+  template: { id: "devops.delivery-route-heartbeat", version: 1, contentDigest: "sha256:" + "c".repeat(64) }
+};
+const routeHeartbeatBound = { workloadId: routeWorkload, bindingId: "wrb-" + "4".repeat(64), status: "ACTIVE" };
+const waitingRoute = { ...routeHeartbeat, ...routeHeartbeatBound, state: "WAITING_POOL" };
+const signedRoute = { ...waitingRoute, state: "CURRENT", observedAt };
+const blockedRoute = { ...waitingRoute, state: "BLOCKED" };
+const routeHeartbeatRevoked = { ...routeHeartbeatBound, status: "REVOKED" };
+const renewalButton = (action: string, kind = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-delivery-heartbeat-' + kind + '="' + action + '"]')!;
+const waitRenewal = (status: string, state?: string) => waitFor(() => {
+  const dialog = document.querySelector('[data-delivery-heartbeat="' + status + '"]');
+  expect(dialog).toBeTruthy();
+  expect(dialog?.querySelector("[data-delivery-heartbeat-state]")?.getAttribute("data-delivery-heartbeat-state")).toBe(state);
+});
+function renewRoute(action: "BIND" | "RESUME" | "REVOKE") {
+  fireEvent.click(renewalButton(action));
+  fireEvent.click(renewalButton(action, "confirm"));
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "reports route readiness only after an explicit grant and readback through $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await openDelivery("delivery-heartbeat", routeHeartbeat, routeHeartbeatBound, waitingRoute,
+      signedRoute, { ...signedRoute, state: "STALE" }, { ...waitingRoute, state: "PAUSED" }, blockedRoute,
+      routeHeartbeatBound, { ...waitingRoute, state: "PENDING" }, routeHeartbeatRevoked, routeHeartbeat, activeRoute);
+    await waitRenewal("UNBOUND", "INACTIVE");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("主干执行须另行授权");
+    expect(dialog.textContent).toContain("本机配置交付路径");
+    expect(dialog.textContent).toContain("60");
+    expect(dialog.querySelector("[data-delivery-action],[data-heartbeat-action],[data-pool-action]")).toBeNull();
+    expect(renewalButton("CHECK")).toBeNull();
+    fireEvent.click(renewalButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(renewalButton("BIND"));
+    renewRoute("BIND");
+    await waitRenewal("ACTIVE", "WAITING_POOL");
+    expect(dialog.textContent).toContain("管理执行器池");
+    expect(dialog.querySelector("time")).toBeNull();
+    expect(renewalButton("RESUME")).toBeNull();
+    for (const state of ["CURRENT", "STALE", "PAUSED", "BLOCKED"]) {
+      fireEvent.click(renewalButton("REFRESH"));
+      await waitRenewal("ACTIVE", state);
+      expect(dialog.querySelector("time")?.dateTime).toBe(["CURRENT", "STALE"].includes(state) ? observedAt : undefined);
+      expect(!!renewalButton("RESUME")).toBe(state === "BLOCKED");
+      expect(renewalButton("REVOKE")).toBeTruthy();
+    }
+    fireEvent.click(renewalButton("RESUME"));
+    expect(f).toHaveBeenCalledTimes(8);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(renewalButton("RESUME"));
+    renewRoute("RESUME");
+    await waitRenewal("ACTIVE", "PENDING");
+    expect(dialog.querySelector("time")).toBeNull();
+    expect(renewalButton("RESUME")).toBeNull();
+    fireEvent.click(renewalButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(10);
+    fireEvent.click(renewalButton("REVOKE", "confirm"));
+    await waitRenewal("UNBOUND", "INACTIVE");
+    expect(dialog.textContent).not.toContain(routeHeartbeatBound.bindingId);
+    const calls = f.mock.calls.slice(1);
+    expect(calls.map(([path]) => path)).toEqual(Array(11).fill(routes.devops + "pipelines/orders/delivery-heartbeat"));
+    const writes = calls.filter(([, init]) => init.method === "POST");
+    const base = { workloadId: routeWorkload, expectedVersion: assigned.version };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...base, action: "BIND", templateDigest: routeHeartbeat.template.contentDigest },
+      { ...base, action: "RESUME", bindingId: routeHeartbeatBound.bindingId },
+      { ...base, action: "REVOKE", bindingId: routeHeartbeatBound.bindingId }
+    ]);
+    const keys = writes.map(([, init]) => init.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+    for (const [, init] of calls.filter(([, init]) => init.method !== "POST")) {
+      expect(init.body).toBeUndefined();
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      expect(init.headers["Idempotency-Key"]).toBeUndefined();
+    }
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    fireEvent.click(document.querySelector("[data-action=delivery-delegation]")!);
+    await waitRoute("ACTIVE");
+    expect(screen.getByRole("dialog").textContent).toContain(bindingId);
+    expect(routeButton("CHECK")).toBeTruthy();
+    expect(f.mock.calls.at(-1)![0]).toBe(routes.devops + "pipelines/orders/delivery-delegation");
+  });
+
+it("keeps delivery renewal revocable when unconfigured or sales are closed, without allowing bind or resume", async () => {
+  render(view("tenant", true));
+  const f = await openDelivery("delivery-heartbeat", { ...routeHeartbeat, state: "UNCONFIGURED" },
+    routeHeartbeat, blockedRoute, { ...waitingRoute, state: "UNCONFIGURED" }, routeHeartbeatRevoked, routeHeartbeat);
+  await waitRenewal("UNBOUND", "UNCONFIGURED");
+  expect(renewalButton("BIND")).toBeNull();
+  expect(renewalButton("RESUME")).toBeNull();
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("UNBOUND", "INACTIVE");
+  expect(renewalButton("BIND").disabled).toBe(true);
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("ACTIVE", "BLOCKED");
+  expect(renewalButton("RESUME").disabled).toBe(true);
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("ACTIVE", "UNCONFIGURED");
+  expect(renewalButton("RESUME")).toBeNull();
+  expect(renewalButton("BIND")).toBeNull();
+  renewRoute("REVOKE");
+  await waitRenewal("UNBOUND", "INACTIVE");
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("retries the same renewal intent only after a manual read and clears conflicting or denied observations", async () => {
+  render(view());
+  const f = await openDelivery("delivery-heartbeat", blockedRoute, 503, blockedRoute, routeHeartbeatBound, signedRoute,
+    409, signedRoute, 403, signedRoute, routeHeartbeatRevoked, 503);
+  await waitRenewal("ACTIVE", "BLOCKED");
+  renewRoute("RESUME");
+  await waitRenewal("unknown");
+  expect(renewalButton("RESUME")).toBeNull();
+  fireEvent.click(renewalButton("REFRESH"));
+  await waitRenewal("ACTIVE", "BLOCKED");
+  renewRoute("RESUME");
+  await waitRenewal("ACTIVE", "CURRENT");
+  expect(f.mock.calls[2]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[4]![1].headers["Idempotency-Key"]);
+  for (const status of ["changed", "denied", "unavailable"]) {
+    if (status === "unavailable") renewRoute("REVOKE");
+    else fireEvent.click(renewalButton("REFRESH"));
+    await waitRenewal(status);
+    expect(renewalButton("REVOKE")).toBeNull();
+    expect(screen.getByRole("dialog").querySelector("time")).toBeNull();
+    expect(document.body.textContent).not.toContain(routeHeartbeatBound.bindingId);
+    if (status === "unavailable") break;
+    fireEvent.click(renewalButton("REFRESH"));
+    await waitRenewal("ACTIVE", "CURRENT");
+  }
+});
+
+it("does not follow a replacement binding after a successful route grant", async () => {
+  render(view());
+  const f = await openDelivery("delivery-heartbeat", routeHeartbeat, routeHeartbeatBound, { ...signedRoute, bindingId });
+  await waitRenewal("UNBOUND", "INACTIVE");
+  renewRoute("BIND");
+  await waitRenewal("changed");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("dialog").querySelector("time")).toBeNull();
+  expect(renewalButton("REVOKE")).toBeNull();
+});
+
+it("fails closed on mixed purposes, invalid signed states, timestamps, assignments or renewal acknowledgements", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  for (const plan of [
+    routeGrant, { ...waitingRoute, state: "INACTIVE" }, { ...routeHeartbeat, state: "WAITING_POOL" },
+    { ...routeHeartbeat, state: "BLOCKED" }, { ...routeHeartbeat, state: undefined }, { ...waitingRoute, state: "ONLINE" },
+    { ...routeHeartbeat, permission: routeGrant.permission }, { ...routeHeartbeat, template: routeGrant.template },
+    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 7 } }, { ...waitingRoute, observedAt },
+    { ...signedRoute, observedAt: undefined }, { ...signedRoute, state: "STALE", observedAt: "2026-02-30T12:34:56Z" },
+    { ...signedRoute, observedAt: "2026-12-19T22:01:02-03:00" }, { ...signedRoute, state: "STALE", observedAt: null },
+    { ...signedRoute, assignmentVersion: 2 }, { ...signedRoute, target: undefined }, { ...signedRoute, registryPin: digest }
+  ]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "heartbeat")).rejects.toThrow();
+  }
+  fetch.mockResolvedValueOnce(Response.json(signedRoute));
+  await expect(client.deliveryGrant(routeTimeline, "observer")).rejects.toThrow();
+  fetch.mockResolvedValueOnce(Response.json(blockedRoute));
+  const saved = await client.deliveryGrant(routeTimeline, "heartbeat");
+  fetch.mockClear();
+  for (const action of ["BIND", "CHECK"] as const) {
+    await expect(client.updateDeliveryGrant(routeTimeline, "heartbeat", saved, action, "key")).rejects.toThrow();
+  }
+  await expect(client.updateDeliveryGrant(routeTimeline, "observer", saved, "REVOKE", "key")).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const receipt of [routeHeartbeatRevoked, { ...routeHeartbeatBound, bindingId },
+    { ...routeHeartbeatBound, workloadId }, { ...routeHeartbeatBound, verification: "VERIFIED" }]) {
+    fetch.mockResolvedValueOnce(Response.json(receipt));
+    await expect(client.updateDeliveryGrant(routeTimeline, "heartbeat", saved, "RESUME", "key")).rejects.toThrow();
+  }
+});
+
+const buildClaim = { ...routeGrant, permission: "devops.delivery-route.build.claim",
+  template: { ...routeGrant.template, id: "devops.delivery-route-build-claim" } };
+const buildReceipt = { ...routeGrant, permission: "devops.delivery-route.build.receipt",
+  template: { id: "devops.delivery-route-build-receipt", version: 1, contentDigest: "sha256:" + "d".repeat(64) } };
+const claimed = { workloadId: routeWorkload, bindingId, status: "ACTIVE" };
+const reporting = { ...claimed, bindingId: "wrb-" + "9".repeat(64) };
+const publicationRead = { ...routeGrant, permission: "devops.delivery-route.publication.read",
+  template: { ...routeGrant.template, id: "devops.delivery-route-publication-read" } };
+const publicationWrite = { ...routeGrant, permission: "devops.delivery-route.publication.write",
+  template: { ...buildReceipt.template, id: "devops.delivery-route-publication-write" } };
+function grantControls(prefix: "build" | "publication") {
+  const row = (purpose: string) => document.querySelector<HTMLElement>(`[data-${prefix}-purpose=${purpose}]`)!;
+  const button = (purpose: string, action: string, kind = "action") =>
+    row(purpose).querySelector<HTMLButtonElement>(`button[data-${prefix}-${kind}=${action}]`)!;
+  const wait = (purpose: string, status: string) =>
+    waitFor(() => expect(row(purpose).querySelector(`[data-${prefix}-status=${status}]`)).toBeTruthy());
+  function confirm(purpose: string, action: "BIND" | "REVOKE") {
+    fireEvent.click(button(purpose, action));
+    fireEvent.click(button(purpose, action, "confirm"));
+  }
+  return { row, button, wait, confirm };
+}
+const { row: buildRow, button: buildButton, wait: waitBuild, confirm: confirmBuild } = grantControls("build");
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "separates mainline build claims from receipts and rechecks just the changed grant via $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await openDelivery("delivery-build", buildClaim, buildReceipt, claimed, { ...buildClaim, ...claimed },
+      reporting, { ...buildReceipt, ...reporting }, { ...claimed, status: "REVOKED" }, buildClaim,
+      { ...reporting, status: "REVOKED" }, buildReceipt);
+    await waitBuild("claim", "UNBOUND");
+    await waitBuild("receipt", "UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("不含制品发布和部署");
+    expect(dialog.textContent).toContain("orders / prod / web");
+    fireEvent.click(buildButton("claim", "BIND"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消" }));
+    expect(buildButton("receipt", "BIND").disabled).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(buildButton("claim", "BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    confirmBuild("claim", "BIND");
+    await waitBuild("claim", "ACTIVE");
+    await waitBuild("receipt", "UNBOUND");
+    confirmBuild("receipt", "BIND");
+    await waitBuild("receipt", "ACTIVE");
+    expect(buildRow("receipt").textContent).not.toContain(bindingId);
+    expect(buildRow("claim").textContent).not.toContain(reporting.bindingId);
+    expect(dialog.querySelector("[data-build-action=CHECK],[data-build-action=RESUME]")).toBeNull();
+    confirmBuild("claim", "REVOKE");
+    await waitBuild("claim", "UNBOUND");
+    await waitBuild("receipt", "ACTIVE");
+    confirmBuild("receipt", "REVOKE");
+    await waitBuild("receipt", "UNBOUND");
+    expect(dialog.textContent).not.toContain(reporting.bindingId);
+    const calls = f.mock.calls.slice(1);
+    const url = routes.devops + "pipelines/orders/delivery-build-";
+    expect(calls.map(([path]) => path)).toEqual(["claim", "receipt", "claim", "claim", "receipt", "receipt",
+      "claim", "claim", "receipt", "receipt"].map((purpose) => url + purpose));
+    const writes = calls.filter(([, init]) => init.method === "POST");
+    const base = { workloadId: routeWorkload, expectedVersion: assigned.version };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...base, action: "BIND", templateDigest: buildClaim.template.contentDigest },
+      { ...base, action: "BIND", templateDigest: buildReceipt.template.contentDigest },
+      { ...base, action: "REVOKE", bindingId }, { ...base, action: "REVOKE", bindingId: reporting.bindingId }
+    ]);
+    const keys = writes.map(([, init]) => init.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+it("leaves independent build revocation available on closure and clears a stale or denied grant", async () => {
+  render(view("tenant", true));
+  const f = await openDelivery("delivery-build", buildClaim, { ...buildReceipt, ...reporting }, 409, 403);
+  await waitBuild("receipt", "ACTIVE");
+  expect(buildButton("claim", "BIND").disabled).toBe(true);
+  confirmBuild("receipt", "REVOKE");
+  await within(buildRow("receipt")).findByRole("alert");
+  expect(buildRow("receipt").textContent).not.toContain(reporting.bindingId);
+  fireEvent.click(buildButton("receipt", "REFRESH"));
+  await within(buildRow("receipt")).findByText(/当前身份无法/);
+  expect(buildButton("receipt", "REVOKE")).toBeNull();
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each([{ workloadId: "route-" + "7".repeat(64) }, { bindingId }, { repositoryBindingId: "orders-alt" },
+  { sourceConnectionId: "other" }])("rejects inconsistent mainline grants before confirmation %o", async (changed) => {
+  render(view());
+  const f = await openDelivery("delivery-build", { ...buildClaim, ...claimed }, { ...buildReceipt, ...reporting, ...changed });
+  expect((await screen.findByRole("alert")).textContent).toContain("重新核对两项授权");
+  expect(screen.getByRole("dialog").querySelector("[data-build-purpose]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "keeps digest verification after write revocation and only rereads the changed publication grant via $devops", async (routes) => {
+    const { row, button, wait, confirm } = grantControls("publication");
+    render(view("tenant", false, routes));
+    const f = await openDelivery("delivery-publication", publicationRead, publicationWrite, claimed, { ...publicationRead, ...claimed },
+      reporting, { ...publicationWrite, ...reporting }, { ...reporting, status: "REVOKED" }, publicationWrite,
+      { ...publicationRead, ...claimed }, { ...claimed, status: "REVOKED" }, publicationRead);
+    await wait("read", "UNBOUND");
+    await wait("write", "UNBOUND");
+    expect(screen.getByRole("dialog").textContent).toContain("team/orders");
+    fireEvent.click(button("write", "BIND"));
+    expect(button("read", "BIND").disabled).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(button("write", "BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    confirm("read", "BIND");
+    await wait("read", "ACTIVE");
+    confirm("write", "BIND");
+    await wait("write", "ACTIVE");
+    expect(row("read").textContent).not.toContain(reporting.bindingId);
+    expect(row("write").textContent).not.toContain(bindingId);
+    confirm("write", "REVOKE");
+    await wait("write", "UNBOUND");
+    expect(row("write").textContent).toMatch(/仅可核验已写入的原摘要|Further writes are blocked/);
+    expect(row("write").textContent).not.toContain(reporting.bindingId);
+    expect(button("read", "REVOKE").disabled).toBe(false);
+    fireEvent.click(button("read", "REFRESH"));
+    await wait("read", "ACTIVE");
+    confirm("read", "REVOKE");
+    await wait("read", "UNBOUND");
+    expect(document.querySelector("[data-publication-action=CHECK],[data-publication-action=RESUME]")).toBeNull();
+    const calls = f.mock.calls.slice(1);
+    const url = routes.devops + "pipelines/orders/delivery-publication-";
+    expect(calls.map(([path]) => path)).toEqual(["read", "write", "read", "read", "write", "write", "write", "write",
+      "read", "read", "read"].map((purpose) => url + purpose));
+    const writes = calls.filter(([, init]) => init.method === "POST");
+    const base = { workloadId: routeWorkload, expectedVersion: assigned.version };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...base, action: "BIND", templateDigest: publicationRead.template.contentDigest },
+      { ...base, action: "BIND", templateDigest: publicationWrite.template.contentDigest },
+      { ...base, action: "REVOKE", bindingId: reporting.bindingId }, { ...base, action: "REVOKE", bindingId }
+    ]);
+    expect(new Set(writes.map(([, init]) => init.headers["Idempotency-Key"]).filter(Boolean)).size).toBe(4);
+  });
+
+it("does not claim read-only access when the publication write status is stale or access is lost", async () => {
+  const { row, button, wait, confirm } = grantControls("publication");
+  render(view("tenant", true));
+  const f = await openDelivery("delivery-publication", publicationRead, { ...publicationWrite, ...reporting }, 409, 403);
+  await wait("write", "ACTIVE");
+  expect(button("read", "BIND").disabled).toBe(true);
+  confirm("write", "REVOKE");
+  await within(row("write")).findByRole("alert");
+  expect(row("write").textContent).not.toContain(reporting.bindingId);
+  fireEvent.click(button("write", "REFRESH"));
+  await within(row("write")).findByText(/当前身份无法/);
+  expect(button("write", "REVOKE")).toBeNull();
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each([{ bindingId }, { sourceConnectionId: "other" }, { workloadId: "route-" + "0".repeat(64) }])(
+  "blocks publication grants for conflicting route identities %o", async (patch) => {
+    render(view());
+    const f = await openDelivery("delivery-publication", { ...publicationRead, ...claimed }, { ...publicationWrite, ...reporting, ...patch });
+    expect((await screen.findByRole("alert")).textContent).toContain("重新核对两项授权");
+    expect(document.querySelector("[data-publication-purpose]")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+const writePlan = (purpose: "release" | "rollback") => ({
+  ...routeGrant, permission: "devops.delivery-route.hosting." + purpose,
+  template: { id: "devops.delivery-route-hosting-" + purpose, version: 1, contentDigest: routePin }
+});
+const routeRelease = writePlan("release");
+const routeRollback = writePlan("rollback");
+const routePermitRow = (purpose: string) => document.querySelector<HTMLElement>('[data-route-permit="' + purpose + '"]')!;
+const writeButton = (purpose: string, action: string, attr = "action") =>
+  routePermitRow(purpose).querySelector<HTMLButtonElement>('button[data-pair-' + attr + '="' + action + '"]')!;
+const waitWritePair = (purpose: string, status: string, target: string) => waitFor(() => {
+  const row = routePermitRow(purpose);
+  expect(row.querySelector('[data-route-status="' + status + '"]')).toBeTruthy();
+  expect(row.querySelector('[data-route-target="' + target + '"]')).toBeTruthy();
+});
+function confirmWritePair(purpose: string, action: string) {
+  fireEvent.click(writeButton(purpose, action));
+  fireEvent.click(writeButton(purpose, action, "confirm"));
+}
+function writeGrants(end = observerExpiry(30)) {
+  const release = { ...releasePlan, bindingId, status: "ACTIVE", scope: permitScope(end) };
+  const rollback = { ...rollbackPlan, bindingId: "wrb-" + "3".repeat(64), status: "ACTIVE", scope: permitScope(end, true) };
+  const secondId = "wrb-" + "8".repeat(64);
+  return {
+    release, rollback,
+    linkedRelease: { ...routeRelease, status: "ACTIVE", bindingId: routeBinding, targetBindingId: release.bindingId, targetScope: release.scope },
+    linkedRollback: { ...routeRollback, status: "ACTIVE", bindingId: secondId, targetBindingId: rollback.bindingId, targetScope: rollback.scope }
+  };
+}
+type GrantReply = object | number;
+async function openWritePairs(replies: {
+  release: GrantReply[]; rollback: GrantReply[]; releaseTarget?: GrantReply[]; rollbackTarget?: GrantReply[];
+}, routes = installedRoutes, timeline: object = permitTimeline) {
+  const paths = new Map([
+    [routes.devops + "pipelines/orders/delivery-hosting-release", replies.release],
+    [routes.devops + "pipelines/orders/delivery-hosting-rollback", replies.rollback],
+    [routes.hosting + "deployments/prod/delivery-release", replies.releaseTarget ?? []],
+    [routes.hosting + "deployments/prod/delivery-rollback", replies.rollbackTarget ?? []]
+  ]);
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    const value = paths.get(url)?.shift();
+    if (!value) throw new Error("Unexpected grant request " + init.method + " " + url);
+    if (value instanceof Promise) return value;
+    return typeof value === "number" ? Response.json({ code: "DENIED", detail: "private detail" }, { status: value }) : Response.json(value);
+  }).mockResolvedValueOnce(Response.json(timeline));
+  vi.stubGlobal("fetch", fetcher);
+  load();
+  const trigger = await screen.findByRole("button", { name: /托管写入配对|Pair hosting grants/ });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(trigger);
+  return fetcher;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "pairs release and rollback independently on $devops with scoped hosting reads and DevOps writes only", async routes => {
+    render(view("tenant", false, routes));
+    const { release, rollback, linkedRelease, linkedRollback } = writeGrants();
+    const f = await openWritePairs({
+      release: [routeRelease, pairedReceipt, linkedRelease, unpairedReceipt, routeRelease],
+      rollback: [routeRollback, { ...pairedReceipt, bindingId: linkedRollback.bindingId }, linkedRollback],
+      releaseTarget: [release, release, release, 403], rollbackTarget: [rollback, rollback, rollback]
+    }, routes);
+    await waitWritePair("release", "UNBOUND", "ACTIVE");
+    await waitWritePair("rollback", "UNBOUND", "ACTIVE");
+    for (const purpose of ["release", "rollback"]) {
+      const count = f.mock.calls.length;
+      fireEvent.click(writeButton(purpose, "BIND"));
+      const row = routePermitRow(purpose);
+      expect(row.textContent).toContain("prod");
+      expect(row.textContent).toContain("team/orders");
+      expect(row.textContent).toContain(routePin);
+      expect(row.textContent).toContain("revision-2");
+      expect(row.textContent?.includes("revision-1")).toBe(purpose === "rollback");
+      expect(row.querySelector("time")?.dateTime).toBe(release.scope.expiresAt);
+      fireEvent.keyDown(writeButton(purpose, "BIND", "confirm"), { key: "Escape" });
+      expect(document.activeElement).toBe(writeButton(purpose, "BIND"));
+      expect(f).toHaveBeenCalledTimes(count);
+      confirmWritePair(purpose, "BIND");
+      await waitWritePair(purpose, "ACTIVE", "ACTIVE");
+    }
+    confirmWritePair("release", "REVOKE");
+    await waitWritePair("release", "UNBOUND", "denied");
+    await waitWritePair("rollback", "ACTIVE", "ACTIVE");
+    const requests = f.mock.calls.slice(1);
+    const writes = requests.filter(([, req]) => req.method === "POST");
+    expect(writes.map(([url, req]) => [url, JSON.parse(String(req.body))])).toEqual([
+      [routes.devops + "pipelines/orders/delivery-hosting-release", { action: "BIND", workloadId: routeWorkload,
+        expectedVersion: 1, templateDigest: routePin, targetBindingId: release.bindingId, targetScope: release.scope }],
+      [routes.devops + "pipelines/orders/delivery-hosting-rollback", { action: "BIND", workloadId: routeWorkload,
+        expectedVersion: 1, templateDigest: routePin, targetBindingId: rollback.bindingId, targetScope: rollback.scope }],
+      [routes.devops + "pipelines/orders/delivery-hosting-release", { action: "REVOKE", workloadId: routeWorkload,
+        expectedVersion: 1, bindingId: routeBinding }]
+    ]);
+    const keys = writes.map(([, req]) => new Headers(req.headers).get("Idempotency-Key"));
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+    expect(requests).toHaveLength(15);
+    for (const [url, req] of requests) {
+      expect(new Headers(req.headers).get("Authorization")).toBe("Bearer browser");
+      if (url.startsWith(routes.hosting)) {
+        expect(req.method).toBe("GET");
+        expect(req.body).toBeUndefined();
+        expect(new Headers(req.headers).has("Idempotency-Key")).toBe(false);
+      }
+    }
+  });
+
+it("blocks route grants on expired or replaced permits and clears a mismatched DevOps readback", async () => {
+  const { release, rollback, linkedRelease } = writeGrants();
+  const replacement = { ...release, bindingId: "wrb-" + "a".repeat(64) };
+  const changed = { ...release, scope: { ...release.scope, expiresAt: observerExpiry(100) } };
+  render(view());
+  const f = await openWritePairs({
+    release: [routeRelease, routeRelease, routeRelease, routeRelease, pairedReceipt, { ...linkedRelease, targetScope: changed.scope }],
+    releaseTarget: [release, replacement, release, changed, release, 403, release, release],
+    rollback: [routeRollback], rollbackTarget: [{ ...rollback, scope: { ...rollback.scope, sourceRevisionId: "different" } }]
+  });
+  await waitWritePair("rollback", "UNBOUND", "STALE");
+  expect(writeButton("rollback", "BIND").disabled).toBe(true);
+  for (let i = 0; i < 4; i++) {
+    if (i) fireEvent.click(writeButton("release", "REFRESH"));
+    await waitWritePair("release", "UNBOUND", "ACTIVE");
+    confirmWritePair("release", "BIND");
+    await waitFor(() => expect(routePermitRow("release").querySelector("[role=alert]")).toBeTruthy());
+    expect(routePermitRow("release").querySelector("time")).toBeNull();
+    expect(routePermitRow("release").querySelector("[data-route-status]")).toBeNull();
+    expect(f.mock.calls.filter(([, req]) => req.method === "POST")).toHaveLength(i === 3 ? 1 : 0);
+  }
+});
+
+it("keeps route removal available when hosting is denied, the pair is incomplete or sales are closed", async () => {
+  render(view("tenant", true));
+  const { release, rollback, linkedRelease, linkedRollback } = writeGrants();
+  const f = await openWritePairs({
+    release: [linkedRelease, unpairedReceipt, routeRelease], releaseTarget: [403, release],
+    rollback: [{ ...routeRollback, bindingId: linkedRollback.bindingId, status: "INCOMPLETE" },
+      { ...unpairedReceipt, bindingId: linkedRollback.bindingId }, routeRollback], rollbackTarget: [rollback]
+  });
+  await waitWritePair("release", "ACTIVE", "denied");
+  await waitWritePair("rollback", "INCOMPLETE", "INCOMPLETE");
+  expect(f).toHaveBeenCalledTimes(4);
+  for (const purpose of ["rollback", "release"]) {
+    confirmWritePair(purpose, "REVOKE");
+    await waitWritePair(purpose, "UNBOUND", "ACTIVE");
+    expect(writeButton(purpose, "BIND").disabled).toBe(true);
+  }
+  expect(f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(String(req.body)))).toEqual(
+    [linkedRollback.bindingId, routeBinding].map(bindingId => ({ action: "REVOKE", bindingId, expectedVersion: 1, workloadId: routeWorkload })));
+});
+
+it("blocks confirmation when a permit expires and aborts a pending target read when the tenant changes", async () => {
+  const page = render(view());
+  const { release } = writeGrants(observerExpiry(90));
+  const { rollback } = writeGrants(observerExpiry(20));
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const f = await openWritePairs({
+    release: [routeRelease], releaseTarget: [release, pending], rollback: [routeRollback], rollbackTarget: [rollback]
+  });
+  await waitWritePair("release", "UNBOUND", "ACTIVE");
+  await waitWritePair("rollback", "UNBOUND", "ACTIVE");
+  fireEvent.click(writeButton("rollback", "BIND"));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(rollback.scope.expiresAt));
+  try {
+    fireEvent.focus(window);
+    await waitWritePair("rollback", "UNBOUND", "EXPIRED");
+    expect(writeButton("rollback", "BIND", "confirm").disabled).toBe(true);
+  } finally { clock.mockRestore(); }
+  fireEvent.keyDown(writeButton("rollback", "BIND", "confirm"), { key: "Escape" });
+  expect(writeButton("release", "BIND").disabled).toBe(false);
+  confirmWritePair("release", "BIND");
+  page.rerender(view("other"));
+  expect(f.mock.calls.at(-1)![1].signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json(release)));
+  expect(f.mock.calls.some(([, req]) => req.method === "POST")).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("rejects crossed delivery permits, extra scope, missing scope, and unverifiable route identities before a hosting read", async () => {
+  const { linkedRelease, linkedRollback, release, rollback } = writeGrants();
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  f.mockResolvedValueOnce(Response.json(permitTimeline));
+  const signal = new AbortController().signal;
+  const timeline = await deliveryClient("tenant", "browser", installedRoutes).timeline("orders", "sales", signal);
+  const client = registrationClient("tenant", "browser", signal, installedRoutes);
+  for (const response of [
+    routeRollback, linkedRollback, { ...linkedRelease, targetScope: undefined }, { ...linkedRelease, targetBindingId: routeBinding },
+    { ...routeRelease, targetScope: release.scope }, { ...linkedRelease, status: "INCOMPLETE" },
+    { ...linkedRelease, targetScope: rollback.scope }, { ...linkedRelease, targetScope: { ...release.scope, pipelineId: "foreign" } },
+    { ...linkedRelease, targetScope: { ...release.scope, registryPin: digest } },
+    { ...linkedRelease, targetScope: { ...release.scope, applicationId: "unrelated" } },
+    { ...linkedRelease, targetScope: { ...release.scope, repository: "team/other" } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json(response));
+    await expect(client.deliveryGrant(timeline, "hosting-release")).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json(routeRelease));
+  const plan = await client.deliveryGrant(timeline, "hosting-release");
+  const count = f.mock.calls.length;
+  await expect(client.updateDeliveryGrant(timeline, "hosting-release", plan, "BIND", "request")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(timeline, "hosting-release", plan, "CHECK", "request")).rejects.toThrow();
+  await expect(client.updateDeliveryGrant(timeline, "hosting-release", plan, "RESUME", "request")).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(count);
+});
+
+it("retries only the same reviewed route permit under the same key and never accepts a swapped hosting binding", async () => {
+  const { release, rollback, linkedRollback } = writeGrants();
+  const next = { ...release, bindingId: "wrb-" + "a".repeat(64) };
+  const replaced = { ...rollback, bindingId: "wrb-" + "b".repeat(64) };
+  render(view());
+  const f = await openWritePairs({
+    release: [routeRelease, 503, routeRelease, 503, routeRelease, 409],
+    releaseTarget: [release, release, release, release, next, next],
+    rollback: [linkedRollback], rollbackTarget: [replaced]
+  });
+  await waitWritePair("rollback", "ACTIVE", "changed");
+  expect(writeButton("rollback", "REVOKE").disabled).toBe(false);
+  for (let i = 0; i < 3; i++) {
+    if (i) fireEvent.click(writeButton("release", "REFRESH"));
+    await waitWritePair("release", "UNBOUND", "ACTIVE");
+    confirmWritePair("release", "BIND");
+    await waitFor(() => expect(routePermitRow("release").querySelector("[role=alert]")).toBeTruthy());
+    expect(routePermitRow("release").querySelector("time")).toBeNull();
+  }
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => new Headers(req.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(3);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[2]).not.toBe(keys[1]);
+  expect(f.mock.calls.filter(([url]) => url.endsWith("-rollback"))).toHaveLength(2);
+});
+
+it("isolates route permit denial and never guesses the rollback source when the timeline lacks a receipt", async () => {
+  const { rollback } = writeGrants();
+  render(view());
+  const f = await openWritePairs({ release: [403], rollback: [routeRollback], rollbackTarget: [rollback] }, installedRoutes, routeTimeline);
+  await waitWritePair("rollback", "UNBOUND", "STALE");
+  expect(writeButton("rollback", "BIND").disabled).toBe(true);
+  expect(writeButton("release", "BIND")).toBeNull();
+  expect(routePermitRow("release").textContent).not.toContain("private detail");
+  expect(f.mock.calls.filter(([url]) => url.startsWith(installedRoutes.hosting)).map(([url]) => url))
+    .toEqual([installedRoutes.hosting + "deployments/prod/delivery-rollback"]);
+});
+
+const routeHosting = { ...routeGrant, permission: "devops.delivery-route.hosting.observe",
+  template: { id: "devops.delivery-route-hosting-observer", version: 1, contentDigest: routePin } };
+const routeBinding = "wrb-" + "7".repeat(64);
+const linkedHosting = { ...routeHosting, status: "ACTIVE", bindingId: routeBinding, targetBindingId: bindingId };
+const incompleteHosting = { ...routeHosting, status: "INCOMPLETE", bindingId: routeBinding };
+const pairedReceipt = { status: "ACTIVE", workloadId: routeWorkload, bindingId: routeBinding };
+const unpairedReceipt = { ...pairedReceipt, status: "REVOKED" };
+const pairButton = (action: string, kind = "action") =>
+  document.querySelector<HTMLButtonElement>('button[data-route-hosting-' + kind + '="' + action + '"]');
+const waitPair = (route: string, target?: string) => waitFor(() => {
+  const dialog = document.querySelector('[data-route-hosting="' + route + '"]');
+  expect(dialog).toBeTruthy();
+  if (target) expect(dialog!.querySelector('[data-route-target="' + target + '"]')).toBeTruthy();
+});
+function pairConfirm(action: "BIND" | "REVOKE") {
+  fireEvent.click(pairButton(action)!);
+  fireEvent.click(pairButton(action, "confirm")!);
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "links only the reviewed hosting consent on $devops and revokes DevOps without a PaaS write", async routes => {
+    render(view("tenant", false, routes));
+    const current = boundObserver();
+    const f = await openDelivery("route-hosting", routeHosting, current, current, pairedReceipt, linkedHosting, current,
+      unpairedReceipt, routeHosting, current);
+    await waitPair("UNBOUND", "ACTIVE");
+    const d = within(screen.getByRole("dialog"));
+    expect(d.getByText(/第 1 代.*3|Gen 1.*3/)).toBeTruthy();
+    expect(d.getByText(/第 2 代.*5|Gen 2.*5/)).toBeTruthy();
+    expect(document.querySelector("[data-route-target] time")?.getAttribute("datetime")).toBe(current.expiresAt);
+    expect(pairButton("BIND")!.disabled).toBe(false);
+    fireEvent.click(pairButton("BIND")!);
+    fireEvent.keyDown(pairButton("BIND", "confirm")!, { key: "Escape" });
+    expect(document.activeElement).toBe(pairButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    pairConfirm("BIND");
+    await waitPair("ACTIVE", "ACTIVE");
+    expect(d.getByText(/两侧绑定匹配|The bindings match/)).toBeTruthy();
+    expect(pairButton("CHECK")).toBeNull();
+    pairConfirm("REVOKE");
+    await waitPair("UNBOUND", "ACTIVE");
+    const path = routes.devops + "pipelines/orders/delivery-hosting-observer";
+    const hosting = routes.hosting + "deployments/prod/delivery-observer";
+    expect(f.mock.calls.slice(1).map(([url, req]) => {
+      expect(req.headers.Authorization).toBe("Bearer browser");
+      if (req.method !== "POST") {
+        expect(req.headers["Idempotency-Key"]).toBeUndefined();
+        expect(req.body).toBeUndefined();
+      }
+      return url;
+    })).toEqual([path, hosting, hosting, path, path, hosting, path, path, hosting]);
+    const writes = f.mock.calls.filter(([, req]) => req.method === "POST");
+    expect(writes.map(([url, req]) => [url, JSON.parse(req.body)])).toEqual([
+      [path, { action: "BIND", workloadId: routeWorkload, expectedVersion: 1, templateDigest: routePin, targetBindingId: bindingId }],
+      [path, { action: "REVOKE", workloadId: routeWorkload, expectedVersion: 1, bindingId: routeBinding }]
+    ]);
+    const keys = writes.map(([, req]) => req.headers["Idempotency-Key"]);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+it.each([
+  [403, "denied"], [503, "unavailable"], [observer, "UNBOUND"],
+  [{ ...boundObserver(), projectId: "other-project" }, "foreign"],
+  [{ ...observer, status: "INCOMPLETE", bindingId }, "INCOMPLETE"],
+  [{ ...observer, status: "REVOKED", bindingId }, "REVOKED"],
+  [boundObserver(observerExpiry(-1)), "EXPIRED"], [{ ...boundObserver(), status: "EXPIRED" }, "EXPIRED"]
+] as const)("never pairs when the hosting side reports %j", async (reply, status) => {
+  render(view());
+  const f = await openDelivery("route-hosting", routeHosting, reply);
+  await waitPair("UNBOUND", status);
+  expect(screen.queryByText(/other-project|private detail/)).toBeNull();
+  expect(pairButton("BIND")!.disabled).toBe(true);
+  expect(pairButton("REVOKE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("revalidates the target at confirmation and refuses rebinding, drift, expiry and lost access before posting", async () => {
+  const current = boundObserver();
+  const replies = [{ bindingId: "wrb-" + "5".repeat(64) }, { projectId: "foreign" }, { resourceVersion: 6 },
+    { generation: 3 }, { installationId: "mxi-other" }, { expiresAt: observerExpiry(40) },
+    { template: { ...observer.template, contentDigest: routePin } }, { template: { ...observer.template, version: 2 } }, { status: "EXPIRED" }];
+  render(view());
+  const f = await openDelivery("route-hosting", ...replies.flatMap(change => [routeHosting, current, { ...current, ...change }]),
+    routeHosting, current, 503, routeHosting, current, 403);
+  for (const status of [...replies.map(() => "changed"), "unavailable", "denied"]) {
+    await waitPair("UNBOUND", "ACTIVE");
+    pairConfirm("BIND");
+    await waitPair(status);
+    expect(document.querySelector("[data-route-target]")).toBeNull();
+    if (status !== "denied") fireEvent.click(pairButton("REFRESH")!);
+  }
+  expect(f.mock.calls.some(([, req]) => req.method === "POST")).toBe(false);
+});
+
+it("stops pairing on expiry while confirming and requires a new review after refresh", async () => {
+  const current = boundObserver();
+  render(view());
+  const f = await openDelivery("route-hosting", routeHosting, current);
+  await waitPair("UNBOUND", "ACTIVE");
+  fireEvent.click(pairButton("BIND")!);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(current.expiresAt));
+  try {
+    fireEvent.focus(window);
+    await waitPair("UNBOUND", "EXPIRED");
+    expect(pairButton("BIND", "confirm")!.disabled).toBe(true);
+    expect(f).toHaveBeenCalledTimes(3);
+  } finally { clock.mockRestore(); }
+});
+
+it("does not inspect hosting when the DevOps route is denied or the timeline no longer matches", async () => {
+  render(view());
+  const f = await openDelivery("route-hosting", 403, { ...routeHosting, assignmentVersion: 2 });
+  await waitPair("denied");
+  fireEvent.click(pairButton("REFRESH")!);
+  await waitPair("changed");
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(f.mock.calls.every(([url]) => url.startsWith(installedRoutes.devops))).toBe(true);
+});
+
+it("cancels a pending confirmation read on tenant change before any delegated write", async () => {
+  const current = boundObserver();
+  const page = render(view());
+  const f = await openDelivery("route-hosting", routeHosting, current);
+  await waitPair("UNBOUND", "ACTIVE");
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  pairConfirm("BIND");
+  page.rerender(view("other"));
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json(current)));
+  expect(f.mock.calls.some(([, req]) => req.method === "POST")).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps the old route revocable after a PaaS rebind, denied read or sales freeze", async () => {
+  render(view("tenant", true));
+  const replacement = { ...boundObserver(), bindingId: "wrb-" + "6".repeat(64) };
+  const f = await openDelivery("route-hosting", linkedHosting, replacement, linkedHosting, 403,
+    unpairedReceipt, routeHosting, replacement);
+  await waitPair("ACTIVE", "changed");
+  expect(screen.queryByText(/两侧绑定匹配|The bindings match/)).toBeNull();
+  fireEvent.click(pairButton("REFRESH")!);
+  await waitPair("ACTIVE", "denied");
+  expect(document.querySelector("[data-route-target] time")).toBeNull();
+  pairConfirm("REVOKE");
+  await waitPair("UNBOUND", "ACTIVE");
+  expect(pairButton("BIND")!.disabled).toBe(true);
+  expect(f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => JSON.parse(req.body)))
+    .toEqual([{ action: "REVOKE", workloadId: routeWorkload, bindingId: routeBinding, expectedVersion: 1 }]);
+});
+
+it("permits only removal of an incomplete route and does not require a hosting read to do so", async () => {
+  render(view());
+  const f = await openDelivery("route-hosting", incompleteHosting, unpairedReceipt, routeHosting, 403);
+  await waitPair("INCOMPLETE");
+  expect(pairButton("BIND") || pairButton("CHECK")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+  pairConfirm("REVOKE");
+  await waitPair("UNBOUND", "denied");
+  expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual({
+    action: "REVOKE", bindingId: routeBinding, workloadId: routeWorkload, expectedVersion: 1
+  });
+});
+
+it("retries only the same reviewed target with its original key and rejects a mismatched successful readback", async () => {
+  const first = boundObserver();
+  const second = { ...first, bindingId: "wrb-" + "4".repeat(64) };
+  render(view());
+  const f = await openDelivery("route-hosting", routeHosting, first, first, 503, routeHosting, first, first, 503,
+    routeHosting, second, second, pairedReceipt, linkedHosting);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await waitPair("UNBOUND", "ACTIVE");
+    pairConfirm("BIND");
+    if (attempt === 2) break;
+    await waitPair("unknown");
+    fireEvent.click(pairButton("REFRESH")!);
+  }
+  await waitPair("changed");
+  expect(document.querySelector("[data-route-target]")).toBeNull();
+  const keys = f.mock.calls.filter(([, req]) => req.method === "POST").map(([, req]) => req.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(3);
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[2]).not.toBe(keys[1]);
+});
+
+it("requires an assigned target and strictly separates paired route fields and actions", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  await expect(client.deliveryGrant({ ...routeTimeline, enrollment: { destination: routeTimeline.enrollment.destination } },
+    "hosting-observer")).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const plan of [publicationRead, { ...routeHosting, target: undefined }, { ...routeHosting, bindingId },
+    { ...routeHosting, targetBindingId: bindingId }, { ...incompleteHosting, bindingId: undefined },
+    { ...incompleteHosting, targetBindingId: bindingId }, { ...linkedHosting, targetBindingId: undefined },
+    { ...linkedHosting, targetBindingId: "bad" }, { ...linkedHosting, targetBindingId: routeBinding },
+    { ...linkedHosting, target: { ...routeHosting.target, component: "another" } },
+    { ...routeHosting, permission: "devops.delivery-route.publication.read" }, { ...routeHosting, state: "CURRENT" }]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "hosting-observer")).rejects.toThrow();
+  }
+});
+
+it.each([
+  ["observer", routeGrant, 7], ["heartbeat", routeHeartbeat, 6], ["build-claim", buildClaim, 5], ["build-receipt", buildReceipt, 5],
+  ["publication-read", publicationRead, 4], ["publication-write", publicationWrite, 4], ["hosting-observer", routeHosting, 3],
+  ["hosting-release", routeRelease, 2], ["hosting-rollback", routeRollback, 2]
+] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  const read = (version: number) => {
+    fetch.mockResolvedValueOnce(Response.json({ ...plan, template: { ...plan.template, version } }));
+    return client.deliveryGrant(routeTimeline, purpose);
+  };
+  for (let version = 1; version <= latest; version++) await expect(read(version)).resolves.toMatchObject({ template: { version } });
+  for (const version of [0, latest + 1, 1.5]) await expect(read(version)).rejects.toThrow();
+});
+
+it("rejects exchanged publication permissions, templates and unexpected verification data", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  for (const plan of [publicationRead, { ...publicationWrite, permission: publicationRead.permission },
+    { ...publicationWrite, template: publicationRead.template }, { ...publicationWrite, verification: "VERIFIED" },
+    { ...publicationWrite, state: "CURRENT" }, { ...publicationWrite, repository: "team/other" }]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "publication-write")).rejects.toThrow();
+  }
+});
+
+it("does not exchange claim and receipt authority or accept unrelated readiness and verification evidence", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  for (const plan of [buildReceipt, { ...buildClaim, permission: buildReceipt.permission }, { ...buildClaim, state: "CURRENT" },
+    { ...buildClaim, assignmentVersion: 2 }, { ...buildClaim, verification: "VERIFIED" }]) {
+    fetch.mockResolvedValueOnce(Response.json(plan));
+    await expect(client.deliveryGrant(routeTimeline, "build-claim")).rejects.toThrow();
+  }
+  fetch.mockResolvedValueOnce(Response.json({ ...buildClaim, ...claimed }));
+  const plan = await client.deliveryGrant(routeTimeline, "build-claim");
+  fetch.mockClear();
+  for (const action of ["CHECK", "RESUME"] as const) {
+    await expect(client.updateDeliveryGrant(routeTimeline, "build-claim", plan, action, "key")).rejects.toThrow();
+  }
+  await expect(client.updateDeliveryGrant(routeTimeline, "build-receipt", plan, "REVOKE", "key")).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const value of [{ ...reporting, status: "REVOKED" }, { ...revokedRoute, verification: "DENIED" }]) {
+    fetch.mockResolvedValueOnce(Response.json(value));
+    await expect(client.updateDeliveryGrant(routeTimeline, "build-claim", plan, "REVOKE", "key")).rejects.toThrow();
+  }
+});
+
+const unbound = { poolId: shared.policy.id, workloadId, sessionSeconds: 60, status: "UNBOUND",
+  permission: "devops.executor-pool.discover", template: { id: "devops.executor-pool-observer", version: 1, contentDigest: digest } };
+const bound = { ...unbound, status: "ACTIVE", bindingId };
+const verified = { workloadId, bindingId, status: "ACTIVE", verification: "VERIFIED",
+  observation: { poolId: shared.policy.id, version: 4, parallelism: 1, online: false, paused: true } };
+const connectedNodes = { status: "VERIFIED", selected: 3, connected: 2, observedAt: "2026-12-24T08:30:55.123456789Z" };
+const withNodes = (nodes: unknown, online = false) => ({ ...verified, observation: { ...verified.observation, online, nodes } });
+const revoked = { workloadId, bindingId, status: "REVOKED", verification: "NOT_APPLICABLE" };
+const poolButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-pool-${kind}="${key}"]`)!;
+const openDelegation = () => fireEvent.click(document.querySelector("[data-action=pool-delegation]")!);
+const waitPool = (state: string) => waitFor(() =>
+  expect(document.querySelector("[data-pool-delegation]")?.getAttribute("data-pool-delegation")).toBe(state));
+function changeDelegation(key: "BIND" | "REVOKE") {
+  fireEvent.click(poolButton(key));
+  fireEvent.click(poolButton(key, "confirm"));
+}
+
+async function managePool(...replies: (object | number)[]) {
+  const f = vi.fn();
+  for (const value of [[], ...replies]) f.mockResolvedValueOnce(typeof value === "number"
+    ? Response.json({ code: "POOL_PROBLEM", detail: "private detail" }, { status: value }) : Response.json(value));
+  vi.stubGlobal("fetch", f);
+  fireEvent.click(screen.getByRole("button", { name: /管理执行器池|Manage executor pool/ }));
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /打开执行器池|Open pool/ }));
+  await screen.findByRole("textbox", { name: /执行器池名称|Executor pool name/ });
+  expect(f).toHaveBeenCalledTimes(2);
+  return f;
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "delegates only a saved pool after confirmation through $devops, then checks, revokes and creates a new intent", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await managePool(shared, unbound, { ...verified, observation: undefined, verification: "DENIED" },
+      verified, revoked, unbound, { ...verified, bindingId: "wrb-" + "4".repeat(64) });
+    fireEvent.click(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }));
+    openDelegation();
+    await waitPool("UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("60");
+    expect(poolButton("CHECK")).toBeNull();
+    fireEvent.click(poolButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(poolButton("BIND"));
+    changeDelegation("BIND");
+    await waitPool("ACTIVE");
+    expect(document.querySelector("[data-verification=DENIED]")).toBeTruthy();
+    expect(poolButton("BIND")).toBeNull();
+    fireEvent.click(poolButton("CHECK"));
+    await waitFor(() => expect(document.querySelector("[data-verification=VERIFIED]")).toBeTruthy());
+    expect(dialog.textContent).toContain("离线");
+    expect(dialog.textContent).toContain("已暂停");
+    expect(dialog.querySelector("[data-node-observation]")).toBeNull();
+    fireEvent.click(poolButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(5);
+    fireEvent.click(poolButton("REVOKE", "confirm"));
+    await waitPool("UNBOUND");
+    expect(dialog.textContent).not.toContain(bindingId);
+    changeDelegation("BIND");
+    await waitPool("ACTIVE");
+    expect(f.mock.calls.map(([path]) => path).slice(2)).toEqual(Array(6).fill(routes.devops + "source-connections/source/pool-delegation"));
+    const reads = f.mock.calls.slice(2).filter(([, init]) => !init.method || init.method === "GET");
+    expect(reads).toHaveLength(2);
+    for (const [, init] of reads) {
+      expect(init.body).toBeUndefined();
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      expect(init.headers["Idempotency-Key"]).toBeUndefined();
+    }
+    const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
+    const bind = { action: "BIND", workloadId, templateDigest: digest };
+    expect(writes.map(([, init]) => JSON.parse(init.body))).toEqual([bind, { action: "CHECK", workloadId, bindingId },
+      { action: "REVOKE", workloadId, bindingId }, bind]);
+    expect(new Set(writes.map(([, init]) => init.headers["Idempotency-Key"])).size).toBe(4);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+it.each([2, 3])("binds observer v%i with its exact template digest and recognizes the saved grant", async (version) => {
+  render(view());
+  const template = { ...unbound.template, version, contentDigest: "sha256:" + "7".repeat(64) };
+  const f = await managePool(shared, { ...unbound, template }, verified, { ...bound, template });
+  openDelegation();
+  await waitPool("UNBOUND");
+  changeDelegation("BIND");
+  await waitPool("ACTIVE");
+  const bind = f.mock.calls.find(([, init]) => init.method === "POST")![1];
+  expect(JSON.parse(bind.body)).toEqual({ action: "BIND", workloadId, templateDigest: template.contentDigest });
+  fireEvent.click(poolButton("REFRESH"));
+  await waitPool("ACTIVE");
+  expect(screen.getByRole("dialog").textContent).toContain(template.contentDigest);
+  expect(poolButton("CHECK")).toBeTruthy();
+});
+
+it("offers no delegation on a new pool and keeps the release workflow separate", async () => {
+  render(view());
+  const f = await managePool({ ...shared, policy: { version: 0 } }, { ...shared.policy, version: 1 });
+  expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-heartbeat]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-verification]")).toBeNull();
+  fireEvent.change(document.querySelector('[name="poolId"]')!, { target: { value: shared.policy.id } });
+  fireEvent.click(screen.getByRole("button", { name: /保存执行器池|Save pool/ }));
+  await waitFor(() => expect(document.querySelector("[data-action=pool-delegation]")).toBeTruthy());
+  expect(document.querySelector("[data-action=pool-heartbeat]")).toBeTruthy();
+  expect(document.querySelector("[data-action=pool-verification]")).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+type Purpose = "claim" | "receipt";
+const claimPlan = { ...unbound, permission: "devops.executor-pool.claim",
+  template: { ...unbound.template, id: "devops.executor-pool-claim" } };
+const receiptPlan = { ...unbound, permission: "devops.executor-pool.receipt",
+  template: { id: "devops.executor-pool-receipt", version: 1, contentDigest: "sha256:" + "c".repeat(64) } };
+const claimGrant = { status: "ACTIVE", workloadId, bindingId };
+const receiptGrant = { ...claimGrant, bindingId: "wrb-" + "8".repeat(64) };
+const activeClaim = { ...claimPlan, ...claimGrant };
+const activeReceipt = { ...receiptPlan, ...receiptGrant };
+const openVerification = () => fireEvent.click(document.querySelector("[data-action=pool-verification]")!);
+const mrRow = (purpose: Purpose) => document.querySelector<HTMLElement>(`[data-pool-purpose=${purpose}]`)!;
+const mrButton = (purpose: Purpose, action: string, kind = "action") =>
+  mrRow(purpose).querySelector<HTMLButtonElement>(`button[data-pool-${kind}=${action}]`)!;
+const waitGrant = (purpose: Purpose, status: string) =>
+  waitFor(() => expect(mrRow(purpose).querySelector("[data-pool-status]")?.getAttribute("data-pool-status")).toBe(status));
+function confirmGrant(purpose: Purpose, action: "BIND" | "REVOKE") {
+  fireEvent.click(mrButton(purpose, action));
+  fireEvent.click(mrButton(purpose, action, "confirm"));
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "independently confirms and re-reads MR claims and receipts through $devops", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await managePool(shared, claimPlan, receiptPlan, claimGrant, activeClaim, receiptGrant, activeReceipt,
+      { ...claimGrant, status: "REVOKED" }, claimPlan, { ...receiptGrant, status: "REVOKED" }, receiptPlan);
+    openVerification();
+    await waitGrant("claim", "UNBOUND");
+    await waitGrant("receipt", "UNBOUND");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("不含发布和部署");
+    expect(poolButton("CHECK")).toBeNull();
+    fireEvent.click(mrButton("claim", "BIND"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消" }));
+    expect(mrButton("receipt", "BIND").disabled).toBe(true);
+    expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(false);
+    expect(document.activeElement).toBe(mrButton("claim", "BIND"));
+    expect(f).toHaveBeenCalledTimes(4);
+    confirmGrant("claim", "BIND");
+    await waitGrant("claim", "ACTIVE");
+    await waitGrant("receipt", "UNBOUND");
+    confirmGrant("receipt", "BIND");
+    await waitGrant("receipt", "ACTIVE");
+    expect(mrRow("receipt").textContent).not.toContain(bindingId);
+    expect(mrRow("claim").textContent).not.toContain(receiptGrant.bindingId);
+    confirmGrant("claim", "REVOKE");
+    await waitGrant("claim", "UNBOUND");
+    expect(dialog.textContent).not.toContain(bindingId);
+    await waitGrant("receipt", "ACTIVE");
+    confirmGrant("receipt", "REVOKE");
+    await waitGrant("receipt", "UNBOUND");
+    const calls = f.mock.calls.slice(2);
+    expect(calls.map(([path, init]) => [path, init.method ?? "GET"])).toEqual([
+      ["claim", "GET"], ["receipt", "GET"], ["claim", "POST"], ["claim", "GET"], ["receipt", "POST"], ["receipt", "GET"],
+      ["claim", "POST"], ["claim", "GET"], ["receipt", "POST"], ["receipt", "GET"]
+    ].map(([purpose, method]) => [routes.devops + "source-connections/source/pool-" + purpose, method]));
+    const keys = new Set<string>();
+    for (const [, init] of calls) {
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      const key = init.headers["Idempotency-Key"];
+      if (init.method === "POST") {
+        expect(key).toBeTruthy();
+        keys.add(key);
+      } else {
+        expect(key).toBeUndefined();
+        expect(init.body).toBeUndefined();
+      }
+    }
+    expect(keys.size).toBe(4);
+    expect(calls.filter(([, init]) => init.method === "POST").map(([, init]) => JSON.parse(init.body))).toEqual([
+      { action: "BIND", workloadId, templateDigest: digest },
+      { action: "BIND", workloadId, templateDigest: receiptPlan.template.contentDigest },
+      { action: "REVOKE", workloadId, bindingId }, { action: "REVOKE", workloadId, bindingId: receiptGrant.bindingId }
+    ]);
+  });
+
+it("permits MR revocation but never a new grant after sales close", async () => {
+  render(view("tenant", true));
+  const f = await managePool(shared, activeClaim, receiptPlan, { ...claimGrant, status: "REVOKED" }, claimPlan);
+  openVerification();
+  await waitGrant("receipt", "UNBOUND");
+  expect(mrButton("receipt", "BIND").disabled).toBe(true);
+  confirmGrant("claim", "REVOKE");
+  await waitGrant("claim", "UNBOUND");
+  expect(mrButton("claim", "BIND").disabled).toBe(true);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("keeps a lost claim intent independent of a receipt grant, across dismissal and re-query", async () => {
+  render(view());
+  const f = await managePool(shared, claimPlan, receiptPlan, 503, receiptGrant, activeReceipt, claimPlan, activeReceipt,
+    claimGrant, activeClaim, { ...claimGrant, status: "REVOKED" }, claimPlan, claimGrant, activeClaim);
+  openVerification();
+  await waitGrant("claim", "UNBOUND");
+  confirmGrant("claim", "BIND");
+  await within(mrRow("claim")).findByRole("alert");
+  expect(mrButton("claim", "BIND")).toBeNull();
+  confirmGrant("receipt", "BIND");
+  await waitGrant("receipt", "ACTIVE");
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  openVerification();
+  await waitGrant("claim", "UNBOUND");
+  expect(mrRow("claim").textContent).toContain("沿用原请求编号");
+  confirmGrant("claim", "BIND");
+  await waitGrant("claim", "ACTIVE");
+  confirmGrant("claim", "REVOKE");
+  await waitGrant("claim", "UNBOUND");
+  confirmGrant("claim", "BIND");
+  await waitGrant("claim", "ACTIVE");
+  const keys = f.mock.calls.filter(([, init]) => init.method === "POST").map(([, init]) => init.headers["Idempotency-Key"]);
+  expect(keys).toHaveLength(5);
+  expect(keys[0]).toBe(keys[2]);
+  expect(new Set(keys).size).toBe(4);
+});
+
+it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
+  render(view());
+  const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
+    { ...claimPlan, template: { ...claimPlan.template, version: 10 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
+  const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
+    claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
+  openVerification();
+  for (const i of invalid.keys()) {
+    if (i) fireEvent.click(mrButton("claim", "REFRESH"));
+    await within(mrRow("claim")).findByRole("alert");
+    expect(mrButton("claim", "BIND")).toBeNull();
+    expect(mrRow("claim").querySelector("[data-pool-status]")).toBeNull();
+    await waitGrant("receipt", "ACTIVE");
+  }
+  fireEvent.click(mrButton("claim", "REFRESH"));
+  await waitGrant("claim", "UNBOUND");
+  confirmGrant("claim", "BIND");
+  await within(mrRow("claim")).findByRole("alert");
+  for (const operation of ["REVOKE", "REFRESH"]) {
+    fireEvent.click(mrButton("claim", "REFRESH"));
+    await waitGrant("claim", "ACTIVE");
+    if (operation === "REVOKE") confirmGrant("claim", "REVOKE");
+    else fireEvent.click(mrButton("claim", "REFRESH"));
+    await within(mrRow("claim")).findByRole("alert");
+    expect(mrButton("claim", "REVOKE")).toBeNull();
+    expect(mrRow("claim").textContent).not.toContain(bindingId);
+    expect(mrRow("claim").textContent).not.toContain("private detail");
+    await waitGrant("receipt", "ACTIVE");
+  }
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("browser"));
+  expect(mrRow("receipt").textContent).not.toContain(receiptGrant.bindingId);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2);
+});
+
+it("requires the same workload and separate MR bindings, including after a refresh", async () => {
+  render(view());
+  const f = await managePool(shared, activeClaim, { ...activeReceipt, workloadId: "pool-" + "a".repeat(64) },
+    activeClaim, activeReceipt, { ...activeReceipt, bindingId });
+  openVerification();
+  const dialog = screen.getByRole("dialog");
+  await within(dialog).findByRole("alert");
+  expect(dialog.querySelector("[data-pool-status]")).toBeNull();
+  fireEvent.click(poolButton("REFRESH"));
+  await waitGrant("receipt", "ACTIVE");
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await within(dialog).findByRole("alert");
+  expect(dialog.querySelector("[data-pool-status]")).toBeNull();
+  expect(poolButton("REVOKE")).toBeNull();
+  expect(f.mock.calls.some(([, init]) => init.method === "POST")).toBe(false);
+});
+
+it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
+  render(view());
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 10 } },
+    receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
+  openVerification();
+  await within(mrRow("receipt")).findByRole("alert");
+  expect(mrButton("receipt", "BIND")).toBeNull();
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await waitGrant("receipt", "UNBOUND");
+  confirmGrant("receipt", "BIND");
+  await within(mrRow("receipt")).findByRole("alert");
+  expect(mrRow("receipt").querySelector("[data-pool-status]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(6);
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await waitGrant("receipt", "ACTIVE");
+  fireEvent.click(mrButton("receipt", "REFRESH"));
+  await within(mrRow("receipt")).findByRole("alert");
+  expect(mrRow("receipt").textContent).not.toContain(receiptGrant.bindingId);
+  await waitGrant("claim", "ACTIVE");
+});
+
+it("clears the visible MR grant and cancels outstanding reads on tenant change", async () => {
+  const app = render(view());
+  const f = await managePool(shared, activeClaim);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  openVerification();
+  await waitGrant("claim", "ACTIVE");
+  const signal = f.mock.calls[3]![1].signal;
+  app.rerender(view("other"));
+  expect(signal.aborted).toBe(true);
+  await act(async () => { finish(Response.json(activeReceipt)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body.textContent).not.toContain(bindingId);
+  expect(document.body.textContent).not.toContain(receiptGrant.bindingId);
+});
+
+const heartbeatDigest = "sha256:" + "e".repeat(64);
+const inactive = { ...unbound, state: "INACTIVE", permission: "devops.executor-pool.heartbeat",
+  template: { id: "devops.executor-pool-heartbeat", version: 1, contentDigest: heartbeatDigest } };
+const heartbeatGrant = { status: "ACTIVE", workloadId, bindingId: "wrb-" + "4".repeat(64) };
+const pending = { ...inactive, ...heartbeatGrant, state: "PENDING" };
+const blocked = { ...pending, state: "BLOCKED" };
+const recent = { ...pending, state: "CURRENT", observedAt };
+const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
+
+it.each([
+  ["observer", unbound, 11], ["heartbeat", inactive, 10], ["claim", claimPlan, 9], ["receipt", receiptPlan, 9]
+] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const client = registrationClient("tenant", "session", new AbortController().signal, installedRoutes);
+  const read = (version: number) => {
+    fetch.mockResolvedValueOnce(Response.json({ ...plan, template: { ...plan.template, version } }));
+    return client.poolGrant(shared, purpose);
+  };
+  for (let version = 1; version <= latest; version++) {
+    await expect(read(version)).resolves.toMatchObject({ template: { version, contentDigest: plan.template.contentDigest } });
+  }
+  for (const version of [0, latest + 1, 1.5]) await expect(read(version)).rejects.toThrow();
+});
+
+const openHeartbeat = () => fireEvent.click(document.querySelector("[data-action=pool-heartbeat]")!);
+const heartbeatButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-heartbeat-${kind}="${key}"]`)!;
+const waitHeartbeat = (value: string) => waitFor(() => expect(document.querySelector("[data-heartbeat-state]")?.getAttribute("data-heartbeat-state")).toBe(value));
+const waitHeartbeatError = (error: string) => waitFor(() => expect(document.querySelector("[data-pool-heartbeat]")?.getAttribute("data-pool-heartbeat")).toBe(error));
+function changeHeartbeat(action: "BIND" | "RESUME" | "REVOKE") {
+  fireEvent.click(heartbeatButton(action));
+  fireEvent.click(heartbeatButton(action, "confirm"));
+}
+
+it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
+  "keeps renewal separate through $devops, confirms mutations and re-reads the actual state", async (routes) => {
+    render(view("tenant", false, routes));
+    const f = await managePool(shared, { ...inactive, template: { ...inactive.template, version: 2 } }, heartbeatGrant, pending, recent, { ...recent, state: "STALE" },
+      { ...pending, state: "PAUSED" }, blocked, heartbeatGrant, pending, heartbeatRevoked, inactive, bound);
+    openHeartbeat();
+    await waitHeartbeat("INACTIVE");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("不能领取任务或发布应用");
+    expect(dialog.querySelector("[data-pool-action]")).toBeNull();
+    expect(heartbeatButton("RESUME")).toBeNull();
+    fireEvent.click(heartbeatButton("BIND"));
+    expect(f).toHaveBeenCalledTimes(3);
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(heartbeatButton("BIND"));
+    changeHeartbeat("BIND");
+    await waitHeartbeat("PENDING");
+    expect(heartbeatButton("BIND")).toBeNull();
+    expect(heartbeatButton("REVOKE")).toBeTruthy();
+    expect(dialog.querySelector("time")).toBeNull();
+    for (const next of ["CURRENT", "STALE", "PAUSED", "BLOCKED"]) {
+      fireEvent.click(heartbeatButton("REFRESH"));
+      await waitHeartbeat(next);
+      expect(dialog.querySelector("time")?.getAttribute("datetime")).toBe(["CURRENT", "STALE"].includes(next) ? observedAt : undefined);
+      expect(!!heartbeatButton("RESUME")).toBe(next === "BLOCKED");
+      expect(heartbeatButton("REVOKE")).toBeTruthy();
+      expect(dialog.querySelector("[data-capacity]")).toBeNull();
+    }
+    fireEvent.click(heartbeatButton("RESUME"));
+    expect(f).toHaveBeenCalledTimes(9);
+    expect(fireEvent.keyDown(screen.getByRole("button", { name: "取消" }), { key: "Escape" })).toBe(false);
+    expect(document.activeElement).toBe(heartbeatButton("RESUME"));
+    changeHeartbeat("RESUME");
+    await waitHeartbeat("PENDING");
+    fireEvent.click(heartbeatButton("REVOKE"));
+    expect(f).toHaveBeenCalledTimes(11);
+    fireEvent.click(heartbeatButton("REVOKE", "confirm"));
+    await waitHeartbeat("INACTIVE");
+    expect(dialog.textContent).not.toContain(heartbeatGrant.bindingId);
+    const calls = f.mock.calls.slice(2);
+    expect(calls.map(([path]) => path)).toEqual(Array(11).fill(routes.devops + "source-connections/source/pool-heartbeat"));
+    const writes = calls.filter(([, init]) => init.method === "POST").map(([, init]) => init);
+    expect(writes.map((init) => JSON.parse(init.body))).toEqual([
+      { action: "BIND", workloadId, templateDigest: heartbeatDigest },
+      { action: "RESUME", workloadId, bindingId: heartbeatGrant.bindingId },
+      { action: "REVOKE", workloadId, bindingId: heartbeatGrant.bindingId }
+    ]);
+    expect(new Set(writes.map((init) => init.headers["Idempotency-Key"])).size).toBe(3);
+    for (const [, init] of calls) {
+      expect(init.headers.Authorization).toBe("Bearer browser");
+      if (init.method === "POST") expect(init.headers["Idempotency-Key"]).toBeTruthy();
+      else { expect(init.body).toBeUndefined(); expect(init.headers["Idempotency-Key"]).toBeUndefined(); }
+    }
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    openDelegation();
+    await waitPool("ACTIVE");
+    expect(poolButton("CHECK")).toBeTruthy();
+    expect(document.querySelector("[data-pool-heartbeat]")).toBeNull();
+  });
+
+it("only offers renewal for configured pools and keeps revocation available when sales close", async () => {
+  render(view("tenant", true));
+  await managePool(shared, { ...inactive, state: "UNCONFIGURED" }, inactive, blocked, { ...pending, state: "UNCONFIGURED" },
+    heartbeatRevoked, { ...inactive, state: "UNCONFIGURED" });
+  openHeartbeat();
+  await waitHeartbeat("UNCONFIGURED");
+  expect(heartbeatButton("BIND")).toBeNull();
+  expect(heartbeatButton("REVOKE")).toBeNull();
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("INACTIVE");
+  expect(heartbeatButton("BIND").disabled).toBe(true);
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("BLOCKED");
+  expect(heartbeatButton("RESUME").disabled).toBe(true);
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("UNCONFIGURED");
+  expect(heartbeatButton("RESUME")).toBeNull();
+  changeHeartbeat("REVOKE");
+  await waitFor(() => expect(document.querySelector("[data-pool-heartbeat=UNBOUND]")).toBeTruthy());
+  expect(heartbeatButton("REVOKE")).toBeNull();
+});
+
+it("keeps renewal intent on an uncertain resume, and clears the old report on conflict, loss of access and failed confirmation", async () => {
+  render(view());
+  const f = await managePool(shared, blocked, 503, blocked, heartbeatGrant, recent, 409, recent, 403, recent, heartbeatRevoked, 503);
+  openHeartbeat();
+  await waitHeartbeat("BLOCKED");
+  changeHeartbeat("RESUME");
+  await waitHeartbeatError("unknown");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(heartbeatButton("RESUME")).toBeNull();
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("BLOCKED");
+  changeHeartbeat("RESUME");
+  await waitHeartbeat("CURRENT");
+  expect(f.mock.calls[5]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[3]![1].headers["Idempotency-Key"]);
+  for (const error of ["changed", "denied", "unavailable"]) {
+    expect(screen.getByRole("dialog").querySelector("time")).toBeTruthy();
+    changeHeartbeat("REVOKE");
+    await waitHeartbeatError(error);
+    expect(heartbeatButton("REVOKE")).toBeNull();
+    expect(document.querySelector("[data-heartbeat-state]")).toBeNull();
+    expect(screen.getByRole("dialog").querySelector("time")).toBeNull();
+    expect(document.body.textContent).not.toContain(heartbeatGrant.bindingId);
+    if (error !== "unavailable") {
+      fireEvent.click(heartbeatButton("REFRESH"));
+      await waitHeartbeat("CURRENT");
+    }
+  }
+});
+
+it("does not attribute a concurrent replacement grant's fresh report to the confirmed renewal", async () => {
+  render(view());
+  const replacement = { ...recent, bindingId: "wrb-" + "5".repeat(64) };
+  await managePool(shared, inactive, heartbeatGrant, replacement, replacement);
+  openHeartbeat();
+  await waitHeartbeat("INACTIVE");
+  changeHeartbeat("BIND");
+  await waitHeartbeatError("changed");
+  expect(document.querySelector("[data-heartbeat-state]")).toBeNull();
+  expect(heartbeatButton("REVOKE")).toBeNull();
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("CURRENT");
+  expect(screen.getByRole("dialog").textContent).toContain(replacement.bindingId);
+});
+
+it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
+  render(view());
+  const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
+    { ...inactive, template: { ...inactive.template, version: 11 } },
+    { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
+    { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
+    { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
+    { ...recent, observedAt: "2026-12-20T00:00:00+01:00" }, { ...recent, credential: "private-token" }];
+  const f = await managePool(shared, ...invalid, blocked, { ...heartbeatGrant, bindingId }, inactive, verified, recent);
+  openHeartbeat();
+  for (const [index] of invalid.entries()) {
+    if (index) fireEvent.click(heartbeatButton("REFRESH"));
+    await waitHeartbeatError("unavailable");
+    expect(document.querySelector("[data-heartbeat-state]")).toBeNull();
+    expect(heartbeatButton("BIND")).toBeNull();
+    expect(heartbeatButton("REVOKE")).toBeNull();
+    expect(document.body.textContent).not.toContain("private-token");
+  }
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("BLOCKED");
+  changeHeartbeat("RESUME");
+  await waitHeartbeatError("unknown");
+  fireEvent.click(heartbeatButton("REFRESH"));
+  await waitHeartbeat("INACTIVE");
+  changeHeartbeat("BIND");
+  await waitHeartbeatError("unknown");
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2);
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  openDelegation();
+  await waitPool("unavailable");
+  expect(poolButton("CHECK")).toBeNull();
+});
+
+it("discards an in-flight delegation read when the tenant changes", async () => {
+  const app = render(view());
+  const f = await managePool(shared);
+  let finish!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  openDelegation();
+  await waitPool("loading");
+  const signal = f.mock.calls[2]![1].signal;
+  app.rerender(view("other"));
+  expect(signal.aborted).toBe(true);
+  await act(async () => { finish(Response.json(bound)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body.textContent).not.toContain(bindingId);
+});
+
+it("requires a fresh plan after a lost response, retains only the same intent key and never retries a POST automatically", async () => {
+  render(view());
+  const f = await managePool(shared, unbound);
+  let late!: (response: Response) => void;
+  f.mockReturnValueOnce(new Promise<Response>((resolve) => { late = resolve; }))
+    .mockResolvedValueOnce(Response.json(unbound)).mockResolvedValueOnce(Response.json(verified));
+  openDelegation();
+  await waitPool("UNBOUND");
+  vi.useFakeTimers();
+  try {
+    changeDelegation("BIND");
+    await act(async () => { await vi.advanceTimersByTimeAsync(21000); });
+  } finally { vi.useRealTimers(); }
+  await waitPool("unknown");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(poolButton("BIND")).toBeNull();
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  fireEvent.click(poolButton("REFRESH"));
+  await waitPool("UNBOUND");
+  expect(f).toHaveBeenCalledTimes(5);
+  changeDelegation("BIND");
+  await waitPool("ACTIVE");
+  const previous = f.mock.calls[3]![1], retried = f.mock.calls[5]![1];
+  expect(retried.headers["Idempotency-Key"]).toBeTruthy();
+  expect(previous.headers["Idempotency-Key"]).toBe(retried.headers["Idempotency-Key"]);
+  expect(previous.body).toBe(retried.body);
+  await act(async () => late(Response.json({}, { status: 401 })));
+  expect(expire).not.toHaveBeenCalled();
+  expect(poolButton("CHECK")).toBeTruthy();
+});
+
+it("does not retry a lost revocation against a replacement binding", async () => {
+  render(view());
+  const next = "wrb-" + "6".repeat(64);
+  const f = await managePool(shared, bound, 503, { ...bound, bindingId: next }, { ...revoked, bindingId: next }, unbound);
+  openDelegation();
+  await waitPool("ACTIVE");
+  changeDelegation("REVOKE");
+  await waitPool("unknown");
+  fireEvent.click(poolButton("REFRESH"));
+  await waitPool("ACTIVE");
+  changeDelegation("REVOKE");
+  await waitPool("UNBOUND");
+  expect(JSON.parse(f.mock.calls[5]![1].body).bindingId).toBe(next);
+  expect(f.mock.calls[3]![1].headers["Idempotency-Key"]).not.toBe(f.mock.calls[5]![1].headers["Idempotency-Key"]);
+});
+
+it("separates signed capacity freshness from connected nodes, actual zero, unavailable and absent observations", async () => {
+  render(view());
+  const zero = { ...connectedNodes, connected: 0, observedAt: "2026-12-24T08:31:01+00:00" };
+  await managePool(shared, unbound, withNodes(connectedNodes), withNodes(zero, true),
+    withNodes({ status: "UNAVAILABLE" }, true), verified, withNodes(connectedNodes), revoked, unbound);
+  openDelegation();
+  await waitPool("UNBOUND");
+  const dialog = screen.getByRole("dialog");
+  const count = () => dialog.querySelector("[data-node-count]")?.textContent;
+  const time = () => dialog.querySelector("time")?.getAttribute("datetime");
+  changeDelegation("BIND");
+  await waitPool("ACTIVE");
+  expect(dialog.querySelector("[data-capacity=OFFLINE]")).toBeTruthy();
+  expect(dialog.textContent).toContain("45 秒内未收到签名容量上报");
+  expect(count()).toContain("2 / 3");
+  expect(time()).toBe(connectedNodes.observedAt);
+  expect(dialog.querySelector("time")?.textContent).toContain("08:30:55");
+  expect(dialog.textContent).toContain("不代表可以领取任务");
+  fireEvent.click(poolButton("CHECK"));
+  expect(time()).toBeUndefined();
+  await waitFor(() => expect(count()).toContain("0 / 3"));
+  expect(dialog.querySelector("[data-capacity=ONLINE]")).toBeTruthy();
+  expect(time()).toBe(zero.observedAt);
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(dialog.querySelector("[data-verification=VERIFIED] [data-node-observation=UNAVAILABLE]")).toBeTruthy());
+  expect(dialog.querySelector("[data-capacity=ONLINE]")).toBeTruthy();
+  expect(count()).toBeUndefined();
+  expect(time()).toBeUndefined();
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(dialog.querySelector("[data-capacity=OFFLINE]")).toBeTruthy());
+  expect(dialog.querySelector("[data-node-observation]")).toBeNull();
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(count()).toContain("2 / 3"));
+  changeDelegation("REVOKE");
+  await waitPool("UNBOUND");
+  expect(dialog.querySelector("[data-node-observation]")).toBeNull();
+  expect(time()).toBeUndefined();
+});
+
+it("rejects invalid node counts, non-UTC or impossible timestamps, and fields outside the node contract", async () => {
+  render(view());
+  const invalid = [null, { status: "UNAVAILABLE", connected: 0 }, { ...connectedNodes, status: "UNKNOWN" },
+    { ...connectedNodes, selected: 0, connected: 0 }, { ...connectedNodes, selected: 2.5 },
+    { ...connectedNodes, connected: -1 }, { ...connectedNodes, connected: 1.5 }, { ...connectedNodes, connected: 4 },
+    { ...connectedNodes, observedAt: "2026-02-30T08:30:55Z" }, { ...connectedNodes, observedAt: "2026-12-24T08:30:55+08:00" },
+    { ...connectedNodes, observedAt: undefined }, { ...connectedNodes, nodeIds: ["private-node"] }];
+  await managePool(shared, ...invalid.flatMap((nodes) => [bound, withNodes(nodes)]));
+  openDelegation();
+  for (const [index] of invalid.entries()) {
+    if (index) fireEvent.click(poolButton("REFRESH"));
+    await waitPool("ACTIVE");
+    fireEvent.click(poolButton("CHECK"));
+    await waitPool("checkFailed");
+    expect(document.querySelector("[data-verification]")).toBeNull();
+    expect(document.body.textContent).not.toContain("private-node");
+  }
+});
+
+it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"]] as const)(
+  "drops old delegated access and observations on a %i refresh", async (code, state) => {
+    render(view());
+    await managePool(shared, bound, withNodes(connectedNodes), code);
+    openDelegation();
+    await waitPool("ACTIVE");
+    fireEvent.click(poolButton("CHECK"));
+    await waitFor(() => expect(document.querySelector("[data-node-observation=VERIFIED]")).toBeTruthy());
+    fireEvent.click(poolButton("REFRESH"));
+    await waitPool(state);
+    expect(document.querySelector("[data-verification]")).toBeNull();
+    expect(document.querySelector("[data-node-observation]")).toBeNull();
+    expect(poolButton("CHECK")).toBeNull();
+    expect(poolButton("REVOKE")).toBeNull();
+    expect(document.body.textContent).not.toContain("private detail");
+    expect(document.body.textContent).not.toContain(bindingId);
+    expect(expire).toHaveBeenCalledTimes(code === 401 ? 1 : 0);
+  });
+
+it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
+  render(view("tenant", true));
+  const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 12 } },
+    { ...bound, template: { ...bound.template, version: "2" } },
+    { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
+    { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
+  const f = await managePool(shared, ...invalid, bound, { ...verified, bindingId: "wrb-" + "c".repeat(64) },
+    bound, { ...verified, observation: { ...verified.observation, poolId: "another" } },
+    bound, { ...verified, verification: "UNAVAILABLE", observation: undefined }, revoked, unbound);
+  for (let i = 0; i < invalid.length; i++) {
+    openDelegation();
+    await waitPool("unavailable");
+    expect(poolButton("BIND")).toBeNull();
+    expect(poolButton("CHECK")).toBeNull();
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  }
+  openDelegation();
+  for (let i = 0; i < 2; i++) {
+    await waitPool("ACTIVE");
+    fireEvent.click(poolButton("CHECK"));
+    await waitPool("checkFailed");
+    fireEvent.click(poolButton("REFRESH"));
+  }
+  await waitPool("ACTIVE");
+  fireEvent.click(poolButton("CHECK"));
+  await waitFor(() => expect(document.querySelector("[data-verification=UNAVAILABLE]")).toBeTruthy());
+  changeDelegation("REVOKE");
+  await waitPool("UNBOUND");
+  expect(poolButton("BIND").disabled).toBe(true);
+  expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(4);
+});
+
+const resumeNodes = ["east", "west"].map((name, i) => ({
+  id: "pool-" + "a".repeat(24) + "-" + String(i).repeat(64), name, state: "READY" as const, power: "RUNNING" as const
+}));
+const expiredPool = {
+  ...shared, online: false, canVerifyResume: true, capacity: { ...shared.capacity, nodes: resumeNodes },
+  policy: { ...shared.policy, paused: true, parallelism: 2, nodeIds: resumeNodes.map((n) => n.id).join(","), minNodes: 1, recycleSeconds: 120 }
+};
+const resumed = { ...expiredPool.policy, paused: false, version: expiredPool.policy.version + 1 };
+const togglePool = () => document.querySelector<HTMLButtonElement>("[data-action=toggle-pool-pause]")!;
+const savePool = () => document.querySelector<HTMLButtonElement>("[data-action=save-pool]")!;
+
+it.each([true, false])("saves only an expired pool's verified resume, then uses the re-read online=%s", async (online) => {
+  render(view());
+  const f = await managePool(expiredPool, resumed, { ...expiredPool, policy: resumed, online, canVerifyResume: undefined });
+  expect(document.querySelector("[data-verify-resume]")?.textContent).toContain("核验失败时执行器池保持暂停");
+  expect(document.querySelector("[data-pool-capacity=OFFLINE]")).toBeTruthy();
+  for (const field of screen.getAllByRole("checkbox")) expect(field.matches(":disabled")).toBe(true);
+  for (const name of [/1 个名额/, /2 台常驻/, /30 秒后回收/]) {
+    expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(true);
+  }
+  expect(savePool().disabled).toBe(true);
+  fireEvent.click(togglePool());
+  expect(savePool().disabled).toBe(false);
+  fireEvent.click(savePool());
+  await waitFor(() => expect(document.querySelector("[data-verify-resume]")).toBeNull());
+  await waitFor(() => expect(savePool().closest("fieldset")!.disabled).toBe(false));
+  expect(f.mock.calls.slice(-2).map(([url]) => url.split("/").pop())).toEqual(["pool", "capacity"]);
+  const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0]![1].body)).toEqual(resumed);
+  expect(document.querySelector("[data-pool-capacity]")?.getAttribute("data-pool-capacity")).toBe(online ? "ONLINE" : "OFFLINE");
+  expect(!!screen.queryByText("执行器池已启用")).toBe(online);
+});
+
+it("keeps the pool paused on a denied verified resume and never promotes a failed capacity read to online", async () => {
+  render(view());
+  await managePool(expiredPool, 403, resumed, 503);
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  await screen.findByText("当前身份无权读取所请求的记录。");
+  expect(togglePool().getAttribute("aria-pressed")).toBe("true");
+  expect(savePool().disabled).toBe(true);
+  expect(document.querySelector("[data-pool-capacity=OFFLINE]")).toBeTruthy();
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  await screen.findByText("无法确认交付结果，请刷新后重试。");
+  expect(document.querySelector("[data-pool-capacity=OFFLINE]")).toBeTruthy();
+  expect(screen.queryByText("执行器池已启用")).toBeNull();
+});
+
+it.each([undefined, false])("locks offline resume without explicit permission (%s)", async (canVerifyResume) => {
+  render(view());
+  const f = await managePool({ ...expiredPool, canVerifyResume });
+  expect(document.querySelector("[data-verify-resume]")).toBeNull();
+  expect(togglePool().disabled).toBe(true);
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("rejects non-boolean resume hints and prevents other policy changes or an unverified offline resume", async () => {
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ ...expiredPool, canVerifyResume: "true" }));
+  vi.stubGlobal("fetch", f);
+  await expect(client.catalog("source")).rejects.toMatchObject({ status: 409 });
+  for (const change of [{ parallelism: 1 }, { minNodes: 2 }, { recycleSeconds: 30 }, { id: "another" },
+    { nodeIds: resumeNodes[0]!.id, parallelism: 1 }]) {
+    await expect(client.configure(expiredPool, { ...resumed, ...change })).rejects.toMatchObject({ status: 409 });
+  }
+  for (const patch of [{ canVerifyResume: undefined }, { canVerifyResume: false }, { policy: { ...expiredPool.policy, paused: false } }]) {
+    await expect(client.configure({ ...expiredPool, ...patch }, resumed)).rejects.toMatchObject({ status: 409 });
+  }
+  await expect(client.configure({ ...expiredPool, policy: { ...expiredPool.policy, version: 0 } }, { ...resumed, version: 1 }))
+    .rejects.toMatchObject({ status: 409 });
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
 it("changes the budget and drains a pool without rewriting its registered pipeline", async () => {
   const expected = { ...shared.policy, version: 5, parallelism: 2, paused: true };
   const f = vi.fn();
@@ -253,6 +2831,9 @@ it("opens a second authorization without reusing the first pipeline's consent or
   fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
   fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
   fireEvent.click(await screen.findByRole("button", { name: /向池中添加流水线|Add pipeline to pool/ }));
+  expect(document.querySelector("[data-action=pool-delegation]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-heartbeat]")).toBeNull();
+  expect(document.querySelector("[data-action=pool-verification]")).toBeNull();
   expect((await screen.findByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   expect((document.querySelector('input[name="repository"]') as HTMLInputElement).value).toBe("");
   expect((screen.getByRole("button", { name: /授权并注册|Authorize and register/ }) as HTMLButtonElement).disabled).toBe(true);
@@ -311,6 +2892,62 @@ it("configures private cloud scale to zero without sending instance or access de
 const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
   git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
 const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
+
+it("restores only pipeline labels for the last project, then replaces or drops them after a fresh read", async () => {
+  const owner = {};
+  const visit = (active: boolean) => <LocaleProvider><TableHistoryProvider scope={owner}>
+    {active && <DevOpsWorkspace tenant="tenant" credential="browser" view="pipelines"
+      git zot hosting canProvision salesClosed={false} version="1.0" />}
+  </TableHistoryProvider></LocaleProvider>;
+  const projects = () => page([{ id: "sales", name: "Sales" }, { id: "shipping", name: "Shipping" }]);
+  const pipelines = (name: string) => page([{ id: "dispatch", name, projectId: "shipping" },
+    { id: "orders", name: "Orders", projectId: "sales" }]);
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn().mockResolvedValueOnce(projects()).mockResolvedValueOnce(page([])).mockResolvedValueOnce(pipelines("Dispatch"))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(page([])).mockResolvedValueOnce(pipelines("Dispatch V2"))
+    .mockResolvedValueOnce(Response.json({ code: "FORBIDDEN" }, { status: 403 }))
+    .mockImplementationOnce(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetcher);
+  const ui = render(visit(true));
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "shipping" } });
+  await screen.findByText("Dispatch");
+  ui.rerender(visit(false));
+  ui.rerender(visit(true));
+  const row = screen.getByText("Dispatch").parentElement!.parentElement!;
+  expect(row.querySelector("button")?.disabled).toBe(true);
+  expect(screen.queryByText("Orders")).toBeNull();
+  finish(projects());
+  await screen.findByText("Dispatch V2");
+  expect(row.isConnected).toBe(true);
+  expect(row.querySelector("button")?.disabled).toBe(false);
+  ui.rerender(visit(false));
+  ui.rerender(visit(true));
+  await waitFor(() => expect(screen.queryByText("Dispatch V2")).toBeNull());
+  ui.rerender(visit(false));
+  ui.rerender(visit(true));
+  expect(screen.queryByText("Dispatch V2")).toBeNull();
+});
+
+it("holds directory rows in place on refresh, then clears them on project denial", async () => {
+  let finish!: (response: Response) => void;
+  const f = vi.fn().mockResolvedValueOnce(page([{ id: "sales", name: "Sales" }]))
+    .mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([{ id: "orders", name: "Orders", projectId: "sales" }]))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.stubGlobal("fetch", f);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" view="pipelines"
+    git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>);
+  const item = await screen.findByText("Orders");
+  const refresh = screen.getByRole("button", { name: /刷新资源|Reload resources/ });
+  fireEvent.click(refresh);
+  expect(refresh.getAttribute("aria-busy")).toBe("true");
+  expect(screen.getByText("Orders")).toBe(item);
+  expect(screen.getByRole("button", { name: /^查看$|^View$/ })).toHaveProperty("disabled", true);
+  finish(Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  await waitFor(() => expect(item.isConnected).toBe(false));
+  expect(screen.queryByText("Sales")).toBeNull();
+  expect(refresh).toHaveProperty("disabled", false);
+});
 
 it("opens a tenant from the signed product workspace and continues in the created project", async () => {
   const f = vi.fn();
@@ -377,16 +3014,491 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
     spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "sleeping" }] } }));
   vi.stubGlobal("fetch", f);
   const section = (tab: "environments" | "pipelines") => <LocaleProvider><PipelineConsole key={tab} view={tab}
-    tenant="tenant" credential="browser" routes={installedRoutes} canProvision canCreate hosting project="sales" onCreated={() => {}}
+    tenant="tenant" credential="browser" routes={installedRoutes} salesClosed={false} canProvision canCreate hosting project="sales" onCreated={() => {}}
     directory={{ connections: [], pipelines: [{ name: "Order delivery", id: "orders", projectId: "sales" }], projects: [] }}
   /></LocaleProvider>;
   const screenView = render(section("pipelines"));
   fireEvent.click(screen.getByRole("button", { name: /^查看$|^View$/ }));
-  await screen.findByText(artifact.id);
+  await screen.findByText("team/orders", { selector: "strong" });
   screenView.rerender(section("environments"));
   await screen.findByText("live / web");
   expect(screen.queryByText(/sleeping/)).toBeNull();
   expect(screen.queryByText(artifact.id)).toBeNull();
-  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery",
+  expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery?view=workbench",
     "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
+});
+
+const archiveRow = {
+  pipelineId: "orders", repositoryBindingId: "checkout-bind", inputDigest: digest, runId,
+  headCommit: candidate.headCommit, revisionDigest: digest, changeNumber: 23, checkState: "SUCCEEDED" as const,
+  startedAt: observedAt, updatedAt: observedAt
+};
+const retryRow = { ...archiveRow, runId: replayId, replayOfRunId: runId, checkState: "FAILED" as const };
+const archive = {
+  scope: destination.scope, projectId: "sales", pipelineId: "orders", repositoryBindingId: archiveRow.repositoryBindingId,
+  inputDigest: digest, target: slot.profile.target, flow: { ...paired.flows[1], startedAt: "2026-12-20T09:02:03+08:00",
+    updatedAt: "2026-12-20T01:15:05Z" },
+  delivery: { ...paired.deliveries[0], candidate: { ...candidate, inputDigest: digest },
+    artifact: { ...artifact, input: { ...artifact.input, inputDigest: digest } } }
+};
+const failed = { ...archive, flow: { ...replay, checkState: "FAILED", reason: "CHECK_FAILED", stages: stages("FAILED") },
+  delivery: undefined, target: undefined };
+const listPage = (items: unknown[], nextAfter?: string) => page(items, { projectId: "sales", nextAfter });
+const cursor = runId + "." + "1".repeat(64);
+const changes = (sessionId = "same-session") => <LocaleProvider>
+  <DevOpsWorkspace tenant="tenant" credential="browser" sessionId={sessionId}
+    git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>;
+const changesButton = () => screen.findByRole("button", { name: /项目变更|Project changes/ });
+function changesAPI(read: (path: string) => Response | Promise<Response>) {
+  const f = vi.fn(async (url: string, options: RequestInit) => {
+    expect(options.method ?? "GET").toBe("GET");
+    const path = url.replace("/api/platform/devops/v1/", "");
+    switch (path) {
+      case "projects": return page([{ id: "sales", name: "Sales" }]);
+      case "pipelines": return page([{ id: "orders", projectId: "sales", name: "Orders" }]);
+      case "source-connections": return page([]);
+      default: return read(path);
+    }
+  });
+  vi.stubGlobal("fetch", f);
+  return f;
+}
+const selectedRun = () => document.querySelector("section[data-flow-id]")?.getAttribute("data-flow-id");
+const selectStage = (key: string) => fireEvent.click(document.querySelector('button[data-stage="' + key + '"]')!);
+const reloadChanges = () => fireEvent.click(document.querySelector('[data-action="refresh-changes"]')!);
+
+it("shows the exact unpublished result in project changes and clears it on loss of run access", async () => {
+  let denied = false;
+  const read = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    denied ? Response.json({}, { status: 403 }) : Response.json({ ...archive, flow: builtFlow, delivery: builtDelivery }));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(document.querySelector("[data-step=PUBLISH] [data-build-evidence=BUILT]")).toBeTruthy());
+  expect(screen.getByLabelText(buildResult.manifestDigest)).toBeTruthy();
+  expect(document.querySelector("[data-action=supply-chain],[data-action=download-sbom],[data-action=create-release]")).toBeNull();
+  expect(read.mock.calls.some(([url]) => url.includes("/supply-chain"))).toBe(false);
+  denied = true;
+  reloadChanges();
+  await waitFor(() => expect(read.mock.calls.filter(([url]) => url.includes(runId))).toHaveLength(2));
+  await waitFor(() => expect(document.querySelector("[data-build-evidence]")).toBeNull());
+  expect(screen.queryByLabelText(buildResult.manifestDigest)).toBeNull();
+});
+
+const sourceDigest = "sha256:" + "c".repeat(64);
+const toolchain = "sha256:" + "d".repeat(64);
+const signedChange = { ...archive, delivery: { ...archive.delivery,
+  artifact: { ...artifact, input: { ...archive.delivery.artifact.input, sourceDigest, toolchain } } } };
+const publication = {
+  scope: archive.scope, projectId: archive.projectId, pipelineId: archive.pipelineId, runId, inputDigest: digest,
+  artifactId: artifact.id, manifestDigest: artifact.manifestDigest, mergeCommit: commit, sourceDigest, toolchain,
+  revisionDigest: digest, signerDigest: "sha256:" + "4".repeat(64), recordedAt: observedAt,
+  checkState: "SUCCEEDED", inventoryStatus: "VERIFIED", sbomDigest: digest,
+  inventory: { binaryDigest: digest, goVersion: "go1.26.3", module: "example.test/orders", modules: [
+    { path: "example.test/money", version: "v1.0.0", local: true },
+    { path: "example.test/pack", version: "v2.0.0", replacement: { path: "example.test/box", version: "v2.1.0" } }
+  ] }
+};
+const changePath = "projects/sales/changes/" + runId;
+const supplyPath = changePath + "/supply-chain?pipelineId=orders";
+const sbomPath = changePath + "/sbom?pipelineId=orders";
+const chainButton = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]');
+async function openChain(read: (path: string) => Response | Promise<Response>) {
+  const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(signedChange) : read(path));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(chainButton("supply-chain")).toBeTruthy());
+  expect(calls.mock.calls.some(([url]) => url.includes("/supply-chain") || url.includes("/sbom") || url.includes("release-impact"))).toBe(false);
+  fireEvent.click(chainButton("supply-chain")!);
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="ready"]')).toBeTruthy());
+  return calls;
+}
+
+it("transfers the selected run's verified artifact to a release draft and returns without writing", async () => {
+  const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === changePath + "?pipelineId=orders" ? Response.json(signedChange) : missing());
+  render(changes());
+  await changesButton();
+  expect(chainButton("software-releases")).toBeTruthy();
+  fireEvent.click(chainButton("project-changes")!);
+  await waitFor(() => expect(chainButton("create-release")).toBeTruthy());
+  const count = calls.mock.calls.length;
+  fireEvent.click(chainButton("create-release")!);
+  await waitFor(() => expect(chainButton("save-release")).toBeTruthy());
+  const origin = document.querySelector("[data-release-asset]")!;
+  expect(origin.getAttribute("data-release-asset")).toBe(artifact.id);
+  expect(origin.textContent).toContain(runId);
+  expect(origin.textContent).toContain(artifact.manifestDigest);
+  expect(calls).toHaveBeenCalledTimes(count);
+  fireEvent.click(chainButton("cancel-release")!);
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(calls.mock.calls.some(([url]) => url.includes("/releases") || url.includes("/deployments"))).toBe(false);
+});
+
+it("waits for a published receipt before enabling the selected change's supply chain", async () => {
+  let published = false;
+  const calls = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === supplyPath ? Response.json(publication) : Response.json(published
+      ? { ...signedChange, flow: verifiedFlow, delivery: { ...publishingDelivery, phase: "PUBLISHED", version: 4, artifact: signedChange.delivery.artifact } }
+      : { ...archive, flow: publishingFlow, delivery: publishingDelivery }));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(document.querySelector("[data-publication-verification=pending]")).toBeTruthy());
+  expect(chainButton("supply-chain")).toBeNull();
+  expect(chainButton("download-sbom")).toBeNull();
+  published = true;
+  reloadChanges();
+  await waitFor(() => expect(chainButton("supply-chain")).toBeTruthy());
+  expect(document.querySelector("[data-publication-verification]")).toBeNull();
+  expect(calls.mock.calls.some(([url]) => url.includes("/supply-chain"))).toBe(false);
+  fireEvent.click(chainButton("supply-chain")!);
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="ready"]')).toBeTruthy());
+  expect(chainButton("download-sbom")).toBeTruthy();
+});
+
+it("separates legacy publications from empty module lists and drops the selected evidence on permission loss", async () => {
+  let response = Response.json({ ...publication, inventoryStatus: "MISSING", inventory: undefined, sbomDigest: undefined });
+  const calls = await openChain(path => path === supplyPath ? response : missing());
+  expect(screen.getByText(/未采集清单|No inventory was collected/)).toBeTruthy();
+  expect(chainButton("download-sbom")).toBeNull();
+  const refresh = chainButton("refresh-supply-chain")!;
+  response = Response.json({ ...publication, inventory: { ...publication.inventory, modules: [] } });
+  fireEvent.click(refresh);
+  await screen.findByText(/没有链接的外部模块|No linked external modules/);
+  expect(chainButton("download-sbom")).toBeTruthy();
+  expect(screen.getAllByText(/未接入|Not connected/)).toHaveLength(2);
+  response = Response.json(publication);
+  fireEvent.click(refresh);
+  await screen.findByText("example.test/box");
+  expect(screen.getByText(/本地替换|Local replacement/)).toBeTruthy();
+  response = Response.json({}, { status: 403 });
+  fireEvent.click(refresh);
+  expect(document.querySelector('[data-supply-chain="loading"]')).toBeTruthy();
+  expect(chainButton("download-sbom")).toBeNull();
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="denied"]')).toBeTruthy());
+  expect(screen.queryByText("example.test/box")).toBeNull();
+  expect(selectedRun()).toBeUndefined();
+  expect(calls.mock.calls.filter(([url]) => url.includes("/sbom") || url.includes("release-impact"))).toHaveLength(0);
+});
+
+it("checks only the selected deployment on request and never presents a stale observation as a live match", async () => {
+  const snapshot = { ...archive.target, tenantId: "tenant", revisionId: "revision-2", generation: 2,
+    resourceVersion: 5, phase: "READY", desiredState: "RUNNING", observedAt, health: "HEALTHY",
+    observedRevisionId: "revision-2", observedGeneration: 2, placementPolicyId: "local", digest,
+    components: [{ name: "web", replicas: 1, configurationRevisionIds: [], artifactDigest: digest }] };
+  const changed = [{ ...snapshot.components[0], artifactDigest: sourceDigest }];
+  const running = { runtimeVerified: true, health: "UNKNOWN" };
+  const cases = [
+    [{}, "matched", "HEALTHY"],
+    [{ observedGeneration: 1 }, "unknown", "UNKNOWN"],
+    [{ health: "UNKNOWN" }, "unknown", "UNKNOWN"],
+    [{ components: changed }, "different", "HEALTHY"],
+    [running, "matched", "UNKNOWN"],
+    [{ ...running, components: changed, phase: "DEGRADED" }, "different", "UNKNOWN"],
+    [{ runtimeVerified: false, health: "UNHEALTHY" }, "unknown", "UNHEALTHY"],
+    [{ runtimeVerified: false }, "unknown", "UNKNOWN"],
+    [{ ...running, observedGeneration: 1 }, "unknown", "UNKNOWN"],
+    [{ ...running, observedRevisionId: "prior" }, "unknown", "UNKNOWN"],
+    [{ ...running, desiredState: "STOPPED" }, "unknown", "UNKNOWN"],
+    [{ ...running, phase: "APPLYING" }, "unknown", "UNKNOWN"],
+    [{ ...running, components: [{ ...snapshot.components[0], name: "other" }] }, "unknown", "UNKNOWN"],
+    [{ runtimeVerified: "true" }, "unavailable"],
+    [{ runtimeVerified: null }, "unavailable"],
+    [{ runtimeVerified: 1 }, "unavailable"],
+    [{ tenantId: "elsewhere" }, "unavailable"],
+    [undefined, "denied"]
+  ] as const;
+  const reads = cases.map(([fields]) =>
+    fields ? Response.json({ ...snapshot, ...fields }) : Response.json({}, { status: 403 }));
+  const calls = await openChain(path => path === supplyPath ? Response.json(publication) :
+    path === "/api/platform/paas/v1/deployments/prod/release-impact" ? reads.shift()! : missing());
+  expect(calls.mock.calls.some(([url]) => url.includes("release-impact"))).toBe(false);
+  const check = chainButton("check-deployment")!;
+  for (const [, expected, health] of cases) {
+    fireEvent.click(check);
+    expect(document.querySelector('[data-supply-deployment="loading"]')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('[data-supply-deployment="' + expected + '"]')).toBeTruthy());
+    const badge = document.querySelector("[data-supply-health]");
+    expect(badge?.getAttribute("data-supply-health")).toBe(health);
+    if (health === "UNKNOWN") expect(badge?.textContent).toMatch(/健康状态未知|Health unknown/);
+  }
+  expect(calls.mock.calls.filter(([url]) => url.includes("release-impact"))).toHaveLength(cases.length);
+  expect(chainButton("download-sbom")).toBeTruthy();
+});
+
+it("rejects a different publication, malformed inventory or unrecognized inventory status", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(signedChange));
+  vi.stubGlobal("fetch", f);
+  const routes = { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const;
+  const signal = new AbortController().signal;
+  const detail = await deliveryClient("tenant", "browser", routes).change("sales", archiveRow, signal);
+  const inventory = publication.inventory;
+  for (const delta of [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "other" }, { runId: replayId },
+    { inputDigest: sourceDigest }, { artifactId: "artifact-" + "d".repeat(64) }, { manifestDigest: sourceDigest },
+    { mergeCommit: "a".repeat(40) }, { sourceDigest: digest }, { toolchain: digest }, { revisionDigest: sourceDigest },
+    { signerDigest: "bad" }, { recordedAt: "2026-02-31T10:20:00Z" }, { checkState: "FAILED" },
+    { inventoryStatus: "MISSING" }, { inventoryStatus: "SKIPPED" }, { sbomDigest: undefined },
+    { inventory: { ...inventory, modules: null } }, { inventory: { ...inventory, goVersion: "go1.25.1" } },
+    { inventory: { ...inventory, modules: Array(257).fill(inventory.modules[0]) } },
+    { inventory: { ...inventory, modules: [{ ...inventory.modules[1], local: true }] } },
+    { inventory: { ...inventory, modules: [{ path: "../private", version: "test" }] } },
+    { inventory: { ...inventory, modules: [{ path: "x".repeat(257), version: "v1" }] } },
+    { inventory: { ...inventory, modules: [{ path: "x", version: "v".repeat(97) }] } }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...publication, ...delta }));
+    await expect(supplyChain(routes, "browser", detail, signal)).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(Response.json(publication));
+  await expect(supplyChain(routes, "browser", detail, signal)).resolves.toEqual(publication);
+  expect(f.mock.calls.at(-1)?.[0]).toBe("/api/devops/v1/" + supplyPath);
+});
+
+const cdx = { bomFormat: "CycloneDX", specVersion: "1.6", version: 1,
+  metadata: { component: { type: "container", name: artifact.id, version: digest } } };
+const cdxBytes = JSON.stringify(cdx, null, 2) + "\n";
+const cdxHeaders = { "Content-Type": "application/vnd.cyclonedx+json; charset=utf-8" };
+async function sha256(text: string) {
+  const sha = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return "sha256:" + Array.from(new Uint8Array(sha), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+it("uses exact bytes, content type, bounded length and the CycloneDX container identity for downloads", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json(signedChange))
+    .mockResolvedValueOnce(Response.json({ ...publication, sbomDigest: await sha256(cdxBytes) }));
+  vi.stubGlobal("fetch", f);
+  const credential = "mxb1.s." + "b".repeat(64);
+  const signal = new AbortController().signal;
+  const detail = await deliveryClient("tenant", credential, installedRoutes).change("sales", archiveRow, signal);
+  const record = await supplyChain(installedRoutes, credential, detail, signal);
+  if (record.inventoryStatus !== "VERIFIED") throw new Error("Expected a verified record");
+  const fetchFile = (sbomDigest = record.sbomDigest) =>
+    verifiedSBOM(installedRoutes, credential, detail, { ...record, sbomDigest }, signal);
+  f.mockResolvedValueOnce(new Response(cdxBytes, { headers: cdxHeaders }));
+  const file = await fetchFile();
+  expect(file.type).toBe("application/vnd.cyclonedx+json");
+  expect(file.size).toBe(cdxBytes.length);
+  expect(f.mock.calls.at(-1)?.[0]).toBe("/api/platform/devops/v1/" + sbomPath);
+  expect(f.mock.calls.at(-1)?.[1]).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store",
+    headers: { Authorization: "MatrixSession " + credential, Accept: "application/vnd.cyclonedx+json" } });
+  f.mockResolvedValueOnce(new Response(cdxBytes));
+  await expect(fetchFile()).rejects.toThrow();
+  f.mockResolvedValueOnce(new Response(cdxBytes.trim(), { headers: cdxHeaders }));
+  await expect(fetchFile()).rejects.toMatchObject({ status: 409 });
+  for (const invalid of [{ ...cdx, bomFormat: "other" }, { ...cdx, specVersion: "1.5" },
+    { ...cdx, metadata: { component: { ...cdx.metadata.component, version: sourceDigest } } },
+    { ...cdx, metadata: { component: { ...cdx.metadata.component, name: "other" } } }]) {
+    const text = JSON.stringify(invalid);
+    f.mockResolvedValueOnce(new Response(text, { headers: cdxHeaders }));
+    await expect(fetchFile(await sha256(text))).rejects.toMatchObject({ status: 409 });
+  }
+  const max = cdxBytes.padEnd(512 * 1024);
+  f.mockResolvedValueOnce(new Response(max, { headers: cdxHeaders }));
+  expect((await fetchFile(await sha256(max))).size).toBe(512 * 1024);
+  f.mockResolvedValueOnce(new Response(max + " ", { headers: cdxHeaders }));
+  await expect(fetchFile(await sha256(max + " "))).rejects.toThrow();
+});
+
+it("cancels a late SBOM on close and removes untrusted details when download bytes change", async () => {
+  const createObjectURL = vi.fn();
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; });
+  const record = { ...publication, sbomDigest: await sha256(cdxBytes) };
+  let resolve!: (response: Response) => void;
+  const pending = new Promise<Response>(accept => { resolve = accept; });
+  const files = [pending, new Response(cdxBytes.trim(), { headers: cdxHeaders })];
+  const calls = await openChain(path => path === supplyPath ? Response.json(record) :
+    path === sbomPath ? files.shift()! : missing());
+  fireEvent.click(chainButton("download-sbom")!);
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toContain(sbomPath));
+  const first = calls.mock.calls.at(-1)?.[1].signal;
+  fireEvent.click(screen.getByRole("button", { name: /关闭质量与供应链|Close quality/ }));
+  expect(first?.aborted).toBe(true);
+  resolve(new Response(cdxBytes, { headers: cdxHeaders }));
+  fireEvent.click(chainButton("supply-chain")!);
+  await waitFor(() => expect(chainButton("download-sbom")).toBeTruthy());
+  fireEvent.click(chainButton("download-sbom")!);
+  await waitFor(() => expect(document.querySelector('[data-supply-chain="changed"]')).toBeTruthy());
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(chainButton("download-sbom")).toBeNull();
+  expect(screen.queryByText("example.test/box")).toBeNull();
+});
+
+it("reads one exact historical run, preserves selection and rechecks the latest pipeline before any rollback", async () => {
+  const calls = changesAPI((path) => {
+    if (path === "projects/sales/changes") return listPage([retryRow, archiveRow]);
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json(paired);
+    if (path.endsWith("/" + replayId + "?pipelineId=orders")) return Response.json(failed);
+    if (path.endsWith("/" + runId + "?pipelineId=orders")) return Response.json(archive);
+    return missing();
+  });
+  const root = render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+  expect(document.querySelector('[data-action="supply-chain"]')).toBeNull();
+  const list = within(screen.getByRole("list", { name: /代码变更|Changes/ }));
+  const [first, second] = list.getAllByRole("button");
+  first!.focus();
+  fireEvent.keyDown(first!, { key: "End" });
+  expect(document.activeElement).toBe(second);
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  selectStage("DEPLOY");
+  expect(screen.getByText("deploy-23")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ })).toBeNull();
+  reloadChanges();
+  await screen.findByText("deploy-23");
+  expect(JSON.stringify(window.history.state)).not.toContain("browser");
+  expect(JSON.stringify(window.history.state)).not.toContain("deploy-23");
+  root.unmount();
+  render(changes());
+  await screen.findByText("deploy-23");
+  expect(selectedRun()).toBe(runId);
+  fireEvent.click(document.querySelector('[data-action="open-pipeline"]')!);
+  await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ });
+  expect(selectedRun()).toBe(runId);
+  expect(calls.mock.calls.at(-1)?.[0]).toMatch(/pipelines\/orders\/delivery\?view=workbench$/);
+});
+
+it("never replaces a filtered or missing selection and discards a stale cursor without scanning the other pipelines", async () => {
+  let count = 0;
+  const calls = changesAPI((path) => {
+    if (path.includes("after=")) return Response.json({}, { status: 409 });
+    if (path === "projects/sales/changes") {
+      count++;
+      return listPage(count === 1 ? [retryRow, archiveRow] : [archiveRow], count === 1 ? cursor : undefined);
+    }
+    if (path.endsWith("status=SUCCEEDED")) return listPage([archiveRow]);
+    return Response.json(failed);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  await screen.findByText(/记录已更新|Records changed/);
+  await waitFor(() => expect(count).toBe(2));
+  expect(selectedRun()).toBeUndefined();
+  fireEvent.change(document.querySelector('select[name="flow-pipeline"]')!, { target: { value: "orders" } });
+  fireEvent.change(document.querySelector('select[name="flow-status"]')!, { target: { value: "SUCCEEDED" } });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "  MR #23 " } });
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/changes\?pipelineId=orders&q=MR\+%2323&status=SUCCEEDED$/));
+  expect(selectedRun()).toBeUndefined();
+  expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+});
+
+it("keeps the list read separate from run and log authority, clears prior evidence and isolates session history", async () => {
+  let code = 200;
+  const calls = changesAPI((path) => {
+    if (path.endsWith("/changes")) return listPage([archiveRow]);
+    if (path.startsWith("runs/")) return Response.json({ runId, afterSequence: 0, nextSequence: 1, hasMore: false,
+      truncated: false, chunks: [{ sequence: 1, content: "restricted step output" }] });
+    return Response.json(code === 200 ? archive : {}, { status: code });
+  });
+  const root = render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(calls.mock.calls.some(([url]) => url.includes("/logs"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /日志|Logs/i }));
+  await screen.findByText("restricted step output");
+  code = 403;
+  reloadChanges();
+  expect(screen.queryByText("restricted step output")).toBeNull();
+  await waitFor(() => expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(2));
+  expect(selectedRun()).toBeUndefined();
+  expect(document.querySelector('li[data-version]')).toBeNull();
+  code = 409;
+  reloadChanges();
+  await screen.findByText(/记录已变化|The record changed/);
+  expect(selectedRun()).toBeUndefined();
+  root.rerender(changes("different-session"));
+  await changesButton();
+  expect(document.querySelector("[data-project-changes]")).toBeNull();
+});
+
+it("rejects evidence from another tenant, project, pipeline, source, revision, input, time or run", async () => {
+  const client = deliveryClient("tenant", "browser", { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" });
+  const bad = "sha256:" + "b".repeat(64);
+  const { delivery } = archive;
+  const invalid = [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { pipelineId: "other" }, { repositoryBindingId: "other" },
+    { inputDigest: bad }, { flow: { ...archive.flow, runId: replayId } }, { flow: { ...archive.flow, revisionDigest: bad } },
+    { flow: { ...archive.flow, startedAt: "2026-12-20T01:02:03.000001Z" } },
+    { delivery: { ...delivery, candidate: { ...delivery.candidate, inputDigest: bad } } },
+    { delivery: { ...delivery, artifact: { ...delivery.artifact, input: { ...delivery.artifact.input, inputDigest: bad } } } },
+    { flow: { ...archive.flow, history: published } }, { target: undefined }
+  ];
+  const read = vi.fn();
+  vi.stubGlobal("fetch", read);
+  const signal = new AbortController().signal;
+  for (const item of invalid) {
+    read.mockResolvedValueOnce(Response.json({ ...archive, ...item }));
+    await expect(client.change("sales", archiveRow, signal)).rejects.toThrow();
+  }
+  read.mockResolvedValueOnce(Response.json(archive));
+  await expect(client.change("sales", { ...archiveRow, checkState: "REPORTING" }, signal)).resolves.toEqual(archive);
+  expect(read.mock.calls[0]?.[0]).toBe("/api/devops/v1/projects/sales/changes/" + runId + "?pipelineId=orders");
+  const filters = { q: "", pipelineId: "", status: "" as const };
+  for (const invalidPage of [listPage([archiveRow, archiveRow]), listPage([archiveRow], "bad"),
+    listPage([{ ...archiveRow, checkState: "DEPLOYED" }]), listPage([{ ...archiveRow, inputDigest: "abc" }]),
+    listPage(new Array(21).fill(archiveRow)), page([archiveRow], { projectId: "elsewhere" })]) {
+    read.mockResolvedValueOnce(invalidPage);
+    await expect(client.changes("sales", filters, undefined, signal)).rejects.toThrow();
+  }
+  read.mockClear();
+  await expect(client.changes("sales", { ...filters, q: "非 ASCII" }, undefined, signal)).rejects.toThrow();
+  await expect(client.changes("sales", filters, "../", signal)).rejects.toThrow();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("keeps deployment and rollback receipts distinct on a historical run outside the current pipeline window", async () => {
+  const handoff = { ...rolling, observedResourceVersion: 6, operationId: "restore-23", applicationRevisionId: "revision-1" };
+  const restored = { ...archive, delivery: { ...archive.delivery, phase: "ROLLED_BACK", version: 7, handoff },
+    flow: { ...archive.flow, stages: stages(...Array(6).fill("SUCCEEDED")),
+      history: [...deployingHistory, receipt("ROLLING_BACK", 6, rolling), receipt("ROLLED_BACK", 7, handoff)] } };
+  changesAPI((path) => {
+    if (path === "projects/sales/changes") return listPage([archiveRow]);
+    if (path === "pipelines/orders/delivery?view=workbench")
+      return Response.json({ ...configured, checks: paired.checks, flows: [replay] });
+    return Response.json(restored);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await screen.findByText("restore-23");
+  expect(screen.getByText("2 → 3")).toBeTruthy();
+  selectStage("DEPLOY");
+  expect(screen.getByText("1 → 2")).toBeTruthy();
+  expect(screen.getByText("deploy-23")).toBeTruthy();
+  expect(screen.queryByText("restore-23")).toBeNull();
+  fireEvent.click(document.querySelector('[data-action="open-pipeline"]')!);
+  await screen.findByText(/请选择一条运行记录|Select a run/);
+  expect(selectedRun()).toBeUndefined();
+  expect(document.querySelector('button[data-run-id][aria-pressed="true"]')).toBeNull();
+  expect(document.querySelector('button[data-run-id][tabindex="0"]')).toBeTruthy();
+});
+
+it("drops late evidence after changing runs and clears the list when project read is revoked", async () => {
+  let receive!: (response: Response) => void;
+  const late = new Promise<Response>((resolve) => { receive = resolve; });
+  let denied = false;
+  const calls = changesAPI((path) => {
+    if (denied) return Response.json({}, { status: 403 });
+    if (path.endsWith("/changes")) return listPage([archiveRow, retryRow]);
+    return path.includes(replayId) ? Response.json(failed) : late;
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toContain(runId));
+  const pending = calls.mock.calls.at(-1)?.[1].signal;
+  fireEvent.click(document.querySelector('[data-run-id="' + replayId + '"]')!);
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(pending?.aborted).toBe(true);
+  receive(Response.json(archive));
+  await late;
+  expect(selectedRun()).toBe(replayId);
+  denied = true;
+  reloadChanges();
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/\/changes$/));
+  await waitFor(() => expect(window.history.state.matrixChanges.location.selection).toBeNull());
+  expect(selectedRun()).toBeUndefined();
+  expect(document.querySelector("button[data-run-id]")).toBeNull();
+  expect(screen.queryByText("checkout-bind")).toBeNull();
 });

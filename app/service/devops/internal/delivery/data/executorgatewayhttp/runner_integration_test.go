@@ -10,17 +10,200 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
+	"sort"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
+	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorspoolfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/runnerjournalfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
 )
+
+func TestPooledRunnerPinsTheClaimKeyAndSignsOnlyTheWinningFence(t *testing.T) {
+	ctx := t.Context()
+	spool := gatewaySpool(t)
+	pki := newGatewayTestPKI(t)
+	now := time.Now().UTC()
+	ca, key := createTestCA(t, "rotating-enrolled-slots", 22, now)
+	pki.runnerRoots.AddCert(ca)
+	request, archive := gatewayExecutionFixture(t, 'e')
+	var clock atomic.Int64
+	clock.Store(now.UnixMicro())
+	server := startRunnerServer(t, spool, pki, func() time.Time { return time.UnixMicro(clock.Load()).UTC() })
+	slot := func(tenant devopsv1.TenantID, name string, serial int64) (*RunnerClient, tls.Certificate) {
+		prefix := strings.TrimSuffix(strings.TrimPrefix(devopsv1.PoolRunnerPrefix(tenant), "pool-"), "-")
+		uri := runnerNamespace + "/nodes/mxp-" + prefix + "-" + name + "/slots/1"
+		cert := issueTestCertificate(t, ca, key, serial, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, []string{uri})
+		c, e := NewRunnerClient(server.URL, gatewayServerName, cert, pki.serverRoots, runnerNamespace)
+		if e != nil || !devopsv1.IsPoolRunner(c.RunnerID()) {
+			t.Fatalf("pool runner %v", e)
+		}
+		return c, cert
+	}
+	first, firstCert := slot(request.TenantID, "one", 31)
+	nextKey, _ := slot(request.TenantID, "one", 32)
+	spare, spareCert := slot(request.TenantID, "two", 33)
+	outsider, _ := slot("other-tenant", "one", 34)
+	ids := []string{first.RunnerID(), spare.RunnerID()}
+	sort.Strings(ids)
+	request.RunnerSet = strings.Join(ids, ",")
+	createGatewayExecution(t, spool, request, archive)
+	var received bytes.Buffer
+	dst := func(devopsbuildv1.Assignment) (io.Writer, error) { return &received, nil }
+	if _, ok, e := outsider.Claim(ctx, dst); e != nil || ok || received.Len() != 0 {
+		t.Fatalf("foreign task %t %v", ok, e)
+	}
+	legacy, _ := devopsbuildv1.EncodeClaim()
+	assertEmptyRunnerResponse(t, postRunner(t, newRunnerHTTPClient(t, firstCert, pki.serverRoots), server.URL+runnerClaimsPath, devopsbuildv1.FramedMediaType, legacy), http.StatusForbidden)
+	// Exercise the old document parser with the actual new client's request.
+	// X-Matrix-Runner-Proof alone would have allowed legacy allocation.
+	old := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secureResponse(w)
+		if _, ok := readDocumentRequest(w, r); ok {
+			t.Error("pool claim was accepted as a legacy request")
+		}
+		writeEmpty(w, http.StatusBadRequest)
+	}))
+	old.TLS = server.TLS.Clone()
+	old.StartTLS()
+	t.Cleanup(old.Close)
+	signed, err := NewRunnerClient(old.URL, gatewayServerName, firstCert, pki.serverRoots, runnerNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := signed.Claim(ctx, dst); !errors.Is(err, ErrRunnerRejected) || ok || received.Len() != 0 {
+		t.Fatalf("legacy gateway %t %v", ok, err)
+	}
+	a, ok, e := first.Claim(ctx, dst)
+	if e != nil || !ok || a.FencingToken != 1 || !bytes.Equal(received.Bytes(), archive) {
+		t.Fatalf("original claim %t %v", ok, e)
+	}
+	if _, e := nextKey.Renew(ctx, a); !errors.Is(e, ErrRunnerStale) {
+		t.Fatalf("same identity, new key extended an old lease: %v", e)
+	}
+	terminal := func(peer *RunnerClient) devopsbuildv1.Receipt {
+		return gatewayReceipt(request, peer.RunnerID(), devopsbuildv1.ConclusionPassed, devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
+	}
+	if e := nextKey.Complete(ctx, a, terminal(nextKey)); !errors.Is(e, ErrRunnerStale) {
+		t.Fatalf("different key won existing lease: %v", e)
+	}
+	clock.Store(a.LeaseExpiresAt.UnixMicro())
+	received.Reset()
+	b, ok, e := spare.Claim(ctx, dst)
+	if e != nil || !ok || b.FencingToken != a.FencingToken+1 || a.Request != b.Request || !bytes.Equal(received.Bytes(), archive) {
+		t.Fatalf("reclaimed %t %v", ok, e)
+	}
+	if e := first.Complete(ctx, a, terminal(first)); !errors.Is(e, ErrRunnerStale) {
+		t.Fatalf("old signature advanced current attempt: %v", e)
+	}
+	result := terminal(spare)
+	doc, e := devopsbuildv1.EncodeCompletion(request, devopsbuildv1.Completion{
+		APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: b.ExecutionID, FencingToken: b.FencingToken, Receipt: result,
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	wire := newRunnerHTTPClient(t, spareCert, pki.serverRoots)
+	for _, proofs := range [][]string{nil, {"AA"}, {"AA", "AQ"}, {"**"}} {
+		req, e := http.NewRequestWithContext(ctx, http.MethodPost, spare.executionTarget(b.ExecutionID, "complete"), bytes.NewReader(doc))
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Content-Type", runnerContentType(devopsbuildv1.DocumentMediaType, true))
+		req.Header.Set("Accept", devopsbuildv1.DocumentMediaType)
+		req.Header.Set(runnerProofHeader, runnerProofVersion)
+		for _, proof := range proofs {
+			req.Header.Add(runnerSignatureHeader, proof)
+		}
+		res, e := wire.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		assertEmptyRunnerResponse(t, res, http.StatusBadRequest)
+	}
+	before, e := spool.Observe(ctx, request)
+	if e != nil || before.Receipt != nil {
+		t.Fatal("unverified result escaped", e)
+	}
+	for range 2 {
+		if err := spare.Complete(ctx, b, result); err != nil {
+			t.Fatalf("signed completion: %v", err)
+		}
+	}
+	got, e := spool.Observe(ctx, request)
+	if e != nil || got.Receipt == nil || got.Receipt.RunnerProof.FencingToken != b.FencingToken || got.Receipt.ExecutorID != spare.RunnerID() || devopsbuildv1.ValidateReceipt(request, *got.Receipt) != nil {
+		t.Fatal("winning result", e)
+	}
+	// Recomputing the public checksum cannot grant a different lease or
+	// authorize a changed submission with the same execution ID.
+	for _, edit := range []func(*devopsbuildv1.Receipt){
+		func(r *devopsbuildv1.Receipt) { r.RunnerProof.FencingToken++ },
+		func(r *devopsbuildv1.Receipt) { r.RunnerProof.PublicKey = r.RunnerProof.Signature },
+		func(r *devopsbuildv1.Receipt) { r.RunnerProof.Signature = "AA" },
+		func(r *devopsbuildv1.Receipt) { r.RunnerProof.RequestDigest = request.InputDigest },
+		func(r *devopsbuildv1.Receipt) { r.ExecutorID = first.RunnerID() },
+	} {
+		bad := *got.Receipt
+		edit(&bad)
+		bad.ContentDigest = devopsbuildv1.DigestReceipt(bad)
+		if devopsbuildv1.ValidateReceiptShape(bad) == nil {
+			t.Fatal("tampered persisted proof")
+		}
+	}
+	mutated := request
+	mutated.RunnerSet = spare.RunnerID()
+	if devopsbuildv1.ValidateReceipt(mutated, *got.Receipt) == nil {
+		t.Fatal("signature transplanted to a changed runner set")
+	}
+}
+
+// Keep a TLS 1.3 connection open past the leaf deadline. A fresh handshake
+// would fail by itself, so require actual connection reuse for this gate.
+func TestRunnerRequiresLiveCertificateAfterHandshake(t *testing.T) {
+	pki := newGatewayTestPKI(t)
+	now := time.Now().UTC()
+	ca, key := createTestCA(t, "short-lived", 41, now)
+	pki.runnerRoots.AddCert(ca)
+	until := now.Truncate(time.Second).Add(4 * time.Second)
+	cert := issueTestCertificate(t, ca, key, 42, until.Add(-time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, []string{runnerOneIdentity})
+	server := startRunnerServer(t, gatewaySpool(t), pki, time.Now)
+	c, e := NewRunnerClient(server.URL, gatewayServerName, cert, pki.serverRoots, runnerNamespace)
+	if e != nil {
+		t.Fatal(e)
+	}
+	dst := func(devopsbuildv1.Assignment) (io.Writer, error) { return io.Discard, nil }
+	if _, ok, e := c.Claim(t.Context(), dst); e != nil || ok {
+		t.Fatal("valid connection", e)
+	}
+	// Sleep uses elapsed time. Certificate validity uses wall time, which
+	// can move during a sleep on a virtualized runner. Check the precondition
+	// before issuing exactly one post-expiry request on the live connection.
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil || !leaf.NotAfter.Equal(until) {
+		t.Fatal("unexpected leaf expiry", err)
+	}
+	started := time.Now()
+	for remaining := time.Until(leaf.NotAfter); remaining > 0; remaining = time.Until(leaf.NotAfter) {
+		if time.Since(started)+remaining > 10*time.Second {
+			t.Fatal("wall clock did not reach certificate deadline")
+		}
+		time.Sleep(remaining)
+	}
+
+	var reused atomic.Bool
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) }})
+	if _, ok, e := c.Claim(ctx, dst); !reused.Load() || ok || !errors.Is(e, ErrRunnerRejected) {
+		t.Fatalf("expired connection reused=%t claim=%t wall offset=%v err=%v", reused.Load(), ok, time.Since(leaf.NotAfter), e)
+	}
+}
 
 func TestRunnerClientAndJournalCompleteDurableMTLSRoundTrip(t *testing.T) {
 	spool := gatewaySpool(t)

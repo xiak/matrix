@@ -10,14 +10,15 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   block?: boolean;
   iconOnly?: boolean;
 } & (
-  | { asChild: true; loading?: never }
-  | { asChild?: false; loading?: boolean }
+  | { asChild: true; loading?: never; preparing?: never }
+  | { asChild?: false; loading?: boolean | "rotate"; preparing?: boolean }
 );
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   {
     asChild = false,
     loading = false,
+    preparing = false,
     children,
     disabled,
     iconOnly = false,
@@ -34,9 +35,11 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   return (
     <Element
       {...props}
-      aria-busy={loading || props["aria-busy"]}
+      aria-busy={!!loading || preparing || props["aria-busy"]}
+      data-preparing={preparing || undefined}
       data-loading={loading || undefined}
-      disabled={loading || disabled}
+      data-button-variant={variant}
+      disabled={!!loading || preparing || disabled}
       className={classNames(
         styles.button,
         styles[variant],
@@ -48,7 +51,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       ref={ref}
       type={asChild ? undefined : type}
     >
-      {loading ? <><Spinner />{children}</> : children}
+      {loading === true ? <><Spinner />{children}</> : children}
     </Element>
   );
 });

@@ -168,6 +168,46 @@ type WorkloadRoleCommandResultList struct {
 	Items      []WorkloadRoleCommandResult `json:"items"`
 }
 
+// ResolveWorkloadRoleBindingRequest selects a product resource, never an
+// Account or Role. Both identities are derived from the two credentials.
+type ResolveWorkloadRoleBindingRequest struct {
+	Template ServiceRoleTemplateReference `json:"template"`
+	Workload ResourceReference            `json:"workload"`
+}
+
+// A missing binding is explicit. A truncated or empty reply cannot be
+// interpreted as permission to establish a new relationship.
+type WorkloadRoleBindingResolution struct {
+	AccountID AccountID                    `json:"accountId"`
+	Template  ServiceRoleTemplateReference `json:"template"`
+	Workload  ResourceReference            `json:"workload"`
+	Status    string                       `json:"status"`
+	Binding   *WorkloadRoleBinding         `json:"binding,omitempty"`
+}
+
+func ValidateResolveWorkloadRoleBindingRequest(q ResolveWorkloadRoleBindingRequest) error {
+	if !profileIdentifier(string(q.Workload.Kind), true) || ValidateID("workload.id", q.Workload.ID) != nil {
+		return errors.New("invalid workload identity")
+	}
+	return ValidateServiceRoleTemplateReference(q.Template)
+}
+
+func ValidateWorkloadRoleBindingResolution(r WorkloadRoleBindingResolution) error {
+	q := ResolveWorkloadRoleBindingRequest{Template: r.Template, Workload: r.Workload}
+	if ValidateID("accountId", string(r.AccountID)) != nil || ValidateResolveWorkloadRoleBindingRequest(q) != nil {
+		return errors.New("invalid workload resolution")
+	}
+	if r.Status == "UNBOUND" && r.Binding == nil {
+		return nil
+	}
+	b := r.Binding
+	if r.Status != "ACTIVE" || b == nil || ValidateWorkloadRoleBinding(*b) != nil || b.Status != WorkloadRoleBindingActive || b.AccountID != r.AccountID ||
+		b.Workload != r.Workload || b.Template != r.Template {
+		return errors.New("inconsistent workload resolution")
+	}
+	return nil
+}
+
 // CreateWorkloadRoleBindingRequest carries one product PEP decision input and
 // one exact release-owned template reference. IdempotencyKey is the product's
 // public command identity; Authorization.RequestID is its deterministic,
@@ -557,7 +597,7 @@ func (value ServiceRoleTemplate) Reference() ServiceRoleTemplateReference {
 
 func ValidateServiceRoleTemplateList(value ServiceRoleTemplateList) error {
 	if value.APIVersion != APIVersion || value.Kind != "ServiceRoleTemplateList" || value.Items == nil ||
-		len(value.Items) > DirectoryPageSize {
+		len(value.Items) > MaxServiceRoleTemplateListItems {
 		return errors.New("service role template list is invalid")
 	}
 	var previous ServiceRoleTemplateID

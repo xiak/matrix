@@ -2,9 +2,9 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowLeft } from "lucide-react";
-import { Alert, Button } from "@ui/xiak";
-import { useEffectiveCredential, useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
+import { Alert, Button, ContentPage, Card } from "@ui/xiak";
+import { useEffectiveCredential, useExpireEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
+import { useSession } from "@/features/auth/application/SessionProvider";
 import type { DeliveryRoutes } from "@/features/devops/repositories/delivery";
 import { controlPlaneInventory, type ServiceListState } from "../repositories/installedProducts";
 import { useConsoleNavigation } from "../routes/ConsoleNavigation";
@@ -12,7 +12,7 @@ import styles from "./ConsoleOverview.module.css";
 
 const DevOpsWorkspace = lazy(() => import("@/features/devops/renderers/DevOpsWorkspace"));
 
-export function useInstalledServices(active: boolean, source: "services" | "products") {
+export function useInstalledServices(active: boolean, source: "services" | "products", refresh: "clear" | "retain" = "clear") {
   const credential = useEffectiveCredential();
   const expire = useExpireEffectiveCredential();
   const [attempt, retry] = useState(0);
@@ -45,34 +45,41 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
     void read();
     return () => { clearTimeout(timer); controller.abort(); };
   }, [active, attempt, credential, expire, source]);
-  const current = active && credential && result?.credential === credential && result.source === source && result.attempt === attempt ? result.state : undefined;
+  const current = active && credential && result?.credential === credential && result.source === source && (result.attempt === attempt || refresh === "retain") ? result.state : undefined;
   const changing = typeof current === "object" && !Array.isArray(current);
   return { state: changing ? current.active : current, paused: changing ? current.paused : undefined,
-    credential, reload: () => retry((n) => n + 1) };
+    refreshing: Boolean(current && result?.attempt !== attempt), credential, reload: () => retry((n) => n + 1) };
 }
 
 export function InstalledServices({ tenant, combined, view }: { view?: string; tenant?: string; combined?: DeliveryRoutes }) {
   const t = useTranslations("Platform");
+  const role = useRoleSession();
+  const session = useSession();
+  const sessionId = role.mode === "ROLE" ? role.identity?.session.id : session.current?.session.id;
   const { navigate } = useConsoleNavigation();
   const { state, paused, credential, reload } = useInstalledServices(true, combined ? "products" : "services");
   const services = Array.isArray(state) ? state : [];
   const product = services.find((s) => s.id === "devops");
   const hosting = services.find((s) => s.id === "application-paas" && s.health !== "UNAVAILABLE");
+  const back = combined ? undefined : { label: t("backProducts"), parentLabel: t("backProducts"), onClick: () => navigate("/console/") };
+  const heading = back && <ContentPage.Heading title={t("products.devops")} back={back} />;
+  const ready = product && product.health !== "UNAVAILABLE" && tenant && credential;
   return <section className={styles.inventory}>
-    {!combined && <Button variant="ghost" onClick={() => navigate("/console/")}>
-      <ArrowLeft aria-hidden />{t("backProducts")}</Button>}
+    {!ready && heading}
     {product?.health === "DEGRADED" && <Alert status="warning">{t("degraded")}</Alert>}
     {paused?.some(entry => entry.id === "devops") ? <Alert status="warning">{t("changing")}</Alert> :
       product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
-      tenant && credential && product ?
-      <Suspense fallback={<p role="status">{t("loading")}</p>}>
-        <DevOpsWorkspace routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
+      ready ?
+      <Suspense fallback={<>{heading}<Card.Loading label={t("loading")} /></>}>
+        <DevOpsWorkspace sessionId={sessionId} routes={combined} back={back} view={view === "environments" || view === "pipelines" ? view : "overview"}
           changeView={combined ? undefined : (tab) => navigate("/console/?service=devops" + (tab === "overview" ? "" : "&view=" + tab))}
           tenant={tenant} credential={credential} version={product.version} salesClosed={product.salesClosed}
+          subjectId={role.mode === "ROLE" ? role.identity?.role.id : session.current?.session.principalId}
           git={services.some((s) => s.id === "gitea")} zot={services.some((s) => s.id === "zot")}
           hosting={Boolean(hosting)} canProvision={Boolean(hosting && !hosting.salesClosed)} />
       </Suspense> :
-      <p role="status">{t(!state ? "loading" : state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
+      !state ? <Card.Loading label={t("loading")} /> :
+      <p role="status">{t(state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
         "notInstalled")}</p>}
     {(state === "unavailable" || product?.health === "UNAVAILABLE" || paused?.some(entry => entry.id === "devops")) &&
       <Button onClick={reload}>{t("retry")}</Button>}

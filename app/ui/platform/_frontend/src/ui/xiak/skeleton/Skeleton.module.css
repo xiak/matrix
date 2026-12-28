@@ -2,38 +2,28 @@
 
 @layer xiak {
 .skeleton {
-  position: relative;
-  overflow: hidden;
-  min-height: var(--xiak-control-height);
-  border-radius: var(--xiak-radius-control);
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0.52rem;
+  border-radius: var(--xiak-radius-small);
   background: var(--xiak-color-bg-skeleton);
-  contain: paint;
 }
+.caption { width: 60%; min-height: 0.43rem; }
+.number { width: 2.25rem; min-height: 0.72em; }
+.badge { width: 2.6rem; min-height: 0.84rem; border-radius: var(--xiak-radius-pill); }
+.icon, .avatar { width: var(--xiak-navigation-icon); aspect-ratio: 1; flex: none; }
+.avatar { border-radius: var(--xiak-radius-pill); width: var(--xiak-control-height); }
+.control { min-height: var(--xiak-control-height); border-radius: var(--xiak-radius-control); }
 
-.skeleton::after {
-  position: absolute;
-  inset: 0;
-  content: "";
-  background: linear-gradient(
-    90deg,
-    transparent,
-    var(--xiak-color-bg-skeleton-active),
-    transparent
-  );
-  transform: translate3d(-100%, 0, 0);
-  animation: shimmer var(--xiak-motion-skeleton) linear var(--xiak-motion-dialog) infinite;
+/* Reserve space now. One quiet reveal, no per-cell shimmer loops. */
+.skeleton:not([data-static]) {
+  animation: reveal var(--xiak-motion-fast) var(--xiak-ease-enter) var(--xiak-motion-loading-delay) backwards;
 }
-
-@keyframes shimmer {
-  to {
-    transform: translate3d(100%, 0, 0);
-  }
-}
-
+@keyframes reveal { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .skeleton::after {
-    animation: none;
-    transform: none;
+  @layer base {
+    .skeleton:not([data-static]) { animation: reveal 0s var(--xiak-motion-loading-delay) backwards !important; }
   }
 }
 }

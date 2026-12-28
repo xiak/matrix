@@ -613,6 +613,30 @@ describe("ControlPlaneProvider", () => {
     expect(repository.getInstallation).not.toHaveBeenCalled();
   });
 
+  it("rechecks a visited region once without blocking paint and evicts it on denial", async () => {
+    const source = snapshot(readyInstallation, 1);
+    const load = vi.fn<ControlPlaneRepository["load"]>(async (_credential, resources) => resourceSlice(source, resources));
+    const repository: ControlPlaneRepository = {
+      load, getInstallation: vi.fn(), activateQuota: vi.fn(), createInstallation: vi.fn()
+    };
+    const screen = render(<SessionProvider repository={iamRepository()}>
+      <ControlPlaneProvider repository={repository} selection={{ section: "regions" }}><Probe /></ControlPlaneProvider>
+    </SessionProvider>);
+    await act(async () => { fireEvent.click(screen.getByText("login")); });
+    const region = () => JSON.parse(screen.getByTestId("projections").textContent!).regions;
+    expect(region()).toBe("regions");
+    await act(async () => { fireEvent.click(screen.getByText("prepare catalog")); });
+    let deny!: (error: Error) => void;
+    load.mockClear().mockImplementationOnce(() => new Promise((_, reject) => { deny = reject; }));
+    await act(async () => { fireEvent.click(screen.getByText("prepare regions")); });
+    await act(async () => { fireEvent.click(screen.getByText("prepare regions")); });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(region()).toBe("regions");
+    expect(screen.getByTestId("loading").textContent).toBe("false");
+    await act(async () => { deny(new HttpProblem(403, "forbidden")); });
+    expect(region()).toBe("none");
+  });
+
   it("does not reuse another product's data admission", async () => {
     const repository: ControlPlaneRepository = { load: vi.fn(), getInstallation: vi.fn(), activateQuota: vi.fn(), createInstallation: vi.fn() };
     const screen = render(<SessionProvider repository={iamRepository()}><ControlPlaneProvider productAccess={{ product: "mysql", ready: true }} repository={repository} selection={{ section: "catalog", product: "postgresql" }}><Probe /></ControlPlaneProvider></SessionProvider>);

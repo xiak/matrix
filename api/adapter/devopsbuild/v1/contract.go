@@ -86,6 +86,7 @@ type StepReceipt struct {
 // Native output, exit text, host paths, container IDs, and runner diagnostics
 // are deliberately absent.
 type Receipt struct {
+	RunnerProof            RunnerProof              `json:"runnerProof,omitzero"`
 	TenantID               devopsv1.TenantID        `json:"tenantId"`
 	RunID                  devopsv1.ResourceID      `json:"runId"`
 	CommandID              string                   `json:"commandId"`
@@ -179,6 +180,12 @@ func ValidateReceipt(request Request, value Receipt) error {
 		value.ToolchainImageDigest != request.ToolchainImageDigest {
 		problems = append(problems, errors.New("build receipt does not bind its request"))
 	}
+	if value.RunnerProof != (RunnerProof{}) {
+		digest, e := DigestRequest(request)
+		if e != nil || request.RunnerSet == "" || digest != value.RunnerProof.RequestDigest {
+			problems = append(problems, errors.New("runner proof submission mismatch"))
+		}
+	}
 	for index, step := range value.Steps {
 		if step.Ordinal != request.Steps[index].Ordinal || step.Kind != request.Steps[index].Kind {
 			problems = append(problems, errors.New("build receipt step identity is invalid"))
@@ -231,6 +238,9 @@ func ValidateReceiptShape(value Receipt) error {
 		!validConclusions(value.Conclusion, value.Steps) {
 		problems = append(problems, errors.New("build receipt execution evidence is invalid"))
 	}
+	if value.RunnerProof != (RunnerProof{}) && !value.RunnerProof.verifies(value) {
+		problems = append(problems, errors.New("pooled runner signature is invalid"))
+	}
 	if value.ContentDigest != DigestReceipt(value) {
 		problems = append(problems, errors.New("build receipt digest is invalid"))
 	}
@@ -257,6 +267,12 @@ func DigestReceipt(value Receipt) string {
 		writeString(digest, string(step.Kind))
 		writeString(digest, string(step.Conclusion))
 	}
+	if proof := value.RunnerProof; proof != (RunnerProof{}) {
+		writeString(digest, proof.RequestDigest)
+		writeUint64(digest, proof.FencingToken)
+		writeString(digest, proof.PublicKey)
+		writeString(digest, proof.Signature)
+	}
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }
 
@@ -266,17 +282,16 @@ func ExecutionID(value Request) (string, error) {
 	if err := ValidateRequest(value); err != nil {
 		return "", err
 	}
+	return executionIdentity(value.CommandID, value.InputDigest, value.PipelineRevisionDigest, value.SourceArchiveDigest), nil
+}
+
+func executionIdentity(command, input, revision, archive string) string {
 	digest := sha256.New()
 	writeString(digest, "matrix-devops-build-execution-v1")
-	for _, field := range []string{
-		value.CommandID,
-		value.InputDigest,
-		value.PipelineRevisionDigest,
-		value.SourceArchiveDigest,
-	} {
+	for _, field := range []string{command, input, revision, archive} {
 		writeString(digest, field)
 	}
-	return "sha256:" + hex.EncodeToString(digest.Sum(nil)), nil
+	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }
 
 // DigestRequest binds every field of a valid Request to the canonical v1

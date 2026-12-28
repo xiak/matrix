@@ -32,6 +32,7 @@ type PendingOtherSessionsRevocation = {
 type OwnSessionsContextValue = {
   supported: boolean;
   page: OwnSessionPage | null;
+  pageRevision: number;
   loading: boolean;
   revokingId: string | null;
   revokingOthers: boolean;
@@ -62,14 +63,25 @@ function identityKey(credential: string | null, current: AuthenticatedSession | 
     : null;
 }
 
-export function OwnSessionsProvider(props: OwnSessionsProviderProps) {
+export function OwnSessionsProvider({ restoring, ...props }: OwnSessionsProviderProps & { restoring: boolean }) {
   const ownerKey = identityKey(props.credential, props.current);
-  return <OwnSessionsStateProvider {...props} key={ownerKey ?? "anonymous"} ownerKey={ownerKey} />;
+  // A restoring boundary is empty and cannot issue any session commands.
+  // Its first verified owner can adopt it. Every logout, explicit login or
+  // owner change still discards all in-flight and uncertain command state.
+  const [boundary, setBoundary] = useState({ ownerKey, restoring, generation: 0 });
+  if (boundary.ownerKey !== ownerKey || boundary.restoring !== restoring) {
+    const firstRestore = boundary.restoring && boundary.ownerKey === null && ownerKey !== null;
+    const reset = boundary.ownerKey !== ownerKey && !firstRestore;
+    setBoundary({ ownerKey, restoring, generation: boundary.generation + (reset ? 1 : 0) });
+  }
+  return <OwnSessionsStateProvider {...props} key={boundary.generation} ownerKey={ownerKey} />;
 }
 
 function OwnSessionsStateProvider({ children, repository, credential, current, expire, ownerKey }: OwnSessionsProviderProps & { ownerKey: string | null }) {
   const pending = useRef<PendingRevocation | null>(null);
   const pendingOthers = useRef<PendingOtherSessionsRevocation | null>(null);
+  const latest = useRef(0);
+  const [pageRevision, setPageRevision] = useState(0);
   const [page, setPage] = useState<OwnSessionPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -90,6 +102,7 @@ function OwnSessionsStateProvider({ children, repository, credential, current, e
   const load = useCallback(async (after?: string) => {
     if (!repository.sessions || !credential || !current || !ownerKey) return false;
     const expectedCredential = credential;
+    const ticket = ++latest.current;
     setLoading(true);
     setError(null);
     try {
@@ -101,9 +114,13 @@ function OwnSessionsStateProvider({ children, repository, credential, current, e
       ) {
         throw new Error("INVALID_IAM_RESPONSE");
       }
+      if (latest.current !== ticket) return false;
+      setPageRevision(ticket);
       setPage(result);
       return true;
     } catch (loadError) {
+      if (latest.current !== ticket) return false;
+      setPage(null);
       if (loadError instanceof HttpProblem && loadError.status === 401) {
         pending.current = null;
         pendingOthers.current = null;
@@ -115,7 +132,7 @@ function OwnSessionsStateProvider({ children, repository, credential, current, e
       }
       return false;
     } finally {
-      setLoading(false);
+      if (latest.current === ticket) setLoading(false);
     }
   }, [credential, current, expire, ownerKey, repository.sessions]);
 
@@ -244,7 +261,7 @@ function OwnSessionsStateProvider({ children, repository, credential, current, e
 
   const value = useMemo<OwnSessionsContextValue>(() => ({
     supported,
-    page,
+    page, pageRevision,
     loading,
     revokingId,
     revokingOthers,
@@ -257,7 +274,7 @@ function OwnSessionsStateProvider({ children, repository, credential, current, e
     revoke,
     revokeOthers,
     clearFeedback
-  }), [clearFeedback, error, load, loading, otherRevokedCount, page, revoke, revokeOthers, revokingId, revokingOthers, success, supported, uncertainOthers, uncertainTargetId]);
+  }), [clearFeedback, error, load, loading, otherRevokedCount, page, pageRevision, revoke, revokeOthers, revokingId, revokingOthers, success, supported, uncertainOthers, uncertainTargetId]);
 
   return <OwnSessionsContext.Provider value={value}>{children}</OwnSessionsContext.Provider>;
 }

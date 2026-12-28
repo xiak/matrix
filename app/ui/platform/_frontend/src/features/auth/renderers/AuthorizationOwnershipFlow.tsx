@@ -1,48 +1,51 @@
 "use client";
 
-import { useId, type ReactNode } from "react";
+import { useId, type ComponentProps, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { Badge } from "@ui/xiak";
 import styles from "./AuthorizationOwnershipFlow.module.css";
-
-type OwnershipStatus = "info" | "warning" | "success" | "neutral";
 
 export type AuthorizationOwnershipStep = {
   id: string;
   badge: string;
   title: string;
   hint: string;
-  status?: OwnershipStatus;
-  action?: ReactNode;
+  status?: ComponentProps<typeof Badge>["status"];
 };
 
 /**
  * Shared ownership boundary for product declarations, IAM publication and
  * tenant consumption. It deliberately renders no command on its own.
  */
-export function AuthorizationOwnershipFlow({ title, hint, steps }: {
+export function AuthorizationOwnershipFlow({ title, hint, steps, heading: Heading = "h3", summary, children }: {
   title: string;
   hint: string;
   steps: AuthorizationOwnershipStep[];
+  heading?: "h3" | "h4";
+  summary?: ReactNode;
+  children?: ReactNode;
 }) {
   const titleId = useId();
 
   return <section aria-labelledby={titleId} className={styles.root}>
     <div className={styles.heading}>
-      <h3 id={titleId}>{title}</h3>
+      <div className={styles.title}>
+        <Heading id={titleId}>{title}</Heading>
+        {summary}
+      </div>
       <p>{hint}</p>
     </div>
     <ol className={styles.stages}>
       {steps.map((step, index) => <li key={step.id}>
-        <span className={styles.index} aria-hidden="true">{index + 1}</span>
+        <span className={styles.index} aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
         <div className={styles.copy}>
           <strong>{step.title}</strong>
           <small>{step.hint}</small>
-          {step.action ? <div className={styles.action}>{step.action}</div> : null}
         </div>
         <Badge status={step.status ?? "neutral"}>{step.badge}</Badge>
       </li>)}
     </ol>
+    {children}
   </section>;
 }
 

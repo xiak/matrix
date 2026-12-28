@@ -23,11 +23,11 @@ import type {
 } from "../domain/session";
 import type { EnrollmentRecoveryMaterial, FirstEnrollmentProgress } from "../domain/personalSecurity";
 import { httpIamRepository } from "../repositories/httpIamRepository";
-import type { IamRepository } from "../repositories/iamRepository";
+import type { IamRepository, PasswordRequirementsRequest } from "../repositories/iamRepository";
 import { createForegroundSessionTouchReporter } from "./foregroundSessionActivity";
 import { OwnSessionsProvider } from "./OwnSessionsProvider";
 import { PersonalSecurityProvider } from "./PersonalSecurityProvider";
-import { RoleSessionProvider } from "./RoleSessionProvider";
+import { RoleSessionProvider, useEffectiveCredential } from "./RoleSessionProvider";
 
 export type SessionErrorCode = "invalidCredentials" | "invalidLoginFormat" | "tooManyAttempts" | "loginUnavailable" | "federationFailed"
   | "invalidVerificationCode" | "challengeExpired" | "challengeUnavailable"
@@ -79,6 +79,7 @@ type SessionContextValue = {
 };
 
 type CredentialContextValue = {
+  readPasswordRequirements: IamRepository["readPasswordRequirements"];
   credential: string | null;
 };
 
@@ -254,9 +255,9 @@ export function SessionProvider({
     }
   }, [announceBrowserSession, forget, repository]);
 
-  // Start the existing restoration microtask during hydration, before the
-  // initial paint of the login boundary. The revision fence still owns it.
-  useLayoutEffect(() => {
+  // The first paint is neutral. Schedule the check after mount so React's
+  // development effect replay can cancel its first pass before it reaches IAM.
+  useEffect(() => {
     if (!repository.restoreSession) return;
     const revision = authenticationRevisionRef.current;
     let disposed = false;
@@ -1033,13 +1034,15 @@ export function SessionProvider({
     isCurrentSession,
     expire
   }), [acknowledgeEnrollmentRecovery, acknowledgeReauthentication, authenticatorRecovery, cancelAuthenticationChallenge, challenge, changeChallengePassword, changePassword, clearError, restoreSession, repository, startFederation, takeRestoredIdentity, confirmAuthenticatorRecovery, confirmFirstEnrollmentContact, confirmFirstEnrollmentFactor, current, enrollmentRecovery, firstEnrollment, reauthenticationReason, signInNotice, enterAuthenticatorRecovery, error, expire, inspectAuthenticatorRecovery, isCurrentSession, leaveAuthenticatorRecovery, login, logout, passwordChange, phase, sessionRevision, restartAuthenticatorRecovery, startAuthenticatorRecovery, startFirstEnrollmentContact, startFirstEnrollmentFactor, verifyAuthenticationChallenge]);
-  const credentialValue = useMemo(() => ({ credential }), [credential]);
+  const credentialValue = useMemo(() => ({
+    credential, readPasswordRequirements: repository.readPasswordRequirements, sessionRevision
+  }), [credential, repository, sessionRevision]);
 
   return (
     <CredentialContext.Provider value={credentialValue}>
       <SessionContext.Provider value={sessionValue}>
         <PersonalSecurityProvider repository={repository} credential={credential} current={current} sessionRevision={sessionRevision} isCurrentSession={isCurrentSession} expire={expire} completeEnrollment={completeEnrollment} completeRemoval={completeAuthenticatorRemoval}>
-          <OwnSessionsProvider repository={repository} credential={credential} current={current} expire={expire}>
+          <OwnSessionsProvider restoring={phase === "restoring"} repository={repository} credential={credential} current={current} expire={expire}>
             <RoleSessionProvider current={current} expireSource={expire} repository={repository} sourceCredential={credential}>
               {children}
             </RoleSessionProvider>
@@ -1054,6 +1057,31 @@ export function useSession(): SessionContextValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error("useSession must be used inside SessionProvider");
   return value;
+}
+
+// Session and challenge credentials stay in the provider. A rule read never
+// accepts a password or a login name, even from a caller in another feature.
+export function usePasswordRequirementReader() {
+  const session = useContext(SessionContext);
+  const source = useContext(CredentialContext);
+  const effective = useEffectiveCredential();
+  const challenge = session?.challenge;
+  return useMemo(() => {
+    const read = source?.readPasswordRequirements;
+    if (!read) return null;
+    return (purpose: PasswordRequirementsRequest["purpose"], targetId: string | undefined, signal: AbortSignal) => {
+      if (purpose === "challenge") {
+        if (!challenge) return null;
+        return read({ purpose, challengeId: challenge.challenge.id, challengeCredential: challenge.challengeCredential }, signal);
+      }
+      const credential = purpose === "self" ? source.credential : effective;
+      if (!credential) return null;
+      if (purpose === "root-recovery" || purpose === "user-reset") {
+        return targetId ? read({ purpose, credential, targetId }, signal) : null;
+      }
+      return read({ purpose, credential }, signal);
+    };
+  }, [challenge, effective, source]);
 }
 
 export function useSessionCredential(): string | null {

@@ -86,6 +86,7 @@ type Workflow interface {
 	ListServiceRoleTemplates(context.Context, iamv1.Secret, string) (iamv1.ServiceRoleTemplateList, error)
 	ListServiceLinkedRoles(context.Context, iamv1.Secret, string, string) (iamv1.ServiceLinkedRoleList, error)
 	GetServiceLinkedRole(context.Context, iamv1.Secret, iamv1.RoleID, string, string) (iamv1.ServiceLinkedRoleAccess, error)
+	ResolveWorkloadRoleBinding(context.Context, iamv1.Secret, iamv1.Secret, iamv1.ResolveWorkloadRoleBindingRequest, string) (iamv1.WorkloadRoleBindingResolution, error)
 	CreateWorkloadRoleBinding(context.Context, iamv1.Secret, iamv1.Secret, iamv1.CreateWorkloadRoleBindingRequest) (iamv1.ServiceLinkedRoleAccess, error)
 	RevokeWorkloadRoleBinding(context.Context, iamv1.Secret, iamv1.Secret, iamv1.WorkloadRoleBindingID, iamv1.RevokeWorkloadRoleBindingRequest) (iamv1.WorkloadRoleBinding, error)
 	ListWorkloadRoleCommandResults(context.Context, iamv1.Secret, iamv1.Secret, iamv1.WorkloadRoleCommandType) (iamv1.WorkloadRoleCommandResultList, error)
@@ -116,6 +117,7 @@ type Workflow interface {
 	Readiness(context.Context) (iamv1.Readiness, error)
 	BootstrapStatus(context.Context, iamv1.Secret) (iamv1.BootstrapStatus, error)
 	ServiceIdentity(context.Context, iamv1.Secret) (iamv1.ServiceIdentity, error)
+	VerifyServiceProfile(context.Context, iamv1.Secret, iamv1.AuthorizationProfileReference) (iamv1.ServiceIdentity, error)
 	ResolveAuditProducer(context.Context, iamv1.Secret, iamv1.ResolveAuditProducerRequest) (iamv1.AuditProducerAuthorization, error)
 	Login(context.Context, iamv1.LoginRequest) (iamv1.LoginResponse, error)
 	VerifyAuthenticationChallenge(context.Context, string, iamv1.VerifyAuthenticationChallengeRequest) (iamv1.LoginResponse, error)
@@ -149,6 +151,7 @@ type Workflow interface {
 	RevokeOtherSessions(context.Context, iamv1.Secret, iamv1.RevokeSessionRequest) (iamv1.RevokeOtherSessionsResponse, error)
 	ChangePassword(context.Context, iamv1.Secret, iamv1.ChangePasswordRequest) (iamv1.ChangePasswordResponse, error)
 	PasswordRequirements(context.Context, iamv1.Secret) (iamv1.PasswordRequirements, error)
+	PasswordInputRequirements(context.Context, iamv1.Secret, iamv1.Action, string, string) (iamv1.PasswordInputRequirements, error)
 	ChallengePasswordRequirements(context.Context, string, iamv1.ChallengePasswordRequirementsRequest) (iamv1.PasswordRequirements, error)
 	NotificationContact(context.Context, iamv1.Secret) (iamv1.NotificationContact, error)
 	NotificationVerification(context.Context, iamv1.Secret, string) (iamv1.NotificationContactVerification, error)
@@ -177,6 +180,8 @@ type Workflow interface {
 		iamv1.AuthorizationRequest,
 	) (iamv1.AuthorizationDecision, error)
 	DiagnoseAuthorization(context.Context, iamv1.Secret, iamv1.Secret, iamv1.AuthorizationRequest) (iamv1.CurrentAccessDiagnosis, error)
+	VerifyProjectReview(context.Context, iamv1.Secret, iamv1.Secret, iamv1.VerifyProjectReviewRequest) (iamv1.ProjectReview, error)
+	ResolveProjectActors(context.Context, iamv1.Secret, iamv1.Secret, iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)
 	ResolveAuthorizationSubject(context.Context, iamv1.Secret, iamv1.Secret, iamv1.ResolveAuthorizationSubjectRequest) (iamv1.AuthorizationSubjectContext, error)
 	ResolveAccessKeySubject(context.Context, iamv1.Secret, iamv1.ResolveAccessKeySubjectRequest) (iamv1.AccessKeySubjectContext, error)
 	AuthorizeBatch(context.Context, iamv1.Secret, iamv1.Secret, iamv1.AuthorizationBatchRequest) (iamv1.AuthorizationBatchDecision, error)
@@ -215,6 +220,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/ready", value.ready)
 	routes.HandleFunc("/v1/bootstrap/status", value.bootstrapStatus)
 	routes.HandleFunc("/v1/service-identity", value.serviceIdentity)
+	routes.HandleFunc("/v1/internal/service-identity:verify-profile", value.verifyServiceProfile)
 	routes.HandleFunc("/v1/audit-producer:resolve", value.resolveAuditProducer)
 	routes.HandleFunc("/v1/auth/login", value.login)
 	routes.HandleFunc("/v1/auth/browser-session", value.currentBrowserSession)
@@ -237,6 +243,7 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/service-role-templates", value.serviceRoleTemplates)
 	routes.HandleFunc("/v1/service-linked-roles", value.serviceLinkedRoles)
 	routes.HandleFunc("/v1/service-linked-roles/", value.serviceLinkedRole)
+	routes.HandleFunc("/v1/internal/workload-role-bindings:resolve", value.resolveWorkloadRoleBinding)
 	routes.HandleFunc("/v1/internal/workload-role-bindings", value.createWorkloadRoleBinding)
 	routes.HandleFunc("/v1/internal/workload-role-bindings/", value.revokeWorkloadRoleBinding)
 	routes.HandleFunc("/v1/internal/workload-role-command-results/", value.workloadRoleCommandResults)
@@ -269,12 +276,18 @@ func NewHandler(workflow Workflow, config Config) (http.Handler, error) {
 	routes.HandleFunc("/v1/auth/sessions/", value.revokeOwnSession)
 	routes.HandleFunc("/v1/auth/password", value.changePassword)
 	routes.HandleFunc("/v1/auth/password-requirements", value.passwordRequirements)
+	routes.HandleFunc("/v1/password-requirements/account-creation", value.passwordInputRequirements)
+	routes.HandleFunc("/v1/password-requirements/user-creation", value.passwordInputRequirements)
+	routes.HandleFunc("/v1/password-requirements/user-reset/{userId}", value.passwordInputRequirements)
+	routes.HandleFunc("/v1/password-requirements/root-recovery/{accountId}", value.passwordInputRequirements)
 	routes.HandleFunc("/v1/auth/notification-contact", value.notificationContact)
 	routes.HandleFunc("/v1/auth/notification-contact/verifications", value.startNotificationVerification)
 	routes.HandleFunc("/v1/auth/notification-contact/replacements", value.startNotificationContactReplacement)
 	routes.HandleFunc("/v1/auth/notification-contact/verifications/", value.notificationVerification)
 	routes.HandleFunc("/v1/authorize", value.authorize)
 	routes.HandleFunc("/v1/authorize:diagnose", value.diagnoseAuthorization)
+	routes.HandleFunc("/v1/internal/project-reviews:verify", value.verifyProjectReview)
+	routes.HandleFunc("/v1/internal/project-actors:resolve", value.resolveProjectActors)
 	routes.HandleFunc("/v1/internal/authorization-subject:resolve", value.resolveAuthorizationSubject)
 	routes.HandleFunc("/v1/internal/access-key-subject:resolve", value.resolveAccessKeySubject)
 	routes.HandleFunc("/v1/authorize:batch", value.authorizeBatch)
@@ -581,6 +594,34 @@ func (value *handler) serviceLinkedRole(response http.ResponseWriter, request *h
 	writeJSON(response, http.StatusOK, result)
 }
 
+func (value *handler) resolveWorkloadRoleBinding(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	serviceCredential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	subjectCredential, ok := subjectBearer(response, request)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[iamv1.ResolveWorkloadRoleBindingRequest](value, response, request)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.ResolveWorkloadRoleBinding(request.Context(), serviceCredential, subjectCredential, body, requestID(request))
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	if iamv1.ValidateWorkloadRoleBindingResolution(result) != nil || result.Template != body.Template || result.Workload != body.Workload {
+		value.writeError(response, request, identityaccess.ErrUnavailable)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
 func (value *handler) createWorkloadRoleBinding(response http.ResponseWriter, request *http.Request) {
 	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
 		return
@@ -793,6 +834,34 @@ func (value *handler) serviceIdentity(response http.ResponseWriter, request *htt
 	writeJSON(response, http.StatusOK, identity)
 }
 
+func (value *handler) verifyServiceProfile(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	if len(request.Header.Values("Matrix-Subject-Credential")) != 0 {
+		writeProblem(response, requestID(request), http.StatusBadRequest, "iam.header.unsupported", "IAM header unsupported")
+		return
+	}
+	credential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	ref, ok := decodeJSON[iamv1.AuthorizationProfileReference](value, response, request)
+	if !ok {
+		return
+	}
+	identity, err := value.workflow.VerifyServiceProfile(request.Context(), credential, ref)
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	if iamv1.ValidateServiceIdentity(identity) != nil {
+		value.writeError(response, request, identityaccess.ErrUnavailable)
+		return
+	}
+	writeJSON(response, http.StatusOK, identity)
+}
+
 func (value *handler) resolveAuditProducer(response http.ResponseWriter, request *http.Request) {
 	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
 		return
@@ -958,6 +1027,42 @@ func (value *handler) passwordRequirements(response http.ResponseWriter, request
 		return
 	}
 	writeJSON(response, http.StatusOK, result)
+}
+
+func (value *handler) passwordInputRequirements(w http.ResponseWriter, r *http.Request) {
+	if !value.requireMethod(w, r, http.MethodGet) || !rejectQueryAndBody(w, r) {
+		return
+	}
+	if len(r.Header.Values("Matrix-Subject-Credential")) != 0 {
+		writeProblem(w, requestID(r), http.StatusBadRequest, "iam.header.unsupported", "IAM header unsupported")
+		return
+	}
+	credential, ok := bearerCredential(w, r)
+	if !ok {
+		return
+	}
+	var action iamv1.Action
+	var id string
+	switch r.Pattern {
+	case "/v1/password-requirements/account-creation":
+		action = iamv1.ActionIAMAccountCreate
+	case "/v1/password-requirements/user-creation":
+		action = iamv1.ActionIAMUserCreate
+	case "/v1/password-requirements/user-reset/{userId}":
+		action, id = iamv1.ActionIAMUserPasswordReset, r.PathValue("userId")
+	case "/v1/password-requirements/root-recovery/{accountId}":
+		action, id = iamv1.ActionIAMAccountRootCredentialsRecover, r.PathValue("accountId")
+	}
+	rules, err := value.workflow.PasswordInputRequirements(r.Context(), credential, action, id, requestID(r))
+	if err != nil {
+		value.writeError(w, r, err)
+		return
+	}
+	if iamv1.ValidatePasswordInputRequirements(rules) != nil {
+		value.writeError(w, r, identityaccess.ErrUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, rules)
 }
 
 func (value *handler) changePassword(response http.ResponseWriter, request *http.Request) {
@@ -1255,6 +1360,54 @@ func (value *handler) diagnoseAuthorization(response http.ResponseWriter, reques
 		return
 	}
 	result, err := value.workflow.DiagnoseAuthorization(request.Context(), serviceCredential, subjectCredential, body)
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (value *handler) verifyProjectReview(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	serviceCredential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	subjectCredential, ok := subjectBearer(response, request)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[iamv1.VerifyProjectReviewRequest](value, response, request)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.VerifyProjectReview(request.Context(), serviceCredential, subjectCredential, body)
+	if err != nil {
+		value.writeError(response, request, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (value *handler) resolveProjectActors(response http.ResponseWriter, request *http.Request) {
+	if !value.requireMethod(response, request, http.MethodPost) || !rejectQuery(response, request) {
+		return
+	}
+	serviceCredential, ok := bearerCredential(response, request)
+	if !ok {
+		return
+	}
+	subjectCredential, ok := subjectBearer(response, request)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[iamv1.ResolveProjectActorsRequest](value, response, request)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.ResolveProjectActors(request.Context(), serviceCredential, subjectCredential, body)
 	if err != nil {
 		value.writeError(response, request, err)
 		return
@@ -2342,6 +2495,8 @@ func (value *handler) requireMethod(
 func (value *handler) writeError(response http.ResponseWriter, request *http.Request, err error) {
 	requestID := requestID(request)
 	switch {
+	case errors.Is(err, identityaccess.ErrPasswordRejected):
+		writeProblem(response, requestID, http.StatusUnprocessableEntity, "iam.password.rejected", "IAM new password rejected")
 	case errors.Is(err, identityaccess.ErrInvalidArgument):
 		writeProblem(response, requestID, http.StatusUnprocessableEntity, "iam.argument.invalid", "IAM argument invalid")
 	case errors.Is(err, identityaccess.ErrUnauthenticated):

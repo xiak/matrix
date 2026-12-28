@@ -288,6 +288,35 @@ func buildPaths() schema {
 			"getDeploymentRuntime", "Get current Deployment runtime", "deploymentId", "DeploymentRuntimeSnapshot",
 		),
 	}
+	impact := readOperation("getDeploymentReleaseImpact", "Inspect authorized Deployment and ApplicationRevision release impact", "deploymentId", "DeploymentReleaseImpact")
+	impactResponses := object(impact["responses"])
+	delete(object(impactResponses["200"]), "headers")
+	impactResponses["409"] = componentRef("#/components/responses/ProblemResponse")
+	paths["/v1/deployments/{deploymentId}/release-impact"] = schema{"get": impact}
+	view := readOperation("getDeploymentDeliveryObserver", "Inspect one deployment's scoped consent without opening a role session", "deploymentId", "DeliveryObserver")
+	command := readOperation("manageDeploymentDeliveryObserver", "Bind, revoke, or check one deployment with its own short-lived role", "deploymentId", "DeliveryObserver")
+	for _, op := range []schema{view, command} {
+		responses := object(op["responses"])
+		delete(object(responses["200"]), "headers")
+		object(responses["200"])["description"] = "Current tenant's deployment observer, with only the authorized projection on a successful CHECK."
+		responses["409"] = componentRef("#/components/responses/ProblemResponse")
+	}
+	command["parameters"] = []any{pathIDParameter("deploymentId"), schema{"name": "Idempotency-Key", "in": "header", "required": false, "description": "Required for BIND and REVOKE, forbidden for CHECK.", "schema": ref("ID")}}
+	command["requestBody"] = jsonRequestBody("DeliveryObserverCommand")
+	paths["/v1/deployments/{deploymentId}/delivery-observer"] = schema{"get": view, "post": command}
+	for _, purpose := range []string{"Release", "Rollback"} {
+		view := readOperation("getDelivery"+purpose+"Permit", "Inspect the exact deployment scope and consent", "deploymentId", "DeliveryPermit")
+		post := readOperation("manageDelivery"+purpose+"Permit", "Bind or revoke a generation-specific delivery permit without executing a deployment", "deploymentId", "DeliveryPermit")
+		for _, op := range []schema{view, post} {
+			responses := object(op["responses"])
+			delete(object(responses["200"]), "headers")
+			object(responses["200"])["description"] = "Current consent and deployment precondition"
+			responses["409"] = componentRef("#/components/responses/ProblemResponse")
+		}
+		post["parameters"] = []any{pathIDParameter("deploymentId"), schema{"name": "Idempotency-Key", "in": "header", "required": true, "schema": ref("ID")}}
+		post["requestBody"] = jsonRequestBody("DeliveryPermitCommand")
+		paths["/v1/deployments/{deploymentId}/delivery-"+strings.ToLower(purpose)] = schema{"get": view, "post": post}
+	}
 	paths["/v1/deployments/{deploymentId}/terminal-sessions"] = schema{
 		"post": createTerminalSessionOperation(),
 	}
@@ -811,6 +840,87 @@ func enumSchemas() map[string][]string {
 	}
 }
 
+func refineDeliveryObserver(schemas schema) {
+	template := object(schemas["DeliveryObserverTemplate"])["properties"].(schema)
+	template["id"] = schema{"const": "paas.deployment-delivery-observer"}
+	template["version"] = schema{"enum": []int{1, 2}}
+	for _, name := range []string{"DeliveryObserverCommand", "DeliveryObserver", "DeliveryObservation"} {
+		p := object(schemas[name])["properties"].(schema)
+		for _, k := range []string{"generation", "resourceVersion"} {
+			p[k] = schema{"type": "integer", "minimum": 1, "maximum": 1<<53 - 1}
+		}
+		if name == "DeliveryObservation" {
+			p["decisionId"] = ref("ID")
+			continue
+		}
+		p["bindingId"] = schema{"type": "string", "pattern": "^wrb-[0-9a-f]{64}$"}
+		p["projectId"] = ref("ID")
+		p["expiresAt"] = schema{"type": "string", "format": "date-time", "pattern": `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`}
+	}
+	command := object(schemas["DeliveryObserverCommand"])
+	command["properties"].(schema)["template"] = schema{"allOf": []any{ref("DeliveryObserverTemplate"), schema{"properties": schema{"version": schema{"const": 2}}}}}
+	shape := func(action string, fields ...string) schema {
+		return schema{"properties": schema{"action": schema{"const": action}}, "required": fields, "maxProperties": len(fields) + 1}
+	}
+	command["oneOf"] = []any{shape("BIND", "template", "projectId", "generation", "resourceVersion", "expiresAt"), shape("CHECK", "bindingId", "projectId"), shape("REVOKE", "bindingId")}
+	state := object(schemas["DeliveryObserver"])
+	p := state["properties"].(schema)
+	p["installationId"] = ref("ID")
+	p["sourcePrincipalId"] = schema{"const": "service-devops"}
+	state["oneOf"] = []any{
+		schema{"properties": schema{"status": schema{"const": "UNBOUND"}, "bindingId": false, "expiresAt": false, "projectId": false, "observation": false}},
+		schema{"properties": schema{"status": schema{"enum": []string{"REVOKED", "INCOMPLETE"}}, "expiresAt": false, "projectId": false, "observation": false}, "required": []string{"bindingId"}},
+		schema{"properties": schema{"status": schema{"const": "EXPIRED"}, "observation": false}, "required": []string{"bindingId", "projectId", "expiresAt"}},
+		schema{"properties": schema{"status": schema{"const": "ACTIVE"}}, "required": []string{"bindingId", "projectId", "expiresAt"}},
+	}
+}
+
+func refineDeliveryPermit(schemas schema) {
+	t := object(schemas["DeliveryPermitTemplate"])["properties"].(schema)
+	t["id"] = schema{"enum": []string{"paas.deployment-delivery-release", "paas.deployment-delivery-rollback"}}
+	t["version"] = schema{"const": 1}
+	id := schema{"type": "string", "pattern": "^wrb-[a-f0-9]{64}$"}
+	num := schema{"type": "integer", "minimum": 1, "maximum": 1<<53 - 2}
+	scope := object(schemas["DeliveryPermitScope"])["properties"].(schema)
+	scope["generation"], scope["resourceVersion"], scope["sourceGeneration"] = num, num, num
+	scope["projectId"], scope["pipelineId"], scope["component"] = ref("ID"), ref("ID"), ref("ID")
+	scope["repository"] = schema{"type": "string", "maxLength": 128, "pattern": `^team/[a-z0-9]+([._-][a-z0-9]+)*$`}
+	scope["registryPin"] = schema{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}
+	scope["expiresAt"] = schema{"type": "string", "format": "date-time", "pattern": `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`}
+	t["contentDigest"] = scope["registryPin"]
+	constraints := func(rollback bool) schema {
+		kind := "release"
+		source := schema{"properties": schema{"sourceRevisionId": false, "sourceGeneration": false}}
+		if rollback {
+			kind = "rollback"
+			source = schema{"required": []string{"sourceRevisionId", "sourceGeneration"}}
+		}
+		return schema{"template": schema{"properties": schema{"id": schema{"const": "paas.deployment-delivery-" + kind}}}, "scope": source}
+	}
+	command := object(schemas["DeliveryPermitCommand"])
+	command["properties"].(schema)["bindingId"] = id
+	bind := func(rollback bool) schema {
+		v := constraints(rollback)
+		v["action"] = schema{"const": "BIND"}
+		v["bindingId"] = false
+		return schema{"properties": v, "required": []string{"template", "scope"}}
+	}
+	command["oneOf"] = []any{bind(false), bind(true), schema{"properties": schema{"action": schema{"const": "REVOKE"}, "scope": false, "template": false}, "required": []string{"bindingId"}}}
+	state := object(schemas["DeliveryPermit"])
+	props := state["properties"].(schema)
+	props["generation"], props["resourceVersion"], props["installationId"], props["bindingId"] = num, num, ref("ID"), id
+	props["sourcePrincipalId"] = schema{"const": "service-devops"}
+	rel, back := constraints(false), constraints(true)
+	rel["purpose"] = schema{"const": "RELEASE"}
+	back["purpose"] = schema{"const": "ROLLBACK"}
+	state["allOf"] = []any{schema{"oneOf": []any{schema{"properties": rel}, schema{"properties": back}}}}
+	state["oneOf"] = []any{
+		schema{"properties": schema{"status": schema{"const": "UNBOUND"}, "bindingId": false, "scope": false}},
+		schema{"properties": schema{"status": schema{"enum": []string{"INCOMPLETE", "REVOKED"}}, "scope": false}, "required": []string{"bindingId"}},
+		schema{"properties": schema{"status": schema{"enum": []string{"ACTIVE", "STALE", "EXPIRED"}}}, "required": []string{"bindingId", "scope"}},
+	}
+}
+
 func structContracts() map[string]reflect.Type {
 	values := []any{
 		paasv1.ResourceScope{}, paasv1.ResourceMetadata{}, paasv1.Tenant{},
@@ -840,6 +950,9 @@ func structContracts() map[string]reflect.Type {
 		paasv1.DeploymentInstanceBlockIOUsage{}, paasv1.DeploymentInstanceBlockIOUsageValue{},
 		paasv1.DeploymentInstanceVolumeUsage{}, paasv1.DeploymentInstanceStorageUsage{}, paasv1.DeploymentInstanceStorageUsageValue{},
 		paasv1.DeploymentResourceInstance{}, paasv1.DeploymentResourceObservation{}, paasv1.DeploymentResourceValue{}, paasv1.DeploymentResourceSnapshot{},
+		paasv1.DeliveryPermitTemplate{}, paasv1.DeliveryPermitCommand{}, paasv1.DeliveryPermit{}, paasv1.DeliveryPermitScope{},
+		paasv1.DeliveryObserverTemplate{}, paasv1.DeliveryObserverCommand{}, paasv1.DeliveryObserver{}, paasv1.DeliveryObservation{},
+		paasv1.DeploymentReleaseImpact{}, paasv1.ReleaseImpactComponent{},
 		paasv1.DeploymentRuntimeValue{}, paasv1.DeploymentRuntimeSnapshot{},
 		paasv1.TerminalSize{}, paasv1.CreateTerminalSessionRequest{}, paasv1.TerminalSession{},
 		paasv1.DeploymentGeneration{}, paasv1.SubjectRef{}, paasv1.RoleSessionReference{}, paasv1.ResourceRef{}, paasv1.FieldViolation{}, paasv1.Readiness{},
@@ -1181,6 +1294,15 @@ func applySemanticOverlays(schemas map[string]any) {
 	object(schemas["DeploymentResourceObservation"])["properties"].(schema)["instances"].(schema)["maxItems"] = paasv1.MaximumDeploymentRuntimeInstances
 	for _, name := range []string{"DeploymentRuntimeObservation", "DeploymentResourceObservation", "ObserveDeploymentRuntimeRequest"} {
 		object(schemas[name])["properties"].(schema)["generation"].(schema)["minimum"] = 1
+	}
+	refineDeliveryObserver(schemas)
+	refineDeliveryPermit(schemas)
+	impact := object(schemas["DeploymentReleaseImpact"])["properties"].(schema)
+	impact["runtimeVerified"] = schema{
+		"type": "boolean", "description": "Fresh, complete running replica evidence for the observed deployment generation and application revision. Health is evaluated separately.",
+	}
+	impact["health"] = schema{
+		"type": "string", "enum": []string{"HEALTHY", "UNHEALTHY", "UNKNOWN"},
 	}
 	object(schemas["DeploymentRuntimeSnapshot"])["properties"].(schema)["state"] = schema{
 		"type": "string",

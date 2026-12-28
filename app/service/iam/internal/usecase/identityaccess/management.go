@@ -60,6 +60,67 @@ func (service *Authority) PasswordRequirements(ctx context.Context, credential i
 	return result, nil
 }
 
+// PasswordInputRequirements authorizes the intended management operation, not
+// a read of the caller's own policy. The write must repeat the full decision.
+func (service *Authority) PasswordInputRequirements(ctx context.Context, credential iamv1.Secret,
+	action iamv1.Action, id, requestID string) (iamv1.PasswordInputRequirements, error) {
+	var zero iamv1.PasswordInputRequirements
+	if iamv1.ValidateID("requestId", requestID) != nil {
+		return zero, ErrInvalidArgument
+	}
+	mode := iamv1.AuthorizationResourceInstance
+	var usage iamv1.AuthorizationCollectionUsage
+	target := iamv1.ResourceReference{Kind: iamv1.ResourceAccount, ID: id}
+	switch action {
+	case iamv1.ActionIAMAccountCreate, iamv1.ActionIAMUserCreate:
+		if id != "" {
+			return zero, ErrInvalidArgument
+		}
+		if action == iamv1.ActionIAMAccountCreate {
+			mode, usage, target.ID = iamv1.AuthorizationResourceCollection, iamv1.AuthorizationCollectionCreate, "collection"
+		}
+	case iamv1.ActionIAMUserPasswordReset, iamv1.ActionIAMAccountRootCredentialsRecover:
+		if iamv1.ValidateID("targetId", id) != nil {
+			return zero, ErrInvalidArgument
+		}
+		if action == iamv1.ActionIAMUserPasswordReset {
+			target.Kind = iamv1.ResourceUser
+		}
+	default:
+		return zero, ErrInvalidArgument
+	}
+	return withAccountAuthorization(service, ctx, credential, action, mode, usage, target, requestID,
+		func(ctx context.Context, tx Transaction, subject SessionCredential, decision iamv1.AuthorizationDecision, _ time.Time) (iamv1.PasswordInputRequirements, error) {
+			read := AccountRead{AccountID: subject.Subject.Organization.ID, ActorPrincipalID: subject.Subject.Principal.ID,
+				ActorSessionID: subject.Subject.Session.ID, DecisionID: decision.ID}
+			var settings iamv1.AccountPasswordSettings
+			var err error
+			switch action {
+			case iamv1.ActionIAMAccountCreate:
+				settings = authority.DefaultPasswordSettings()
+			case iamv1.ActionIAMUserCreate:
+				var version uint64
+				settings, version, err = tx.ReadUserCreationPasswordSettings(ctx, read)
+				if err == nil && (version == 0 || version > 9007199254740991) {
+					return zero, ErrUnavailable
+				}
+			default:
+				settings, err = tx.ReadPasswordTargetSettings(ctx, read, action, id)
+			}
+			if err != nil {
+				return zero, err
+			}
+			if action == iamv1.ActionIAMAccountRootCredentialsRecover && settings != authority.DefaultPasswordSettings() {
+				return zero, ErrUnavailable
+			}
+			rules, err := authority.PasswordInputRules(settings)
+			if err != nil {
+				return zero, ErrUnavailable
+			}
+			return rules, nil
+		})
+}
+
 func (service *Authority) Logout(
 	ctx context.Context,
 	credential iamv1.Secret,
@@ -137,9 +198,11 @@ func (service *Authority) ChangePassword(
 	credential iamv1.Secret,
 	request iamv1.ChangePasswordRequest,
 ) (iamv1.ChangePasswordResponse, error) {
-	if iamv1.ValidateChangePasswordRequest(request) != nil ||
-		authority.ValidatePassword(request.NewPassword) != nil {
+	if iamv1.ValidateChangePasswordRequest(request) != nil {
 		return iamv1.ChangePasswordResponse{}, ErrInvalidArgument
+	}
+	if authority.ValidatePassword(request.NewPassword) != nil {
+		return iamv1.ChangePasswordResponse{}, ErrPasswordRejected
 	}
 	if err := service.acquirePasswordWork(ctx); err != nil {
 		return iamv1.ChangePasswordResponse{}, err
@@ -185,7 +248,7 @@ func (service *Authority) ChangePassword(
 	replacement, err := service.passwords.Hash(request.NewPassword)
 	if err != nil {
 		if errors.Is(err, authority.ErrWeakPassword) {
-			return iamv1.ChangePasswordResponse{}, ErrInvalidArgument
+			return iamv1.ChangePasswordResponse{}, ErrPasswordRejected
 		}
 		return iamv1.ChangePasswordResponse{}, ErrUnavailable
 	}
@@ -257,7 +320,7 @@ func (service *Authority) validatePasswordReplacement(ctx context.Context, passw
 	}
 	if err := service.passwords.ValidateReplacement(ctx, password, settings, current, history); err != nil {
 		if errors.Is(err, authority.ErrWeakPassword) {
-			return ErrInvalidArgument
+			return ErrPasswordRejected
 		}
 		return ErrUnavailable
 	}
@@ -269,9 +332,11 @@ func (service *Authority) CreateUser(
 	credential iamv1.Secret,
 	request iamv1.CreateUserRequest,
 ) (iamv1.User, error) {
-	if iamv1.ValidateCreateUserRequest(request) != nil ||
-		authority.ValidatePassword(request.InitialPassword) != nil {
+	if iamv1.ValidateCreateUserRequest(request) != nil {
 		return iamv1.User{}, ErrInvalidArgument
+	}
+	if authority.ValidatePassword(request.InitialPassword) != nil {
+		return iamv1.User{}, ErrPasswordRejected
 	}
 	requestDigest, err := digestSanitized("user-create", createUserDigestInput{
 		LoginName: request.LoginName, DisplayName: request.DisplayName,
@@ -302,7 +367,7 @@ func (service *Authority) CreateUser(
 		return iamv1.User{}, ErrUnavailable
 	}
 	if authority.ValidatePasswordWithSettings(request.InitialPassword, settings) != nil {
-		return iamv1.User{}, ErrInvalidArgument
+		return iamv1.User{}, ErrPasswordRejected
 	}
 	passwordHash, err := service.passwords.Hash(request.InitialPassword)
 	if err != nil {

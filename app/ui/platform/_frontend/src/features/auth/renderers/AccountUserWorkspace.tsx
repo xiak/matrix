@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslations } from "next-intl";
 import { DirectoryScope, useDirectoryQuery, useDirectoryTab } from "@/features/control-plane/routes/ConsoleNavigation";
 import { Ban, Check, CircleCheck, CircleHelp, CodeXml, KeyRound, Monitor } from "lucide-react";
-import { Alert, Badge, Button, Card, EmptyState, FormField, HelpDisclosure, Input, Table, TableSkeleton, Tabs, useLeaveConfirmation } from "@ui/xiak";
+import { Alert, Badge, Button, Card, EmptyState, FormField, HelpDisclosure, Input, Table, Tabs, useLeaveConfirmation } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
 import { UserDeletionRecoveryUnavailable, UserDeletionRejected, useAccountAccess, type UserBoundarySnapshot, type UserDeletionClient } from "../application/AccountAccessProvider";
 import { useUserManagementMutation } from "../application/userManagementMutation";
@@ -79,6 +79,7 @@ function AccountUserStatus({ state }: { state: AccountUserScene["state"] }) {
 // The live directory has no switch report. Format its common cells and
 // finite status vocabulary once per language, keeping native details per row.
 export function useDirectoryCells() {
+  const collection = useTranslations("Collection");
   const t = useTranslations("AccountAccess");
   const w = useTranslations("IamWorkspace");
   const batch = useTranslations("UserBatch");
@@ -91,12 +92,12 @@ export function useDirectoryCells() {
       </Badge>;
     };
     return {
-      t, w, batch, child: t("child"), methods: t("accessMethods"), direct: t("directPolicyAttachments"),
+      t, w, batch, collection, child: t("child"), methods: t("accessMethods"), direct: t("directPolicyAttachments"),
       unreported: unreportedMethods(t("accessMethods"), t("accessUnreportedShort"), t("unreportedAccessMethodsHint")),
       none: t("noDirectPolicyAttachments"),
       states: { active: status("active"), disabled: status("disabled"), passwordChangeRequired: status("passwordChangeRequired") }
     };
-  }, [t, w, batch]);
+  }, [t, w, batch, collection]);
 }
 
 function UserIdentitySummary({ user }: { user: AccountUserScene }) {
@@ -294,7 +295,7 @@ function LiveUserWorkspace({ userId, summary, tab, onTabChange, onBack }: LiveUs
   </WorkspaceDetail>;
   if (loaded.state === "loading") return <WorkspaceDetail title={title} onBack={onBack}>{commandFeedback}
     {summary && !command.receipt ? <UserIdentitySummary user={summary} /> : null}
-    <TableSkeleton label={t("loadingUser")} rows={3} header={false} /></WorkspaceDetail>;
+    <Card.Loading label={t("loadingUser")} rows={3} /></WorkspaceDetail>;
   if (loaded.state === "error") return <WorkspaceDetail title={title} onBack={onBack}>
     {commandFeedback}
     {summary && !command.receipt ? <UserIdentitySummary user={summary} /> : null}
@@ -451,14 +452,14 @@ export function AccountUserWorkspace({ user, scene, workspace, initialTab = "ide
       <Tabs.Content inset="panel" className={styles.stack} value="access"><AccountUserAccessMethods user={user} workspace={workspace} /><p className={styles.note}>{a("accessPermissionHint")}</p><p className={styles.note}>{wizard("keyHint")}</p><p className={styles.note}>{wizard("mockSecurity")}</p></Tabs.Content>
       <Tabs.Content inset="none" value="policies">
         <DirectoryScope label={scopeLabel}><WorkspaceRelationshipDirectory title={t("userPolicies")} searchLabel={t("searchUserPolicies")} items={visiblePolicies}
-          columns={[t("name"), t("type"), t("documentEffect"), t("grantSource")]} emptyTitle={t("noSelection")}
+          compact={["main", "summary", "detail", "status"]} columns={[t("name"), t("type"), t("documentEffect"), t("grantSource")]} emptyTitle={t("noSelection")}
           status={(shown) => relationship("completeResults", { shown, total: visiblePolicies.length })} footerNote={relationship("completeScope")}
           keywords={(policy) => [policy.description, t(policy.kind), ...groups.filter((group) => group.policyIds.includes(policy.id)).map((group) => group.name)].join(" ")}
           row={(policy, blocked) => <><td><Table.PrimaryAction disabled={blocked} onClick={() => onOpen("policies", policy.id)}>{policy.name}</Table.PrimaryAction><small>{policy.description}</small></td><td>{t(policy.kind)}</td><td><Badge status={policiesWithDeny.has(policy.id) ? "danger" : "neutral"}>{t(policiesWithDeny.has(policy.id) ? "containsDeny" : "allowStatementsOnly")}</Badge></td><td><div className={styles.stack}>{direct.includes(policy.id) ? <span>{t("directPolicies")}</span> : null}{groups.filter((group) => group.policyIds.includes(policy.id)).map((group) => <Table.PrimaryAction key={group.id} disabled={blocked} onClick={() => onOpen("groups", group.id)}>{t("inheritedFrom", { name: group.name })}</Table.PrimaryAction>)}</div></td></>} /></DirectoryScope>
         <Card.Body><HelpDisclosure label={t("grantOverview")}>{a("permissionSourceHint")}</HelpDisclosure><PermissionBoundary owner="user" workspace={workspace} value={boundary} onSave={(policyId) => access.executeWorkspace({ kind: "set-user-boundary", principalId: user.id, policyId })} onOpen={(id) => onOpen("policies", id)} /></Card.Body>
       </Tabs.Content>
       <Tabs.Content inset="none" value="groups"><WorkspaceRelationshipDirectory title={t("userGroups")} searchLabel={t("searchUserGroups")} items={groups}
-        columns={[t("name"), t("permissions")]} emptyTitle={t("empty")}
+        compact={["main", "value"]} columns={[t("name"), t("permissions")]} emptyTitle={t("empty")}
         status={(shown) => relationship("completeResults", { shown, total: groups.length })} footerNote={relationship("completeScope")}
         keywords={(group) => [group.description, ...group.policyIds].join(" ")}
         row={(group, blocked) => <><td><Table.PrimaryAction disabled={blocked} onClick={() => onOpen("groups", group.id)}>{group.name}</Table.PrimaryAction><small>{group.description}</small></td><td><RelationshipLink view="groups" id={group.id} tab="policies" label={group.name + " · " + t("permissions") + " · " + group.policyIds.length}>{group.policyIds.length}</RelationshipLink></td></>} /></Tabs.Content>

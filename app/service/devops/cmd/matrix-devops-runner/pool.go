@@ -25,13 +25,15 @@ import (
 // A dedicated slot still initiates all connections. Its client certificate
 // is issued by runner enrollment. It receives no secrets from the publisher.
 type poolWorker struct {
-	instance  string
-	origin    string
-	client    *http.Client
-	root      string
-	engine    *runnersandboxdocker.Client
-	verify    func(context.Context) (runnerexecution.Result, error)
-	lastProbe time.Time
+	reportPresence bool
+	nextPresence   time.Time
+	instance       string
+	origin         string
+	client         *http.Client
+	root           string
+	engine         *runnersandboxdocker.Client
+	verify         func(context.Context) (runnerexecution.Result, error)
+	lastProbe      time.Time
 }
 
 var errSlot = errors.New("pool slot unavailable")
@@ -58,7 +60,11 @@ func newPoolWorker(c configuration, cert tls.Certificate, engine *runnersandboxd
 		return nil, errSlot
 	}
 	client := &http.Client{Transport: transport, Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &poolWorker{instance: os.Getenv("MATRIX_DEVOPS_RUNNER_MACHINE_ID"), origin: origin, client: client, root: root, engine: engine, verify: verify}, nil
+	observe, enabled := os.LookupEnv("MATRIX_DEVOPS_RUNNER_REPORT_PRESENCE")
+	if enabled && observe != "1" {
+		return nil, errSlot
+	}
+	return &poolWorker{reportPresence: enabled, instance: os.Getenv("MATRIX_DEVOPS_RUNNER_MACHINE_ID"), origin: origin, client: client, root: root, engine: engine, verify: verify}, nil
 }
 func (p *poolWorker) send(ctx context.Context, path, ticket string, body []byte) (*http.Response, error) {
 	r, e := http.NewRequestWithContext(ctx, http.MethodPost, p.origin+"/v1/pool/"+path, bytes.NewReader(body))
@@ -105,6 +111,26 @@ func (p *poolWorker) keep(ctx context.Context, ticket string, stop context.Cance
 		}
 	}
 }
+
+// A transport signal is independent of readiness. Never poll for work or
+// extend a ticket on this path. Explicit rejections stop the optional signal.
+func (p *poolWorker) signalPresence(ctx context.Context) {
+	if !p.reportPresence || time.Now().Before(p.nextPresence) {
+		return
+	}
+	p.nextPresence = time.Now().Add(8 * time.Second)
+	brief, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	resp, err := p.send(brief, "presence", "", nil)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
+		p.reportPresence = false
+	}
+}
+
 func (p *poolWorker) once(ctx context.Context) (runnerexecution.Result, error) {
 	var idle runnerexecution.Result
 	if time.Since(p.lastProbe) > time.Minute {
@@ -112,6 +138,7 @@ func (p *poolWorker) once(ctx context.Context) (runnerexecution.Result, error) {
 		status, err := p.engine.Preflight(probe)
 		stop()
 		if err != nil || !status.Eligible {
+			p.signalPresence(ctx)
 			return idle, errSlot
 		}
 		p.lastProbe = time.Now()

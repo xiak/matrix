@@ -108,7 +108,11 @@ describe("ConsolePageNavigation", () => {
     const dataTable = await screen.findByRole("table", { name: table });
     expect(dataTable.getAttribute("data-mobile-layout")).toBe("grid");
     expect(dataTable.querySelector("tbody td[data-label]")).not.toBeNull();
-    expect(dataTable.querySelector('tbody td[data-mobile-span="full"]')).not.toBeNull();
+    const header = within(dataTable).getAllByRole("columnheader");
+    expect(dataTable.querySelectorAll("thead")).toHaveLength(1);
+    const records = dataTable.querySelectorAll("tbody tr");
+    expect(records.length).toBeGreaterThan(0);
+    for (const row of records) expect(row.querySelectorAll("td")).toHaveLength(header.length);
   });
 
   it("shows product permission onboarding only in the isolated preview navigation", async () => {

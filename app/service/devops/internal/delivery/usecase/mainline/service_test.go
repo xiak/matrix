@@ -16,13 +16,15 @@ func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 	var writes, confirmed, builds int
 	revoked, lost, unavailable := false, true, false
 	service := Service{
-		Current: func(context.Context) (Approval, Source, error) {
+		Current: func(context.Context) (Approval, domain.MainlineSource, error) {
 			if revoked && builds != 0 {
-				return Approval{}, Source{}, errors.New("revoked")
+				return Approval{}, domain.MainlineSource{}, errors.New("revoked")
 			}
 			return a, s, nil
 		},
-		Fetch: func(context.Context, Source, string) ([]byte, error) { return []byte("verified tree"), nil },
+		Fetch: func(context.Context, domain.MainlineSource, string) ([]byte, error) {
+			return []byte("verified tree"), nil
+		},
 		Build: func(context.Context, []byte) ([]byte, error) { builds++; return []byte("static executable"), nil },
 		Package: func(i domain.MainlineInput, b []byte) (string, func(context.Context, bool) error, error) {
 			return domain.ContentDigest(b), func(_ context.Context, write bool) error {
@@ -68,7 +70,12 @@ func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 	}
 }
 
-func approvedSource(t *testing.T) (Approval, Source) {
+func approvedSource(t *testing.T) (Approval, domain.MainlineSource) {
+	t.Helper()
+	return approvedRepository(t, "one", "42", "team/sample")
+}
+
+func approvedRepository(t *testing.T, name, external, repository string) (Approval, domain.MainlineSource) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -84,11 +91,11 @@ func approvedSource(t *testing.T) (Approval, Source) {
 	check(err)
 	c.Status.Health = devops.SourceConnectionReady
 	c.Status.Reason = devops.SourceConnectionReasonObserved
-	b, err := domain.NewRepositoryBinding(devops.CreateRepositoryBindingRequest{ID: "binding-one", Name: "binding", ProjectID: project.Metadata.ID, Spec: devops.RepositoryBindingSpec{SourceConnectionID: c.Metadata.ID, ExternalRepositoryID: "42", RepositoryPath: "team/sample", TrustedDefaultBranch: "main"}}, project, c, when)
+	b, err := domain.NewRepositoryBinding(devops.CreateRepositoryBindingRequest{ID: devops.ResourceID("binding-" + name), Name: "binding", ProjectID: project.Metadata.ID, Spec: devops.RepositoryBindingSpec{SourceConnectionID: c.Metadata.ID, ExternalRepositoryID: devops.ResourceID(external), RepositoryPath: repository, TrustedDefaultBranch: "main"}}, project, c, when)
 	check(err)
 	b.Status.Health = devops.RepositoryBindingReady
 	b.Status.Reason = devops.RepositoryBindingReasonObserved
-	p, err := domain.NewPipeline(devops.CreatePipelineRequest{ID: "pipeline-one", Name: "sample", ProjectID: project.Metadata.ID, Draft: devops.PipelineDraftSpec{RepositoryBindingID: b.Metadata.ID, TriggerPolicy: devops.TriggerChange, VerificationProfile: devops.VerificationGo126OfflineV1, DependencyEgress: devops.DependencyEgressNone, ReporterPolicy: devops.ReporterChangeCheckV1}}, project, b, when)
+	p, err := domain.NewPipeline(devops.CreatePipelineRequest{ID: devops.ResourceID("pipeline-" + name), Name: "sample", ProjectID: project.Metadata.ID, Draft: devops.PipelineDraftSpec{RepositoryBindingID: b.Metadata.ID, TriggerPolicy: devops.TriggerChange, VerificationProfile: devops.VerificationGo126OfflineV1, DependencyEgress: devops.DependencyEgressNone, ReporterPolicy: devops.ReporterChangeCheckV1}}, project, b, when)
 	check(err)
 	active, err := domain.ActivatePipeline(p, p.Metadata.ResourceVersion, devops.SubjectRef{Kind: devops.SubjectUser, ID: "user-owner"}, b, when.Add(time.Minute))
 	check(err)
@@ -104,7 +111,7 @@ func approvedSource(t *testing.T) (Approval, Source) {
 		r, err = domain.AdvancePipelineRun(r, state, reason, r.UpdatedAt.Add(time.Second))
 		check(err)
 	}
-	return Approval{Destination: domain.Destination{Scope: scope, ProjectID: r.ProjectID, PipelineID: r.PipelineID, RevisionDigest: r.Input.PipelineRevisionDigest, RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/service"}, RunID: r.ID, MergeCommit: strings.Repeat("a", 40)}, Source{r, active.Pipeline, b, c}
+	return Approval{Destination: domain.Destination{Scope: scope, ProjectID: r.ProjectID, PipelineID: r.PipelineID, RevisionDigest: r.Input.PipelineRevisionDigest, RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/service"}, RunID: r.ID, MergeCommit: strings.Repeat("a", 40)}, domain.MainlineSource{Run: r, Pipeline: active.Pipeline, Binding: b, Connection: c}
 }
 
 func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
@@ -134,11 +141,11 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	}
 	f.Configure(p, 0)
 	for _, id := range ids {
-		if w, err := f.Poll(id); err != nil || w.Ticket != "" {
+		if w, err := f.Poll(registeredPeer(id, "")); err != nil || w.Ticket != "" {
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.Poll(devops.PoolRunnerPrefix("another") + strings.Repeat("1", 64)); err == nil {
+	if _, err := f.Poll(registeredPeer(devops.PoolRunnerPrefix("another")+strings.Repeat("1", 64), "")); err == nil {
 		t.Fatal("cross tenant")
 	}
 	if r := f.Roster(); r[0].State != "READY" || r[1].State != "STANDBY" {
@@ -150,7 +157,7 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	first := f.waiting[0]
 	var jobs []Work
 	for _, id := range ids {
-		w, err := f.Poll(id)
+		w, err := f.Poll(registeredPeer(id, ""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,19 +168,19 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	}
 	now = now.Add(NodeLease - time.Second)
 	for _, i := range []int{1, 2} {
-		if err := f.Touch(ids[i], jobs[i].Ticket, false, nil); err != nil {
+		if err := f.Touch(registeredPeer(ids[i], ""), jobs[i].Ticket, false, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if w, err := f.Poll(ids[3]); err != nil || w.Ticket != "" {
+	if w, err := f.Poll(registeredPeer(ids[3], "")); err != nil || w.Ticket != "" {
 		t.Fatal("early failover")
 	}
 	now = now.Add(time.Second)
-	takeover, err := f.Poll(ids[3])
+	takeover, err := f.Poll(registeredPeer(ids[3], ""))
 	if err != nil || takeover.Ticket == "" || takeover.Ticket == jobs[0].Ticket || string(takeover.Snapshot) != "a" {
 		t.Fatal("missing job", err)
 	}
-	if f.Touch(ids[0], jobs[0].Ticket, true, []byte("late")) == nil || f.Touch(ids[1], takeover.Ticket, true, nil) == nil {
+	if f.Touch(registeredPeer(ids[0], ""), jobs[0].Ticket, true, []byte("late")) == nil || f.Touch(registeredPeer(ids[1], ""), takeover.Ticket, true, nil) == nil {
 		t.Fatal("stale worker")
 	}
 	p.Parallelism = 1
@@ -181,11 +188,11 @@ func TestElasticDispatchScalesDrainsAndRejectsLateCompletion(t *testing.T) {
 	if r := f.Roster(); r[0].State != "OFFLINE" || r[2].State != "DRAINING" {
 		t.Fatal(r)
 	}
-	if err = f.Touch(ids[3], takeover.Ticket, true, []byte("winner")); err != nil || string(<-first.result) != "winner" {
+	if err = f.Touch(registeredPeer(ids[3], ""), takeover.Ticket, true, []byte("winner")); err != nil || string(<-first.result) != "winner" {
 		t.Fatal(err)
 	}
 	for _, i := range []int{1, 2} {
-		if err = f.Touch(ids[i], jobs[i].Ticket, true, nil); err != nil {
+		if err = f.Touch(registeredPeer(ids[i], ""), jobs[i].Ticket, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,7 +235,7 @@ func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
 		go func() {
 			first := true
 			for ctx.Err() == nil {
-				w, err := f.Poll(id)
+				w, err := f.Poll(registeredPeer(id, ""))
 				if err != nil {
 					workers <- err
 					return
@@ -250,7 +257,7 @@ func TestFleetCompletesParallelBurstsOncePerSnapshot(t *testing.T) {
 					}
 					first = false
 				}
-				if err = f.Touch(id, w.Ticket, true, w.Snapshot); err != nil || f.Touch(id, w.Ticket, true, nil) == nil {
+				if err = f.Touch(registeredPeer(id, ""), w.Ticket, true, w.Snapshot); err != nil || f.Touch(registeredPeer(id, ""), w.Ticket, true, nil) == nil {
 					workers <- errors.New("duplicate or missing completion")
 					return
 				}
@@ -370,14 +377,14 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 		t.Fatal("non-idempotent concurrent demand", hosts.creates)
 	}
 	uuid := hosts.running["a"]
-	if _, err := f.PollMachine(ids[0], hosts.running["b"]); err == nil {
+	if _, err := f.Poll(registeredPeer(ids[0], hosts.running["b"])); err == nil {
 		t.Fatal("stolen VM identity")
 	}
-	a, err := f.PollMachine(ids[0], uuid)
+	a, err := f.Poll(registeredPeer(ids[0], uuid))
 	if err != nil || a.Ticket == "" {
 		t.Fatal(err)
 	}
-	b, err := f.PollMachine(ids[1], hosts.running["b"])
+	b, err := f.Poll(registeredPeer(ids[1], hosts.running["b"]))
 	if err != nil || b.Ticket == "" {
 		t.Fatal(err)
 	}
@@ -393,13 +400,13 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	if hosts.creates != 3 || hosts.running["c"] == "" || hosts.running["a"] != "" {
 		t.Fatal("spare did not replace failed instance", hosts.running)
 	}
-	if f.Touch(ids[0], a.Ticket, true, nil) == nil {
+	if f.Touch(registeredPeer(ids[0], uuid), a.Ticket, true, nil) == nil {
 		t.Fatal("powered off instance completed work")
 	}
-	if _, err = f.PollMachine(ids[0], uuid); err == nil {
+	if _, err = f.Poll(registeredPeer(ids[0], uuid)); err == nil {
 		t.Fatal("unprovisioned host accepted")
 	}
-	replacement, err := f.PollMachine(ids[2], hosts.running["c"])
+	replacement, err := f.Poll(registeredPeer(ids[2], hosts.running["c"]))
 	if err != nil || replacement.Ticket == "" {
 		t.Fatal("spare not active", err)
 	}
@@ -408,7 +415,7 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	reconcile()
 	for range 3 {
 		now = now.Add(11 * time.Second)
-		if f.Touch(ids[1], b.Ticket, false, nil) != nil || f.Touch(ids[2], replacement.Ticket, false, nil) != nil {
+		if f.Touch(registeredPeer(ids[1], hosts.running["b"]), b.Ticket, false, nil) != nil || f.Touch(registeredPeer(ids[2], hosts.running["c"]), replacement.Ticket, false, nil) != nil {
 			t.Fatal("drain cancelled active work")
 		}
 		reconcile()
@@ -416,7 +423,7 @@ func TestVirtualMachineOwnershipRecoveryAndScaleToZero(t *testing.T) {
 	if hosts.retires != 0 {
 		t.Fatal("recycled busy host")
 	}
-	if f.Touch(ids[1], b.Ticket, true, nil) != nil || f.Touch(ids[2], replacement.Ticket, true, nil) != nil {
+	if f.Touch(registeredPeer(ids[1], hosts.running["b"]), b.Ticket, true, nil) != nil || f.Touch(registeredPeer(ids[2], hosts.running["c"]), replacement.Ticket, true, nil) != nil {
 		t.Fatal("lost completion")
 	}
 	reconcile()
@@ -467,7 +474,7 @@ func TestVirtualMachineColdStartFallsBackToAnotherHost(t *testing.T) {
 	if f.Reconcile(t.Context(), hosts) != nil || hosts.creates != 1 || hosts.running["west"] == "" {
 		t.Fatal("a failing cold slot prevented failover")
 	}
-	work, err := f.PollMachine(west, hosts.running["west"])
+	work, err := f.Poll(registeredPeer(west, hosts.running["west"]))
 	if err != nil || work.Ticket == "" {
 		t.Fatal("no work on the healthy host", err)
 	}
@@ -475,4 +482,219 @@ func TestVirtualMachineColdStartFallsBackToAnotherHost(t *testing.T) {
 	if f.Reconcile(t.Context(), hosts) != nil || hosts.creates != 1 || hosts.retires != 0 {
 		t.Fatal("repaired host displaced a healthy instance")
 	}
+}
+
+func registeredPeer(id, instance string) NodePeer {
+	return NodePeer{ID: id, Instance: instance, ValidUntil: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func TestVerificationWindowRequiresLatestLocalRenewalAndOwnRoster(t *testing.T) {
+	pool := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}}
+	id, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := devops.PoolRunnerPrefix(pool.Tenant)
+	east, west := prefix+strings.Repeat("3", 64), prefix+strings.Repeat("4", 64)
+	roster := []domain.PoolNode{{ID: east, Name: "east"}, {ID: west, Name: "west"}}
+	policy := domain.PoolPolicy{ID: pool.Pool, Nodes: east + "," + west, Parallelism: 1, MinNodes: 1, Version: 2}
+	window := domain.VerificationWindow{Workload: id, Policy: policy, Pending: 1, Renewal: domain.ContentDigest([]byte("latest"))}
+	now := time.Now()
+	f := NewFleet(roster)
+	f.now = func() time.Time { return now }
+	noTicket := func(node string) {
+		t.Helper()
+		if job, err := f.Poll(registeredPeer(node, "")); err != nil || job.Ticket != "" {
+			t.Fatal("unexpected scheduling", err)
+		}
+	}
+	denied := func(v domain.VerificationWindow) {
+		t.Helper()
+		if f.OpenVerification(pool, v) == nil {
+			t.Fatal("unexpected window", v)
+		}
+	}
+	denied(window)
+	f.WitnessRenewal(policy.Version, "older")
+	denied(window)
+	f.WitnessRenewal(policy.Version, "latest")
+	for _, alter := range []func(*domain.VerificationWindow){
+		func(v *domain.VerificationWindow) { v.Workload += "x" },
+		func(v *domain.VerificationWindow) { v.Policy.Version++ },
+		func(v *domain.VerificationWindow) { v.Policy.ID = "other" },
+		func(v *domain.VerificationWindow) { v.Policy.Paused = true },
+		func(v *domain.VerificationWindow) { v.Policy.Nodes = prefix + strings.Repeat("7", 64) },
+		func(v *domain.VerificationWindow) {
+			v.Policy.Nodes = devops.PoolRunnerPrefix("another") + strings.Repeat("3", 64)
+		},
+		func(v *domain.VerificationWindow) { v.Pending = 2 },
+		func(v *domain.VerificationWindow) { v.Pending = -1 },
+	} {
+		invalid := window
+		alter(&invalid)
+		denied(invalid)
+	}
+	noTicket(east)
+	now = now.Add(8 * time.Second)
+	denied(window)
+	f.WitnessRenewal(policy.Version, "current")
+	window.Renewal = domain.ContentDigest([]byte("current"))
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	denied(window)
+	if NewFleet(roster).OpenVerification(pool, window) == nil {
+		t.Fatal("window replayed across restart")
+	}
+	peer := registeredPeer(east, "")
+	job, err := f.Poll(peer)
+	if err != nil || job.Ticket == "" || len(job.Snapshot) != 0 || job.Package != "" {
+		t.Fatal("expected empty verification poll", err)
+	}
+	noTicket(west)
+	now = now.Add(12 * time.Second)
+	if err := f.Touch(peer, job.Ticket, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(12 * time.Second)
+	if err := f.Touch(peer, job.Ticket, true, nil); err != nil {
+		t.Fatal("expiry interrupted running task", err)
+	}
+	noTicket(east)
+	if _, err := f.Build(t.Context(), ".", []byte("snapshot")); !errors.Is(err, domain.ErrPublicationDenied) {
+		t.Fatal("MR-only worker accepted mainline build", err)
+	}
+	f.WitnessRenewal(policy.Version, "one poll")
+	window.Renewal = domain.ContentDigest([]byte("one poll"))
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	job, err = f.Poll(peer)
+	if err != nil || job.Ticket == "" || f.Touch(peer, job.Ticket, true, nil) != nil {
+		t.Fatal("empty poll", err)
+	}
+	noTicket(east)
+	noTicket(west)
+	f.WitnessRenewal(policy.Version, "expired before polling")
+	window.Renewal = domain.ContentDigest([]byte("expired before polling"))
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Second)
+	noTicket(east)
+	f.WitnessRenewal(1, "old policy")
+	prior := window
+	prior.Renewal = domain.ContentDigest([]byte("old policy"))
+	prior.Policy.Version = 1
+	denied(prior)
+	f.WitnessRenewal(policy.Version, "no demand")
+	window.Renewal = domain.ContentDigest([]byte("no demand"))
+	window.Pending = 0
+	if err := f.OpenVerification(pool, window); err != nil {
+		t.Fatal(err)
+	}
+	noTicket(east)
+}
+
+func TestNextVerificationWindowReservesInFlightSlotsAcrossRosterChange(t *testing.T) {
+	pool := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "owner"}}
+	id, err := pool.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := devops.PoolRunnerPrefix(pool.Tenant)
+	east, west, north := prefix+strings.Repeat("3", 64), prefix+strings.Repeat("4", 64), prefix+strings.Repeat("5", 64)
+	f := NewFleet([]domain.PoolNode{{ID: east, Name: "east"}, {ID: west, Name: "west"}, {ID: north, Name: "north"}})
+	open := func(version uint64, nodes string, renewal string) {
+		t.Helper()
+		f.WitnessRenewal(version, renewal)
+		policy := domain.PoolPolicy{ID: pool.Pool, Version: version, Nodes: nodes, Parallelism: 2, RecycleSeconds: 30}
+		if err := f.OpenVerification(pool, domain.VerificationWindow{Workload: id, Policy: policy, Renewal: domain.ContentDigest([]byte(renewal)), Pending: 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func(node string, want bool) string {
+		t.Helper()
+		job, err := f.Poll(registeredPeer(node, ""))
+		if err != nil || (job.Ticket != "") != want {
+			t.Fatalf("poll granted=%t want=%t err=%v", job.Ticket != "", want, err)
+		}
+		return job.Ticket
+	}
+	open(1, east+","+west, "pair")
+	a, b := poll(east, true), poll(west, true)
+	open(2, west+","+north, "replace east")
+	if f.Touch(registeredPeer(east, ""), a, true, nil) != nil || f.Touch(registeredPeer(west, ""), b, true, nil) != nil {
+		t.Fatal("cannot drain previous checks")
+	}
+	// Both checks were in progress when demand was measured. Their
+	// completion cannot turn that stale count into two more polls.
+	poll(north, false)
+	poll(west, false)
+	open(2, west+","+north, "new requests")
+	poll(east, false)
+	poll(north, true)
+	poll(west, true)
+}
+
+func TestPresenceAndReadOnlyProbesNeverGrantOrExtendTickets(t *testing.T) {
+	p := domain.PoolWorkload{Tenant: "tenant-one", Connection: "git", Pool: "orders", Signer: strings.Repeat("a", 64), Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "user"}}
+	id, err := p.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := devops.PoolRunnerPrefix(p.Tenant) + strings.Repeat("3", 64)
+	q := domain.NodeChallenge{Workload: id, Version: 1, Selected: node, Nonce: domain.ContentDigest([]byte("fresh challenge"))}
+	now := time.Now().UTC()
+	f := NewFleet([]domain.PoolNode{{ID: node, Name: "east"}})
+	f.now = func() time.Time { return now }
+	f.Configure(domain.PoolPolicy{ID: p.Pool, Version: 1, Nodes: node, Parallelism: 1, MinNodes: 1}, 1)
+	check := func(connected int, state string) {
+		t.Helper()
+		r, err := f.Connections(p, q)
+		if err != nil || r.Connected != connected || f.Roster()[0].State != state {
+			t.Fatalf("connections=%d state=%v err=%v", r.Connected, f.Roster(), err)
+		}
+	}
+	check(0, "OFFLINE")
+	peer := NodePeer{ID: node, ValidUntil: now.Add(5 * time.Second)}
+	if err = f.Presence(peer); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "OFFLINE")
+	now = peer.ValidUntil
+	check(0, "OFFLINE")
+	if f.Presence(peer) == nil {
+		t.Fatal("expired certificate refreshed connectivity")
+	}
+	if _, err = f.Poll(peer); err == nil {
+		t.Fatal("expired peer received work")
+	}
+	peer.ValidUntil = now.Add(time.Minute)
+	w, err := f.Poll(peer)
+	if err != nil || w.Ticket == "" {
+		t.Fatal("rotated peer not admitted", err)
+	}
+	check(1, "VERIFYING")
+	now = now.Add(NodeLease - time.Second)
+	if err = f.Presence(peer); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	check(1, "OFFLINE")
+	if f.Touch(peer, w.Ticket, true, nil) == nil {
+		t.Fatal("presence renewed a lease")
+	}
+	unknown := q
+	unknown.Selected = devops.PoolRunnerPrefix(p.Tenant) + strings.Repeat("4", 64)
+	if _, err = f.Connections(p, unknown); err == nil {
+		t.Fatal("missing slot reported as zero")
+	}
+	wrong := p
+	wrong.Tenant = "other"
+	if _, err = f.Connections(wrong, q); err == nil {
+		t.Fatal("cross-tenant observation")
+	}
+	now = now.Add(NodeLease)
+	check(0, "OFFLINE")
 }

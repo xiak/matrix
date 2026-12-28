@@ -1,0 +1,13 @@
+load("//tools/bazel:go.bzl", "matrix_go_library")
+
+matrix_go_library(
+    name = "paashttp",
+    srcs = ["client.go"],
+    importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/paashttp",
+    visibility = ["//app/service/devops:__subpackages__"],
+    deps = [
+        "//api/contractjson",
+        "//api/paas/v1:paas",
+        "//app/service/internal/processmtls",
+    ],
+)

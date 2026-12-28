@@ -79,15 +79,15 @@ export function AccountOverview({ scene, onNavigate }: { scene: AccountAccessSce
       reportTrigger.current?.focus({ preventScroll: true });
     }
   }, [reportKind]);
-if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperations")} onBack={() => setShowEvents(false)}><p className={styles.note}>{w("eventHistoryHint")}</p><WorkspaceCollection embedded title={w("sensitiveOperations")} description={w("eventHistoryHint")} items={workspace.events.map((event) => ({ ...event, name: w(`events.${event.action}`) }))} keywords={(event) => event.target} columns={[w("event"), w("target"), w("time")]} row={(event) => <><td>{event.name}</td><td>{event.target}</td><td><WorkspaceTime value={event.at} /></td></>} /></WorkspaceDetail>;
+if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperations")} onBack={() => setShowEvents(false)}><p className={styles.note}>{w("eventHistoryHint")}</p><WorkspaceCollection embedded title={w("sensitiveOperations")} description={w("eventHistoryHint")} items={workspace.events.map((event) => ({ ...event, name: w(`events.${event.action}`) }))} keywords={(event) => event.target} compact={["main", "summary", "value"]} columns={[w("event"), w("target"), w("time")]} row={(event) => <><td>{event.name}</td><td>{event.target}</td><td><WorkspaceTime value={event.at} /></td></>} /></WorkspaceDetail>;
   if (reportKind && workspace) return <AccessReportPreview kind={reportKind} workspace={workspace} scene={scene} currentSession={session.current?.session} onBack={() => { restoreReportFocus.current = true; setReportKind(null); }} />;
   return <div className={styles.accessOverview + " " + styles.stack}>
-    {workspace && scene.canListUsers ? <div className={styles.overviewMetrics} aria-label={t("userSummary")}>{([
+    {workspace && scene.canListUsers ? <Statistic.Group label={t("userSummary")}>{([
       ["/console/access/users/?state=all", "subusers", scene.directoryFailures?.users ? null : scene.users.length],
       ["/console/access/groups/", "groups", workspace.groups.length],
       ["/console/access/policies/?kind=custom", "customPolicyCount", workspace.policies.filter((policy) => policy.kind === "custom").length],
       ["/console/access/roles/", "roles", workspace.roles.length]
-    ] as const).map(([href, label, count]) => <Statistic key={href} label={w(label)} value={count === null ? "—" : format.number(count)} link={count === null ? undefined : <ConsoleLink href={href} />} />)}</div> : null}
+    ] as const).map(([href, label, count]) => <Statistic key={href} label={w(label)} value={count === null ? "—" : format.number(count)} link={count === null ? undefined : <ConsoleLink href={href} />} />)}</Statistic.Group> : null}
     <div className={styles.overviewGrid}>
       <div className={styles.stack}>
         <div className={styles.overviewToolbar}>
@@ -95,14 +95,14 @@ if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperatio
           {scene.canCreateUsers ? <Button disabled={access.busy || access.loading} onClick={() => onNavigate("create-user")}><Plus aria-hidden="true" />{t("createUser")}</Button> : null}
         </div>
         {scene.directoryFailures?.users ? <Card><Card.Body><AccountDirectoryReadFailure kind="users" /></Card.Body></Card> : scene.canListUsers ? <>
-          {!workspace ? <div aria-label={t("userSummary")} className={styles.overviewMetrics}>
+          {!workspace ? <Statistic.Group label={t("userSummary")}>
             <Statistic label={t("totalUsers")} value={format.number(scene.users.length)} icon={<Users />} link={<ConsoleLink href="/console/access/users/?state=all" />} />
             <Statistic label={t("enabledUsers")} value={format.number(active)} icon={<UserCheck />} status="success" link={<ConsoleLink href="/console/access/users/?state=enabled" />} />
             <Statistic label={t("usersWithoutDirectPolicies")} value={format.number(withoutDirectPolicies)} icon={<ShieldCheck />} link={<ConsoleLink href="/console/access/users/?association=no-direct" />} />
             <Statistic label={t("pendingPasswords")} value={format.number(pending)} icon={<KeyRound />} status={pending ? "warning" : "neutral"} link={<ConsoleLink href="/console/access/users/?state=passwordChangeRequired" />} />
-          </div> : null}
+          </Statistic.Group> : null}
           {!scene.directoryComplete ? <Alert status="info">{t("partialSummary")}</Alert> : null}
-          {workspace ? <Card><Card.Header><Typography.Title as="h2" level={3}>{w("sensitiveOperations")}</Typography.Title><Button variant="ghost" size="small" onClick={() => setShowEvents(true)}>{w("viewAllEvents")}<ArrowRight aria-hidden="true" /></Button></Card.Header><Table className={styles.compactTable} aria-label={w("sensitiveOperations")}><thead><tr><th scope="col">{w("event")}</th><th scope="col">{w("target")}</th><th scope="col">{w("time")}</th></tr></thead><tbody>{workspace.events.slice(0, 5).map((event) => <tr key={event.id}><td>{w(`events.${event.action}`)}</td><td>{event.target}</td><td><WorkspaceTime value={event.at} /></td></tr>)}</tbody></Table></Card> : null}
+          {workspace ? <Card><Card.Header><Typography.Title as="h2" level={3}>{w("sensitiveOperations")}</Typography.Title><Button variant="ghost" size="small" onClick={() => setShowEvents(true)}>{w("viewAllEvents")}<ArrowRight aria-hidden="true" /></Button></Card.Header><Table compact={["main", "summary", "value"]} className={styles.compactTable} aria-label={w("sensitiveOperations")}><thead><Table.Row header><th scope="col">{w("event")}</th><th scope="col">{w("target")}</th><th scope="col">{w("time")}</th></Table.Row></thead><tbody>{workspace.events.slice(0, 5).map((event) => <Table.Row key={event.id}><td>{w(`events.${event.action}`)}</td><td>{event.target}</td><td><WorkspaceTime value={event.at} /></td></Table.Row>)}</tbody></Table></Card> : null}
           {workspace ? <AccessReports workspace={workspace} scene={scene} currentSession={session.current?.session} onNavigate={onNavigate} onOpenReport={setReportKind} reportTriggerRef={reportTrigger} /> : null}
         </> : <Alert>{t("ownAccountHint")}</Alert>}
         <Card>
@@ -112,9 +112,9 @@ if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperatio
         {workspace ? <Card>
           <Card.Header><Typography.Title as="h2" level={3}>{w("highPolicies")}</Typography.Title></Card.Header>
           <Card.Body><p className={styles.note}>{w("highPoliciesHint")}</p></Card.Body>
-          <Table className={styles.compactTable} aria-label={w("highPolicies")}>
-            <thead><tr><th scope="col">{w("name")}</th><th scope="col">{w("associations")}</th></tr></thead>
-            <tbody>{reviewPolicies.map((policy) => <tr key={policy.id}><td><Table.PrimaryAction asChild><Link href={`/console/access/policies/?id=${encodeURIComponent(policy.id)}`} onNavigate={open("policies", policy.id)}>{policy.name}</Link></Table.PrimaryAction></td><td><RelationshipLink view="policies" id={policy.id} tab="usage" label={policy.name + " · " + w("associations") + " · " + policyUsageCounts(workspace, policy.id).total}>{policyUsageCounts(workspace, policy.id).total}</RelationshipLink></td></tr>)}</tbody>
+          <Table compact={["main", "value"]} className={styles.compactTable} aria-label={w("highPolicies")}>
+            <thead><Table.Row header><th scope="col">{w("name")}</th><th scope="col">{w("associations")}</th></Table.Row></thead>
+            <tbody>{reviewPolicies.map((policy) => <Table.Row key={policy.id}><td><Table.PrimaryAction asChild><Link href={`/console/access/policies/?id=${encodeURIComponent(policy.id)}`} onNavigate={open("policies", policy.id)}>{policy.name}</Link></Table.PrimaryAction></td><td><RelationshipLink view="policies" id={policy.id} tab="usage" label={policy.name + " · " + w("associations") + " · " + policyUsageCounts(workspace, policy.id).total}>{policyUsageCounts(workspace, policy.id).total}</RelationshipLink></td></Table.Row>)}</tbody>
           </Table>
         </Card> : null}
       </div>

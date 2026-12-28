@@ -12,9 +12,9 @@ export function useEnterpriseCommand() {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{
-    reason: "conflict" | "uncertain" | "invalid" | "denied" | "missing"; requestId: string;
+    reason: "conflict" | "uncertain" | "passwordRejected" | "invalid" | "denied" | "missing"; requestId: string;
   }>();
-  const blocked = !!failure && failure.reason !== "invalid";
+  const blocked = !!failure && failure.reason !== "invalid" && failure.reason !== "passwordRejected";
 
   async function submit<T>(execute: (credential: string, requestId: string) => Promise<T>) {
     if (lock.current || !credential || blocked) return;
@@ -31,7 +31,8 @@ export function useEnterpriseCommand() {
         return;
       }
       const status = error instanceof HttpProblem ? error.status : 0;
-      const reason = status === 403 ? "denied" : status === 404 ? "missing" : status === 409 ? "conflict" :
+      const reason = status === 422 && error instanceof HttpProblem && error.code === "iam.password.rejected" ? "passwordRejected" :
+        status === 403 ? "denied" : status === 404 ? "missing" : status === 409 ? "conflict" :
         status === 400 || status === 422 ? "invalid" : "uncertain";
       setFailure({ reason, requestId });
     } finally {

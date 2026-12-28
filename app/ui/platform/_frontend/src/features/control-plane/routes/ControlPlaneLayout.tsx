@@ -1,39 +1,46 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useMessages, useTranslations } from "next-intl";
 import {
-  Activity, Boxes, Building2, ClipboardList, Database, FileText, Gauge, GitBranch, Group, KeyRound,
-  LayoutDashboard, Mail, MapPin, Monitor, PackageCheck, RefreshCcw, ShieldCheck, Users, Network, Layers3, Workflow, type LucideIcon
+  Activity, AppWindow, ArrowLeftRight, BadgeCheck, Boxes, Building2, ClipboardList, Database, FileCheck2, FileText,
+  Gauge, GitBranch, IdCard, KeyRound, Layers3, LayoutDashboard, Mail, MapPin, Monitor, Network, PackageCheck,
+  Settings2, ShieldCheck, UserRound, UsersRound, Workflow, type LucideIcon
 } from "lucide-react";
-import { Alert, Button, EmptyState, PageSkeleton, useLeaveConfirmation } from "@ui/xiak";
-import { AuditWorkspace } from "@/features/audit/renderers/AuditWorkspace";
+import { Alert, Button, EmptyState, useLeaveConfirmation, RegionSpinner, ContentPage, TableHistoryProvider } from "@ui/xiak";
+import { AuditWorkspace, useAuditVisit } from "@/features/audit/renderers/AuditWorkspace";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
 import { AccountAccessProvider } from "@/features/auth/application/AccountAccessProvider";
 import { useEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { useSession } from "@/features/auth/application/SessionProvider";
 import { accountAccessViews, type AccountAccessView, type AccountIdentity } from "@/features/auth/domain/accounts";
+import { accountAccessTitle } from "@/features/auth/renderers/AccountAccessRenderer";
+import { useUserVisit } from "@/features/auth/renderers/AccountUserDirectory";
+import { useKeyOwnerVisit } from "@/features/auth/renderers/AccessKeyOwnerDirectory";
 import { LivePersonalSecuritySettings } from "@/features/auth/renderers/LivePersonalSecuritySettings";
+import { useTenantVisit } from "@/features/auth/renderers/LiveAccountTenants";
 import { OwnSessionsPage } from "@/features/auth/renderers/OwnSessionsPage";
 import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfService";
 import { TenantFederation } from "@/features/auth/renderers/AccessIdentity";
-import { LoginRenderer } from "@/features/auth/renderers/LoginRenderer";
+import { LoginRenderer, SessionRestoreRetry } from "@/features/auth/renderers/LoginRenderer";
 import { companiesHref, Enterprises } from "@/features/enterprise/renderers/Enterprises";
 import { OrganizationWorkspace } from "@/features/enterprise/renderers/OrganizationWorkspace";
-import { requestJSON } from "@/infrastructure/http/jsonRequest";
-import { PersonalNotificationsProvider } from "../application/PersonalNotifications";
+import { requestJSON, subscribePlatformInvalidation } from "@/infrastructure/http/jsonRequest";
 import { useConsoleAccess, useConsoleRead } from "../application/useConsoleAccess";
+import { PersonalNotificationsProvider } from "../application/PersonalNotifications";
 import type { ConsoleAccess } from "../domain/consoleAccess";
 import { managedServiceProducts } from "../domain/managedServiceProduct";
 import type { ControlPlaneRouteSelection } from "../domain/selection";
 import type { ControlPlaneRepository } from "../repositories/controlPlaneRepository";
 import { AccessContent } from "../renderers/AccessContent";
-import { ConsoleFrame, ShellFrame, type FrameLink, type RenderConsolePage } from "../renderers/ConsoleFrame";
+import { ConsoleFrame, PendingConsoleFrame, PersistentConsoleFrame, type FrameLink } from "../renderers/ConsoleFrame";
 import { ConsoleOverview, type ConsoleProduct } from "../renderers/ConsoleOverview";
 import { InstalledServices, useInstalledServices } from "../renderers/InstalledServices";
 import { PersonalInbox } from "../renderers/PersonalInbox";
 import { ScopeHeader } from "../renderers/ScopeHeader";
+import { managedProductIcons } from "../renderers/ProductMenu";
 import { ConsoleLink, ConsoleNavigationProvider, DirectoryQueryProvider, useConsoleNavigation } from "./ConsoleNavigation";
 import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 
@@ -52,10 +59,10 @@ const creationView: Partial<Record<AccountAccessView, AccountAccessView>> = {
 };
 const accessHref = (view: AccountAccessView) => view === "overview" ? "/console/access/" : "/console/access/" + view + "/";
 const menuIcons = {
-  users: Users, groups: Group, roles: ShieldCheck, policies: FileText, "service-authorizations": Workflow,
+  users: UserRound, groups: UsersRound, roles: IdCard, policies: FileText, "service-authorizations": Workflow,
   providers: Building2, "user-sso": KeyRound,
-  keys: KeyRound, "access-analysis": Activity, "security-reports": ClipboardList, sessions: Monitor,
-  settings: ShieldCheck, "role-access": KeyRound
+  keys: KeyRound, "access-analysis": Activity, "security-reports": FileCheck2, sessions: Monitor,
+  settings: Settings2, "role-access": ArrowLeftRight
 } satisfies Partial<Record<AccountAccessView, LucideIcon>>;
 
 async function readiness() {
@@ -71,16 +78,17 @@ type WorkspaceProps = {
   access?: ConsoleAccess;
   identity?: AccountIdentity;
   platform: boolean;
+  rechecking: boolean;
   refresh(): void;
 };
 
-function Workspace({ combined, access, identity, platform, refresh }: WorkspaceProps) {
+function Workspace({ combined, access, identity, platform, rechecking, refresh }: WorkspaceProps) {
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
   const enterpriseText = useTranslations("Enterprise");
+  const messages = useMessages();
   const navigationText = useTranslations("ServiceNavigation");
   const directory = useTranslations("ServiceDirectory");
-  const notifications = useTranslations("Notifications");
   const leave = useLeaveConfirmation();
   const role = useRoleSession();
   const session = useSession();
@@ -102,19 +110,32 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     section === "catalog" || section === "quotas" || section === "installations";
   const [browsed, setBrowsed] = useState(catalogPage);
   const [accountOpened, setAccountOpened] = useState(false);
+  const [organizationUnavailable, setOrganizationUnavailable] = useState(false);
   const showCatalog = catalogPage || browsed;
-  const showAudit = platform || showCatalog || accountOpened || section === "audit";
+  const inAudit = section === "audit";
+  const showAudit = platform || showCatalog || accountOpened || inAudit;
   const detailId = requested === "products" ? query.get("item") : null;
   const page = requested === "status" && platform ? "status" : requested === "products" ? "products"
     : requested === "grants" && !platform && !owner && !roleMode ? "grants" : "home";
+  const auditVisit = useAuditVisit(inAudit);
   const readAudit = useCallback(async (credential: string) => {
     if (!tenant) throw new Error("MISSING_ACCOUNT");
-    return platform ? queryPlatformAudit(credential, { pageSize: 20 }) :
-      httpAuditRepository.query(credential, { pageSize: 1 }, tenant);
-  }, [platform, tenant]);
+    const request = inAudit ? auditVisit.request : { pageSize: platform ? 20 : 1 };
+    return platform ? queryPlatformAudit(credential, request) :
+      httpAuditRepository.query(credential, request, tenant);
+  }, [auditVisit, inAudit, platform, tenant]);
   const audit = useConsoleRead(readAudit, Boolean(tenant) && role.mode !== "BLOCKED" && showAudit);
-  const health = useConsoleRead(readiness, platform);
-  const inventory = useInstalledServices(role.mode !== "BLOCKED", combined ? "products" : "services");
+  // A failed overview probe also invalidates the previous directory view.
+  // The history never grants navigation or access to the record detail.
+  useLayoutEffect(() => { if (audit.error) auditVisit.forget(); }, [audit.error, auditVisit]);
+  const [auditLinkAccount, setAuditLinkAccount] = useState<string>();
+  const checkedAccount = audit.value ? tenant : undefined;
+  if (!audit.loading && auditLinkAccount !== checkedAccount) setAuditLinkAccount(checkedAccount);
+  const health = useConsoleRead(readiness, platform, "retain");
+  // Only the read-only platform directories can keep the last observation.
+  // Product entry checks always wait for the current inventory request.
+  const platformDirectory = platform && section === "overview" && !requestedService && !detailId && (page === "status" || page === "products");
+  const inventory = useInstalledServices(role.mode !== "BLOCKED", combined ? "products" : "services", platformDirectory ? "retain" : "clear");
   const services = Array.isArray(inventory.state) ? inventory.state : [];
   const readDefinitions = useCallback(async (credential: string) => {
     if (!combined?.repository.listServiceDefinitions) throw new Error("NO_SERVICE_DIRECTORY");
@@ -142,7 +163,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     const details = listHref + "&item=" + encodeURIComponent(id);
     const destination = id === "devops" ? combined?.href({ section: "devops" }) ?? "/console/?service=devops"
       : id === "application-paas" && combined ? combined.href({ section: "applications" }) : details;
-    return { id, label, icon: id === "devops" ? GitBranch : Boxes, hint: service.version, version: service.version,
+    return { id, label, icon: id === "devops" ? GitBranch : id === "application-paas" ? AppWindow : Boxes, hint: service.version, version: service.version,
       status: paused ? "CHANGING" : service.health === "UNAVAILABLE" || service.health === "DEGRADED" ? service.health : service.salesClosed ? "CLOSED" : undefined,
       href: platform || paused || service.health === "UNAVAILABLE" ? details : destination,
       selected: requestedService === id || detailId === id || section === id || section === "applications" && id === "application-paas" };
@@ -150,7 +171,7 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   if (combined) for (const service of managed) {
     const entry = managedServiceProducts.find(({ id }) => id === service.id);
     if (!entry || products.some(({ id }) => id === entry.id)) continue;
-    products.push({ id: entry.id, label: service.displayName, version: "r" + service.revision, icon: Database,
+    products.push({ id: entry.id, label: service.displayName, version: "r" + service.revision, icon: managedProductIcons[entry.id],
       offeringId: entry.offeringId, selected: product === entry.id,
       href: platform || service.state !== "AVAILABLE" ? listHref + "&item=" + encodeURIComponent(service.id) : combined.href({ section: "catalog", product: entry.id }),
       status: service.state === "AVAILABLE" ? undefined : "UNAVAILABLE" });
@@ -163,14 +184,14 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   });
   const title = t(platform ? "platformHome" : director ? "enterpriseHome" : owner ? "accountHome" : "memberHome");
   const start: FrameLink = { id: "home", label: title, icon: LayoutDashboard, href: home, selected: atHome };
-  const auditHref = audit.value ? auditPath : undefined;
+  const auditHref = audit.value || (audit.loading && tenant && auditLinkAccount === tenant) ? auditPath : undefined;
   const auditItem: FrameLink = { id: "audit", label: t(platform ? "platformLog" : "audit"), icon: ClipboardList, href: auditPath, selected: section === "audit" };
   const productList: FrameLink = { id: "products", label: t(platform ? "installed" : "catalog"), icon: PackageCheck, href: listHref, selected: page === "products" && (platform || !detail) };
   const companies: FrameLink = { id: "enterprises", label: t("companies"), icon: Building2, href: companiesHref, selected: requested === "enterprises" };
   const organization: FrameLink = { id: "organization", label: t("organization"), icon: Network, href: "/console/?view=organization", selected: requested === "organization" };
   const tenants: FrameLink = { id: "tenants", label: t("tenants"), icon: Layers3, href: accessHref("tenants"), selected: section === "access" && iamView === "tenants" };
   const status: FrameLink = { id: "status", label: t("statusPage"), icon: Activity, href: "/console/?view=status", selected: page === "status" };
-  const grants: FrameLink = { id: "grants", label: t("grants"), icon: KeyRound, href: "/console/?view=grants", selected: page === "grants" };
+  const grants: FrameLink = { id: "grants", label: t("grants"), icon: BadgeCheck, href: "/console/?view=grants", selected: page === "grants" };
   const accessItem: FrameLink = { id: "access", label: t("access"), icon: ShieldCheck, href: accessHref("overview"), selected: section === "access" };
   const userLinks: FrameLink[] = [];
   for (const [id, icon] of Object.entries(menuIcons)) {
@@ -199,14 +220,37 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   if (auditHref) { basics.push(auditItem); actions.push(auditItem); }
   if (director) userLinks.unshift(organization);
   const iam = !platform && section === "access" && !roleMode && manageAccount;
-  const items = iam ? [start, { ...accessItem, label: t("accessHome"), selected: !view }, ...userLinks]
-    : platform ? [start, ...basics] : [start, ...business, ...productNavigation, ...basics];
   const rail = platform ? basics.filter(item => item.id !== "status") : [...productNavigation, ...basics.filter(item => item.id !== "sessions")];
+  // Group only authorized links. Empty sections never produce a label.
+  const items: FrameLink[] = [start];
+  function group(label: string, links: FrameLink[]) {
+    items.push(...links.map(link => ({ ...link, group: label })));
+  }
+  if (platform) {
+    group(t("enterprisesAndTenants"), [companies, tenants]);
+    group(t("operations"), basics.filter(link => link !== companies && link !== tenants));
+  } else if (!iam) {
+    group(t("products"), [...business, ...productNavigation]);
+    group(t(director ? "organizationAccess" : owner ? "identityAccess" : "self"), basics);
+  }
+  if (iam) {
+    const security = ["keys", "access-analysis", "security-reports"];
+    const personal = ["sessions", "settings", "role-access"];
+    group(t(director ? "organizationAccess" : "identityAccess"), [
+      { ...accessItem, label: t("accessHome"), selected: !view },
+      ...userLinks.filter(link => !security.includes(link.id) && !personal.includes(link.id))
+    ]);
+    group(t("accountSecurity"), userLinks.filter(link => security.includes(link.id)));
+    group(t("self"), [...basics.filter(link => link.id === "grants"), ...userLinks.filter(link => personal.includes(link.id))]);
+    // Keep the same authorized shortcuts when moving from the portal into IAM.
+    const shortcuts = rail.filter(link => !items.some(item => item.href === link.href));
+    group(t("shortcuts"), shortcuts);
+  }
   const accountName = account?.displayName ?? tenant ?? "";
-  const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
-  const directoryLinks: FrameLink[] = roleMode ? basics : [...basics, {
-    id: "messages", label: notifications("title"), icon: Mail, href: "/console/messages/"
+  const directoryLinks = roleMode ? basics : [...basics, {
+    id: "messages", label: messages.Notifications.title, icon: Mail, href: "/console/messages/"
   }];
+  const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
   const header = <ScopeHeader platform={platform}
     onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={directoryLinks} products={productNavigation} empty={inventoryMessage}
@@ -220,6 +264,18 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
   const personal = platform && section === "access" && (iamView === "sessions" ||
     iamView === "settings" && (!query.has("section") || query.get("section") === "personal-security"));
   const directoryActive = iamView !== "sessions" && iamView !== "role-access";
+  const keyOwnerVisit = useKeyOwnerVisit(section === "access" && iamView === "keys" && !query.has("id"));
+  const tenantVisit = useTenantVisit(platform && section === "access" && iamView === "tenants" &&
+    !query.has("id") && query.get("action") !== "create");
+  const userVisit = useUserVisit(section === "access" && iamView === "users" &&
+    !query.has("id") && !query.has("state") && !query.has("association"));
+  // These verified menu capabilities only inform the shape of the loading
+  // state. The directory authorizes and binds its own actions after its read.
+  const prepareCreate = iamView === "tenants" ? access?.provision :
+    iamView === "users" ? access?.views.has("create-user") :
+    iamView === "groups" ? access?.views.has("create-group") :
+    iamView === "roles" ? access?.views.has("create-role") :
+    iamView === "policies" && access?.views.has("create-policy");
   // Only a direct entry can consume the just-verified identity. Subsequent
   // directory mounts and refreshes must observe changes in IAM capabilities.
   const credential = useEffectiveCredential();
@@ -231,12 +287,15 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     return first?.credential === expected ? first.identity : undefined;
   }, []);
   const selected = items.find((entry) => entry.selected);
-  const pageTitle = section === "messages" ? notifications("title") :
-    platform && requested === "enterprises" && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
-    platform && requested === "enterprises" && access?.provision && query.get("action") === "add" ? enterpriseText("addTenant") :
-    personal ? (iamView === "sessions" ? p("sessions") : t("personal")) : detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
+  const pageTitle = section === "messages" ? messages.Notifications.title :
+    platform && requested === "enterprises" && !requestedService && query.get("id") ? enterpriseText("details") :
+    platform && requested === "enterprises" && !requestedService && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
+    personal ? (iamView === "sessions" ? messages.OwnSessions.title : t("personal")) :
+    section === "access" && iamView === "tenants" && access?.provision && query.get("action") === "create" ? messages.AccountAccess.openTenant :
+    section === "access" && allowedView && iamView !== "settings" ? accountAccessTitle(iamView, messages) :
+    detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
     (section === "audit" ? auditItem.label : page === "products" ? productList.label : title);
-  const retry = () => { inventory.reload(); definitions.retry(); };
+  const retry = () => { inventory.reload(); if (combined && !platform) definitions.retry(); };
   const productPage = !["overview", "access", "audit", "messages"].includes(section);
   const admitted = platform ? section === "regions" && Boolean(regions.value?.length)
     : product ? productNavigation.some(item => item.id === product && item.offeringId)
@@ -245,29 +304,36 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
     : business.some((link) => link.id === section);
   if (combined && productPage && admitted && role.mode !== "BLOCKED")
     return combined.render(navigation.selection, { header, rail, home });
+  if (combined && productPage && loading && role.mode !== "BLOCKED")
+    return <PendingConsoleFrame header={header} selection={navigation.selection} query={query} label={t("loading")} />;
 
   const blocked = <EmptyState title={t("restricted")} description={t("restrictedHint")} action={<Button asChild variant="secondary"><ConsoleLink href={home}>{t("back")}</ConsoleLink></Button>} />;
-  const waiting = <PageSkeleton label={t("loading")} layout="access" />;
+  const waiting = <RegionSpinner label={t("loading")} />;
   const currentProduct = productNavigation.find(item => item.id === requestedService);
   const shortcut = platform ? status : owner ? products.length ? productList : accessItem : !roleMode ? grants : null;
-  const refreshAction = section === "access" && !roleMode && !platform ? <Button iconOnly size="small" variant="ghost" aria-label={t("refresh")} onClick={() => leave(refresh)}><RefreshCcw /></Button> : null;
+  const refreshAction = section === "access" && !roleMode && !platform ? <ContentPage.Refresh label={t("refresh")} onClick={() => leave(refresh)} /> : null;
   const focus = requested === "organization" && !requestedService && !roleMode && director;
-  const frame: RenderConsolePage = (content, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
-    railOnly={railOnly} continuous={Boolean(railOnly || platform && requested === "enterprises" && !requestedService)}
-    items={items} pageTitle={pageTitle}
+  const frame = (content: ReactNode, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
+    railOnly={railOnly} continuous={Boolean(railOnly || inAudit ||
+      !requestedService && (platform && requested === "enterprises" || page === "status" || page === "products" && !detail || page === "grants"))}
+    items={items} pageTitle={pageTitle} rechecking={rechecking}
     productName={t(platform ? "platform" : iam ? "access" : "console")}
     productIcon={iam ? ShieldCheck : LayoutDashboard}
-    transitionKey={navigation.currentHref} progress={navigation.pendingHref ? t("loading") : undefined}
+    transitionKey={navigation.currentHref}
     actions={atHome && shortcut ? <Button asChild variant="secondary" size="small"><ConsoleLink href={shortcut.href}><shortcut.icon aria-hidden="true" />{platform ? t("viewStatus") : shortcut.label}</ConsoleLink></Button> : refreshAction}>
     {session.error === "logoutUnavailable" && <Alert status="danger">{p("logoutFailed")}</Alert>}
     {content}
   </ConsoleFrame>;
+  // The editor changes the sidebar and keeps the same header.
   if (focus && identity && access)
-    return <OrganizationWorkspace accountId={identity.account.id} actorId={identity.user.id} views={access.views} frame={frame} />;
+    return frame(<OrganizationWorkspace accountId={identity.account.id} actorId={identity.user.id}
+      views={access.views} onUnavailableChange={setOrganizationUnavailable} />, !organizationUnavailable);
   return frame(role.mode === "BLOCKED" ? <LiveRoleSelfService /> :
       section === "messages" ? roleMode ? blocked : <PersonalInbox subscriptions={query.get("tab") === "subscriptions"} /> :
       productPage ? loading ? waiting : blocked :
-      section === "audit" ? audit.loading ? waiting : auditHref ? <AuditWorkspace platform={platform} tenantId={tenant} /> : blocked :
+      inAudit ? audit.loading || audit.value || audit.error === "unavailable" ?
+        <AuditWorkspace visit={auditVisit} resuming={audit.initial} onDenied={audit.deny} waitingForPage={audit.loading} platform={platform} tenantId={tenant} initialPage={audit.value}
+          retryInitial={audit.error === "unavailable" ? audit.retry : undefined} /> : blocked :
       personal ? iamView === "sessions" ? <OwnSessionsPage /> : <LivePersonalSecuritySettings /> :
       section === "access" && (iamView === "providers" || iamView === "user-sso") ?
         allowedView && !roleMode && owner && identity && !identity.federation ?
@@ -277,69 +343,100 @@ function Workspace({ combined, access, identity, platform, refresh }: WorkspaceP
           : blocked :
       section === "access" ? allowedView ? <AccountAccessProvider key={platform && query.get("action") === "create" ? "create" : "directory"}
         directoryScope={platform ? "platform" : "account"}
+        initialAccountAfter={tenantVisit.position?.cursors[tenantVisit.position.index]}
+        initialUserAfter={userVisit.position?.anchors.at(-1) || keyOwnerVisit.position?.anchors.at(-1) || undefined}
+        verifiedIdentity={identity}
         active={directoryActive} takeInitialIdentity={takeInitialIdentity} usersFirst={iamView === "users"}>
-        <DirectoryQueryProvider><AccessContent view={iamView} /></DirectoryQueryProvider>
+        <DirectoryQueryProvider><AccessContent view={iamView} prepareCreate={prepareCreate} /></DirectoryQueryProvider>
       </AccountAccessProvider> : blocked :
       requestedService ? loading ? waiting : currentProduct?.status === "CHANGING" ?
         <Alert status="warning">{p("changing")} <Button onClick={inventory.reload}>{t("refresh")}</Button></Alert> :
         !platform && currentProduct?.id === "devops" && !combined ?
         <InstalledServices tenant={tenant} view={view ?? requested ?? undefined} /> : blocked :
-      requested === "enterprises" && platform ? <Enterprises id={query.get("id")} action={query.get("action")} canCreate={!!access?.provision} /> :
+      requested === "enterprises" && platform ? <Enterprises id={query.get("id")} action={query.get("action")}
+        canCreate={!!access?.provision} /> :
       requested && page === "home" ? blocked :
       detailId && !detail ? loading ? waiting : blocked :
       <ConsoleOverview page={page} platform={platform} detail={detail} products={products} inventoryMessage={inventoryMessage}
-        pending={loading} changing={inventory.paused !== undefined} inventoryError={inventoryError} retry={retry} accountName={accountName} identity={identity}
-        actions={actions} listHref={listHref} auditHref={auditHref} audit={audit.value} health={health.value}
+        pending={loading} refreshing={inventory.refreshing} inventoryError={inventoryError} inventoryDenied={inventory.state === "denied"} retry={retry} accountName={accountName} identity={identity}
+        actions={actions} listHref={listHref} auditHref={auditHref} audit={audit} health={health}
         instances={instanceRows} instancesHref={business.find(item => item.id === "installations")?.href} />);
 }
 
-function VerifiedConsole({ combined }: { combined?: CombinedProducts }) {
+function VerifiedConsole({ combined, selection, href }: { combined?: CombinedProducts; selection: ControlPlaneRouteSelection; href: string }) {
   const session = useSession();
   const role = useRoleSession();
   const router = useRouter();
+  const query = useSearchParams();
   const t = useTranslations("ConsoleScope");
   const p = useTranslations("Platform");
-  const authority = useConsoleAccess(role.mode === "USER");
+  const [refreshHref, setRefreshHref] = useState<string>();
+  const directory = selection.section === "access" && !query.has("id") &&
+    ["users", "policies", "groups", "roles", "sessions"].includes(selection.view ?? "");
+  const authority = useConsoleAccess(role.mode === "USER", directory && refreshHref === href ? "retain" : "clear");
   const { takeRestoredIdentity } = session;
   useEffect(() => {
     if (role.mode === "ROLE") takeRestoredIdentity?.(null);
   }, [role.mode, takeRestoredIdentity]);
-  const query = useSearchParams();
-  const inbox = useConsoleNavigation().selection.section === "messages";
+  const inbox = selection.section === "messages";
   const { identity, access } = authority.value ?? {};
   const platform = Boolean(access?.platform);
-  if (authority.loading) return <ShellFrame><PageSkeleton label={t("loading")} layout="access" /></ShellFrame>;
-  if (authority.error) return <ShellFrame><EmptyState title={t("identityUnavailable")} description={t("identityHint")} action={<>
+  if (role.restoringRole || (authority.loading && !authority.value)) return <PendingConsoleFrame selection={selection} query={query} label={t("loading")} />;
+  if (authority.error) return <PendingConsoleFrame selection={selection} query={query} label={t("loading")}><EmptyState title={t("identityUnavailable")} description={t("identityHint")} action={<>
     <Button variant="secondary" onClick={authority.retry}>{p("retry")}</Button>
     <Button variant="ghost" onClick={async () => { if (await session.logout()) router.replace("/"); }}>{p("logout")}</Button>
-  </>} /></ShellFrame>;
-  return <PersonalNotificationsProvider active={role.mode === "USER" && session.phase === "authenticated"}
-    category={inbox ? query.get("category") : null}
-    page={!inbox ? undefined : query.get("tab") === "subscriptions" ? "subscriptions" :
-      query.get("read") === "unread" ? "unread" : query.get("read") === "read" ? "read" : "all"}>
-    <Workspace key={platform ? "platform" : "account"} platform={platform} combined={combined} identity={identity} access={access} refresh={authority.retry} />
-  </PersonalNotificationsProvider>;
+  </>} /></PendingConsoleFrame>;
+  const workspace = inbox ? href.split("?")[0] + (query.get("tab") === "subscriptions" ? "?tab=subscriptions" : "") : href;
+  return <ConsoleNavigationProvider currentHref={workspace} selection={selection} parsePathname={parseControlPlanePathname}>
+    <PersonalNotificationsProvider active={role.mode === "USER" && session.phase === "authenticated"}
+      category={inbox ? query.get("category") : null}
+      page={!inbox ? undefined : query.get("tab") === "subscriptions" ? "subscriptions" :
+        query.get("read") === "unread" ? "unread" : query.get("read") === "read" ? "read" : "all"}>
+      <TableHistoryProvider scope={identity ?? role.identity} subscribe={subscribePlatformInvalidation}>
+        <Workspace key={platform ? "platform" : "account"} platform={platform} combined={combined} identity={identity} access={access}
+          rechecking={authority.loading} refresh={() => { setRefreshHref(href); authority.retry(); }} />
+      </TableHistoryProvider>
+    </PersonalNotificationsProvider>
+  </ConsoleNavigationProvider>;
 }
 
 function PlatformRoute({ combined }: { combined?: CombinedProducts }) {
   const session = useSession();
   const role = useRoleSession();
   const pathname = usePathname();
-  const query = useSearchParams();
-  const href = pathname + (query.size ? "?" + query.toString() : "");
-  if (!session.current || (session.phase !== "authenticated" && session.phase !== "revoking")) return <LoginRenderer returnTo={href} />;
+  const params = useSearchParams();
+  const auth = useTranslations("Auth");
   const selection = parseControlPlanePathname(pathname);
+  if (session.phase === "restoring" || session.phase === "restoration-failed") {
+    return <PendingConsoleFrame selection={selection} query={params} label={auth("restoringSession")}>
+      {session.phase === "restoration-failed" && <SessionRestoreRetry />}
+    </PendingConsoleFrame>;
+  }
+  const query = params.toString();
+  const href = pathname + (query ? "?" + query : "");
+  if (!session.current || (session.phase !== "authenticated" && session.phase !== "revoking")) return <LoginRenderer returnTo={href} />;
   const actor = role.mode === "ROLE" ? role.identity?.session.id : session.current.session.id;
-  // Changing inbox filters only replaces rows. Keep focus on the control
-  // that changed the query, including after the read filter is cleared.
-  const workspace = selection.section === "messages"
-    ? pathname + (query.get("tab") === "subscriptions" ? "?tab=subscriptions" : "") : href;
-  return <ConsoleNavigationProvider currentHref={workspace} selection={selection} parsePathname={parseControlPlanePathname}>
-    <VerifiedConsole key={JSON.stringify([role.mode, actor, session.sessionRevision])} combined={combined} />
-  </ConsoleNavigationProvider>;
+  const { organizationId, principalId } = session.current.session;
+  return <VerifiedConsole key={JSON.stringify([role.mode, actor, organizationId, principalId, session.sessionRevision])}
+    combined={combined} href={href} selection={selection} />;
 }
 
-export default function ControlPlaneLayout({ children, combined }: { children: ReactNode; combined?: CombinedProducts }) {
+function StaticConsoleFrame() {
   const t = useTranslations("Auth");
-  return <Suspense fallback={<p role="status">{t("restoringSession")}</p>}><PlatformRoute combined={combined} />{children}</Suspense>;
+  const selection = parseControlPlanePathname(usePathname());
+  const query = typeof window === "undefined" ? undefined : new URLSearchParams(window.location.search);
+  return <PendingConsoleFrame selection={selection} query={query} label={t("restoringSession")} />;
+}
+
+// The server cannot observe the tab's session, locale or sidebar preference.
+// Keep the static frame until the browser takes over, including under streaming
+// dev SSR. The route is already bundled, so no extra chunk is requested.
+const BrowserConsole = dynamic(() => Promise.resolve(PlatformRoute), { ssr: false, loading: StaticConsoleFrame });
+
+export default function ControlPlaneLayout({ children, combined }: { children: ReactNode; combined?: CombinedProducts }) {
+  const session = useSession();
+  const host = session.phase === "restoring" || session.phase === "restoration-failed" ||
+    Boolean(session.current && (session.phase === "authenticated" || session.phase === "revoking"));
+  const consoleRoute = <BrowserConsole combined={combined} />;
+  return <>{host ? <PersistentConsoleFrame>{consoleRoute}</PersistentConsoleFrame> : consoleRoute}{children}</>;
 }

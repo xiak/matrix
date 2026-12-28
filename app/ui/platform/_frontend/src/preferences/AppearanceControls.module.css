@@ -1,4 +1,25 @@
 .controls { display: flex; align-items: center; gap: var(--xiak-spacing-narrow); }
+.header { display: flex; align-items: center; gap: var(--xiak-header-utility-spacing); }
+.header > button {
+  min-height: var(--xiak-header-control-height);
+  height: var(--xiak-header-control-height);
+  color: var(--xiak-color-header-muted);
+  font-weight: var(--xiak-font-weight-medium);
+}
+.header > button:last-child { width: var(--xiak-header-control-height); }
+.header > button:last-child svg { width: 1rem; height: 1rem; }
+/* next-themes resolves the palette before React mounts. */
+.header .moon,
+:global(:root[data-theme="light"]) .header .sun,
+:global(:root[data-theme="mixed"]) .header .sun { display: none; }
+:global(:root[data-theme="light"]) .header .moon,
+:global(:root[data-theme="mixed"]) .header .moon { display: block; }
+@container matrix-control-shell (max-width: 31rem) {
+  .header > button:first-child { display: none; }
+}
+@container matrix-control-shell (max-width: 15rem) {
+  .header { display: none; }
+}
 @media (max-width: 37.5em) { .themeLabel { display: none; } }
 @media (max-width: 24em) { .localeLabel { display: none; } }
 .panel {

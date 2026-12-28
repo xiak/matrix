@@ -39,6 +39,7 @@ func (x Executor) Status() *ExecutorStatus {
 }
 
 type ExecutorStore interface {
+	DeliveryRoute(context.Context) (domain.DeliveryRoute, error)
 	// Pool and the active revision are read from the same serializable snapshot.
 	Pool(context.Context, devops.ResourceID, devops.ResourceID) ([]Executor, error)
 	Observe(context.Context, domain.ExecutorHeartbeat) error

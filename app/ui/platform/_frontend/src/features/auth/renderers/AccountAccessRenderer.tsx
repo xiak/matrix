@@ -1,18 +1,18 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useMessages, useTranslations, type Messages } from "next-intl";
 import { Plus } from "lucide-react";
-import { Alert, ContentPage, FormField, Table, TablePagination, TableSkeleton, EmptyState, Badge, Button, Card, Input, LoadingNotice, Typography, PageSkeleton, Tabs, type PageCommandsHandle } from "@ui/xiak";
+import { Alert, ContentLoader, ContentPage, FormField, Table, TablePagination, TableSkeleton, EmptyState, Badge, Button, Card, Input, LoadingNotice, Typography, PageSkeleton, Tabs, useContentPageRecheck, type PageCommandsHandle } from "@ui/xiak";
 import { useAccountAccess, useAccountCapabilities } from "../application/AccountAccessProvider";
 import { defaultAccountSettingsSection, type AccountAccessView, type AccountSettingsSection } from "../domain/accounts";
 import type { AccountAccessScene } from "../scenes/accountAccessScene";
 import { AccountIdentifier, AccountOverview } from "./AccountOverview";
-import { AccountUserDirectory } from "./AccountUserDirectory";
+import { AccountUserDirectory, useUserVisit } from "./AccountUserDirectory";
 import { CreateTenantWorkspace } from "./AccountUserDialogs";
 import { CreateUserWizard } from "./CreateUserWizard";
 import { AccessGroups } from "./AccessGroups";
-import { AccountLiveGroups } from "./AccountLiveGroups";
+import { AccountLiveGroups, LiveGroupDirectory, useGroupVisit } from "./AccountLiveGroups";
 import { GroupCreationWizard } from "./GroupCreationWizard";
 import { AccessPolicies } from "./AccessPolicies";
 import { PolicyAuthoringWizard } from "./PolicyAuthoringWizard";
@@ -25,12 +25,12 @@ import { RoleCreationWizard } from "./RoleCreationWizard";
 import { AccessFederationWorkspace } from "./AccessIdentity";
 import { AccessCredentials } from "./AccessCredentials";
 import { LiveAccessCredentials } from "./LiveAccessCredentials";
-import { AccessSecuritySettings, AccessUserSso } from "./AccessSecuritySettings";
+import { AccessSecuritySettings } from "./AccessSecuritySettings";
 import { AccessCollaborationBoundaries } from "./AccessCollaborationBoundaries";
-import { AccountPolicyDirectory } from "./AccountPolicyDirectory";
+import { AccountPolicyDirectory, usePolicyVisit } from "./AccountPolicyDirectory";
 import { LivePolicyCreationWizard } from "./LivePolicyCreationWizard";
 import { AccountTenantWorkspace } from "./AccountTenantWorkspace";
-import { LiveAccountTenants } from "./LiveAccountTenants";
+import { LiveAccountTenants, useTenantSearch, useTenantVisit } from "./LiveAccountTenants";
 import { AccountLifecycleRecoveryNotice } from "./AccountLifecycleRecoveryNotice";
 import { OrganizationGovernancePreview } from "./OrganizationGovernancePreview";
 import { OwnSessionsPage } from "./OwnSessionsPage";
@@ -40,7 +40,7 @@ import { RoleSelfServicePreview } from "./RoleSelfServicePreview";
 import { LiveRoleSelfService } from "./LiveRoleSelfService";
 import { useRoleSession } from "../application/RoleSessionProvider";
 import { useSession } from "../application/SessionProvider";
-import { AccountLiveRoles } from "./AccountLiveRoles";
+import { AccountLiveRoles, AccountLiveRolesWorkspace, useRoleVisit } from "./AccountLiveRoles";
 import { LiveRoleCreationWizard } from "./LiveRoleCreationWizard";
 import { AccessAnalysisClientLoading, LiveAccessAnalysis } from "./LiveAccessAnalysis";
 import { LiveSecurityReport } from "./LiveSecurityReport";
@@ -49,7 +49,7 @@ import { AccountServiceAuthorizations } from "./AccountServiceAuthorizations";
 import { AuthorizationProfilePublishingWorkspace } from "./AccountAuthorizationProfileCatalog";
 import { LiveUserDeletionUnknownView, type AccountUserDetailTab } from "./AccountUserWorkspace";
 import styles from "./AccountAccessRenderer.module.css";
-import { AccountDirectoryReadFailure } from "./AccountReadBoundary";
+import { AccountDirectoryReadFailure, useAccountDirectoryPagination } from "./AccountReadBoundary";
 
 const aliasPattern = "[a-z][a-z0-9\\-]{1,61}[a-z0-9]";
 const accountSignInSettingsId = "account-sign-in-settings";
@@ -59,17 +59,17 @@ function UserSettings({ scene }: { scene: AccountAccessScene }) {
   const access = useAccountAccess();
   const aliasId = useId();
   const [alias, setAlias] = useState(scene.loginAlias ?? "");
-  return <Card>
+  return <Card variant="plain">
     <Card.Header><div><Typography.Title as="h2" id={accountSignInSettingsId} level={3} tabIndex={-1}>{t("alias")}</Typography.Title><Typography.Text tone="muted">{t("aliasSubtitle")}</Typography.Text></div><Badge status={scene.loginAlias ? "success" : "neutral"}>{scene.loginAlias ? t("aliasSet") : t("aliasUnset")}</Badge></Card.Header>
-    <Card.Body className={styles.detail}>
+    <Card.Body stacked>
       <p className={styles.note}>{t("aliasHint")}</p>
-      <dl className={styles.facts}>
+      <Card.Facts layout="summary">
         <div><dt>{t("accountId")}</dt><dd><AccountIdentifier label={t("accountId")} value={scene.accountId} /></dd></div>
         <div><dt>{t("primaryLogin")}</dt><dd>{scene.rootLoginName}</dd></div>
         <div><dt>{t("idLogin")}</dt><dd><AccountIdentifier label={t("idLogin")} value={`username@${scene.accountId}`} /></dd></div>
         <div><dt>{t("aliasLogin")}</dt><dd>{scene.loginAlias ? <AccountIdentifier label={t("aliasLogin")} value={`username@${scene.loginAlias}`} /> : t("aliasPending")}</dd></div>
-      </dl>
-      {scene.canSetAlias ? <form className={styles.form} onSubmit={async (event) => { event.preventDefault(); await access.execute({ kind: "set-alias", alias: alias.trim(), resourceVersion: scene.accountVersion }); }}>
+      </Card.Facts>
+      {scene.canSetAlias ? <form className={styles.aliasForm} onSubmit={async (event) => { event.preventDefault(); await access.execute({ kind: "set-alias", alias: alias.trim(), resourceVersion: scene.accountVersion }); }}>
         <FormField id={aliasId} label={t("alias")} hint={t("aliasRule")}><Input id={aliasId} aria-describedby={`${aliasId}-hint`} autoComplete="off" maxLength={63} minLength={3} onChange={(event) => setAlias(event.target.value)} pattern={aliasPattern} placeholder={t("aliasPlaceholder")} required value={alias} /></FormField>
         <p className={styles.note}>{t("aliasChangeHint")}</p>
         <div><Button disabled={access.busy || access.loading || !alias.trim() || alias.trim() === scene.loginAlias} type="submit">{access.busy ? t("saving") : t("saveAlias")}</Button></div>
@@ -86,7 +86,13 @@ function TenantDirectory({ scene }: { scene: AccountAccessScene }) {
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [section, setSection] = useState<"accounts" | "governance">("accounts");
-  const [cursorPage, setCursorPage] = useState(1);
+  const pager = useAccountDirectoryPagination(scene.nextAccountPage, access.accountsPage);
+  const filter = useTenantSearch(() => {
+    if (pager.index > 0) access.accountsPage("");
+    pager.restart();
+  });
+  const tenants = scene.accounts.filter(filter.matches);
+  const pagination = pager.paginate(tenants);
   const createActionFocus = useRef<PageCommandsHandle>(null);
   const accountTriggers = useRef(new Map<string, HTMLButtonElement>());
   const returnToAccount = useRef<string | null>(null);
@@ -103,68 +109,100 @@ function TenantDirectory({ scene }: { scene: AccountAccessScene }) {
     if (wasCreating && !creating) createActionFocus.current?.focus("create");
   }, [creating]);
   if (selected) return <AccountTenantWorkspace account={selected} key={`${selected.id}:${selected.resourceVersion}`} onBack={() => { returnToAccount.current = selected.id; setSelectedId(null); }} />;
-  if (creating) return <CreateTenantWorkspace onClose={() => setCreating(false)} />;
+  if (creating) return <CreateTenantWorkspace onClose={() => setCreating(false)} onCreated={() => setCreating(false)}
+    busy={access.busy} disabled={access.loading || !scene.canCreateAccounts}
+    onCreate={input => access.execute({ kind: "create-account", ...input })}
+    feedback={access.error ? <Alert status="danger" tabIndex={-1}>{t(`errors.${access.error}`)}</Alert> : null} />;
   return <Tabs.Root value={section} onValueChange={(value) => setSection(value as typeof section)}>
     <Tabs.List aria-label={t("tenantManagementSections")}>
       <Tabs.Trigger value="accounts">{t("tenantAccounts")}</Tabs.Trigger>
       <Tabs.Trigger value="governance">{t("organizationGovernance.tab")}</Tabs.Trigger>
     </Tabs.List>
     <Tabs.Content value="accounts"><div className={styles.stack}>
-      <Card>
-        <ContentPage.Heading title={t("tenantAccounts")} scrollKey="tenant-directory" actions={scene.canCreateAccounts ? <ContentPage.Commands label={collection("pageActions")} focusRef={createActionFocus} primary={{ id: "create", label: t("openTenant"), icon: <Plus aria-hidden="true" />, disabled: access.busy || access.loading, onSelect: () => { setCreating(true); setSelectedId(null); } }} /> : undefined} />
-        {scene.directoryFailures?.accounts ? <AccountDirectoryReadFailure kind="accounts" /> : <><Table aria-label={t("tenantTable")} mobileLayout="stack"><thead><tr><th scope="col">{t("tenant")}</th><th scope="col">{t("primaryLogin")}</th><th scope="col">{t("alias")}</th><th scope="col">{t("status")}</th></tr></thead>
-            <tbody>{scene.accounts.map((account) => <tr key={account.id}><td data-label={t("tenant")}><Table.PrimaryAction ref={(node) => { if (node) accountTriggers.current.set(account.id, node); else accountTriggers.current.delete(account.id); }} onClick={() => { setSelectedId(account.id); setCreating(false); }}>{account.name}</Table.PrimaryAction><small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></tr>)}</tbody>
+      <ContentPage.Heading title={t("tenantAccounts")} scrollKey="tenant-directory" actions={scene.canCreateAccounts ? <ContentPage.Commands label={collection("pageActions")} focusRef={createActionFocus} primaryBusy={access.loading} primary={{ id: "create", label: t("openTenant"), icon: <Plus aria-hidden="true" />, disabled: access.busy, onSelect: () => { setCreating(true); setSelectedId(null); } }} /> : undefined} />
+      {scene.directoryFailures?.accounts ? <AccountDirectoryReadFailure kind="accounts" /> :
+        <ContentPage.Directory search={filter.search}>
+          <Table compact={["main", "detail", "detail", "status"]} aria-label={t("tenantTable")} mobileLayout="stack"
+            empty={!tenants.length && (filter.active ? filter.empty(pagination.controls.next) : <EmptyState title={t("noTenants")} />)}>
+            <Table.Head labels={[t("tenant"), t("primaryLogin"), t("alias"), t("status")]} />
+            <tbody>{pagination.rows.map((account) => <Table.Row key={account.id}><td data-label={t("tenant")}><Table.PrimaryAction ref={(node) => { if (node) accountTriggers.current.set(account.id, node); else accountTriggers.current.delete(account.id); }} onClick={() => { setSelectedId(account.id); setCreating(false); }}>{account.name}</Table.PrimaryAction><small>{account.id}</small></td><td data-label={t("primaryLogin")}>{account.rootLoginName}</td><td data-label={t("alias")}>{account.loginAlias ?? t("aliasUnset")}</td><td data-label={t("status")}><Badge status={account.enabled ? "success" : "neutral"}>{t(account.enabled ? "tenantActive" : "tenantDisabled")}</Badge></td></Table.Row>)}</tbody>
           </Table>
-          {!scene.accounts.length ? <EmptyState title={t("noTenants")} /> : null}
-        <Table.Footer note={t("tenantScopeHint")}><TablePagination mode="cursor" disabled={access.busy || access.loading} summary={w("cursorPage", { page: cursorPage })}
-          previous={{ label: t("firstPage"), disabled: cursorPage <= 1, onClick: () => { setSelectedId(null); setCreating(false); setCursorPage(1); access.accountsPage(""); } }}
-          next={{ label: t("nextPage"), disabled: !scene.nextAccountPage, onClick: () => { setSelectedId(null); setCreating(false); setCursorPage((current) => current + 1); access.accountsPage(scene.nextAccountPage!); } }} /></Table.Footer></>}
-      </Card>
+          <Table.Footer note={t("tenantScopeHint")}><TablePagination {...pagination.controls} disabled={access.busy || access.loading}
+            labels={{ summary: w("cursorPage", { page: pagination.page }), pageSize: w("pageSize"),
+              previous: w("previous"), next: t("nextPage") }} /></Table.Footer>
+        </ContentPage.Directory>}
     </div></Tabs.Content>
     <Tabs.Content value="governance"><OrganizationGovernancePreview /></Tabs.Content>
   </Tabs.Root>;
 }
 
-type AccountAccessRendererProps = { affiliation?(id: string): React.ReactNode; createAccount?: boolean; view?: AccountAccessView; entityId?: string; policyMethod?: string; userTab?: AccountUserDetailTab; settingsSection?: AccountSettingsSection; onSettingsSectionChange?(section: AccountSettingsSection): void; onNavigate(view: AccountAccessView, id?: string, method?: PolicyCreationMethod, userTab?: AccountUserDetailTab): void };
+type AccountAccessRendererProps = { prepareCreate?: boolean; affiliation?(id: string): React.ReactNode; createAccount?: boolean; view?: AccountAccessView; entityId?: string; policyMethod?: string; userTab?: AccountUserDetailTab; settingsSection?: AccountSettingsSection; onSettingsSectionChange?(section: AccountSettingsSection): void; onNavigate(view: AccountAccessView, id?: string, method?: PolicyCreationMethod, userTab?: AccountUserDetailTab): void };
 
-function AccountAccessInitialLoading({ entityId, view }: { entityId?: string; view: AccountAccessView }) {
-  const t = useTranslations("AccountAccess");
-  const w = useTranslations("IamWorkspace");
-  const r = useTranslations("RoleWorkspace");
-  const profilePublishing = useTranslations("AuthorizationProfilePublishingPreview");
-  const title = entityId ?? ({
-    overview: t("title"),
-    users: t("usersTitle"),
-    tenants: t("tenantAccounts"),
-    settings: t("settings"),
-    groups: w("groups"),
-    policies: w("policies"),
-    roles: w("roles"),
-    "service-authorizations": r("serviceAuthorization"),
-    "policy-configuration": w("policyConfigurationReview"),
-    "access-diagnosis": w("currentAccessDiagnosis"),
-    "access-analysis": w("accessAnalysis.title"),
-    "security-reports": w("securityReportDirectory.title"),
-    "authorization-profiles": profilePublishing("workspaceTitle"),
-    providers: w("providers"),
-    federations: w("federations"),
-    keys: w("keys"),
-    "user-sso": w("userSso"),
-    "create-user": t("createUserTitle"),
-    "create-group": w("createGroup"),
-    "create-policy": w("createPolicy"),
-    "policy-language": w("policyLanguagePreview"),
-    "create-role": w("createRole"),
-    sessions: t("title"),
-    "role-access": t("roleAccessTitle")
+// Static route labels are available before session recovery. Never use an
+// unverified entity ID as a display name while waiting for the directory.
+export function accountAccessTitle(view: AccountAccessView, messages: Messages) {
+  const { AccountAccess: account, IamWorkspace: workspace } = messages;
+  return ({
+    overview: messages.ConsoleScope.accessHome,
+    users: account.usersTitle,
+    tenants: account.tenantAccounts,
+    settings: account.settings,
+    groups: workspace.groups,
+    policies: workspace.policies,
+    roles: workspace.roles,
+    "service-authorizations": messages.RoleWorkspace.serviceAuthorization,
+    "policy-configuration": workspace.policyConfigurationReview,
+    "access-diagnosis": workspace.currentAccessDiagnosis,
+    "access-analysis": workspace.accessAnalysis.title,
+    "security-reports": workspace.securityReportDirectory.title,
+    "authorization-profiles": messages.AuthorizationProfilePublishingPreview.workspaceTitle,
+    providers: workspace.providers,
+    federations: workspace.federations,
+    keys: workspace.keys,
+    "user-sso": workspace.userSso,
+    "create-user": account.createUserTitle,
+    "create-group": workspace.createGroup,
+    "create-policy": workspace.createPolicy,
+    "policy-language": workspace.policyLanguagePreview,
+    "create-role": workspace.createRole,
+    sessions: messages.OwnSessions.title,
+    "role-access": account.roleAccessTitle
   } satisfies Record<AccountAccessView, string>)[view];
-  const collection = view === "users" || view === "tenants" || view === "groups" || view === "policies" || view === "roles";
+}
+
+function AccountAccessInitialLoading({ entityId, view, prepareCreate }: { entityId?: string; view: AccountAccessView; prepareCreate?: boolean }) {
+  const collection = useTranslations("Collection");
+  const t = useTranslations("AccountAccess");
+  const title = accountAccessTitle(view, useMessages());
+  const w = useTranslations("IamWorkspace");
+  const role = useTranslations("RoleWorkspace");
+  const group = useTranslations("GroupWorkspace");
+  const policy = useTranslations("AccountPolicyDirectory");
+  const create = prepareCreate && (view === "tenants" ? t("openTenant") : view === "groups" ? w("createGroup")
+    : view === "roles" ? w("createRole") : view === "policies" ? policy("createPolicy") : undefined);
+  const directory = view === "tenants" ? {
+    compact: ["main", "detail", "detail", "status"] as const,
+    headers: [t("tenant"), t("primaryLogin"), t("alias"), t("status")], cells: ["identity", "text", "text", "status"] as const
+  } : view === "roles" ? {
+    compact: ["main", "status", "detail", "detail"] as const,
+    headers: [w("name"), w("state"), role("maximumSession"), role("updated")], cells: ["identity", "status", "number", "date"] as const
+  } : view === "groups" ? {
+    compact: ["main", "value", "detail"] as const,
+    headers: [w("name"), group("directPolicies"), w("created")], cells: ["identity", "number", "date"] as const
+  } : view === "policies" ? {
+    compact: ["main", "detail", "summary", "status", "detail"] as const,
+    headers: [policy("policy"), policy("management"), policy("scope"), policy("status"), policy("updated")],
+    cells: ["text", "text", "text", "status", "date"] as const
+  } : null;
 
   return <div className={styles.stack}>
-    <ContentPage.Heading title={title} scrollKey={`loading:${view}:${entityId ?? "directory"}`} />
-    {collection
-      ? <Card><TableSkeleton header label={t("loading")} rows={5} /></Card>
-      : <PageSkeleton label={t("loading")} layout={view === "overview" ? "dashboard" : "access"} />}
+    {!entityId && !view.startsWith("create-") && view !== "policy-language" && view !== "settings" &&
+      <ContentPage.Heading title={title} scrollKey={`loading:${view}`}
+        refresh={view === "tenants" ? { label: collection("refresh"), loading: true } : undefined}
+        actions={create && <ContentPage.Commands label={collection("pageActions")} preparingPrimary={{ label: create, icon: <Plus aria-hidden="true" /> }} />} />}
+    {entityId ? <Card.Loading label={t("loading")} /> : directory
+      ? <TableSkeleton compact={directory.compact} header={view !== "tenants"} label={t("loading")} rows={5} columns={directory.cells} labels={directory.headers} />
+      : view === "overview" ? <PageSkeleton label={t("loading")} layout="dashboard" /> : <ContentLoader label={t("loading")} />}
   </div>;
 }
 
@@ -183,17 +221,20 @@ export function AccountAccessRenderer(props: AccountAccessRendererProps) {
   return <ManagedAccountAccessRenderer {...props} />;
 }
 
-function ManagedAccountAccessRenderer({ view = "overview", affiliation, createAccount, entityId, policyMethod, userTab, settingsSection = defaultAccountSettingsSection, onSettingsSectionChange, onNavigate }: AccountAccessRendererProps) {
+function ManagedAccountAccessRenderer({ view = "overview", prepareCreate, affiliation, createAccount, entityId, policyMethod, userTab, settingsSection = defaultAccountSettingsSection, onSettingsSectionChange, onNavigate }: AccountAccessRendererProps) {
   const t = useTranslations("AccountAccess");
   const w = useTranslations("IamWorkspace");
   const access = useAccountAccess();
   const session = useSession();
   const capabilities = useAccountCapabilities();
-  const scene = access.scene ?? (view === "users" && !entityId ? access.initialUserDirectory : null);
+  const userVisit = useUserVisit(view === "users" && !entityId);
+  const scene = access.scene ?? (view === "users" && !entityId && !userVisit.display ? access.initialUserDirectory : null);
   const workspace = access.workspace;
   // A menu destination can render before its IAM client is ready, even with a cached scene.
   const waitingForClient = view === "security-reports" && capabilities.supportsLiveSecurityReports && !access.securityReports;
   const showPageLoading = scene ? waitingForClient : access.loading;
+  useContentPageRecheck(!!access.scene && access.loading && access.authorityPending && !entityId &&
+    ["users", "policies", "groups", "roles"].includes(view));
   const unknownReset = access.passwordResetUnknown;
   const resetLookup = access.passwordResetLookup;
   const deletionUnknowns = access.userDeletionUnknowns;
@@ -216,9 +257,32 @@ function ManagedAccountAccessRenderer({ view = "overview", affiliation, createAc
     (view === "service-authorizations" && !workspace && !access.serviceRoleTemplates && !access.serviceLinkedRoles) ||
     (previewOnly && capabilities.hasPreviewWorkspace && !scene.canListUsers)
   );
+  const liveTenants = view === "tenants" && !denied && (scene || showPageLoading && !entityId && !createAccount)
+    ? access.accountLifecycle : null;
+  const tenantVisit = useTenantVisit(view === "tenants");
+  const policyVisit = usePolicyVisit(view === "policies" && !entityId && !workspace);
+  const groupVisit = useGroupVisit(view === "groups" && !entityId && !workspace);
+  const roleVisit = useRoleVisit(view === "roles" && !entityId && !workspace);
+  const pendingDirectory = !scene && showPageLoading && !access.error;
+  const liveGroups = view === "groups" && !entityId && !workspace && !denied && (scene && access.groups || pendingDirectory && groupVisit.display);
+  const liveRoles = view === "roles" && !entityId && !workspace && !denied && (scene && access.roles || pendingDirectory && roleVisit.display);
+  const livePolicies = view === "policies" && !workspace && !denied &&
+    (scene || showPageLoading && !access.error && !entityId && policyVisit.display);
+  useLayoutEffect(() => {
+    if (view === "tenants" && (denied || scene?.directoryFailures?.accounts || (!scene && access.error))) tenantVisit.forget();
+    // An IAM response may revoke a sibling directory while we are away.
+    const current = access.scene;
+    if ((!current && access.error) || current && !current.canListGroups) groupVisit.forget();
+    if ((!current && access.error) || current && !current.canListRoles) roleVisit.forget();
+    if ((!current && access.error) || current && (!current.canListUsers || current.directoryFailures?.users)) userVisit.forget();
+    if ((!current && access.error) || current && (!current.canViewPolicies ||
+      current.directoryFailures?.tenantPolicies || current.directoryFailures?.platformPolicies)) policyVisit.forget();
+  }, [access.error, access.scene, denied, groupVisit, roleVisit, policyVisit, scene, tenantVisit, userVisit, view]);
+  const recoveryActive = Boolean(access.accountLifecycle?.pending || access.accountLifecycle?.recoveryError);
+  const recovery = access.accountLifecycle && (view === "tenants" || recoveryActive)
+    ? <AccountLifecycleRecoveryNotice client={access.accountLifecycle} key={session.sessionRevision} /> : null;
   return <section aria-label={t("title")} aria-busy={showPageLoading || access.loading || access.busy} className={styles.stack}>
-    {access.accountLifecycle && (view === "tenants" || access.accountLifecycle.pending || access.accountLifecycle.recoveryError)
-      ? <AccountLifecycleRecoveryNotice client={access.accountLifecycle} key={session.sessionRevision} /> : null}
+    {recoveryActive && recovery}
     {access.userDeletionRecoveryError ? <Alert status="danger" role="alert">{t("userDeleteRecoveryUnavailable")}</Alert> : null}
     {deletionUnknowns.filter((intent) => view !== "users" || entityId !== intent.userId).map((intent) =>
       <LiveUserDeletionUnknownView key={`${intent.accountId}:${intent.actorPrincipalId}:${intent.userId}:${intent.commandRequestId}`} intent={intent} />)}
@@ -236,17 +300,22 @@ function ManagedAccountAccessRenderer({ view = "overview", affiliation, createAc
     {access.error && !workflow ? <Alert status="danger">{t(`errors.${access.error}`)}</Alert> : null}
     {access.success && !workflow && view !== "policies" ? <Alert status="success">{t(access.success)}</Alert> : null}
     {access.workspaceError && !workflow && view !== "policies" ? <Alert status="danger">{w(`errors.${access.workspaceError}`)}</Alert> : null}
-    {showPageLoading ? <AccountAccessInitialLoading entityId={entityId} view={view} /> : access.loading ? <LoadingNotice label={t("loading")} /> : null}
-    {scene && !showPageLoading ? denied ? <EmptyState title={t("accessDenied")} description={t("accessDeniedHint")} action={<Button onClick={() => onNavigate("overview")} variant="secondary">{t("backToOverview")}</Button>} /> :
+    {showPageLoading && !liveGroups && !liveRoles && !liveTenants && !livePolicies && !createAccount && (view !== "users" || !!entityId) ? <AccountAccessInitialLoading entityId={entityId} view={view} prepareCreate={prepareCreate} /> : access.loading && !liveTenants ? <LoadingNotice label={t("loading")} /> : null}
+    {view === "users" && !denied && (scene || showPageLoading && !entityId) ?
+      <AccountUserDirectory prepareCreate={prepareCreate} key={workspace ? `${entityId ?? "users"}:${userTab ?? "identity"}` : entityId ?? "users"} entityId={entityId} initialDetailTab={userTab} onChangeDetailTab={(id, tab) => onNavigate("users", id, undefined, tab)} scene={scene ?? undefined} onCreate={() => onNavigate("create-user")} onOpen={onNavigate} /> :
+      liveTenants ? <LiveAccountTenants accountId={entityId} backToList={() => onNavigate("tenants")} affiliation={affiliation}
+        client={liveTenants} scene={scene ?? undefined} prepareCreate={prepareCreate} onCloseCreate={createAccount ? () => onNavigate("tenants") : undefined} /> :
+      liveGroups ? <LiveGroupDirectory client={scene ? access.groups : null} onCreate={() => onNavigate("create-group")} onOpen={onNavigate} /> :
+      liveRoles ? <AccountLiveRolesWorkspace client={scene ? access.roles : null} serviceRoleTemplates={access.serviceRoleTemplates} serviceLinkedRoles={access.serviceLinkedRoles} onCreate={() => onNavigate("create-role")} onOpen={onNavigate} revokeIntent={access.roleSessionRevokeIntent} onRevokeIntentChange={access.changeRoleSessionRevokeIntent} /> :
+      livePolicies ? <AccountPolicyDirectory key={`${session.current?.session.organizationId}:${session.sessionRevision}`} scene={scene ?? undefined} entityId={entityId}
+        visit={policyVisit} prepareCreate={prepareCreate} onOpen={(id) => onNavigate("policies", id)} onCreate={() => onNavigate("create-policy")} /> :
+      scene && !showPageLoading ? denied ? <EmptyState title={t("accessDenied")} description={t("accessDeniedHint")} action={<Button onClick={() => onNavigate("overview")} variant="secondary">{t("backToOverview")}</Button>} /> :
       view === "overview" ? <AccountOverview scene={scene} onNavigate={onNavigate} /> :
-      view === "users" ? <AccountUserDirectory key={workspace ? `${entityId ?? "users"}:${userTab ?? "identity"}` : entityId ?? "users"} entityId={entityId} initialDetailTab={userTab} onChangeDetailTab={(id, tab) => onNavigate("users", id, undefined, tab)} scene={scene} onCreate={() => onNavigate("create-user")} onOpen={onNavigate} /> :
       view === "create-user" ? <CreateUserWizard onBack={() => onNavigate("users")} /> :
-      view === "tenants" && access.accountLifecycle ? <LiveAccountTenants accountId={entityId} backToList={() => onNavigate("tenants")} affiliation={affiliation} client={access.accountLifecycle} scene={scene} onCloseCreate={createAccount ? () => onNavigate("tenants") : undefined} /> :
       view === "tenants" ? <TenantDirectory scene={scene} /> :
       view === "settings" ? settingsSection === "sign-in" ? <UserSettings key={scene.accountVersion} scene={scene} />
         : workspace ? <AccessSecuritySettings onOpenPersonalSecurity={() => onSettingsSectionChange?.("personal-security")} section={settingsSection} workspace={workspace} />
           : settingsSection === "account-security" ? <LiveAccountSecuritySettings client={access.accountSecuritySettings} /> : <LivePersonalSecuritySettings /> :
-      view === "policies" && !workspace ? <AccountPolicyDirectory key={`${scene.accountId}:${session.sessionRevision}`} scene={scene} entityId={entityId} onOpen={(id) => onNavigate("policies", id)} onCreate={() => onNavigate("create-policy")} /> :
       view === "create-policy" && !workspace && access.policyCreate ? <LivePolicyCreationWizard client={access.policyCreate}
         authorizationPending={access.loading} onBack={() => onNavigate("policies")} onDone={(id) => onNavigate("policies", id)} /> :
       view === "policy-language" && workspace ? <LivePolicyCreationWizard preview onBack={() => onNavigate("policies")} /> :
@@ -254,16 +323,18 @@ function ManagedAccountAccessRenderer({ view = "overview", affiliation, createAc
       view === "groups" && workspace ? <AccessGroups key={entityId ?? "groups"} entityId={entityId} workspace={workspace} scene={scene} onCreate={() => onNavigate("create-group")} onOpen={onNavigate} /> :
       view === "groups" && access.groups ? <AccountLiveGroups key={`${access.groups.accountId}:${access.groups.actorPrincipalId}:${session.sessionRevision}`} client={access.groups} entityId={entityId} scene={scene} onCreate={() => onNavigate("create-group")} onOpen={onNavigate} /> :
       view === "roles" && !workspace && access.roles ? <AccountLiveRoles key={`${access.roles.identity}:${entityId ?? "roles"}`} client={access.roles} serviceRoleTemplates={access.serviceRoleTemplates} serviceLinkedRoles={access.serviceLinkedRoles} entityId={entityId} onCreate={() => onNavigate("create-role")} onOpen={onNavigate} revokeIntent={access.roleSessionRevokeIntent} onRevokeIntentChange={access.changeRoleSessionRevokeIntent} /> :
-      view === "service-authorizations" && !workspace && (access.serviceLinkedRoles || access.serviceRoleTemplates) ? <AccountServiceAuthorizations key={access.serviceLinkedRoles?.sessionRevision ?? access.serviceRoleTemplates?.sessionRevision} relations={access.serviceLinkedRoles ?? null} templates={access.serviceRoleTemplates ?? null} /> :
+      view === "service-authorizations" && !workspace && (access.serviceLinkedRoles || access.serviceRoleTemplates) ? <AccountServiceAuthorizations
+        key={access.serviceLinkedRoles?.sessionRevision ?? access.serviceRoleTemplates?.sessionRevision}
+        relations={access.serviceLinkedRoles ?? null} templates={access.serviceRoleTemplates ?? null} sessions={access.roles} /> :
       view === "create-role" && !workspace && access.roles ? <LiveRoleCreationWizard client={access.roles} scene={scene} onBack={() => onNavigate("roles")} onDone={(id) => onNavigate("roles", id)} /> :
       view === "keys" && !workspace && access.accessKeys ? <LiveAccessCredentials accountSecuritySettings={access.accountSecuritySettings} authorizationProfiles={access.authorizationProfiles} client={access.accessKeys} scene={scene} createIntent={access.accessKeyCreateIntent} mutationIntent={access.accessKeyMutationIntent} recoveryError={access.accessKeyRecoveryError}
         loadOwner={access.loadUser} userDirectory={{ busy: access.busy, loading: access.loading, readPage: access.usersPage }} onInspectPermissions={(ownerId) => onNavigate("users", ownerId, undefined, "policies")} /> :
       view === "access-diagnosis" ? <CurrentAccessDiagnosisPreview workspace={workspace ?? undefined} scene={scene} onOpen={onNavigate} /> :
       view === "access-analysis" && !workspace && access.accessAnalysis ? <LiveAccessAnalysis key={`${access.accessAnalysis.accountId}:${access.accessAnalysis.sessionRevision}`} authorizationPending={access.loading} client={access.accessAnalysis} onNavigate={onNavigate} /> :
       view === "access-analysis" && !workspace && capabilities.supportsLiveAccessAnalysis ? <AccessAnalysisClientLoading canList={scene.canListAccessAnalyzers} /> :
-      view === "access-analysis" ? <AccessAnalysisPreview workspace={workspace ?? undefined} scene={scene} onNavigate={onNavigate} /> :
+      view === "access-analysis" ? <AccessAnalysisPreview key={`${scene.accountId}:${session.sessionRevision}`} workspace={workspace ?? undefined} scene={scene} onNavigate={onNavigate} /> :
       view === "security-reports" && !workspace && access.securityReports ? <LiveSecurityReport key={`${access.securityReports.accountId}:${access.securityReports.sessionRevision}`} authorizationPending={access.loading} client={access.securityReports} /> :
-      view === "security-reports" ? <SecurityReportDirectoryPreview workspace={workspace ?? undefined} scene={scene} currentSession={session.current?.session} /> :
+      view === "security-reports" ? <SecurityReportDirectoryPreview key={`${scene.accountId}:${session.sessionRevision}`} workspace={workspace ?? undefined} scene={scene} currentSession={session.current?.session} /> :
       !workspace ? <EmptyState title={w("notConnected")} description={w("notConnectedHint")} /> :
       view === "create-policy" ? <PolicyAuthoringWizard method={policyCreationMethod(policyMethod)} workspace={workspace} scene={scene} doneLabel={w("finishBack")} onBack={() => onNavigate("policies")} onDone={() => onNavigate("policies")} /> :
       view === "create-role" ? <RoleCreationWizard workspace={workspace} scene={scene} onBack={() => onNavigate("roles")} onDone={(id) => onNavigate("roles", id)} /> :
@@ -272,9 +343,10 @@ function ManagedAccountAccessRenderer({ view = "overview", affiliation, createAc
       view === "service-authorizations" ? <ServiceAuthorizationPreview workspace={workspace} /> :
       view === "policy-configuration" ? <PolicyConfigurationReview key={entityId ?? "policy-configuration"} workspace={workspace} scene={scene} entityId={entityId} onOpen={onNavigate} /> :
       view === "authorization-profiles" ? <AuthorizationProfilePublishingWorkspace /> :
-      view === "providers" ? <AccessFederationWorkspace workspace={workspace} /> :
+      view === "providers" ? <AccessFederationWorkspace current="role" accountId={workspace.accountId} /> :
       view === "federations" ? <AccessCollaborationBoundaries accountId={workspace.accountId} /> :
       view === "keys" ? <AccessCredentials workspace={workspace} scene={scene} onInspectPermissions={(ownerId) => onNavigate("users", ownerId, undefined, "policies")} /> :
-      <AccessUserSso workspace={workspace} /> : null}
+      <AccessFederationWorkspace current="user" accountId={workspace.accountId} /> : null}
+    {!recoveryActive && recovery}
   </section>;
 }

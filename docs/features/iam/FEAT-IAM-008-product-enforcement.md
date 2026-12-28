@@ -24,6 +24,12 @@
 
 Profile 的代码/签名发行由产品 owner 管理，IAM 只注册校验与求值。请求绑定精确 profileRevision/digest；缺版本/不兼容组合关闭。当前源码Profile与集合/实例的闭合声明由001拥有；集合整体准入与逐实例批量过滤是分别声明的能力，未声明批量能力的 PEP 不能获得细粒度 Permit。被授权资源和成功事实资源种类分别声明，父实例→子资源与集合→新资源均不能用结果ID反向扩大permit。
 
+**安装时登记服务身份**　[安装接口](../../../app/service/iam/migration/migration.go)在每次核验或登记的同一事务内取得 IAM 迁移锁，提交或回滚时释放。下一次校验无需等待数据库处理旧连接的断开。正在执行的迁移仍然排斥登记，调用方不能据此推定新凭据可用。发生不确定结果时按同一安装和原凭据核对，不自动轮换密钥。
+
+[控制面引导测试](../../../app/service/iam/internal/integration/http_postgres_test.go)在独立 PostgreSQL 18.4 中验证持锁期间拒绝、释放后立即登记、PaaS 和 DevOps 重放各仅生成一条登记审计。在测试中把成功核验的连接延迟 3 秒才关闭，`7038ed733` 的会话锁在两次新库试验中都阻挡了紧随其后的登记。相同条件下事务锁通过，另一次新库连续 180 次 PaaS 登记及重放通过。试验说明这种时序可以导致登记错误，未取得底层错误的历史失败不能据此归因。
+
+**服务就绪核对**　产品以服务凭据调用内部 `POST /v1/internal/service-identity:verify-profile`，只提交自身编译时确定的 `AuthorizationProfileReference`。IAM 的[身份用例](../../../app/service/iam/internal/usecase/identityaccess/authentication.go)在同一事务内验证服务凭据，查找产品、修订和内容摘要精确一致的当前声明，核对调用服务用途。成功仅返回该凭据的服务身份。历史修订、错误摘要和用途不匹配统一拒绝，目录不可用时不给出成功结论。请求不接受用户凭据、租户和主体选择器。核对不读取用户权限目录、不签发会话、不产生授权决定。后续业务请求仍须逐次授权。通用身份查询继续供只需验证凭据的调用方使用。
+
 产品接入和服务受托是两条独立协议。前者登记产品动作、资源、粒度和可信属性，并在业务 PEP 执行当前决定；后者登记可验证的服务主体与角色模板，经账号显式授权后承担目标角色、取得短期会话。不能把“产品已接入”或“服务认证成功”解释为已取得客户资源权限。
 
 通用 IAM 求值器和控制台不得按产品名称、服务名称、角色名称或六种旧角色枚举内置授权分支。产品新增动作/模板是相应 owner 的版本化声明；新增产品必须通过登记与契约验证，不修改求值算法或逐个扩展前端角色菜单。预置策略、服务角色模板可由可信产品发布，但内容、默认版本与同意关系分别管理；显示名改动不影响授权，新版本不能隐式扩张既有账号的授权。当前静态 Action catalog 是 001 的过渡实现，不是最终可扩展接入完成。
@@ -182,6 +188,54 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 6. 同意、发行、撤销和使用分别审计。IAM 只证明服务主体、模板、同意、Role 和临时身份；具体业务 payload 仍由产品事务/outbox 证明。删除有活跃 workload 的关系必须拒绝或走明确异步解绑，不能留下无限可用凭据。
 
 本切片复用 006 的 Role、Role boundary、RoleSession、凭据发行和唯一策略求值器；只有服务来源、模板/同意及 workload 绑定构成新的安全边界。它不新增可由客户写入的产品目录、不把 ServiceIdentity 直接当租户管理员、不开放跨 installation 通配，也不把服务模板政策混入客户自定义 Policy。
+
+### DevOps 项目放行前的评审资格复核
+
+[内部契约](../../../api/iam/v1/types.go)的 `POST /v1/internal/project-reviews:verify` 只接收项目、当前读取决定、当前放行决定和原评审决定的标识。要求已认证的 DevOps 服务和当前用户会话。拒绝指定租户、用户、策略、会话或任意动作。IAM 不签发代审凭据，也不把历史审批当作新的授权。
+
+[回执读取](../../../app/service/iam/internal/data/postgres/migrations/000029_project_actors/up.sql)验证服务安装、当前账号和活动用户。同一用户对同一项目的读取和放行必须来自同一请求，读取在最近一分钟内。原评审须为同账号同项目、24 小时内、在本次放行之前获准的评审决定。人员从原决定派生，停用、删除或需要改密时拒绝。存储函数只对 IAM API 开放。
+
+[权限域](../../../app/service/iam/internal/authority/authorization.go)按现行产品授权声明、评审人当前有效策略和用户权限边界重新计算项目读取与评审。仅两者均通过才返回与原请求各标识绑定的确认。结果不含策略、凭据或目录信息。应用服务保存的实际批准人、流程版本、制品摘要和目标条件由 [DevOps](../devops/FEAT-015-design.md) 再核对。复核是放行前的时点判断，不构成跨服务事务或持续许可。
+
+[独立 PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)覆盖非 DevOps 服务、其他租户、读取决定冒充评审或放行、重复回执及自行指定审批人。真实用户的授权和撤权验证见 [D30](../devops/FEAT-015-delivery.md)。
+
+### DevOps 项目需求
+
+项目读取与需求读取分别检查 `devops.project.read` 和 `devops.requirement.read`。保存、延期另需 `devops.requirement.edit`，设计评审与退回需 `devops.requirement.review`，业务验收与缺陷登记需 `devops.requirement.accept`。四项均限制为租户内单个 `DEVOPS_PROJECT` 和 `USER`，须显式授予。旧角色和工作负载不增加权限。产品负责逐项核对关联变更、证据、编辑者和决策人，见[项目需求](../devops/FEAT-015-design.md#项目需求与变更追溯)。
+
+### DevOps 项目发行版
+
+[DevOps 第 13 版授权声明](../../../api/iam/v1/enums.go)新增 `devops.distribution.read`、`devops.distribution.edit`、`devops.distribution.publish`。三者分别保护发现发行版、保存草稿和发布已确认草稿，资源限租户内单个 `DEVOPS_PROJECT`，主体限 `USER`。现有查看项目、管理流水线、服务角色、联合发布和部署权限均不包含这三项。发布人需要查阅权限，可以不持有编辑权。发布不赋予制品仓库下载权、Git 写入权、应用更新权或操作流水线的权限。[发行版与环境交付](../devops/FEAT-015-design.md#发行版与环境交付)定义产品的逐资源核验和版本约束。
+
+在 PostgreSQL 18 上使用 `d8448e03e` 的第 12 版授权声明为四项执行器池委托、九项交付委托建立绑定。升级到第 13 版后，按原绑定和模板摘要换取的 13 个新角色会话均可执行原动作，逐一请求三项发行权限的 39 次判定全部拒绝。人员的编辑、发布分权和跨租户验证见[单制品发行验收](../devops/FEAT-015-delivery.md#单制品发行的验收边界)。
+
+### DevOps 执行器池的服务角色
+
+[授权声明](../../../api/iam/v1/enums.go)为托管发布和回滚分别设置独立的用户授权动作和后台执行动作。每个交付路径角色只能访问对应租户的单个 `DEVOPS_DELIVERY_ROUTE`。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。九种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。
+
+| 当前模板 | 用户绑定、撤销权限 | 角色唯一权限 |
+| --- | --- | --- |
+| `devops.executor-pool-observer` v11 | `devops.executor-pool.service-role.bind`、`devops.executor-pool.service-role.unbind` | `devops.executor-pool.discover` |
+| `devops.executor-pool-heartbeat` v10 | `devops.executor-pool.heartbeat.bind`、`devops.executor-pool.heartbeat.unbind` | `devops.executor-pool.heartbeat` |
+| `devops.executor-pool-claim` v9 | `devops.executor-pool.claim.bind`、`devops.executor-pool.claim.unbind` | `devops.executor-pool.claim` |
+| `devops.executor-pool-receipt` v9 | `devops.executor-pool.receipt.bind`、`devops.executor-pool.receipt.unbind` | `devops.executor-pool.receipt` |
+| `devops.delivery-route-observer` v7 | `devops.delivery-route.service-role.bind`、`devops.delivery-route.service-role.unbind` | `devops.delivery-route.discover` |
+| `devops.delivery-route-heartbeat` v6 | `devops.delivery-route.heartbeat.bind`、`devops.delivery-route.heartbeat.unbind` | `devops.delivery-route.heartbeat` |
+| `devops.delivery-route-build-claim` v5 | `devops.delivery-route.build.claim.bind`、`devops.delivery-route.build.claim.unbind` | `devops.delivery-route.build.claim` |
+| `devops.delivery-route-build-receipt` v5 | `devops.delivery-route.build.receipt.bind`、`devops.delivery-route.build.receipt.unbind` | `devops.delivery-route.build.receipt` |
+| `devops.delivery-route-publication-read` v4 | `devops.delivery-route.publication.read.bind`、`devops.delivery-route.publication.read.unbind` | `devops.delivery-route.publication.read` |
+| `devops.delivery-route-publication-write` v4 | `devops.delivery-route.publication.write.bind`、`devops.delivery-route.publication.write.unbind` | `devops.delivery-route.publication.write` |
+| `devops.delivery-route-hosting-observer` v3 | `devops.delivery-route.hosting.observe.bind`、`devops.delivery-route.hosting.observe.unbind` | `devops.delivery-route.hosting.observe` |
+| `devops.delivery-route-hosting-release` v2 | `devops.delivery-route.hosting.release.bind`、`devops.delivery-route.hosting.release.unbind` | `devops.delivery-route.hosting.release` |
+| `devops.delivery-route-hosting-rollback` v2 | `devops.delivery-route.hosting.rollback.bind`、`devops.delivery-route.hosting.rollback.unbind` | `devops.delivery-route.hosting.rollback` |
+
+池观察 v1–v10、容量续报 v1–v9、MR 领取和回执各 v1–v8、交付观察 v1–v6、交付续报 v1–v5、主干构建领取和回执各 v1–v4、制品读回和写入各 v1–v3、托管观察 v1–v2、托管发布与回滚各 v1 仍按原声明和摘要核对。升级保留历史授权的精确查询、原用途调用及撤销。新授权使用当前模板。全新安装不插入历史同意。查询已知历史模板引用仍需服务凭据、用户会话和对应角色的实例读取权。不存在绑定时返回未绑定。未知摘要或其他服务不获得查询权。新建策略仍须引用当前声明。
+
+[模板目录](../../../app/service/iam/internal/authority/service_role.go)最多返回 17 个内置当前版本和 99 个签名产品模板，保持 256 KiB 字节上限。其他 IAM 目录的分页边界不变。[迁移](../../../app/service/iam/internal/data/postgres/migrations/source.go)分别核对发布模板数量和包含历史声明的完整种子数量。历史声明不占当前目录名额。迁移命令通过事务局部参数传入一次完整的权限档案，写入和提交前核验共同读取该内容。参数随事务结束失效，独立核验仍从发布输入取得完整档案。共享迁移 SQL 上限保持 4 MiB。
+
+PostgreSQL 18 满容量验证覆盖两次安装与校验、HTTP 列表、进程重启后 116 项仍可读、退役模板不回退、篡改被拒绝。[真实 PostgreSQL 测试](../../../app/service/iam/internal/integration/http_postgres_test.go)验证用户退出后四个池角色仍需逐次授权，错误池、不同用途、重新授权及发布均拒绝。跨租户撤销被拒。本租户撤销领取权后原会话失效，独立回执权限继续有效至其单独撤销。IAM 决定绑定具体工作负载和用途。DevOps 核对任务、租约、节点、公钥、交付路径及结果。
+
+升级演练在 PostgreSQL 18 上从 `5511fd540` 的第 11 版开始。四项执行器池委托及七项交付路径委托在同库升级后，按原绑定和模板摘要换取 11 个新会话。原用途逐项成功，依次请求新增发布和回滚动作共 22 次，全部拒绝。第 12 版初始测试另核对 161 笔 IAM 决定及各自的审计记录。托管的目标授权、来源配对和业务结果见 [FEAT-015](../devops/FEAT-015-delivery.md#托管发布与回滚授权)。
 
 ### 对象与入口
 
@@ -355,11 +409,31 @@ LOGIN_SESSION与ROLE继续使用现有`authorize`加`authorize:batch`协议。AC
 
 ## 跨产品受托读取
 
-**后继设计，未开放。** 复用[服务来源会话](FEAT-IAM-006-roles-and-sts.md)。先验证一个账号中一个 DevOps 项目核对指定 PaaS Deployment。登录用户翻页沿用当前凭据。现有服务来源会话必须匹配调用服务，不能把 DevOps 的会话交给 PaaS 重用。
+**交付路径和托管部署分别授予读取权。** 复用[服务来源会话](FEAT-IAM-006-roles-and-sts.md)。PaaS 自己管理一个项目对一项部署的限时同意。人员查看资源沿用自己的凭据。服务来源会话必须匹配实际调用服务，DevOps、执行器与浏览器都不能取得 PaaS 的会话秘密。
 
-1. 账号管理员分别确认 DevOps 的项目到连接授权和 PaaS 的来源安装、服务主体、绑定引用、部署实例、只读用途及有效期。用新的版本化授权声明显式准入这组绑定、撤销和角色模板。一个绑定引用只关联一个经授权的项目和同账号目标。禁止复用其他托管产品的绑定。
-2. DevOps 负责核对项目、交付意图和执行代次。PaaS 通过自身版本化契约核实调用服务、受信绑定引用及绑定代次，按本地绑定派生账号和目标。PaaS 不导入 DevOps 契约，不查询流水线状态。禁止调用方指定任意角色、动作或代查地址。目标服务按自身登记身份申请限时会话，IAM 复核当前信任、模板、绑定及逐资源权限。会话只在目标服务内使用，结束时撤销。调用方只获得最小核对结果和非秘密关联号。
-3. 先验证来源与目标可关联的证据、撤销后下一请求、过期、错实例、错项目、错安装、同名跨账号、旧代次及依赖失联全部按契约处理。请求结果未知只核对原回执，不能凭请求号取回秘密。此切片不授予部署写权限、跨账号信任或通用换证入口。
+| 授权边界 | 所需证据与规则 |
+| --- | --- |
+| 查看 | 登录用户的单项部署读取决定、`iam.service-role-template.list`、目标关联角色的 `iam.service-linked-role.read`。会话目录另查 `iam.role-session.list`，按当前账号、角色和服务来源限定，不赋予会话管理权 |
+| 同意与撤销 | [PaaS Profile 17](../../../api/iam/v1/enums.go) 的 `paas.deployment.delivery.bind` 和 `paas.deployment.delivery.unbind` 限登录用户、单个 `DEPLOYMENT`。按请求对端地址核对网络条件。IAM 另查创建关联角色、传递或撤销工作负载绑定所需权限。用户不能指定账号、服务身份、角色或自定义动作 |
+| 受托核对 | [模板](../../../app/service/iam/internal/authority/service_role.go) `paas.deployment-delivery-observer` 第二版绑定 `service-paas`。会话上限 60 秒，权限上限只有 `paas.deployment.delivery.observe`。禁止直接附给用户、枚举部署、获取完整部署、更新或回滚。每次核对由目标服务独立申请并注销，读前、读后两次核实当前作用范围 |
+| 安装与升级 | 保留原 Profile、模板、绑定和决策证据。迁移只登记模板，不为历史资源授权。目录数量和字节上限见[服务角色目录](#devops-执行器池的服务角色)，普通账号目录仍限 100 项。旧版本不自动获得新动作 |
+
+[控制面 PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)用真实登录和独立服务身份验证。DevOps 不能代 PaaS 绑定、领取或使用该会话。错误实例、失效绑定和已撤销会话均不能核对。161 个鉴权决定逐项匹配唯一的审计发件箱记录，含拒绝决定的内部主体、角色、会话和来源。目录分页场景的 308 个决定及 HTTP 纵向场景也通过同一规则。
+
+**服务间准入条件。** DevOps 对单个交付路径使用表中托管核对角色。发出请求与记录证据时须分别取得本安装 `service-devops` 的新会话和决定。两次鉴权均绑定同一签名制品、两项授权引用、当前租约与本次挑战，且用途相同、请求标识不同。PaaS 通过当前安装的工作负载身份认证来访服务，按自己的限时同意核对租户、项目、目标、绑定和角色。PaaS 自行承担 `service-paas` 角色并完成读取、复查与注销。双方只交换最小观测和关联号，不能凭请求号重新获取会话秘密。服务间与浏览器验收均归 [托管核对授权](../devops/FEAT-015-delivery.md#托管核对授权)。
+
+## 跨产品受托写入
+
+PaaS Profile 17 沿用服务来源的 60 秒角色会话。每份权限仅指向本租户的单个 `DEPLOYMENT`。托管服务验证操作员的原有权限后才向 IAM 申请绑定。每次后台执行时，`service-paas` 分别承担读取和指定写入角色，核对服务、账号、角色、会话、具体实例、用途和期限，最后分别注销。DevOps 的工作负载证书不能作为 IAM 角色凭据。
+
+| 用途和模板 | 登录用户的决定 | 角色独占动作 |
+| --- | --- | --- |
+| 发布 `paas.deployment-delivery-release` v1 | 读取并更新该部署、创建应用修订，另需 `paas.deployment.delivery.release.bind`。撤销使用部署读取和 `paas.deployment.delivery.release.unbind` | 同一会话分别取得 `paas.deployment.delivery.release.revision` 和 `paas.deployment.delivery.release`，仅允许为该目标派生修订 |
+| 回滚 `paas.deployment-delivery-rollback` v1 | 读取并回滚该部署，另需 `paas.deployment.delivery.rollback.bind`。撤销使用部署读取和 `paas.deployment.delivery.rollback.unbind` | `paas.deployment.delivery.rollback` 仅允许恢复获准的上一代 |
+
+绑定和撤销还须满足 IAM 的关联角色和工作负载传递规则。两个模板均不能直接附给用户，不授予通用更新、通用回滚、浏览部署或创建任意修订的能力。服务角色无法批准新的授权。范围、时效、变更和结果恢复由[托管侧设计](../devops/FEAT-015-design.md#托管侧的单代发布与回滚)约束。
+
+**真实身份与升级验证。** [IAM PostgreSQL 用例](../../../app/service/iam/internal/integration/http_postgres_test.go)覆盖三个角色的精确动作、交叉用途拒绝、错误实例和调用服务、撤销后原会话失效及禁止重新领取。升级试验从 `4c071b116` 的 Profile 16 建立第一版观察绑定。在同一 PostgreSQL 18 实例迁移至 Profile 17 后，旧摘要可重新申请短会话并读取原部署，三项受托写入和两项通用写入均拒绝，25 份决定逐笔匹配审计。新的只读绑定使用第二版，旧绑定可核对、撤销，不能代替写入授权。
 
 ## 验收
 

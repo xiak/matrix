@@ -1,8 +1,8 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, HelpDisclosure, Button, Checkbox, FormField, Input, Radio, SearchInput, Select, Table, TablePagination, TextArea } from "@ui/xiak";
+import { Alert, HelpDisclosure, Button, Card, Checkbox, FormField, Input, Radio, SearchInput, Select, Table, TablePagination, TextArea } from "@ui/xiak";
 import type { AccountPolicyDocument, AuthorizationProfileAction, AuthorizationProfileCondition, AuthorizationProfileDirectory } from "../domain/accounts";
 import { visualActionGroups, visualActionShapeKey, type VisualActionGroup } from "../domain/accountPolicyVisualAuthoring";
 import { AuthorizationActionTable } from "./AuthorizationActionTable";
@@ -108,7 +108,7 @@ export function PolicyVisualReview({ document, directory, headingLevel = 3 }: {
         options={document.statements.map((item, at) => ({ value: String(at), label: t("statementOption", { number: at + 1, sid: item.sid }) }))} />
     </FormField> : null}
     <StatementHeading>{t("statementOption", { number: selectedIndex + 1, sid: statement.sid })}</StatementHeading>
-    <dl className={styles.reviewFields}>
+    <Card.Facts layout="columns" className={styles.reviewFields}>
       <div><dt>{t("effect")}</dt><dd>{t(statement.effect === "DENY" ? "deny" : "allow")}</dd></div>
       <div><dt>{t("actions")}</dt><dd><ul>{statement.actions.map((action) => <li key={action}><code>{action}</code></li>)}</ul></dd></div>
       <div><dt>{t("resources")}</dt><dd><ul>{statement.resources.map((resource, at) => <li key={at}>
@@ -119,7 +119,7 @@ export function PolicyVisualReview({ document, directory, headingLevel = 3 }: {
         {" · "}{Object.hasOwn(operatorLabelKey, condition.operator) ? t(operatorLabelKey[condition.operator as keyof typeof operatorLabelKey]) : <code>{condition.operator}</code>}
         {" · "}<code>{condition.values.join(", ")}</code>
       </li>)}</ul> : t("reviewNoConditions")}</dd></div>
-    </dl>
+    </Card.Facts>
     {actionDeclarations.length ? <ActionDeclarationDisclosure actions={actionDeclarations} /> : null}
     <p>{t("reviewSummaryHint")}</p>
   </section>;
@@ -264,7 +264,7 @@ function StatementFields({ statement, group, onChange }: {
         {trustedRequestTags.length ? <p>{t("trustedRequestTagMissing")}</p> : null}
         {trustedResourceTags.length ? <p>{t("trustedResourceTagMissing")}</p> : null}
       </div> : null}
-      {(statement.conditions ?? []).map((condition, index) => <div className={styles.row} key={index}>
+      {(statement.conditions ?? []).map((condition, index) => <div className={styles.conditionRow} key={index}>
         <FormField id={id + "-condition-key-" + index} label={t("conditionKey", { number: index + 1 })}>
           <Select id={id + "-condition-key-" + index} value={condition.key} options={availableConditions.map((definition) => ({ value: definition.key, label: t(`keys.${conditionLabelKey[definition.key]}`),
             disabled: operatorsFor(definition).every((operator) =>
@@ -306,6 +306,18 @@ export function AccountPolicyVisualEditor({ document, directory, onChange }: {
   const [newGroup, setNewGroup] = useState("0");
   const [adding, setAdding] = useState(false);
   const [removePending, setRemovePending] = useState(false);
+  const currentStatement = useRef<HTMLButtonElement>(null);
+  const newProduct = useRef<HTMLButtonElement>(null);
+  const keepStatement = useRef<HTMLButtonElement>(null);
+  const restoreStatement = useRef(false);
+  useLayoutEffect(() => {
+    if (adding) newProduct.current?.focus();
+    else if (removePending) keepStatement.current?.focus();
+    else if (restoreStatement.current) {
+      restoreStatement.current = false;
+      currentStatement.current?.focus();
+    }
+  }, [adding, removePending, document.statements.length]);
   const index = Math.max(0, Math.min(selectedIndex, document.statements.length - 1));
   const statement = document.statements[index];
   const group = statement ? groups.find((candidate) => candidate.actions.some((action) => action.action === statement.actions[0])) : undefined;
@@ -316,6 +328,7 @@ export function AccountPolicyVisualEditor({ document, directory, onChange }: {
     let number = document.statements.length + 1;
     while (document.statements.some((item) => item.sid === `statement-${number}`)) number++;
     const collectionOnly = action.resourceShapes.every((shape) => shape.mode === "COLLECTION");
+    restoreStatement.current = true;
     onChange({ ...document, statements: [...document.statements, { sid: `statement-${number}`, effect: "ALLOW", actions: [action.action],
       resources: [{ kind: selected.resourceKind, match: "EXACT", id: collectionOnly ? "collection" : "" }] }] });
     setSelectedIndex(document.statements.length);
@@ -324,6 +337,7 @@ export function AccountPolicyVisualEditor({ document, directory, onChange }: {
   };
   const remove = () => {
     if (document.statements.length <= 1) return;
+    restoreStatement.current = true;
     onChange({ ...document, statements: document.statements.filter((_, at) => at !== index) });
     setSelectedIndex(Math.max(0, index - 1));
     setRemovePending(false);
@@ -333,23 +347,23 @@ export function AccountPolicyVisualEditor({ document, directory, onChange }: {
     <CatalogSnapshot document={document} directory={directory} />
     {statement ? <div className={styles.statementToolbar}>
       <FormField id={id + "-statement"} label={t("statement")}>
-        <Select id={id + "-statement"} value={String(index)} onValueChange={(value) => { setSelectedIndex(Number(value)); setRemovePending(false); setAdding(false); }}
+        <Select ref={currentStatement} id={id + "-statement"} value={String(index)} onValueChange={(value) => { setSelectedIndex(Number(value)); setRemovePending(false); setAdding(false); }}
           options={document.statements.map((item, at) => ({ value: String(at), label: t("statementOption", { number: at + 1, sid: item.sid }) }))} />
       </FormField>
-      <Button variant="secondary" disabled={document.statements.length >= 64 || !groups.length} onClick={() => setAdding(true)}>{t("addStatement")}</Button>
-      <Button variant="ghost" disabled={document.statements.length <= 1} onClick={() => setRemovePending(true)}>{t("removeStatement")}</Button>
+      <Button variant="secondary" disabled={adding || removePending || document.statements.length >= 64 || !groups.length} onClick={() => setAdding(true)}>{t("addStatement")}</Button>
+      <Button variant="ghost" disabled={adding || removePending || document.statements.length <= 1} onClick={() => setRemovePending(true)}>{t("removeStatement")}</Button>
     </div> : null}
     {removePending && statement ? <Alert status="warning"><div className={styles.removal}><p>{t("removeStatementConfirm", { sid: statement.sid })}</p><div>
-      <Button variant="danger" onClick={remove}>{t("confirmRemove")}</Button><Button variant="ghost" onClick={() => setRemovePending(false)}>{t("cancelRemove")}</Button>
+      <Button variant="danger" onClick={remove}>{t("confirmRemove")}</Button><Button variant="ghost" ref={keepStatement} onClick={() => { restoreStatement.current = true; setRemovePending(false); }}>{t("cancelRemove")}</Button>
     </div></div></Alert> : null}
     {(!statement || adding) && groups.length ? <section className={styles.groupSection} aria-label={t("chooseActionForNewStatement")}>
       <div className={styles.sectionHeading}><div><h4>{t("chooseActionForNewStatement")}</h4><p>{t("newStatementHint")}</p></div></div>
       <FormField id={id + "-group"} label={t("newStatementProduct")}>
-        <Select id={id + "-group"} value={newGroup} onValueChange={setNewGroup}
+        <Select ref={newProduct} id={id + "-group"} value={newGroup} onValueChange={setNewGroup}
           options={groups.map((item, at) => ({ value: String(at), label: `${item.product} · ${item.resourceKind}` }))} />
       </FormField>
       <ActionChoices key={newGroup} group={groups[Number(newGroup)]!} onSelect={add} />
-      {statement ? <div><Button variant="ghost" onClick={() => setAdding(false)}>{t("cancelAdd")}</Button></div> : null}
+      {statement ? <div><Button variant="ghost" onClick={() => { restoreStatement.current = true; setAdding(false); }}>{t("cancelAdd")}</Button></div> : null}
     </section> : !statement ? <Alert status="warning">{t("noActions")}</Alert> : null}
     {statement && group && !adding ? <StatementFields key={index} statement={statement} group={group} onChange={replace} /> : null}
   </div>;

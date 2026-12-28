@@ -90,7 +90,8 @@ export function LiveTOTPManagement({ factor, onCommitted }: { factor: Authentica
   }
 
   if (!client || !client.totpReplacementAvailable && !client.totpRemovalAvailable) return null;
-  return <Card aria-busy={busy}>
+  if (!intent && factor.enrollmentState !== "BOUND") return null;
+  return <Card variant="plain" className={styles.management} aria-busy={busy}>
     <Card.Header><Typography.Title as="h3" level={3}><span ref={heading} tabIndex={-1}>{t("title")}</span></Typography.Title></Card.Header>
     <Card.Body className={styles.form}>
       <Alert status="info">{t("boundary")}</Alert>

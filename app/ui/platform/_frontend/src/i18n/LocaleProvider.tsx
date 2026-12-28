@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { NextIntlClientProvider } from "next-intl";
 import en from "./messages/en.json";
 import zhCN from "./messages/zh-CN.json";
@@ -10,7 +10,7 @@ export type Locale = typeof locales[number];
 export const defaultLocale: Locale = "zh-CN";
 export const localeStorageKey = "matrix.locale";
 const localeEvent = "matrix:locale";
-const messages = { "zh-CN": zhCN, en };
+export const localeMessages = { "zh-CN": zhCN, en };
 let volatileLocale: Locale = defaultLocale;
 
 function isLocale(value: unknown): value is Locale {
@@ -49,10 +49,11 @@ const LocaleContext = createContext<{ locale: Locale; setLocale: typeof setLocal
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
   const locale = useSyncExternalStore(subscribe, readLocale, () => defaultLocale);
-  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  // Preserve the prepaint locale while React is consuming the server snapshot.
+  useLayoutEffect(() => { document.documentElement.lang = readLocale(); }, [locale]);
   return (
     <LocaleContext.Provider value={{ locale, setLocale }}>
-      <NextIntlClientProvider locale={locale} messages={messages[locale]} timeZone="UTC">
+      <NextIntlClientProvider locale={locale} messages={localeMessages[locale]} timeZone="UTC">
         {children}
       </NextIntlClientProvider>
     </LocaleContext.Provider>
