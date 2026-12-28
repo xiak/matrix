@@ -35,6 +35,24 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
   .dialog, .dialog[data-size="wide"] { width: calc(100vw - var(--xiak-spacing-tight) * 2); max-height: calc(100dvh - var(--xiak-spacing-tight) * 2); }
   .header, .body, .footer { padding-inline: var(--xiak-spacing-comfortable); }
 }
+@media (max-width: 35em) {
+  /* Keep one or two actions aligned with the body, including while a spinner is present.
+     Footers with their own toolbars or extra actions keep their existing layout. */
+  .footer:has(> [data-button-variant]:only-child, > [data-button-variant]:first-child + [data-button-variant]:last-child) {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--xiak-space-8);
+    padding-block: var(--xiak-spacing-tight);
+    & > [data-button-variant] {
+      min-height: 2.2rem;
+      padding-inline: var(--xiak-space-8);
+      text-wrap: balance;
+      overflow-wrap: anywhere;
+    }
+    & > [data-button-variant="secondary"]:enabled { border-color: var(--xiak-color-border-control); }
+  }
+}
 
 /* Native close restores focus and drops sensitive children immediately.
    Only the non-interactive backdrop may linger during dismissal. */

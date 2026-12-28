@@ -116,14 +116,18 @@ function TaskDialog({ task, onClose, ...context }: Context & { task: CatalogTask
     wasChecking.current = checking;
   }, [checking]);
   useEffect(() => {
-    if (result) report.current?.focus();
+    if (!result || !report.current) return;
+    report.current.focus({ preventScroll: true });
+    report.current.scrollIntoView?.({ block: "start" });
   }, [result]);
   return <Dialog open title={checking ? t("planCheck") : t(`names.${task.id}`)} closeLabel={t("close")} onClose={onClose}
     footer={task.input === "RELEASE_PLAN" && (checking ? <>
       <Button variant="secondary" data-action="task-details" onClick={() => { submit(undefined); setChecking(false); }}>
         {t("taskDetails")}
       </Button>
-      <Button type="submit" form={form} data-action="run-plan-check" disabled={!ready} loading={pending}>{t("runCheck")}</Button>
+      <Button type="submit" form={form} data-action="run-plan-check" disabled={!ready} loading={pending}>
+        {t(pending ? "checking" : result ? "checkAgain" : "runCheck")}
+      </Button>
     </> : <Button ref={trigger} data-action="plan-check" onClick={() => setChecking(true)}>{t("planCheck")}</Button>)}>
     {!checking ? <TaskDetail task={task} /> :
       <form id={form} className={styles.detail} data-plan-form={context.project.id} onChange={() => submit(undefined)}

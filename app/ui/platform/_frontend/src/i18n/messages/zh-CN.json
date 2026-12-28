@@ -848,6 +848,8 @@
     "planCheck": "版本计划预检",
     "taskDetails": "返回任务详情",
     "runCheck": "开始预检",
+    "checking": "预检中",
+    "checkAgain": "重新预检",
     "choose": "选择检查项（至少一项）",
     "invalidTime": "请填写 2000 至 9999 年间的整秒时刻，结束时间须晚于开始时间。",
     "checkDenied": "无法预检，请核对当前项目和需求的读取权限。",

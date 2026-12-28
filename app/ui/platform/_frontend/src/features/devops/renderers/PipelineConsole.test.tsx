@@ -3825,6 +3825,7 @@ it("cancels plan checks on edits and dismissal, ignores late results and clears 
   runCheck();
   await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
   expect(projectAction("run-plan-check").disabled).toBe(true);
+  expect(projectAction("run-plan-check").textContent).toMatch(/预检中|Checking/);
   fireEvent.change(checkField("opens-at"), { target: { value: "2020-02-20T00:01" } });
   expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
   await act(async () => { first.resolve(Response.json(precheck)); await first.promise; });
@@ -3832,8 +3833,12 @@ it("cancels plan checks on edits and dismissal, ignores late results and clears 
   fillCheck();
   runCheck();
   await waitFor(() => expect(planResult()).toBeTruthy());
+  expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+  expect(document.activeElement?.contains(planResult())).toBe(true);
+  expect(projectAction("run-plan-check").textContent).toMatch(/重新预检|Run again/);
   fireEvent.change(checkField("release"), { target: { value: "changed" } });
   expect(planResult()).toBeNull();
+  expect(projectAction("run-plan-check").textContent).toMatch(/开始预检|Run precheck/);
   fillCheck();
   for (const count of [6, 7]) {
     runCheck();

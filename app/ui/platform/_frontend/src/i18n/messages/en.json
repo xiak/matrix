@@ -848,6 +848,8 @@
     "planCheck": "Release plan precheck",
     "taskDetails": "Back",
     "runCheck": "Run precheck",
+    "checking": "Checking",
+    "checkAgain": "Run again",
     "choose": "Select at least one check",
     "invalidTime": "Use whole seconds in years 2000–9999. The end must be later than the start.",
     "checkDenied": "Check your access to read the project and its requirements.",
