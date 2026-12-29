@@ -352,6 +352,23 @@ it("keeps overlapping lines in place and shows repeated new lines once per occur
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+it("keeps run history selected while switching from dependencies to another task's logs", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const { default: PipelineRunPreview } = await import("./PipelineRunPreview");
+  render(<LocaleProvider><PipelineRunPreview onBack={() => {}} /></LocaleProvider>);
+  const commits = screen.getByRole("tab", { name: /关联提交/ });
+  fireEvent.keyDown(commits, { key: "Enter" });
+  expect(screen.getByRole("tabpanel", { name: /关联提交/ }).textContent).toContain("调整免运费门槛");
+  fireEvent.click(screen.getByRole("button", { name: "查看日志" }));
+  const task = within(screen.getByRole("dialog"));
+  expect(task.getByRole("tab", { name: "任务日志", selected: true })).toBeTruthy();
+  fireEvent.keyDown(task.getByRole("tab", { name: "依赖关系" }), { key: "Enter" });
+  const related = task.getByRole("tabpanel", { name: "依赖关系" });
+  fireEvent.click(within(related).getByRole("button", { name: /编译 AMD64/ }));
+  expect(task.getByRole("tabpanel", { name: "任务日志" }).textContent).toContain("编译 AMD64");
+  expect(commits.getAttribute("aria-selected")).toBe("true");
+});
+
 it("follows a growing feed during the return to latest and stops when the reader scrolls up", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state))
     .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1))));

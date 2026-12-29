@@ -38,21 +38,22 @@
 }
 .trigger > svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
 
+.underline, .highlight { border-block-end: var(--xiak-border-subtle); }
 .underline {
   gap: var(--xiak-spacing-tight);
   padding-block-start: var(--xiak-spacing-narrow);
   padding-inline: calc(var(--xiak-panel-padding) - var(--xiak-spacing-tight));
-  border-block-end: var(--xiak-border-subtle);
 }
-.underline .trigger {
+:is(.underline, .highlight) .trigger {
   position: relative;
-  flex-shrink: 1;
-  min-height: var(--xiak-control-height);
-  padding-block: var(--xiak-spacing-narrow);
   border-end-start-radius: 0;
   border-end-end-radius: 0;
   font-size: var(--xiak-font-size-small);
   font-weight: var(--xiak-font-weight-semibold);
+}
+.underline .trigger {
+  flex-shrink: 1;
+  padding-block: var(--xiak-spacing-narrow);
   white-space: normal;
 }
 .underline .trigger[data-state="active"]:not(:disabled) {
@@ -65,10 +66,22 @@
 .underline .trigger[data-state="active"]:active:not(:disabled) {
   background: var(--xiak-color-bg-control-pressed);
 }
-.underline .trigger::after {
+
+.highlight { gap: var(--xiak-space-8); }
+.highlight .trigger {
+  gap: var(--xiak-space-8);
+  padding: var(--xiak-space-8);
+  padding-block-end: calc(var(--xiak-space-8) + var(--xiak-spacing-micro));
+  line-height: var(--xiak-line-height-body);
+}
+.highlight .trigger[data-state="active"]:hover:not(:disabled) {
+  background: var(--xiak-color-bg-item-selected);
+  color: var(--xiak-color-accent-text);
+}
+:is(.underline, .highlight) .trigger::after {
   content: "";
   position: absolute;
-  inset-inline: var(--xiak-spacing-tight);
+  inset-inline: 0;
   inset-block-end: 0;
   height: var(--xiak-spacing-micro);
   border-radius: var(--xiak-radius-pill);
@@ -78,7 +91,8 @@
   pointer-events: none;
 }
 
-.underline .trigger[data-state="active"]::after { transform: scaleX(1); }
+.underline .trigger::after { inset-inline: var(--xiak-spacing-tight); }
+:is(.underline, .highlight) .trigger[data-state="active"]::after { transform: scaleX(1); }
 @media (prefers-reduced-motion: no-preference) {
   .content[data-state="active"] { animation: revealPanel var(--xiak-motion-panel) var(--xiak-ease-enter); }
 }

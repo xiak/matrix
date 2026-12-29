@@ -31,20 +31,12 @@
   justify-content: space-between;
 }
 .bar { flex-wrap: wrap; }
-.bar > button:first-of-type { margin-inline-start: auto; }
-.bar > button, .heading button { color: var(--xiak-color-text-muted); }
+.actions { display: flex; gap: inherit; margin-inline-start: auto; }
+.actions > button, .heading button { color: var(--xiak-color-text-muted); }
 .heading button { margin-inline-start: auto; padding-inline-end: 0; font-weight: var(--xiak-font-weight-regular); }
 .heading button svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
-.tabs { padding: 0; gap: var(--xiak-space-24); align-self: stretch; border: 0; }
-.tabs [role="tab"] {
-  gap: var(--xiak-spacing-tight);
-  padding-inline: 0;
-  font-size: var(--xiak-font-size-body);
-  font-weight: var(--xiak-font-weight-medium);
-  white-space: nowrap;
-}
-.tabs [role="tab"]::after { inset-inline: 0; }
-.tabs [role="tab"][data-state="active"] { font-weight: var(--xiak-font-weight-semibold); }
+.tabs { align-self: stretch; border: 0; }
+.tabs [role="tab"] { font-size: var(--xiak-font-size-body); }
 .count, .foot, .desk small, .row time, .empty {
   color: var(--xiak-color-text-muted);
   font-weight: var(--xiak-font-weight-regular);
@@ -58,6 +50,7 @@
   background: var(--xiak-color-accent-haze);
   font-variant-numeric: tabular-nums;
 }
+.tabs [aria-selected="true"] .count { background: var(--xiak-color-bg-control); }
 .filters { padding-block: var(--xiak-spacing-tight); border-block-end: var(--xiak-border-subtle); }
 .empty { display: block; padding-block: var(--xiak-space-24); }
 .row, .link {
@@ -123,15 +116,13 @@
   .row time { grid-column: 2 / -1; }
   .row[data-work-kind="change"]:not([data-uniform]) time { display: none; }
   .desk, .secondary { gap: var(--xiak-space-16); }
-  .tabs { gap: var(--xiak-space-16); }
   .tabs [role="tab"] { font-size: var(--xiak-font-size-small); }
 }
 @container (max-width: 20rem) {
+  .bar { gap: var(--xiak-spacing-micro); }
   .row, .row[data-uniform] { grid-template-columns: minmax(0, 1fr) auto; }
   .row > .subject:last-child, .row time { grid-column: 1 / -1; }
   .row[data-uniform] time { grid-column: 2; }
   .symbol { display: none; }
-  .tabs { gap: var(--xiak-spacing-tight); }
-  .tabs [role="tab"] { gap: var(--xiak-spacing-narrow); }
 }
 }
