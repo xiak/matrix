@@ -5,6 +5,7 @@ import { activationIssue, connect } from "../domain/releaseGraph";
 import { preparePlan, planStatusAt, validPlan } from "../domain/releasePlan";
 import { installedRoutes } from "../repositories/delivery";
 import { releaseFlow, releasePermissions, releaseReview } from "../repositories/releaseFlow";
+import { releaseTemplates, templateName } from "../repositories/releaseTemplates";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import { canvasLayout, template } from "./ReleaseCanvas";
 import ReleaseComposer, { ProjectReview } from "./ReleaseComposer";
@@ -963,6 +964,136 @@ it("rejects unrelated, duplicate or malformed actor data without resolving a dir
   for (let i = 0; i < invalid.length; i++) {
     await expect(releaseFlow(installedRoutes, "shop", "session", new AbortController().signal)).rejects.toThrow("INVALID_RELEASE_FLOW");
   }
+});
+
+const templateScope = { scope: { tenantId: "store" }, projectId: "shop" };
+const templateRoot = installedRoutes.devops + "projects/shop/release-templates";
+const snapshot = { templateId: "tpl-" + "a".repeat(32), name: "Hotfix", version: 2, digest, savedAt: "2026-09-04T00:10:01.123456Z" };
+const templates = { ...templateScope, items: [snapshot] };
+const revision = { ...templateScope, ...snapshot, graph };
+const templatePath = templateRoot + "?templateId=" + snapshot.templateId + "&version=";
+const pickTemplate = async (actionName: string) => {
+  await waitFor(() => expect(action(actionName)).toBeTruthy());
+  fireEvent.click(action(actionName));
+};
+
+it("copies a running graph into an independently versioned team template without posting any release command", async () => {
+  const f = service(batch, { ...templateScope, items: [] }, { ...revision, version: 1 },
+    { ...revision, graph: plannedGraph });
+  render(view());
+  await stage("WAITING_APPROVAL");
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(action("workflow-templates"));
+  await pickTemplate("copy-workflow");
+  expect(action("APPROVE")).toBeNull();
+  for (const invalid of ["", "a ", " a", "two\u202elines", "a".repeat(65)]) {
+    choose("template-name", invalid);
+    expect(action("save-template").disabled).toBe(true);
+  }
+  choose("template-name", snapshot.name);
+  fireEvent.click(action("save-template"));
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(f).toHaveBeenCalledTimes(2);
+  confirm("save-template");
+  await waitFor(() => expect(document.querySelector("[data-template-version='1']")).toBeTruthy());
+  expect(action("apply-template")).toBeNull();
+  await pickTemplate("edit-template");
+  expect(document.querySelector("[name=template-name]")).toBeNull();
+  expect(action("save-template").disabled).toBe(true);
+  fireEvent.click(document.querySelector("[name=template-plan-required]")!);
+  confirm("save-template");
+  await waitFor(() => expect(document.querySelector("[data-template-version='2']")).toBeTruthy());
+  expect(f.mock.calls.slice(1).map(([url]) => url)).toEqual(Array(3).fill(templateRoot));
+  const posts = f.mock.calls.slice(2).map(([, init]) => init);
+  expect(posts.map(p => JSON.parse(p.body))).toEqual([
+    { name: "Hotfix", expectedVersion: 0, graph },
+    { name: "Hotfix", templateId: snapshot.templateId, expectedVersion: 1, graph: plannedGraph }
+  ]);
+  const keys = posts.map(p => p.headers["Idempotency-Key"]);
+  expect(keys.every(k => /^console-[a-f0-9]{32}$/.test(k))).toBe(true);
+  expect(new Set(keys).size).toBe(2);
+});
+
+it("loads an exact historical revision only on confirmation and retains the independent project SAVE boundary", async () => {
+  const f = service(draft, templates, revision, { ...revision, version: 1, graph: plannedGraph },
+    { ...draft, graph: plannedGraph, version: 2 });
+  render(view());
+  await stage("DRAFT");
+  fireEvent.click(action("workflow-templates"));
+  await pickTemplate("open-template");
+  await pickTemplate("older-template");
+  await waitFor(() => expect(document.querySelector("[data-template-version='1']")).toBeTruthy());
+  expect(action("edit-template")).toBeNull();
+  expect(f.mock.calls.slice(1).map(([url]) => url)).toEqual([templateRoot, templatePath + "2", templatePath + "1"]);
+  confirm("apply-template");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(document.querySelector<HTMLInputElement>("[name=plan-required]")?.checked).toBe(true);
+  expect(document.querySelector("[data-loaded-template='1']")?.textContent).toContain("Hotfix");
+  expect(document.activeElement).toBe(action("workflow-templates"));
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
+  expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ action: "SAVE", graph: plannedGraph, expectedVersion: 1 });
+  await waitFor(() => expect(document.querySelector("[data-loaded-template]")).toBeNull());
+});
+
+it("keeps the original template intent on a lost response and drops it after a conflict without silent resubmission", async () => {
+  const f = service(empty, { ...templateScope, items: [] }, 503, 409, templates);
+  render(view());
+  await stage("EMPTY");
+  fireEvent.click(action("workflow-templates"));
+  await pickTemplate("create-template");
+  choose("template-name", "Hotfix");
+  confirm("save-template");
+  await screen.findByRole("alert");
+  confirm("save-template");
+  await waitFor(() => expect(action("save-template")).toBeNull());
+  expect(action("open-template")).toBeNull();
+  expect(f.mock.calls[3]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[2]![1].headers["Idempotency-Key"]);
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.click(action("refresh-templates"));
+  await waitFor(() => expect(action("open-template")).toBeTruthy());
+  expect(f.mock.calls[4]![1].method).toBe("GET");
+});
+
+it("shows a read-only template when closed and removes all revision evidence after access loss", async () => {
+  const f = service(draft, templates, revision, 403, 401);
+  render(view(true));
+  await stage("DRAFT");
+  fireEvent.click(action("workflow-templates"));
+  await pickTemplate("open-template");
+  await waitFor(() => expect(document.querySelector("[data-template-version]")).toBeTruthy());
+  for (const key of ["apply-template", "copy-workflow", "edit-template", "save-template"]) expect(action(key)).toBeNull();
+  fireEvent.click(action("older-template"));
+  expect(document.body.textContent).not.toContain("Hotfix");
+  await screen.findByRole("alert");
+  expect(document.querySelector("[data-template-version]")).toBeNull();
+  expect(document.body.textContent).not.toContain(snapshot.digest);
+  fireEvent.click(action("refresh-templates"));
+  await waitFor(() => expect(expire).toHaveBeenCalledWith("subject"));
+  expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("rejects foreign, unordered, duplicate and malformed workflow assets and unverified graph revisions", async () => {
+  const second = { ...snapshot, name: "hotfix", templateId: "tpl-" + "b".repeat(32) };
+  const rejected = [
+    { ...templates, projectId: "other" }, { ...templates, scope: { tenantId: "other" } },
+    ...[[snapshot, snapshot], [second, snapshot], [snapshot, { ...second, name: snapshot.name }],
+      [{ ...snapshot, name: "\u2069x" }], [{ ...snapshot, templateId: "tpl-mine" }], [{ ...snapshot, version: 0 }],
+      [{ ...snapshot, savedAt: "2026-01-01T00:00:00+01:00" }], [{ ...snapshot, digest: "a" }],
+      Array.from({ length: 17 }, (_, n) => ({ ...snapshot, templateId: "tpl-" + String(n).padStart(32, "0"), name: String(n) }))]
+      .map(items => ({ ...templateScope, items }))
+  ];
+  const bad = [{ ...revision, name: "unrelated" }, { ...revision, version: 3 },
+    { ...revision, graph: { ...graph, edges: [] } }, { ...revision, graph: { ...graph, planRequired: false } },
+    { ...revision, graph: { ...graph, command: "unsupported" } }, { ...revision, digest: "sha256:" + "f".repeat(64) }];
+  service(...rejected, ...bad, { ...templates, items: [snapshot, second] });
+  const client = releaseTemplates("store", "shop", "subject", installedRoutes);
+  const { signal } = new AbortController();
+  for (let i = 0; i < rejected.length; i++) await expect(client.list(signal)).rejects.toThrow();
+  for (let i = 0; i < bad.length; i++) await expect(client.read(snapshot, 2, signal)).rejects.toThrow();
+  expect(await client.list(signal)).toEqual([snapshot, second]);
+  expect(templateName("🧪".repeat(64))).toBe(true);
+  expect(templateName("a\nb")).toBe(false);
 });
 
 it("keeps gate clicks local and reads only the selected frozen run, clearing it before the next selection", async () => {

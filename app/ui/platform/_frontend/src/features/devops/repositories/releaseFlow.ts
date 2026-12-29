@@ -32,7 +32,7 @@ function reject(): never { throw new Error("INVALID_RELEASE_FLOW"); }
 const id = (value: unknown) => typeof value === "string" && pipelineID.test(value);
 const digest = (value: unknown) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 const line = (value: unknown) => typeof value === "string" && !!value.trim() && !/\p{Cc}/u.test(value);
-function checkGraph({ nodes, edges, planRequired }: Graph) {
+export function checkGraph({ nodes, edges, planRequired }: Graph) {
   if (planRequired !== undefined && planRequired !== true) reject();
   if (!Array.isArray(nodes) || !nodes.length || nodes.length > 16 || !Array.isArray(edges) || edges.length > 32) reject();
   const ids = new Set<string>();

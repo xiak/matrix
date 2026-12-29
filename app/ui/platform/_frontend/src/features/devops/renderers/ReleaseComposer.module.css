@@ -17,14 +17,27 @@
 }
 .templates, .palette, .info { justify-content: space-between; }
 .header { --xiak-dialog-width: 30rem; }
-.runViews { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; border-bottom: var(--xiak-border-subtle); }
-.runViews button { color: var(--xiak-color-text-muted); border-radius: 0; padding: .25rem .125rem .625rem; border: 0; border-bottom: 2px solid transparent; }
-.runViews button[aria-pressed=true] { color: var(--xiak-color-accent-text); border-bottom-color: currentColor; }
-.runViews button[data-action=workflow-example] { margin-inline-start: auto; }
+.runViews { display: flex; gap: .25rem; align-items: center; flex-wrap: wrap; }
+.runViews > strong { margin-inline-end: auto; }
+.runViews > strong > span { font-weight: var(--xiak-font-weight-medium); color: var(--xiak-color-text-muted); }
+.runViews button { color: var(--xiak-color-text-muted); }
+.runViews button[data-action=workflow-templates] { color: var(--xiak-color-accent-text); }
+.templateTable td:first-child { overflow-wrap: anywhere; }
+.templateEdit { display: flex; gap: .75rem 1rem; flex-wrap: wrap; align-items: center; }
+.templateEdit > :first-child { width: min(100%, 22rem); }
+.templateEdit p { flex: 1 1 16rem; }
 @container (max-width: 39rem) {
-  .runViews { gap: .5rem; }
-  .runViews button { font-size: 13px; padding-inline: 0; }
+  .runViews { gap: .125rem .5rem; }
+  .runViews > strong { width: 100%; }
+  .runViews button { padding-inline: 0; font-size: var(--xiak-font-size-small); }
   .runViews button svg { display: none; }
+  .header { --xiak-toolbar-gap: .25rem; }
+  .header [data-action]:has(> svg:only-child) { padding-inline: 0; }
+  .header :is([data-action=CANCEL], [data-action=APPROVE], [data-action=REJECT]) {
+    padding-inline: .4375rem;
+    font-size: var(--xiak-font-size-small);
+  }
+  .templateEdit { gap: .5rem; }
 }
 .batch svg, .templates svg, .palette svg, .remove svg { width: 1rem; height: 1rem; }
 .line > span, .templates, .info { min-width: 0; }
@@ -425,6 +438,7 @@
   .preview .info button { min-width: 2.25rem; }
   .preview .info button > span { display: none; }
   .composer .templates .line { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .composer .templates .line > :has([name=plan-required]) { grid-column: 1 / -1; }
   .templates button svg { display: none; }
   .inspector, .batch dl > div { grid-template-columns: minmax(0, 1fr); }
   .inspector { gap: .5rem; }

@@ -239,6 +239,10 @@ func buildPaths() object {
 		},
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
+		"/v1/projects/{projectId}/release-templates": object{
+			"get":  deliveryOperation("getReleaseTemplates", "List visible project templates or read one immutable revision", "", "ReleaseTemplateRead"),
+			"post": deliveryOperation("saveReleaseTemplate", "Create a named project graph or append a revision", "SaveReleaseTemplate", "ReleaseTemplate"),
+		},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
 		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
 		"/v1/pipelines/{pipelineId}/delivery/activate":    object{"post": deliveryOperation("activateDelivery", "Bind a destination and receipt signing key to the current revision", "DeliveryEnrollment", "DeliveryEnrollment")},
@@ -987,6 +991,14 @@ func deliveryOperation(name, summary, input, output string) object {
 			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
 		}
 	}
+	if output == "ReleaseTemplateRead" || output == "ReleaseTemplate" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+		if input == "" {
+			params = append(params,
+				object{"name": "templateId", "in": "query", "schema": object{"type": "string", "pattern": "^tpl-[0-9a-f]{32}$"}},
+				object{"name": "version", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}})
+		}
+	}
 	if output == "DeliveryRead" {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
@@ -1034,6 +1046,12 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PlanPolicyCommand" {
 		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
+	}
+	if output == "ReleaseTemplateRead" {
+		op["description"] = "Omit both parameters for latest visible summaries in templateId order. Provide both templateId and version for one graph. Requires project read and read access to every referenced pipeline."
+	}
+	if input == "SaveReleaseTemplate" {
+		op["description"] = "One Idempotency-Key per intent. A retry returns the original authorized revision. Project read, release edit and pipeline read on the previous and proposed graph are required. Provide a complete release graph with two to eight distinct project pipelines. Names are immutable and unique per project. No activation or release state changes."
 	}
 	if input == "ReleaseCommand" || input == "EnforceReleasePermissions" {
 		op["description"] = "A unique Idempotency-Key per command is scoped to the current tenant, project and principal. An identical retry reads the latest authorized view."
@@ -1279,6 +1297,16 @@ func deliverySchemas(s object) {
 	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
 		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
 	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
+	templateID := pattern("^tpl-[0-9a-f]{32}$")
+	templateName := object{"type": "string", "minLength": 1, "maxLength": 64}
+	templateVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("ReleaseTemplateSummary", object{"templateId": templateID, "version": templateVersion, "name": templateName, "savedAt": stamp, "digest": digest})
+	closed("ReleaseTemplateList", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ReleaseTemplateSummary", 0, 16)})
+	closed("ReleaseTemplate", object{"scope": ref("ResourceScope"), "projectId": id, "templateId": templateID, "version": templateVersion, "name": templateName, "savedAt": stamp, "digest": digest, "graph": ref("ReleaseGraph")})
+	s["ReleaseTemplateRead"] = object{"oneOf": []any{ref("ReleaseTemplateList"), ref("ReleaseTemplate")}}
+	closed("CreateReleaseTemplate", object{"name": templateName, "expectedVersion": object{"type": "integer", "const": 0}, "graph": ref("ReleaseGraph")})
+	closed("ReviseReleaseTemplate", object{"templateId": templateID, "name": templateName, "expectedVersion": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger - 1}, "graph": ref("ReleaseGraph")})
+	s["SaveReleaseTemplate"] = object{"oneOf": []any{ref("CreateReleaseTemplate"), ref("ReviseReleaseTemplate")}}
 	closed("ReleaseInput", object{"pipelineId": id, "runId": run})
 	reason := object{"type": "string", "minLength": 1, "maxLength": 240}
 	closed("PlanLimits", object{

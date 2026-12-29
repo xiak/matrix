@@ -17,6 +17,56 @@ func releaseGraph() ReleaseGraph {
 	}
 }
 
+func TestTemplateRevisionFreezesAnExecutableGraphWithoutBatchAuthority(t *testing.T) {
+	now := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	var zero uint64
+	save := SaveTemplate{Name: "音视频 · 正式发布", Expected: &zero, Graph: releaseGraph()}
+	r, err := save.Revision("one", "shop", now)
+	if err != nil || !r.ValidFor("one", "shop") || r.Version != 1 || !ValidTemplateID(r.ID) {
+		t.Fatal("initial", err)
+	}
+	for _, scope := range [][2]string{{"one", "checkout"}, {"two", "shop"}} {
+		other, err := save.Revision(devops.TenantID(scope[0]), devops.ResourceID(scope[1]), now)
+		if err != nil || other.ID == r.ID || other.Digest == r.Digest || r.ValidFor(other.Scope.TenantID, other.Project) {
+			t.Fatal("scope", err)
+		}
+	}
+	for _, name := range []string{"", " hidden", "name ", "false\nlabel", "t\u202eeam", strings.Repeat("修", 65)} {
+		invalid := save
+		invalid.Name = name
+		if invalid.Valid() {
+			t.Fatal("unsafe template name")
+		}
+	}
+	save.ID = r.ID
+	if save.Valid() {
+		t.Fatal("client supplied a template id on creation")
+	}
+	save.Expected = &r.Version
+	save.Graph.PlanRequired = true
+	latest, err := save.Revision("one", "shop", now.Add(time.Minute))
+	if err != nil || latest.Version != 2 || latest.ID != r.ID || latest.Digest == r.Digest || r.Graph.PlanRequired {
+		t.Fatal("revision", err)
+	}
+	save.Graph.Nodes[0].X = 300
+	if latest.Graph.Nodes[0].X != 0 || r.Graph.Nodes[0].X != 0 {
+		t.Fatal("editor mutated saved templates")
+	}
+	save.Name = "紧急修复"
+	if _, err := save.Revision("one", "shop", now); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("renamed a revision", err)
+	}
+	latest.Graph.PlanRequired = false
+	if latest.ValidFor("one", "shop") {
+		t.Fatal("changed plan requirement without changing digest")
+	}
+	save.Graph = releaseGraph()
+	save.Graph.Edges = nil
+	if save.Valid() {
+		t.Fatal("accepted a partial graph")
+	}
+}
+
 func TestReleaseGraphRequiresEveryRepositoryAndReviewOnEveryPath(t *testing.T) {
 	for label, mutate := range map[string]func(*ReleaseGraph){
 		"cycle":             func(g *ReleaseGraph) { g.Edges = append(g.Edges, ReleaseEdge{From: "launch", To: "a"}) },

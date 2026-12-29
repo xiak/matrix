@@ -99,6 +99,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT UPDATE (verification_nodes) ON delivery.pipeline_run_tasks TO matrix_devops_worker",
 		"GRANT SELECT (proof) ON delivery.hosting_observations TO matrix_devops_worker",
 		"GRANT UPDATE (document) ON delivery.plan_policy_revisions TO matrix_devops_api",
+		"GRANT UPDATE (document) ON delivery.release_template_revisions TO matrix_devops_api",
+		"GRANT SELECT (document) ON delivery.release_template_revisions TO matrix_devops_worker",
 		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
 		"GRANT UPDATE (hosting_binding) ON delivery.delivery_executors TO matrix_devops_source_fetcher",
 		"REVOKE UPDATE (hosting_target) ON delivery.delivery_executors FROM matrix_devops_api",
@@ -1365,6 +1367,94 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			Nodes:        []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "b", Kind: "VERIFY", Pipeline: secondaryPipelineID}, {ID: "approval", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}},
 			Edges:        []domain.ReleaseEdge{{From: "a", To: "approval"}, {From: "b", To: "approval"}, {From: "approval", To: "release"}},
 		}
+		t.Run("template revisions are authorized append-only assets outside the running flow", func(t *testing.T) {
+			allow := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				d := auth(action, kind, id)
+				d.DecisionID = string(action) + "-" + string(id)
+				return d, nil
+			}
+			denySecond := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if id == secondaryPipelineID {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+				return allow(action, kind, id)
+			}
+			none := uint64(0)
+			create := domain.SaveTemplate{Name: "正式发布", Expected: &none, Graph: graph}
+			save := func(c domain.SaveTemplate, key string) (domain.ReleaseTemplate, error) {
+				return ledger.SaveTemplate(ctx, projectID, project, c, key, allow)
+			}
+			if _, err := ledger.SaveTemplate(ctx, projectID, project, create, "create", denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("hidden pipeline authorized", err)
+			}
+			missing := create
+			missing.Graph.Nodes = append([]domain.ReleaseNode(nil), graph.Nodes...)
+			missing.Graph.Nodes[1].Pipeline = "not-in-project"
+			if _, err := save(missing, "other-project"); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("foreign pipeline", err)
+			}
+			first, err := save(create, "create")
+			if err != nil || first.Version != 1 || !first.ValidFor(project.TenantID, projectID) {
+				t.Fatal("create", err)
+			}
+			if _, err := save(create, "same-name"); !errors.Is(err, mainline.ErrStale) {
+				t.Fatal("accepted duplicate name", err)
+			}
+			edit := domain.SaveTemplate{ID: first.ID, Name: create.Name, Expected: &first.Version, Graph: graph}
+			edit.Graph.PlanRequired = false
+			if _, err := save(edit, "create"); !errors.Is(err, domain.ErrFlowConflict) {
+				t.Fatal("same key, different request", err)
+			}
+			changed := make(chan error, 2)
+			for _, key := range []string{"write-a", "write-b"} {
+				go func() { _, err := save(edit, key); changed <- err }()
+			}
+			a, b := <-changed, <-changed
+			if (a != nil || !errors.Is(b, mainline.ErrStale)) && (b != nil || !errors.Is(a, mainline.ErrStale)) {
+				t.Fatal("concurrent revisions", a, b)
+			}
+			if r, err := save(create, "create"); err != nil || !reflect.DeepEqual(r, first) {
+				t.Fatal("original receipt", err)
+			}
+			if _, err := ledger.SaveTemplate(ctx, projectID, project, create, "create", denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("unauthorized retry", err)
+			}
+			read := func(a port.Authorization, id devopsv1.ResourceID, n uint64, check mainline.ProjectAuthorization) ([]domain.ReleaseTemplate, error) {
+				return ledger.ReleaseTemplates(ctx, projectID, a, id, n, check)
+			}
+			if rows, err := read(project, first.ID, 1, allow); err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], first) {
+				t.Fatal("history", err)
+			}
+			if rows, err := read(project, "", 0, allow); err != nil || len(rows) != 1 || rows[0].Version != 2 || rows[0].Graph.PlanRequired || rows[0].Digest == first.Digest {
+				t.Fatal("head", err)
+			}
+			if rows, err := read(project, "", 0, denySecond); err != nil || len(rows) != 0 {
+				t.Fatal("metadata leaked", err)
+			}
+			if _, err := read(project, first.ID, 1, denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("history leaked", err)
+			}
+			foreign := project
+			foreign.TenantID = "tenant-invisible"
+			if _, err := read(foreign, first.ID, 1, allow); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("tenant leaked", err)
+			}
+			for i := 1; i <= domain.MaximumReleaseTemplates; i++ {
+				extra := create
+				extra.Name = fmt.Sprintf("team %d", i)
+				_, err := save(extra, extra.Name)
+				if i < domain.MaximumReleaseTemplates && err != nil || i == domain.MaximumReleaseTemplates && !errors.Is(err, mainline.ErrStale) {
+					t.Fatal("limit", i, err)
+				}
+			}
+			if latest, err := readProject(); err != nil || latest.State != "EMPTY" || latest.Version != 0 {
+				t.Fatal("template save changed flow", err)
+			}
+			assertDenied(t, func() error {
+				_, e := pool.Exec(ctx, "DELETE FROM delivery.release_template_revisions WHERE false")
+				return e
+			})
+		})
 		cmd := &domain.ReleaseCommand{Action: "SAVE", Expected: &initial.Version, Graph: &graph}
 		for range 2 {
 			view, err := ledger.Release(ctx, "", projectID, project, cmd, "save", permit)
@@ -1515,6 +1605,36 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 				if e = write("START", "WAITING_APPROVAL"); e != nil {
 					return e
+				}
+				if probe == "valid" {
+					// Even a template change in the same transaction must not
+					// rewrite the plan, graph or evidence awaiting approval.
+					before, _, err := tx.ReleaseFlow(ctx, projectID, "")
+					if err != nil || before.State != "WAITING_APPROVAL" {
+						t.Fatal("batch before template write", err)
+					}
+					rows, err := tx.ReleaseTemplates(ctx, "", 0)
+					if err != nil {
+						return err
+					}
+					version := uint64(0)
+					update := domain.SaveTemplate{Name: "滚动发布", Expected: &version, Graph: graph}
+					if len(rows) > 0 {
+						update.ID, update.Name, version = rows[0].ID, rows[0].Name, rows[0].Version
+					}
+					update.Graph.PlanRequired = !before.Graph.PlanRequired
+					revision, err := update.Revision(project.TenantID, projectID, now)
+					if err != nil {
+						return err
+					}
+					if _, err = tx.RecordTemplate(ctx, revision, domain.ContentDigest([]byte("batch-key")), domain.ContentDigest([]byte("batch-edit")),
+						[]string{project.DecisionID, "edit", "read-a", "read-b"}); err != nil {
+						return err
+					}
+					after, _, err := tx.ReleaseFlow(ctx, projectID, "")
+					if err != nil || !reflect.DeepEqual(before, after) {
+						t.Fatal("in-flight batch changed during template edit", err)
+					}
 				}
 				if probe == "shiftPolicy" {
 					f.PlanPolicy = nil

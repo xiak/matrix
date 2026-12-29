@@ -1903,6 +1903,29 @@
         ],
         "type": "object"
       },
+      "CreateReleaseTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedVersion": {
+            "const": 0,
+            "type": "integer"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedVersion",
+          "graph",
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateRepositoryBindingRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7546,6 +7569,121 @@
         ],
         "type": "object"
       },
+      "ReleaseTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "savedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "templateId": {
+            "pattern": "^tpl-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "graph",
+          "name",
+          "projectId",
+          "savedAt",
+          "scope",
+          "templateId",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReleaseTemplateList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseTemplateSummary"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "ReleaseTemplateRead": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReleaseTemplateList"
+          },
+          {
+            "$ref": "#/components/schemas/ReleaseTemplate"
+          }
+        ]
+      },
+      "ReleaseTemplateSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "savedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "templateId": {
+            "pattern": "^tpl-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "name",
+          "savedAt",
+          "templateId",
+          "version"
+        ],
+        "type": "object"
+      },
       "ReleaseView": {
         "additionalProperties": false,
         "properties": {
@@ -8326,6 +8464,35 @@
           "expectedVersion",
           "reason",
           "restoreVersion"
+        ],
+        "type": "object"
+      },
+      "ReviseReleaseTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedVersion": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "templateId": {
+            "pattern": "^tpl-[0-9a-f]{32}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedVersion",
+          "graph",
+          "name",
+          "templateId"
         ],
         "type": "object"
       },
@@ -10511,6 +10678,16 @@
           "workloadId"
         ],
         "type": "object"
+      },
+      "SaveReleaseTemplate": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CreateReleaseTemplate"
+          },
+          {
+            "$ref": "#/components/schemas/ReviseReleaseTemplate"
+          }
+        ]
       },
       "SaveRequirement": {
         "additionalProperties": false,
@@ -15652,6 +15829,152 @@
           }
         },
         "summary": "Inspect the authenticated user's pending review for one project. No approval or grant is issued."
+      }
+    },
+    "/v1/projects/{projectId}/release-templates": {
+      "get": {
+        "description": "Omit both parameters for latest visible summaries in templateId order. Provide both templateId and version for one graph. Requires project read and read access to every referenced pipeline.",
+        "operationId": "getReleaseTemplates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "templateId",
+            "schema": {
+              "pattern": "^tpl-[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseTemplateRead"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List visible project templates or read one immutable revision"
+      },
+      "post": {
+        "description": "One Idempotency-Key per intent. A retry returns the original authorized revision. Project read, release edit and pipeline read on the previous and proposed graph are required. Provide a complete release graph with two to eight distinct project pipelines. Names are immutable and unique per project. No activation or release state changes.",
+        "operationId": "saveReleaseTemplate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveReleaseTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseTemplate"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Create a named project graph or append a revision"
       }
     },
     "/v1/projects/{projectId}/repository-bindings": {
