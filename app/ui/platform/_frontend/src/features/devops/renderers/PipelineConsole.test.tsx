@@ -182,7 +182,13 @@ it("follows MR output on demand, pairs split UTF-8 frames, and renders only trus
   expect(note.querySelector("pre code")?.textContent).toBe("sample");
   expect(note.querySelector("a,img,script,iframe,button")).toBeNull();
   expect(note.textContent).not.toContain("unsafe");
-  fireEvent.click(logAction("close"));
+  fireEvent.click(logAction("raw"));
+  expect(document.querySelector("[data-log-insight]")).toBe(note);
+  expect(raw.querySelector("pre")?.textContent).toBe("[stdout] **纯文本** <b>trace 1</b>\n");
+  fireEvent.click(logAction("raw"));
+  expect(screen.getByText("核验 1")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^(关闭|Close)$/ }));
   expect(document.querySelector("[data-log-insight]")).toBeNull();
   expect(document.activeElement).toBe(logAction("follow"));
 });
@@ -287,6 +293,12 @@ it("replaces live samples without advancing evidence and clears them on pause, s
   expect(document.querySelector("[data-log-preview]")).toBeNull();
   await act(async () => push(note));
   expect(document.querySelectorAll("[data-log-preview]")).toHaveLength(2);
+  const testPanel = document.querySelector("[data-log-preview=GO_TEST]")!;
+  const vetPanel = document.querySelector("[data-log-preview=GO_VET]")!;
+  fireEvent.click(testPanel.querySelector("[data-action=raw-log]")!);
+  expect(testPanel.querySelector("time")).toBeTruthy();
+  expect(vetPanel.querySelector("time")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
   expect(document.querySelector("[data-log-preview] b")).toBeNull();
   expect(document.querySelector("[data-through-sequence='0']")?.textContent).not.toContain("**live**");
   expect(document.querySelector("[data-log-sequence]")).toBeNull();
@@ -308,6 +320,101 @@ it("replaces live samples without advancing evidence and clears them on pause, s
   expect(document.querySelector("[data-log-preview], [data-log-sequence]")).toBeNull();
 });
 
+it("keeps overlapping lines in place and shows repeated new lines once per occurrence without restarting the stream", async () => {
+  let push!: (value: string) => void;
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(stream(new ReadableStream({
+    start(ctrl) { push = value => ctrl.enqueue(new TextEncoder().encode(value)); }
+  })));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const at = new Date().toISOString();
+  const emit = (content: string, throughBytes: number) => act(async () => push(
+    line({ ...chunks(0, 0), page: { ...chunks(0, 0).page, readAt: at },
+      previews: [{ ...sample("GO_TEST", at), content, throughBytes }] }) + line({ ...insight(0), observedAt: at })
+  ));
+  await emit("[stdout] one\n[stdout] two\n", 64);
+  const preview = document.querySelector("[data-log-preview=GO_TEST]")!;
+  const log = preview.querySelector("pre")!;
+  const second = log.lastElementChild;
+  const next = "[stdout] two\n[stderr] three\n[stderr] three\n[stdout] two\n";
+  await emit(next, 96);
+  expect(log.firstElementChild).toBe(second);
+  expect(log.textContent).toBe(next);
+  expect(log.children).toHaveLength(4);
+  const collapse = preview.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  fireEvent.click(collapse);
+  expect(collapse.getAttribute("aria-expanded")).toBe("false");
+  await emit("[stdout] two\n[stdout] four\n", 112);
+  fireEvent.click(collapse);
+  expect(collapse.getAttribute("aria-expanded")).toBe("true");
+  expect(log.textContent).toBe("[stdout] two\n[stdout] four\n");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("follows a growing feed during the return to latest and stops when the reader scrolls up", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1))));
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  const feed = (await screen.findByText("核验 1")).closest<HTMLElement>('[role="region"]')!;
+  let height = 600;
+  Object.defineProperties(feed, { scrollHeight: { get: () => height }, clientHeight: { value: 300 } });
+  feed.scrollTo = vi.fn();
+  feed.scrollTop = 300;
+  fireEvent.scroll(feed);
+  feed.scrollTop = 0;
+  fireEvent.scroll(feed);
+
+  // Grow the output before the first smooth scroll has reached its target.
+  const observations = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private notify: () => void) {}
+    observe(el: Element) { if (el === feed || feed.contains(el)) observations.add(this.notify); }
+    disconnect() { observations.delete(this.notify); }
+  });
+  fireEvent.click(screen.getByRole("button", { name: "回到最新输出" }));
+  observations.forEach(notify => notify());
+  feed.scrollTop = 80;
+  fireEvent.scroll(feed);
+  height = 900;
+  observations.forEach(notify => notify());
+  expect(feed.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 900 }));
+  feed.scrollTop = 40;
+  fireEvent.scroll(feed);
+  height = 1100;
+  observations.forEach(notify => notify());
+  expect(feed.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 900 }));
+});
+
+it("presents a bounded live tail and expands every received line of a disjoint burst without a new read", async () => {
+  let send!: (value: string) => void;
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(stream(new ReadableStream({
+    start(ctrl) { send = value => ctrl.enqueue(new TextEncoder().encode(value)); }
+  })));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const sendWindow = (start: number) => {
+    const at = new Date().toISOString();
+    const content = Array.from({ length: 200 }, (_, i) => "[stdout] " + (start + i) + "\n").join("");
+    send(line({ type: "PAGE", page: { ...chunks(0, 0).page, readAt: at },
+      previews: [{ ...sample("GO_TEST", at), content, throughBytes: start * 16 + content.length }] }) +
+      line({ ...insight(0), observedAt: at }));
+    return content;
+  };
+  let latest = "";
+  await act(async () => { sendWindow(0); });
+  await act(async () => { sendWindow(200); latest = sendWindow(400); });
+  const panel = document.querySelector("[data-log-preview=GO_TEST]")!;
+  expect(panel.querySelector("pre")!.textContent).toContain("[stdout] 599\n");
+  expect(panel.querySelector("pre")!.textContent).not.toContain("[stdout] 400\n");
+  fireEvent.click(logAction("raw"));
+  expect(panel.querySelector("pre")!.textContent).toBe(latest);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(logAction("pause"));
+  expect(document.querySelector("[data-log-preview]")).toBeNull();
+});
+
 it("discards a sample at its deadline while still waiting on the same stream", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state)).mockImplementation(async () => stream(new ReadableStream({
     start(ctrl) {
@@ -318,7 +425,7 @@ it("discards a sample at its deadline while still waiting on the same stream", a
     }
   }))));
   render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
-  await screen.findByText(/实时预览 · 已验签/);
+  await screen.findByTitle(/实时预览 · 已验签/);
   await waitFor(() => expect(document.querySelector("[data-log-preview]")).toBeNull());
   expect(document.querySelector("[data-log-stream='waiting'] [data-through-sequence='0']")).toBeTruthy();
 });

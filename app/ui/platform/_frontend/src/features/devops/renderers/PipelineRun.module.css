@@ -399,26 +399,29 @@
 .logDialog { display: grid; gap: 16px; padding-top: 3px; }
 .logDialog .meta { justify-content: flex-start; }
 .logDialog .meta > span { white-space: normal; }
-.replay { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--xiak-space-8); }
-.replay select { min-width: 0; width: 100%; }
-.clue { border-radius: 5px; padding: 10px 14px; font-size: 14px; }
-.output {
-  font-family: ui-monospace, Consolas, monospace;
-  line-height: 1.9;
-  margin: 0;
-  max-height: 48dvh;
-  padding: 14px 0;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--xiak-color-bg-code);
-  color: var(--xiak-color-text-code);
-  font-size: 13px;
-  border-radius: 6px;
+.sample {
+  container: log-panel / inline-size;
+  min-width: 0;
+  display: grid;
+  gap: var(--xiak-space-8);
+  --command-lines: 8lh;
 }
-.output span { display: block; padding: 0 10px 0 50px; text-indent: -40px; }
-.output b { display: inline-block; width: 30px; margin-right: 10px; text-align: right; opacity: .55; font-weight: 400; }
-.output [data-fail=true] { background: var(--xiak-color-status-danger-bg); color: var(--fail); }
+.replay { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-space-8); }
+.replay select { min-width: 0; max-width: 100%; width: auto; }
+.replay > button { margin-inline-start: auto; }
+.rates {
+  display: inline-flex;
+  background: var(--xiak-color-bg-control);
+  border-radius: var(--xiak-radius-control);
+}
+.rates button { color: var(--xiak-color-text-muted); }
+.rates button[aria-pressed="true"] { color: var(--xiak-color-accent-text); background: var(--xiak-color-bg-item-selected); }
+@container log-panel (max-width: 18rem) {
+  .rates { flex: 1 1 100%; }
+  .rates button { flex: 1 0 auto; padding-inline: var(--xiak-space-8); }
+  .replay:has(select) .rates { order: 1; }
+}
+.clue { border-radius: 5px; padding: 10px 14px; font-size: 14px; }
 .jobLinks > strong { margin-right: 8px; }
 .jobLinks button { border: 1px solid var(--stroke); }
 @container run (width < 1020px) {
