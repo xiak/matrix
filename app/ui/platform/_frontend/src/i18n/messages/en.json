@@ -327,6 +327,10 @@
     "independent": "These checks can run independently.",
     "sequential": "The second check runs only if the first passes.",
     "missingSteps": "No step receipt is available for this attempt.",
+    "nodeSpan": "Reservation to settlement",
+    "awaitingNode": "Reserved, awaiting settlement",
+    "unconfirmed": "Reserved, settlement time missing",
+    "missingNodeTime": "Node timing not recorded",
     "pendingSteps": "Waiting for the step receipt.",
     "result": {
       "PASSED": "Passed",

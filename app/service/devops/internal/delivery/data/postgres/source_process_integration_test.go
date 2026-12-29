@@ -1565,6 +1565,16 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 				t.Fatal("incorrect verification graph timing")
 			}
 			t.Log("partial timing through IAM after VERIFY takeover, both independent results and no invented totals")
+			nodes := timing.Tasks[1].NodeTimings
+			if len(nodes) != 2 {
+				t.Fatal("missing independent node clocks after takeover")
+			}
+			for _, step := range v.Steps {
+				clock, ok := nodes[step.Kind]
+				if !ok || clock.SettledAt == nil || clock.ElapsedUs == nil || *clock.ElapsedUs != clock.SettledAt.Sub(clock.ReservedAt).Microseconds() {
+					t.Fatal("invalid interval on reclaimed check", step.Kind)
+				}
+			}
 			raw := call(http.MethodGet, target+"/logs?afterSequence=1", reader, nil, http.StatusOK)
 			if json.Unmarshal(raw, &page) != nil || devopsv1.ValidatePipelineRunLogPage(page) != nil ||
 				page.RunID != id || page.AfterSequence != 1 || page.NextSequence != 2 || len(page.Chunks) != 1 ||

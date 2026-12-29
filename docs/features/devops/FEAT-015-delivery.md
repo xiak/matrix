@@ -914,7 +914,10 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 
 | 场景 | 观察结果 |
 | --- | --- |
-| [时间证据](../../../app/service/devops/internal/delivery/domain/run_lifecycle_test.go) | 独立重试单计，重复尝试、阶段倒序、时间重叠和迟于终态的回执拒绝整次计算。缺阶段、缺尝试、接管与尚未完成的任务均不填猜测值 |
+| [时间证据](../../../app/service/devops/internal/delivery/domain/run_lifecycle_test.go) | 独立重试单计，重复尝试、阶段倒序、阶段命令重叠和迟于终态的回执拒绝整次计算。缺阶段、缺尝试、接管与尚未完成的任务均不填猜测值 |
+| [节点区间](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18.4 实测并行预留、接管、重复回执和取消，首次时间未改变。前置失败时只有静态检查有区间。另由 `33b395f7fa` 的调度函数预留两项，替换为新函数后收妥原回执，均未补造时间。领域用例核对零微秒、区间越界、依赖倒序与并行重叠 |
+| [签名执行器接管](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离进程从 Gitea 取回 625 字节源码快照，两台受控客户端经双向 TLS 提交签名回执。验证任务接管，两个节点逆序完成，失败汇总回写在响应丢失后仅查一次，Gitea 只有一条状态。通过 IAM 查询两组时间均可独立复算，未推算整次总耗时。694 次鉴权各有一条匹配的审计发件记录 |
+| [两套控制台的节点明细](../../../app/ui/platform/_frontend/src/features/devops/renderers/ChangeTiming.tsx) | 真实 Gitea 三仓 MR 经隔离 Go 测试、静态检查、构建及业务断言，测试进程驱动签名回执，安装目录用测试代理。Chrome 中英文 320、360、1280、1440 像素共 8 组。对两条可见变更逐项核对数据库、响应和页面 UTC 时间。打包服务两项区间分别为 20,898,334 与 20,904,335 微秒，验证阶段实际跨度 20,923,718 微秒。缺该运行读取权和跨租户同名项目均返回 403，不展示时间 |
 | [数据库与权限](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18 实测排队、领取前取消、失败、相同输入的手动重放和取消接管。原运行保持独立。三阶段各被接管的成功检查只出现三条任务。不同租户、项目、流水线及混用主体均被拒绝。API 无任务表直读权限，验证和回写进程不能执行只读函数 |
 | [真实仓库与进程](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | Linux Docker 隔离网络运行 Gitea 1.27.3、IAM、Audit、DevOps 及取源等进程。运费 MR 的签名事件重复投递，首个取源进程中断后另一进程接管。首次领取前 76.110 毫秒，取源跨度 122.961 毫秒，查询 32.07 毫秒含 IAM。运行处于 VERIFYING，仅一条取源记录，未生成终态耗时。精确授权前、另一租户和撤权后均为 403，退出后 401。该场景耗时 163.06 秒，包含独立的执行器池授权复验 |
 | [正式内嵌界面](../../../app/ui/platform/_frontend/src/features/devops/renderers/ChangeTiming.tsx) | 独立入口 1440、320 与组合入口 1280、360 像素均通过。浏览器使用临时产品清单、同源测试转发、真实 IAM 子账号及 DevOps API。未点击时零耗时查询，打开、手动刷新各一条，三条任务与实际返回值一致，展开验证、键盘关闭、还焦与无横向溢出通过。20 次串行读取含鉴权的中位数 50.6 毫秒，第 95 百分位 72.4 毫秒，不含浏览器绘制 |

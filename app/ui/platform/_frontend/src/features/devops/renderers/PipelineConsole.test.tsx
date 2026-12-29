@@ -5239,13 +5239,17 @@ it("supports open checks with no artifact, never estimating a running task or fe
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "VERIFYING" }]) :
     path === timingPath ? Response.json({ ...noTasks, coverage: "OPEN", completedAt: undefined, elapsedUs: undefined,
       checkState: "VERIFYING", firstClaimUs: timing.firstClaimUs, tasks: [timing.tasks[0],
-        { ...verify, completedAt: undefined, elapsedUs: undefined }] }) : Response.json(current));
+        { ...verify, completedAt: undefined, elapsedUs: undefined, nodeTimings: { GO_VET: { reservedAt: verify.startedAt } } }] }) : Response.json(current));
   render(changes());
   fireEvent.click(await changesButton());
   fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
   await waitFor(() => expect(document.querySelector("[data-coverage=OPEN]")).toBeTruthy());
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/未记录结束时间|End time missing/);
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/尚未收到步骤回执|Waiting for the step receipt/);
+  const reservation = document.querySelector("[data-node-timing=GO_VET]")!;
+  expect(reservation.textContent).toMatch(/等待终态确认|awaiting settlement/);
+  expect(reservation.querySelectorAll("time")).toHaveLength(1);
+  expect(reservation.querySelector("strong")).toBeNull();
   expect(document.querySelector("[data-check-step]")).toBeNull();
   expect(chainButton("supply-chain")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /关闭检查耗时|Close check timing/ }));
@@ -5256,11 +5260,13 @@ it("supports open checks with no artifact, never estimating a running task or fe
 it("shows independent checks and vet-first failures without inventing a test result", async () => {
   const failed = { ...timed, flow: { ...timed.flow, history: [], checkState: "FAILED", reason: "CHECK_FAILED", stages: stages("FAILED") },
     delivery: undefined, target: undefined };
-  const page = (verification: unknown) => ({ ...timing, checkState: "FAILED",
-    tasks: [timing.tasks[0], { ...verify, verification }, timing.tasks[2]] });
+  const page = (verification: unknown, nodeTimings?: unknown) => ({ ...timing, checkState: "FAILED",
+    tasks: [timing.tasks[0], { ...verify, verification, nodeTimings }, timing.tasks[2]] });
   const parallel = { ...stepResult("FAILED", "FAILED", "PASSED"), waves: [["GO_TEST", "GO_VET"]] };
   const blocked = { ...stepResult("FAILED", "NOT_RUN", "FAILED"), waves: [["GO_VET"], ["GO_TEST"]] };
-  let value = page(parallel);
+  const vet = { reservedAt: verify.startedAt, settledAt: "2026-12-20T01:02:04.800123Z", elapsedUs: 800123 };
+  const test = { reservedAt: verify.startedAt, settledAt: verify.startedAt, elapsedUs: 0 };
+  let value = page(parallel, { GO_VET: vet, GO_TEST: test });
   changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "FAILED" }]) :
     path === changePath + "?pipelineId=orders" ? Response.json(failed) : path === timingPath ? Response.json(value) : missing());
   render(changes());
@@ -5269,11 +5275,31 @@ it("shows independent checks and vet-first failures without inventing a test res
   const panel = () => document.querySelector("[data-timing-stage=VERIFY]")!;
   await waitFor(() => expect(panel()?.querySelector("[data-check-dependency=independent]")).toBeTruthy());
   expect(panel().querySelector("[data-check-step=GO_VET][data-result=PASSED]")).toBeTruthy();
+  expect(panel().querySelector("[data-node-timing=GO_VET] strong")?.textContent).toBe("800.123 ms");
+  expect(panel().querySelector("[data-node-timing=GO_TEST] strong")?.textContent).toBe("0 µs");
+  expect(panel().querySelector("[data-node-timing=GO_VET] time:last-child")?.getAttribute("datetime")).toBe(vet.settledAt);
+  expect(panel().querySelector("summary")?.textContent).toContain("850 ms");
   value = page(blocked);
   fireEvent.click(document.querySelector("[data-action=refresh-timing]")!);
   await waitFor(() => expect(panel()?.querySelector("[data-check-dependency=sequential]")).toBeTruthy());
   expect(panel().querySelector("[data-check-step]")?.getAttribute("data-check-step")).toBe("GO_VET");
   expect(panel().querySelector("[data-check-step=GO_TEST][data-result=NOT_RUN]")).toBeTruthy();
+  expect(panel().querySelector("[data-check-step=GO_VET]")?.textContent).toMatch(/未记录节点时间|Node timing not recorded/);
+  expect(panel().querySelector("[data-check-step=GO_TEST]")?.textContent).not.toMatch(/未记录节点时间|Node timing not recorded/);
+  expect(panel().querySelector("[data-node-timing]")).toBeNull();
+  const serial = { ...stepResult("FAILED", "FAILED", "PASSED"), waves: blocked.waves };
+  for (const body of [
+    page(blocked, { GO_TEST: test }), page(parallel, {}), page(parallel, null), page(serial, { GO_TEST: test, GO_VET: vet }),
+    page(stepResult("FAILED", "FAILED", "NOT_RUN"), { GO_TEST: test }),
+    ...[{ ...vet, elapsedUs: 800124 }, { ...vet, reservedAt: observedAt, elapsedUs: 1800123 },
+      { ...vet, settledAt: finished, elapsedUs: 1000001 }, { ...vet, elapsedUs: undefined },
+      { reservedAt: vet.reservedAt }, { ...vet, commandId: runId }].map(GO_VET => page(parallel, { GO_VET })),
+    page(parallel, { UNKNOWN: test }), { ...value, tasks: [{ ...timing.tasks[0], nodeTimings: { GO_TEST: test } }, ...value.tasks.slice(1)] }
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(body)));
+    await expect(changeTiming({ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }, "browser",
+      failed as Parameters<typeof changeTiming>[2], new AbortController().signal)).rejects.toThrow();
+  }
   for (const waves of [null, [], [["GO_VET"], ["GO_VET"]], [["GO_TEST"], ["GO_VET"]], parallel.waves]) {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(page({ ...blocked, waves }))));
     await expect(changeTiming({ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }, "browser",

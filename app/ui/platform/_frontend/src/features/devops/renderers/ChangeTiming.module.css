@@ -36,6 +36,10 @@
 .panel details .range, .panel details p { padding-block: .25rem .5rem; }
 .steps { display: grid; gap: var(--xiak-space-8); padding-block: .25rem .75rem; }
 .steps dt { color: inherit; }
+.interval { flex-basis: 100%; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.range time, .interval > span { text-wrap: balance; }
+.interval > span { display: block; }
+.interval strong { color: var(--xiak-color-text-strong); white-space: nowrap; }
 .steps details > code { display: block; word-break: break-all; text-wrap: balance; user-select: all; }
 @media (pointer: coarse) {
   .panel li > details > summary { min-height: 2.75rem; }

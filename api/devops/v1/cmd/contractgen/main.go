@@ -1457,16 +1457,24 @@ func deliverySchemas(s object) {
 		"expandedBytes": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumSourceExpandedBytes},
 		"pathCount":     object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumSourcePathCount},
 	}, "mergeBase")
+	closed("CheckNodeTiming", object{"reservedAt": stamp, "settledAt": stamp, "elapsedUs": micros}, "settledAt", "elapsedUs")
+	nodeTiming := s["CheckNodeTiming"].(object)
+	nodeTiming["dependentRequired"] = object{"settledAt": []string{"elapsedUs"}, "elapsedUs": []string{"settledAt"}}
+	nodeTiming["description"] = "Database time at first reservation and at first accepted terminal observation, in UTC. Includes waits. A pending reservation has no measured duration."
+	nodeTimings := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": object{"GO_TEST": ref("CheckNodeTiming"), "GO_VET": ref("CheckNodeTiming")}}
 	closed("CheckTaskTiming", object{
 		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
 		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b, "verification": ref("CheckVerification"),
-		"checkout": ref("CheckoutStep"), "snapshot": ref("CheckSourceSnapshot"),
-	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot")
+		"checkout": ref("CheckoutStep"), "snapshot": ref("CheckSourceSnapshot"), "nodeTimings": nodeTimings,
+	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot", "nodeTimings")
 	taskTiming := s["CheckTaskTiming"].(object)
 	taskTiming["dependentRequired"] = timestamps
 	taskTiming["if"] = object{"required": []string{"verification"}}
 	taskTiming["then"] = object{"properties": object{"stage": object{"const": "VERIFY"}}, "required": []string{"completedAt"}}
 	taskTiming["allOf"] = []any{object{
+		"if":   object{"required": []string{"nodeTimings"}},
+		"then": object{"properties": object{"stage": enum("VERIFY"), "verification": object{"required": []string{"waves"}}}},
+	}, object{
 		"if": object{"anyOf": []any{object{"required": []string{"snapshot"}}, object{"required": []string{"checkout"}}}},
 		"then": object{"properties": object{"stage": enum("FETCH")}, "required": []string{"completedAt", "checkout", "snapshot"},
 			"if":   object{"properties": object{"checkout": object{"properties": object{"mode": enum(devopsv1.CheckoutMergeCandidate)}}}},
