@@ -1410,19 +1410,55 @@ func deliverySchemas(s object) {
 		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit, "mergeTrial": ref("MergeTrial")},
 		"currentHead", "currentBase", "mergeable", "mergeCommit", "mergeTrial")
 	closed("IntegrationReview", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "version": ref("RequirementVersion"), "observedAt": stamp,
-		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8), "workflow": ref("AdmissionWorkflow"), "admission": ref("IntegrationStage")}, "admission")
+		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8), "workflow": ref("AdmissionWorkflow"), "admission": ref("IntegrationStage"), "provenance": ref("ExecutionProvenance")}, "admission", "provenance")
 	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
 	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
 	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
+	provenanceStatus := enum("PASSED", "MISSING", "MISMATCH")
+	proofFields := []string{"mode", "revisionDigest", "archiveDigest", "buildDigest", "checkDigest", "evidenceDigest", "verificationAttempt", "signedResults"}
+	closed("ExecutionOrigin", object{"itemOrdinal": object{"type": "integer", "minimum": 1, "maximum": 8}, "pipelineId": id, "runId": run, "inputDigest": digest,
+		"status": provenanceStatus, "reason": enum("VERIFIED", "NO_SOURCE", "NO_BUILD", "NO_REPORT", "NO_SIGNATURE", "MISMATCH"),
+		"mode": enum("GRAPH", "SEQUENTIAL"), "revisionDigest": digest, "archiveDigest": digest, "buildDigest": digest, "checkDigest": digest, "evidenceDigest": digest,
+		"verificationAttempt": object{"type": "integer", "minimum": 1, "maximum": 100}, "signedResults": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxVerificationNodes}}, proofFields...)
+	noProof := func(status string, reasons object) object {
+		props := object{"status": enum(status), "reason": reasons}
+		for _, key := range proofFields {
+			props[key] = false
+		}
+		return object{"properties": props}
+	}
+	s["ExecutionOrigin"].(object)["oneOf"] = []any{
+		object{"required": proofFields, "properties": object{"status": enum("PASSED"), "reason": enum("VERIFIED")},
+			"if":   object{"properties": object{"mode": enum("SEQUENTIAL")}},
+			"then": object{"properties": object{"signedResults": object{"const": 1}}},
+			"else": object{"properties": object{"signedResults": object{"minimum": 2}}}},
+		noProof("MISSING", enum("NO_SOURCE", "NO_BUILD", "NO_REPORT", "NO_SIGNATURE")),
+		noProof("MISMATCH", enum("MISMATCH")),
+	}
+	closed("ExecutionProvenance", object{"checker": enum("MATRIX_EXECUTION_ORIGIN"), "checkerVersion": object{"const": 1}, "policy": enum("SIGNED_SOURCE"), "policyVersion": object{"const": 1},
+		"entry": ref("RequirementVersion"), "basisDigest": digest, "issuedAt": stamp, "expiresAt": stamp, "status": provenanceStatus, "items": list("ExecutionOrigin", 1, 8), "reportDigest": digest})
+	s["ExecutionProvenance"].(object)["description"] = "Immutable execution evidence issued once per submission. Ordered like the requirement changes. A later return, cancellation or expiry invalidates the entry even if its report passed."
+	reviewSchema := s["IntegrationReview"].(object)
+	reviewSchema["if"] = object{"required": []string{"admission"}, "properties": object{"admission": object{"required": []string{"last"}, "properties": object{"last": object{"properties": object{"definitionVersion": object{"const": 2}}}}}}}
+	reviewSchema["then"] = object{"required": []string{"provenance"}}
+	reviewSchema["else"] = object{"properties": object{"provenance": false}}
 	stageAction := enum("SUBMIT", "APPROVE", "RETURN", "CANCEL")
-	closed("IntegrationCommand", object{"action": stageAction, "basisDigest": digest, "reason": decisionReason, "requirementVersion": ref("RequirementVersion"), "expectedVersion": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}})
+	closed("IntegrationCommand", object{"action": stageAction, "basisDigest": digest, "reason": decisionReason, "requirementVersion": ref("RequirementVersion"), "expectedVersion": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}, "provenanceDigest": digest}, "provenanceDigest")
+	decisionCommand := s["IntegrationCommand"].(object)
+	decisionCommand["description"] = "Only APPROVE of a version 2 entry must echo that entry's reportDigest as provenanceDigest. Omit it for legacy approvals and every other action."
+	decisionCommand["if"] = object{"required": []string{"provenanceDigest"}}
+	decisionCommand["then"] = object{"properties": object{"action": enum("APPROVE")}}
 	closed("IntegrationDecision", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "requirementVersion": ref("RequirementVersion"), "release": release,
-		"definitionVersion": object{"const": 1}, "version": ref("RequirementVersion"), "entry": ref("RequirementVersion"), "basisDigest": digest, "requestedBy": id, "submittedAt": stamp, "expiresAt": stamp, "actor": id, "action": stageAction, "reason": decisionReason, "recordedAt": stamp})
-	admissionStatus := enum("BLOCKED", "READY", "CANCELLED", "RETURNED", "MERGED", "PARTIAL", "EXPIRED", "CHANGED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED")
+		"definitionVersion": object{"type": "integer", "enum": []int{1, 2}}, "version": ref("RequirementVersion"), "entry": ref("RequirementVersion"), "basisDigest": digest, "requestedBy": id, "submittedAt": stamp, "expiresAt": stamp, "actor": id, "action": stageAction, "reason": decisionReason, "recordedAt": stamp, "provenanceDigest": digest, "provenanceStatus": provenanceStatus}, "provenanceDigest", "provenanceStatus")
+	receiptSchema := s["IntegrationDecision"].(object)
+	receiptSchema["if"] = object{"properties": object{"definitionVersion": object{"const": 2}}}
+	receiptSchema["then"] = object{"required": []string{"provenanceDigest", "provenanceStatus"}, "if": object{"properties": object{"action": enum("APPROVE")}}, "then": object{"properties": object{"provenanceStatus": enum("PASSED")}}}
+	receiptSchema["else"] = object{"properties": object{"provenanceDigest": false, "provenanceStatus": false}}
+	admissionStatus := enum("BLOCKED", "READY", "CANCELLED", "RETURNED", "MERGED", "PARTIAL", "EXPIRED", "CHANGED", "PROVENANCE_BLOCKED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED")
 	closed("IntegrationStage", object{"status": admissionStatus, "basisDigest": digest, "canSubmit": object{"type": "boolean"}, "last": ref("IntegrationDecision")}, "last")
 
 	closed("AdmissionNode", object{"id": nodeID, "kind": object{"type": "string"}, "kindVersion": object{"const": 1},
-		"needs":       object{"type": "array", "items": nodeID, "maxItems": 9, "uniqueItems": true},
+		"needs":       object{"type": "array", "items": nodeID, "maxItems": 10, "uniqueItems": true},
 		"itemOrdinal": object{"type": "integer", "minimum": 1, "maximum": 8}, "state": object{"type": "string"}}, "itemOrdinal")
 	admissionNode := func(kind string, state object, min, max int, member bool) object {
 		properties := object{"kind": object{"const": kind}, "state": state, "needs": object{"minItems": min, "maxItems": max}}
@@ -1439,11 +1475,12 @@ func deliverySchemas(s object) {
 		admissionNode("RUN_RESULT", ref("PipelineRunState"), 0, 0, true),
 		admissionNode("SOURCE_CHECK", integrationResult, 1, 1, true),
 		admissionNode("SUBMISSION_GATE", enum("PASSED", "BLOCKED", "REVIEW_NEEDED", "PARTIAL", "MERGED"), 2, 9, false),
-		admissionNode("APPROVAL_GATE", enum("PASSED", "BLOCKED", "REVIEW_NEEDED", "PARTIAL", "MERGED", "WAITING_EXTERNAL"), 2, 9, false),
+		admissionNode("EXECUTION_ORIGIN", enum("NOT_STARTED", "INVALIDATED", "EXPIRED", "LEGACY", "PASSED", "MISSING", "MISMATCH"), 1, 1, false),
+		admissionNode("APPROVAL_GATE", enum("PASSED", "BLOCKED", "REVIEW_NEEDED", "PARTIAL", "MERGED", "WAITING_EXTERNAL", "WAITING_PROVENANCE"), 3, 10, false),
 		admissionNode("HUMAN_ADMISSION", object{"oneOf": []any{admissionStatus, object{"const": "NOT_STARTED"}}}, 2, 2, false),
 	}
-	closed("AdmissionWorkflow", object{"definitionId": object{"const": "requirement-integration"}, "definitionVersion": object{"const": 1},
-		"definitionDigest": digest, "nodes": list("AdmissionNode", 6, 20)})
+	closed("AdmissionWorkflow", object{"definitionId": object{"const": "requirement-integration"}, "definitionVersion": object{"const": 2},
+		"definitionDigest": digest, "nodes": list("AdmissionNode", 7, 21)})
 	s["AdmissionWorkflow"].(object)["description"] = "Dependency graph of this assessment. Item ordinals start at one in items. The digest binds topology, not approval evidence. Passing a gate never grants an action."
 
 	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})

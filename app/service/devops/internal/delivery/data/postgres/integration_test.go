@@ -2796,6 +2796,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if len(measured.Tasks) == 0 || measured.Tasks[0].Checkout == nil || *measured.Tasks[0].Checkout != devopsv1.ResolveCheckout(false) || measured.Tasks[0].Snapshot == nil || measured.Tasks[0].Snapshot.HeadCommit != r.Input.Change.HeadCommit {
 			t.Fatal("lost settled checkout on reclaim")
 		}
+		assertExecutionOrigin(t, ctx, ledger, r, "NO_SIGNATURE", 0)
 		assertVerificationResult(t, measured, "PASSED", "PASSED", "PASSED")
 		if measured.Coverage != "PARTIAL" || len(measured.Tasks) != 3 || measured.TaskUs != nil || measured.GapUs != nil ||
 			measured.ElapsedUs == nil || *measured.ElapsedUs != r.Status.CompletedAt.Sub(r.CreatedAt).Microseconds() ||
@@ -3311,6 +3312,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if err != nil || ready.Scope.TenantID != "tenant-two" || ready.Status.State != devopsv1.PipelineRunVerifying {
 				t.Fatal("second tenant did not enter verification", err)
 			}
+			enrollSequentialPool(t, ctx, repository, admin, ready)
 			r = ready
 			return ready
 		}
@@ -3434,7 +3436,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						t.Fatal(e)
 					}
 					build := claimExpectedBuild(t, ctx, buildRepository, child, runlifecycle.ClaimExecute)
-					if _, e := buildRepository.Complete(ctx, buildexecution.Completion{Command: build, State: devopsv1.PipelineRunReporting, Receipt: buildReceipt(build, outcome)}); e != nil {
+					if _, e := buildRepository.Complete(ctx, buildexecution.Completion{Command: build, State: devopsv1.PipelineRunReporting, Receipt: signedSequentialReceipt(t, build, outcome)}); e != nil {
 						t.Fatal(e)
 					}
 					if outcome == devopsbuildv1.ConclusionFailed {
@@ -3538,6 +3540,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if e != nil || v.Admission == nil || v.Admission.Last == nil {
 					t.Fatal("lost durable application", e)
 				}
+				if !v.Provenance.Matches(*v.Admission.Last, approved.Changes) || v.Provenance.Status != "PASSED" || v.Provenance.Items[0].Mode != "SEQUENTIAL" || v.Provenance.Items[0].Signed != 1 {
+					t.Fatal("unverified sequential origin after reconnect", v.Provenance)
+				}
 				if v.Workflow.DefinitionDigest == "" || v.Workflow.DefinitionDigest != checked.Workflow.DefinitionDigest ||
 					len(v.Items) != 1 || v.Items[0].RequirementChange != draft.Changes[0] {
 					t.Fatal("reopening changed the workflow definition or its selected run")
@@ -3563,6 +3568,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			do := func(a port.Authorization, action, key string) (domain.IntegrationDecision, error) {
 				cmd := domain.IntegrationCommand{Action: action, RequirementVersion: approved.Version, Expected: &pending.Version, Basis: pending.Basis, Reason: "source unavailable"}
+				if action == "APPROVE" {
+					cmd.ProvenanceDigest = pending.ProvenanceDigest
+				}
 				return restored.DecideIntegration(ctx, projectID, id, a, fresh(a), cmd, key)
 			}
 			if _, e := do(reviewer, "APPROVE", "stale"); !errors.Is(e, domain.ErrRequirementConflict) {
@@ -3598,9 +3606,17 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			probe.Base = r.Input.Change.TrustedBaseCommit
 			restored.IntegrationReader = probe
 			apply.Expected = &saved.Last.Version
+			previousDigest := pending.ProvenanceDigest
 			pending, e = restored.DecideIntegration(ctx, projectID, id, editor, fresh(editor), apply, "apply-again")
 			if e != nil || pending.Version != 3 || pending.Entry != 3 {
 				t.Fatal("reapply", pending, e)
+			}
+			if previousDigest == "" || pending.ProvenanceDigest == previousDigest {
+				t.Fatal("old report reused")
+			}
+			delayed := domain.IntegrationCommand{Action: "APPROVE", RequirementVersion: approved.Version, Expected: &pending.Version, Basis: pending.Basis, Reason: "returned", ProvenanceDigest: previousDigest}
+			if _, e := restored.DecideIntegration(ctx, projectID, id, reviewer, fresh(reviewer), delayed, "late-report"); !errors.Is(e, domain.ErrRequirementConflict) {
+				t.Fatal("prior report accepted for fresh entry", e)
 			}
 			if receipt, e := do(reviewer, "APPROVE", "approve"); e != nil || receipt.Version != 4 || receipt.Entry != 3 || current().Status != "APPROVED" {
 				t.Fatal("approve", e)
@@ -4078,6 +4094,87 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 		return run
 	}
 	return pool, start
+}
+
+// Enroll the sequential fixture before its first claim. The coordinator
+// still chooses its own tenant, attempt and frozen runner set.
+func enrollSequentialPool(t *testing.T, ctx context.Context, api *devopspostgres.ControlPlaneRepository, admin *pgx.Conn, run devopsv1.PipelineRun) {
+	t.Helper()
+	tenant := run.Scope.TenantID
+	var connection devopsv1.SourceConnection
+	var repo devopsv1.RepositoryBinding
+	if err := admin.QueryRow(ctx, `SELECT c.document,b.document FROM delivery.repository_bindings b JOIN delivery.source_connections c
+        ON c.tenant_id=b.tenant_id AND c.id=b.source_connection_id WHERE b.tenant_id=$1 AND b.id=$2`, tenant, run.Input.RepositoryBindingID).Scan(&connection, &repo); err != nil {
+		t.Fatal(err)
+	}
+	binding := repo.Spec
+	scope := devopsv1.ResourceScope{TenantID: tenant}
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect, line := binding.SourceConnectionID, run.PipelineID
+	observe := authForTenant(tenant, iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, connect)
+	access := authForTenant(tenant, iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, line)
+	ledger := mainline.Ledger{Store: api}
+	h := domain.ExecutorHeartbeat{Profile: domain.ExecutorProfile{ID: "origin-slot", Scope: scope, PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Source: connection.Spec, Binding: binding, RegistryPin: domain.ContentDigest([]byte("registry")), Repository: "team/orders", Target: domain.DeliveryTarget{Application: "orders", Deployment: "live", Component: "api", Generation: 1, Version: 3}}}
+	offer := domain.CapacityObservation{Capacity: domain.Capacity{Scope: scope, Connection: connect, PublicKey: h.Profile.PublicKey, Source: connection.Spec, RegistryPin: h.Profile.RegistryPin, ArtifactRepositories: []string{"team/orders"}, Repositories: []devopsv1.RepositoryBindingSpec{binding}, Hosting: true}, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	offer.Signature = hex.EncodeToString(ed25519.Sign(key, offer.SigningBytes()))
+	catalog, err := ledger.Capacities(ctx, observe, connect, &offer)
+	if err != nil {
+		t.Fatal("capacity", err)
+	}
+	policy := domain.PoolPolicy{ID: "commerce", Parallelism: 1, Version: 1}
+	if err = ledger.ConfigurePool(ctx, observe, connect, policy); err != nil {
+		t.Fatal("pool", err)
+	}
+	grant := domain.Registration{PoolID: policy.ID, PoolVersion: policy.Version, CapacityDigest: catalog.Digest, Executor: h.Profile.ID, RepositoryID: binding.ExternalRepositoryID, Authorized: true, Repository: h.Profile.Repository, Target: h.Profile.Target}
+	if _, err = ledger.Register(ctx, observe, connect, grant); err != nil {
+		t.Fatal("registration", err)
+	}
+	h.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+	h.Signature = hex.EncodeToString(ed25519.Sign(key, h.SigningBytes()))
+	x, err := ledger.Observe(ctx, observe, connect, h)
+	if err != nil {
+		t.Fatal("heartbeat", err)
+	}
+	if _, err = ledger.Assign(ctx, access, line, domain.ExecutorCommand{ExecutorID: x.Profile.ID, ProfileDigest: x.Digest, Revision: run.Input.PipelineRevisionDigest, Package: "./cmd/api", Deploy: true}); err != nil {
+		t.Fatal("assign", err)
+	}
+
+	roster := devopsv1.PoolRunnerPrefix(tenant) + strings.Repeat("c", 64)
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.executor_pools SET runner_set=$4,min_nodes=1
+        WHERE tenant_id=$1 AND connection_id=$2 AND principal=$3`, tenant, connect, observe.Subject, roster)
+}
+
+func signedSequentialReceipt(t *testing.T, c buildexecution.Command, result devopsbuildv1.Conclusion) *devopsbuildv1.Receipt {
+	t.Helper()
+	q := buildRequest(t, c)
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := devopsbuildv1.ExecutionID(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := *buildReceipt(c, result)
+	r.ExecutorID = strings.Split(q.RunnerSet, ",")[0]
+	r.ContentDigest = devopsbuildv1.DigestReceipt(r)
+	proof := devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: id, FencingToken: 1, Receipt: r}
+	msg, err := devopsbuildv1.CompletionSigningBytes(q, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := devopsbuildv1.AttestReceipt(q, r, 1, der, ed25519.Sign(key, msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &signed
 }
 
 func assertDurableVerification(
@@ -4627,6 +4724,7 @@ func assertDurableVerification(
 	resize(2)
 	for _, fail := range []bool{false, true} {
 		graph := goCheckGraph(false)
+		graph.MergeCandidate = !fail
 		graph.Nodes[0].Needs = []string{"script-1"}
 		graph.Nodes[1].Needs = []string{"script-2"}
 		for i, needs := range [][]string{{}, {}, {"GO_TEST"}, {"GO_VET"}} {
@@ -4635,6 +4733,14 @@ func assertDurableVerification(
 				Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: 32}})
 		}
 		run := admit(graph)
+		if graph.MergeCandidate {
+			cmd := claimExpectedSourceFetch(t, ctx, fetcher, run.ID)
+			receipt := sourceArchiveReceipt(cmd)
+			receipt.MergeBase = strings.Repeat("c", len(receipt.HeadCommit))
+			if _, err := fetcher.Complete(ctx, sourceacquisition.Completion{Command: cmd, State: devopsv1.PipelineRunVerifying, Receipt: receipt}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		command := claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
 		initial := turn(command, nil)
 		if len(initial.Ready) != 2 || initial.Ready[0].Node.Key() != "script-1" || initial.Ready[1].Node.Key() != "script-2" || initial.Ready[0].CommandID == initial.Ready[1].CommandID {
@@ -4681,6 +4787,9 @@ func assertDurableVerification(
 			t.Fatal("wrong terminal decision", outcome)
 		}
 		report(command, outcome, testState, "PASSED")
+		if !fail {
+			assertExecutionOrigin(t, ctx, mainline.Ledger{Store: api}, run, "VERIFIED", 6)
+		}
 		task := nodeAttempt(command)
 		if len(task.NodeReceipts) != len(evidence) || len(task.NodeTimings) != len(evidence) || task.Verification == nil || len(task.Verification.Steps) != len(graph.Nodes) {
 			t.Fatal("missing or fabricated evidence for instance")
@@ -4730,7 +4839,7 @@ func assertDurableVerification(
 		t.Fatal("first tenant read the second tenant's verification", err)
 	}
 	if _, err := worker.Complete(ctx, buildexecution.Completion{Command: sequential, State: devopsv1.PipelineRunReporting,
-		Receipt: buildReceipt(sequential, devopsbuildv1.ConclusionPassed)}); err != nil {
+		Receipt: signedSequentialReceipt(t, sequential, devopsbuildv1.ConclusionPassed)}); err != nil {
 		t.Fatal("complete second tenant's verification", err)
 	}
 	t.Log("VERIFY rotation: graph tenant, sequential tenant, graph tenant")
@@ -4832,6 +4941,31 @@ func assertVerificationResult(t *testing.T, timing domain.CheckTiming, outcome, 
 	}
 	if !found {
 		t.Fatal("missing settled verification outcome", timing.RunID)
+	}
+}
+
+func assertExecutionOrigin(t *testing.T, ctx context.Context, ledger mainline.Ledger, run devopsv1.PipelineRun, reason string, signed int) {
+	t.Helper()
+	a := authForTenant(run.Scope.TenantID, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, run.ProjectID)
+	err := ledger.Store.WithinMainline(ctx, a, func(tx mainline.Transaction, _ time.Time) error {
+		link := domain.RequirementChange{Pipeline: run.PipelineID, Run: run.ID, InputDigest: run.InputDigest}
+		got, e := tx.ExecutionOrigin(ctx, link)
+		if e != nil {
+			return e
+		}
+		if got.RequirementChange != link || got.Reason != reason || got.Signed != signed || signed > 1 && got.Mode != "GRAPH" {
+			t.Fatalf("origin %s x%d: %+v", reason, signed, got)
+		}
+		if signed > 0 {
+			link.InputDigest = domain.ContentDigest([]byte("another source"))
+			if wrong, e := tx.ExecutionOrigin(ctx, link); e != nil || wrong.Status != "MISMATCH" || wrong.Evidence != "" {
+				t.Fatalf("borrowed proof: %+v %v", wrong, e)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal("execution provenance", err)
 	}
 }
 
@@ -7071,6 +7205,7 @@ func buildRequest(
 	t.Helper()
 	steps := command.Revision.Spec.Steps
 	request := devopsbuildv1.Request{
+		RunnerSet:              command.RunnerSet,
 		TenantID:               command.Lease.TenantID,
 		RunID:                  command.Lease.Run.ID,
 		CommandID:              command.Lease.Intent.CommandID,
@@ -7181,6 +7316,7 @@ func admitExecutionRun(
 		t.Fatal(err)
 	}
 	bindingRequest := bindingRequest(bindingID, projectID, connectionID, "matrix/process-gate")
+	bindingRequest.Spec.ExternalRepositoryID = "701"
 	bindingRequest.Spec.TrustedDefaultBranch = "main"
 	if _, err := configuration.CreateRepositoryBinding(
 		ctx,

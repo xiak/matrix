@@ -98,7 +98,9 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 				return
 			}
 		} else if integration {
-			if devops.Decode(bytes.NewReader(raw), &decision) != nil || !decision.Valid() {
+			var fields map[string]json.RawMessage
+			if devops.Decode(bytes.NewReader(raw), &decision) != nil || !decision.Valid() ||
+				json.Unmarshal(raw, &fields) != nil || (fields["provenanceDigest"] != nil) != (decision.ProvenanceDigest != "") {
 				invalid()
 				return
 			}

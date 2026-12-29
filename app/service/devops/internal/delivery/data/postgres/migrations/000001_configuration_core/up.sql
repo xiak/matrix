@@ -2192,18 +2192,32 @@ CREATE TABLE IF NOT EXISTS delivery.integration_decisions (
     PRIMARY KEY (tenant_id,project_id,requirement_id,requirement_version,version),
     UNIQUE (tenant_id,project_id,requirement_id,actor_id,key_digest),
     FOREIGN KEY (tenant_id,project_id,requirement_id,requirement_version)
-        REFERENCES delivery.requirement_revisions(tenant_id,project_id,requirement_id,version),
+        REFERENCES delivery.requirement_revisions(tenant_id,project_id,requirement_id,version)
+);
+-- Keep accepted v1 entries readable. A later submission must have its
+-- own immutable origin report, even when the selection has not changed.
+ALTER TABLE delivery.integration_decisions
+    ADD COLUMN IF NOT EXISTS provenance jsonb,
+    DROP CONSTRAINT IF EXISTS integration_decisions_check,
+    DROP CONSTRAINT IF EXISTS integration_decisions_receipt;
+ALTER TABLE delivery.integration_decisions ADD CONSTRAINT integration_decisions_receipt
     CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
         AND document->>'requirementId'=requirement_id AND (document->>'requirementVersion')::bigint=requirement_version
         AND (document->>'version')::bigint=version AND document->>'actor'=actor_id AND document->>'action'=action
-        AND document->>'basisDigest' ~ '^sha256:[a-f0-9]{64}$' AND document->>'definitionVersion'='1'
+        AND document->>'basisDigest' ~ '^sha256:[a-f0-9]{64}$'
+        AND CASE document->>'definitionVersion'
+              WHEN '1' THEN provenance IS NULL AND NOT document ?| ARRAY['provenanceDigest','provenanceStatus']
+              WHEN '2' THEN document->>'provenanceDigest' ~ '^sha256:[a-f0-9]{64}$'
+                AND document->>'provenanceStatus' IN ('PASSED','MISSING','MISMATCH')
+                AND (action<>'APPROVE' OR document->>'provenanceStatus'='PASSED')
+                AND (action='SUBMIT')=(provenance IS NOT NULL)
+              ELSE false END
         AND char_length(document->>'reason') BETWEEN 1 AND 240
         AND (document->>'recordedAt')::timestamptz=recorded_at
         AND (document->>'submittedAt')::timestamptz<=recorded_at AND (document->>'expiresAt')::timestamptz>recorded_at
         AND (document->>'expiresAt')::timestamptz=(document->>'submittedAt')::timestamptz+interval '24 hours'
         AND authority=CASE WHEN action IN ('SUBMIT','CANCEL') THEN 'devops.requirement.edit'
-                           ELSE 'devops.requirement.review' END) IS TRUE)
-);
+                           ELSE 'devops.requirement.review' END) IS TRUE);
 ALTER TABLE delivery.integration_decisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.integration_decisions FORCE ROW LEVEL SECURITY;
 
@@ -2212,6 +2226,8 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     req delivery.requirement_revisions%ROWTYPE;
     prior delivery.integration_decisions%ROWTYPE;
+    proof jsonb;
+    collected text := 'PASSED';
     item jsonb;
     link jsonb;
     n integer := 0;
@@ -2232,6 +2248,16 @@ BEGIN
         RAISE EXCEPTION 'reused integration authority' USING ERRCODE='42501';
     END IF;
     IF NEW.action='SUBMIT' THEN
+        IF (NEW.document->>'definitionVersion'='2'
+           AND NEW.provenance @> '{"checker":"MATRIX_EXECUTION_ORIGIN","checkerVersion":1,"policy":"SIGNED_SOURCE","policyVersion":1}'
+           AND NEW.provenance->>'reportDigest'=NEW.document->>'provenanceDigest'
+           AND NEW.provenance->>'basisDigest'=NEW.document->>'basisDigest'
+           AND NEW.provenance->>'entry'=NEW.document->>'entry'
+           AND (NEW.provenance->>'issuedAt')::timestamptz=NEW.recorded_at
+           AND (NEW.provenance->>'expiresAt')::timestamptz=(NEW.document->>'expiresAt')::timestamptz
+           AND jsonb_array_length(NEW.provenance->'items')=jsonb_array_length(req.document->'changes')) IS NOT TRUE THEN
+            RAISE EXCEPTION 'invalid execution origin report' USING ERRCODE='42501';
+        END IF;
         IF (prior.action IN ('SUBMIT','APPROVE') AND NEW.recorded_at<(prior.document->>'expiresAt')::timestamptz)
            OR NEW.actor_id IS DISTINCT FROM NEW.document->>'requestedBy'
            OR NEW.recorded_at IS DISTINCT FROM (NEW.document->>'submittedAt')::timestamptz
@@ -2264,8 +2290,48 @@ BEGIN
                     AND r.state='SUCCEEDED' AND r.replay_of_run_id IS NULL) THEN
                 RAISE EXCEPTION 'invalid integration evidence' USING ERRCODE='42501';
             END IF;
+            IF NEW.action='SUBMIT' THEN
+                proof:=NEW.provenance->'items'->n;
+                IF (proof @> link AND (proof->>'itemOrdinal')::integer=n+1) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'foreign execution origin' USING ERRCODE='42501';
+                END IF;
+                CASE proof->>'status'
+                WHEN 'PASSED' THEN
+                    IF NOT EXISTS (
+                        SELECT FROM delivery.read_check_windows(NEW.project_id,link->>'pipelineId',link->>'runId',true) w
+                        CROSS JOIN LATERAL jsonb_array_elements(w.task_windows) AS x(t)
+                        WHERE w.run_document->>'inputDigest'=link->>'inputDigest'
+                          AND w.run_document#>>'{input,pipelineRevisionDigest}'=proof->>'revisionDigest'
+                          AND t->>'stage'='VERIFY' AND t->>'attempt'=proof->>'verificationAttempt'
+                          AND t#>>'{verification,conclusion}'='PASSED'
+                          AND t->'origin' @> '{"bound":true,"signed":true}'
+                          AND t#>>'{origin,archive}'=proof->>'archiveDigest'
+                          AND t#>>'{origin,build}'=proof->>'buildDigest'
+                          AND t#>>'{origin,check}'=proof->>'checkDigest'
+                          AND proof->>'evidenceDigest' ~ '^sha256:[a-f0-9]{64}$'
+                          AND proof->>'reason'='VERIFIED'
+                          AND CASE WHEN (t#>>'{origin,graph}')::boolean THEN
+                              proof->>'mode'='GRAPH' AND (proof->>'signedResults')::int=jsonb_array_length(t#>'{verification,steps}')
+                              ELSE proof->>'mode'='SEQUENTIAL' AND proof->>'signedResults'='1' END
+                          AND EXISTS (SELECT FROM jsonb_array_elements(w.task_windows) f
+                              WHERE f#>>'{snapshot,archiveDigest}'=proof->>'archiveDigest')
+                          AND EXISTS (SELECT FROM jsonb_array_elements(w.task_windows) c
+                              WHERE c->>'reportConfirmed'='true')
+                    ) THEN
+                        RAISE EXCEPTION 'unconfirmed execution origin' USING ERRCODE='42501';
+                    END IF;
+                WHEN 'MISSING' THEN
+                    IF collected='PASSED' THEN collected:='MISSING'; END IF;
+                WHEN 'MISMATCH' THEN collected:='MISMATCH';
+                ELSE RAISE EXCEPTION 'unknown execution origin' USING ERRCODE='42501';
+                END CASE;
+            END IF;
             n:=n+1;
         END LOOP;
+        IF NEW.action='SUBMIT' AND (NEW.document->>'provenanceStatus' IS DISTINCT FROM collected
+             OR NEW.provenance->>'status' IS DISTINCT FROM collected) THEN
+            RAISE EXCEPTION 'incorrect execution origin verdict' USING ERRCODE='42501';
+        END IF;
     ELSIF NEW.evidence IS NOT NULL AND NEW.evidence<>'null'::jsonb THEN
         RAISE EXCEPTION 'unexpected integration evidence' USING ERRCODE='42501';
     END IF;
@@ -7009,6 +7075,27 @@ AS $function$
             ) || CASE WHEN b.executor_id IS NULL THEN jsonb_build_object('waves',b.document->'waves')
                       ELSE '{}'::jsonb END END
         ) || CASE WHEN include_node_receipts AND t.stage = 'VERIFY' THEN jsonb_build_object(
+            -- Only the accepted command can vouch for this run. The API
+            -- receives identifiers and predicates, never signature bytes.
+            'origin', CASE WHEN b.command_id IS NOT NULL THEN jsonb_build_object(
+                'build',b.content_digest,'archive',b.source_archive_digest,
+                'check',coalesce(cr.content_digest,''),
+                'graph',b.executor_id IS NULL,
+                'bound',coalesce(cr.build_receipt_digest=b.content_digest
+                    AND cr.repository_binding_id=r.repository_binding_id
+                    AND cr.repository_binding_digest=r.repository_binding_digest
+                    AND cr.head_commit=r.document#>>'{input,change,headCommit}'
+                    AND cr.pipeline_revision_id=r.pipeline_revision_id
+                    AND cr.pipeline_revision_digest=r.pipeline_revision_digest,false),
+                'signed',CASE WHEN b.executor_id IS NOT NULL THEN coalesce(
+                    t.runner_set<>'' AND b.executor_id=ANY(string_to_array(t.runner_set,','))
+                    AND length(b.document#>>'{runnerProof,signature}')>0,false)
+                ELSE coalesce((SELECT count(*)=jsonb_array_length(b.document->'steps')
+                        AND bool_and(coalesce(n.value#>>'{observation,state}'='TERMINAL'
+                            AND length(n.value#>>'{observation,receipt,runnerProof,signature}')>0
+                            AND n.value#>>'{observation,receipt,runnerProof,requestDigest}'=n.value->>'requestDigest',false))
+                    FROM jsonb_each(t.verification_nodes) n),false) END)
+            END,
             -- Return only the public identifiers of a command's accepted
             -- terminal node. Never expose the raw observation or approval.
             'nodeReceipts', (
@@ -7038,6 +7125,9 @@ AS $function$
            AND b.input_digest = t.input_digest AND b.command_id = t.command_id
            AND b.pipeline_revision_id = r.pipeline_revision_id
            AND b.pipeline_revision_digest = r.pipeline_revision_digest
+          LEFT JOIN delivery.check_receipts cr
+            ON include_node_receipts AND b.command_id IS NOT NULL AND cr.tenant_id = r.tenant_id
+           AND cr.run_id = r.id AND cr.input_digest = r.input_digest
          WHERE t.tenant_id = r.tenant_id AND t.run_id = r.id AND t.input_digest = r.input_digest
     ), '[]'::jsonb)
       FROM delivery.pipeline_runs r

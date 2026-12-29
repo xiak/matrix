@@ -151,6 +151,7 @@ type CheckNodeReceipt struct {
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
+	Origin          *CheckBuildOrigin           `json:"-"`
 	Stage           devops.PipelineRunStage     `json:"stage"`
 	Attempt         int                         `json:"attempt"`
 	StartedAt       time.Time                   `json:"startedAt"`

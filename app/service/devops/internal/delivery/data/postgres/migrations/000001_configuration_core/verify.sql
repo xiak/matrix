@@ -206,6 +206,8 @@ BEGIN
       OR NOT has_table_privilege('matrix_devops_api','delivery.integration_decisions','SELECT')
       OR NOT has_table_privilege('matrix_devops_api','delivery.integration_decisions','INSERT')
       OR has_table_privilege('matrix_devops_api','delivery.integration_decisions','UPDATE,DELETE,TRUNCATE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid='delivery.integration_decisions'::regclass
+                     AND conname='integration_decisions_receipt' AND convalidated)
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.integration_decisions'::regclass AND tgname='integration_decision' AND tgenabled='O')
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid='delivery.repository_checks'::regclass
           AND relkind='v' AND 'security_invoker=true'=ANY(reloptions))

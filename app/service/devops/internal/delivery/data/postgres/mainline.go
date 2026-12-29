@@ -225,6 +225,10 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 }
 
 func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.ResourceID) (devops.PipelineRun, devops.PipelineRevision, []domain.CheckTaskWindow, error) {
+	return t.checkWindows(ctx, project, devops.ResourceID(t.auth.Resource.ID), id)
+}
+
+func (t mainlineTx) checkWindows(ctx context.Context, project, pipeline, id devops.ResourceID) (devops.PipelineRun, devops.PipelineRevision, []domain.CheckTaskWindow, error) {
 	var r devops.PipelineRun
 	var revision devops.PipelineRevision
 	var run, spec, tasks []byte
@@ -235,7 +239,7 @@ func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.Resourc
 		JOIN delivery.pipeline_revisions v ON v.tenant_id = $4 AND v.project_id = $1 AND v.pipeline_id = $2
 		 AND v.id = w.run_document#>>'{input,pipelineRevisionId}'
 		 AND v.content_digest = w.run_document#>>'{input,pipelineRevisionDigest}'`,
-		project, t.auth.Resource.ID, id, t.auth.TenantID).Scan(&run, &spec, &tasks)
+		project, pipeline, id, t.auth.TenantID).Scan(&run, &spec, &tasks)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, revision, nil, domain.ErrPublicationDenied
 	}
@@ -254,9 +258,20 @@ func decodeCheckEvidence(run, tasks []byte) (devops.PipelineRun, []domain.CheckT
 	if err := decodeDocument("PipelineRun", run, &r); err != nil {
 		return devops.PipelineRun{}, nil, err
 	}
-	var windows []domain.CheckTaskWindow
-	if err := decodeDocument("Check task windows", tasks, &windows); err != nil {
+	var records []struct {
+		domain.CheckTaskWindow
+		Origin *domain.CheckBuildOrigin `json:"origin"`
+	}
+	if err := decodeDocument("Check task windows", tasks, &records); err != nil {
 		return devops.PipelineRun{}, nil, err
+	}
+	var windows []domain.CheckTaskWindow
+	if records != nil {
+		windows = make([]domain.CheckTaskWindow, len(records))
+		for i, row := range records {
+			windows[i] = row.CheckTaskWindow
+			windows[i].Origin = row.Origin
+		}
 	}
 	return r, windows, nil
 }

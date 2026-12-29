@@ -2735,7 +2735,8 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 }
 
 type integrationEvidence struct {
-	records []mainline.IntegrationRecord
+	unsigned bool
+	records  []mainline.IntegrationRecord
 	workspaceRows
 	input domain.IntegrationInput
 	probe func() (domain.MergeObservation, error)
@@ -2749,6 +2750,13 @@ func (s *integrationEvidence) Requirement(context.Context, string, uint64, strin
 }
 func (s *integrationEvidence) IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error) {
 	return []domain.IntegrationInput{s.input}, nil
+}
+func (s *integrationEvidence) ExecutionOrigin(_ context.Context, c domain.RequirementChange) (domain.ExecutionOrigin, error) {
+	if s.unsigned {
+		return domain.ExecutionOrigin{RequirementChange: c, Status: "MISSING", Reason: "NO_SIGNATURE"}, nil
+	}
+	return domain.ExecutionOrigin{RequirementChange: c, Status: "PASSED", Reason: "VERIFIED", Mode: "SEQUENTIAL",
+		Revision: c.InputDigest, Archive: c.InputDigest, Build: c.InputDigest, Check: c.InputDigest, Evidence: c.InputDigest, Attempt: 1, Signed: 1}, nil
 }
 func (s *integrationEvidence) IntegrationRecord(_ context.Context, _ domain.Requirement, key string) (mainline.IntegrationRecord, error) {
 	for _, rec := range s.records {
@@ -3266,7 +3274,7 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 		}
 		var out domain.IntegrationReview
 		if json.Unmarshal(resp.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Status != item ||
-			(out.Status == "CHECKED") != (item == "CHECKED") || len(out.Workflow.Nodes) != 6 ||
+			(out.Status == "CHECKED") != (item == "CHECKED") || len(out.Workflow.Nodes) != 7 ||
 			!slices.ContainsFunc(out.Workflow.Nodes, func(n domain.AdmissionNode) bool {
 				return n.Kind == "SOURCE_CHECK" && n.State == item && n.ItemOrdinal == 1
 			}) {
@@ -3371,7 +3379,10 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	changed.Reason = "another"
 	send(changed, "entry", 409)
 	actor = "reviewer"
-	accept := domain.IntegrationCommand{Action: "APPROVE", RequirementVersion: 3, Expected: &one, Basis: d.Basis, Reason: "confirmed"}
+	if d.Definition != 2 || d.ProvenanceStatus != "PASSED" || d.ProvenanceDigest == "" {
+		t.Fatal("no independent provenance", d)
+	}
+	accept := domain.IntegrationCommand{Action: "APPROVE", RequirementVersion: 3, Expected: &one, Basis: d.Basis, Reason: "confirmed", ProvenanceDigest: d.ProvenanceDigest}
 	denied = true
 	send(accept, "review", 403)
 	denied = false
@@ -3387,6 +3398,13 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	actor = "editor"
 	send(accept, "review", 403)
 	actor = "reviewer"
+	lost := accept
+	lost.ProvenanceDigest = ""
+	send(lost, "missing-report", 409)
+	lost.ProvenanceDigest = domain.ContentDigest([]byte("stale report"))
+	send(lost, "stale-report", 409)
+	lost.Action = "RETURN"
+	send(lost, "misplaced-report", 400)
 	accepted := send(accept, "review", 200)
 	if v := report(); v.Status != "APPROVED" || v.Last.Version != 2 || accepted.Action != "APPROVE" || accepted.Entry != 1 {
 		t.Fatal("missing review")
@@ -3400,6 +3418,22 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	}
 	if withdrawn := send(domain.IntegrationCommand{Action: "CANCEL", Expected: &accepted.Version, Basis: d.Basis, Reason: "hold", RequirementVersion: 3}, "cancel", 200); withdrawn.Version != 3 || report().Status != "CANCELLED" {
 		t.Fatal("cancel failed")
+	}
+	evidence.unsigned = true
+	three := uint64(3)
+	apply.Expected = &three
+	unsignedEntry := send(apply, "unsigned-entry", 200)
+	if unsignedEntry.ProvenanceStatus != "MISSING" || unsignedEntry.Entry != 4 || report().Status != "PROVENANCE_BLOCKED" {
+		t.Fatal("unsigned evidence enabled approval", unsignedEntry)
+	}
+	evidence.unsigned = false
+	actor = "reviewer"
+	accept.Expected = &unsignedEntry.Version
+	accept.ProvenanceDigest = unsignedEntry.ProvenanceDigest
+	send(accept, "unconfirmed", 409)
+	accept.Action, accept.ProvenanceDigest = "RETURN", ""
+	if ret := send(accept, "deny-unconfirmed", 200); ret.ProvenanceDigest != unsignedEntry.ProvenanceDigest || report().Status != "RETURNED" {
+		t.Fatal("cannot return a missing origin")
 	}
 
 }

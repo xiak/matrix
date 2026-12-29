@@ -130,10 +130,10 @@ func (t mainlineTx) SaveRequirement(ctx context.Context, rec mainline.Requiremen
 // latest decision for that revision participates, including after a rename.
 func (t mainlineTx) IntegrationMembers(ctx context.Context, release string, limit int) ([]domain.Requirement, []domain.IntegrationDecision, error) {
 	rows, err := t.tx.Query(ctx, `SELECT m.requirement_id, m.version,m.document->>'title',m.document->>'state',m.document->>'owner',
- m.document->'changes',coalesce(d.version,0),d.document
+ m.document->'changes',coalesce(d.version,0),d.document,d.provenance
  FROM (SELECT r.requirement_id,r.version,r.document`+currentRequirements+
 		` AND r.document->>'release'=$4 ORDER BY r.requirement_id LIMIT $5) AS m
- LEFT JOIN LATERAL (SELECT version,document FROM delivery.integration_decisions
+ LEFT JOIN LATERAL (SELECT version,document,`+submittedOrigin+` AS provenance FROM delivery.integration_decisions d
     WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=m.requirement_id AND requirement_version=m.version
     ORDER BY version DESC LIMIT 1) AS d ON true
  ORDER BY m.requirement_id`, t.auth.TenantID, t.auth.Resource.ID, "", release, limit)
@@ -146,15 +146,18 @@ func (t mainlineTx) IntegrationMembers(ctx context.Context, release string, limi
 	for rows.Next() {
 		var r domain.Requirement
 		var latest domain.IntegrationDecision
-		var changes, record []byte
+		var changes, record, proof []byte
 		var seq uint64
-		if err := rows.Scan(&r.ID, &r.Version, &r.Title, &r.State, &r.Owner, &changes, &seq, &record); err != nil {
+		if err := rows.Scan(&r.ID, &r.Version, &r.Title, &r.State, &r.Owner, &changes, &seq, &record, &proof); err != nil {
 			return nil, nil, err
 		}
 		r.Scope.TenantID, r.Project, r.Release = t.auth.TenantID, devops.ResourceID(t.auth.Resource.ID), release
 		if decodeDocument("Requirement changes", changes, &r.Changes) != nil || r.Changes == nil || len(r.Changes) > 8 ||
 			seq != 0 && (decodeDocument("IntegrationDecision", record, &latest) != nil || latest.Version != seq || !latest.Matches(r) || r.State != "REVIEWED") {
 			return nil, nil, domain.ErrPublicationDenied
+		}
+		if _, err := readOrigin(proof, latest, r); err != nil {
+			return nil, nil, err
 		}
 		members = append(members, r)
 		decisions = append(decisions, latest)
@@ -255,18 +258,50 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 	return out, nil
 }
 
+func (t mainlineTx) ExecutionOrigin(ctx context.Context, link domain.RequirementChange) (domain.ExecutionOrigin, error) {
+	project := devops.ResourceID(t.auth.Resource.ID)
+	run, revision, tasks, err := t.checkWindows(ctx, project, link.Pipeline, link.Run)
+	if err != nil {
+		return domain.ExecutionOrigin{}, err
+	}
+	if run.Scope.TenantID != t.auth.TenantID || run.ProjectID != project || run.PipelineID != link.Pipeline || run.ID != link.Run {
+		return domain.ExecutionOrigin{}, domain.ErrPublicationDenied
+	}
+	return domain.AssessExecutionOrigin(link, run, revision, tasks), nil
+}
+
+// Always follow the recorded entry, never the latest application. A
+// historical idempotency key can point at a much earlier receipt.
+const submittedOrigin = `(SELECT s.provenance FROM delivery.integration_decisions s
+    WHERE s.tenant_id=d.tenant_id AND s.project_id=d.project_id AND s.requirement_id=d.requirement_id
+      AND s.requirement_version=d.requirement_version AND s.version=(d.document->>'entry')::bigint AND s.action='SUBMIT')`
+
+func readOrigin(data []byte, d domain.IntegrationDecision, r domain.Requirement) (*domain.ExecutionProvenance, error) {
+	var p *domain.ExecutionProvenance
+	if data != nil {
+		p = &domain.ExecutionProvenance{}
+		if decodeDocument("ExecutionProvenance", data, p) != nil {
+			return nil, domain.ErrPublicationDenied
+		}
+	}
+	if !p.Matches(d, r.Changes) {
+		return nil, domain.ErrPublicationDenied
+	}
+	return p, nil
+}
+
 // The entry counter is local to a reviewed revision. Reusing a key with
 // another revision cannot return its decision or create a second entry.
 func (t mainlineTx) IntegrationRecord(ctx context.Context, r domain.Requirement, key string) (mainline.IntegrationRecord, error) {
 	var out mainline.IntegrationRecord
-	var raw []byte
+	var raw, proof []byte
 	var rev, seq uint64
 	err := t.tx.QueryRow(ctx, `SELECT document,requirement_version,version,
-   CASE WHEN actor_id=$5 AND key_digest=$6 THEN key_digest ELSE '' END,request_digest
-   FROM delivery.integration_decisions WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=$3
+   CASE WHEN actor_id=$5 AND key_digest=$6 THEN key_digest ELSE '' END,request_digest,`+submittedOrigin+`
+   FROM delivery.integration_decisions d WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=$3
     AND (requirement_version=$4 OR (actor_id=$5 AND key_digest=$6))
    ORDER BY (actor_id=$5 AND key_digest=$6) DESC,version DESC LIMIT 1`,
-		t.auth.TenantID, t.auth.Resource.ID, r.ID, r.Version, t.auth.Subject.ID, key).Scan(&raw, &rev, &seq, &out.KeyDigest, &out.RequestDigest)
+		t.auth.TenantID, t.auth.Resource.ID, r.ID, r.Version, t.auth.Subject.ID, key).Scan(&raw, &rev, &seq, &out.KeyDigest, &out.RequestDigest, &proof)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
 	}
@@ -279,14 +314,19 @@ func (t mainlineTx) IntegrationRecord(ctx context.Context, r domain.Requirement,
 	if decodeDocument("IntegrationDecision", raw, &out.Decision) != nil || out.Decision.Version != seq || !out.Decision.Matches(r) {
 		return mainline.IntegrationRecord{}, domain.ErrPublicationDenied
 	}
-	return out, nil
+	out.Provenance, err = readOrigin(proof, out.Decision, r)
+	return out, err
 }
 
 func (t mainlineTx) SaveIntegrationRecord(ctx context.Context, rec mainline.IntegrationRecord) error {
 	d := rec.Decision
+	var proof *domain.ExecutionProvenance
+	if d.Action == "SUBMIT" {
+		proof = rec.Provenance
+	}
 	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.integration_decisions
-  (tenant_id,project_id,requirement_id,requirement_version,version,actor_id,action,authority,decision_ids,request_id,key_digest,request_digest,document,evidence)
-   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		t.auth.TenantID, t.auth.Resource.ID, d.ID, d.RequirementVersion, d.Version, t.auth.Subject.ID, d.Action, mainline.IntegrationPermission(d.Action), rec.Decisions, t.auth.RequestID, rec.KeyDigest, rec.RequestDigest, d, rec.Evidence)
+  (tenant_id,project_id,requirement_id,requirement_version,version,actor_id,action,authority,decision_ids,request_id,key_digest,request_digest,document,evidence,provenance)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		t.auth.TenantID, t.auth.Resource.ID, d.ID, d.RequirementVersion, d.Version, t.auth.Subject.ID, d.Action, mainline.IntegrationPermission(d.Action), rec.Decisions, t.auth.RequestID, rec.KeyDigest, rec.RequestDigest, d, rec.Evidence, proof)
 	return err
 }

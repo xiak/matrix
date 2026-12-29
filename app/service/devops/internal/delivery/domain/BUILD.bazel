@@ -8,6 +8,7 @@ matrix_go_library(
         "admission_workflow.go",
         "check_metrics.go",
         "doc.go",
+        "execution_origin.go",
         "executor.go",
         "integration.go",
         "joint_check.go",
