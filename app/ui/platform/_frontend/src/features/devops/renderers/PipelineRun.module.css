@@ -163,6 +163,8 @@
   .sources .repo strong, .flowHeaders .stage b { font-size: 12px; }
   .sources .repo small { font-size: 11px; }
   .detail [data-workflow-pipeline] .bar { flex-wrap: nowrap; }
+  .detail [data-workflow-pipeline] .bar:has(> [data-action=workflow-verification]) { flex-wrap: wrap; }
+  .bar:has(> [data-action=workflow-verification]) > .caption { flex-basis: 100%; }
   .detail [data-workflow-pipeline] .caption { row-gap: 2px; }
   .detail [data-workflow-pipeline] .caption > code { display: none; }
 }
@@ -285,6 +287,7 @@
 .step[aria-pressed=true] .subflow { color: var(--busy); }
 .hop .step[aria-pressed=true] { outline: 1px solid var(--busy); outline-offset: -1px; }
 .bar { min-height: 48px; padding: 6px 12px; justify-content: space-between; }
+.bar > [data-action=workflow-verification] { margin-inline-start: auto; }
 .caption { color: var(--mute); font-size: 13px; font-variant-numeric: tabular-nums; }
 /* Count the chevron's built-in whitespace towards the 8px gaps on both sides. */
 .caption .fold { padding-inline: 4px 7px; color: var(--ink); font-size: 14px; gap: 8px; }

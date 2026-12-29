@@ -126,7 +126,8 @@ function VerificationResults({ task, vetFirst, output }: {
   </>;
 }
 
-function RunGraph({ execution, tasks, show, selected, follow, embedded }: {
+function RunGraph({ execution, tasks, show, selected, follow, embedded, reportLabel, returned }: {
+  reportLabel: string; returned?: Attempt;
   execution: NonNullable<ChangeTiming["execution"]>; tasks: Attempt[];
   embedded?: boolean;
   show(task: Attempt, id?: SourceID): void;
@@ -154,8 +155,8 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded }: {
   const status = (item: Attempt | undefined, confirmed: boolean) =>
     confirmed ? "CONFIRMED" : !item ? "UNRECORDED" : item.completedAt ? "UNCONFIRMED" : "PENDING";
   function card(id: SourceID | "CHECKOUT" | "REPORT", label: string, item: Attempt | undefined,
-    state: keyof typeof resultTones | ReturnType<typeof status>, us?: number) {
-    const tones = { ...resultTones, CONFIRMED: "success", UNRECORDED: "neutral", UNCONFIRMED: "warning", PENDING: "info" } as const;
+    state: keyof typeof resultTones | ReturnType<typeof status> | "RETURNED", us?: number) {
+    const tones = { ...resultTones, RETURNED: "neutral", CONFIRMED: "success", UNRECORDED: "neutral", UNCONFIRMED: "warning", PENDING: "info" } as const;
     const content = <>
       <strong>{label}</strong>
       <Badge status={tones[state]}>{t(`result.${state}`)}</Badge>
@@ -170,7 +171,7 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded }: {
       <div className={styles.job} data-run-node={id} data-node-state={state}>{content}</div>;
   }
   const start = card("CHECKOUT", market(execution.checkout.mode), fetch, status(fetch, !!fetch?.snapshot), fetch?.elapsedUs);
-  const end = card("REPORT", t("stage.REPORT"), report, status(report, !!report?.reportConfirmed), report?.elapsedUs);
+  const end = card("REPORT", reportLabel, report, returned ? "RETURNED" : status(report, !!report?.reportConfirmed), report?.elapsedUs);
   function check(id: SourceID) {
     const result = verify?.verification?.steps.find(step => step.kind === id)?.conclusion ?? verify?.nodeStates?.[id];
     return card(id, market(`names.${id}`), result ? verify : undefined, result ?? "UNRECORDED", verify?.nodeTimings?.[id]?.elapsedUs);
@@ -193,7 +194,7 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded }: {
             jobs: wave.map(id => ({ id, state: verify?.verification?.steps.find(step => step.kind === id)?.conclusion === "NOT_RUN" ? "blocked" : "",
               after: waves[index - 1] ?? ["CHECKOUT"], content: check(id) }))
           })),
-          { name: t("stage.REPORT"), jobs: [{ id: "REPORT", state: "", after: waves.at(-1)!, content: end }] }
+          { name: reportLabel, jobs: [{ id: "REPORT", state: "", after: waves.at(-1)!, content: end }] }
         ]} />
       </Suspense> : <VerificationPath order={order} start={start} end={end}>{check}</VerificationPath>}
     </div>
@@ -201,9 +202,16 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded }: {
   </section>;
 }
 
-export function TimingSummary({ timing, embedded, ...access }: Access & { timing: ChangeTiming; embedded?: boolean }) {
+export function TimingSummary({ timing, embedded, reportTo, ...access }: Access & {
+  timing: ChangeTiming; embedded?: boolean; reportTo?: "WORKFLOW";
+}) {
   const t = useTranslations("ChangeTiming");
+  const workflow = reportTo === "WORKFLOW";
+  const reportLabel = t(workflow ? "workflowReport" : "stage.REPORT");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
+  const last = tasks.at(-1);
+  const returned = workflow && last?.stage === "REPORT" && last.completedAt &&
+    (timing.checkState === "SUCCEEDED" || timing.checkState === "FAILED") ? last : undefined;
   const records = useRef<HTMLOListElement>(null);
   const [selected, select] = useState<Selection>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -246,7 +254,7 @@ export function TimingSummary({ timing, embedded, ...access }: Access & { timing
   }
   const span = <section>
       <div className={styles.line}>
-        <h3>{t("span")}{elapsedUs !== undefined && <strong> · {duration(elapsedUs)}</strong>}</h3>
+        <h3>{t(workflow ? "workflowSpan" : "span")}{elapsedUs !== undefined && <strong> · {duration(elapsedUs)}</strong>}</h3>
         <Badge status={coverage === "OPEN" ? "info" : coverage === "COMPLETE" ? "neutral" : "warning"}>
           {t(`coverage.${coverage}`)}
         </Badge>
@@ -257,11 +265,12 @@ export function TimingSummary({ timing, embedded, ...access }: Access & { timing
         {taskUs !== undefined && <div><dt>{t("tasks")}</dt><dd>{duration(taskUs)}</dd></div>}
         {gapUs !== undefined && <div><dt>{t("gaps")}</dt><dd>{duration(gapUs)}</dd></div>}
       </dl>}
-      <p>{t(`note.${coverage}`)}</p>
+      <p>{workflow && coverage === "COMPLETE" ? t("workflowNote") : t(`note.${coverage}`)}</p>
     </section>;
   return <div className={styles.panel} data-embedded={embedded}>
     {!embedded && span}
     {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show} embedded={embedded}
+      reportLabel={reportLabel} returned={returned}
       selected={selected?.mode === "graph" ? selected.node : undefined}
       follow={(node, button) => toggle(node, "graph", button)} />}
     {selected?.mode === "graph" && follow(selected.node)}
@@ -278,7 +287,7 @@ export function TimingSummary({ timing, embedded, ...access }: Access & { timing
         }}>
           <summary>
             <span className={styles.line}>
-              <span>{t(`stage.${task.stage}`)} · {t("attempt", { attempt: task.attempt })}
+              <span>{task.stage === "REPORT" ? reportLabel : t(`stage.${task.stage}`)} · {t("attempt", { attempt: task.attempt })}
                 {task.reclaimed && <> <Badge status="warning">{t("reclaimed")}</Badge></>}</span>
               <strong>{task.elapsedUs === undefined ? t("unfinished") : duration(task.elapsedUs)}</strong>
             </span>
@@ -287,7 +296,9 @@ export function TimingSummary({ timing, embedded, ...access }: Access & { timing
           {task.stage === "FETCH" && <CheckoutResult task={task} />}
           {task.stage === "VERIFY" && <VerificationResults task={task} output={output}
             vetFirst={!!timing.execution && graphOrder(timing.execution.graph) === "vetFirst"} />}
-          {task.stage === "REPORT" && <p>{t(task.reportConfirmed ? "reportConfirmed" : "noReportReceipt")}</p>}
+          {task.stage === "REPORT" && <p>{workflow
+            ? t(task === returned ? "workflowReturned" : "workflowUnconfirmed")
+            : t(task.reportConfirmed ? "reportConfirmed" : "noReportReceipt")}</p>}
           {task.reclaimed && <p>{t("recovery")}</p>}
         </details>
       </li>)}</ol>

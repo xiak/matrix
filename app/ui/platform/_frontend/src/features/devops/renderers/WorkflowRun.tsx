@@ -110,8 +110,9 @@ async function observedChange(client: ReturnType<typeof deliveryClient>, project
 }
 
 // Evidence for an existing MR is always read under the caller's own permissions.
-export function PipelineEvidence({ project, source, observation, name, ...access }: Access & { project: string; name: string } & (
-  { source: Candidate | ChangeEvidence; observation?: never } | { source?: never; observation: CheckedItem }
+export function PipelineEvidence({ project, source, observation, name, verification, ...access }: Access & { project: string; name: string } & (
+  { source: Candidate | ChangeEvidence; observation?: never; verification?: never } |
+  { source?: never; observation: CheckedItem; verification?(detail: ChangeEvidence): ReactNode }
 )) {
   const { routes, credential, tenant, onExpired } = access;
   const t = useTranslations("ChangeTiming");
@@ -137,6 +138,7 @@ export function PipelineEvidence({ project, source, observation, name, ...access
         {data && <><span>MR #{data.detail.flow.changeNumber}</span>
           <code title={data.detail.flow.headCommit}>{data.detail.flow.headCommit.slice(0, 10)}</code></>}
       </div>
+      {data && verification?.(data.detail)}
       {!moved && <Button variant="ghost" iconOnly size="small" title={t("refresh")} aria-label={t("refresh")}
         data-action="refresh-workflow-pipeline" aria-disabled={!result} onClick={() => result && refresh(r => r + 1)}>
         {result ? <RefreshCw aria-hidden /> : <Spinner />}
