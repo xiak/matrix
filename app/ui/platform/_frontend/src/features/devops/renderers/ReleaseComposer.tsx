@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
+import { CheckCircle2, ClipboardCheck, GitBranch, LayoutTemplate, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
@@ -14,6 +14,7 @@ import {
   type Command, type ReleaseFlow, type ReleasePermissions, type ReleaseReview, type ReviewBatch, type ReviewLink
 } from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
+import ReleaseTemplates from "./ReleaseTemplates";
 import { DevelopmentScope, ReleaseRun } from "./WorkflowRun";
 import { ReleaseImpact } from "./ReleaseImpact";
 import { FrozenPlan, PlanStart, usePlanStatus } from "./ReleasePlan";
@@ -88,6 +89,16 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   Props & { tenant: string; reviewLink?: ReviewLink; subjectId?: string; example?: ReactNode }) {
   const t = useTranslations("ReleaseFlow");
   const runs = useTranslations("PipelineRuns");
+  const library = useTranslations("ReleaseTemplates");
+  const [browsing, browse] = useState(false);
+  const [loaded, setLoaded] = useState<{ name: string; version: number }>();
+  const returnFocus = useRef(false);
+  const libraryButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (browsing || !returnFocus.current) return;
+    returnFocus.current = false;
+    libraryButton.current?.focus();
+  }, [browsing]);
   const [view, setView] = useState<"run" | "design" | "development">("run");
   const planText = useTranslations("ReleasePlan");
   const [flow, setFlow] = useState<ReleaseFlow>();
@@ -108,6 +119,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   }, []);
   useApprovalDeadline(!pending && flow?.state === "WAITING_APPROVAL" ? flow.expiresAt : undefined, expireApproval);
   const deny = useCallback((status: number) => {
+    browse(false);
+    setLoaded(undefined);
     setImpactPipeline(undefined);
     setEnforcement(undefined);
     setPermissionsOpen(false);
@@ -147,6 +160,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       setEnforcement((last) => last?.version === result.version ? last : undefined);
       setFlow(result);
       setDraft(undefined);
+      setLoaded(undefined);
       setSaved(change?.action === "SAVE");
       setProblem(expired(result) ? "expired" : undefined);
     } catch (error) {
@@ -195,6 +209,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   };
   function edit(next: Graph) {
     if (locked || !editable) return;
+    setLoaded(undefined);
     setDraft(next);
     setSaved(false);
     setProblem(undefined);
@@ -227,6 +242,19 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   }
   const tone = flow?.state === "SUCCEEDED" || flow?.state === "APPROVED" ? "success" :
     flow && ["BLOCKED", "FAILED", "REJECTED", "EXPIRED"].includes(flow.state) ? "danger" : editing ? "neutral" : "info";
+  if (browsing) return <ReleaseTemplates key={JSON.stringify([tenant, project.id, routes.devops])}
+    project={project} tenant={tenant} pipelines={pipelines} routes={routes} credential={credential}
+    current={draft ?? flow?.graph} salesClosed={salesClosed} onExpired={() => deny(401)}
+    back={() => { returnFocus.current = true; browse(false); }}
+    apply={editable && !locked && !reviewLink ? item => {
+      edit(item.graph);
+      setLoaded({ name: item.name, version: item.version });
+      setView("design");
+      returnFocus.current = true;
+      browse(false);
+    } : undefined} />;
+  const templateButton = <Button ref={libraryButton} variant="ghost" size="small" data-action="workflow-templates"
+    disabled={pending} onClick={() => browse(true)}><LayoutTemplate aria-hidden />{library("title")}</Button>;
   return <section className={styles.composer} data-release-state={flow?.state} aria-label={t("title")} aria-busy={pending}>
     <PageHeader ref={header} className={styles.header} title={t("title")}
       back={{ label: reviewLink ? t("review.back") : backLabel ?? t("back"), disabled: pending && !!flow, onClick: () => replace("back") }}
@@ -253,17 +281,20 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem === "expired" ? "review.EXPIRED.description" :
       reviewLink && problem === "changed" ? "review.staleLink" : problem)}</Alert>}
+    {!flow && !pending && !reviewLink && <div className={styles.line}>{templateButton}</div>}
     {flow && <>
       <div className={styles.runViews} role="group" aria-label={runs("views")}>
-        <Button variant="ghost" size="small" aria-pressed={development} data-action="development-run"
-          onClick={() => setView("development")}><ListChecks aria-hidden />{runs("title")}</Button>
-        {flow.digest && <Button variant="ghost" size="small" aria-pressed={view === "run"} data-action="workflow-run" onClick={() => setView("run")}>
-          <GitBranch aria-hidden />{runs("run")}
+        <strong>{development ? runs("title") : canvas ? runs("design") : runs("run")}
+          {canvas && loaded && <span data-loaded-template={loaded.version}> · <bdi>{loaded.name}</bdi> v{loaded.version}</span>}
+        </strong>
+        {flow.digest && (development || canvas) && <Button variant="ghost" size="small" data-action="workflow-run"
+          onClick={() => setView("run")}><GitBranch aria-hidden />{library("toRun")}</Button>}
+        {!development && <Button variant="ghost" size="small" data-action="development-run"
+          onClick={() => setView("development")}><ListChecks aria-hidden />{flow.digest ? library("progress") : runs("byRequirement")}</Button>}
+        {!canvas && <Button variant="ghost" size="small" data-action="workflow-design" onClick={() => setView("design")}>
+          <Workflow aria-hidden />{editable ? runs("design") : library("inspect")}
         </Button>}
-        <Button variant="ghost" size="small" aria-pressed={canvas}
-          data-action="workflow-design" onClick={() => setView("design")}>
-          <Workflow aria-hidden />{runs("design")}
-        </Button>
+        {templateButton}
         {!draft && example}
       </div>
       {!development && <>{editing ? <div className={styles.templates}>
