@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowRight, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, Search, Workflow, X } from "lucide-react";
+import { ArrowRight, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Search, Workflow, X } from "lucide-react";
 import { Badge, Button, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import type { DeliveryRoutes } from "../repositories/delivery";
+import { useProjectRead } from "./useProjectRead";
 import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
 import styles from "./MyWork.module.css";
 
@@ -10,6 +12,7 @@ type Tab = "pending" | "changes" | "releases";
 export type WorkView = { tab?: Tab; query?: string; reviewsOnly?: boolean; page?: number; anchor?: string };
 type Props = {
   projects: ResourceChoice[]; subjectId?: string; closed: boolean;
+  tenant: string; credential: string; routes: DeliveryRoutes; onExpired(): void; refresh(): void;
   menu: SiderAction[]; recent: VisitRecord[]; reviewRef: Ref<HTMLButtonElement>;
   view: WorkView; setView(value: WorkView): void;
   openProject(id: string): void; openDirectory(): void; openPage(id: string, project?: string): void;
@@ -17,10 +20,10 @@ type Props = {
 };
 
 const pageSize = 6;
-const releaseOrder = { FAILED: 0, BLOCKED: 1, APPROVED: 2, RELEASING: 3, WAITING_APPROVAL: 4, SUCCEEDED: 5 };
+const releaseOrder = { FAILED: 0, BLOCKED: 1, APPROVED: 2, RELEASING: 3, WAITING_APPROVAL: 4, SUCCEEDED: 5, REJECTED: 6, EXPIRED: 7, CANCELLED: 8 };
 
 export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, openProject, openDirectory, openPage,
-  view, setView, openReview, openChange }: Props) {
+  view, setView, openReview, openChange, tenant, credential, routes, onExpired, refresh }: Props) {
   const t = useTranslations("PipelineConsole");
   const review = useTranslations("ReleaseFlow");
   const collection = useTranslations("Collection");
@@ -29,12 +32,13 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const search = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const origin = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => { origin.current?.focus(); }, []);
-  const work = useMemo(() => projects.flatMap(project => {
-    const summary = personalWork(project, subjectId);
-    return summary ? [{ project, summary }] : [];
-  }), [projects, subjectId]);
-  const complete = work.length === projects.length;
+  const request = useMemo(() => subjectId ? (signal: AbortSignal) =>
+    personalWork(routes, tenant, credential, subjectId, projects, signal) : undefined, [routes, tenant, credential, subjectId, projects]);
+  const response = useProjectRead(request, onExpired, () => setNow(Date.now));
+  const work = useMemo(() => response?.data ?? [], [response]);
+  const complete = !!response?.data;
+  const loading = !!request && !response;
+  useLayoutEffect(() => { if (complete) origin.current?.focus(); }, [complete]);
   const approvals = work.flatMap(({ project, summary }) => !closed && summary.review && Date.parse(summary.review.expiresAt) > now
     ? [{ project, item: summary.review, kind: "review" as const }] : []).sort((a, b) => Date.parse(a.item.expiresAt) - Date.parse(b.item.expiresAt));
   const deadline = approvals[0]?.item.expiresAt;
@@ -45,8 +49,8 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   }, [deadline, now]);
 
   const changes = useMemo(() => work.flatMap(({ project, summary }) =>
-    summary.changes.map(item => ({ project, item, kind: "change" as const })))
-    .sort((a, b) => (b.item.updatedAt ? Date.parse(b.item.updatedAt) : 0) - (a.item.updatedAt ? Date.parse(a.item.updatedAt) : 0)), [work]);
+    summary.replays.map(item => ({ project, item, kind: "change" as const })))
+    .sort((a, b) => Date.parse(b.item.updatedAt) - Date.parse(a.item.updatedAt)), [work]);
   const releases = work.flatMap(({ project, summary }) => summary.release
     ? [{ project, item: summary.release, kind: "release" as const }] : [])
     .sort((a, b) => releaseOrder[a.item.state] - releaseOrder[b.item.state]);
@@ -69,7 +73,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const items = tab === "changes" ? changes : tab === "releases" ? releases : reviewsOnly ? approvals : pending;
   const term = filtering ? view.query?.trim().toLowerCase() : undefined;
   const matches = term ? items.filter(({ item, project }) =>
-    [item.title, project.name, project.id, ...("runId" in item
+    ["runId" in item ? "" : item.title ?? "", project.name, project.id, ...("runId" in item
       ? [item.pipelineId, item.runId, t("changeRef", { number: item.changeNumber })] : ["v" + item.version])]
       .some(value => value.toLowerCase().includes(term))) : items;
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
@@ -86,7 +90,6 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const ordered = Array.from(new Set([...visits.map(record => record.project.id), ...namedProjects.keys()]));
   const changeTab = (key: string) => setView({ tab: sections.find(section => section === key) });
   const closeSearch = () => { setView({ tab }); toggle.current?.focus(); };
-  const sample = work.some(({ summary }) => summary.sample);
   const count = complete && pending.length > 0 && <span className={styles.count}>{pending.length}</span>;
   const focusSearch = useRef(false);
   useEffect(() => {
@@ -95,7 +98,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   }, [filtering]);
   const canOpenFlow = menu.some(item => item.id === "compose" && !item.disabled);
 
-  return <div className={styles.desk} data-my-work>
+  return <div className={styles.desk} data-my-work data-inbox={complete ? "ready" : response?.error ?? (loading ? "loading" : "project")}>
     <Tabs.Root className={styles.primary} value={tab} onValueChange={changeTab}>
       <div className={styles.bar}>
         {sections.length > 1 ? <Tabs.List variant="underline" className={styles.tabs} aria-label={t("myWork")}>
@@ -103,6 +106,8 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
             {names[key]}{key === "pending" && count}
           </Tabs.Trigger>)}
         </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>}
+        {request && <Button variant="ghost" iconOnly size="small" aria-label={t("refresh")} data-action="refresh-my-work"
+          onClick={refresh}><RefreshCw aria-hidden /></Button>}
         {(items.length > 1 || filtering) && <Button ref={toggle} variant="ghost" iconOnly size="small"
           aria-label={filtering ? collection("clearFilters") : t("workSearch")} aria-expanded={filtering}
           data-action="filter-work" onClick={() => {
@@ -125,13 +130,16 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
         </Button>}
       </div>}
       <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
+        {loading && <div role="status" className={styles.empty}>{t("loadingWork")}</div>}
+        {response?.error && <div role="alert" className={styles.empty}>{t("workUnavailable")}</div>}
         {matches.slice(offset, offset + pageSize).map(row => {
-          const { project, item } = row;
+          const { project } = row;
           const key = project.id + "/" + (row.kind === "change" ? row.item.runId : row.kind + "/" + row.item.version);
           const Icon = row.kind === "review" ? ClipboardCheck : row.kind === "change" ? GitPullRequest : Workflow;
           const stamp = row.kind === "review" ? row.item.expiresAt : row.kind === "change" ? row.item.updatedAt : undefined;
-          const caption = row.kind === "change" ? <><span className={styles.pipeline}>{row.item.pipelineId} · </span>{t("changeRef", { number: row.item.changeNumber })}</>
-            : t("reviewBatch", { version: row.item.version });
+          const title = row.kind === "change" ? t("changeRef", { number: row.item.changeNumber })
+            : row.item.title ?? t("reviewBatch", { version: row.item.version });
+          const caption = row.kind === "change" ? row.item.pipelineId : row.item.title ? t("reviewBatch", { version: row.item.version }) : "";
           const status = row.kind === "review" ? t("waitingReview") : row.kind === "change"
             ? t(row.item.checkState === "FAILED" ? "fixCheck" : "SUCCEEDED") : review(`state.${row.item.state}`);
           const tone = row.kind === "review" ? "warning" : row.kind === "change"
@@ -151,8 +159,8 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
               else openPage("compose", project.id);
             }}>
             <span className={styles.symbol}><Icon aria-hidden /></span>
-            <span className={styles.subject}><strong title={item.title}>{item.title}</strong>
-              <small title={row.kind === "change" ? row.item.pipelineId : undefined}><bdi>{project.name}</bdi> · {caption}</small></span>
+            <span className={styles.subject}><strong title={title}>{title}</strong>
+              <small title={row.kind === "change" ? row.item.pipelineId : undefined}><bdi>{project.name}</bdi>{caption && <> · {caption}</>}</small></span>
             {stamp && <time dateTime={stamp} title={stamp}>{row.kind === "review"
               ? t("workDeadline", { time: fmt.format(new Date(stamp)) }) : fmt.format(new Date(stamp))}</time>}
             {!uniform && <Badge status={tone}>{status}</Badge>}
@@ -167,8 +175,8 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
         {!matches.length && (complete || term) && <Typography.Text tone="muted" className={styles.empty}>
           {term ? collection("noMatchingItems") : t("emptyWork")}
         </Typography.Text>}
-        {(pages > 1 || sample) && <div className={styles.foot}>
-          {sample && <span>{t("sampleWork")}</span>}
+        {(pages > 1 || (tab === "changes" && !!changes.length)) && <div className={styles.foot}>
+          {tab === "changes" && <span>{t("replayLimit")}</span>}
           {pages > 1 && <TablePagination mode="cursor" labels={{ previous: collection("previous"), next: collection("next"),
             summary: t("workResults", { page, pages }) }}
             previous={page > 1 ? () => setView({ ...view, tab, anchor: undefined, page: page - 1 }) : undefined}

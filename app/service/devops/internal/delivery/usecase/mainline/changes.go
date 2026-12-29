@@ -20,10 +20,11 @@ const changePageSize = 20
 var cursorPattern = regexp.MustCompile("^(pipeline-run-[a-f0-9]{48})[.][a-f0-9]{64}$")
 
 type ChangeFilter struct {
-	Pipeline devops.ResourceID
-	Query    string
-	Status   devops.PipelineRunState
-	After    string
+	OwnReplays bool
+	Pipeline   devops.ResourceID
+	Query      string
+	Status     devops.PipelineRunState
+	After      string
 }
 
 func (q ChangeFilter) Valid() bool {

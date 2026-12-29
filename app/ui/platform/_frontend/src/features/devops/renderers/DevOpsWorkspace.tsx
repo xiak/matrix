@@ -320,19 +320,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     for (const kind of optional) if (pending.current.has(kind)) read(kind);
   }
   const personal = !!publishMenu && view === "overview" && !projectHome && !location;
-  const showingDesk = personal && !managing && !destination && !distribution && !planning &&
-    !releasePage && !repositoryProject && !marketProject && !usageProject && !policyProject;
-  const recheckDesk = useRef(false);
-  const renewDesk = useEffectEvent(() => {
-    if (verified && !direct && verified.projects.some(item => "myWork" in item)) refresh();
-  });
-  useLayoutEffect(() => {
-    if (location || releasePage || projectHome) recheckDesk.current = true;
-    if (showingDesk && recheckDesk.current) {
-      recheckDesk.current = false;
-      renewDesk();
-    }
-  }, [location, releasePage, projectHome, showingDesk]);
   const currentPage = managing ? "projects" : distribution?.project === project ? "software-releases"
     : usageProject === project ? "module-usage" : marketProject === project ? "task-market" : repositoryProject === project ? "project-repositories"
     : planning?.project === project ? "requirements" : location?.mode === "changes" ? "project-changes"
@@ -484,7 +471,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           <ProjectReview key={project} project={selected} routes={routes} credential={credential} salesClosed={salesClosed} expected={expectedReview}
             onExpired={expire} onBack={() => { focusAfterBack.current = "review"; setReleasePage(undefined); }}
             onCompose={pipelinesReady ? setReleasePage : undefined} /> :
-          <ReleaseComposer key={project} routes={routes} credential={credential} project={selected} tenant={tenant}
+          <ReleaseComposer key={project} subjectId={subjectId} routes={routes} credential={credential} project={selected} tenant={tenant}
             pipelines={verified.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
             reviewLink={releasePage === "compose" ? undefined : releasePage}
             onExpired={expire} onBack={() => setReleasePage(releasePage === "compose" ? undefined : "review")} />}
@@ -562,7 +549,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <ProjectDirectory directory={verified} project="" pipelinesReady={pipelinesReady}
           disabled={locked || (destination === "compose" || destination === "software-releases") && !canLoadPipelines}
           enter={id => openPage(destination, id)} />
-      </> : <MyWork projects={verified.projects} subjectId={subjectId} closed={salesClosed} reviewRef={reviewTrigger}
+      </> : <MyWork projects={verified.projects} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
+        tenant={tenant} credential={credential} routes={routes} onExpired={() => { invalidate("denied"); expire(credential); }}
+        refresh={() => refresh()}
         view={workView} setView={setWorkView}
         menu={menu.items} recent={recent} openDirectory={() => setManaging(true)} openProject={enter} openPage={openPage}
         openReview={(id, batch) => {

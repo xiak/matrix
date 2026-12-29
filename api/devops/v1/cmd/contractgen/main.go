@@ -250,6 +250,7 @@ func buildPaths() object {
 				},
 			},
 		},
+		"/v1/my-work": object{"get": personalWorkOperation()},
 		"/v1/projects": object{
 			"get": workspaceOperation("listDevOpsProjects", "List authorized projects"),
 			"post": createOperation(
@@ -361,6 +362,12 @@ func createOperation(operationID, summary, requestSchema, responseSchema string)
 		"requestBody": openapi31.JSONRequestBody(requestSchema),
 		"responses":   responses,
 	}
+}
+
+func personalWorkOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
+	responses["200"] = response("Up to eight visible projects with pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision.", "PersonalWorkPage", nil)
+	return object{"operationId": "listMyWork", "summary": "Read the current user's project work", "parameters": []any{object{"name": "after", "in": "query", "schema": object{"type": "string", "minLength": 1, "maxLength": 128}}}, "responses": responses}
 }
 
 func workspaceOperation(operationID, summary string) object {
@@ -1467,6 +1474,14 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "summary": false, "evidenceDigest": false}},
 		object{"properties": object{"status": object{"const": "READY"}}, "required": []string{"summary", "evidenceDigest"}},
 	}
+	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
+	label := object{"type": "string", "minLength": 1, "maxLength": 240}
+	closed("PendingReview", object{"version": positive, "digest": digest, "expiresAt": stamp, "title": label}, "title")
+	closed("ReleaseProgress", object{"version": positive, "state": enum("WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED", "CANCELLED", "REJECTED", "EXPIRED"), "title": label}, "title")
+	closed("ProjectWork", object{"projectId": id, "review": ref("PendingReview"), "release": ref("ReleaseProgress"), "replays": object{"type": "array", "maxItems": 20, "items": ref("PersonalReplay")}}, "review", "release")
+	s["ProjectWork"].(object)["not"] = object{"required": []string{"review", "release"}}
+	s["ProjectWork"].(object)["anyOf"] = []any{object{"required": []string{"review"}}, object{"required": []string{"release"}}, object{"properties": object{"replays": object{"minItems": 1}}}}
+	closed("PersonalWorkPage", object{"scope": ref("ResourceScope"), "subjectId": object{"type": "string", "minLength": 1}, "observedAt": stamp, "items": object{"type": "array", "maxItems": 8, "items": ref("ProjectWork")}, "nextAfter": id}, "nextAfter")
 	closed("GoModulePublication", object{"pipelineId": id, "runId": run, "artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "recordedAt": stamp,
 		"inventoryStatus": enum("MISSING", "VERIFIED"), "inventory": ref("GoInventory"), "target": ref("DeliveryTarget")}, "inventory", "target")
 	s["GoModulePublication"].(object)["if"] = object{"properties": object{"inventoryStatus": object{"const": "VERIFIED"}}}

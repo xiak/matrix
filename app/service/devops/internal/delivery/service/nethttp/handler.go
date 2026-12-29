@@ -83,6 +83,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	}
 	routes := http.NewServeMux()
 	routes.HandleFunc("/ready", value.ready)
+	routes.HandleFunc("/v1/my-work", value.personalWork)
 	routes.HandleFunc("/v1/projects", value.projects)
 	routes.HandleFunc("/v1/projects/{projectId}", value.project)
 	routes.HandleFunc("/v1/projects/{projectId}/pipelines/{pipelineId}/releases", value.softwareReleases)

@@ -706,6 +706,9 @@ async function jointRelease(action, phase) {
     assert.equal(pending.steps.filter((s) => s.state === "SUCCEEDED").length, 4);
     assert.equal(pending.steps.find((s) => s.nodeId === "stop").state, "SKIPPED");
     phase("reject-self-approval");
+    for (const decision of ["APPROVE", "REJECT"]) {
+      assert.ok(await page.locator('[data-release-state="WAITING_APPROVAL"] button[data-action="' + decision + '"]').isDisabled());
+    }
     const denied = await page.evaluate(async ({ path, expectedVersion, digest }) => {
       const transport = { "Matrix-Browser-Transport": "cookie" };
       const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
@@ -761,6 +764,17 @@ async function openDeliveryProduct(target) {
   await target.locator('main a[href="/console/?service=devops"]:visible').first().click();
   await target.waitForURL((url) => url.searchParams.get("service") === "devops");
   await target.locator("[data-my-work], [data-project-directory=ready]").first().waitFor();
+  if (process.env.MATRIX_CONSOLE_ACTION === "compose-approve") {
+    await target.locator('[data-inbox="ready"] [data-work-review="phase1-project"]').waitFor();
+  }
+  if (process.env.MATRIX_CONSOLE_ACTION === "compose-release") {
+    const desk = target.locator('[data-inbox="ready"]');
+    await desk.waitFor();
+    const releases = desk.locator('[data-work-tab="releases"]');
+    if (await releases.count()) await releases.click();
+    await desk.locator('[data-work-release="phase1-project"]').waitFor();
+    assert.equal(await desk.locator('[data-work-review="phase1-project"]').count(), 0);
+  }
   await target.locator('button[data-action="projects"]').click();
   if (!["enroll", "create"].includes(process.env.MATRIX_CONSOLE_ACTION)) await enterDeliveryProject(target);
 }

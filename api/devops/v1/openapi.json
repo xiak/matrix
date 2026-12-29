@@ -3452,6 +3452,101 @@
           }
         ]
       },
+      "PendingReview": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "expiresAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PersonalReplay": {
+        "additionalProperties": false,
+        "properties": {
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "checkState": {
+            "enum": [
+              "FAILED",
+              "SUCCEEDED"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "changeNumber",
+          "checkState",
+          "pipelineId",
+          "runId",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "PersonalWorkPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectWork"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "subjectId": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "observedAt",
+          "scope",
+          "subjectId"
+        ],
+        "type": "object"
+      },
       "Pipeline": {
         "additionalProperties": false,
         "properties": {
@@ -6139,6 +6234,57 @@
         ],
         "type": "object"
       },
+      "ProjectWork": {
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "review"
+            ]
+          },
+          {
+            "required": [
+              "release"
+            ]
+          },
+          {
+            "properties": {
+              "replays": {
+                "minItems": 1
+              }
+            }
+          }
+        ],
+        "not": {
+          "required": [
+            "review",
+            "release"
+          ]
+        },
+        "properties": {
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "release": {
+            "$ref": "#/components/schemas/ReleaseProgress"
+          },
+          "replays": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalReplay"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "review": {
+            "$ref": "#/components/schemas/PendingReview"
+          }
+        },
+        "required": [
+          "projectId",
+          "replays"
+        ],
+        "type": "object"
+      },
       "PublishSoftwareRelease": {
         "additionalProperties": false,
         "properties": {
@@ -6688,6 +6834,40 @@
           "opensAt",
           "release",
           "requirements"
+        ],
+        "type": "object"
+      },
+      "ReleaseProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "WAITING_APPROVAL",
+              "APPROVED",
+              "BLOCKED",
+              "RELEASING",
+              "FAILED",
+              "SUCCEEDED",
+              "CANCELLED",
+              "REJECTED",
+              "EXPIRED"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "version"
         ],
         "type": "object"
       },
@@ -10887,6 +11067,56 @@
         },
         "security": [],
         "summary": "Get DevOps readiness"
+      }
+    },
+    "/v1/my-work": {
+      "get": {
+        "operationId": "listMyWork",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkPage"
+                }
+              }
+            },
+            "description": "Up to eight visible projects with pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the current user's project work"
       }
     },
     "/v1/pipelines": {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1153,6 +1154,113 @@ func (d *checkDirectory) PublicationIndex(_ context.Context, anchor string, afte
 	}
 	return keys, nil
 }
+
+type personalDirectory struct {
+	workspaceRows
+	project devopsv1.ResourceID
+}
+
+func (p *personalDirectory) WithinMainline(_ context.Context, a port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	p.project = devopsv1.ResourceID(a.Resource.ID)
+	return fn(p, time.Now().UTC())
+}
+func (p *personalDirectory) WorkCandidates(_ context.Context, after devopsv1.ResourceID, n int) ([]mainline.WorkCandidate, error) {
+	var rows []mainline.WorkCandidate
+	for _, id := range []devopsv1.ResourceID{"a", "b", "c", "d", "e", "f", "g", "hidden", "i", "j"} {
+		if id > after && len(rows) < n {
+			rows = append(rows, mainline.WorkCandidate{Project: id, Replays: true})
+		}
+	}
+	return rows, nil
+}
+func (p *personalDirectory) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anchor devopsv1.ResourceID, after mainline.ProjectChange, n int) ([]mainline.ProjectChange, error) {
+	if p.project == "hidden" || !q.OwnReplays {
+		return nil, domain.ErrPublicationDenied
+	}
+	rows, err := p.workspaceRows.ChangeRows(ctx, q, anchor, after, n)
+	for i := range rows {
+		rows[i].ReplayOf = devopsv1.ResourceID("pipeline-run-" + strings.Repeat("9", 48))
+		rows[i].RunID = devopsv1.ResourceID("pipeline-run-" + fmt.Sprintf("%048x", int(p.project[0])*10+i))
+	}
+	return rows, err
+}
+
+type personalReader struct {
+	workspaceIAM
+	denyList bool
+	revoked  bool
+	first    string
+	runErr   error
+}
+
+func (a *personalReader) Authorize(ctx context.Context, r port.AuthorizationRequest) (port.Authorization, error) {
+	if a.denyList && r.List && r.Action == iamv1.ActionDevOpsPipelineRead {
+		return port.Authorization{}, port.ErrPermissionDenied
+	}
+	if r.Action == iamv1.ActionDevOpsRunRead {
+		if a.runErr != nil {
+			return port.Authorization{}, a.runErr
+		}
+		if a.revoked && a.first == r.Resource.ID {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		if a.first == "" {
+			a.first = r.Resource.ID
+		}
+	}
+	return a.workspaceIAM.Authorize(ctx, r)
+}
+func TestPersonalWorkIsScopedBeforePaginationAndRecheckedBeforeReturn(t *testing.T) {
+	a := &personalReader{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: &personalDirectory{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(q string, status int, count int, next devopsv1.ResourceID) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/v1/my-work"+q, nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var page mainline.PersonalWorkPage
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "hidden") ||
+			count == 0 && strings.Contains(w.Body.String(), "pipeline-run-") ||
+			status == 200 && (json.Unmarshal(w.Body.Bytes(), &page) != nil || page.SubjectID != "user-authorized" || page.Scope.TenantID != "tenant-authorized" || page.ObservedAt.IsZero() || page.Items == nil || len(page.Items) != count || page.NextAfter != next) {
+			t.Fatalf("personal work %s: %d %s", q, w.Code, w.Body)
+		}
+		for _, item := range page.Items {
+			if len(item.Replays) != 2 || item.Replays[0].Pipeline != "visible" || item.Review != nil || item.Release != nil {
+				t.Fatal("unexpected row", item)
+			}
+		}
+	}
+	for _, q := range []string{"?", "?after=", "?subjectId=another", "?tenantId=other", "?after=a&after=b", "?after=a&", "?after=../x"} {
+		get(q, 400, 0, "")
+	}
+	get("", 200, 8, "i")
+	get("?after=i", 200, 1, "")
+	get("?after=j", 200, 0, "")
+	a.denyList = true
+	get("", 200, 0, "")
+	a.denyList = false
+	a.mismatch = true
+	get("", 503, 0, "")
+	a.mismatch = false
+	a.runErr = port.ErrUnauthenticated
+	get("", 401, 0, "")
+	a.runErr = port.ErrAuthorizationUnavailable
+	get("", 503, 0, "")
+	a.runErr = port.ErrPermissionDenied
+	get("", 200, 0, "")
+	a.runErr = nil
+	a.revoked = true
+	a.first = ""
+	get("", 403, 0, "")
+}
+
 func TestGoModuleUsageOnlyDisclosesReadablePublications(t *testing.T) {
 	d := &checkDirectory{}
 	a := &checkReader{d: d}

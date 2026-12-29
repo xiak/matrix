@@ -3213,6 +3213,52 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		})
 	})
 
+	t.Run("personal work follows the requester of a terminal replay only", func(t *testing.T) {
+		runReplay.IdempotencyKey = "personal-work-replay"
+		follow, err := runController.Replay(ctx, runReplay)
+		if err != nil || follow.Replayed {
+			t.Fatal("new replay", err)
+		}
+		load := func(tenant devopsv1.TenantID, user string) mainline.PersonalWorkPage {
+			t.Helper()
+			permit := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				a := authForTenant(tenant, action, kind, id)
+				a.Subject.ID = user
+				return a, nil
+			}
+			list, _ := permit(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "collection")
+			list.List = true
+			got, e := ledger.PersonalWork(ctx, list, "", permit, func() (port.Authorization, error) {
+				a, _ := permit(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, "collection")
+				a.List = true
+				return a, nil
+			})
+			if e != nil || got.SubjectID != user || got.Scope.TenantID != tenant || got.Items == nil {
+				t.Fatal("work scope", e)
+			}
+			return got
+		}
+		if len(load("tenant-one", "user-one").Items) != 0 {
+			t.Fatal("queued, cancelled or ordinary runs in inbox")
+		}
+		command := claimExpectedSourceFetch(t, ctx, sourceFetcher, follow.Value.ID)
+		failed, err := sourceFetcher.Complete(ctx, sourceacquisition.Completion{
+			Command: command, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := load("tenant-one", "user-one").Items
+		if len(rows) != 1 || rows[0].Project != failed.ProjectID || len(rows[0].Replays) != 1 ||
+			rows[0].Replays[0].Run != failed.ID || rows[0].Replays[0].State != devopsv1.PipelineRunFailed ||
+			rows[0].Replays[0].Number != failed.Input.Change.Number || rows[0].Replays[0].Pipeline != failed.PipelineID {
+			t.Fatal("replay attribution", rows)
+		}
+		if len(load("tenant-one", "user-two").Items) != 0 || len(load("tenant-two", "user-one").Items) != 0 {
+			t.Fatal("shared across user or tenant")
+		}
+	})
+
 }
 
 type integrationProbe domain.MergeObservation

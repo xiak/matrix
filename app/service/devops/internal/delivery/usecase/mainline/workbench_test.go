@@ -627,6 +627,7 @@ func (r *releaseFence) Append(_ context.Context, d domain.Delivery, signed domai
 // Use the same signed run as the workbench. Isolate the authorization
 // boundary after the graph has already selected its approval path.
 type releaseChecks struct {
+	reader string
 	limits domain.PlanLimits
 	heads  []domain.Requirement
 	releaseFence
@@ -635,6 +636,12 @@ type releaseChecks struct {
 	decision string
 }
 
+func (r *releaseChecks) WorkCandidates(_ context.Context, after devops.ResourceID, _ int) ([]WorkCandidate, error) {
+	if r.gate.Project <= after {
+		return nil, nil
+	}
+	return []WorkCandidate{{Project: r.gate.Project, Waiting: true, Participant: r.reader == r.gate.Author || r.reader == r.gate.ActivatedBy || r.reader == r.gate.StartedBy}}, nil
+}
 func (r *releaseChecks) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
 	return fn(r, time.Now().UTC())
 }
@@ -1312,20 +1319,53 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 	}
 	approve.Digest = r.gate.Digest
 	allowed = iam.ActionDevOpsReleaseReview
+	work := func(expect string) {
+		t.Helper()
+		list := viewer
+		list.Resource.ID = "collection"
+		list.List = true
+		r.reader = viewer.Subject.ID
+		page, err := l.PersonalWork(t.Context(), list, "", permit, func() (port.Authorization, error) { return port.Authorization{}, port.ErrAuthorizationUnavailable })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expect == "NONE" {
+			if len(page.Items) != 0 {
+				t.Fatal("unavailable review disclosed", page.Items)
+			}
+			return
+		}
+		if len(page.Items) != 1 || page.Items[0].Project != s.ProjectID {
+			t.Fatal("personal project", page.Items)
+		}
+		item := page.Items[0]
+		if expect == "SELF" {
+			if item.Release == nil || item.Release.State != r.gate.State || item.Review != nil {
+				t.Fatal("participant cannot self-review", item)
+			}
+		} else if item.Release != nil || item.Review == nil || item.Review.Version != r.gate.Version || item.Review.Digest != r.gate.Digest ||
+			!item.Review.Expires.Equal(r.gate.Expires) || planned && item.Review.Title != r.gate.Plan.Release {
+			t.Fatal("wrong review", item)
+		}
+	}
 	for _, actor := range []string{"editor", "starter", "activator"} {
 		viewer = releaseViewer(s, actor)
 		review("SELF")
+		work("SELF")
 		apply(approve, domain.ErrPublicationDenied)
 	}
 	viewer = releaseViewer(s, "reviewer")
 	allowed = iam.ActionDevOpsPipelineActivate
 	review("DENIED")
+	work("NONE")
 	r.gate.Enforced = false
 	review("READY")
+	work("READY")
 	r.gate.Enforced = true
 	apply(approve, port.ErrPermissionDenied)
 	allowed = iam.ActionDevOpsReleaseReview
 	review("READY")
+	work("READY")
 	if planned {
 		for _, deniedRead = range []iam.Action{iam.ActionDevOpsRequirementRead, iam.ActionDevOpsRunRead} {
 			if result, e := l.ProjectReview(t.Context(), s.ProjectID, viewer, permit); !errors.Is(e, domain.ErrPublicationDenied) || result.Flow != nil {
@@ -1353,6 +1393,7 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 	expires := r.gate.Expires
 	r.gate.Expires = time.Now().Add(-time.Minute)
 	review("EXPIRED")
+	work("NONE")
 	r.gate.Expires = expires
 	changed := other
 	changed.SourceID = "replaced"

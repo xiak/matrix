@@ -21,11 +21,22 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 		OR strpos(r.id,$5)>0 OR strpos(r.document#>>'{input,change,headCommit}',$5)>0
 		OR strpos('mr #'||(r.document#>>'{input,change,number}'),$5)>0)`
 	args := []any{t.auth.TenantID, t.auth.Resource.ID, q.Pipeline, q.Status, strings.ToLower(q.Query), limit}
+	if q.OwnReplays {
+		if anchor != "" || t.auth.Subject.Kind != devops.SubjectUser {
+			return nil, domain.ErrPublicationDenied
+		}
+		sql += " AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER' AND r.document#>>'{replay,requestedBy,id}'=$7"
+		args = append(args, t.auth.Subject.ID)
+	}
 	if anchor != "" {
 		sql += " AND r.id=$7"
 		args = append(args, anchor)
 	} else if after.RunID != "" {
-		sql += " AND (r.created_at,r.id)<($7,$8)"
+		if q.OwnReplays {
+			sql += " AND (r.created_at,r.id)<($8,$9)"
+		} else {
+			sql += " AND (r.created_at,r.id)<($7,$8)"
+		}
 		args = append(args, after.StartedAt, after.RunID)
 	}
 	rows, err := t.tx.Query(ctx, sql+" ORDER BY r.created_at DESC,r.id DESC LIMIT $6", args...)
@@ -43,7 +54,8 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 		var r devops.PipelineRun
 		if decodeDocument("PipelineRun", raw, &r) != nil || devops.ValidatePipelineRun(r) != nil ||
 			r.Scope.TenantID != t.auth.TenantID || string(r.ProjectID) != t.auth.Resource.ID || r.ID != row.RunID ||
-			r.PipelineID != row.PipelineID || r.Status.State != row.CheckState || !r.CreatedAt.Equal(row.StartedAt) {
+			r.PipelineID != row.PipelineID || r.Status.State != row.CheckState || !r.CreatedAt.Equal(row.StartedAt) ||
+			q.OwnReplays && (r.Replay == nil || r.Replay.RequestedBy != t.auth.Subject) {
 			return nil, domain.ErrPublicationDenied
 		}
 		row.StartedAt, row.UpdatedAt = r.CreatedAt.UTC(), r.UpdatedAt.UTC()
@@ -172,4 +184,40 @@ func (t mainlineTx) HistoricalEnrollment(ctx context.Context, run devops.Pipelin
 		return domain.Enrollment{}, domain.ErrPublicationDenied
 	}
 	return e, nil
+}
+
+// Select only projects that can have personal activity. Neither a repository
+// display name nor a commit email identifies a MATRIX principal.
+func (t mainlineTx) WorkCandidates(ctx context.Context, after devops.ResourceID, limit int) ([]mainline.WorkCandidate, error) {
+	if !t.auth.List || t.auth.Subject.Kind != devops.SubjectUser {
+		return nil, domain.ErrPublicationDenied
+	}
+	rows, err := t.tx.Query(ctx, `
+ SELECT id,waiting,participant,replays
+ FROM (
+  SELECT p.id,COALESCE(f.document->>'state'='WAITING_APPROVAL',false) AS waiting,
+    COALESCE(f.document->>'startedBy'<>'' AND $3 IN (f.document->>'author', f.document->>'activatedBy',
+       f.document->>'startedBy',f.document->>'approvedBy'),false) AS participant,
+    EXISTS (SELECT 1 FROM delivery.pipeline_runs r WHERE r.tenant_id=p.tenant_id AND r.project_id=p.id
+       AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER'
+       AND r.document#>>'{replay,requestedBy,id}'=$3) AS replays
+  FROM delivery.projects p LEFT JOIN LATERAL (
+    SELECT document FROM delivery.release_flow_versions v
+    WHERE v.tenant_id=p.tenant_id AND v.project_id=p.id ORDER BY v.version DESC LIMIT 1
+  ) f ON true
+  WHERE p.tenant_id=$1 AND p.id>$2
+ ) q WHERE waiting OR participant OR replays ORDER BY id LIMIT $4`, t.auth.TenantID, after, t.auth.Subject.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []mainline.WorkCandidate
+	for rows.Next() {
+		var c mainline.WorkCandidate
+		if err := rows.Scan(&c.Project, &c.Waiting, &c.Participant, &c.Replays); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
