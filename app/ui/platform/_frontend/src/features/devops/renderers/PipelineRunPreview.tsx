@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, Clock3, Crosshair, GitBranch, GitCommitHorizontal,
   GitPullRequest, Layers, List, Maximize2, Network, Route, SquareTerminal, UserRound, Workflow } from "lucide-react";
 import { Badge, Button, ContentPage, Dialog, NativeSelect } from "@ui/xiak";
@@ -152,7 +152,8 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
   const frame = useRef<HTMLDivElement>(null);
   const maximize = useRef<HTMLButtonElement>(null);
   const sample = samples.find(r => r.id === number)!;
-  const columns = useMemo(() => jobsFor(number, pick.repo, pick.step), [number, pick]);
+  const checks = useMemo(() => jobsFor(number, pick.repo, 1), [number, pick.repo]);
+  const columns = pick.step === 1 ? checks : jobsFor(number, pick.repo, pick.step);
   const jobs = columns.flatMap(c => c.jobs);
   const failed = jobs.find(j => j.state === "failed");
   const path = route && failed ? trace(jobs, failed.id) : undefined;
@@ -163,10 +164,11 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
   const dense = width < 1000 && !large;
   const key = [number, pick.repo, pick.step, route, dense].join("-");
   const status = outcome(number, pick.repo, pick.step);
-  const showingList = (list ?? compact) || pick.step !== 1;
+  const diagram = !(list ?? compact);
+  const showingList = !diagram || pick.step !== 1;
   const title = (pick.step === 3 ? "全部仓库" : repos[pick.repo]!.name) + " · " + names[pick.step];
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = frame.current!;
     resize(container.clientWidth);
     const observer = new ResizeObserver(() => resize(container.clientWidth));
@@ -178,6 +180,10 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
     requestAnimationFrame(() => maximize.current?.focus({ preventScroll: true }));
   }
   function change(next: Pick) {
+    // A short stage must not clamp the scroll position and move the lane
+    // that was just clicked. Leave any spare space after the timeline.
+    const view = frame.current;
+    if (view) view.style.minHeight = next.step === 1 ? "" : `calc(100dvh - ${view.getBoundingClientRect().top}px)`;
     open(undefined);
     filter(false);
     collapse(false);
@@ -223,9 +229,13 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
         <span>{path ? "免运费边界失败，影响 " + jobs.filter(j => j.state === "blocked").length + " 个下游任务" : "满 50 元仍收取 6.50 元运费"}</span>
         <Button variant="ghost" size="small" data-action="open-logs" onClick={() => open(failed)}>查看日志<ChevronRight /></Button>
       </div>}
+      {!showingList && !failed && <div className={styles.problem}>
+        <GitPullRequest aria-hidden /><span>{repos[pick.repo]!.id} !{repos[pick.repo]!.number}</span>
+        <GitCommitHorizontal aria-hidden /><code>{commitFor(pick.repo, number)}</code>
+      </div>}
       {pick.step !== 1 && (status === "blocked" || status === "waiting") &&
         <div className={styles.problem}><Mark state={status} />{status === "blocked" ? "运费服务的 CI 检查失败，当前阶段未执行。" : "运费服务的 CI 检查尚未完成。"}</div>}
-      {showingList ? <div className={styles.cards} data-tasks={pick.step === 1 ? "grouped" : "steps"}>
+      {showingList && <div className={styles.cards} data-tasks={pick.step === 1 ? "grouped" : "steps"}>
         {visible.map(c => {
           const content = c.jobs.map(j => <JobButton key={j.id} job={j} onOpen={open} />);
           if (compact && pick.step === 1) return <details className={styles.group} key={key + c.name}
@@ -239,7 +249,10 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
             {content}
           </div>;
         })}
-      </div> : <PipelineJobGraph key={key} columns={visible} dense={dense} open={open} />}
+      </div>}
+      {/* The three CI runs share a topology. Only a filter or density change needs a new layout. */}
+      {diagram && <PipelineJobGraph key={[route, dense].join("-")} columns={showingList ? checks : visible}
+        hidden={showingList} dense={dense} open={open} />}
     </>}
   </section>;
 
