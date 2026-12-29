@@ -15,7 +15,7 @@ export function Mark({ state }: { state: Outcome }) {
   return <Icon data-mark={state} aria-label={statusName[state]} />;
 }
 
-type GraphProps = { columns: Column[]; dense: boolean; open(job: Job): void };
+type GraphProps = { columns: Column[]; dense: boolean; hidden: boolean; open(job: Job): void };
 type View = GraphProps & { byId: Map<string, Job> };
 const Graph = createContext<View | null>(null);
 
@@ -57,11 +57,11 @@ function jobLayout(columns: Column[], dense: boolean): WorkflowJSON {
 function JobArrow({ id, pos, hide }: { id: string; pos: { x: number; y: number }; hide?: boolean }) {
   if (hide) return null;
   return <path transform={`translate(${pos.x} ${pos.y})`} fill={`url(#${id})`}
-    d="M-2 -.7 H0 V-3 L5.5 0 0 3 V.7 H-2 Z" />;
+    d="M-4 -.7 H-2.5 V-3 L3 0 -2.5 3 V.7 H-4 Z" />;
 }
 
 function GraphNode({ node }: WorkflowNodeProps) {
-  const { columns, byId, open } = useContext(Graph)!;
+  const { columns, byId, open, hidden } = useContext(Graph)!;
   const job = byId.get(node.id);
   if (!job) {
     const column = columns[Number(node.id.slice(7))];
@@ -70,13 +70,13 @@ function GraphNode({ node }: WorkflowNodeProps) {
     </WorkflowNodeRenderer>;
   }
   return <WorkflowNodeRenderer node={node} className={styles.jobFrame} portClassName={styles.pin}>
-    <JobButton job={job} onOpen={open} />
+    {!hidden && <JobButton job={job} onOpen={open} />}
   </WorkflowNodeRenderer>;
 }
 
-function JobCanvas() {
+function JobCanvas({ fitted }: { fitted: boolean }) {
   const ctx = useClientContext();
-  const { byId } = useContext(Graph)!;
+  const { byId, hidden } = useContext(Graph)!;
   const { zoom, zoomin, zoomout } = usePlaygroundTools({ minZoom: .45, maxZoom: 1.6 });
   const [active, focus] = useState("");
   useLayoutEffect(() => {
@@ -96,6 +96,7 @@ function JobCanvas() {
         const incoming = path?.has(to) ? target.after.find(id => path.has(id)) : undefined;
         line.updateUIState({
           hideArrow: (incoming ?? target.after[0]) !== from,
+          className: target.state === "blocked" ? styles.inactive : undefined,
           lockedColor: path?.has(from) && path.has(to) ? "var(--xiak-color-accent-text)" :
             target.state === "blocked" ? "var(--xiak-color-border-control)" : ""
         });
@@ -108,7 +109,7 @@ function JobCanvas() {
   function point(target: EventTarget | null) {
     focus(target instanceof Element ? target.closest<HTMLElement>("[data-job]")?.dataset.job ?? "" : "");
   }
-  return <div className={styles.graph} role="region" aria-label="任务依赖图" data-job-diagram=""
+  return <div className={styles.graph} role="region" aria-label="任务依赖图" aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
     onPointerOver={e => point(e.target)} onPointerLeave={() => focus("")}
     onFocus={e => point(e.target)} onBlur={e => point(e.relatedTarget)}>
     <div className={styles.world}><EditorRenderer /></div>
@@ -125,6 +126,7 @@ function JobCanvas() {
 
 function RunCanvas(props: GraphProps) {
   const [initialData] = useState(() => jobLayout(props.columns, props.dense));
+  const [fitted, setFitted] = useState(false);
   const byId = new Map(props.columns.flatMap(c => c.jobs).map(job => [job.id, job]));
   return <Graph.Provider value={{ ...props, byId }}>
     <FreeLayoutEditorProvider initialData={initialData} readonly playground={{ autoFocus: false }}
@@ -132,9 +134,11 @@ function RunCanvas(props: GraphProps) {
       nodeRegistries={registry}
       materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
       onInit={ctx => ctx.document.linesManager.setDefaultUIState({ shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 })}
-      setLineClassName={(_, line) => line.info.to && byId.get(line.info.to)?.state === "blocked" ? styles.inactive : undefined}
-      onAllLayersRendered={ctx => void ctx.tools.fitView(false)}>
-      <JobCanvas />
+      onAllLayersRendered={async ctx => {
+        await ctx.tools.fitView(false);
+        setFitted(true);
+      }}>
+      <JobCanvas fitted={fitted} />
     </FreeLayoutEditorProvider>
   </Graph.Provider>;
 }
@@ -155,5 +159,5 @@ export function PipelineJobGraph(props: GraphProps) {
     };
   }, []);
   useLayoutEffect(() => { renderer.current?.render(<RunCanvas {...props} />); });
-  return <div className={styles.diagram} data-dense={props.dense} ref={viewport} />;
+  return <div className={styles.diagram} data-dense={props.dense} inert={props.hidden} ref={viewport} />;
 }

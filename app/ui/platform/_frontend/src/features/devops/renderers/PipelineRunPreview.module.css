@@ -198,6 +198,8 @@
 .problem:not(:has([data-mark=failed])) { color: var(--mute); background: var(--hint); }
 
 .detail { min-width: 0; background: var(--xiak-color-bg-content); }
+.diagram, .graph { height: clamp(360px, 42vh, 400px); }
+.diagram[inert] { height: 0; overflow: hidden; visibility: hidden; }
 .detail[data-expanded=true] { height: calc(100dvh - 180px); min-height: 430px; display: flex; flex-direction: column; overflow: auto; }
 .detail[data-expanded=true] .diagram { flex: 1; min-height: 320px; }
 .detail[data-expanded=true] .diagram > div, .detail[data-expanded=true] .graph { height: 100%; }
@@ -211,12 +213,16 @@
   overflow: hidden;
   border-radius: 0 0 6px 6px;
   min-width: 0;
-  height: clamp(360px, 42vh, 400px);
   background-color: color-mix(in srgb, var(--mute) 5%, var(--paper));
   background-image: radial-gradient(color-mix(in srgb, var(--mute) 16%, transparent) .8px, transparent 1px);
   background-size: 18px 18px;
 }
 .world { position: absolute; inset: 0; isolation: isolate; }
+.graph[aria-busy=true] > * { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .graph[aria-busy=false] .world { animation: showGraph var(--xiak-motion-fast) ease-out; }
+}
+@keyframes showGraph { from { opacity: 0; } to { opacity: 1; } }
 .diagram[data-dense=true] .jobFrame, .diagram[data-dense=true] .columnLabel { width: 121px; }
 .diagram[data-dense=true] .jobFrame .job { padding-inline: 9px; gap: 5px; font-size: 13px; }
 .diagram[data-dense=true] .jobFrame small { display: none; }
@@ -326,7 +332,7 @@
   .caption { gap: 6px; }
   .bar { padding-inline: 10px; column-gap: 2px; }
   .counts { margin: 0 4px; padding-inline-start: 0; border: none; }
-  .problem { padding: 6px 12px; }
+  .problem { padding: 6px 12px; min-height: 40px; }
   .cards { gap: 16px; }
 }
 @container run (width < 730px) {
