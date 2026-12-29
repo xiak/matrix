@@ -164,7 +164,7 @@ func (t mainlineTx) CheckHistory(ctx context.Context, ids []devops.ResourceID) (
 func (t mainlineTx) CheckEvidence(ctx context.Context, ids []devops.ResourceID) ([]mainline.CheckRecord, error) {
 	rows, err := t.tx.Query(ctx, `SELECT e.run_document,e.task_windows
 		FROM delivery.pipeline_runs r
-		CROSS JOIN LATERAL delivery.read_check_windows(r.project_id,r.pipeline_id,r.id) e
+		CROSS JOIN LATERAL delivery.read_check_windows(r.project_id,r.pipeline_id,r.id,false) e
 		WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.id=ANY($3::text[])
 		ORDER BY r.created_at DESC,r.id DESC`, t.auth.TenantID, t.auth.Resource.ID, ids)
 	if err != nil {

@@ -1597,6 +1597,17 @@ func deliverySchemas(s object) {
 	nodeTiming["dependentRequired"] = object{"settledAt": []string{"elapsedUs"}, "elapsedUs": []string{"settledAt"}}
 	nodeTiming["description"] = "Database time at first reservation and at first accepted terminal observation, in UTC. Includes waits. A pending reservation has no measured duration."
 	nodeTimings := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": object{"GO_TEST": ref("CheckNodeTiming"), "GO_VET": ref("CheckNodeTiming")}}
+	closed("CheckNodeReceipt", object{
+		"task": ref("TaskVersion"), "planDigest": digest, "toolchainImageDigest": digest,
+		"sourceArchiveDigest": digest, "contentDigest": digest,
+	})
+	receiptKinds := object{}
+	for _, task := range devopsv1.SourceTaskVersions() {
+		receiptKinds[task.ID] = object{"allOf": []any{ref("CheckNodeReceipt"),
+			object{"properties": object{"task": object{"properties": object{"id": object{"const": task.ID}}}}}}}
+	}
+	nodeReceipts := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": receiptKinds,
+		"description": "Accepted node receipts for this attempt, by task. Only passed or failed verification nodes with independent receipts. No runner, lease or signature material."}
 	closed("CheckExecution", object{"revision": positive, "revisionDigest": digest, "checkout": ref("CheckoutStep"), "graph": ref("VerificationGraph")})
 	s["CheckExecution"].(object)["description"] = "Exact admitted verification graph. Requires an immutable revision with explicit dependencies. A fixed job has no execution graph."
 	nodeState := enum("RESERVED", "PASSED", "FAILED", "CANCELLED")
@@ -1607,8 +1618,8 @@ func deliverySchemas(s object) {
 		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
 		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b, "verification": ref("CheckVerification"),
 		"checkout": ref("CheckoutStep"), "snapshot": ref("CheckSourceSnapshot"), "nodeTimings": nodeTimings,
-		"nodeStates": nodeStates, "reportConfirmed": object{"const": true},
-	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot", "nodeTimings", "nodeStates", "reportConfirmed")
+		"nodeStates": nodeStates, "nodeReceipts": nodeReceipts, "reportConfirmed": object{"const": true},
+	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot", "nodeTimings", "nodeStates", "nodeReceipts", "reportConfirmed")
 	taskTiming := s["CheckTaskTiming"].(object)
 	taskTiming["dependentRequired"] = timestamps
 	taskTiming["if"] = object{"required": []string{"verification"}}
@@ -1627,6 +1638,13 @@ func deliverySchemas(s object) {
 			"else": object{"properties": object{"snapshot": object{"not": object{"required": []string{"mergeBase"}}}}},
 		},
 	}}
+	for _, task := range devopsv1.SourceTaskVersions() {
+		present := object{"required": []string{"nodeReceipts"}, "properties": object{"nodeReceipts": object{"required": []string{task.ID}}}}
+		terminal := object{"required": []string{task.ID}, "properties": object{task.ID: enum("PASSED", "FAILED")}}
+		taskTiming["allOf"] = append(taskTiming["allOf"].([]any), object{
+			"if": present, "then": object{"required": []string{"nodeStates"}, "properties": object{"nodeStates": terminal}},
+		})
+	}
 	taskTiming["description"] = "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay."
 	closed("ChangeTiming", object{
 		"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
@@ -1637,6 +1655,8 @@ func deliverySchemas(s object) {
 	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs", "execution")
 	timing := s["ChangeTiming"].(object)
 	timing["dependentRequired"] = timestamps
+	timing["if"] = object{"properties": object{"tasks": object{"contains": object{"required": []string{"nodeReceipts"}}}}}
+	timing["then"] = object{"required": []string{"execution"}}
 	timing["description"] = "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration."
 	timing["oneOf"] = []any{
 		object{"properties": object{"coverage": object{"const": "OPEN"}, "completedAt": false, "taskUs": false, "gapUs": false}},

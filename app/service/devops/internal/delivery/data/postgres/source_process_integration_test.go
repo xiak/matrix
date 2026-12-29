@@ -1847,7 +1847,8 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			if err := json.Unmarshal(body, &timing); err != nil || timing.RunID != id || timing.Coverage != "PARTIAL" ||
 				timing.TaskUs != nil || timing.GapUs != nil || timing.ElapsedUs == nil || timing.FirstClaimUs == nil ||
 				len(timing.Tasks) != 3 || !timing.Tasks[1].Reclaimed || timing.Tasks[1].Verification == nil ||
-				bytes.Contains(body, []byte("receiptDigest")) || bytes.Contains(body, []byte("runnerProof")) {
+				bytes.Contains(body, []byte("receiptDigest")) || bytes.Contains(body, []byte("runnerProof")) ||
+				bytes.Contains(body, []byte("fencingToken")) || bytes.Contains(body, []byte("executorId")) || bytes.Contains(body, []byte("commandId")) {
 				t.Fatal("incorrect or unscoped graph timing", err, timing.Coverage, len(timing.Tasks))
 			}
 			v := timing.Tasks[1].Verification
@@ -1860,6 +1861,11 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			if timing.Execution == nil || timing.Execution.RevisionDigest == "" ||
 				!timing.Tasks[2].ReportConfirmed || timing.Tasks[1].NodeStates["GO_TEST"] != "FAILED" || timing.Tasks[1].NodeStates["GO_VET"] != "PASSED" {
 				t.Fatal("lost admitted graph evidence")
+			}
+			receipts := timing.Tasks[1].NodeReceipts
+			if len(receipts) != 2 || receipts["GO_TEST"].Task.ID != "GO_TEST" || receipts["GO_VET"].Task.ID != "GO_VET" ||
+				receipts["GO_TEST"].PlanDigest != receipts["GO_VET"].PlanDigest || receipts["GO_TEST"].ContentDigest == receipts["GO_VET"].ContentDigest {
+				t.Fatal("lost exact node receipts after takeover")
 			}
 			if len(nodes) != 2 {
 				t.Fatal("missing independent node clocks after takeover")

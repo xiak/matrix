@@ -231,7 +231,7 @@ func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.Resourc
 	// Follow the admission reference in the same snapshot as the attempts.
 	// A newer active revision may already have different edges.
 	err := t.tx.QueryRow(ctx, `SELECT w.run_document, v.document, w.task_windows
-		FROM delivery.read_check_windows($1,$2,$3) w
+		FROM delivery.read_check_windows($1,$2,$3,true) w
 		JOIN delivery.pipeline_revisions v ON v.tenant_id = $4 AND v.project_id = $1 AND v.pipeline_id = $2
 		 AND v.id = w.run_document#>>'{input,pipelineRevisionId}'
 		 AND v.content_digest = w.run_document#>>'{input,pipelineRevisionDigest}'`,

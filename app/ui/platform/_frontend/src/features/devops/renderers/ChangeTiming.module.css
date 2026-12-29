@@ -33,7 +33,7 @@
 .panel li > details > summary { cursor: pointer; padding-block: .625rem; }
 .panel li > details > summary::marker { color: var(--xiak-color-accent-text); }
 .panel li > details > summary .line { display: inline-flex; width: calc(100% - 1.375rem); vertical-align: middle; }
-.panel li > details > summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
+.panel li > details > summary:focus-visible, .receipt > details > summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .panel details .range, .panel details p { padding-block: .25rem .5rem; }
 .steps { display: grid; gap: var(--xiak-space-8); padding-block: .25rem .75rem; }
 .steps dt { color: inherit; }
@@ -41,7 +41,19 @@
 .range time, .interval > span { text-wrap: balance; }
 .interval > span { display: block; }
 .interval strong { color: var(--xiak-color-text-strong); white-space: nowrap; }
-.logs { flex-basis: 100%; min-width: 0; }
+.logs, .receipt { flex-basis: 100%; min-width: 0; }
+.receipt > details > summary {
+  width: fit-content;
+  cursor: pointer;
+  padding-block: var(--xiak-spacing-narrow);
+  color: var(--xiak-color-accent-text);
+  font-size: var(--xiak-font-size-small);
+}
+.receipt .steps { font-size: var(--xiak-font-size-small); }
+.receipt .line { align-items: baseline; row-gap: 0; }
+.receipt .steps dt { flex: 0 1 10.5rem; color: var(--xiak-color-text-muted); }
+.receipt .steps dd { flex: 1 1 8.5rem; }
+.receipt summary code { user-select: none; }
 .output { display: grid; justify-items: start; grid-template-columns: minmax(0, 1fr); gap: var(--xiak-space-8); }
 .output pre {
   box-sizing: border-box;
@@ -122,4 +134,5 @@ button.job:focus-visible, .line[data-node-record]:focus {
 }
 @media (pointer: coarse) {
   .panel li > details > summary { min-height: 2.75rem; }
+  .receipt > details > summary { min-height: var(--xiak-touch-target); align-content: center; }
 }

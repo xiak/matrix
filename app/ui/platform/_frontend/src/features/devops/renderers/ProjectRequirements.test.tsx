@@ -887,7 +887,10 @@ it("uses only the child run for its graph and exact log attempt, and distinguish
   const result = { ...originalTiming, runId: childRun.runId, checkState: "FAILED", coverage: "PARTIAL",
     execution: { revision: 3, revisionDigest: childRun.revisionDigest, checkout: { id: "CHECKOUT", version: 1, mode: "HEAD" },
       graph: { nodes: ["GO_TEST", "GO_VET"].map(id => ({ task: { id, version: 1 }, needs: [] })) } },
-    tasks: [{ ...task, stage: "VERIFY", nodeStates: { GO_TEST: "FAILED", GO_VET: "PASSED" } }, { ...task, stage: "REPORT" }] };
+    tasks: [{ ...task, stage: "VERIFY", nodeStates: { GO_TEST: "FAILED", GO_VET: "PASSED" },
+      nodeReceipts: { GO_TEST: { task: { id: "GO_TEST", version: 1 }, planDigest: "sha256:" + "2".repeat(64),
+        toolchainImageDigest: "sha256:" + "3".repeat(64), sourceArchiveDigest: "sha256:" + "4".repeat(64),
+        contentDigest: "sha256:" + "5".repeat(64) } } }, { ...task, stage: "REPORT" }] };
   const f = workflowService(doneVerification, result);
   f.mockImplementationOnce(() => new Promise(() => {}));
   await showVerification();
@@ -900,12 +903,15 @@ it("uses only the child run for its graph and exact log attempt, and distinguish
   expect(verification().textContent).toContain("返回流程");
   expect(verification().textContent).not.toMatch(/仓库已确认|回写结果/);
   expect(node("GO_TEST").dataset.nodeState).toBe("FAILED");
+  expect(verification().querySelector("[data-node-record=GO_TEST] [data-node-receipt=GO_TEST]")).toBeTruthy();
+  expect(verification().querySelector("[data-node-receipt=GO_VET]")).toBeNull();
   fireEvent.click(node("GO_TEST"));
   await waitFor(() => expect(f).toHaveBeenCalledTimes(8));
   expect(f.mock.calls[7]![0]).toBe(installedRoutes.devops + "runs/" + childRun.runId +
     "/log-stream?afterSequence=0&lang=zh-CN&node=GO_TEST&attempt=1");
   click("verification-timing");
   expect(f.mock.calls[7]![1].signal.aborted).toBe(true);
+  expect(document.querySelector("[data-node-receipt]")).toBeNull();
   expect(point("run-1").dataset.state).toBe("SUCCEEDED");
 });
 
