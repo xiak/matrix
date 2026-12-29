@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { AlignLeft, ArrowDown, Check, ChevronDown, Copy, FlaskConical, GitCommitHorizontal, Pause, Play, ScanSearch, SquareTerminal, Terminal, X } from "lucide-react";
+import { ArrowDown, Check, ChevronDown, Copy, GitCommitHorizontal, Maximize2, Minimize2, Pause, Play, SquareTerminal, Terminal, X } from "lucide-react";
 import { Alert, Brand, Button, Dialog, Spinner } from "@ui/xiak";
 import { MarkdownSummary } from "@ui/xiak/markdown/MarkdownSummary";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -184,7 +184,7 @@ function PreviewText({ preview }: { preview: Preview }) {
     const anchor = last.current;
     last.current = el.lastElementChild;
     if (!anchor || anchor === last.current || !el.contains(anchor) || !el.animate ||
-        !el.closest('[data-view="activity"][data-pinned="true"]') || scrollBehavior() === "instant") return;
+        !el.closest('[data-pinned="true"] [data-view="activity"]') || scrollBehavior() === "instant") return;
     // The latest verified window already contains the overlap. Start at the
     // old bottom and move to the new one, counting wrapped lines by height.
     const travel = Math.min(el.offsetHeight - el.parentElement!.clientHeight,
@@ -226,7 +226,7 @@ function CopyOutput({ name, read }: { name: string; read(): string }) {
   }, [result]);
   const label = t("copyOutput", { name });
   return <>
-    <Button iconOnly size="small" variant="ghost" className={styles.copy} aria-label={label} title={result ? t(result) : label}
+    <Button iconOnly size="small" variant="ghost" aria-label={label} title={result ? t(result) : label}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(read());
@@ -247,26 +247,34 @@ function TaskOutput({ batch, preview, single }: {
   const t = useTranslations("PipelineConsole.stream");
   const name = useTranslations("TaskMarket.names");
   const [expanded, setExpanded] = useState(true);
+  const [raw, setRaw] = useState(false);
   const id = useId();
   const kind = preview ? preview.node.task : batch.task;
-  const Icon = single ? Terminal : kind === "GO_TEST" ? FlaskConical : ScanSearch;
+  const viewLabel = t(raw ? "compactOutput" : "expandOutput", { name: name(kind) });
   const title = single ? t("nodeOutput") : name(kind);
-  return <section className={styles.entry} data-log-preview={preview?.node.task} data-attempt={preview?.node.attempt}>
+  return <section className={styles.command} data-view={raw ? "raw" : "activity"}
+    data-log-preview={preview?.node.task} data-attempt={preview?.node.attempt}>
     <div className={styles.entryHeader}>
       <button type="button" className={styles.disclosure} aria-expanded={expanded} aria-controls={id}
         onClick={() => setExpanded(!expanded)}>
-        <span className={styles.icon}><Icon aria-hidden /></span>
+        <span className={styles.icon}><Terminal aria-hidden /></span>
         <span className={styles.title}>{title}</span>
         <ChevronDown aria-hidden />
       </button>
-      {preview ? <>
-        <span className={styles.preview} title={t("preview")}>{t("live")}</span>
-        {!single && <span className={styles.attempt}>{t("attempt", { attempt: preview.node.attempt })}</span>}
-        <time dateTime={preview.observedAt}>{preview.observedAt.slice(11, 19)} UTC</time>
-      </> : <span>{t("archive")}</span>}
+      {preview && !single && <span className={styles.attempt}>{t("attempt", { attempt: preview.node.attempt })}</span>}
+      <span className={styles.status}>
+        {preview ? <span className={styles.preview} title={t("preview")}><span>{t("live")}</span></span> : t("archive")}
+      </span>
+      <Button iconOnly size="small" variant="ghost" data-action="raw-log" aria-label={viewLabel} title={viewLabel}
+        aria-controls={id} onClick={() => { setExpanded(true); setRaw(!raw); }}>
+        {raw ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+      </Button>
       <CopyOutput name={name(kind)} read={() => preview ? preview.content : batch.chunks.map(chunk => chunk.content).join("")} />
     </div>
     <div id={id} hidden={!expanded} className={styles.code}>
+      {preview && raw && <div className={styles.sequence}>
+        {kind} · {t("attempt", { attempt: preview.node.attempt })} · <time dateTime={preview.observedAt}>{preview.observedAt.slice(11, 19)} UTC</time>
+      </div>}
       {preview ? <PreviewText preview={preview} /> :
         batch.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={kind}
           data-log-node-sequence={chunk.nodeSequence}>
@@ -296,28 +304,18 @@ function Insight({ insight }: { insight: LogPair["insight"] }) {
   </section>;
 }
 
-function ViewSwitch({ raw, toggle, compact }: { raw: boolean; toggle(): void; compact?: boolean }) {
-  const t = useTranslations("PipelineConsole.stream");
-  const label = raw ? t("activity") : t("output");
-  return <Button data-action="raw-log" size="small" variant="ghost" iconOnly={compact} className={styles.mode}
-    aria-label={label} title={label} onClick={toggle}>
-    {raw ? <AlignLeft aria-hidden /> : <Terminal aria-hidden />}{!compact && <span>{label}</span>}
-  </Button>;
-}
-
 function scrollBehavior(): ScrollBehavior {
   return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
 }
 
-function LogFeed({ output, previews, status, raw, flow }: Pick<ReturnType<typeof useLogStream>, "output" | "previews" | "status"> &
-  { raw: boolean; flow?: ChangeFlow }) {
-  const single = !flow;
+function LogFeed({ output, previews, status, single = false }: Pick<ReturnType<typeof useLogStream>, "output" | "previews" | "status"> &
+  { single?: boolean }) {
   const t = useTranslations("PipelineConsole.stream");
   const pane = useRef<HTMLDivElement>(null);
   const [pinned, pin] = useState(true);
   const lastScroll = useRef(0);
   const groups = byTask(output.chunks);
-  const insight = !single && !raw && output.insight;
+  const insight = !single && output.insight;
   const blank = !groups.length && !previews.length && !output.missing;
   const showStatus = blank && (!insight || status === "complete");
   useLayoutEffect(() => {
@@ -334,20 +332,14 @@ function LogFeed({ output, previews, status, raw, flow }: Pick<ReturnType<typeof
     observer.observe(region.firstElementChild!);
     return () => observer.disconnect();
   }, [pinned]);
-  return <div className={styles.feed} data-pinned={pinned} data-view={raw ? "raw" : "activity"}>
-    <div ref={pane} className={styles.scroll} role="region" aria-label={t(raw ? "output" : "activity")} tabIndex={0}
+  return <div className={styles.feed} data-pinned={pinned}>
+    <div ref={pane} className={styles.scroll} role="region" aria-label={t("output")} tabIndex={0}
       onScroll={({ currentTarget: el }) => {
         if (el.scrollHeight - el.clientHeight - el.scrollTop < 12) pin(true);
         else if (el.scrollTop < lastScroll.current) pin(false);
         lastScroll.current = el.scrollTop;
       }}>
       <div className={styles.entries}>
-        {flow && !raw && <div className={styles.request}>
-          <span>MR #{flow.changeNumber}</span>
-          <span className={styles.commit} title={flow.headCommit}>
-            <GitCommitHorizontal aria-hidden /><code>{flow.headCommit.slice(0, 12)}</code>
-          </span>
-        </div>}
         {output.missing && <p className={styles.notice}>{t("missing")}</p>}
         {output.trimmed && <p className={styles.notice}>{t("window")}</p>}
         {insight && <Insight insight={insight} />}
@@ -399,7 +391,6 @@ function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
   const name = useTranslations("TaskMarket.names");
   const stream = useLogStream(reader, runId, onExpired, node);
   const panel = useRef<HTMLDivElement>(null);
-  const [raw, setRaw] = useState(false);
   const ready = !!stream.output.insight || stream.status === "denied" || stream.status === "interrupted";
   useLayoutEffect(() => {
     if (ready) panel.current?.scrollIntoView?.({ block: "nearest", behavior: scrollBehavior() });
@@ -408,15 +399,12 @@ function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
     <div className={styles.row}>
       <h3 className={styles.nodeName}><SquareTerminal aria-hidden />{name(node.task)} · {t("attempt", { attempt: node.attempt })}</h3>
       <div className={styles.controls}>
-        {stream.status !== "denied" && <>
-          <StreamControl {...stream} />
-          <ViewSwitch compact raw={raw} toggle={() => setRaw(!raw)} />
-        </>}
+        {stream.status !== "denied" && <StreamControl {...stream} />}
         <Button iconOnly size="small" variant="ghost" data-action="close-log" aria-label={t("closeNode")} title={t("closeNode")}
           onClick={close}><X aria-hidden /></Button>
       </div>
     </div>
-    {stream.status === "denied" ? <Alert status="warning">{t("denied")}</Alert> : <LogFeed {...stream} raw={raw} />}
+    {stream.status === "denied" ? <Alert status="warning">{t("denied")}</Alert> : <LogFeed {...stream} single />}
   </div>;
 }
 
@@ -426,13 +414,14 @@ export default function RunLogDialog({ flow, reader, close, onExpired }: {
   const t = useTranslations("PipelineConsole");
   const stream = useLogStream(reader, flow.runId, onExpired);
   const active = stream.status !== "denied";
-  const [raw, setRaw] = useState(false);
   return <div className={styles.dialog}>
     <Dialog open size="wide" title={t("logs") + " · #" + flow.changeNumber} closeLabel={t("stream.close")} onClose={close}
-      headerActions={active && <ViewSwitch raw={raw} toggle={() => setRaw(!raw)} />}
+      headerActions={active && <span className={styles.commit} title={flow.headCommit}>
+        <GitCommitHorizontal aria-hidden /><code>{flow.headCommit.slice(0, 12)}</code>
+      </span>}
       footer={active && <div className={styles.footer}><StreamControl {...stream} scope /></div>}>
       <div className={styles.panel} data-log-stream={stream.status}>
-        {active ? <LogFeed {...stream} raw={raw} flow={flow} /> : <Alert status="warning">{t("stream.denied")}</Alert>}
+        {active ? <LogFeed {...stream} /> : <Alert status="warning">{t("stream.denied")}</Alert>}
       </div>
     </Dialog>
   </div>;

@@ -183,7 +183,7 @@ it("follows MR output on demand, pairs split UTF-8 frames, and renders only trus
   expect(note.querySelector("a,img,script,iframe,button")).toBeNull();
   expect(note.textContent).not.toContain("unsafe");
   fireEvent.click(logAction("raw"));
-  expect(document.querySelector("[data-log-insight]")).toBeNull();
+  expect(document.querySelector("[data-log-insight]")).toBe(note);
   expect(raw.querySelector("pre")?.textContent).toBe("[stdout] **纯文本** <b>trace 1</b>\n");
   fireEvent.click(logAction("raw"));
   expect(screen.getByText("核验 1")).toBeTruthy();
@@ -293,6 +293,12 @@ it("replaces live samples without advancing evidence and clears them on pause, s
   expect(document.querySelector("[data-log-preview]")).toBeNull();
   await act(async () => push(note));
   expect(document.querySelectorAll("[data-log-preview]")).toHaveLength(2);
+  const testPanel = document.querySelector("[data-log-preview=GO_TEST]")!;
+  const vetPanel = document.querySelector("[data-log-preview=GO_VET]")!;
+  fireEvent.click(testPanel.querySelector("[data-action=raw-log]")!);
+  expect(testPanel.querySelector("time")).toBeTruthy();
+  expect(vetPanel.querySelector("time")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
   expect(document.querySelector("[data-log-preview] b")).toBeNull();
   expect(document.querySelector("[data-through-sequence='0']")?.textContent).not.toContain("**live**");
   expect(document.querySelector("[data-log-sequence]")).toBeNull();
