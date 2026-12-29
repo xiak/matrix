@@ -17,6 +17,7 @@ import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 import ProjectCreation from "./ProjectCreation";
 import { WorkflowTrace } from "./WorkflowRun";
+import { jobLayout } from "./jobLayout";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
@@ -4094,6 +4095,34 @@ const sizePlan = () => ({
   resolvedTasks: [...sourcePlan().resolvedTasks, resolvedSize(sizeNode())], waves: [["GO_TEST", "GO_VET", "script-1"]]
 });
 
+it("keeps every direct dependency clear of intervening job cards and column headings", () => {
+  const job = (id: string, ...after: string[]) => ({ id, after });
+  const first = job("CHECKOUT");
+  const branches = [
+    [first], [job("GO_VET", "CHECKOUT"), job("script-2", "CHECKOUT")],
+    [job("script-1", "GO_VET", "script-2")], [job("GO_TEST", "GO_VET", "script-1", "script-2")]
+  ];
+  const dense = ["GO_VET", "script-4", "script-3", "script-2", "script-1", "GO_TEST"]
+    .map((id, i, ids) => [job(id, ...(i ? ids.slice(0, i) : ["CHECKOUT"]))]);
+  for (const groups of [branches, [[first], ...dense]]) {
+    const { nodes, edges } = jobLayout({ columns: groups.map(jobs => ({ jobs })), dense: false });
+    const expected = groups.flat().flatMap(j => j.after.map(from => [from, j.id]));
+    expect(edges.map(e => [e.sourceNodeID, e.targetNodeID]).sort()).toEqual(expected.sort());
+    const cards = nodes.filter(n => n.type !== "label").map(n => n.meta!.position!);
+    const headingBottom = Math.max(...nodes.filter(n => n.type === "label").map(n => n.meta!.position!.y + 24));
+    const group = (id: string) => groups.findIndex(jobs => jobs.some(j => j.id === id));
+    const tracks = new Set<number>();
+    for (const edge of edges) {
+      if (group(edge.targetNodeID) === group(edge.sourceNodeID) + 1) continue;
+      const y = edge.data.lane;
+      expect(y).toBeGreaterThan(headingBottom);
+      expect(cards.every(card => y < card.y || y > card.y + 38)).toBe(true);
+      expect(tracks.has(y)).toBe(false);
+      tracks.add(y);
+    }
+  }
+});
+
 it("previews repeated reviewed checks by instance, keeping their parameters and exact prerequisite sets separate", async () => {
   const first = sizeNode("script-1", "GO", 1, ["GO_VET", "script-2"]);
   const second = sizeNode("script-2", "ALL", 524288);
@@ -4132,11 +4161,29 @@ it("previews repeated reviewed checks by instance, keeping their parameters and 
   const details = [...document.querySelectorAll<HTMLElement>("[data-resolved-node]")];
   expect(details.map(row => row.dataset.resolvedNode)).toEqual(["CHECKOUT", "GO_VET", "script-2", "script-1", "GO_TEST"]);
   expect(details[4]?.querySelector("[data-resolved-needs]")?.textContent).toBe("GO_VET + script-1 + script-2");
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private notify: () => void) {}
+    observe(el: Element) { if (el.querySelector("[data-compact-graph]")) resize = this.notify; }
+    unobserve() {}
+    disconnect() {}
+  });
   fireEvent.click(projectAction("show-preview-graph"));
   const compact = document.querySelector("[data-compact-graph]")!;
   expect(compact.querySelectorAll("section")).toHaveLength(4);
   expect(compact.querySelector('[data-job="script-2"]')?.textContent).toContain("524288 KiB");
   expect(compact.querySelector('[data-job="GO_TEST"]')?.parentElement?.textContent).toContain("GO_VET + script-1 + script-2");
+  Object.defineProperty(compact.parentElement, "clientWidth", { value: 1280 });
+  act(() => resize());
+  await act(() => vi.dynamicImportSettled());
+  const selectJob = (id: string) => document.querySelector<HTMLButtonElement>(`button[data-job="${id}"]`);
+  await waitFor(() => expect(selectJob("GO_TEST")).toBeTruthy());
+  expect(document.querySelector("[data-selected-needs=GO_TEST] code")?.textContent).toBe("GO_VET + script-1 + script-2");
+  fireEvent.click(selectJob("script-1")!);
+  expect(document.querySelector("[data-selected-needs=script-1] code")?.textContent).toBe("GO_VET + script-2");
+  fireEvent.click(selectJob("GO_VET")!);
+  expect(document.querySelector("[data-selected-needs=GO_VET] code")?.textContent).toBe("CHECKOUT");
+  expect(f).toHaveBeenCalledTimes(4);
   fireEvent.click(projectAction("show-preview-graph"));
   for (const [index, value] of ["524288 KiB", "1 KiB"].entries()) {
     const row = details[2 + index]!;
