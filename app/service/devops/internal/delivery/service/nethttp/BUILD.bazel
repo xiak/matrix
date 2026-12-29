@@ -23,6 +23,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp",
     visibility = ["//app/service/devops:__subpackages__"],
     deps = [
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/contractjson",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",

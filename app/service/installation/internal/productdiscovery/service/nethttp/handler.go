@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	installationv1 "github.com/xiak/matrix/api/installation/v1"
 	"github.com/xiak/matrix/app/service/installation/internal/productdiscovery"
 )
@@ -252,7 +253,8 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 		r.Out.Header = make(http.Header)
 		names := []string{"Authorization", "Content-Type", "Accept", "Idempotency-Key", "If-Match"}
 		if strings.HasPrefix(r.In.URL.Path, "/devops/v1/source-ingress/") {
-			names = []string{"Content-Type", "X-Gitea-Event", "X-Gitea-Delivery", "X-Gitea-Signature"}
+			names = []string{"Content-Type"}
+			sourcev1.ForwardWebhookHeaders(r.Out.Header, r.In.Header)
 		}
 		for _, name := range names {
 			for _, item := range r.In.Header.Values(name) {
@@ -289,11 +291,11 @@ func (value *handler) serviceGateway(transport http.RoundTripper) http.Handler {
 		if !ok {
 			return
 		}
-		// Provider deliveries are authenticated by the DevOps HMAC boundary.
+		// Provider deliveries are authenticated by the registered source adapter.
 		// No user credential or caller-supplied authority travels with them.
 		if strings.HasPrefix(r.URL.Path, "/devops/v1/source-ingress/") {
 			if value.config.Directory == nil || r.Method != http.MethodPost || r.URL.RawPath != "" || r.URL.RawQuery != "" || len(r.Header.Values("Authorization")) > 0 ||
-				r.Header.Get("Content-Encoding") != "" || len(r.Trailer) != 0 || len(strings.Split(r.URL.Path, "/")) != 6 || strings.Contains(r.URL.Path, "//") {
+				len(r.Header.Values("Content-Encoding")) != 0 || len(r.Trailer) != 0 || len(strings.Split(r.URL.Path, "/")) != 6 || strings.Contains(r.URL.Path, "//") {
 				value.writeWorkflowError(w, requestID, productdiscovery.ErrInvalidArgument)
 				return
 			}

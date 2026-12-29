@@ -20,6 +20,8 @@ func TestSourceWebhookUsesEndpointBoundSystemAdmission(t *testing.T) {
 	ingress := &fakeSourceIngress{result: validHTTPAdmission(t)}
 	handler := sourceIngressHandler(t, authorizer, ingress)
 	request := sourceWebhookRequest(strings.NewReader(`{"action":"opened"}`))
+	request.Header.Set("Cookie", "private")
+	request.Header.Set("X-Other-Event", "unexpected")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
@@ -30,10 +32,11 @@ func TestSourceWebhookUsesEndpointBoundSystemAdmission(t *testing.T) {
 		t.Fatalf("source ingress IAM calls=%d workflow calls=%d", authorizer.calls, ingress.calls)
 	}
 	command := ingress.command
+	fields := command.Headers["source-adapter-gitea-v1"]
 	if command.Scope.TenantID != "tenant-one" || command.SourceConnectionID != "connection-one" ||
-		command.ProviderEvent != "pull_request" ||
-		command.DeliveryID != "123e4567-e89b-42d3-a456-426614174000" ||
-		command.Signature != strings.Repeat("a", 64) || string(command.Body) != `{"action":"opened"}` ||
+		len(command.Headers) != 1 || len(fields) != 3 || fields["X-Gitea-Event"] != "pull_request" ||
+		fields["X-Gitea-Delivery"] != "123e4567-e89b-42d3-a456-426614174000" ||
+		fields["X-Gitea-Signature"] != strings.Repeat("a", 64) || string(command.Body) != `{"action":"opened"}` ||
 		command.RequestID != "request-webhook" || command.CorrelationID != "request-webhook" ||
 		command.TraceParent != "" {
 		t.Fatalf("source ingress command=%#v", command)
@@ -69,6 +72,17 @@ func TestSourceWebhookRejectsAmbiguousExternalEnvelope(t *testing.T) {
 		"wrong media": {
 			mutate: func(value *http.Request) { value.Header.Set("Content-Type", "text/plain") },
 			status: http.StatusUnsupportedMediaType, code: devopsv1.ErrorUnsupportedMediaType,
+		},
+		"missing signature": {
+			mutate: func(value *http.Request) {
+				value.Header.Del("X-Gitea-Signature")
+				value.Header.Set("X-Hub-Signature-256", "compat")
+			},
+			status: http.StatusBadRequest, code: devopsv1.ErrorInvalidArgument,
+		},
+		"oversize delivery": {
+			mutate: func(value *http.Request) { value.Header.Set("X-Gitea-Delivery", strings.Repeat("d", 257)) },
+			status: http.StatusBadRequest, code: devopsv1.ErrorInvalidArgument,
 		},
 		"duplicate event": {
 			mutate: func(value *http.Request) { value.Header.Add("X-Gitea-Event", "pull_request") },
@@ -111,13 +125,14 @@ func TestSourceWebhookMapsClosedAdmissionOutcomes(t *testing.T) {
 		status int
 		code   devopsv1.ErrorCode
 	}{
-		"forged":              {err: sourceingress.ErrUnauthenticated, status: 401, code: devopsv1.ErrorUnauthenticated},
-		"provider payload":    {err: sourceingress.ErrInvalidArgument, status: 422, code: devopsv1.ErrorInvalidArgument},
-		"unsupported event":   {err: sourceingress.ErrUnsupportedEvent, status: 422, code: devopsv1.ErrorInvalidArgument},
-		"stale configuration": {err: runadmission.ErrPreconditionFailed, status: 412, code: devopsv1.ErrorPreconditionFailed},
-		"changed replay":      {err: runadmission.ErrReplayConflict, status: 409, code: devopsv1.ErrorConflict},
-		"queue capacity":      {err: runadmission.ErrQueueCapacityExceeded, status: 429, code: devopsv1.ErrorResourceExhausted},
-		"temporary":           {err: errors.Join(sourceingress.ErrUnavailable, errors.New("secret path must not leak")), status: 503, code: devopsv1.ErrorUnavailable},
+		"headers do not match selected adapter": {err: sourceingress.ErrInvalidHeaders, status: 400, code: devopsv1.ErrorInvalidArgument},
+		"forged":                                {err: sourceingress.ErrUnauthenticated, status: 401, code: devopsv1.ErrorUnauthenticated},
+		"provider payload":                      {err: sourceingress.ErrInvalidArgument, status: 422, code: devopsv1.ErrorInvalidArgument},
+		"unsupported event":                     {err: sourceingress.ErrUnsupportedEvent, status: 422, code: devopsv1.ErrorInvalidArgument},
+		"stale configuration":                   {err: runadmission.ErrPreconditionFailed, status: 412, code: devopsv1.ErrorPreconditionFailed},
+		"changed replay":                        {err: runadmission.ErrReplayConflict, status: 409, code: devopsv1.ErrorConflict},
+		"queue capacity":                        {err: runadmission.ErrQueueCapacityExceeded, status: 429, code: devopsv1.ErrorResourceExhausted},
+		"temporary":                             {err: errors.Join(sourceingress.ErrUnavailable, errors.New("secret path must not leak")), status: 503, code: devopsv1.ErrorUnavailable},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	AdapterID         = devopsv1.ResourceID("source-adapter-gitea-v1")
+	AdapterID         = sourcev1.GiteaAdapterID
 	maximumJSONDepth  = 64
 	maximumJSONTokens = 65_536
 )
@@ -53,7 +54,7 @@ func (*Adapter) AuthenticateAndNormalize(
 	if len(request.Body) == 0 || len(request.Body) > sourceingress.MaximumWebhookBodyBytes {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 	}
-	signature, validSignature := decodeSignature(request.Signature)
+	signature, validSignature := decodeSignature(request.Headers[sourcev1.GiteaSignature])
 	if !validSignature || !request.SecretSet.Matches(func(secret []byte) bool {
 		mac := hmac.New(sha256.New, secret)
 		_, _ = mac.Write(request.Body)
@@ -71,20 +72,31 @@ func (*Adapter) AuthenticateAndNormalize(
 		request.Connection.Spec.AdapterID != AdapterID {
 		return sourceingress.ProviderChange{}, sourceingress.ErrPrecondition
 	}
-	if request.Event != "pull_request" && request.Event != "push" {
+	event := request.Headers[sourcev1.GiteaEvent]
+	deliveryID := request.Headers[sourcev1.GiteaDelivery]
+	if event != "pull_request" && event != "push" {
 		return sourceingress.ProviderChange{}, sourceingress.ErrUnsupportedEvent
 	}
 	if _, err := devopsv1.SourceEventID(
 		request.Connection.Metadata.Scope,
 		request.Connection.Metadata.ID,
-		request.DeliveryID,
+		deliveryID,
 	); err != nil {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 	}
 	if rejectAmbiguousJSON(request.Body) != nil {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 	}
-	if request.Event == "push" {
+	change, err := interpretEvent(event, request.Connection.Spec.EndpointOrigin, request.Body)
+	if err != nil {
+		return sourceingress.ProviderChange{}, err
+	}
+	change.DeliveryID = deliveryID
+	return change, nil
+}
+
+func interpretEvent(event, origin string, body []byte) (sourceingress.ProviderChange, error) {
+	if event == "push" {
 		var push struct {
 			Ref        string         `json:"ref"`
 			Before     string         `json:"before"`
@@ -94,16 +106,16 @@ func (*Adapter) AuthenticateAndNormalize(
 				ID string `json:"id"`
 			} `json:"head_commit"`
 		}
-		if json.Unmarshal(request.Body, &push) != nil || push.Ref != "refs/heads/"+push.Repository.DefaultBranch || push.Head.ID != push.After {
+		if json.Unmarshal(body, &push) != nil || push.Ref != "refs/heads/"+push.Repository.DefaultBranch || push.Head.ID != push.After {
 			return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 		}
-		return mainlineSignal(request.Connection.Spec.EndpointOrigin, push.Repository, domain.MainlineSignal{Branch: push.Repository.DefaultBranch, Commit: push.After, Base: push.Before})
+		return mainlineSignal(origin, push.Repository, domain.MainlineSignal{Branch: push.Repository.DefaultBranch, Commit: push.After, Base: push.Before})
 	}
 	var payload pullRequestPayload
-	if json.Unmarshal(request.Body, &payload) != nil {
+	if json.Unmarshal(body, &payload) != nil {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 	}
-	return normalizePayload(payload, request.Connection.Spec.EndpointOrigin)
+	return normalizePayload(payload, origin)
 }
 
 type pullRequestPayload struct {
