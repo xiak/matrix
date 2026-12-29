@@ -11585,6 +11585,38 @@
         ],
         "type": "object"
       },
+      "VerificationLogPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "node": {
+            "$ref": "#/components/schemas/VerificationLogNode"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "throughBytes": {
+            "maximum": 8388608,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content",
+          "expiresAt",
+          "node",
+          "observedAt",
+          "throughBytes"
+        ],
+        "type": "object"
+      },
       "VerificationNode": {
         "additionalProperties": false,
         "allOf": [
@@ -16840,6 +16872,15 @@
                       "properties": {
                         "page": {
                           "$ref": "#/components/schemas/PipelineRunLogPage"
+                        },
+                        "previews": {
+                          "description": "Optional complete set of signed live VERIFY samples, one per task. Absence clears the set. Replace by node, expire locally, never append to confirmed output or advance the cursor.",
+                          "items": {
+                            "$ref": "#/components/schemas/VerificationLogPreview"
+                          },
+                          "maxItems": 2,
+                          "minItems": 1,
+                          "type": "array"
                         },
                         "type": {
                           "const": "PAGE",

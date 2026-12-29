@@ -228,11 +228,7 @@ func (client *RunnerClient) Complete(
 		if err != nil {
 			return ErrRunnerInvalid
 		}
-		opts, err := poolSignatureOptions(client.signer)
-		if err != nil {
-			return err
-		}
-		signature, err = crypto.SignMessage(client.signer, rand.Reader, msg, opts)
+		signature, err = client.sign(msg)
 		if err != nil {
 			return ErrRunnerInvalid
 		}
@@ -242,6 +238,38 @@ func (client *RunnerClient) Complete(
 		ctx, target, devopsbuildv1.DocumentMediaType,
 		devopsbuildv1.DocumentMediaType, content, signature,
 	)
+	if err != nil {
+		return err
+	}
+	return closeEmptyRunnerResponse(response, http.StatusNoContent)
+}
+
+func (client *RunnerClient) sign(msg []byte) ([]byte, error) {
+	opts, err := poolSignatureOptions(client.signer)
+	if err != nil {
+		return nil, err
+	}
+	return crypto.SignMessage(client.signer, rand.Reader, msg, opts)
+}
+
+func (client *RunnerClient) Preview(ctx context.Context, a devopsbuildv1.Assignment, through int64, text string) error {
+	if client == nil || client.httpClient == nil || client.signer == nil || ctx == nil {
+		return ErrRunnerInvalid
+	}
+	p, err := devopsbuildv1.NewLogPreview(a, through, text, canonicalGatewayTime(time.Now()))
+	if err != nil {
+		return ErrRunnerInvalid
+	}
+	doc, msg, err := p.SigningBytes(a.Request, client.runnerID)
+	if err != nil {
+		return ErrRunnerInvalid
+	}
+	signature, err := client.sign(msg)
+	if err != nil {
+		return ErrRunnerInvalid
+	}
+	target := client.executionTarget(a.ExecutionID, "log-preview")
+	response, err := client.post(ctx, target, devopsbuildv1.DocumentMediaType, devopsbuildv1.DocumentMediaType, doc, signature)
 	if err != nil {
 		return err
 	}

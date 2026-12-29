@@ -261,7 +261,7 @@ func (spool *Spool) Cancel(
 // can advance expiry but cannot change the runner or fence. A newly
 // recorded stop is compatible only with a stop notification or its signed
 // cancellation receipt, never with logs, success, or a lease extension.
-func (spool *Spool) verifySlot(ctx context.Context, root *os.Root, e *storedExecution, peer RunnerPeer, fence uint64, at time.Time, effect, evidence string) error {
+func (spool *Spool) verifySlot(ctx context.Context, root *os.Root, e *storedExecution, peer RunnerPeer, fence uint64, at time.Time, effect, evidence string, preview *devopsv1.VerificationLogPreview) error {
 	q := e.request
 	if q.RunnerSet == "" {
 		return nil
@@ -275,7 +275,7 @@ func (spool *Spool) verifySlot(ctx context.Context, root *os.Root, e *storedExec
 	}
 	v := domain.VerificationAccess{Tenant: q.TenantID, Run: q.RunID, Command: q.CommandID, Input: q.InputDigest, Source: q.SourceArchiveDigest,
 		Revision: q.PipelineRevisionDigest, Nodes: q.RunnerSet, Runner: peer.ID, Key: domain.ContentDigest(peer.PublicKey), Fence: fence,
-		Request: digest, Effect: effect, Evidence: evidence, Nonce: domain.ContentDigest([]byte(rand.Text()))}
+		Request: digest, Effect: effect, Evidence: evidence, Preview: preview, Nonce: domain.ContentDigest([]byte(rand.Text()))}
 	if !v.Valid() {
 		return ErrInvalid
 	}
@@ -440,7 +440,7 @@ func (spool *Spool) Claim(
 		if selected.mode != devopsbuildv1.AssignmentExecute {
 			effect = "RENEW"
 		}
-		if err := spool.verifySlot(ctx, root, &execution, peer, next.FencingToken, observedAt.Add(time.Since(started)), effect, ""); err != nil {
+		if err := spool.verifySlot(ctx, root, &execution, peer, next.FencingToken, observedAt.Add(time.Since(started)), effect, "", nil); err != nil {
 			if errors.Is(err, ErrStaleAssignment) && time.Since(started) < 5*time.Second {
 				continue
 			}
@@ -519,7 +519,7 @@ func (spool *Spool) Renew(
 		!observedAt.Before(execution.request.DeadlineAt) {
 		return devopsbuildv1.Renewal{}, ErrStaleAssignment
 	}
-	err = spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, "RENEW", "")
+	err = spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, "RENEW", "", nil)
 	stopping := errors.Is(err, domain.ErrPipelineRunCancellationSet)
 	if err != nil && !stopping {
 		return devopsbuildv1.Renewal{}, err
@@ -608,7 +608,7 @@ func (spool *Spool) Complete(
 	if receipt.Conclusion == devopsbuildv1.ConclusionCancelled {
 		effect = "CANCELLED"
 	}
-	if err := spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, effect, receipt.ContentDigest); err != nil {
+	if err := spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, effect, receipt.ContentDigest, nil); err != nil {
 		return devopsbuildv1.Observation{}, err
 	}
 	next := nextState(execution.state)

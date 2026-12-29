@@ -29,6 +29,7 @@
 }
 .terminal > div + div { margin-block-start: .75rem; border-block-start: var(--xiak-border-subtle); padding-block-start: .75rem; }
 .terminal span { color: var(--xiak-color-accent-text); }
+.terminal div > p { margin-block: .25rem; color: var(--xiak-color-text-muted); line-height: 1.5; }
 .raw .jump { display: none; }
 .terminal pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; tab-size: 4; line-height: 1.55; }
 .evidence { display: grid; gap: .25rem; margin-block-start: 1rem; padding-block-start: .75rem; border-block-start: var(--xiak-border-subtle); }

@@ -10,6 +10,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -255,6 +257,64 @@ func AttestReceipt(request Request, receipt Receipt, fence uint64, key, signatur
 		return Receipt{}, ErrInvalidReceipt
 	}
 	return receipt, nil
+}
+
+// LogPreview is short lived and has no effect on the archived log progress.
+// Like completion, its signature also binds the full original request.
+type LogPreview struct {
+	FencingToken uint64                          `json:"fencingToken"`
+	Sample       devopsv1.VerificationLogPreview `json:"sample"`
+}
+
+func NewLogPreview(a Assignment, through int64, text string, now time.Time) (LogPreview, error) {
+	q := a.Request
+	if ValidateAssignment(a) != nil || a.Mode == AssignmentCancel || q.Node == (Node{}) || q.RunnerSet == "" {
+		return LogPreview{}, ErrInvalidDocument
+	}
+	attempt, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(q.CommandID, string(q.RunID)+":verify:"), q.Node.suffix()), 10, 32)
+	if err != nil {
+		return LogPreview{}, ErrInvalidDocument
+	}
+	expires := now.Add(devopsv1.FixedLogPreviewSeconds * time.Second)
+	if a.LeaseExpiresAt.Before(expires) {
+		expires = a.LeaseExpiresAt
+	}
+	sample := devopsv1.VerificationLogPreview{Node: devopsv1.VerificationLogNode{Task: q.Steps[0].Kind, Attempt: uint32(attempt)}, ThroughBytes: through, Content: text, ObservedAt: now, ExpiresAt: expires}
+	if devopsv1.ValidateVerificationLogPreview(sample) != nil || now.Before(q.StartedAt) {
+		return LogPreview{}, ErrInvalidDocument
+	}
+	return LogPreview{FencingToken: a.FencingToken, Sample: sample}, nil
+}
+
+func (p LogPreview) SigningBytes(q Request, runner string) (document, message []byte, err error) {
+	digest, err := DigestRequest(q)
+	sample := p.Sample
+	if err != nil || q.RunnerSet == "" || q.Node == (Node{}) || !devopsv1.PoolAllows(q.RunnerSet, runner) ||
+		p.FencingToken == 0 || p.FencingToken > devopsv1.MaximumContractInteger || devopsv1.ValidateVerificationLogPreview(sample) != nil ||
+		q.Steps[0].Kind != sample.Node.Task || sample.ObservedAt.Before(q.StartedAt) || sample.ExpiresAt.After(q.DeadlineAt) ||
+		q.CommandID != string(q.RunID)+":verify:"+strconv.FormatUint(uint64(sample.Node.Attempt), 10)+q.Node.suffix() {
+		return nil, nil, ErrInvalidDocument
+	}
+	doc, err := encodeDocument(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	return doc, append([]byte("matrix-devops-pool-log-preview-v1\x00"+digest+"\x00"+runner+"\x00"), doc...), nil
+}
+
+// VerifyLogPreview uses the peer key that owns the current lease.
+func VerifyLogPreview(q Request, runner string, key, signature, content []byte) (LogPreview, error) {
+	var p LogPreview
+	pub, alg, err := runnerKey(key)
+	if err != nil || len(signature) == 0 || len(signature) > 1024 || decodeDocument(content, &p) != nil {
+		return LogPreview{}, ErrInvalidDocument
+	}
+	canonical, msg, err := p.SigningBytes(q, runner)
+	cert := x509.Certificate{PublicKey: pub}
+	if err != nil || !bytes.Equal(canonical, content) || cert.CheckSignature(alg, msg, signature) != nil {
+		return LogPreview{}, ErrInvalidDocument
+	}
+	return p, nil
 }
 
 // CompletionSigningBytes binds a pooled runner's terminal evidence to the

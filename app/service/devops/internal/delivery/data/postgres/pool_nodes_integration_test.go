@@ -114,6 +114,7 @@ type signedSlotGate struct {
 	build                 func(*nodeProbeProcesses, *executionProcessChild, bool)
 
 	verificationRoute      string
+	readLiveGraph          func(devops.ResourceID)
 	readGraphLogs          func(devops.ResourceID)
 	winner                 string
 	workerDSN, archiveRoot string
@@ -428,6 +429,18 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 		}
 	}
 	checkSessions(6, 1)
+	// Send both independently signed samples before either node can finish.
+	for _, id := range []string{"GO_TEST", "GO_VET"} {
+		c := claims[id]
+		content := "[stdout] " + id + " output\n"
+		if err := c.client.Preview(ctx, c.a, int64(len(content)), content); err != nil {
+			t.Fatal("send live output", id, err)
+		}
+		if _, visible, err := client.ReadLogs(ctx, c.a.Request, 0); err != nil || visible {
+			t.Fatal("preview changed durable output", id, err)
+		}
+	}
+	g.readLiveGraph(run.ID)
 	for i, id := range []string{"GO_VET", "GO_TEST"} {
 		c, ok := claims[id]
 		if !ok {
@@ -494,7 +507,7 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 			worker = g.launchWorker()
 		}
 	}
-	checkSessions(8, 3)
+	checkSessions(10, 3)
 	var verified bool
 	if e := admin.QueryRow(ctx, `SELECT b.executor_id IS NULL AND b.conclusion='FAILED' AND t.verification_verdict=b.conclusion
 		AND b.document->'waves'='[["GO_TEST","GO_VET"]]'::jsonb AND t.verification_joined_at IS NOT NULL

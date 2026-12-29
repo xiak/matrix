@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -272,26 +273,43 @@ func (v VerificationWindow) ValidFor(w PoolWorkload) bool {
 // durable request, current lease and TLS peer. It never supplies a pool,
 // role, user credential or policy. The authority finds these independently.
 type VerificationAccess struct {
-	Tenant   devops.TenantID   `json:"tenantId"`
-	Run      devops.ResourceID `json:"runId"`
-	Command  string            `json:"commandId"`
-	Input    string            `json:"inputDigest"`
-	Source   string            `json:"sourceDigest"`
-	Revision string            `json:"revisionDigest"`
-	Nodes    string            `json:"runnerSet"`
-	Runner   string            `json:"runnerId"`
-	Key      string            `json:"runnerKeyDigest"`
-	Fence    uint64            `json:"fencingToken"`
-	Request  string            `json:"requestDigest"`
-	Effect   string            `json:"effect"`
-	Evidence string            `json:"evidenceDigest,omitempty"`
-	Nonce    string            `json:"nonce"`
+	Preview  *devops.VerificationLogPreview `json:"preview,omitempty"`
+	Tenant   devops.TenantID                `json:"tenantId"`
+	Run      devops.ResourceID              `json:"runId"`
+	Command  string                         `json:"commandId"`
+	Input    string                         `json:"inputDigest"`
+	Source   string                         `json:"sourceDigest"`
+	Revision string                         `json:"revisionDigest"`
+	Nodes    string                         `json:"runnerSet"`
+	Runner   string                         `json:"runnerId"`
+	Key      string                         `json:"runnerKeyDigest"`
+	Fence    uint64                         `json:"fencingToken"`
+	Request  string                         `json:"requestDigest"`
+	Effect   string                         `json:"effect"`
+	Evidence string                         `json:"evidenceDigest,omitempty"`
+	Nonce    string                         `json:"nonce"`
+}
+
+func PreviewDigest(p devops.VerificationLogPreview) string {
+	raw, _ := json.Marshal(p)
+	return ContentDigest(append([]byte("matrix.devops.mr-log-preview.v1\x00"), raw...))
 }
 
 func (v VerificationAccess) Valid() bool {
+	if p := v.Preview; p != nil {
+		if v.Effect != "PREVIEW" || devops.ValidateVerificationLogPreview(*p) != nil ||
+			v.Command != string(v.Run)+":verify:"+strconv.FormatUint(uint64(p.Node.Attempt), 10)+":"+string(p.Node.Task)+":1" ||
+			v.Evidence != PreviewDigest(*p) {
+			return false
+		}
+	}
 	switch v.Effect {
 	case "CLAIM", "RENEW":
 		if v.Evidence != "" {
+			return false
+		}
+	case "PREVIEW":
+		if v.Preview == nil {
 			return false
 		}
 	case "LOG", "RECEIPT", "CANCELLED":

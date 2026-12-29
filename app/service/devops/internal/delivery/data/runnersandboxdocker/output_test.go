@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -31,6 +32,63 @@ func TestMainlineOnlyAcceptsBoundedExecutableFramesFromStdout(t *testing.T) {
 		if raw, err := readExecutable(bytes.NewReader(stream)); err == nil || raw != nil {
 			t.Errorf("accepted %s", name)
 		}
+	}
+}
+
+func TestLiveTailUsesCompleteRedactedLinesBeforeDockerEOF(t *testing.T) {
+	budget := NewLogBudget()
+	budget.tail = &runnerlog.Tail{}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		defer reader.Close()
+		chunks, err := budget.DecodeDockerStream(reader)
+		if err == nil && (len(chunks) != 1 || chunks[0].Content != "[stderr] checked\n[stdout] [matrix:secret-shaped]\n[stdout] partial") {
+			err = errors.New("archive changed")
+		}
+		done <- err
+	}()
+	// io.Pipe does not accept the next frame until the decoder has read
+	// through the previous one. Keep both streams open for the first sample.
+	for _, frame := range []logFrame{{stdoutStream, []byte("pass")}, {stderrStream, []byte("checked\n")}, {stdoutStream, []byte("word = fake-value\n")}, {stdoutStream, []byte("partial")}} {
+		if _, err := writer.Write(dockerLogStream(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bytesSeen, sample := budget.tail.Take()
+	if sample != "[stderr] checked\n[stdout] [matrix:secret-shaped]\n" || int64(len(sample)) != bytesSeen {
+		t.Fatal("split or unredacted sample")
+	}
+	if _, again := budget.tail.Take(); again != "" {
+		t.Fatal("repeated unchanged output")
+	}
+	_ = writer.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, extra := budget.tail.Take(); extra != "" {
+		t.Fatal("partial line escaped")
+	}
+}
+
+func TestTailEvictsWholeLinesOnly(t *testing.T) {
+	var tail runnerlog.Tail
+	line := []byte("[stdout] 一条记录\n")
+	for range 2000 {
+		tail.AppendLine(line)
+	}
+	n, s := tail.Take()
+	if n != int64(2000*len(line)) || !bytes.Equal([]byte(s), bytes.Repeat(line, devopsv1.FixedMaxLogPreviewBytes/len(line))) {
+		t.Fatal("tail window broke a record")
+	}
+	tail.AppendLine(append(bytes.Repeat([]byte("a"), 4096), '\n'))
+	if _, s = tail.Take(); s != "" {
+		t.Fatal("oversized line shown")
+	}
+	tail.AppendLine(line)
+	if _, s = tail.Take(); s != string(line) {
+		t.Fatal("old output returned")
 	}
 }
 

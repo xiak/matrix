@@ -1,6 +1,8 @@
 package runnerlog
 
 import (
+	"bytes"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -49,4 +51,48 @@ func ValidateBatch(previous, next Progress, chunks []Chunk) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// Tail keeps a bounded suffix of normalized, newline-terminated records.
+// Nothing on the container reader waits for the network. A sample can be
+// dropped without consuming journal progress or a log sequence.
+type Tail struct {
+	mu      sync.Mutex
+	lines   []byte
+	through int64
+	changed bool
+}
+
+func (t *Tail) AppendLine(line []byte) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.through += int64(len(line))
+	const limit = devopsv1.FixedMaxLogPreviewBytes
+	if len(line) > limit {
+		t.lines = nil
+		t.changed = false
+		return
+	}
+	if len(t.lines)+len(line) > 2*limit {
+		t.lines = bytes.Clone(t.lines[len(t.lines)-limit:])
+	}
+	t.lines = append(t.lines, line...)
+	t.changed = true
+}
+
+func (t *Tail) Take() (int64, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.changed {
+		return 0, ""
+	}
+	t.changed = false
+	lines := t.lines
+	if start := len(lines) - devopsv1.FixedMaxLogPreviewBytes; start > 0 {
+		lines = lines[start+bytes.IndexByte(lines[start-1:], '\n'):]
+	}
+	return t.through, string(lines)
 }

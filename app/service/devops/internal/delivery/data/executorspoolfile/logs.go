@@ -16,6 +16,41 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
+// Preview relays a signed observation under the live runner fence. It
+// creates no spool files and cannot be recovered as an archived batch.
+func (spool *Spool) Preview(ctx context.Context, peer RunnerPeer, id string, doc []byte, at time.Time) error {
+	if spool == nil || ctx == nil || executionKey(id) == "" || validateSpoolTime(at) != nil || len(peer.Signature) == 0 {
+		return ErrInvalid
+	}
+	spool.mutex.Lock()
+	defer spool.mutex.Unlock()
+	root, err := spool.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	e, found, err := readExecution(ctx, root, executionKey(id), nil, false)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrNotFound
+	}
+	s := e.state
+	if s.Phase != phaseAssigned || !peer.matches(s) || s.LeaseExpiresAt == nil || !at.Before(*s.LeaseExpiresAt) || s.CancellationRequested {
+		return ErrStaleAssignment
+	}
+	preview, err := devopsbuildv1.VerifyLogPreview(e.request, peer.ID, peer.PublicKey, peer.Signature, doc)
+	if err != nil {
+		return ErrInvalid
+	}
+	p := preview.Sample
+	if s.FencingToken != preview.FencingToken || at.Before(p.ObservedAt) || !at.Before(p.ExpiresAt) || p.ExpiresAt.After(*s.LeaseExpiresAt) {
+		return ErrStaleAssignment
+	}
+	return spool.verifySlot(ctx, root, &e, peer, s.FencingToken, at, "PREVIEW", domain.PreviewDigest(p), &p)
+}
+
 // AppendLogs atomically stores one normalized step batch under the current
 // runner lease. Equal batches can replay under a later same-runner fence;
 // changed or out-of-order sequence reuse conflicts.
@@ -66,7 +101,7 @@ func (spool *Spool) AppendLogs(
 	if err != nil {
 		return errors.Join(ErrInvalid, err)
 	}
-	if err := spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, "LOG", domain.ContentDigest(content)); err != nil {
+	if err := spool.verifySlot(ctx, root, &execution, peer, fencingToken, observedAt, "LOG", domain.ContentDigest(content), nil); err != nil {
 		return err
 	}
 	batches, err := readLogBatches(ctx, root, execution)

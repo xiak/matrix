@@ -369,6 +369,16 @@ type VerificationLogNode struct {
 	Attempt uint32               `json:"attempt"`
 }
 
+// VerificationLogPreview is a replaceable sample of complete normalized
+// lines. ThroughBytes is local to a slot, never a paging cursor or a verdict.
+type VerificationLogPreview struct {
+	Node         VerificationLogNode `json:"node"`
+	ThroughBytes int64               `json:"throughBytes"`
+	Content      string              `json:"content"`
+	ObservedAt   time.Time           `json:"observedAt"`
+	ExpiresAt    time.Time           `json:"expiresAt"`
+}
+
 // PipelineRunLogPage is an exact-cursor, fixed-size page. Truncated is true
 // when retained output after the requested cursor has already expired; an
 // empty page is therefore distinguishable from output that never existed.
