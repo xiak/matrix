@@ -1383,7 +1383,8 @@ func deliverySchemas(s object) {
 	planIDs := enum("PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES")
 	v1 := object{"const": 1}
 	closed("CheckoutTask", object{
-		"id": enum("CHECKOUT"), "version": v1, "provider": enum("MATRIX"), "input": enum("CHANGE"),
+		"definitionDigest": digest,
+		"id":               enum("CHECKOUT"), "version": v1, "provider": enum("MATRIX"), "input": enum("CHANGE"),
 		"output": enum("SOURCE_SNAPSHOT"), "execution": enum("FETCH"), "network": enum("SOURCE_CONNECTION"),
 		"modes":           object{"const": []string{devopsv1.CheckoutHead, devopsv1.CheckoutMergeCandidate}},
 		"timeoutSeconds":  object{"const": devopsv1.CheckoutTimeoutSeconds},
@@ -1391,19 +1392,36 @@ func deliverySchemas(s object) {
 	})
 	closed("CheckoutStep", object{"id": enum("CHECKOUT"), "version": v1, "mode": enum(devopsv1.CheckoutHead, devopsv1.CheckoutMergeCandidate)})
 	closed("SourceTask", object{
-		"id": enum("GO_TEST", "GO_VET"), "version": v1, "provider": enum("MATRIX"), "input": enum("SOURCE_SNAPSHOT"),
+		"definitionDigest": digest,
+		"id":               enum("GO_TEST", "GO_VET"), "version": v1, "provider": enum("MATRIX"), "input": enum("SOURCE_SNAPSHOT"),
 		"output": enum("TEST_RESULT", "VET_RESULT"), "execution": enum("FIXED_PIPELINE"), "network": enum("NONE"),
 		"toolchainDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits"),
 		"requiredActions": object{"const": []string{"devops.pipeline.activate"}},
 	})
 	closed("PlanTask", object{
-		"id": planIDs, "version": v1, "provider": enum("MATRIX"), "input": enum("RELEASE_PLAN"),
+		"definitionDigest": digest,
+		"id":               planIDs, "version": v1, "provider": enum("MATRIX"), "input": enum("RELEASE_PLAN"),
 		"output": enum("REQUIREMENT_BLOCKERS"), "execution": enum("READ_ONLY"), "network": enum("NONE"),
 		"requiredActions": object{"const": []string{"devops.project.read", "devops.requirement.read"}},
 	})
 	s["OfficialTask"] = object{"oneOf": []any{ref("CheckoutTask"), ref("SourceTask"), ref("PlanTask")}}
 	wave := object{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": ref("VerificationStepKind")}
-	closed("ProjectVerificationPlan", object{"checkout": ref("CheckoutStep"), "scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
+	// Binding a task to a producer and selecting its parameters is separate
+	// from the readiness dependencies in the compiled graph.
+	closed("ResolvedCheckout", object{
+		"task": ref("CheckoutTask"), "inputFrom": enum("RUN_CHANGE"),
+		"parameters": object{"type": "object", "additionalProperties": false, "properties": object{"mode": enum(devopsv1.CheckoutHead, devopsv1.CheckoutMergeCandidate)}, "required": []string{"mode"}},
+	})
+	closed("ResolvedCheck", object{
+		"task": ref("SourceTask"), "inputFrom": enum("CHECKOUT"), "parameters": object{"type": "object", "maxProperties": 0},
+	})
+	check := func(id, output string) object {
+		return object{"allOf": []any{ref("ResolvedCheck"), object{"properties": object{"task": object{"properties": object{"id": enum(id), "output": enum(output)}}}}}}
+	}
+	resolved := object{"type": "array", "minItems": 3, "maxItems": 3, "prefixItems": []any{
+		ref("ResolvedCheckout"), check("GO_TEST", "TEST_RESULT"), check("GO_VET", "VET_RESULT"),
+	}}
+	closed("ProjectVerificationPlan", object{"resolvedTasks": resolved, "checkout": ref("CheckoutStep"), "scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
 	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 6, 6)})
 	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles acquire a pinned source snapshot with CHECKOUT before the two required offline checks. Graph dependencies determine which checks are ready."
 	closed("PlanTaskVersion", object{"id": planIDs, "version": v1})

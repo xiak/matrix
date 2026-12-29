@@ -1917,6 +1917,10 @@
       "CheckoutTask": {
         "additionalProperties": false,
         "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
           "execution": {
             "enum": [
               "FETCH"
@@ -1972,6 +1976,7 @@
           }
         },
         "required": [
+          "definitionDigest",
           "execution",
           "id",
           "input",
@@ -5579,6 +5584,10 @@
       "PlanTask": {
         "additionalProperties": false,
         "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
           "execution": {
             "enum": [
               "READ_ONLY"
@@ -5628,6 +5637,7 @@
           }
         },
         "required": [
+          "definitionDigest",
           "execution",
           "id",
           "input",
@@ -7064,6 +7074,70 @@
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "resolvedTasks": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "$ref": "#/components/schemas/ResolvedCheckout"
+              },
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ResolvedCheck"
+                  },
+                  {
+                    "properties": {
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "GO_TEST"
+                            ],
+                            "type": "string"
+                          },
+                          "output": {
+                            "enum": [
+                              "TEST_RESULT"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ResolvedCheck"
+                  },
+                  {
+                    "properties": {
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "GO_VET"
+                            ],
+                            "type": "string"
+                          },
+                          "output": {
+                            "enum": [
+                              "VET_RESULT"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ],
+            "type": "array"
+          },
           "scope": {
             "$ref": "#/components/schemas/ResourceScope"
           },
@@ -7091,6 +7165,7 @@
           "limits",
           "planDigest",
           "projectId",
+          "resolvedTasks",
           "scope",
           "toolchainImageDigest",
           "waves"
@@ -8599,6 +8674,66 @@
           "title",
           "updatedAt",
           "version"
+        ],
+        "type": "object"
+      },
+      "ResolvedCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "inputFrom": {
+            "enum": [
+              "CHECKOUT"
+            ],
+            "type": "string"
+          },
+          "parameters": {
+            "maxProperties": 0,
+            "type": "object"
+          },
+          "task": {
+            "$ref": "#/components/schemas/SourceTask"
+          }
+        },
+        "required": [
+          "inputFrom",
+          "parameters",
+          "task"
+        ],
+        "type": "object"
+      },
+      "ResolvedCheckout": {
+        "additionalProperties": false,
+        "properties": {
+          "inputFrom": {
+            "enum": [
+              "RUN_CHANGE"
+            ],
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "HEAD",
+                  "MERGE_CANDIDATE"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          "task": {
+            "$ref": "#/components/schemas/CheckoutTask"
+          }
+        },
+        "required": [
+          "inputFrom",
+          "parameters",
+          "task"
         ],
         "type": "object"
       },
@@ -11696,6 +11831,10 @@
       "SourceTask": {
         "additionalProperties": false,
         "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
           "execution": {
             "enum": [
               "FIXED_PIPELINE"
@@ -11750,6 +11889,7 @@
           }
         },
         "required": [
+          "definitionDigest",
           "execution",
           "id",
           "input",

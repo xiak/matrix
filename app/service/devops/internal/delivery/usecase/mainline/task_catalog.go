@@ -2,6 +2,9 @@ package mainline
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -12,16 +15,17 @@ import (
 
 type TaskDefinition struct {
 	devops.TaskVersion
-	Provider        string                     `json:"provider"`
-	Input           string                     `json:"input"`
-	Output          string                     `json:"output"`
-	Execution       string                     `json:"execution"`
-	Network         string                     `json:"network"`
-	RequiredActions []iam.Action               `json:"requiredActions"`
-	Modes           []string                   `json:"modes,omitempty"`
-	TimeoutSeconds  uint32                     `json:"timeoutSeconds,omitempty"`
-	ToolchainDigest string                     `json:"toolchainDigest,omitempty"`
-	Limits          *devops.VerificationLimits `json:"limits,omitempty"`
+	DefinitionDigest string                     `json:"definitionDigest,omitempty"`
+	Provider         string                     `json:"provider"`
+	Input            string                     `json:"input"`
+	Output           string                     `json:"output"`
+	Execution        string                     `json:"execution"`
+	Network          string                     `json:"network"`
+	RequiredActions  []iam.Action               `json:"requiredActions"`
+	Modes            []string                   `json:"modes,omitempty"`
+	TimeoutSeconds   uint32                     `json:"timeoutSeconds,omitempty"`
+	ToolchainDigest  string                     `json:"toolchainDigest,omitempty"`
+	Limits           *devops.VerificationLimits `json:"limits,omitempty"`
 }
 
 type TaskCatalog struct {
@@ -30,10 +34,21 @@ type TaskCatalog struct {
 	Items   []TaskDefinition     `json:"items"`
 }
 
+// InputFrom names a data producer, not the last node in the previous wave.
+// Both offline tasks consume the same immutable checkout, in every order.
+type ResolvedTask struct {
+	Task       TaskDefinition `json:"task"`
+	InputFrom  string         `json:"inputFrom"`
+	Parameters struct {
+		Mode string `json:"mode,omitempty"`
+	} `json:"parameters"`
+}
+
 type ProjectVerificationPlan struct {
 	Scope   devops.ResourceScope `json:"scope"`
 	Project devops.ResourceID    `json:"projectId"`
 	devops.VerificationPlan
+	ResolvedTasks []ResolvedTask `json:"resolvedTasks"`
 }
 
 func authorizeTaskRead(project devops.DevOpsProject, a port.Authorization) error {
@@ -49,10 +64,30 @@ func authorizeTaskRead(project devops.DevOpsProject, a port.Authorization) error
 // A preview is scoped to the requesting reader. It is never an activation
 // token; writing a draft validates its own input and authorization.
 func PreviewVerification(project devops.DevOpsProject, a port.Authorization, plan devops.VerificationPlan) (ProjectVerificationPlan, error) {
-	if err := authorizeTaskRead(project, a); err != nil {
+	catalog, err := OfficialTasks(project, a)
+	if err != nil {
 		return ProjectVerificationPlan{}, err
 	}
-	return ProjectVerificationPlan{Scope: project.Metadata.Scope, Project: project.Metadata.ID, VerificationPlan: plan}, nil
+	byVersion := make(map[devops.TaskVersion]TaskDefinition, len(catalog.Items))
+	for _, task := range catalog.Items {
+		byVersion[task.TaskVersion] = task
+	}
+	source := byVersion[plan.Checkout.TaskVersion]
+	if source.Input != "CHANGE" || source.Execution != "FETCH" || !slices.Contains(source.Modes, plan.Checkout.Mode) {
+		return ProjectVerificationPlan{}, errors.New("unregistered checkout in compiled plan")
+	}
+	checkout := ResolvedTask{Task: source, InputFrom: "RUN_CHANGE"}
+	checkout.Parameters.Mode = plan.Checkout.Mode
+	resolved := []ResolvedTask{checkout}
+	for _, node := range plan.Graph.Nodes {
+		task := byVersion[node.Task]
+		if task.Input != source.Output || task.Execution != "FIXED_PIPELINE" || task.ToolchainDigest != plan.ToolchainImageDigest ||
+			task.Limits == nil || *task.Limits != plan.Limits {
+			return ProjectVerificationPlan{}, errors.New("compiled task does not match the registered source contract")
+		}
+		resolved = append(resolved, ResolvedTask{Task: task, InputFrom: source.ID})
+	}
+	return ProjectVerificationPlan{Scope: catalog.Scope, Project: catalog.Project, VerificationPlan: plan, ResolvedTasks: resolved}, nil
 }
 
 // OfficialTasks lists the fixed steps that activation actually resolves
@@ -92,6 +127,15 @@ func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCata
 			Output: "REQUIREMENT_BLOCKERS", Execution: "READ_ONLY", Network: "NONE",
 			RequiredActions: []iam.Action{iam.ActionDevOpsProjectRead, iam.ActionDevOpsRequirementRead},
 		})
+	}
+	// The definition has no project, caller or plan parameters. Its digest
+	// covers the published contract, not an execution grant or signature.
+	for i := range out.Items {
+		raw, err := json.Marshal(out.Items[i])
+		if err != nil {
+			return TaskCatalog{}, err
+		}
+		out.Items[i].DefinitionDigest = domain.ContentDigest(raw)
 	}
 	return out, nil
 }
