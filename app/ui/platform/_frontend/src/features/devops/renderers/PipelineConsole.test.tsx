@@ -3922,7 +3922,7 @@ const catalogItems = [
   { ...sourceTask, id: "GO_TEST", output: "TEST_RESULT" }, { ...sourceTask, id: "GO_VET", output: "VET_RESULT" },
   ...["PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES"].map(id => ({ ...registeredTask, id, input: "RELEASE_PLAN",
     execution: "READ_ONLY", output: "REQUIREMENT_BLOCKERS", requiredActions: ["devops.project.read", "devops.requirement.read"] }))
-];
+].map((task, i) => ({ ...task, definitionDigest: "sha256:" + String(i + 1).repeat(64) }));
 const catalogPage = (projectId = "sales") => page(catalogItems, { projectId });
 const marketTask = (id: string) => document.querySelector<HTMLButtonElement>('button[data-task-id="' + id + '"][data-task-version="1"]')!;
 const taskCount = () => document.querySelectorAll("button[data-task-id]").length;
@@ -3946,8 +3946,11 @@ const sourceGraph = (vetFirst = false) => ({ nodes: [
 ] });
 const checkout = { id: "CHECKOUT", version: 1, mode: "HEAD" };
 const trialCheckout = { ...checkout, mode: "MERGE_CANDIDATE" };
-const sourcePlan = (vetFirst = false) => ({
-  checkout,
+const sourcePlan = (vetFirst = false, step = checkout) => ({
+  checkout: step,
+  resolvedTasks: catalogItems.slice(0, 3).map((task, i) => ({
+    task, inputFrom: i === 0 ? "RUN_CHANGE" : "CHECKOUT", parameters: i === 0 ? { mode: step.mode } : {}
+  })),
   scope: { tenantId: "tenant" }, projectId: "sales", toolchainImageDigest: digest, limits: sourceTask.limits, planDigest: digest,
   graph: sourceGraph(vetFirst), waves: vetFirst ? [["GO_VET"], ["GO_TEST"]] : [["GO_TEST", "GO_VET"]]
 });
@@ -3988,6 +3991,24 @@ it("edits graph dependencies both ways without Git or a pipeline and previews on
   expect(f.mock.calls[3]![1].method).toBe("POST");
   expect(f.mock.calls[3]![1].headers).not.toHaveProperty("Idempotency-Key");
   expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual(sourceGraph(true));
+  const resolved = [...document.querySelectorAll<HTMLDetailsElement>("details[data-resolved-task]")];
+  expect(resolved.map(row => [row.dataset.resolvedTask, row.dataset.taskVersion, row.dataset.inputFrom])).toEqual([
+    ["CHECKOUT", "1", "RUN_CHANGE"], ["GO_VET", "1", "CHECKOUT"], ["GO_TEST", "1", "CHECKOUT"]
+  ]);
+  resolved.forEach((row, index) => {
+    fireEvent.click(row.querySelector("summary")!);
+    const task = catalogItems.find(item => item.id === row.dataset.resolvedTask)!;
+    expect(row.querySelector("[data-definition-digest]")?.textContent).toBe(task.definitionDigest);
+    expect(row.textContent).toContain("devops.pipeline.activate");
+    if (index === 0) expect(row.querySelector("[data-parameter=mode]")?.textContent).toContain("HEAD");
+    else {
+      expect(row.textContent).toContain("CHECKOUT");
+      expect(row.textContent).toContain(digest);
+      expect(row.textContent).toContain("8 MiB");
+      expect(row.querySelector("[data-parameter]")).toBeNull();
+    }
+  });
+  expect(f).toHaveBeenCalledTimes(4);
   fireEvent.click(document.querySelector('[data-graph-order="parallel"]')!);
   expect(document.querySelector("[data-graph-plan]")).toBeNull();
   fireEvent.click(projectAction("preview-graph"));
@@ -4006,7 +4027,8 @@ it("rejects previews whose project, ordering, tasks or toolchain differ from the
   fireEvent.click(projectAction("verification-graph"));
   for (let i = 0; i < 9; i++) {
     fireEvent.click(projectAction("preview-graph"));
-    await screen.findByRole("alert");
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-graph-error")).toBe(i < 2 ? "unavailable" : "definition");
     expect(document.querySelector("[data-graph-plan]")).toBeNull();
   }
   expect(f).toHaveBeenCalledTimes(12);
@@ -4029,17 +4051,49 @@ async function openSourceGraph(initial: ReturnType<typeof sourcePipeline>, plan:
   return f;
 }
 
+it("invalidates a previously saveable preview when task definitions, sources or parameters no longer match the catalog", async () => {
+  const plan = sourcePlan();
+  const [fetchSource, test, vet] = plan.resolvedTasks;
+  const invalid: unknown[] = [
+    undefined, [], [fetchSource, vet, test], [fetchSource, test, test], [...plan.resolvedTasks, vet],
+    [{ ...fetchSource, inputFrom: "CHECKOUT" }, test, vet],
+    [{ ...fetchSource, parameters: { mode: "MERGE_CANDIDATE" } }, test, vet],
+    [{ ...fetchSource, parameters: { mode: "HEAD", ref: "main" } }, test, vet],
+    [fetchSource, { ...test, inputFrom: "GO_VET" }, vet],
+    ...[null, [], { mode: "HEAD" }, { command: "test" }].map(parameters => [fetchSource, test, { ...vet, parameters }]),
+    ...[{ version: 2 }, { definitionDigest: catalogItems[2]!.definitionDigest }, { input: "VET_RESULT" },
+      { network: "SOURCE_CONNECTION" }, { requiredActions: [] }, { unexpected: true },
+      { limits: { ...sourceTask.limits, stepTimeoutSeconds: 601 } },
+      { toolchainDigest: "sha256:" + "b".repeat(64) }].map(change =>
+      [fetchSource, { ...test, task: { ...test!.task, ...change } }, vet])
+  ];
+  const f = await openSourceGraph(sourcePipeline(3), plan,
+    ...invalid.map(resolvedTasks => Response.json({ ...plan, resolvedTasks })));
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(projectAction("save-graph").disabled).toBe(false));
+  for (let index = 0; index < invalid.length; index++) {
+    fireEvent.click(projectAction("preview-graph"));
+    expect(projectAction("save-graph").disabled).toBe(true);
+    await waitFor(() => expect(document.querySelector("[data-graph-error=definition]")).toBeTruthy());
+    expect(f).toHaveBeenCalledTimes(7 + index);
+    expect(document.querySelector("[data-graph-plan], [data-resolved-task]")).toBeNull();
+    expect(projectAction("save-graph").disabled).toBe(true);
+  }
+  expect(f.mock.calls.slice(5).every(([path]) => path.endsWith("/verification-plan"))).toBe(true);
+});
+
 it("requires preview of the exact trial input and rejects a head-only readback with unchanged dependencies", async () => {
   const trial = { ...sourceGraph(), mergeCandidate: true };
   const readback = sourcePipeline(4, true);
   readback.draft.contentDigest = digest;
   const stored = { ...readback, draft: { ...readback.draft, spec: { ...readback.draft.spec, verificationGraph: trial } } };
-  const f = await openSourceGraph(sourcePipeline(3, true), { ...sourcePlan(), checkout: trialCheckout, graph: trial }, Response.json(stored), Response.json(readback));
+  const f = await openSourceGraph(sourcePipeline(3, true), { ...sourcePlan(false, trialCheckout), graph: trial }, Response.json(stored), Response.json(readback));
   fireEvent.click(document.querySelector('input[name="merge-candidate"]')!);
   expect(projectAction("activate-graph").disabled).toBe(true);
   expect(projectAction("save-graph").disabled).toBe(true);
   fireEvent.click(projectAction("preview-graph"));
   await waitFor(() => expect(document.querySelector("[data-graph-source=TRIAL]")).toBeTruthy());
+  expect(document.querySelector("[data-parameter=mode]")?.textContent).toContain("MERGE_CANDIDATE");
   expect(JSON.parse(f.mock.calls[5]![1].body)).toEqual(trial);
   fireEvent.click(projectAction("save-graph"));
   fireEvent.click(document.querySelector('[data-confirm="save-graph"]')!);
@@ -4168,6 +4222,7 @@ it("opens the required checkout from the change filter without a connection and 
   fireEvent.click(marketTask("CHECKOUT"));
   const details = screen.getByRole("dialog").querySelector("[data-task-detail=CHECKOUT]")!;
   expect(details.textContent).toContain("120");
+  expect(details.querySelector("[data-definition-digest]")?.textContent).toBe(catalogItems[0]!.definitionDigest);
   expect(details.textContent).toContain("devops.pipeline.activate");
   expect(projectAction("plan-check")).toBeNull();
   fireEvent.click(projectAction("arrange-checkout"));
@@ -4254,14 +4309,14 @@ it("rejects unverified scopes, task substitutions, expanded permissions and unsu
   vi.stubGlobal("fetch", f);
   for (const invalid of [page(catalogItems, { projectId: "sales", scope: { tenantId: "other" } }), catalogPage("tools"),
     page(catalogItems.slice(1), { projectId: "sales" }), page([...catalogItems].reverse(), { projectId: "sales" }),
-    ...[{ network: "ANY" }, { modes: ["HEAD"] }, { timeoutSeconds: 300 }, { ref: "main" }, { limits: sourceTask.limits },
+    ...[{ definitionDigest: undefined }, { network: "ANY" }, { modes: ["HEAD"] }, { timeoutSeconds: 300 }, { ref: "main" }, { limits: sourceTask.limits },
       { output: "VET_RESULT" }, { requiredActions: [] }].map(overrides =>
         page([{ ...catalogItems[0], ...overrides }, ...catalogItems.slice(1)], { projectId: "sales" })),
-    ...[{ id: "GO_VET" }, { provider: "TEAM" }, { version: 2 }, { execution: "READ_ONLY" }, { output: "VET_RESULT" },
+    ...[{ definitionDigest: "sha256:" + "A".repeat(64) }, { id: "GO_VET" }, { provider: "TEAM" }, { version: 2 }, { execution: "READ_ONLY" }, { output: "VET_RESULT" },
       { requiredActions: ["devops.pipeline.activate", "devops.project.create"] }, { network: "ANY" }, { toolchainDigest: "abc" },
       { limits: { ...sourceTask.limits, memoryBytes: 1 } }].map(overrides =>
         page([catalogItems[0], { ...catalogItems[1], ...overrides }, ...catalogItems.slice(2)], { projectId: "sales" })),
-    ...[{ toolchainDigest: digest }, { limits: sourceTask.limits }, { requiredActions: ["devops.project.read"] }].map(overrides =>
+    ...[{ definitionDigest: "abc" }, { toolchainDigest: digest }, { limits: sourceTask.limits }, { requiredActions: ["devops.project.read"] }].map(overrides =>
       page([...catalogItems.slice(0, 5), { ...catalogItems[5], ...overrides }], { projectId: "sales" }))]) {
     f.mockResolvedValueOnce(invalid);
     await expect(taskCatalog(installedRoutes, "tenant", "sales", "browser", new AbortController().signal))

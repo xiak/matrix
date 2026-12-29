@@ -2,20 +2,22 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { CheckCheck, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
+import { ArrowRight, CheckCheck, ChevronRight, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
 import { Alert, Badge, Button, Card, Checkbox, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { TaskDetail } from "./TaskDetail";
 import { VerificationPath } from "./VerificationPath";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
+import type { CatalogTask } from "../repositories/taskCatalog";
 import {
   activateGraph, graphText, orders, parseGraph, previewGraph, readGraph, saveGraph, stages,
-  type Context, type GraphTarget, type Order
+  type Context, type GraphTarget, type Order, type ResolvedTask
 } from "../repositories/verificationGraph";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./VerificationGraph.module.css";
 
 type Props = {
-  context: Context; project: ResourceChoice; pipelines: ResourceChoice[]; toolchain: string; salesClosed: boolean;
+  context: Context; project: ResourceChoice; pipelines: ResourceChoice[]; catalog: CatalogTask[]; salesClosed: boolean;
   onBack(): void; onExpired(): void;
 };
 type Failure = "denied" | "missing" | "changed" | "uncertain";
@@ -78,8 +80,9 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
 type EditorProps = Omit<Props, "project" | "pipelines" | "onBack"> & {
   initial?: GraphTarget; changed(value: boolean): void; saving: boolean; busy(pending: boolean): void;
 };
-function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, saving, busy }: EditorProps) {
+function Editor({ context, initial, onExpired, catalog, salesClosed, changed, saving, busy }: EditorProps) {
   const t = useTranslations("VerificationGraph");
+  const toolchain = catalog.find(task => task.input === "SOURCE_SNAPSHOT")!.toolchainDigest;
   const [target, update] = useState(initial);
   const savedTrial = !!target?.draft.spec.verificationGraph?.mergeCandidate;
   const [trial, setTrial] = useState(savedTrial);
@@ -97,6 +100,8 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
   });
   const pending = !!request && !plan;
   const locked = pending || saving;
+  const schedule = plan?.data ? ["CHECKOUT", ...plan.data.waves.flat()].map(id =>
+    plan.data.resolvedTasks.find(entry => entry.task.id === id)!) : [];
   const write = useRef<AbortController | null>(null);
   const field = useId();
   const canSave = !!(order && plan?.data && target && (target.order !== order || savedTrial !== trial) && !salesClosed);
@@ -155,10 +160,10 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     {target ? <div className={styles.line} data-graph-version={target.metadata.resourceVersion}>
       <strong>{t("draft")} v{target.metadata.resourceVersion}</strong>
       <Badge status="info">{t(target.order ?? "fixed")}</Badge>
-      <span>{t(savedTrial ? "trial" : "head")}</span>
-      <span>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")}</span>
-      {activated ? <span role="status" data-graph-activated={target.activeRevision?.revision}>{t("activated")}</span> :
-        target !== initial && <span role="status" data-graph-saved={target.metadata.resourceVersion}>{t("saved")}</span>}
+      <span className={styles.hint}>{t(savedTrial ? "trial" : "head")}</span>
+      <span className={styles.hint}>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")}</span>
+      {activated ? <span className={styles.hint} role="status" data-graph-activated={target.activeRevision?.revision}>{t("activated")}</span> :
+        target !== initial && <span className={styles.hint} role="status" data-graph-saved={target.metadata.resourceVersion}>{t("saved")}</span>}
       {!salesClosed && !activated && <Button data-action="activate-graph" size="small" variant="secondary"
         disabled={!canActivate || locked} aria-haspopup="dialog" onClick={() => confirm("activate-graph")}>
         {t("activate")}
@@ -184,7 +189,7 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     </details>
     <div className={styles.line}>
       <Button variant={plan?.data ? "secondary" : "primary"} data-action="preview-graph" disabled={!order || locked}
-        loading={pending} onClick={() => order && submit(() => (signal: AbortSignal) => previewGraph(context, order, toolchain, signal, trial))}>
+        loading={pending} onClick={() => order && submit(() => (signal: AbortSignal) => previewGraph(context, order, catalog, signal, trial))}>
         {t("preview")}
       </Button>
       {target && !salesClosed && <Button data-action="save-graph" disabled={!canSave || locked} aria-haspopup="dialog"
@@ -193,16 +198,20 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
         onClick={() => confirm("restore-fixed")}>{t("restore")}</Button>}
     </div>
     {saving && <span role="status">{t("saving")}</span>}
-    {plan?.error && <Alert status="warning"><span role="alert">{t(plan.error)}</span></Alert>}
+    {plan?.error && <Alert status="warning"><span role="alert" data-graph-error={plan.error === "changed" ? "definition" : plan.error}>
+      {t(plan.error === "changed" ? "definition" : plan.error)}
+    </span></Alert>}
     {plan?.data && <div className={styles.report} data-graph-plan="ready">
       <div className={styles.line} role="status">
         <Badge status="success">{t("compiled")}</Badge>
-        <span data-graph-source={trial ? "TRIAL" : "HEAD"} data-checkout-mode={plan.data.checkout.mode}>
+        <span className={styles.hint} data-graph-source={trial ? "TRIAL" : "HEAD"} data-checkout-mode={plan.data.checkout.mode}>
           {plan.data.checkout.id}@{plan.data.checkout.version} · {t(trial ? "trial" : "head")}
         </span>
-        <span>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>
+        <span className={styles.hint}>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>
       </div>
-      <details>
+      <p className={styles.hint}>{t("sharedSource")}</p>
+      <div>{schedule.map(entry => <ResolvedDefinition key={entry.task.id} entry={entry} />)}</div>
+      <details className={styles.proof}>
         <summary>{t("proof")}</summary>
         <dl>
           <dt>{t("digest")}</dt><dd><code>{plan.data.planDigest}</code></dd>
@@ -241,6 +250,21 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       </div>
     </Dialog>}
   </div>;
+}
+
+function ResolvedDefinition({ entry }: { entry: ResolvedTask }) {
+  const t = useTranslations("TaskMarket");
+  const { task } = entry;
+  return <details className={styles.resolved} data-resolved-task={task.id} data-task-version={task.version}
+    data-input-from={entry.inputFrom}>
+    <summary>
+      <ChevronRight size={16} aria-hidden />
+      <strong>{t(`names.${task.id}`)}</strong>
+      <code>{task.id}@{task.version}</code>
+      <span>{t(task.input)} <ArrowRight size={14} aria-label={t("output")} /> {t(task.output)}</span>
+    </summary>
+    <TaskDetail resolved={entry} />
+  </details>;
 }
 
 function Drawing({ order, trial }: { order: Order; trial: boolean }) {

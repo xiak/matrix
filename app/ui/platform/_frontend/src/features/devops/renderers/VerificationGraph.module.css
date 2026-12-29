@@ -17,7 +17,7 @@
   gap: var(--xiak-spacing-tight);
   min-width: 0;
 }
-.hint, .node code, .report dt, .line > span {
+.hint, .node code, .report dt {
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
 }
@@ -62,12 +62,37 @@
   border-radius: var(--xiak-radius-panel);
 }
 .editor summary { cursor: pointer; width: fit-content; color: var(--xiak-color-accent-text); }
-.text[open] summary, .report dt { margin-block: var(--xiak-spacing-tight); }
-.text textarea, .editor code { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text[open] summary, .proof dt { margin-block: var(--xiak-spacing-tight); }
+.text textarea, .editor code { font-family: var(--xiak-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .report {
   padding: var(--xiak-spacing-default);
   border: var(--xiak-border-subtle);
   border-radius: var(--xiak-radius-panel);
+}
+.resolved { border-block-start: var(--xiak-border-subtle); }
+.resolved[open] { padding-block-end: var(--xiak-spacing-default); }
+.resolved > summary {
+  width: 100%;
+  min-height: var(--xiak-control-height);
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: var(--xiak-spacing-tight);
+  padding-block: var(--xiak-spacing-tight);
+  color: var(--xiak-color-text-strong);
+}
+.resolved > summary::-webkit-details-marker { display: none; }
+.resolved[open] > summary > svg { transform: rotate(90deg); }
+.resolved > summary:is(:hover, :focus-visible) strong { color: var(--xiak-color-accent-text); }
+.resolved > summary code, .resolved > summary span {
+  font-size: var(--xiak-font-size-small);
+  color: var(--xiak-color-text-muted);
+}
+.resolved > summary span { display: flex; gap: var(--xiak-spacing-tight); align-items: center; }
+.resolved > summary span svg { flex-shrink: 0; }
+@container (max-width: 40rem) {
+  .resolved > summary { grid-template-columns: auto 1fr auto; }
+  .resolved > summary span { grid-column: 2 / -1; }
 }
 @container (max-width: 44rem) {
   .drawing { flex-direction: column; gap: var(--xiak-spacing-tight); padding: var(--xiak-spacing-default); }
