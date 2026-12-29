@@ -499,7 +499,8 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
 
       <Layout.Content>
         <ContentPage utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)}
-          inert={Boolean(navigation.pendingHref && !pendingSelection) || undefined} data-navigating={navigation.pendingHref ? "true" : undefined}>
+          inert={Boolean(navigation.pendingHref && !pendingSelection) || undefined}
+          aria-busy={navigation.pendingHref ? true : undefined} data-navigating={navigation.pendingHref ? "true" : undefined}>
           {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle} back={restoring.back} hidden={restoring.optionalBack}
             moduleTitle={restoring.banner && !restoring.back ? pageTitle : undefined}
             leading={preview && <span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :

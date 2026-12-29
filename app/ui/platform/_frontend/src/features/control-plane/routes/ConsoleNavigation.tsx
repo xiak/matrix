@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useTransition, type ComponentProps, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
@@ -12,6 +12,7 @@ type NavigationOptions = { replace?: boolean; scroll?: boolean; onAccepted?(): v
 type ConsoleNavigationState = {
   selection: ControlPlaneRouteSelection;
   currentHref: string;
+  clientRoutes: boolean;
   pendingHref: string | null;
   pendingSelection: ControlPlaneRouteSelection | null;
   navigationFocusKey?: string;
@@ -19,6 +20,9 @@ type ConsoleNavigationState = {
 };
 
 const NavigationContext = createContext<ConsoleNavigationState | null>(null);
+// Pending feedback belongs to the frame and links. Readers and editors
+// subscribe only to the route that actually owns their data.
+const RouteContext = createContext<Pick<ConsoleNavigationState, "currentHref" | "selection" | "navigate"> | null>(null);
 const DirectoryQueryContext = createContext<Pick<URLSearchParams, "get" | "has"> | null>(null);
 
 export function DirectoryQueryProvider({ pendingHref, regions, selectRegion, children }: {
@@ -79,6 +83,9 @@ const canonicalHref = (href: string) => {
 type NavigationProps = {
   currentHref: string;
   selection: ControlPlaneRouteSelection;
+  // The live console renders its routes inside the persistent layout. Its
+  // exported leaf pages are empty and only serve direct browser entries.
+  clientRoutes?: boolean;
   // Only a renderer that owns the entire destination may project it before
   // commit. A shared router can announce navigation without doing so.
   parsePathname?: (pathname: string) => ControlPlaneRouteSelection;
@@ -89,7 +96,7 @@ export function ConsoleNavigationProvider(props: NavigationProps) {
   return <UnsavedChangesProvider><ConsoleNavigationBoundary {...props} /></UnsavedChangesProvider>;
 }
 
-function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, children }: NavigationProps) {
+function ConsoleNavigationBoundary({ currentHref, selection, clientRoutes = false, parsePathname, children }: NavigationProps) {
   const router = useRouter();
   const requestLeave = useLeaveConfirmation();
   const [isPending, startTransition] = useTransition();
@@ -97,41 +104,35 @@ function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, chil
   // A link can be busy before the receiving workspace has been authorized.
   const pendingHref = isPending ? destination?.href ?? null : null;
   const pendingSelection = pendingHref && parsePathname ? parsePathname(pendingHref.split(/[?#]/)[0] ?? "") : null;
-  const previousHref = useRef(currentHref);
-  const focusSequence = useRef(0);
-  const [committedFocusKey, setCommittedFocusKey] = useState<string>();
-
-  // Next restores document focus when an RSC navigation commits. Announce the
-  // accepted destination immediately, then focus the same stable title once
-  // more after commit so keyboard focus cannot fall back to the document.
-  useLayoutEffect(() => {
-    if (previousHref.current === currentHref) return;
-    previousHref.current = currentHref;
-    focusSequence.current += 1;
-    setCommittedFocusKey(`committed:${focusSequence.current}:${currentHref}`);
-  }, [currentHref]);
-  const navigationFocusKey = pendingSelection ? `pending:${pendingHref}` : committedFocusKey;
+  const pending = useRef<string | null>(null);
+  useLayoutEffect(() => { pending.current = pendingHref; }, [pendingHref]);
+  // A changed URL is already a focus key. Avoid committing the entire
+  // workspace a second time just to focus its heading.
+  const [entry, setEntry] = useState<string | null>(currentHref);
+  if (entry !== null && entry !== currentHref) setEntry(null);
+  const navigationFocusKey = pendingSelection ? `pending:${pendingHref}` : entry === null ? currentHref : undefined;
 
   // Overlay and compact-navigation dismissal is an accepted-navigation side
   // effect. Run it after the destination frame has reached the DOM so closing
   // a launcher can never reveal the old page for a frame.
   useLayoutEffect(() => { destination?.onAccepted?.(); }, [destination]);
 
-  function navigate(href: string, options?: NavigationOptions) {
+  const navigate = useCallback((href: string, options?: NavigationOptions) => {
     const target = canonicalHref(href);
     // Read the committed URL at the interaction boundary, including entity queries.
     // The shell itself need not subscribe to every search-param change.
     const committed = typeof window !== "undefined" && /^\/console(?:\/|$)/.test(window.location.pathname)
       ? canonicalHref(window.location.pathname + window.location.search + window.location.hash)
       : currentHref;
-    if (target === committed && !isPending) { options?.onAccepted?.(); return; }
-    if (target === destination?.href && isPending) { options?.onAccepted?.(); return; }
+    if (target === committed && !pending.current) { options?.onAccepted?.(); return; }
+    if (target === pending.current) { options?.onAccepted?.(); return; }
     const proceed = () => {
       setDestination({ href: target, onAccepted: options?.onAccepted });
       startTransition(() => {
-        // Native history also schedules a Next transition. Announce the
-        // accepted link immediately without requesting a second RSC tree.
-        if (target.split(/[?#]/)[0] === committed.split(/[?#]/)[0]) {
+        // Next synchronizes pathname and search params through its native
+        // history integration. Do not wait for an empty server leaf before
+        // mounting the real, permission-checked workspace.
+        if ((clientRoutes && target.startsWith("/console/")) || target.split(/[?#]/)[0] === committed.split(/[?#]/)[0]) {
           if (options?.replace) window.history.replaceState(null, "", href);
           else window.history.pushState(null, "", href);
           return;
@@ -145,11 +146,17 @@ function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, chil
     };
     if (target.split("#")[0] === committed.split("#")[0]) proceed();
     else requestLeave(proceed);
-  }
-
-  return <NavigationContext.Provider value={{ selection, currentHref, pendingHref, pendingSelection, navigationFocusKey, navigate }}>
-    {children}
+  }, [clientRoutes, currentHref, requestLeave, router, startTransition]);
+  const route = useMemo(() => ({ selection, currentHref, navigate }), [selection, currentHref, navigate]);
+  return <NavigationContext.Provider value={{ ...route, clientRoutes, pendingHref, pendingSelection, navigationFocusKey }}>
+    <RouteContext.Provider value={route}>{children}</RouteContext.Provider>
   </NavigationContext.Provider>;
+}
+
+export function useConsoleRoute() {
+  const route = useContext(RouteContext);
+  if (!route) throw new Error("Console routes require ConsoleNavigationProvider");
+  return route;
 }
 
 export function useConsoleNavigation() {
@@ -168,7 +175,8 @@ export function ConsoleLink({ href, onNavigate, onAccepted, ...props }: Omit<Com
     if (!cancelled) onAccepted?.();
   }} />;
   const pending = navigation.pendingHref !== null && navigation.pendingHref === canonicalHref(href);
-  return <Link {...props} href={href} aria-busy={pending || undefined} data-navigation-pending={pending ? "true" : undefined} onNavigate={(event) => {
+  return <Link {...props} href={href} prefetch={navigation.clientRoutes ? false : props.prefetch}
+    aria-busy={pending || undefined} data-navigation-pending={pending ? "true" : undefined} onNavigate={(event) => {
     let cancelled = false;
     onNavigate?.({ preventDefault() { cancelled = true; } });
     event.preventDefault();

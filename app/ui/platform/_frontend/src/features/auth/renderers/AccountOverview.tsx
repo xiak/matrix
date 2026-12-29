@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { ConsoleLink } from "@/features/control-plane/routes/ConsoleNavigation";
 import { useFormatter, useTranslations } from "next-intl";
 import { ArrowRight, Check, Copy, KeyRound, Plus, ShieldCheck, UserCheck, Users } from "lucide-react";
@@ -109,7 +108,7 @@ if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperatio
           {workspace ? <AccessReports workspace={workspace} scene={scene} currentSession={session.current?.session} onNavigate={onNavigate} onOpenReport={setReportKind} reportTriggerRef={reportTrigger} /> : null}
         </> : <Alert>{t("ownAccountHint")}</Alert>}
         <Card>
-          <Card.Header><Typography.Title as="h2" level={3}>{t("permissionPrinciples")}</Typography.Title><Button asChild size="small" variant="ghost"><Link href={workspace ? "/console/access/roles/" : "/console/access/policies/"} onNavigate={open(workspace ? "roles" : "policies")}>{t(workspace ? "viewRoles" : "viewPolicies")}<ArrowRight aria-hidden="true" /></Link></Button></Card.Header>
+          <Card.Header><Typography.Title as="h2" level={3}>{t("permissionPrinciples")}</Typography.Title><Button asChild size="small" variant="ghost"><ConsoleLink href={workspace ? "/console/access/roles/" : "/console/access/policies/"} onNavigate={open(workspace ? "roles" : "policies")}>{t(workspace ? "viewRoles" : "viewPolicies")}<ArrowRight aria-hidden="true" /></ConsoleLink></Button></Card.Header>
           <Card.Body><p className={styles.note}>{t("defaultDenyHint")}</p></Card.Body>
         </Card>
         {workspace ? <Card>
@@ -117,14 +116,14 @@ if (showEvents && workspace) return <WorkspaceDetail title={w("sensitiveOperatio
           <Card.Body><p className={styles.note}>{w("highPoliciesHint")}</p></Card.Body>
           <Table compact={["main", "value"]} className={styles.compactTable} aria-label={w("highPolicies")}>
             <thead><Table.Row header><th scope="col">{w("name")}</th><th scope="col">{w("associations")}</th></Table.Row></thead>
-            <tbody>{reviewPolicies.map((policy) => <Table.Row key={policy.id}><td><Table.PrimaryAction asChild><Link href={`/console/access/policies/?id=${encodeURIComponent(policy.id)}`} onNavigate={open("policies", policy.id)}>{policy.name}</Link></Table.PrimaryAction></td><td><RelationshipLink view="policies" id={policy.id} tab="usage" label={policy.name + " · " + w("associations") + " · " + policyUsageCounts(workspace, policy.id).total}>{policyUsageCounts(workspace, policy.id).total}</RelationshipLink></td></Table.Row>)}</tbody>
+            <tbody>{reviewPolicies.map((policy) => <Table.Row key={policy.id}><td><Table.PrimaryAction asChild><ConsoleLink href={`/console/access/policies/?id=${encodeURIComponent(policy.id)}`} onNavigate={open("policies", policy.id)}>{policy.name}</ConsoleLink></Table.PrimaryAction></td><td><RelationshipLink view="policies" id={policy.id} tab="usage" label={policy.name + " · " + w("associations") + " · " + policyUsageCounts(workspace, policy.id).total}>{policyUsageCounts(workspace, policy.id).total}</RelationshipLink></td></Table.Row>)}</tbody>
           </Table>
         </Card> : null}
       </div>
       <aside className={styles.stack}>
         <AccountIdentityCard scene={scene} />
         <Card>
-          <Card.Header><Typography.Title as="h2" level={3}>{t("subuserSignIn")}</Typography.Title><Button asChild size="small" variant="ghost"><Link href="/console/access/settings/" onNavigate={open("settings")}>{t("settings")}<ArrowRight aria-hidden="true" /></Link></Button></Card.Header>
+          <Card.Header><Typography.Title as="h2" level={3}>{t("subuserSignIn")}</Typography.Title><Button asChild size="small" variant="ghost"><ConsoleLink href="/console/access/settings/" onNavigate={open("settings")}>{t("settings")}<ArrowRight aria-hidden="true" /></ConsoleLink></Button></Card.Header>
           <Card.Body className={styles.detail}>
             <p className={styles.note}>{t("subuserSignInHint")}</p>
             <div><p className={styles.fieldCaption}>{t("idLogin")}</p><AccountIdentifier label={t("idLogin")} value={`username@${scene.accountId}`} /></div>

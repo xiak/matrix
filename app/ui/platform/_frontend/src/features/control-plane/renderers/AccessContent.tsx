@@ -1,12 +1,12 @@
 import { TenantAffiliation } from "@/features/enterprise/renderers/Enterprises";
 import { useSearchParams } from "next/navigation";
-import { useConsoleNavigation } from "../routes/ConsoleNavigation";
+import { useConsoleRoute } from "../routes/ConsoleNavigation";
 import { AccountAccessRenderer } from "@/features/auth/renderers/AccountAccessRenderer";
 import { accountSettingsSection, type AccountAccessView } from "@/features/auth/domain/accounts";
 import type { AccountUserDetailTab } from "@/features/auth/renderers/AccountUserWorkspace";
 
 export function AccessContent({ pendingHref, view, prepareCreate }: { pendingHref?: string | null; view: AccountAccessView; prepareCreate?: boolean }) {
-  const { navigate } = useConsoleNavigation();
+  const { navigate } = useConsoleRoute();
   const currentParams = useSearchParams();
   const params = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams : currentParams;
   const entityId = params.get("id") ?? undefined;

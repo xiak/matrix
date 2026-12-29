@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Suspense, useContext, useEffect, useLayoutEffect, useState } from "react";
+import { StrictMode, Suspense, useContext, useEffect, useLayoutEffect, useState } from "react";
 import { Boxes } from "lucide-react";
 import { Sider, type SiderMenu } from "@ui/xiak";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,9 +26,9 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(window.location.search)
 }));
 vi.mock("next/link", () => ({
-  default: ({ onNavigate, onClick, replace, scroll, ...props }: React.ComponentProps<"a"> & {
-    replace?: boolean; scroll?: boolean; onNavigate?(event: { preventDefault(): void }): void;
-  }) => <a {...props} data-replace={replace} data-scroll={scroll} onClick={event => {
+  default: ({ onNavigate, onClick, replace, scroll, prefetch, ...props }: React.ComponentProps<"a"> & {
+    replace?: boolean; scroll?: boolean; prefetch?: boolean; onNavigate?(event: { preventDefault(): void }): void;
+  }) => <a {...props} data-replace={replace} data-scroll={scroll} data-prefetch={prefetch} onClick={event => {
     onClick?.(event);
     if (event.defaultPrevented) return;
     event.preventDefault();
@@ -1585,7 +1585,7 @@ describe("live console authority and navigation", () => {
     const waiting = new Promise<void>(resolve => { release = resolve; });
     function Router() {
       const [next, setNext] = useState<string>();
-      useEffect(() => { route.push.mockImplementationOnce((url: string) => setNext(url)); }, []);
+      useEffect(() => { vi.spyOn(window.history, "pushState").mockImplementationOnce((_state, _unused, url) => setNext(String(url))); }, []);
       if (next && window.location.pathname !== next) throw waiting;
       return <ControlPlaneLayout>{null}</ControlPlaneLayout>;
     }
@@ -1597,10 +1597,14 @@ describe("live console authority and navigation", () => {
     expect(menu().getByRole("link", { current: "page" })).toBe(home);
     const highlights = () => Array.from(menu().getByRole("navigation").querySelectorAll('[data-selected="true"]'));
     expect(highlights()).toEqual([users]);
+    expect(document.querySelector("main [data-navigating]")?.getAttribute("aria-busy")).toBe("true");
+    expect(users.getAttribute("data-prefetch")).toBe("false");
+    expect(route.push).not.toHaveBeenCalled();
     await act(async () => { window.history.replaceState(null, "", "/console/access/users/"); release(); });
     expect(menu().getByRole("link", { current: "page" })).toBe(users);
     expect(highlights()).toEqual([users]);
     expect(users.hasAttribute("aria-busy")).toBe(false);
+    expect(document.querySelector("main [data-navigating]")).toBeNull();
   });
 
   it("keeps every authorized portal row mounted when visiting its target, a nested page and home", async () => {
@@ -2319,7 +2323,7 @@ describe("live console authority and navigation", () => {
     const waiting = new Promise<void>(resolve => { release = resolve; });
     function Router() {
       const [next, setNext] = useState<string>();
-      useEffect(() => { route.push.mockImplementationOnce((url: string) => setNext(url)); }, []);
+      useEffect(() => { vi.spyOn(window.history, "pushState").mockImplementationOnce((_state, _unused, url) => setNext(String(url))); }, []);
       if (next && window.location.pathname !== next) throw waiting;
       return <ConsoleRouteLayout>{null}</ConsoleRouteLayout>;
     }
@@ -2329,7 +2333,8 @@ describe("live console authority and navigation", () => {
     const rows = menu().getByRole("navigation").querySelectorAll("a,button");
     const heading = screen.getByRole("heading", { level: 1 });
     fireEvent.click(back);
-    await waitFor(() => expect(route.push).toHaveBeenCalledWith("/console/", { scroll: false }));
+    await waitFor(() => expect(window.history.pushState).toHaveBeenCalledWith(null, "", "/console/"));
+    expect(route.push).not.toHaveBeenCalled();
     expect(back.getAttribute("aria-busy")).toBe("true");
     const pendingRows = menu().getByRole("navigation").querySelectorAll("a,button");
     expect(pendingRows).toHaveLength(rows.length);
@@ -2362,6 +2367,8 @@ describe("live console authority and navigation", () => {
     await waitFor(() => expect(resolveProjects).toBeTypeOf("function"));
     const sidebar = within(screen.getByRole("navigation", { name: "DevOps 导航" }));
     const heading = screen.getByRole("heading", { name: "我的工作", level: 1 });
+    expect(document.querySelector('[data-workspace-loading="overview"]')).toBeTruthy();
+    expect(document.querySelector("[data-my-work], select[name=project]")).toBeNull();
     expect(heading.closest("header")?.hasAttribute("data-module-heading")).toBe(true);
     const controls = () => sidebar.getAllByRole("button");
     const initial = controls();
@@ -2385,10 +2392,15 @@ describe("live console authority and navigation", () => {
     expect(controls().every((control, index) => control === initial[index])).toBe(true);
     expect(controls()).toHaveLength(initial.length);
     expect(sidebar.getByRole("button", { name: "流水线" }).getAttribute("aria-current")).toBe("page");
+    // The previous directory supplies read-only labels while the pipeline
+    // list revalidates. Never tear that preview down for a second skeleton.
+    expect(document.querySelector('[data-project-directory="loading"] select[name=project]:disabled')).toBeTruthy();
+    expect(document.querySelector('[data-workspace-loading="overview"]')).toBeNull();
     expect(repositories.disabled).toBe(true);
     fireEvent.click(repositories);
     expect(read.mock.calls.some(([url]) => url.endsWith("/repository-bindings"))).toBe(false);
     await act(async () => resolveProjects(new Response(null, { status: 403 })));
+    expect(document.querySelector("[data-workspace-loading]")).toBeNull();
     expect(sidebar.queryByRole("button", { name: "代码仓库" })).toBeNull();
     expect(screen.queryByText("Sales")).toBeNull();
     window.history.pushState(null, "", "/console/?service=devops&view=environments");
@@ -2408,6 +2420,36 @@ describe("live console authority and navigation", () => {
     const nav = within(await screen.findByRole("navigation", { name: "DevOps" }));
     expect(nav.getByRole("link", { name: "返回控制台" })).toBeTruthy();
     expect(nav.queryByRole("button")).toBeNull();
+  });
+
+  it("restores a shared project tab only after authorization and never borrows another session's project", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    const scope = { tenantId: "company" };
+    const read = vi.fn(async (path: string) => {
+      if (path.endsWith("/projects")) return Response.json({ scope, items: [
+        { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" }
+      ] });
+      if (path.endsWith("/pipelines")) return Response.json({ scope, items: [] });
+      if (path.endsWith("/projects/sales/requirements")) return Response.json({ scope, projectId: "sales", items: [] });
+      throw new Error(path);
+    });
+    vi.stubGlobal("fetch", read);
+    const address = "/console/?service=devops&tab=requirements";
+    window.history.replaceState(null, "", address);
+    const page = render(<StrictMode>{app()}</StrictMode>);
+    const sales = await screen.findByRole("button", { name: "进入项目 Sales" });
+    expect(read.mock.calls.filter(([url]) => url.endsWith("/projects"))).toHaveLength(1);
+    expect(read.mock.calls.some(([url]) => url.includes("/projects/"))).toBe(false);
+    fireEvent.click(sales);
+    await waitFor(() => expect(read.mock.calls.filter(([url]) => url.endsWith("/sales/requirements"))).toHaveLength(1));
+    expect(window.location.pathname + window.location.search).toBe(address);
+    page.unmount();
+    route.id = "another";
+    render(app());
+    await screen.findByRole("button", { name: "进入项目 Sales" });
+    expect(read.mock.calls.filter(([url]) => url.includes("/projects/"))).toHaveLength(1);
+    expect(read.mock.calls.filter(([url]) => url.endsWith("/projects"))).toHaveLength(2);
   });
 
   it("keeps only DevOps in the product sidebar and changes project pages without changing the selected project", async () => {
@@ -2443,6 +2485,8 @@ describe("live console authority and navigation", () => {
     expect(screen.getByRole("button", { name: "我的审批" })).toBeTruthy();
     expect(document.querySelectorAll("[data-action=requirements]")).toHaveLength(1);
     fireEvent.click(sidebar.getByRole("button", { name: "项目管理" }));
+    expect(window.location.search).toBe("?service=devops&tab=projects");
+    page.rerender(app());
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(2);
     fireEvent.change(document.querySelector("[name=project-search]")!, { target: { value: "sale" } });
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(1);
@@ -2460,10 +2504,21 @@ describe("live console authority and navigation", () => {
     fireEvent.click(sidebar.getByRole("button", { name: "需求与计划" }));
     await waitFor(() => expect(read.mock.calls.some(([path]) => path.endsWith("/projects/sales/requirements"))).toBe(true));
     expect(document.querySelector("[data-current-module]")?.getAttribute("data-current-module")).toBe("requirements");
+    const previous = window.history.state;
+    const previousURL = window.location.href;
+    expect(window.location.search).toBe("?service=devops&tab=requirements");
     fireEvent.click(sidebar.getByRole("button", { name: "代码仓库" }));
     await waitFor(() => expect(read.mock.calls.some(([path]) => path.endsWith("/projects/sales/repository-bindings"))).toBe(true));
     expect(sidebar.getByRole("button", { name: "代码仓库" }).getAttribute("aria-current")).toBe("page");
+    expect(window.location.search).toBe("?service=devops&tab=project-repositories");
+    window.history.replaceState(previous, "", previousURL);
+    fireEvent(window, new PopStateEvent("popstate", { state: previous }));
+    page.rerender(app());
+    await waitFor(() => expect(read.mock.calls.filter(([path]) => path.endsWith("/sales/requirements"))).toHaveLength(2));
+    expect(sidebar.getByRole("button", { name: "需求与计划" }).getAttribute("aria-current")).toBe("page");
+    expect(read.mock.calls.filter(([path]) => path.endsWith("/projects"))).toHaveLength(1);
     fireEvent.click(sidebar.getByRole("button", { name: "我的工作" }));
+    expect(window.location.search).toBe("?service=devops");
     expect(document.querySelector("select[name=project]")).toBeNull();
     expect(document.querySelector("[data-recent=project-repositories]")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "我的审批" }));

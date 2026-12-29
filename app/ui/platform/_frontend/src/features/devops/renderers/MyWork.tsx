@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Search, Workflow, X } from "lucide-react";
-import { Badge, Button, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import { Badge, Button, Card, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
 import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
@@ -134,7 +134,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
         </Button>}
       </div>}
       <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
-        {loading && <div role="status" className={styles.empty}>{t("loadingWork")}</div>}
+        {loading && <Card.Loading label={t("loadingWork")} rows={3} />}
         {response?.error && <div role="alert" className={styles.empty}>{t("workUnavailable")}</div>}
         {matches.slice(offset, offset + pageSize).map(row => {
           const { project } = row;

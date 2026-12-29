@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConsoleLink, ConsoleNavigationProvider, useConsoleNavigation } from "./ConsoleNavigation";
+import { ConsoleLink, ConsoleNavigationProvider, useConsoleNavigation, useConsoleRoute } from "./ConsoleNavigation";
 import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 import { useUnsavedChanges } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
@@ -22,7 +22,7 @@ vi.mock("../renderers/AccountMenu", async (importOriginal) => {
   return { ...actual, AccountMenu: (props: React.ComponentProps<typeof actual.AccountMenu>) => { staticHeaderRender(); return <actual.AccountMenu {...props} />; } };
 });
 vi.mock("next/link", () => ({
-  default: ({ onNavigate, onClick, href, children, replace, scroll, ...props }: React.ComponentProps<"a"> & { replace?: boolean; scroll?: boolean; onNavigate?(event: { preventDefault(): void }): void }) => <a {...props} href={href} data-replace={replace} data-scroll={scroll} onClick={(event) => {
+  default: ({ onNavigate, onClick, href, children, replace, scroll, prefetch, ...props }: React.ComponentProps<"a"> & { replace?: boolean; scroll?: boolean; prefetch?: boolean; onNavigate?(event: { preventDefault(): void }): void }) => <a {...props} href={href} data-replace={replace} data-scroll={scroll} data-prefetch={prefetch} onClick={(event) => {
     onClick?.(event);
     if (event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || props.target === "_blank" || props.download !== undefined) {
@@ -136,6 +136,51 @@ function Harness({ initialHref = "/console/", onAccepted, withDraft = false, hea
 afterEach(() => { cleanup(); requests.clear(); vi.clearAllMocks(); window.history.replaceState(null, "", "/"); });
 
 describe("Console navigation", () => {
+  it("opens layout-owned routes without a server leaf or re-rendering outgoing data readers", async () => {
+    const visits = vi.fn();
+    function Reader() {
+      const route = useConsoleRoute();
+      visits(route.currentHref);
+      return <output>{route.currentHref}</output>;
+    }
+    const home = "/console/";
+    const groups = "/console/access/groups/?id=group%2Fexample";
+    const child = <><Reader /><NavigationControls /></>;
+    const renderAt = (href: string) => <ConsoleNavigationProvider clientRoutes currentHref={href}
+      selection={parseControlPlanePathname(href.split("?")[0]!)}>
+      {child}
+    </ConsoleNavigationProvider>;
+    window.history.replaceState(null, "", home);
+    const screenAt = render(renderAt(home));
+    const link = screen.getByRole("link", { name: "Group detail" });
+    fireEvent.click(link, { ctrlKey: true });
+    expect(window.location.pathname).toBe(home);
+    fireEvent.click(link);
+    expect(window.location.pathname + window.location.search).toBe(groups);
+    expect(router.push).not.toHaveBeenCalled();
+    expect(visits.mock.calls).toEqual([[home]]);
+    screenAt.rerender(renderAt(groups));
+    expect(visits.mock.calls).toEqual([[home], [groups]]);
+    expect(screen.getByLabelText("Pending destination").textContent).toBe("idle");
+  });
+
+  it("keeps an unsaved draft in place before accepting a local cross-directory visit", async () => {
+    window.history.replaceState(null, "", "/console/");
+    render(<LocaleProvider><ConsoleNavigationProvider clientRoutes currentHref="/console/" selection={{ section: "overview" }}>
+      <DraftProbe /><NavigationControls />
+    </ConsoleNavigationProvider></LocaleProvider>);
+    fireEvent.change(screen.getByLabelText("Workflow draft"), { target: { value: "edit" } });
+    const role = screen.getByRole("link", { name: "Roles" });
+    fireEvent.click(role);
+    fireEvent.click(await screen.findByRole("button", { name: draftCopy.stay }));
+    expect(window.location.pathname).toBe("/console/");
+    expect(screen.getByDisplayValue("edit")).toBeTruthy();
+    fireEvent.click(role);
+    fireEvent.click(await screen.findByRole("button", { name: draftCopy.leave }));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/access/roles/"));
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
   it("accepts successful LIVE Group deletion navigation after the busy guard unmounts and retains the exact receipt counts", async () => {
     const fixture = deletionFixture(); const accepted = vi.fn(); const user = userEvent.setup({ delay: null });
     window.history.replaceState(null, "", `/console/access/groups/?id=${deletionGroup.group.id}`);

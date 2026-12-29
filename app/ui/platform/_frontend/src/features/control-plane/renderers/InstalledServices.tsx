@@ -2,15 +2,17 @@
 
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Card, Sider } from "@ui/xiak";
+import { Alert, Button, Sider } from "@ui/xiak";
+import { DevOpsWorkspaceLoading } from "@/features/devops/renderers/DevOpsWorkspaceLoading";
 import { useEffectiveCredential, useExpireEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { useSession } from "@/features/auth/application/SessionProvider";
 import type { DeliveryRoutes } from "@/features/devops/repositories/delivery";
 import { controlPlaneInventory, type ServiceListState } from "../repositories/installedProducts";
-import { useConsoleNavigation } from "../routes/ConsoleNavigation";
+import { useConsoleRoute } from "../routes/ConsoleNavigation";
 import styles from "./ConsoleOverview.module.css";
 
-const DevOpsWorkspace = lazy(() => import("@/features/devops/renderers/DevOpsWorkspace"));
+const loadWorkspace = () => import("@/features/devops/renderers/DevOpsWorkspace");
+const DevOpsWorkspace = lazy(loadWorkspace);
 
 export function useInstalledServices(active: boolean, source: "services" | "products", refresh: "clear" | "retain" = "clear") {
   const credential = useEffectiveCredential();
@@ -62,8 +64,13 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
   const role = useRoleSession();
   const session = useSession();
   const sessionId = role.mode === "ROLE" ? role.identity?.session.id : session.current?.session.id;
-  const { navigate } = useConsoleNavigation();
+  const { navigate } = useConsoleRoute();
   const { state, paused, credential, reload } = useInstalledServices(true, combined ? "products" : "services");
+  // Fetch code alongside the product check. The workspace itself cannot
+  // mount or read projects until the current installation is verified.
+  useEffect(() => { void loadWorkspace().catch(() => undefined); }, []);
+  const page = view === "environments" || view === "pipelines" ? view : "overview";
+  const loading = <DevOpsWorkspaceLoading view={page} />;
   const services = Array.isArray(state) ? state : [];
   const product = services.find((s) => s.id === "devops");
   const hosting = services.find((s) => s.id === "application-paas" && s.health !== "UNAVAILABLE");
@@ -81,15 +88,15 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
     {changing ? <Alert status="warning">{t("changing")}</Alert> :
       product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
       ready ?
-      <Suspense fallback={<Card.Loading label={t("loading")} />}>
-        <DevOpsWorkspace sessionId={sessionId} routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
+      <Suspense fallback={loading}>
+        <DevOpsWorkspace sessionId={sessionId} routes={combined} view={page}
           changeView={combined ? undefined : (tab) => navigate("/console/?service=devops" + (tab === "overview" ? "" : "&view=" + tab))}
           tenant={tenant} credential={credential} version={product.version} salesClosed={product.salesClosed}
           subjectId={role.mode === "ROLE" ? role.identity?.role.id : session.current?.session.principalId}
           git={services.some((s) => s.id === "gitea")} zot={services.some((s) => s.id === "zot")}
           hosting={Boolean(hosting)} canProvision={Boolean(hosting && !hosting.salesClosed)} />
       </Suspense> :
-      !state ? <Card.Loading label={t("loading")} /> :
+      !state ? loading :
       <p role="status">{t(state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
         "notInstalled")}</p>}
     {(state === "unavailable" || product?.health === "UNAVAILABLE" || changing) &&
