@@ -26,7 +26,7 @@ func (v *handler) integration(w http.ResponseWriter, r *http.Request) {
 
 func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integration bool) {
 	id := r.PathValue("requirementId")
-	write := id != "" && r.Method == http.MethodPost
+	write := (id != "" || integration) && r.Method == http.MethodPost
 	if write {
 		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
 			return
@@ -66,12 +66,13 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		}
 	}
 	wholeRelease := integration && id == ""
-	if wholeRelease && (len(q) != 1 || !domain.ValidRequirementRelease(q.Get("release")) || len(r.Header.Values("Idempotency-Key")) != 0) ||
+	if wholeRelease && !write && (len(q) != 1 || !domain.ValidRequirementRelease(q.Get("release")) || len(r.Header.Values("Idempotency-Key")) != 0) ||
 		integration && !wholeRelease && !write && version == 0 {
 		invalid()
 		return
 	}
 	var command *domain.RequirementCommand
+	var joint domain.JointCommand
 	var decision domain.IntegrationCommand
 	var key string
 	if write {
@@ -83,7 +84,12 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		if !ok {
 			return
 		}
-		if integration {
+		if wholeRelease {
+			if len(q) != 0 || devops.Decode(bytes.NewReader(raw), &joint) != nil || !joint.Valid() {
+				invalid()
+				return
+			}
+		} else if integration {
 			if devops.Decode(bytes.NewReader(raw), &decision) != nil || !decision.Valid() {
 				invalid()
 				return
@@ -114,7 +120,9 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		return v.authorizeRelated(r, a, action, kind, target)
 	}
 	var result any
-	if wholeRelease {
+	if wholeRelease && write {
+		result, err = v.config.Mainline.StartJointCheck(r.Context(), project, a, check, joint, key)
+	} else if wholeRelease {
 		result, err = v.config.Mainline.ReleaseIntegration(r.Context(), project, q.Get("release"), a, check)
 	} else if id == "" {
 		filter := mainline.RequirementFilter{Release: q.Get("release"), Pipeline: devops.ResourceID(q.Get("pipelineId")), Run: devops.ResourceID(q.Get("runId")), After: q.Get("after")}

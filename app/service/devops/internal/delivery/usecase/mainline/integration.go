@@ -111,7 +111,7 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		return none, empty, err
 	}
 	var ids integrationDecisions
-	if err = ids.check(a, access, project, authorize, inputs, c); err != nil {
+	if err = ids.check(a, access, project, authorize, inputs, c, false); err != nil {
 		return none, empty, err
 	}
 	if prior.KeyDigest != "" {
@@ -126,7 +126,7 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		return none, empty, ctx.Err()
 	}
 	if queried {
-		if err = ids.check(a, access, project, authorize, inputs, c); err != nil {
+		if err = ids.check(a, access, project, authorize, inputs, c, false); err != nil {
 			return none, empty, err
 		}
 	}
@@ -182,7 +182,7 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 // seconds, so recheck the whole set against the original account and scope.
 type integrationDecisions []string
 
-func (decisions *integrationDecisions) check(a, access port.Authorization, project devops.ResourceID, authorize ProjectAuthorization, inputs []domain.IntegrationInput, c *domain.IntegrationCommand) error {
+func (decisions *integrationDecisions) check(a, access port.Authorization, project devops.ResourceID, authorize ProjectAuthorization, inputs []domain.IntegrationInput, c *domain.IntegrationCommand, joint bool) error {
 	// Authorize the whole selection before making even one provider call.
 	// Shared connections cost one decision per distinct action and resource.
 	type permission struct {
@@ -219,6 +219,16 @@ func (decisions *integrationDecisions) check(a, access port.Authorization, proje
 	if c != nil {
 		if e := unique(authorize.require(a, IntegrationPermission(c.Action), iam.ResourceDevOpsProject, project)); e != nil {
 			return e
+		}
+	}
+	if joint {
+		if e := unique(authorize.require(a, iam.ActionDevOpsIntegrationTest, iam.ResourceDevOpsProject, project)); e != nil {
+			return e
+		}
+		for _, v := range inputs {
+			if e := unique(authorize.require(a, iam.ActionDevOpsRunReplay, iam.ResourcePipelineRun, v.Change.Run)); e != nil {
+				return e
+			}
 		}
 	}
 	seen := make(map[permission]bool)

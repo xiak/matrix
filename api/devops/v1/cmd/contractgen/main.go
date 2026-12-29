@@ -165,7 +165,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":          object{"get": softwareReleaseOperation(false, false)},
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":    object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
 		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/release-integration":                      object{"get": releaseIntegrationOperation()},
+		"/v1/projects/{projectId}/release-integration":                      object{"get": releaseIntegrationOperation(), "post": jointOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
@@ -732,6 +732,14 @@ func integrationDecisionOperation() object {
 	return object{"operationId": "decideRequirementIntegration", "summary": "Submit, review or withdraw one project integration request without modifying a repository",
 		"parameters":  []any{openapi31.PathIDParameter("projectId"), object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")}, openapi31.ComponentRef("#/components/parameters/IdempotencyKey")},
 		"requestBody": openapi31.JSONRequestBody("IntegrationCommand"), "responses": responses}
+}
+
+func jointOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
+	responses["200"] = response("Latest status of the requested check. Only PASSED means the host tests and vet passed. No repository or release mutation.", "ReleaseIntegration", nil)
+	return object{"operationId": "startJointCheck", "summary": "Test one host against every other trial module of the same ready release in its dedicated pool",
+		"parameters":  []any{openapi31.PathIDParameter("projectId"), openapi31.ComponentRef("#/components/parameters/IdempotencyKey")},
+		"requestBody": openapi31.JSONRequestBody("JointCommand"), "responses": responses}
 }
 
 func releaseIntegrationOperation() object {
@@ -1302,8 +1310,12 @@ func deliverySchemas(s object) {
 		"runIds":    object{"type": "array", "minItems": 0, "maxItems": 8, "uniqueItems": true, "items": run},
 		"admission": admissionStatus, "basisDigest": digest, "decisionVersion": ref("RequirementVersion")}, "admission", "basisDigest", "decisionVersion")
 	closed("CompetingChanges", object{"firstRunId": run, "secondRunId": run})
+	closed("JointCommand", object{"release": release, "digest": digest, "hostRunId": run, "expectedAttempt": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1, "description": "Zero for a new manifest. For a retry supply the last terminal attempt."}})
+	closed("JointCheck", object{"hostRunId": run, "digest": digest, "attempt": ref("RequirementVersion"), "status": enum("QUEUED", "RUNNING", "PASSED", "FAILED", "UNAVAILABLE", "UNSUPPORTED"),
+		"requestedAt": stamp, "completedAt": stamp, "archiveDigest": digest, "receiptDigest": digest, "test": enum("PASSED", "FAILED"), "vet": enum("PASSED", "FAILED", "NOT_RUN")},
+		"completedAt", "archiveDigest", "receiptDigest", "test", "vet")
 	closed("ReleaseIntegration", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "policy": ref("PlanPolicy"), "observedAt": stamp,
-		"status": enum("EMPTY", "LIMIT", "READY", "BLOCKED", "PARTIAL", "MERGED"), "members": list("IntegrationMember", 0, 20), "items": list("IntegrationItem", 0, 8), "conflicts": list("CompetingChanges", 0, 28), "digest": digest}, "digest")
+		"status": enum("EMPTY", "LIMIT", "READY", "BLOCKED", "PARTIAL", "MERGED"), "members": list("IntegrationMember", 0, 20), "items": list("IntegrationItem", 0, 8), "conflicts": list("CompetingChanges", 0, 28), "digest": digest, "joint": ref("JointCheck")}, "digest", "joint")
 	closed("RequirementSummary", summary)
 	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
 	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}

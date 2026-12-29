@@ -114,7 +114,7 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
     {duty && !linked && view.release && <ReleaseDutyDialog client={client} release={view.release}
       subjectId={subjectId} salesClosed={salesClosed} onExpired={source.onExpired} onDenied={source.onDenied}
       onClose={() => showDuty(false)} />}
-    {inspecting && !linked && view.release && <ReleaseIntegrationDialog client={client} release={view.release}
+    {inspecting && !linked && view.release && <ReleaseIntegrationDialog client={client} release={view.release} salesClosed={salesClosed}
       onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
       openMember={({ id, version }) => open({ id, version, latest: version })} />}
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}

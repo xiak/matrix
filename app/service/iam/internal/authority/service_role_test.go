@@ -42,7 +42,7 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 	directory, err := BuiltInServiceRoleTemplates()
 	archive, archiveErr := BuiltInServiceRoleTemplateArchive()
 	policies, profiles, policyErr := builtInServiceRolePolicyVersions()
-	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 17 || len(archive) != 110 || len(policies) != 3 {
+	if err != nil || archiveErr != nil || policyErr != nil || len(directory) != 17 || len(archive) != 123 || len(policies) != 3 {
 		t.Fatal("service role template archive is unavailable", err, archiveErr, policyErr)
 	}
 	if !slices.ContainsFunc(archive, func(item iamv1.ServiceRoleTemplate) bool {
@@ -221,6 +221,26 @@ func TestServiceRoleTemplateArchivePreservesPublishedConsentWithoutPublishingItA
 			t.Fatalf("profile 14 consent changed or offered to new callers for %s", id)
 		}
 	}
+	for id, digest := range map[iamv1.ServiceRoleTemplateID]string{
+		devOpsRouteBuildClaimTemplateID:       "sha256:b3edd664ea3494670218e0e85bdec1f8c3664dd406146b48504eb79b22c8518b",
+		devOpsRouteBuildReceiptTemplateID:     "sha256:748501c619a681042cf89e49bd123adf211f45562d18ef0f2098abe13ea964a6",
+		devOpsRouteHeartbeatTemplateID:        "sha256:ae82d421997d188ba74e51d9f2084585866bc705feb7fadf68fdd5c9cac21cee",
+		devOpsRouteHostingObserverTemplateID:  "sha256:7f0ae6a0b9bcfdda94a987499249a6fa84d726d262b1d9ed70908ac355b9dd48",
+		devOpsRouteHostingReleaseTemplateID:   "sha256:07367f81de422793adc97f6ef06507425061afe49bc595a1787e36bac91140d0",
+		devOpsRouteHostingRollbackTemplateID:  "sha256:95125f14e94ff4d56696450fc13548bade8dad0edc85b1a4c5dfd43e6b06b105",
+		devOpsRouteObserverTemplateID:         "sha256:226cf3db0b2b94e8ff206477e8b61d44faf6198772e9f4bba0129cd10f9a8971",
+		devOpsRoutePublicationReadTemplateID:  "sha256:6104792d52a6f6abb20412b9c936b1c875eb9a34c0f9da6c3f013d0442b2ff13",
+		devOpsRoutePublicationWriteTemplateID: "sha256:29278459b999400f874040fdd82e21c2ea1705578edbbfa2ea491fa7d94135ad",
+		devOpsPoolClaimTemplateID:             "sha256:73bf553f7f80e4406c5c71dcc2ca142889208b645ec95fa9254deace1391a4e2",
+		devOpsPoolHeartbeatTemplateID:         "sha256:2c2e2d23161568aa23fdbf56d1029659bb8a4d04554a7b78733a16ecc988906e",
+		devOpsPoolObserverTemplateID:          "sha256:6b6b2647dac3310e2c6609a1dccb9b5a7e7be1ccba8ac71208681fdb31636e1c",
+		devOpsPoolReceiptTemplateID:           "sha256:99cfe5e2b0cc719cc6d2343bb4ae573ba3095026d783cbff0035b3b356176297",
+	} {
+		previous := func(item iamv1.ServiceRoleTemplate) bool { return item.ID == id && item.ContentDigest == digest }
+		if !slices.ContainsFunc(archive, previous) || slices.ContainsFunc(directory, previous) {
+			t.Fatalf("profile 15 consent changed or offered to new callers for %s", id)
+		}
+	}
 	archive = slices.DeleteFunc(archive, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
 	directory = slices.DeleteFunc(directory, func(item iamv1.ServiceRoleTemplate) bool { return item.Spec.Product != iamv1.ProductManagedService })
 	if len(archive) != 3 || len(directory) != 1 {
@@ -264,19 +284,19 @@ func TestDeliveryServiceRolesAreSinglePurpose(t *testing.T) {
 		{paasDeploymentDeliveryReleaseTemplateID, 1, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryRelease, iamv1.ActionPaaSDeliveryReleaseBind, iamv1.ActionPaaSDeliveryReleaseUnbind},
 		{paasDeploymentDeliveryRollbackTemplateID, 1, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryRollback, iamv1.ActionPaaSDeliveryRollbackBind, iamv1.ActionPaaSDeliveryRollbackUnbind},
 		{paasDeploymentDeliveryObserverTemplateID, 2, iamv1.ResourceDeployment, iamv1.ActionPaaSDeliveryObserve, iamv1.ActionPaaSDeliveryBind, iamv1.ActionPaaSDeliveryUnbind},
-		{devOpsRouteBuildClaimTemplateID, 7, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
-		{devOpsRouteBuildReceiptTemplateID, 7, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
-		{devOpsRoutePublicationReadTemplateID, 6, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
-		{devOpsRoutePublicationWriteTemplateID, 6, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationWrite, iamv1.ActionDevOpsRoutePublicationWriteBind, iamv1.ActionDevOpsRoutePublicationWriteUnbind},
-		{devOpsRouteHostingObserverTemplateID, 5, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingObserve, iamv1.ActionDevOpsRouteHostingObserveBind, iamv1.ActionDevOpsRouteHostingObserveUnbind},
-		{devOpsRouteHostingRollbackTemplateID, 4, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingRollback, iamv1.ActionDevOpsRouteHostingRollbackBind, iamv1.ActionDevOpsRouteHostingRollbackUnbind},
-		{devOpsRouteHostingReleaseTemplateID, 4, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingRelease, iamv1.ActionDevOpsRouteHostingReleaseBind, iamv1.ActionDevOpsRouteHostingReleaseUnbind},
-		{devOpsRouteHeartbeatTemplateID, 8, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHeartbeat, iamv1.ActionDevOpsRouteHeartbeatBind, iamv1.ActionDevOpsRouteHeartbeatUnbind},
-		{devOpsRouteObserverTemplateID, 9, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteDiscover, iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind},
-		{devOpsPoolObserverTemplateID, 13, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
-		{devOpsPoolHeartbeatTemplateID, 12, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
-		{devOpsPoolClaimTemplateID, 11, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind},
-		{devOpsPoolReceiptTemplateID, 11, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind},
+		{devOpsRouteBuildClaimTemplateID, 8, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildClaim, iamv1.ActionDevOpsRouteBuildClaimBind, iamv1.ActionDevOpsRouteBuildClaimUnbind},
+		{devOpsRouteBuildReceiptTemplateID, 8, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteBuildReceipt, iamv1.ActionDevOpsRouteBuildReceiptBind, iamv1.ActionDevOpsRouteBuildReceiptUnbind},
+		{devOpsRoutePublicationReadTemplateID, 7, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationRead, iamv1.ActionDevOpsRoutePublicationReadBind, iamv1.ActionDevOpsRoutePublicationReadUnbind},
+		{devOpsRoutePublicationWriteTemplateID, 7, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRoutePublicationWrite, iamv1.ActionDevOpsRoutePublicationWriteBind, iamv1.ActionDevOpsRoutePublicationWriteUnbind},
+		{devOpsRouteHostingObserverTemplateID, 6, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingObserve, iamv1.ActionDevOpsRouteHostingObserveBind, iamv1.ActionDevOpsRouteHostingObserveUnbind},
+		{devOpsRouteHostingRollbackTemplateID, 5, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingRollback, iamv1.ActionDevOpsRouteHostingRollbackBind, iamv1.ActionDevOpsRouteHostingRollbackUnbind},
+		{devOpsRouteHostingReleaseTemplateID, 5, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHostingRelease, iamv1.ActionDevOpsRouteHostingReleaseBind, iamv1.ActionDevOpsRouteHostingReleaseUnbind},
+		{devOpsRouteHeartbeatTemplateID, 9, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteHeartbeat, iamv1.ActionDevOpsRouteHeartbeatBind, iamv1.ActionDevOpsRouteHeartbeatUnbind},
+		{devOpsRouteObserverTemplateID, 10, iamv1.ResourceDevOpsDeliveryRoute, iamv1.ActionDevOpsRouteDiscover, iamv1.ActionDevOpsRouteBind, iamv1.ActionDevOpsRouteUnbind},
+		{devOpsPoolObserverTemplateID, 14, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolDiscover, iamv1.ActionDevOpsExecutorPoolRoleBind, iamv1.ActionDevOpsExecutorPoolRoleUnbind},
+		{devOpsPoolHeartbeatTemplateID, 13, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolHeartbeat, iamv1.ActionDevOpsExecutorPoolHeartbeatBind, iamv1.ActionDevOpsExecutorPoolHeartbeatUnbind},
+		{devOpsPoolClaimTemplateID, 12, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind},
+		{devOpsPoolReceiptTemplateID, 12, iamv1.ResourceDevOpsExecutorPool, iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind},
 	} {
 		index := slices.IndexFunc(templates, func(item iamv1.ServiceRoleTemplate) bool { return item.ID == want.id })
 		if index < 0 {

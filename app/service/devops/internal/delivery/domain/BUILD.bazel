@@ -9,6 +9,7 @@ matrix_go_library(
         "doc.go",
         "executor.go",
         "integration.go",
+        "joint_check.go",
         "mainline.go",
         "pipeline.go",
         "plan_check.go",

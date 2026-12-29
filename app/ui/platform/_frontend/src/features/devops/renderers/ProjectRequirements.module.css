@@ -190,6 +190,16 @@
   .integrationTools :is([data-action=refresh-integration], [data-action=refresh-release-integration], [data-action=refresh-duty]) { padding-inline: 0; width: 2.25rem; }
 }
 .summary { min-height: var(--xiak-badge-height); }
+.jointHost {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: .5rem;
+  align-items: center;
+}
+.jointHost > * { min-width: 0; }
+@container (max-width: 35rem) {
+  .jointHost { grid-template-columns: minmax(0, 1fr); }
+}
 .admission {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

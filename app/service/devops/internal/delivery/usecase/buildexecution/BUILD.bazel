@@ -4,8 +4,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "buildexecution",
     srcs = [
+        "joint.go",
         "service.go",
         "types.go",
+        "workspace.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution",
     visibility = ["//app/service/devops:__subpackages__"],
@@ -21,7 +23,10 @@ matrix_go_library(
 
 go_test(
     name = "buildexecution_test",
-    srcs = ["service_test.go"],
+    srcs = [
+        "service_test.go",
+        "workspace_test.go",
+    ],
     embed = [":buildexecution"],
     deps = [
         "//api/adapter/devopsbuild/v1:devopsbuild",
