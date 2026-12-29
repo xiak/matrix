@@ -41,6 +41,22 @@
 .range time, .interval > span { text-wrap: balance; }
 .interval > span { display: block; }
 .interval strong { color: var(--xiak-color-text-strong); white-space: nowrap; }
+.logs { flex-basis: 100%; }
+.output { display: grid; justify-items: start; grid-template-columns: minmax(0, 1fr); gap: var(--xiak-space-8); }
+.output pre {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: min(22rem, 40dvh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: var(--xiak-spacing-default);
+  font-size: var(--xiak-font-size-small);
+  background: var(--xiak-color-bg-code);
+  border-radius: var(--xiak-radius-control);
+}
+.output:focus-visible, .output pre:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .steps details > code { display: block; word-break: break-all; text-wrap: balance; user-select: all; }
 .graph { container-type: inline-size; grid-template-columns: minmax(0, 1fr); }
 .revision, .measure { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }

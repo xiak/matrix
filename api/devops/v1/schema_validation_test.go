@@ -64,17 +64,33 @@ func TestPipelineRunLogEndpointIsFixedCursorAndPubliclySanitized(t *testing.T) {
 	paths := document["paths"].(map[string]any)
 	operation := paths["/v1/runs/{runId}/logs"].(map[string]any)["get"].(map[string]any)
 	parameters := operation["parameters"].([]any)
-	if len(parameters) != 2 || parameters[0].(map[string]any)["name"] != "runId" ||
-		parameters[1].(map[string]any)["name"] != "afterSequence" {
+	queries := map[string]map[string]any{}
+	for _, raw := range parameters {
+		parameter := raw.(map[string]any)
+		if parameter["in"] == "query" && parameter["required"] == false {
+			queries[parameter["name"].(string)] = parameter["schema"].(map[string]any)
+		}
+	}
+	if len(parameters) != 4 || len(queries) != 3 ||
+		queries["node"]["$ref"] != "#/components/schemas/VerificationStepKind" ||
+		queries["attempt"]["minimum"] != float64(1) || queries["attempt"]["maximum"] != float64(100) {
 		t.Fatalf("PipelineRun log parameters = %#v", parameters)
 	}
-	query := parameters[1].(map[string]any)["schema"].(map[string]any)
+	query := queries["afterSequence"]
 	if query["default"] != float64(0) || query["maximum"] != float64(FixedMaxLogBytes) {
 		t.Fatalf("PipelineRun log cursor schema = %#v", query)
 	}
 	schema := compileDevOpsOpenAPISchema(t, document, "PipelineRunLogPage")
 	page := loadDevOpsSchemaExample(t, "examples/pipeline-run-log-page.json")
 	chunk := page["chunks"].([]any)[0].(map[string]any)
+	if err := schema.Validate(page); err != nil {
+		t.Fatalf("whole-run log page: %v", err)
+	}
+	chunk["nodeSequence"] = float64(1)
+	page["node"] = map[string]any{"task": "GO_TEST", "attempt": float64(2)}
+	if err := schema.Validate(page); err != nil {
+		t.Fatalf("independent log page: %v", err)
+	}
 	chunk["executionId"] = "sha256:" + strings.Repeat("f", 64)
 	if err := schema.Validate(page); err == nil {
 		t.Fatal("executor identity crossed the public PipelineRun log schema")

@@ -8,9 +8,10 @@ export type LogChunk = {
   sequence: number; nodeSequence?: number; step: { ordinal: 1 | 2; kind: "GO_TEST" | "GO_VET" }; content: string; expiresAt: string;
 };
 export type LogPosition = Pick<LogChunk, "sequence" | "nodeSequence" | "step">;
+export type LogNode = { task: LogChunk["step"]["kind"]; attempt: number };
 export type LogPage = {
   apiVersion: string; kind: string; runId: string; afterSequence: number; nextSequence: number;
-  chunks: LogChunk[]; readAt: string; truncated: boolean; hasMore: boolean;
+  node?: LogNode; chunks: LogChunk[]; readAt: string; truncated: boolean; hasMore: boolean;
 };
 type Insight = {
   type: "INSIGHT"; stage: "VERIFY"; source: "MATRIX"; format: "MARKDOWN"; runId: string; throughSequence: number;
@@ -41,11 +42,16 @@ export function followsLogPosition(previous: LogPosition, chunk: LogPosition) {
     : chunk.nodeSequence === 1 && previous.nodeSequence === previous.sequence;
 }
 
-export function checkLogPage(p: LogPage, id: string, cursor: number) {
+// Preserve sub-millisecond precision for a chunk read just before its deadline.
+const timestamp = (s: string) => s.slice(0, 19) + s.slice(20, -1).padEnd(9, "0");
+
+export function checkLogPage(p: LogPage, id: string, cursor: number, node?: LogNode) {
   if (p.apiVersion !== "devops.matrix.xiak.com/v1" || p.kind !== "PipelineRunLogPage" ||
       p.runId !== id || p.afterSequence !== cursor || !sequence(p.nextSequence) || !instant(p.readAt) ||
       typeof p.truncated !== "boolean" || typeof p.hasMore !== "boolean" || !Array.isArray(p.chunks) ||
       p.chunks.length > 4 || (p.hasMore && p.chunks.length !== 4)) invalid();
+  if (node ? !p.node || p.node.task !== node.task || p.node.attempt !== node.attempt ||
+      Object.keys(p.node).length !== 2 || (p.truncated && p.chunks.length !== 0) : p.node !== undefined) invalid();
   let bytes = 0;
   let previous: LogPosition | undefined;
   for (const chunk of p.chunks) {
@@ -54,9 +60,12 @@ export function checkLogPage(p: LogPage, id: string, cursor: number) {
         nodeSequence > 1024 || nodeSequence > chunk.sequence || chunk.sequence - nodeSequence > 1024)) invalid();
     if (previous && (!followsLogPosition(previous, chunk) ||
         (nodeSequence !== undefined && chunk.sequence !== previous.sequence + 1))) invalid();
-    if (!sequence(chunk.sequence) || chunk.sequence <= cursor || (!p.truncated && chunk.sequence !== cursor + 1) ||
+    if (node && (step.kind !== node.task || nodeSequence === undefined)) invalid();
+    // A sibling can own the first blocks of a run. The selected node still starts at local block one.
+    const first = node && !previous && nodeSequence === 1;
+    if (!sequence(chunk.sequence) || chunk.sequence <= cursor || (!p.truncated && !first && chunk.sequence !== cursor + 1) ||
         !((step.ordinal === 1 && step.kind === "GO_TEST") || (step.ordinal === 2 && step.kind === "GO_VET")) ||
-        !instant(chunk.expiresAt) || Date.parse(chunk.expiresAt) <= Date.parse(p.readAt) ||
+        !instant(chunk.expiresAt) || timestamp(chunk.expiresAt) <= timestamp(p.readAt) ||
         typeof chunk.content !== "string" || !chunk.content || /[^\P{Cc}\t\n]/u.test(chunk.content)) invalid();
     const length = encoder.encode(chunk.content).length;
     if (length > 65536) invalid();

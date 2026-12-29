@@ -336,6 +336,18 @@
     "awaitingNode": "Reserved, awaiting settlement",
     "unconfirmed": "Reserved, settlement time missing",
     "missingNodeTime": "Node timing not recorded",
+    "output": {
+      "show": "View output",
+      "hide": "Hide output",
+      "label": "Node output",
+      "loading": "Loading output…",
+      "next": "Next page",
+      "retry": "Retry",
+      "empty": "No output was retained for this node.",
+      "expired": "Output for this node has expired.",
+      "denied": "Access denied or record no longer available.",
+      "unavailable": "Unable to verify node output right now."
+    },
     "pendingSteps": "Waiting for the step receipt.",
     "result": {
       "RESERVED": "Reserved",

@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, SquareTerminal } from "lucide-react";
 import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
-import type { TimingReference, DeliveryRoutes } from "../repositories/delivery";
+import { readNodeLog, type TimingReference, type DeliveryRoutes } from "../repositories/delivery";
+import type { LogNode, LogPosition } from "../repositories/runLogStream";
 import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
 import { graphOrder, type SourceID } from "../repositories/verificationGraph";
 import { VerificationPath } from "./VerificationPath";
@@ -53,7 +54,38 @@ function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
 }
 
 type Attempt = ChangeTiming["tasks"][number];
-function VerificationResults({ task, vetFirst }: { task: Attempt; vetFirst: boolean }) {
+type Access = { routes: DeliveryRoutes; credential: string; onExpired(): void };
+function NodeOutput({ routes, credential, onExpired, runId, node }: Access & { runId: string; node: LogNode }) {
+  const t = useTranslations("ChangeTiming.output");
+  const region = useRef<HTMLDivElement>(null);
+  const [cursor, advance] = useState<LogPosition>();
+  const [revision, retry] = useState(0);
+  const read = useCallback((signal: AbortSignal) => readNodeLog(routes, credential, runId, node, cursor, signal),
+    [routes, credential, runId, node, cursor]);
+  const result = useProjectRead(read, onExpired, undefined, 0, revision);
+  const page = result?.data;
+  function navigate(next?: LogPosition) {
+    region.current?.focus({ preventScroll: true });
+    if (next) advance(next);
+    else retry(value => value + 1);
+  }
+  return <div ref={region} tabIndex={-1} className={styles.output} data-node-log={result?.error ?? (!page ? "loading" :
+    page.expired ? "expired" : page.content ? "ready" : "empty")} aria-busy={!result}>
+    {!result ? <p role="status"><Spinner /> {t("loading")}</p> : !page ? <>
+      <p role="alert">{t(result.error === "unavailable" ? "unavailable" : "denied")}</p>
+      {result.error === "unavailable" && <Button variant="secondary" size="small" data-action="retry-node-log"
+        onClick={() => navigate()}>{t("retry")}</Button>}
+    </> : !page.content ? <p role="status">{t(page.expired ? "expired" : "empty")}</p> : <>
+      <pre tabIndex={0} aria-label={t("label")}>{page.content}</pre>
+      {page.next && <Button variant="secondary" size="small" data-action="next-node-log"
+        onClick={() => navigate(page.next)}>{t("next")}</Button>}
+    </>}
+  </div>;
+}
+
+function VerificationResults({ task, vetFirst, output }: {
+  task: Attempt; vetFirst: boolean; output(node: LogNode): ReactNode;
+}) {
   const t = useTranslations("ChangeTiming");
   const name = useTranslations("TaskMarket.names");
   const { verification: receipt, nodeTimings } = task;
@@ -78,6 +110,8 @@ function VerificationResults({ task, vetFirst }: { task: Attempt; vetFirst: bool
               <>{t("nodeSpan")} <strong>{duration(node.elapsedUs)}</strong></>}</span>
             <TimeRange startedAt={node.reservedAt} completedAt={node.settledAt} />
           </dd> : (dependency || state) && state !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
+          {(task.nodeStates?.[kind] === "PASSED" || task.nodeStates?.[kind] === "FAILED") &&
+            output({ task: kind, attempt: task.attempt })}
         </div>;
       })}
     </dl>}
@@ -128,14 +162,28 @@ function RunGraph({ execution, tasks, show }: {
   </section>;
 }
 
-function Summary({ timing }: { timing: ChangeTiming }) {
+function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
   const t = useTranslations("ChangeTiming");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
   const records = useRef<HTMLOListElement>(null);
+  const [selected, select] = useState<LogNode>();
+  const name = useTranslations("TaskMarket.names");
+  function output(node: LogNode) {
+    const active = selected?.attempt === node.attempt && selected.task === node.task;
+    return <dd className={styles.logs}>
+      <Button variant="ghost" size="small" data-action="read-node-log" aria-expanded={active}
+        aria-label={[t(active ? "output.hide" : "output.show"), name(node.task), t("attempt", { attempt: node.attempt })].join(" · ")}
+        onClick={() => select(active ? undefined : node)}>
+        <SquareTerminal aria-hidden />{t(active ? "output.hide" : "output.show")}
+      </Button>
+      {active && <NodeOutput {...access} runId={timing.runId} node={selected} />}
+    </dd>;
+  }
   function show(task: Attempt, id?: SourceID) {
     const entry = records.current?.querySelector<HTMLDetailsElement>(
       `[data-timing-stage="${task.stage}"][data-attempt="${task.attempt}"] > details`);
     if (!entry) return;
+    if (task.attempt !== selected?.attempt || id !== selected?.task) select(undefined);
     entry.open = true;
     const node = id && entry.querySelector<HTMLElement>(`[data-node-record="${id}"]`);
     const target = node || entry.querySelector("summary");
@@ -164,7 +212,11 @@ function Summary({ timing }: { timing: ChangeTiming }) {
       <p>{t("scope")}</p>
       <ol ref={records}>{tasks.map(task => <li data-timing-stage={task.stage} data-attempt={task.attempt}
         key={task.stage + task.attempt}>
-        <details>
+        <details onToggle={event => {
+          if (!event.currentTarget.open && task.stage === "VERIFY") {
+            select(current => current?.attempt === task.attempt ? undefined : current);
+          }
+        }}>
           <summary>
             <span className={styles.line}>
               <span>{t(`stage.${task.stage}`)} · {t("attempt", { attempt: task.attempt })}
@@ -174,7 +226,7 @@ function Summary({ timing }: { timing: ChangeTiming }) {
           </summary>
           <TimeRange {...task} />
           {task.stage === "FETCH" && <CheckoutResult task={task} />}
-          {task.stage === "VERIFY" && <VerificationResults task={task}
+          {task.stage === "VERIFY" && <VerificationResults task={task} output={output}
             vetFirst={!!timing.execution && graphOrder(timing.execution.graph) === "vetFirst"} />}
           {task.stage === "REPORT" && <p>{t(task.reportConfirmed ? "reportConfirmed" : "noReportReceipt")}</p>}
           {task.reclaimed && <p>{t("recovery")}</p>}
@@ -204,7 +256,7 @@ export function ChangeTimingDialog({ routes, credential, evidence, expected, onE
     <div data-change-timing={result?.error ?? (timing ? "ready" : "loading")} data-coverage={timing?.coverage}
       className={styles.panel} aria-busy={!result}>
       <div><strong>MR #{evidence.flow.changeNumber}</strong> · {evidence.pipelineId}</div>
-      {timing ? <Summary timing={timing} /> : result?.error ? <p role="alert">{t(result.error)}</p> :
+      {timing ? <Summary timing={timing} routes={routes} credential={credential} onExpired={onExpired} /> : result?.error ? <p role="alert">{t(result.error)}</p> :
         <p role="status">{t("loading")}</p>}
     </div>
   </Dialog></div>;

@@ -87,6 +87,7 @@ func (service *Service) readLogs(ctx context.Context, query LogQuery, runRead *p
 			query.Authorization, iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, query.RunID,
 		),
 		validateLogCursor(query.AfterSequence),
+		devopsv1.ValidateVerificationLogNode(query.Node),
 	); err != nil {
 		return LogSnapshot{}, formatInvalid(err)
 	}
@@ -127,6 +128,7 @@ func (service *Service) readLogs(ctx context.Context, query LogQuery, runRead *p
 			return ErrNotFound
 		}
 		if devopsv1.ValidatePipelineRunLogPage(page) != nil ||
+			(page.Node == nil) != (query.Node == nil) || (query.Node != nil && *page.Node != *query.Node) ||
 			page.RunID != query.RunID || page.AfterSequence != query.AfterSequence ||
 			!page.ReadAt.Equal(now) {
 			return errors.New("stored PipelineRun log page is invalid")
@@ -418,9 +420,9 @@ func newLogReadOperation(query LogQuery, now time.Time) LogReadOperation {
 		Kind: logReadKind, RunID: query.RunID, RequestedBy: query.Authorization.Subject,
 		IAMDecisionID: query.Authorization.DecisionID, IAMAction: query.Authorization.Action,
 		IAMResource: query.Authorization.Resource, AfterSequence: query.AfterSequence,
-		RequestDigest: logReadRequestDigest(query.RunID, query.AfterSequence),
-		Target:        auditv1.TargetReference{Kind: auditv1.TargetPipelineRun, ID: string(query.RunID)},
-		RequestID:     query.Authorization.RequestID, CorrelationID: query.Authorization.CorrelationID,
+		Node: query.Node, RequestDigest: logReadRequestDigest(query.RunID, query.AfterSequence, query.Node),
+		Target:    auditv1.TargetReference{Kind: auditv1.TargetPipelineRun, ID: string(query.RunID)},
+		RequestID: query.Authorization.RequestID, CorrelationID: query.Authorization.CorrelationID,
 		TraceParent: query.Authorization.TraceParent, CreatedAt: now,
 	}
 	operation.ID = logReadOperationID(operation)
@@ -442,11 +444,15 @@ func newLogReadEvent(operation LogReadOperation) auditv1.Event {
 	}
 }
 
-func logReadRequestDigest(runID devopsv1.ResourceID, afterSequence uint64) string {
+func logReadRequestDigest(runID devopsv1.ResourceID, afterSequence uint64, node *devopsv1.VerificationLogNode) string {
 	digest := sha256.New()
 	writeLogReadDigestString(digest, "matrix-devops-pipeline-run-log-read-v1")
 	writeLogReadDigestString(digest, string(runID))
 	writeLogReadDigestUint64(digest, afterSequence)
+	if node != nil {
+		writeLogReadDigestString(digest, string(node.Task))
+		writeLogReadDigestUint64(digest, uint64(node.Attempt))
+	}
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }
 

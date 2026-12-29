@@ -6746,6 +6746,8 @@ DECLARE
     expected_request_digest text;
     expected_operation_id text;
     expected_event_id text;
+    selected_node jsonb := submitted_operation->'node';
+    selected_command_id text;
     selected_chunks jsonb;
     selected_next_sequence bigint;
     selected_has_more boolean;
@@ -6768,7 +6770,7 @@ BEGIN
             'correlationId', 'createdAt'
        ])
        OR (submitted_operation - ARRAY[
-            'schemaVersion', 'id', 'tenantId', 'kind', 'runId',
+            'schemaVersion', 'id', 'tenantId', 'kind', 'runId', 'node',
             'requestedBy', 'iamDecisionId', 'iamAction', 'iamResource',
             'afterSequence', 'requestDigest', 'target', 'requestId',
             'correlationId', 'traceparent', 'createdAt'
@@ -6830,6 +6832,19 @@ BEGIN
             MESSAGE = 'PipelineRun log read Operation is invalid';
     END IF;
 
+    IF selected_node IS NOT NULL AND (
+        jsonb_typeof(selected_node) IS DISTINCT FROM 'object'
+        OR COALESCE(selected_node->>'task','') COLLATE "C" NOT IN ('GO_TEST','GO_VET')
+        OR jsonb_typeof(selected_node->'attempt') IS DISTINCT FROM 'number'
+        OR COALESCE(selected_node->>'attempt','') COLLATE "C" !~ '^([1-9]|[1-9][0-9]|100)$'
+        OR selected_node IS DISTINCT FROM jsonb_build_object(
+            'task', selected_node->>'task', 'attempt', selected_node->'attempt'
+        )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '22023',
+            MESSAGE = 'PipelineRun log node selection is invalid';
+    END IF;
+
     requested_by_kind := submitted_operation#>>'{requestedBy,kind}';
     requested_by_id := submitted_operation#>>'{requestedBy,id}';
     IF submitted_operation->>'schemaVersion' IS DISTINCT FROM 'v1'
@@ -6879,6 +6894,11 @@ BEGIN
             requested_run_id, 'UTF8'
         ))::bigint) || convert_to(requested_run_id, 'UTF8')
         || int8send(requested_after_sequence)
+        || CASE WHEN selected_node IS NULL THEN ''::bytea ELSE
+             int8send(octet_length(convert_to(selected_node->>'task','UTF8'))::bigint)
+             || convert_to(selected_node->>'task','UTF8')
+             || int8send((selected_node->>'attempt')::bigint)
+           END
     ), 'hex');
     IF submitted_operation->>'requestDigest'
             IS DISTINCT FROM expected_request_digest THEN
@@ -6997,19 +7017,34 @@ BEGIN
         RETURN;
     END IF;
 
-    WITH available AS MATERIALIZED (
+    IF selected_node IS NOT NULL THEN
+        SELECT task.command_id INTO selected_command_id
+          FROM delivery.pipeline_run_tasks AS task
+         WHERE task.tenant_id = effective_tenant_id AND task.run_id = requested_run_id
+           AND task.stage = 'VERIFY' AND task.attempt = (selected_node->>'attempt')::bigint;
+    END IF;
+
+    -- Select the batch before lookahead and retention checks. A sibling
+    -- must not cause an extra page or an apparent gap in the selected node.
+    WITH scoped AS NOT MATERIALIZED (
+        SELECT log.*
+          FROM delivery.pipeline_run_logs AS log
+         WHERE log.tenant_id = effective_tenant_id AND log.run_id = requested_run_id
+           AND (selected_node IS NULL OR (
+                log.command_id = selected_command_id AND log.node_command_id IS NOT NULL
+                AND log.step_kind = selected_node->>'task'
+           ))
+    ), available AS MATERIALIZED (
         SELECT log.step_ordinal,
                log.step_kind,
                log.expires_at,
                log.previous_sequence + chunk.ordinal AS sequence,
                CASE WHEN log.node_command_id IS NOT NULL THEN chunk.ordinal END AS node_sequence,
                chunk.value->>'content' AS content
-          FROM delivery.pipeline_run_logs AS log
+          FROM scoped AS log
           CROSS JOIN LATERAL jsonb_array_elements(log.document->'chunks')
                WITH ORDINALITY AS chunk(value, ordinal)
-         WHERE log.tenant_id = effective_tenant_id
-           AND log.run_id = requested_run_id
-           AND log.expires_at > effective_now
+         WHERE log.expires_at > effective_now
            AND log.previous_sequence + chunk.ordinal > requested_after_sequence
          ORDER BY log.previous_sequence + chunk.ordinal
          LIMIT 5
@@ -7041,18 +7076,14 @@ BEGIN
                max(numbered.sequence) FILTER (WHERE numbered.page_ordinal <= 4),
                requested_after_sequence
            ),
-           count(*) > 4
-      INTO selected_chunks, selected_next_sequence, selected_has_more
+           count(*) > 4,
+           EXISTS (
+               SELECT 1 FROM scoped AS log
+                WHERE log.expires_at <= effective_now
+                  AND log.last_sequence > requested_after_sequence
+           )
+      INTO selected_chunks, selected_next_sequence, selected_has_more, selected_truncated
       FROM numbered;
-
-    SELECT EXISTS (
-        SELECT 1
-          FROM delivery.pipeline_run_logs AS log
-         WHERE log.tenant_id = effective_tenant_id
-           AND log.run_id = requested_run_id
-           AND log.expires_at <= effective_now
-           AND log.last_sequence > requested_after_sequence
-    ) INTO selected_truncated;
 
     INSERT INTO delivery.audit_operations (
         tenant_id, id, operation_kind, target_kind, target_id, created_at
@@ -7110,6 +7141,9 @@ BEGIN
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
         )
     );
+    IF selected_node IS NOT NULL THEN
+        page_document := page_document || jsonb_build_object('node', selected_node);
+    END IF;
     RETURN NEXT;
 END
 $function$;

@@ -611,6 +611,10 @@ func TestHandlerRejectsNoncanonicalPipelineRunLogQueriesBeforeIAM(t *testing.T) 
 	for _, query := range []string{
 		"?afterSequence=", "?afterSequence=01", "?afterSequence=-1",
 		"?afterSequence=0&afterSequence=1", "?limit=4",
+		"?node=GO_TEST", "?attempt=1", "?node=FETCH&attempt=1", "?node=GO_TEST&attempt=0",
+		"?node=GO_VET&attempt=01", "?node=GO_VET&attempt=101", "?node=GO_TEST&attempt=1&node=GO_VET",
+		"?node=GO_TEST&attempt=1&attempt=2", "?node=GO_TEST&attempt=1&afterSequence=",
+		"?node=GO_TEST&attempt=1&tenant=foreign", "?node=GO_TEST&attempt=%31",
 		"?afterSequence=8388609",
 	} {
 		request := httptest.NewRequest(http.MethodGet, base+query, nil)

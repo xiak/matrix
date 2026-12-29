@@ -1547,6 +1547,8 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			call(http.MethodGet, timingPath, reader, nil, http.StatusForbidden)
 			defer call(http.MethodPost, iamAPI+"/v1/auth/logout", reader, map[string]string{"requestId": "node-logs-exit"}, 200)
 			call(http.MethodGet, target+"/logs", reader, nil, http.StatusForbidden)
+			nodeURL := target + "/logs?afterSequence=0&node=GO_TEST&attempt=1"
+			call(http.MethodGet, nodeURL, reader, nil, http.StatusForbidden)
 			access := grant("proof-node-output", iamv1.PolicyStatement{SID: "nodeoutput", Effect: iamv1.PolicyAllow,
 				Actions:   []iamv1.Action{iamv1.ActionDevOpsLogRead, iamv1.ActionDevOpsRunRead},
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(id)}}})
@@ -1587,6 +1589,20 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 				page.Chunks[0].Content != "[stdout] GO_TEST output\n" || bytes.Contains(raw, []byte("commandId")) {
 				t.Fatal("incorrect resumed node output")
 			}
+			var selected devopsv1.PipelineRunLogPage
+			body = call(http.MethodGet, nodeURL, reader, nil, http.StatusOK)
+			if json.Unmarshal(body, &selected) != nil || devopsv1.ValidatePipelineRunLogPage(selected) != nil ||
+				selected.Node == nil || selected.Node.Task != devopsv1.VerificationStepGoTest || selected.Node.Attempt != 1 ||
+				selected.RunID != id || selected.NextSequence != 2 || selected.HasMore || selected.Truncated ||
+				len(selected.Chunks) != 1 || selected.Chunks[0].Content != page.Chunks[0].Content ||
+				bytes.Contains(body, []byte("GO_VET")) || bytes.Contains(body, []byte("commandId")) {
+				t.Fatal("selection leaked or lost an independent result")
+			}
+			var missing devopsv1.PipelineRunLogPage
+			if json.Unmarshal(call(http.MethodGet, target+"/logs?node=GO_TEST&attempt=2", reader, nil, http.StatusOK), &missing) != nil ||
+				len(missing.Chunks) != 0 || missing.Node == nil || missing.Node.Attempt != 2 || missing.Truncated {
+				t.Fatal("takeover duplicated the attempt")
+			}
 			stream := target + "/log-stream?afterSequence=0&lang=zh-CN"
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream, nil)
 			if err != nil {
@@ -1622,6 +1638,8 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 				ResourceVersion: access.ResourceVersion, RequestID: "revoke-node-output"}, http.StatusOK)
 			call(http.MethodGet, stream, reader, nil, http.StatusForbidden)
 			call(http.MethodGet, timingPath, reader, nil, http.StatusForbidden)
+			call(http.MethodGet, nodeURL, reader, nil, http.StatusForbidden)
+			t.Log("selected GO_TEST at attempt 1 through IAM after takeover, empty attempt 2, revoked")
 			t.Log("independent node logs resumed at run cursor 1, paired at cursor 2, revoked")
 		}
 	}

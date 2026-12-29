@@ -4619,6 +4619,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "node": {
+            "$ref": "#/components/schemas/VerificationLogNode"
+          },
           "readAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -11564,6 +11567,24 @@
         ],
         "type": "object"
       },
+      "VerificationLogNode": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "task": {
+            "$ref": "#/components/schemas/VerificationStepKind"
+          }
+        },
+        "required": [
+          "attempt",
+          "task"
+        ],
+        "type": "object"
+      },
       "VerificationNode": {
         "additionalProperties": false,
         "allOf": [
@@ -16949,7 +16970,7 @@
     },
     "/v1/runs/{runId}/logs": {
       "get": {
-        "description": "Authorization is evaluated against the exact PipelineRun. The fixed page contains no executor identity, native output, command, environment, credential, digest, or host path; each successful read commits one sanitized Audit fact.",
+        "description": "Authorization is evaluated against the exact PipelineRun. Supply node and attempt together to read one independent VERIFY node. Paging and expiration apply only to its batch and retain the original run sequence. The fixed page contains no executor identity, native output, command, environment, credential, digest, or host path; each successful read commits one sanitized Audit fact.",
         "operationId": "getPipelineRunLogs",
         "parameters": [
           {
@@ -16971,6 +16992,26 @@
               "format": "int64",
               "maximum": 8388608,
               "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Independent task. Requires attempt.",
+            "in": "query",
+            "name": "node",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/VerificationStepKind"
+            }
+          },
+          {
+            "description": "VERIFY attempt. Requires node.",
+            "in": "query",
+            "name": "attempt",
+            "required": false,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
               "type": "integer"
             }
           }
