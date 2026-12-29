@@ -20,6 +20,7 @@ import (
 )
 
 type executionPlan[T any] struct {
+	prepare         func(context.Context) error
 	authorization   port.Authorization
 	kind            MutationKind
 	targetID        devopsv1.ResourceID
@@ -390,7 +391,16 @@ func (usecase *Usecase) CreateRepositoryBinding(
 		devopsv1.ValidateCreateRepositoryBindingRequest(command.Request)); err != nil {
 		return Result[devopsv1.RepositoryBinding]{}, err
 	}
+	var prepare func(context.Context) error
+	if command.Request.SourceConnectionVersion != nil {
+		var err error
+		prepare, err = usecase.bindingConfirmation(command)
+		if err != nil {
+			return Result[devopsv1.RepositoryBinding]{}, err
+		}
+	}
 	return execute(ctx, usecase, executionPlan[devopsv1.RepositoryBinding]{
+		prepare:       prepare,
 		authorization: command.Authorization, kind: MutationCreateRepositoryBinding,
 		targetID: command.Request.ID, idempotencyKey: command.IdempotencyKey,
 		requestIdentity: command.Request, resultKind: ResultRepositoryBinding,
@@ -409,6 +419,11 @@ func (usecase *Usecase) CreateRepositoryBinding(
 			connection, found, err := tx.LoadSourceConnection(ctx, command.Request.Spec.SourceConnectionID)
 			if err != nil || !found {
 				return devopsv1.RepositoryBinding{}, missing(err, found)
+			}
+			if expected := command.Request.SourceConnectionVersion; expected != nil {
+				if err := requireConnectionVersion(ctx, tx, connection, *expected); err != nil {
+					return devopsv1.RepositoryBinding{}, err
+				}
 			}
 			return domain.NewRepositoryBinding(command.Request, project, connection, now)
 		},
@@ -629,6 +644,10 @@ func execute[T any](ctx context.Context, usecase *Usecase, plan executionPlan[T]
 		return Result[T]{}, err
 	}
 
+	// Check the durable idempotency record before making a time-sensitive
+	// external read. No transaction spans that call. The write transaction
+	// checks idempotency again and compares the current source revision.
+	var prepareRequired bool
 	var result Result[T]
 	var transactionErr error
 	for attempt := 0; attempt < usecase.config.MaxTransactionAttempts; attempt++ {
@@ -658,6 +677,10 @@ func execute[T any](ctx context.Context, usecase *Usecase, plan executionPlan[T]
 				}
 				if usecase.config.SalesClosed {
 					return ErrSalesClosed
+				}
+				if plan.prepare != nil {
+					prepareRequired = true
+					return nil
 				}
 				now, err := tx.TransactionTime(txCtx)
 				if err != nil {
@@ -690,6 +713,15 @@ func execute[T any](ctx context.Context, usecase *Usecase, plan executionPlan[T]
 				result = Result[T]{Value: value}
 				return nil
 			})
+		if transactionErr == nil && prepareRequired {
+			if err := plan.prepare(ctx); err != nil {
+				return Result[T]{}, err
+			}
+			plan.prepare = nil
+			prepareRequired = false
+			attempt--
+			continue
+		}
 		if transactionErr == nil {
 			return result, nil
 		}

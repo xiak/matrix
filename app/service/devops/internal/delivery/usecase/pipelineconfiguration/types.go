@@ -140,6 +140,7 @@ type Transaction interface {
 	ProjectCapacityReached(context.Context, uint32) (bool, error)
 	LoadProject(context.Context, devopsv1.ResourceID) (devopsv1.DevOpsProject, bool, error)
 	LoadSourceConnection(context.Context, devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error)
+	SourceConfigurationVersion(context.Context, devopsv1.ResourceID) (uint64, error)
 	ProjectBindingIDs(context.Context, devopsv1.ResourceID, devopsv1.ResourceID, int) ([]devopsv1.ResourceID, error)
 	LoadProjectBindings(context.Context, devopsv1.ResourceID, []devopsv1.ResourceID) ([]devopsv1.RepositoryBinding, error)
 	LoadRepositoryBinding(context.Context, devopsv1.ResourceID) (devopsv1.RepositoryBinding, bool, error)
@@ -162,6 +163,7 @@ type Repository interface {
 }
 
 type Config struct {
+	Discoveries RepositoryDiscovery
 	// Zero preserves installations without a configured project ceiling.
 	ProjectLimitPerTenant  uint32
 	SalesClosed            bool
@@ -240,6 +242,7 @@ type RecheckSourceConnectionCommand struct {
 }
 
 type CreateRepositoryBindingCommand struct {
+	Authorize      RepositoryAuthorization
 	Authorization  port.Authorization
 	Request        devopsv1.CreateRepositoryBindingRequest
 	IdempotencyKey string

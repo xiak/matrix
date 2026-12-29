@@ -135,6 +135,30 @@ func run(ctx context.Context) error {
 		config.listenAddress,
 		handler,
 		func(observationContext context.Context) error {
+			// Slow catalog reads must not delay source health leases.
+			lookups, cancel := context.WithCancel(observationContext)
+			done := make(chan struct{})
+			defer func() { cancel(); <-done }()
+			go func() {
+				defer close(done)
+				for lookups.Err() == nil {
+					cycle, end := context.WithTimeout(lookups, 11*time.Second)
+					claimed, err := observer.DiscoverOnce(cycle, repository)
+					end()
+					if claimed && err == nil {
+						continue
+					}
+					delay := pollInterval
+					if err != nil {
+						delay = 2 * time.Second
+					}
+					select {
+					case <-lookups.Done():
+						return
+					case <-time.After(delay):
+					}
+				}
+			}()
 			return runObservationLoop(
 				observationContext,
 				observer.ObserveOnce,

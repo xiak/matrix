@@ -5,6 +5,7 @@ matrix_go_library(
     name = "sourceobservation",
     srcs = [
         "audit.go",
+        "discovery.go",
         "service.go",
         "types.go",
     ],

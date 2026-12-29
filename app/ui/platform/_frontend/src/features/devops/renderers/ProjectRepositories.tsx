@@ -2,28 +2,31 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { BookMarked } from "lucide-react";
+import { BookMarked, Plus } from "lucide-react";
 import { Alert, Badge, Button, ContentPage, EmptyState, Table, TablePagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
+import { RepositoryPicker, type SourceDirectory } from "./RepositoryPicker";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
+  sourceDirectory: SourceDirectory;
   salesClosed: boolean; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, onBack, onExpired, salesClosed }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, sourceDirectory, onBack, onExpired, salesClosed }: Props) {
   const t = useTranslations("ProjectRepositories");
   const pager = useTranslations("ProjectChanges");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [cursors, browse] = useState<string[]>([]);
   const [revision, reload] = useState(0);
+  const [adding, setAdding] = useState(false);
   const [blocked, block] = useState<Block>();
   const attempts = useRef(new Map<string, string>());
   const top = useRef<HTMLElement>(null);
@@ -69,6 +72,8 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     <div className={styles.summary}>
       <span>{t("project")} <strong><bdi>{project.name}</bdi>{project.id !== project.name && <> · <bdi>{project.id}</bdi></>}</strong></span>
       <span>{t(salesClosed ? "closed" : "scope")}</span>
+      {!salesClosed && page && <Button className={styles.add} data-action="add-repository" aria-haspopup="dialog"
+        onClick={() => setAdding(true)}><Plus aria-hidden="true" />{t("add")}</Button>}
     </div>
     <ContentPage.Directory>
       {problem ? <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert> :
@@ -115,6 +120,12 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
           next={next ? () => turn([...cursors, next]) : undefined} />
       </Table.Footer>}
     </ContentPage.Directory>
+    {adding && page && !salesClosed && <RepositoryPicker client={client} project={project} sourceDirectory={sourceDirectory}
+      onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
+      onClose={submitted => {
+        setAdding(false);
+        if (submitted) { browse([]); refresh(); }
+      }} />}
   </section>;
 }
 

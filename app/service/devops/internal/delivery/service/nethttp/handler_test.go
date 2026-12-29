@@ -266,6 +266,42 @@ func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T)
 	}
 }
 
+func TestProjectRepositoryDiscoveryUsesExactConnectionAndPage(t *testing.T) {
+	const path = "/v1/projects/project-one/source-connections/connection-one/repositories"
+	for _, tc := range []struct {
+		query  string
+		deny   int
+		err    error
+		status int
+	}{
+		{"?page=1", 0, nil, 200}, {"?page=1", 1, nil, 403}, {"?page=1", 2, nil, 403},
+		{"", 0, nil, 400}, {"?page=0", 0, nil, 400}, {"?page=01", 0, nil, 400}, {"?page=10001", 0, nil, 400},
+		{"?page=1&page=2", 0, nil, 400}, {"?page=2&link=other", 0, nil, 400}, {"?page=2&tenant=other", 0, nil, 400},
+		{"?page=1", 0, pipelineconfiguration.ErrRepositoryChanged, 409}, {"?page=1", 0, pipelineconfiguration.ErrRepositoryThrottled, 429}, {"?page=1", 0, pipelineconfiguration.ErrRepositoryUnavailable, 503},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		f := newFakeWorkflow(t)
+		f.err = tc.err
+		req := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, f).ServeHTTP(res, req)
+		if res.Code != tc.status || strings.Contains(res.Body.String(), "secret-") {
+			t.Fatalf("GET %s: got %d want %d", tc.query, res.Code, tc.status)
+		}
+		if tc.status != 200 {
+			if tc.status == 400 && a.calls != 0 || strings.Contains(res.Body.String(), "matrix/service") {
+				t.Fatal("repository exposed")
+			}
+			continue
+		}
+		var page devopsv1.RepositoryCandidates
+		if json.Unmarshal(res.Body.Bytes(), &page) != nil || page.ProjectID != "project-one" || page.SourceConnectionID != "connection-one" || page.Page != 1 || len(page.Items) != 1 || a.request.Action != iamv1.ActionDevOpsSourceConnectionDiscover || a.request.Resource.ID != "connection-one" || a.request.List {
+			t.Fatal("bad discovery scope")
+		}
+	}
+}
+
 func TestHandlerReadsRevisionThroughParentPipelineAuthority(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	workflow := newFakeWorkflow(t)
@@ -976,6 +1012,14 @@ func (workflow *fakeWorkflow) GetProject(_ context.Context, query pipelineconfig
 func (workflow *fakeWorkflow) GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error) {
 	return workflow.connection, workflow.err
 }
+func (workflow *fakeWorkflow) DiscoverRepositories(_ context.Context, q pipelineconfiguration.DiscoverRepositoriesQuery) (devopsv1.RepositoryCandidates, error) {
+	_, err := q.Authorize(iamv1.ActionDevOpsSourceConnectionDiscover, iamv1.ResourceSourceConnection, q.SourceID)
+	if err != nil {
+		return devopsv1.RepositoryCandidates{}, err
+	}
+	return devopsv1.RepositoryCandidates{Scope: workflow.binding.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, SourceConnectionVersion: 1, ObservedAt: workflow.binding.Metadata.CreatedAt, Page: q.Page, Items: []devopsv1.RepositoryBindingSpec{workflow.binding.Spec}}, workflow.err
+}
+
 func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipelineconfiguration.ListRepositoryBindingsQuery) (devopsv1.RepositoryBindingPage, error) {
 	b := workflow.binding
 	page := devopsv1.RepositoryBindingPage{ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
