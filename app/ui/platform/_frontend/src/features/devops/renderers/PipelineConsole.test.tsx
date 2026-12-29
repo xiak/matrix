@@ -3572,20 +3572,22 @@ async function newProject(...responses: (Response | Promise<Response>)[]) {
   const trigger = await screen.findByRole("button", { name: /新建项目|New project/ });
   trigger.focus();
   fireEvent.click(trigger);
-  const dialog = within(screen.getByRole("dialog", { name: /新建项目|New project/ }));
-  const name = dialog.getByRole("textbox", { name: /项目名称|Project name/ });
-  const id = dialog.getByRole("textbox", { name: /项目 ID|Project ID/ });
-  const create = dialog.getByRole("button", { name: /创建项目|Create project/ });
-  return { fetch, trigger, name, id, create, dialog };
+  const form = within(screen.getByRole("form", { name: /新建项目|New project/ }));
+  const name = form.getByRole("textbox", { name: /项目名称|Project name/ });
+  const id = form.getByRole("textbox", { name: /项目 ID|Project ID/ });
+  const create = form.getByRole("button", { name: /创建项目|Create project/ });
+  return { fetch, trigger, name, id, create, form };
 }
 
 it("validates project fields independently, rejects visible duplicate IDs and discards the cancelled draft", async () => {
-  const { fetch, trigger, name, id, create, dialog } = await newProject();
+  const { fetch, trigger, name, id, create, form } = await newProject();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(name);
   fireEvent.change(name, { target: { value: "Sales" } });
   expect(id).toHaveProperty("value", "sales");
   expect(create).toHaveProperty("disabled", true);
-  expect(dialog.getByRole("alert").textContent).toMatch(/已被使用|already in use/);
+  expect(form.getByRole("alert").textContent).toMatch(/已被使用|already in use/);
   fireEvent.change(id, { target: { value: "orders/api" } });
   expect(create).toHaveProperty("disabled", true);
   fireEvent.change(id, { target: { value: "orders-v2" } });
@@ -3596,29 +3598,32 @@ it("validates project fields independently, rejects visible duplicate IDs and di
   fireEvent.change(name, { target: { value: "订单服务" } });
   expect(id).toHaveProperty("value", "orders-v2");
   expect(create).toHaveProperty("disabled", false);
-  fireEvent.click(dialog.getByRole("button", { name: /取消|Cancel/ }));
+  fireEvent.click(form.getByRole("button", { name: /取消|Cancel/ }));
   expect(document.activeElement).toBe(trigger);
   fireEvent.click(trigger);
   expect(byIdField().value).toBe("");
+  fireEvent.keyDown(byIdField(), { key: "Escape" });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
   expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
 });
 
 it("creates by ID once, admits a duplicate display name and retries only the authorized read after creation", async () => {
   const order = projectRecord("sales-old", "Sales");
   const receipt = delayedDirectory();
-  const { fetch, name, id, create, dialog } = await newProject(receipt.promise, refused(), Response.json(order));
+  const { fetch, name, id, create, form } = await newProject(receipt.promise, refused(), Response.json(order));
   fireEvent.change(name, { target: { value: "Sales" } });
   fireEvent.change(id, { target: { value: "sales-old" } });
   fireEvent.click(create);
-  fireEvent.submit(create.closest("dialog")!.querySelector("form")!);
+  fireEvent.submit(create.closest("form")!);
   expect(create).toHaveProperty("disabled", true);
   await act(async () => receipt.resolve(Response.json(order, { status: 201 })));
-  expect((await dialog.findByRole("alert")).textContent).toMatch(/项目已创建|Project created/);
+  expect((await form.findByRole("alert")).textContent).toMatch(/项目已创建|Project created/);
   expect(screen.queryByRole("option", { name: /sales-old/ })).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: /重新核对项目|Recheck this project/ }));
+  fireEvent.click(form.getByRole("button", { name: /重新核对项目|Recheck this project/ }));
   await screen.findByRole("option", { name: "Sales · sales-old" });
   expect(document.querySelector("select[name=project]")).toHaveProperty("value", "sales-old");
-  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("form", { name: /新建项目|New project/ })).toBeNull();
   const writes = fetch.mock.calls.filter(([, init]) => init.method === "POST");
   expect(writes).toHaveLength(1);
   expect(JSON.parse(writes[0]![1].body)).toEqual({ id: "sales-old", name: "Sales" });
@@ -3628,12 +3633,12 @@ it("creates by ID once, admits a duplicate display name and retries only the aut
 it.each([[403, "FORBIDDEN", /权限|permission/], [403, "READ_ONLY_DEMO", /只读|read-only/],
   [409, "CONFLICT", /占用|taken/], [429, "RESOURCE_EXHAUSTED", /名额|limit/]] as const)(
   "keeps the project draft and current selection after HTTP %s %s", async (status, code, message) => {
-  const { fetch, name, id, create, dialog } = await newProject(Response.json({ code }, { status }));
+  const { fetch, name, id, create, form } = await newProject(Response.json({ code }, { status }));
   fireEvent.change(name, { target: { value: "商城结算" } });
   fireEvent.change(id, { target: { value: "checkout" } });
   fireEvent.click(create);
-  expect((await dialog.findByRole("alert")).textContent).toMatch(message);
-  expect(dialog.queryByRole("button", { name: /在本地试建|Preview locally/ })).toBeNull();
+  expect((await form.findByRole("alert")).textContent).toMatch(message);
+  expect(form.queryByRole("button", { name: /在本地试建|Preview locally/ })).toBeNull();
   expect(create).toHaveProperty("disabled", code === "READ_ONLY_DEMO");
   expect(name).toHaveProperty("value", "商城结算");
   expect(id).toHaveProperty("value", "checkout");
@@ -3664,13 +3669,13 @@ it.each(["FORBIDDEN", "READ_ONLY_DEMO"])("keeps local preview separate from serv
 
 it("reuses the same create intent after an uncertain outcome and rejects a different tenant's receipt", async () => {
   const record = projectRecord("checkout", "商城结算");
-  const { fetch, name, id, create, dialog } = await newProject(
+  const { fetch, name, id, create, form } = await newProject(
     Response.json({ ...record, metadata: { ...record.metadata, scope: { tenantId: "other" } } }, { status: 201 }),
     Response.json(record, { status: 201 }), Response.json(record));
   fireEvent.change(name, { target: { value: "商城结算" } });
   fireEvent.change(id, { target: { value: "checkout" } });
   fireEvent.click(create);
-  expect((await dialog.findByRole("alert")).textContent).toMatch(/无法确认|could not be confirmed/);
+  expect((await form.findByRole("alert")).textContent).toMatch(/无法确认|could not be confirmed/);
   expect(screen.queryByRole("option", { name: /checkout/ })).toBeNull();
   fireEvent.click(create);
   await screen.findByRole("option", { name: "商城结算 · checkout" });

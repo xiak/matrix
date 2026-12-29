@@ -2,25 +2,54 @@
   display: grid;
   container-type: inline-size;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--xiak-spacing-default);
+  gap: var(--xiak-space-16);
   color: var(--xiak-color-text-base);
   overflow-wrap: anywhere;
 }
 .workspace:focus, .header:focus { outline: none; }
-.tools, .tools form, .switcher, .month {
+.tools, .releaseActions, .month {
   display: flex;
   align-items: center;
   min-width: 0;
   flex-wrap: wrap;
-  gap: .5rem;
+  gap: var(--xiak-toolbar-gap);
 }
-.tools, .month { justify-content: space-between; }
-.tools form { margin: 0; flex: 1 1 16rem; max-width: 29rem; }
-.tools form > input { flex: 1 1 9rem; min-width: 0; }
+.month { justify-content: space-between; }
+.directoryHeader .row { gap: var(--xiak-toolbar-gap); }
+.directoryHeader .row + .row { margin-inline-start: auto; }
+.tools form {
+  display: flex;
+  flex: 1 1 13rem;
+  max-width: var(--xiak-directory-search-width);
+  min-width: 0;
+  margin: 0;
+}
+.releaseField { flex: 1; min-width: 0; position: relative; }
+.releaseField input {
+  padding-inline-end: var(--xiak-control-height);
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.releaseField input::-webkit-search-cancel-button { display: none; }
+.releaseField button { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 1; color: var(--xiak-color-text-muted); }
+.tools form > button {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: var(--xiak-border-subtle);
+}
+.tools form > button:focus-visible, .releaseField:focus-within { position: relative; z-index: 1; }
 .tools p { flex-basis: 100%; }
 .tools [role=alert] { color: var(--xiak-color-status-danger); }
-.switcher { gap: .125rem; }
+.switcher {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  margin-inline-start: auto;
+  background: var(--xiak-color-bg-control);
+  border-radius: var(--xiak-radius-control);
+}
+.switcher button, .releaseActions button { padding-inline: var(--xiak-control-padding-inline); }
 .switcher [aria-pressed=false] { color: var(--xiak-color-text-muted); }
+.switcher [aria-pressed=true] { border-color: transparent; }
 .switcher [aria-pressed=true], .dates button {
   color: var(--xiak-color-accent-text);
   background: var(--xiak-color-bg-item-selected);
@@ -35,8 +64,7 @@
 }
 .calendar > *, .event > * { min-width: 0; }
 .workspace .calendar p { font-size: var(--xiak-font-size-caption); margin-top: .75rem; line-height: 1.6; }
-.month { min-height: 2.25rem; color: var(--xiak-color-text-strong); }
-.month button { min-width: 2.25rem; }
+.month { color: var(--xiak-color-text-strong); }
 .dates {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -86,16 +114,19 @@
   .agenda { border-inline: 0; border-top: var(--xiak-border-subtle); padding: .5rem 0 0; }
   .calendar > div:first-child { width: min(100%, 23rem); justify-self: center; }
 }
+@container (max-width: 52rem) {
+  .releaseActions { order: 1; flex-basis: 100%; }
+}
 @container (max-width: 34rem) {
-  .tools form { max-width: none; flex: 1 1 100%; }
-  .switcher { width: 100%; }
-  .switcher button { flex: 1 1 auto; }
+  .tools form { max-width: none; }
+  .releaseActions button { flex: 1 1 auto; }
   .dates { gap: .125rem; }
 }
+@container (max-width: 27rem) {
+  .tools form, .switcher { flex-basis: 100%; }
+  .switcher button { padding-inline: var(--xiak-space-8); }
+}
 @container (max-width: 24rem) {
-  .tools form { flex-wrap: nowrap; gap: .375rem; }
-  .tools form button { min-width: 2.25rem; padding-inline: .35rem; }
-  .tools form button span { display: none; }
   .event { column-gap: .25rem; }
   .event time { font-size: var(--xiak-font-size-caption); }
 }
@@ -113,8 +144,8 @@
   font-size: var(--xiak-font-size-small);
 }
 .workspace p, .picker p, .meta dl, .meta dd, .choices, .content h4, .meta h4 { margin: 0; }
-.workspace svg, .picker svg { flex: none; width: 1rem; height: 1rem; }
-.workspace button, .picker button { min-height: 2rem; }
+.workspace svg:not(button *), .picker svg:not(button *) { flex: none; width: 1rem; height: 1rem; }
+.header, .integrationTools { --xiak-control-height-small: var(--xiak-control-height); }
 .workspace .table { --xiak-table-min-width: 0; min-width: 0; table-layout: fixed; }
 .table th:first-child { width: 34%; }
 .table th:nth-child(4) { width: 15%; }
@@ -184,7 +215,7 @@
 }
 .integrationTools { container-type: inline-size; width: 100%; flex-wrap: nowrap; justify-content: flex-end; }
 .integrationTools > span { flex: 1 1 auto; overflow-wrap: anywhere; text-wrap: balance; }
-.integrationTools button { min-height: 2.25rem; flex: none; }
+.integrationTools button { flex: none; }
 @container (max-width: 20rem) {
   .integrationTools .refreshLabel { display: none; }
   .integrationTools :is([data-action=refresh-integration], [data-action=refresh-release-integration], [data-action=refresh-duty]) { padding-inline: 0; width: 2.25rem; }
@@ -214,7 +245,7 @@
 .admission .memo { flex-basis: 100%; color: var(--xiak-color-text-base); }
 @container (max-width: 35rem) {
   .admission .row { width: 100%; }
-  .admission .row button { flex: 1; min-height: 44px; }
+  .admission .row button { flex: 1; min-height: var(--xiak-touch-target); }
 }
 .member {
   display: grid;
@@ -324,13 +355,13 @@
   .table td:nth-child(4) { overflow-wrap: normal; }
   .workspace .table :is(th, td) { padding-inline: .5rem; }
   .header, .header .row { gap: .375rem; }
-  .header .row + .row { width: 100%; justify-content: flex-end; }
-  .header button, .reference button { padding-inline: .375rem; }
+  .header:not(.directoryHeader) .row + .row { width: 100%; justify-content: flex-end; }
+  .header:not(.directoryHeader) button, .reference button { padding-inline: .375rem; }
   .header .toolLabel { display: none; }
   .header button:has(.toolLabel) { min-width: 2.25rem; }
   .record .header [data-action=next-version] { margin-inline-end: auto; }
   .header .row:first-child button { padding-inline-start: 0; }
-  .workspace button:not([data-action=open-requirement]) { min-height: 2.25rem; white-space: normal; }
+  .workspace button:not([data-action=open-requirement]) { white-space: normal; }
   .formGrid { grid-template-columns: minmax(0, 1fr); }
   .footer .row { width: 100%; }
   .footer button { flex: 1 1 auto; }

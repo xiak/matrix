@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Archive, CalendarDays, ChevronLeft, ChevronRight, GitMerge, List, Search, Users, X } from "lucide-react";
 import { Button, Input, Table } from "@ui/xiak";
@@ -19,31 +19,45 @@ export function ScheduleTools({ view, update, search, inspect, duty, baseline }:
   const t = useTranslations("VersionCalendar");
   const r = useTranslations("Requirements");
   const [text, setText] = useState(view.release ?? "");
+  const input = useRef<HTMLInputElement>(null);
   const valid = !text || validText("release", text);
+  const applied = view.release && text === view.release;
+  function clear() {
+    setText("");
+    if (view.release) search();
+    input.current?.focus();
+  }
   return <div className={styles.tools}>
-    <form onSubmit={(e) => { e.preventDefault(); if (valid) search(text || undefined); }}>
-      <Input name="requirement-release" type="search" aria-label={r("release")} autoComplete="off"
-        aria-describedby={!valid ? "release-filter-error" : undefined} placeholder={t("exact")}
-        invalid={!valid} value={text} onChange={(e) => setText(e.currentTarget.value)} />
-      <Button data-action="filter-release" type="submit" variant="secondary" size="small" disabled={!valid}
-        title={r("search")} aria-label={r("search")}><Search aria-hidden /><span>{r("search")}</span></Button>
-      {view.release && <Button data-action="clear-release" size="small" variant="ghost" title={t("clear")} aria-label={t("clear")}
-        onClick={() => { setText(""); search(); }}><X aria-hidden /></Button>}
+    <form role="search" aria-label={r("release")} onSubmit={(e) => { e.preventDefault(); if (valid) search(text || undefined); }}>
+      <div className={styles.releaseField}>
+        <Input ref={input} name="requirement-release" type="search" aria-label={r("release")} autoComplete="off"
+          aria-describedby={!valid ? "release-filter-error" : undefined} placeholder={t("exact")}
+          invalid={!valid} value={text} onChange={(e) => setText(e.currentTarget.value)}
+          onKeyDown={e => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing || !(text || view.release)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            clear();
+          }} />
+        {(text || view.release) && <Button data-action="clear-release" iconOnly variant="ghost"
+          title={t("clear")} aria-label={t("clear")} onClick={clear}><X aria-hidden /></Button>}
+      </div>
+      <Button data-action="filter-release" type="submit" variant="secondary" iconOnly disabled={!valid}
+        title={r("search")} aria-label={r("search")}><Search aria-hidden /></Button>
     </form>
+    {applied && (duty || baseline || inspect) && <div className={styles.releaseActions}>
+      {duty && <Button variant="secondary" data-action="release-duty" onClick={duty}>
+        <Users aria-hidden />{r("duty.title")}</Button>}
+      {baseline && <Button variant="secondary" data-action="baseline-history" onClick={baseline}>
+        <Archive aria-hidden />{r("baseline.title")}</Button>}
+      {inspect && <Button variant="secondary" data-action="release-integration" onClick={inspect}>
+        <GitMerge aria-hidden />{r("releaseIntegration.title")}</Button>}
+    </div>}
     <div className={styles.switcher} role="group" aria-label={t("view")}>
-      <Button size="small" variant="ghost" data-action="requirements-list" aria-pressed={!view.calendar}
+      <Button variant="ghost" data-action="requirements-list" aria-pressed={!view.calendar}
         onClick={() => update({ ...view, calendar: false })}><List aria-hidden />{t("list")}</Button>
-      <Button size="small" variant="ghost" data-action="version-calendar" aria-pressed={!!view.calendar}
+      <Button variant="ghost" data-action="version-calendar" aria-pressed={!!view.calendar}
         onClick={() => update({ ...view, calendar: true })}><CalendarDays aria-hidden />{t("title")}</Button>
-      {view.release && text === view.release && duty &&
-        <Button size="small" variant="secondary" data-action="release-duty" onClick={duty}>
-          <Users aria-hidden />{r("duty.title")}</Button>}
-      {view.release && text === view.release && baseline &&
-        <Button size="small" variant="secondary" data-action="baseline-history" onClick={baseline}>
-          <Archive aria-hidden />{r("baseline.title")}</Button>}
-      {view.release && text === view.release && inspect &&
-        <Button size="small" variant="secondary" data-action="release-integration" onClick={inspect}>
-          <GitMerge aria-hidden />{r("releaseIntegration.title")}</Button>}
     </div>
     {!valid && <p role="alert" id="release-filter-error">{r("textError", { count: 64 })}</p>}
     {view.release && view.release !== text && <p role="status">{t("applied", { release: view.release })}</p>}
@@ -73,10 +87,10 @@ export function VersionCalendar({ items, view, update, state, open, paginated }:
   return <section className={styles.calendar} data-calendar-month={month} aria-label={t("title")}>
     <div>
       <div className={styles.month}>
-        <Button variant="ghost" size="small" aria-label={t("previous")} title={t("previous")}
+        <Button variant="ghost" iconOnly aria-label={t("previous")} title={t("previous")}
           data-action="previous-month" disabled={!index} onClick={() => move(months[index - 1])}><ChevronLeft aria-hidden /></Button>
         <strong aria-live="polite">{caption} · UTC</strong>
-        <Button variant="ghost" size="small" aria-label={t("next")} title={t("next")}
+        <Button variant="ghost" iconOnly aria-label={t("next")} title={t("next")}
           data-action="next-month" disabled={index >= months.length - 1} onClick={() => move(months[index + 1])}>
           <ChevronRight aria-hidden /></Button>
       </div>

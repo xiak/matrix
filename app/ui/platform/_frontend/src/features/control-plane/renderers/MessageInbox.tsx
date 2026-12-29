@@ -115,10 +115,10 @@ export function MessageInbox({ messages, compact = false, onNavigate }: { messag
         <div className={styles.readFilter} ref={filterControl}>
           <Checkbox checked={readFilter === "unread"} onChange={(event) => { setReadFilter(event.target.checked ? "unread" : "all"); setExpandedId(null); }}>{t("onlyUnread")}</Checkbox>
         </div>
-        <Button disabled={!unread.length} onClick={() => markRead(unread.map((item) => item.id))} size="small" variant="ghost">{t("markAllRead")}</Button>
+        <Button disabled={!unread.length} onClick={() => markRead(unread.map((item) => item.id))} variant="ghost">{t("markAllRead")}</Button>
       </div> : <TableToolbar labels={toolbarLabels} search={{ label: t("search"), placeholder: t("searchHint"), value: query, onChange: setQuery }} tools={<>
         <div className={styles.readFilter} ref={filterControl}><RadioGroup label={t("readFilter")} options={[{ value: "all", label: t("allStates") }, { value: "unread", label: t("unread") }, { value: "read", label: t("read") }]} value={readFilter} variant="text" onValueChange={(value) => { setReadFilter(value); setExpandedId(null); }} /></div>
-        <Button disabled={!unread.length} onClick={() => markRead(unread.map((item) => item.id))} size="small" variant="ghost">{t("markAllRead")}</Button>
+        <Button disabled={!unread.length} onClick={() => markRead(unread.map((item) => item.id))} variant="ghost">{t("markAllRead")}</Button>
       </>} />}
       <Tabs.Content className={styles.content} key={`${category}:${readFilter}`} value={category}>
         {!visible.length ? <EmptyState compact icon={<CheckCheck />} title={t("empty")} description={t("emptyHint")} /> : <ul aria-label={t("messageList")} className={styles.list}>

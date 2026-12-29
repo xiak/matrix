@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, RefreshCw, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider,
@@ -123,6 +123,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const [status, setStatus] = useState<Record<OptionalDirectory, ReadState>>(loading);
   const [currentProject, setProject] = useState(history.position);
   const project = location?.project ?? currentProject ?? "";
+  const addTrigger = useRef<HTMLButtonElement>(null);
   const [adding, setAdding] = useState(false);
   const [managing, setManaging] = useState(false);
   const [showExample, showRun] = useState(() => !!RunExample && typeof window !== "undefined" &&
@@ -548,12 +549,33 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {policyDialog}
     </div>;
   }
+  function closeCreation() {
+    setAdding(false);
+    addTrigger.current?.focus();
+  }
+  const creation = verified && !direct && !salesClosed && (!active || adding) &&
+    <ProjectCreation tenant={tenant} credential={credential} routes={routes}
+      projects={examples.length ? [...examples, ...verified.projects] : verified.projects}
+      onPreview={interactivePreview && active ? item => {
+        leavePage();
+        setProjectHome(false);
+        setManaging(true);
+        setExamples(previous => [item, ...previous]);
+      } : undefined}
+      busy={opening} setBusy={setOpening} onClose={closeCreation}
+      onExpired={() => { invalidate("denied"); expire(credential); }}
+      onCreated={item => {
+        selectProject(item.id);
+        setDirectory(current => current && { ...current, projects: [item, ...current.projects] });
+        if (managing) { setManaging(false); setProjectHome(true); }
+      }} />;
   const projectAction = direct ? <Button variant="ghost" data-action="switch-project-id" aria-expanded={switching}
     aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
     <ArrowLeftRight aria-hidden />{managing && t("switchProject")}
-  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} disabled={locked} aria-haspopup="dialog" aria-label={t("addProject")}
-    title={t("addProject")} onClick={() => setAdding(true)}>
-    <Plus aria-hidden /><span>{t("addProject")}</span></Button>;
+  </Button> : !salesClosed && <Button variant={managing && !adding ? "primary" : "ghost"} ref={addTrigger}
+    disabled={locked} aria-expanded={adding} aria-label={t(adding ? "closeProjectForm" : "addProject")}
+    title={t(adding ? "closeProjectForm" : "addProject")} onClick={() => setAdding(!adding)}>
+    {adding ? <X aria-hidden /> : <Plus aria-hidden />}<span>{t(adding ? "closeProjectForm" : "addProject")}</span></Button>;
   return <div className={styles.workspace} data-project-directory={projectState} data-project-home={projectHome || undefined}>
     {RunExample && sampleAvailable &&
       <Button variant="secondary" size="small" data-action="run-example" onClick={() => showRun(true)}>
@@ -618,22 +640,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
     {directory && <>
-      {verified && !direct && !salesClosed && (!active || adding) &&
-        <ProjectCreation tenant={tenant} credential={credential} routes={routes}
-          projects={examples.length ? [...examples, ...verified.projects] : verified.projects}
-          onPreview={interactivePreview && active ? item => {
-            leavePage();
-            setProjectHome(false);
-            setManaging(true);
-            setExamples(previous => [item, ...previous]);
-          } : undefined}
-          busy={opening} setBusy={setOpening} onClose={() => setAdding(false)}
-          onExpired={() => { invalidate("denied"); expire(credential); }}
-          onCreated={item => {
-            selectProject(item.id);
-            setDirectory(current => current && { ...current, projects: [item, ...current.projects] });
-            if (managing) { setManaging(false); setProjectHome(true); }
-          }} />}
+      {(!managing || !active) && creation}
       {recheck && optional.some(kind => status[kind] === "idle") && <div className={styles.line}>
         {optional.map(kind => status[kind] === "idle" && <Button key={kind} variant="ghost" size="small"
           data-directory={kind} data-state="idle" data-retry-directory={kind} onClick={() => retry(kind)}>
@@ -657,7 +664,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
       {managing && verified && active && <ProjectDirectory key={examples.length} directory={verified} project={project}
-        pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter} />}
+        pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter}>{creation}</ProjectDirectory>}
       {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={projectHome ? "overview" : view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
         initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
@@ -672,8 +679,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter, examples = [] }: {
+function ProjectDirectory({ children, directory, project, pipelinesReady, disabled, enter, examples = [] }: {
   directory: Directory; project: string; pipelinesReady: boolean; disabled: boolean; enter(id: string): void;
+  children?: ReactNode;
   examples?: ResourceChoice[];
 }) {
   const t = useTranslations("PipelineConsole");
@@ -695,6 +703,7 @@ function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter,
   return <ContentPage.Directory search={<SearchInput name="project-search" aria-label={t("searchProjects")} placeholder={t("searchProjects")}
     value={query} onChange={event => search(event.target.value)}
     clearAction={query ? { label: collection("clearSearch"), onClear: () => search("") } : undefined} />}>
+    {children}
     <Table data-project-list className={styles.projectTable} aria-label={t("manageProjects")} compact={["main", "summary", "value"]} mobileLayout="grid"
       empty={!matches.length && collection("noMatchingItems")}>
       <Table.Head labels={labels} />

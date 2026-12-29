@@ -136,7 +136,6 @@
 @media (pointer: coarse) {
   @container matrix-control-shell (max-width: 19rem) {
     .header {
-      --xiak-header-control-height: 2.2rem;
       --xiak-rail-target-size: var(--xiak-header-control-height);
       padding-inline-end: var(--xiak-spacing-narrow);
     }

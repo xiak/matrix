@@ -8,7 +8,7 @@
   border-radius: var(--xiak-radius-panel);
   overflow: hidden;
 }
-.toolbar, .footer, .pagination, .actions, .search { display: flex; align-items: center; gap: var(--xiak-spacing-tight); }
+.toolbar, .footer, .pagination, .actions, .search { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); }
 .toolbar, .footer { flex-wrap: wrap; padding: var(--xiak-spacing-tight) var(--xiak-spacing-default); }
 .toolbar { border-bottom: var(--xiak-border-subtle); }
 .search { flex: 1 1 14rem; min-width: 0; }

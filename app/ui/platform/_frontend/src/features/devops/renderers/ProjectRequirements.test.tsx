@@ -117,6 +117,28 @@ it("asks for linked requirements only on demand and returns to the same project 
   expect(f.mock.calls.filter(([url]) => url.includes("/requirements"))).toHaveLength(1);
 });
 
+it("clears a release draft locally and removes an applied filter even after erasing the field", async () => {
+  const f = service(list, { ...list, items: [] }, list);
+  render(entry());
+  await screen.findByText(row.title);
+  const field = screen.getByRole("searchbox");
+  fill("requirement-release", "pending");
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(document.activeElement).toBe(field);
+  expect(btn("clear-release")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(1);
+
+  fill("requirement-release", row.release);
+  click("filter-release");
+  await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
+  fill("requirement-release", "");
+  click("clear-release");
+  await screen.findByText(row.title);
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(f.mock.calls[2]?.[0]).toBe(installedRoutes.devops + root);
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+});
+
 it("shares the exact release filter across list and calendar, and keeps the chosen UTC day after visiting an item", async () => {
   const release = "仓库 + ship/1.4";
   const dated = { ...row, release };

@@ -98,7 +98,7 @@ export function ChangeTimingDialog({ routes, credential, evidence, expected, onE
   }, 0, revision);
   const timing = result?.data;
   return <div className={styles.dialog}><Dialog open onClose={close} title={t("title")} closeLabel={t("close")}
-    headerActions={<Button variant="ghost" className={styles.refresh} iconOnly data-action="refresh-timing" aria-label={t("refresh")} title={t("refresh")}
+    headerActions={<Button variant="ghost" iconOnly data-action="refresh-timing" aria-label={t("refresh")} title={t("refresh")}
       aria-disabled={!result} onClick={() => { if (result) refresh(v => v + 1); }}>
       {result ? <RefreshCw aria-hidden /> : <Spinner />}
     </Button>}>

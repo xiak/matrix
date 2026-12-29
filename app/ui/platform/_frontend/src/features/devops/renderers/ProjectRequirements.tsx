@@ -59,16 +59,16 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
     aria-label={t("title")} className={styles.workspace}>
-    {!selection && <header className={styles.header}>
+    {!selection && <header className={`${styles.header} ${styles.directoryHeader}`}>
       <div className={styles.row}>
         <ContentPage.ReturnLink action="back" label={t(linked ? "backChanges" : "back")} onClick={onBack} />
         <Typography.Title level={3} as="h2">{t("title")}</Typography.Title>
         <span>{project.name}</span>
       </div>
       <div className={styles.row}>
-        <Button variant="ghost" size="small" data-action="refresh-requirements"
-          onClick={() => { deny(false); reload(revision + 1); }}><RefreshCw aria-hidden />{t("refresh")}</Button>
-        {!denied && !salesClosed && !linked && <Button data-action="new-requirement" size="small" onClick={() => open("new")}>
+        <Button variant="ghost" iconOnly data-action="refresh-requirements" title={t("refresh")} aria-label={t("refresh")}
+          onClick={() => { deny(false); reload(revision + 1); }}><RefreshCw aria-hidden /></Button>
+        {!denied && !salesClosed && !linked && <Button data-action="new-requirement" onClick={() => open("new")}>
           <Plus aria-hidden />{t("new")}</Button>}
       </div>
     </header>}

@@ -14,13 +14,12 @@
 }
 .toolbar {
   display: grid;
-  grid-template-columns: 1fr minmax(12rem, 16rem) 10rem;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, var(--xiak-directory-search-width)) 10rem;
   align-items: center;
-  gap: .625rem;
-  padding-block: .55rem;
+  gap: var(--xiak-toolbar-gap);
+  padding-block: var(--xiak-space-8);
 }
 .toolbar > * { min-width: 0; }
-.toolbar input, .toolbar select { font-size: var(--xiak-font-size-small); min-height: 1.75rem; }
 .caption svg, .row svg, .heading svg { width: 1em; height: 1em; }
 .caption > span { font-weight: 400; }
 .caption, .heading, .heading code {
@@ -250,13 +249,17 @@
 .projectHeading h2 { margin: 0; }
 .projectHeading[data-focused] + .board .detail { border-block-start: none; padding-inline: 0; }
 .projectHeading svg, .check svg { width: 1rem; height: 1rem; }
-.projectActions { display: flex; gap: .375rem; margin-inline-start: auto; }
+.projectActions { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); margin-inline-start: auto; }
 .projectHeading select { width: min(18rem, 100%); }
 .projectHeading > *, .filters > *, .project select { min-width: 0; max-width: 100%; }
 .project select { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.filters { display: grid; grid-template-columns: minmax(12rem, 24rem) minmax(8rem, 14rem) minmax(9rem, 12rem) auto; padding-block: 1rem; }
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, var(--xiak-directory-search-width)) minmax(0, 14rem) minmax(0, 12rem) max-content;
+  gap: var(--xiak-toolbar-gap);
+  padding-block: var(--xiak-space-16);
+}
 .filters > :last-child { justify-self: start; white-space: nowrap; }
-.filters > :last-child svg { width: 1rem; height: 1rem; }
 .wait { padding: 1.25rem; justify-content: center; color: var(--xiak-color-text-muted); }
 .selector { min-width: 0; border-inline-end: var(--xiak-border-subtle); }
 .selector .runs { border-inline-end: none; padding: .5rem .75rem .5rem 0; max-height: clamp(20rem, 62dvh, 50rem); }
@@ -333,9 +336,9 @@
   .project .selector { border-inline-end: none; }
   .project .selector .runs { padding: .25rem 0; max-height: 14rem; }
   .project .detail { border-block-start: var(--xiak-border-subtle); }
-  .filters { grid-template-columns: minmax(0,1fr) minmax(0,1fr); padding-block: .625rem; }
-  .filters > :first-child { grid-column: 1 / -1; grid-row: 1; width: calc(100% - 54px); }
-  .filters > :last-child { grid-row: 1; grid-column: 2; justify-self: end; min-width: 2.25rem; padding-inline: .5rem; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters > :first-child { grid-column: 1 / -1; grid-row: 1; width: calc(100% - var(--xiak-control-height) - var(--xiak-toolbar-gap)); }
+  .filters > :last-child { grid-row: 1; grid-column: 2; justify-self: end; width: var(--xiak-control-height); padding-inline: 0; }
   .filters > :last-child span { display: none; }
 }
 @container changes (max-width: 38rem) {
@@ -383,6 +386,6 @@
   .project .detail .heading { row-gap: .5rem; }
 }
 @media (pointer: coarse), (max-width: 640px) {
-  .project button, .project select, .project input { min-height: 44px; }
-  .project button:has(> svg:only-child) { min-width: 44px; }
+  .project button, .project select, .project input { min-height: var(--xiak-touch-target); }
+  .project button:has(> svg:only-child) { min-width: var(--xiak-touch-target); }
 }

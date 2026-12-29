@@ -3,7 +3,7 @@
 .root[data-compact="false"] .message[open] > summary { background: var(--xiak-color-bg-panel-hover); }
 .root[data-compact="false"] .detail { padding-block-start: var(--xiak-space-8); }
 .tabs { padding-inline: var(--xiak-spacing-comfortable); }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-spacing-tight); padding: var(--xiak-spacing-default) var(--xiak-spacing-comfortable); border-bottom: var(--xiak-border-subtle); }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-toolbar-gap); padding: var(--xiak-space-16); border-bottom: var(--xiak-border-subtle); }
 .toolbar > div { flex: 1; min-width: min(15rem, 100%); }
 .toolbar > .readFilter { flex: none; min-width: 0; }
 .toolbar > button { margin-inline-start: auto; }

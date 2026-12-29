@@ -116,8 +116,7 @@
 .kinds[hidden] { display: none; }
 .palette > .kinds:not(:first-child) { order: 1; width: 100%; }
 .palette button[aria-expanded=true] { color: var(--xiak-color-accent-text); background: var(--xiak-color-accent-haze); }
-.palette button { padding-inline: .45rem; min-height: 1.8rem; }
-.header button, .templates button { min-height: 2rem; }
+.palette, .header, .templates { --xiak-control-height-small: var(--xiak-control-height); }
 .kinds button[draggable="true"] { cursor: grab; }
 .palette svg, .remove svg, .panelTitle svg { width: .9rem; height: .9rem; }
 .legend, .panelTitle { display: flex; align-items: center; gap: .4rem; font-weight: var(--xiak-font-weight-semibold); }
@@ -407,7 +406,6 @@
 @container (max-width: 30rem) {
   .composer[data-review-status] .header .line:last-child { width: 100%; justify-content: space-between; }
   .composer[data-review-status] .header .line:last-child button:last-child { margin-inline-start: auto; }
-  .composer[data-review-status] .header button { min-height: 2.25rem; }
   .reviewScope { gap: .375rem .625rem; padding-block-start: .75rem; }
   .reviewScope > span:not([data-status]) { font-size: var(--xiak-font-size-caption); margin-inline-start: 0; }
   .composer[data-review-status] .people { gap: .5rem; }
@@ -432,7 +430,6 @@
   .inspector, .batch dl > div { grid-template-columns: minmax(0, 1fr); }
   .inspector { gap: .5rem; }
   .palette { padding: .25rem; }
-  .composer button:not(.node, .port) { min-height: 2.25rem; }
   .composer .port { min-height: 0; }
   .composer .compact .port { min-height: 30px; }
   .templates .line { gap: .25rem; }

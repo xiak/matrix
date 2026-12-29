@@ -1,5 +1,4 @@
 .dialog { display: contents; --xiak-dialog-width: 31rem; }
-.dialog .refresh { margin-inline-start: auto; }
 .panel {
   display: grid;
   gap: var(--xiak-spacing-comfortable);

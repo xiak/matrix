@@ -288,6 +288,25 @@ with a return action, user expansion or scroll restoration has its own layout.
    sequences, layout polling, forced delays on navigation and hidden
    interactive copies. Reduced motion keeps the final state and busy signal.
 
+Use the [shared size tokens](../../app/ui/platform/_frontend/src/styles/tokens.css)
+for single-line controls. Buttons, inputs and selects have small, default
+and large sizes. Toolbars align adjacent controls at the default height.
+An icon button has a square target. Text buttons size to their label and
+can grow when translations wrap. Separate controls by 8 CSS pixels at
+the default zoom. Joined search actions and segmented choices share an edge.
+
+| Viewport at default font size | Minimum heights in CSS pixels (small / default / large) | Search width limit |
+| --- | --- | --- |
+| 1600 and wider | 32 / 36 / 44 | 360 |
+| 1200–1599 | 28 / 32 / 40 | 320 |
+| 768–1199 | 28 / 32 / 40 | 280 |
+| Below 768 | 44 / 44 / 48 | Available row width |
+
+Coarse pointers use the touch heights at every width. Containers can wrap
+actions or stack fields earlier to fit sidebars, drawers and long labels.
+Check both sides of each breakpoint, focus visibility, touch targets and
+clipping at 320 CSS pixels. Measure the visible field including its border.
+
 Verify both static distributions, all themes on workspace and shell, keyboard
 and focus recovery, narrow screens, state changes while requests are pending,
 lightweight rendering and the production export with preview disabled.

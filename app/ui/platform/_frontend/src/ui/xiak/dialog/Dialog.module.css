@@ -25,8 +25,8 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
 .dialog[open] { display: flex; flex-direction: column; }
 .dialog[data-size="wide"] { width: min(var(--xiak-dialog-width-wide), calc(100vw - var(--xiak-spacing-roomy) * 2)); }
 .dialog::backdrop { background: var(--xiak-color-bg-overlay); }
-.header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-comfortable); border-bottom: var(--xiak-border-subtle); padding: var(--xiak-spacing-default) var(--xiak-panel-padding); }
-.header h2 { margin: 0; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-subtitle); font-weight: var(--xiak-font-weight-semibold); outline: none; }
+.header { display: flex; flex: none; align-items: center; gap: var(--xiak-toolbar-gap); border-bottom: var(--xiak-border-subtle); padding: var(--xiak-space-8) var(--xiak-panel-padding); }
+.header h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-subtitle); font-weight: var(--xiak-font-weight-semibold); outline: none; }
 .body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--xiak-panel-padding); }
 .loading { display: grid; gap: var(--xiak-spacing-default); color: var(--xiak-color-text-muted); }
 .loading > :last-child { width: 63%; }
@@ -34,8 +34,8 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
 @media (max-width: 46.875em) {
   .dialog, .dialog[data-size="wide"] { width: calc(100vw - var(--xiak-spacing-tight) * 2); max-height: calc(100dvh - var(--xiak-spacing-tight) * 2); }
   .header, .body, .footer { padding-inline: var(--xiak-spacing-comfortable); }
-  .header { padding-block: var(--xiak-spacing-narrow); gap: var(--xiak-space-8); }
-  .header h2 { min-width: 0; text-wrap: balance; overflow-wrap: anywhere; }
+  .header { padding-block: var(--xiak-spacing-narrow); }
+  .header h2 { text-wrap: balance; }
   .footer { gap: var(--xiak-space-8); padding-block: var(--xiak-spacing-tight); }
 }
 @media (max-width: 35em) {
@@ -85,7 +85,7 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
   gap: var(--xiak-spacing-narrow);
   padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight) var(--xiak-spacing-narrow) var(--xiak-spacing-comfortable);
 }
-.dialog[data-placement="end"] .header h2 { flex: 1; font-size: var(--xiak-font-size-body); }
+.dialog[data-placement="end"] .header h2 { font-size: var(--xiak-font-size-body); }
 .dialog[data-placement="end"] .body { padding: 0; }
 
 @media (prefers-reduced-motion: no-preference) {

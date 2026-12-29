@@ -242,19 +242,28 @@
   --xiak-font-size-page-context: var(--xiak-font-size-subtitle);
   --xiak-font-size-page-title: 1.1rem;
   --xiak-font-size-section-title: 0.9rem;
-  --xiak-header-control-height: 1.8rem;
+  --xiak-header-control-height: var(--xiak-control-height);
   --xiak-font-size-header: var(--xiak-font-size-control);
   --xiak-line-height-header: var(--xiak-line-height-control);
   --xiak-header-spacing: 0.875rem;
   --xiak-header-utility-spacing: 0.625rem;
-  --xiak-tab-height: 1.5rem;
+  --xiak-tab-height: var(--xiak-control-height);
   --xiak-touch-target: 2.2rem;
-  --xiak-control-height-small: 1.5rem;
-  --xiak-control-padding-inline: var(--xiak-spacing-tight);
-  --xiak-control-padding-block-small: 0.15rem;
-  --xiak-control-chevron-size: 0.75rem;
+  /* Single-line controls share a size scale. Allow the box to grow for wrapped labels. */
+  --xiak-control-height-small: 1.6rem;
   --xiak-control-height: 1.8rem;
-  --xiak-control-height-large: 2.5rem;
+  --xiak-control-height-large: 2.2rem;
+  --xiak-control-padding-block-small: 0.1rem;
+  --xiak-control-padding-block: 0.2rem;
+  --xiak-control-padding-block-large: 0.3rem;
+  --xiak-control-padding-inline: var(--xiak-spacing-tight);
+  --xiak-button-padding-inline: 0.7rem;
+  --xiak-button-padding-inline-large: var(--xiak-space-16);
+  --xiak-control-icon-size: 0.9rem;
+  --xiak-control-gap: var(--xiak-space-8);
+  --xiak-toolbar-gap: var(--xiak-space-8);
+  --xiak-directory-search-width: 18rem;
+  --xiak-control-chevron-size: 0.75rem;
   --xiak-progress-height: 0.375rem;
   --xiak-badge-height: 1.25rem;
   --xiak-table-row-height: 2.25rem;
@@ -272,7 +281,7 @@
   --xiak-choice-mark-size: 0.5rem;
   --xiak-radio-dot-size: 0.25rem;
   --xiak-choice-radius: 0.125rem;
-  --xiak-choice-row-height: 1.5rem;
+  --xiak-choice-row-height: var(--xiak-control-height);
   --xiak-icon-size: 0.9rem;
   --xiak-header-trigger-icon-size: 0.9rem;
   --xiak-header-trigger-chevron-size: 0.6875rem;
@@ -319,6 +328,28 @@
   --xiak-ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
+/* 1600 / 1200 / 768 CSS pixels at the browser's default font size.
+   The shell adapts to its own navigation content independently. */
+@media (width < 100em) {
+  :root {
+    --xiak-control-height-small: 1.4rem;
+    --xiak-control-height: 1.6rem;
+    --xiak-control-height-large: 2rem;
+    --xiak-button-padding-inline: 0.6rem;
+    --xiak-control-icon-size: var(--xiak-space-16);
+    --xiak-control-gap: 0.3rem;
+    --xiak-directory-search-width: 16rem;
+  }
+}
+@media (width < 75em) {
+  :root {
+    --xiak-control-padding-inline: var(--xiak-space-8);
+    --xiak-button-padding-inline: var(--xiak-spacing-tight);
+    --xiak-button-padding-inline-large: 0.6rem;
+    --xiak-directory-search-width: 14rem;
+  }
+}
+
 /* Keep glyphs on whole CSS pixels. Adapt the available column before
    reducing text or the pointer target. */
 @media (max-width: 93.6875em) {
@@ -331,21 +362,18 @@
     --xiak-font-size-body: 0.75rem;
     --xiak-font-size-page-title: 1.05rem;
     --xiak-line-height-control: 1.05rem;
-    --xiak-control-height: 1.7rem;
   }
 }
 @media (max-width: 77.5em) {
   :root {
     --xiak-layout-context-width: 8.8rem;
     --xiak-layout-header-height: 2.1rem;
-    --xiak-header-control-height: 1.6rem;
     --xiak-navigation-item-height: 1.8rem;
     --xiak-navigation-icon: 0.8rem;
     --xiak-ident-size: 1.2rem;
     --xiak-font-size-body: 0.7rem;
     --xiak-font-size-page-title: 1rem;
     --xiak-line-height-control: 1rem;
-    --xiak-control-height: 1.6rem;
   }
 }
 :root:lang(en) {
@@ -469,20 +497,11 @@
   :root {
     --xiak-table-row-height: 2.75rem;
     --xiak-table-header-height: 2.25rem;
-    --xiak-control-height-small: 2.25rem;
-    --xiak-control-height: 2.75rem;
-    --xiak-control-height-large: 2.75rem;
-    --xiak-tab-height: 2.75rem;
-    --xiak-font-size-control: 0.75rem;
-    --xiak-line-height-control: 1.125rem;
     --xiak-choice-size: 0.875rem;
     --xiak-choice-mark-size: 0.625rem;
     --xiak-radio-dot-size: 0.375rem;
-    --xiak-choice-row-height: 2.75rem;
     --xiak-rail-target-size: 2.75rem;
     --xiak-navigation-item-height: 2.75rem;
-    --xiak-layout-header-height: 2.5rem;
-    --xiak-header-control-height: var(--xiak-touch-target);
     --xiak-header-trigger-icon-size: 1.125rem;
     --xiak-header-trigger-chevron-size: var(--xiak-control-chevron-size);
     --xiak-content-header-height: 3.5rem;
@@ -491,12 +510,20 @@
 }
 
 /* Keep controls in a compact row aligned, including on narrow mouse windows. */
-@media (max-width: 46.875em) {
+@media (width < 48em), (pointer: coarse) {
   :root {
+    --xiak-layout-header-height: 2.5rem;
+    --xiak-font-size-control: 0.8rem;
+    --xiak-line-height-control: 1.1rem;
     --xiak-control-height-small: var(--xiak-touch-target);
     --xiak-control-height: var(--xiak-touch-target);
-    --xiak-control-height-large: var(--xiak-touch-target);
-    --xiak-tab-height: var(--xiak-touch-target);
-    --xiak-choice-row-height: var(--xiak-touch-target);
+    --xiak-control-height-large: 2.4rem;
+    --xiak-control-icon-size: 0.9rem;
+  }
+}
+@media (width < 48em) {
+  :root {
+    --xiak-button-padding-inline: var(--xiak-space-8);
+    --xiak-directory-search-width: 100%;
   }
 }

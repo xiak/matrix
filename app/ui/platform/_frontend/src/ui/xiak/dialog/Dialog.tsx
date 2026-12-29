@@ -116,7 +116,11 @@ export function Dialog({ open, title, closeLabel, onClose, busy = false, loading
     containTab(event);
   }} ref={dialog}>
     {open ? <>
-      <header className={styles.header}><h2 id={id} ref={titleRef} tabIndex={-1}>{title}</h2>{headerActions}<Button aria-label={closeLabel} disabled={busy} iconOnly size="large" onClick={onClose} variant="ghost"><X aria-hidden="true" /></Button></header>
+      <header className={styles.header}>
+        <h2 id={id} ref={titleRef} tabIndex={-1}>{title}</h2>
+        {headerActions}
+        <Button aria-label={closeLabel} disabled={busy} iconOnly onClick={onClose} variant="ghost"><X aria-hidden="true" /></Button>
+      </header>
       <div className={styles.body}>
         {loading ? <div className={styles.loading} role="status" aria-live="polite" aria-atomic="true">
           <span>{loading}</span><Skeleton /><Skeleton /><Skeleton />

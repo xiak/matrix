@@ -3,10 +3,10 @@
 @layer xiak {
 .root { container: xiak-toolbar / inline-size; min-width: 0; padding-block: var(--xiak-space-16); }
 .root:first-child { padding-top: var(--xiak-toolbar-inset, var(--xiak-space-16)); }
-.bar, .actions, .tools, .conditions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: var(--xiak-spacing-tight); }
-.bar { gap: var(--xiak-space-8) var(--xiak-space-16); }
+.bar, .actions, .tools, .conditions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: var(--xiak-toolbar-gap); }
+.bar { --xiak-control-height-small: var(--xiak-control-height); column-gap: var(--xiak-space-16); }
 .actions { flex: none; }
-.search { flex: 1 1 13.75rem; min-width: 0; max-width: 16rem; }
+.search { flex: 1 1 13.75rem; min-width: 0; max-width: var(--xiak-directory-search-width); }
 .outcome { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; margin-inline-start: auto; gap: var(--xiak-space-8) var(--xiak-space-16); }
 .status > [aria-hidden] { width: 4.5rem; }
 .status[aria-busy="true"] { display: flex; min-height: 1lh; align-items: center; }
