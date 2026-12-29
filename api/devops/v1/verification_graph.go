@@ -140,18 +140,32 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 			delete(nodes, id)
 		}
 	}
-	// The preview covers the resolved task as well as the graph. The
-	// published draft and revision digests still use their v1 encoding.
+	// New reservations and previews use the same explicit checkout identity.
 	digest := newContractDigest("matrix-devops-verification-plan-v2")
 	writeString(digest, plan.Checkout.ID)
 	writeUint64(digest, plan.Checkout.Version)
 	writeString(digest, plan.Checkout.Mode)
+	plan.PlanDigest = plan.digest(digest)
+	return plan, nil
+}
+
+// ReservationDigestV1 reconstructs the plan identity of an in-flight
+// reservation made before checkout was explicit. The original profile pinned
+// CHECKOUT@1 and encoded its mode through the graph's merge-candidate flag.
+func (plan VerificationPlan) ReservationDigestV1() string {
+	if plan.Checkout.TaskVersion != (TaskVersion{ID: "CHECKOUT", Version: 1}) ||
+		plan.Checkout != ResolveCheckout(plan.Graph.MergeCandidate) {
+		return ""
+	}
+	return plan.digest(newContractDigest("matrix-devops-verification-plan-v1"))
+}
+
+func (plan VerificationPlan) digest(digest *contractDigest) string {
 	writeString(digest, string(VerificationGo126OfflineDAGV1))
 	writeVerificationGraph(digest, plan.Graph)
 	writeString(digest, plan.ToolchainImageDigest)
 	writeVerificationLimits(digest, plan.Limits)
-	plan.PlanDigest = digest.sum()
-	return plan, nil
+	return digest.sum()
 }
 
 func writeVerificationGraph(digest *contractDigest, graph VerificationGraph) {

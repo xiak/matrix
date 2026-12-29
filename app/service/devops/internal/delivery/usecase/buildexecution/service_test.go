@@ -76,10 +76,63 @@ func TestGraphRecoveryKeepsReservedCommandsAndStopsNewWorkOnCancel(t *testing.T)
 	}
 }
 
+func TestScheduleRecoversOneFrozenPlanAcrossCheckoutUpgrade(t *testing.T) {
+	// Published GO_1_26_OFFLINE_DAG_V1 wire values on either side of
+	// explicit CHECKOUT. Recompiling them here would mask a breaking change.
+	const (
+		parallel = "sha256:ef2b979466dfb3a74f10caedc82d78d0ad9766d8ed8c3cf354f3710a51d632f2"
+		explicit = "sha256:2530ee9234ffc9b42bcfc6a9a6667103e7ad30fc18d7e34db776ef8dc70c1235"
+		trial    = "sha256:535fc6e394f454ffb2f5756fb06067c2c2b4d7796ed7f945605ecfedf056ceb8"
+		vetFirst = "sha256:53537af7bb04a3ddf34a6c408825aa303d44867d35572b95ac53df1a8161ad56"
+	)
+	graph := vetFirstGraph()
+	graph.Nodes[0].Needs = []string{}
+	c := commandForProfile(t, runlifecycle.ClaimObserve, graph)
+	current, err := Schedule(c, nil)
+	if err != nil || len(current.Ready) != 2 || current.Ready[0].Node.PlanDigest != explicit || current.Ready[1].Node.PlanDigest != explicit {
+		t.Fatal("new work must use the explicit checkout plan", err)
+	}
+	slot := func(q devopsbuildv1.Request) Reservation {
+		t.Helper()
+		digest, err := devopsbuildv1.DigestRequest(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Reservation{CommandID: q.CommandID, RequestDigest: digest}
+	}
+	test, vet := current.Ready[0], current.Ready[1]
+	test.Node.PlanDigest, vet.Node.PlanDigest = parallel, parallel
+	reserved := map[string]Reservation{"GO_VET": slot(vet)}
+	resumed, err := Schedule(c, reserved)
+	if err != nil || len(resumed.Observe) != 1 || resumed.Observe[0] != vet || len(resumed.Ready) != 1 || resumed.Ready[0] != test {
+		t.Fatal("partial reservation changed identity or split the plan", err)
+	}
+	reserved["GO_TEST"] = slot(current.Ready[0])
+	if _, err = Schedule(c, reserved); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatal("mixed plan encodings", err)
+	}
+	for _, digest := range []string{trial, vetFirst} {
+		wrong := vet
+		wrong.Node.PlanDigest = digest
+		if _, err = Schedule(c, map[string]Reservation{"GO_VET": slot(wrong)}); !errors.Is(err, ErrInvalidCommand) {
+			t.Fatal("changed checkout or dependencies", err)
+		}
+	}
+	reserved["GO_TEST"] = slot(test)
+	stop := time.Now().UTC().Truncate(time.Microsecond)
+	c.Lease.Run.Status.CancellationRequestedAt = &stop
+	c.Lease.Run.Status.ObservedAt = stop
+	c.Lease.Run.UpdatedAt = stop
+	cancelled, err := Schedule(c, reserved)
+	if err != nil || len(cancelled.Cancel) != 2 || cancelled.Cancel[0] != test || cancelled.Cancel[1] != vet || len(cancelled.Ready)+len(cancelled.Observe) != 0 {
+		t.Fatal("did not cancel both original node commands", err)
+	}
+}
+
 func TestGraphRecoveryObservesOnlyReservedWorkAndCannotReportUnconfirmedResults(t *testing.T) {
 	for _, scenario := range []string{"cancelled", "expired", "absent", "unknown", "no capacity", "joined", "new dependent"} {
 		t.Run(scenario, func(t *testing.T) {
-			command := commandForProfile(t, runlifecycle.ClaimObserve, true)
+			command := commandForProfile(t, runlifecycle.ClaimObserve, vetFirstGraph())
 			if scenario == "cancelled" {
 				stamp := time.Now().UTC().Truncate(time.Microsecond)
 				command.Lease.Run.Status.CancellationRequestedAt = &stamp
@@ -1052,10 +1105,17 @@ func buildService(
 
 func buildCommand(t *testing.T, mode runlifecycle.ClaimMode) Command {
 	t.Helper()
-	return commandForProfile(t, mode, false)
+	return commandForProfile(t, mode, nil)
 }
 
-func commandForProfile(t *testing.T, mode runlifecycle.ClaimMode, graph bool) Command {
+func vetFirstGraph() *devopsv1.VerificationGraph {
+	tasks := devopsv1.SourceTaskVersions()
+	return &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{tasks[1].ID}}, {Task: tasks[1], Needs: []string{}},
+	}}
+}
+
+func commandForProfile(t *testing.T, mode runlifecycle.ClaimMode, graph *devopsv1.VerificationGraph) Command {
 	t.Helper()
 	base := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	scope := devopsv1.ResourceScope{TenantID: "tenant-one"}
@@ -1076,11 +1136,8 @@ func commandForProfile(t *testing.T, mode runlifecycle.ClaimMode, graph bool) Co
 		Limits:                  devopsv1.FixedVerificationLimits(),
 	}
 	var roster string
-	if graph {
-		tasks := devopsv1.SourceTaskVersions()
-		revisionSpec.VerificationGraph = &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
-			{Task: tasks[0], Needs: []string{tasks[1].ID}}, {Task: tasks[1], Needs: []string{}},
-		}}
+	if graph != nil {
+		revisionSpec.VerificationGraph = graph
 		revisionSpec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
 		roster = devopsv1.PoolRunnerPrefix(scope.TenantID) + strings.Repeat("3", 64)
 	}
