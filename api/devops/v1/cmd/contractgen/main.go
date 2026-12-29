@@ -1334,13 +1334,15 @@ func deliverySchemas(s object) {
 	trial["if"] = object{"properties": object{"status": object{"const": "PREPARED"}}}
 	trial["then"] = object{"required": []string{"mergeBase", "archiveDigest"}}
 	trial["else"] = object{"properties": object{"mergeBase": false, "archiveDigest": false}}
+	requirementState := enum("DRAFT", "REVIEWED", "RETURNED", "DEFERRED", "ACCEPTED", "DEFECT")
+	integrationResult := enum("MERGED", "MERGE_UNCONFIRMED", "CHECKED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED", "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED")
 	closed("IntegrationItem", object{"pipelineId": id, "runId": run, "inputDigest": digest, "repositoryBindingId": id,
 		"changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "headCommit": objectID, "baseCommit": objectID, "checkState": ref("PipelineRunState"),
-		"status":      enum("MERGED", "MERGE_UNCONFIRMED", "CHECKED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED", "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED"),
+		"status":      integrationResult,
 		"currentHead": commit, "currentBase": commit, "mergeable": object{"type": "boolean"}, "mergeCommit": commit, "mergeTrial": ref("MergeTrial")},
 		"currentHead", "currentBase", "mergeable", "mergeCommit", "mergeTrial")
 	closed("IntegrationReview", object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "version": ref("RequirementVersion"), "observedAt": stamp,
-		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8), "admission": ref("IntegrationStage")}, "admission")
+		"status": enum("BLOCKED", "CHECKED", "PARTIAL", "MERGED"), "items": list("IntegrationItem", 1, 8), "workflow": ref("AdmissionWorkflow"), "admission": ref("IntegrationStage")}, "admission")
 	closed("RequirementChange", object{"pipelineId": id, "runId": run, "inputDigest": digest})
 	text := func(maximum int) object { return object{"type": "string", "minLength": 1, "maxLength": maximum} }
 	title, release, notes, decisionReason := text(120), text(64), text(1500), text(240)
@@ -1350,6 +1352,31 @@ func deliverySchemas(s object) {
 		"definitionVersion": object{"const": 1}, "version": ref("RequirementVersion"), "entry": ref("RequirementVersion"), "basisDigest": digest, "requestedBy": id, "submittedAt": stamp, "expiresAt": stamp, "actor": id, "action": stageAction, "reason": decisionReason, "recordedAt": stamp})
 	admissionStatus := enum("BLOCKED", "READY", "CANCELLED", "RETURNED", "MERGED", "PARTIAL", "EXPIRED", "CHANGED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED")
 	closed("IntegrationStage", object{"status": admissionStatus, "basisDigest": digest, "canSubmit": object{"type": "boolean"}, "last": ref("IntegrationDecision")}, "last")
+
+	closed("AdmissionNode", object{"id": nodeID, "kind": object{"type": "string"}, "kindVersion": object{"const": 1},
+		"needs":       object{"type": "array", "items": nodeID, "maxItems": 9, "uniqueItems": true},
+		"itemOrdinal": object{"type": "integer", "minimum": 1, "maximum": 8}, "state": object{"type": "string"}}, "itemOrdinal")
+	admissionNode := func(kind string, state object, min, max int, member bool) object {
+		properties := object{"kind": object{"const": kind}, "state": state, "needs": object{"minItems": min, "maxItems": max}}
+		variant := object{"properties": properties}
+		if member {
+			variant["required"] = []string{"itemOrdinal"}
+		} else {
+			properties["itemOrdinal"] = false
+		}
+		return variant
+	}
+	s["AdmissionNode"].(object)["oneOf"] = []any{
+		admissionNode("REQUIREMENT_REVIEW", requirementState, 0, 0, false),
+		admissionNode("RUN_RESULT", ref("PipelineRunState"), 0, 0, true),
+		admissionNode("SOURCE_CHECK", integrationResult, 1, 1, true),
+		admissionNode("SUBMISSION_GATE", enum("PASSED", "BLOCKED", "REVIEW_NEEDED", "PARTIAL", "MERGED"), 2, 9, false),
+		admissionNode("APPROVAL_GATE", enum("PASSED", "BLOCKED", "REVIEW_NEEDED", "PARTIAL", "MERGED", "WAITING_EXTERNAL"), 2, 9, false),
+		admissionNode("HUMAN_ADMISSION", object{"oneOf": []any{admissionStatus, object{"const": "NOT_STARTED"}}}, 2, 2, false),
+	}
+	closed("AdmissionWorkflow", object{"definitionId": object{"const": "requirement-integration"}, "definitionVersion": object{"const": 1},
+		"definitionDigest": digest, "nodes": list("AdmissionNode", 6, 20)})
+	s["AdmissionWorkflow"].(object)["description"] = "Dependency graph of this assessment. Item ordinals start at one in items. The digest binds topology, not approval evidence. Passing a gate never grants an action."
 
 	closed("PlannedRequirement", object{"id": ref("RequirementID"), "version": ref("RequirementVersion")})
 	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
@@ -1406,7 +1433,7 @@ func deliverySchemas(s object) {
 	closed("SaveRequirement", save)
 	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
 	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
-	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": enum("DRAFT", "REVIEWED", "RETURNED", "DEFERRED", "ACCEPTED", "DEFECT")}
+	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": requirementState}
 	s["DutyChannel"] = enum("NORMAL", "HOTFIX")
 	lane := ref("DutyChannel")
 	rev := ref("RequirementVersion")

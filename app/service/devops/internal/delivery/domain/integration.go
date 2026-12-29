@@ -97,6 +97,7 @@ type IntegrationItem struct {
 }
 
 type IntegrationReview struct {
+	Workflow   AdmissionWorkflow    `json:"workflow"`
 	Admission  *IntegrationStage    `json:"admission,omitempty"`
 	Scope      devops.ResourceScope `json:"scope"`
 	Project    devops.ResourceID    `json:"projectId"`
@@ -275,7 +276,7 @@ func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, las
 		Number                   uint64
 	}
 	branches := make([]branch, 0, len(inputs))
-	eligible, changed := true, false
+	changed := false
 	for n, q := range inputs {
 		row := v.Items[n]
 		if q.Change != r.Changes[n] || row.RequirementChange != q.Change || row.Binding != q.Binding ||
@@ -284,13 +285,12 @@ func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, las
 		}
 		branches = append(branches, branch{row.Trial, q.Change, q.Binding, q.Probe.Binding.SourceConnectionID, q.Probe.ConnectionDigest, q.Head, q.Base, q.Probe.Number})
 		switch row.Status {
-		case "CHECKED", "REVIEW_REQUIRED":
 		case "HEAD_CHANGED", "BASE_CHANGED", "CONFIG_CHANGED", "CLOSED":
-			changed, eligible = true, false
-		default:
-			eligible = false
+			changed = true
 		}
 	}
+	submit, approve := v.materials(r.State)
+	eligible := submit == "PASSED"
 	data, err := json.Marshal([]any{"integration-v1", r.Scope, r.Project, r.ID, r.Version, r.Release, branches})
 	if err != nil {
 		return ErrRequirementConflict
@@ -317,7 +317,7 @@ func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, las
 		stage.Status = "CHANGED"
 	case !eligible:
 		stage.Status = "BLOCKED"
-	case v.Status != "CHECKED":
+	case approve != "PASSED" || v.Status != "CHECKED":
 		stage.Status = "WAITING_EXTERNAL"
 	case last.Action == "SUBMIT":
 		stage.Status = "WAITING_REVIEW"

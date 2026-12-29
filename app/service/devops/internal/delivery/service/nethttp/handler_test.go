@@ -3078,10 +3078,24 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer console")
 		resp := httptest.NewRecorder()
 		h.ServeHTTP(resp, req)
+		if resp.Code != want || resp.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s expected uncached %d, got %d", suffix, want, resp.Code)
+		}
+		if want != http.StatusOK {
+			for _, key := range []string{"workflow", "freight", evidence.input.Head} {
+				if strings.Contains(resp.Body.String(), key) {
+					t.Fatalf("returned integration evidence on status %d", want)
+				}
+			}
+			return
+		}
 		var out domain.IntegrationReview
-		if resp.Code != want || resp.Header().Get("Cache-Control") != "no-store" || (want != 200 && (strings.Contains(resp.Body.String(), "freight") || strings.Contains(resp.Body.String(), evidence.input.Head))) ||
-			(want == 200 && (json.Unmarshal(resp.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Status != item || (out.Status == "CHECKED") != (item == "CHECKED"))) {
-			t.Fatalf("%s expected %d %s, got %d: %s", suffix, want, item, resp.Code, resp.Body.String())
+		if json.Unmarshal(resp.Body.Bytes(), &out) != nil || len(out.Items) != 1 || out.Items[0].Status != item ||
+			(out.Status == "CHECKED") != (item == "CHECKED") || len(out.Workflow.Nodes) != 6 ||
+			!slices.ContainsFunc(out.Workflow.Nodes, func(n domain.AdmissionNode) bool {
+				return n.Kind == "SOURCE_CHECK" && n.State == item && n.ItemOrdinal == 1
+			}) {
+			t.Fatalf("%s expected %s with its source check, got %s", suffix, item, resp.Body.String())
 		}
 	}
 	for _, bad := range []string{"", "?version=0", "?version=03", "?version=3&tenantId=other", "?version=3&version=3", "?version=3&url=other"} {

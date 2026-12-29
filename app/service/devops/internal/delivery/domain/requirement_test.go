@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,74 @@ func TestRequirementIntegrationKeepsLiveAssessmentSeparateFromMergeHistory(t *te
 	review("MERGED")
 	if _, err := r.Integration([]IntegrationItem{b.Assess(open), v.Assess(open)}, at); !errors.Is(err, ErrRequirementConflict) {
 		t.Fatal("accepted resequenced links")
+	}
+}
+
+func TestAdmissionWorkflowJoinsAllEvidenceWithoutCreatingADecision(t *testing.T) {
+	rows := make([]IntegrationItem, 8)
+	for i := range rows {
+		rows[i] = IntegrationItem{Status: "CHECKED", Check: devops.PipelineRunSucceeded}
+	}
+	v := IntegrationReview{Items: rows, Status: "CHECKED"}
+	var digest string
+	check := func(state, submit, approve, admission string) map[string]AdmissionNode {
+		t.Helper()
+		graph := v.AdmissionWorkflow(state)
+		if graph.DefinitionID != "requirement-integration" || graph.DefinitionVersion != 1 || devops.ValidateDigest("definitionDigest", graph.DefinitionDigest) != nil {
+			t.Fatal("invalid definition")
+		}
+		if digest != "" && digest != graph.DefinitionDigest {
+			t.Fatal("observation changed definition")
+		}
+		digest = graph.DefinitionDigest
+		seen := map[string]AdmissionNode{}
+		for _, node := range graph.Nodes {
+			if node.ID == "" || seen[node.ID].ID != "" || node.KindVersion != 1 || node.Needs == nil {
+				t.Fatal("invalid node", node)
+			}
+			for _, dep := range node.Needs {
+				if seen[dep].ID == "" {
+					t.Fatal("unresolved dependency", node)
+				}
+			}
+			seen[node.ID] = node
+		}
+		if seen["review"].State != state || seen["submit"].State != submit || seen["approve"].State != approve || seen["admission"].State != admission {
+			t.Fatal("wrong material or decision", seen)
+		}
+		return seen
+	}
+	check("DRAFT", "REVIEW_NEEDED", "REVIEW_NEEDED", "NOT_STARTED")
+	v.Status = "BLOCKED"
+	rows[7].Status = "REVIEW_REQUIRED"
+	v.Admission = &IntegrationStage{Status: "READY", CanSubmit: true}
+	nodes := check("REVIEWED", "PASSED", "WAITING_EXTERNAL", "READY")
+	if len(nodes["submit"].Needs) != 9 || !slices.Equal(nodes["submit"].Needs, nodes["approve"].Needs) ||
+		!slices.Contains(nodes["submit"].Needs, "source-8") || !slices.Equal(nodes["source-8"].Needs, []string{"run-8"}) ||
+		nodes["source-8"].ItemOrdinal != 8 || nodes["run-8"].ItemOrdinal != 8 || nodes["source-8"].State != "REVIEW_REQUIRED" ||
+		nodes["run-8"].State != "SUCCEEDED" || !slices.Equal(nodes["admission"].Needs, []string{"submit", "approve"}) {
+		t.Fatal("wrong run, join or decision dependency")
+	}
+	rows[0].Status = "HEAD_CHANGED"
+	v.Admission = &IntegrationStage{Status: "CHANGED"}
+	check("REVIEWED", "BLOCKED", "BLOCKED", "CHANGED")
+	rows[0].Status, rows[7].Status = "CHECKED", "CHECKED"
+	v.Status, v.Admission.Status = "CHECKED", "EXPIRED"
+	check("REVIEWED", "PASSED", "PASSED", "EXPIRED")
+	rows[7].Check, rows[7].Status = devops.PipelineRunFailed, "CHECK_INCOMPLETE"
+	v.Status, v.Admission.Status = "BLOCKED", "BLOCKED"
+	check("REVIEWED", "BLOCKED", "BLOCKED", "BLOCKED")
+	rows[0].Status = "MERGED"
+	v.Status, v.Admission.Status = "PARTIAL", "PARTIAL"
+	check("REVIEWED", "PARTIAL", "PARTIAL", "PARTIAL")
+	for i := range rows {
+		rows[i].Check, rows[i].Status = devops.PipelineRunSucceeded, "MERGED"
+	}
+	v.Status, v.Admission.Status = "MERGED", "MERGED"
+	check("REVIEWED", "MERGED", "MERGED", "MERGED")
+	v.Items = rows[:1]
+	if v.AdmissionWorkflow("REVIEWED").DefinitionDigest == digest {
+		t.Fatal("distinct topology reused definition digest")
 	}
 }
 

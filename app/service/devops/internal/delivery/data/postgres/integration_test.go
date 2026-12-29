@@ -1307,7 +1307,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 				return permit(project)(action, kind, target)
 			}
-			if got, e := ledger.Integration(ctx, projectID, id, 5, project, deny); !errors.Is(e, domain.ErrPublicationDenied) || len(got.Items) > 0 {
+			if got, e := ledger.Integration(ctx, projectID, id, 5, project, deny); !errors.Is(e, domain.ErrPublicationDenied) ||
+				len(got.Items) > 0 || len(got.Workflow.Nodes) > 0 || got.Workflow.DefinitionDigest != "" {
 				t.Fatal("missing read exposed assessment", blocked, e)
 			}
 		}
@@ -3146,6 +3147,19 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				v, e := restored.Integration(ctx, projectID, id, approved.Version, reviewer, fresh(reviewer))
 				if e != nil || v.Admission == nil || v.Admission.Last == nil {
 					t.Fatal("lost durable application", e)
+				}
+				if v.Workflow.DefinitionDigest == "" || v.Workflow.DefinitionDigest != checked.Workflow.DefinitionDigest ||
+					len(v.Items) != 1 || v.Items[0].RequirementChange != draft.Changes[0] {
+					t.Fatal("reopening changed the workflow definition or its selected run")
+				}
+				states := make(map[string]string)
+				for _, node := range v.Workflow.Nodes {
+					states[node.Kind] = node.State
+				}
+				if states["HUMAN_ADMISSION"] != v.Admission.Status || states["SOURCE_CHECK"] != v.Items[0].Status ||
+					states["RUN_RESULT"] != string(v.Items[0].Check) || (v.Admission.Status == "CHANGED" &&
+					(states["SUBMISSION_GATE"] != "BLOCKED" || states["APPROVAL_GATE"] != "BLOCKED")) {
+					t.Fatal("workflow no longer reflects the exact observation and durable decision", states)
 				}
 				return *v.Admission
 			}
