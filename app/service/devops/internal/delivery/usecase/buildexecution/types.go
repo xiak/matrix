@@ -307,6 +307,20 @@ type Reservation struct {
 	Observation   *devopsbuildv1.Observation `json:"observation,omitempty"`
 }
 
+func matchesReservations(commands map[string]devopsbuildv1.Request, reservations map[string]Reservation) bool {
+	for id, slot := range reservations {
+		q, ok := commands[id]
+		if !ok || slot.CommandID != q.CommandID {
+			return false
+		}
+		digest, err := devopsbuildv1.DigestRequest(q)
+		if err != nil || slot.RequestDigest != digest {
+			return false
+		}
+	}
+	return true
+}
+
 // Schedule reconstructs every request from the immutable claim. Ready is a
 // list of candidates until the caller has committed the pool reservations.
 func Schedule(command Command, reservations map[string]Reservation) (NodeDecision, error) {
@@ -318,14 +332,26 @@ func Schedule(command Command, reservations map[string]Reservation) (NodeDecisio
 	if err != nil {
 		return NodeDecision{}, ErrInvalidCommand
 	}
+	// A committed reservation pins the encoding for the entire graph,
+	// including successors that have not yet acquired capacity. Never
+	// select an encoding per node or retry a failed receipt validation.
+	if !matchesReservations(commands, reservations) {
+		plan.PlanDigest = plan.ReservationDigestV1()
+		if plan.PlanDigest == "" {
+			return NodeDecision{}, ErrInvalidCommand
+		}
+		for id, q := range commands {
+			q.Node.PlanDigest = plan.PlanDigest
+			commands[id] = q
+		}
+		if !matchesReservations(commands, reservations) {
+			return NodeDecision{}, ErrInvalidCommand
+		}
+	}
 	reserved := make([]NodeExecution, 0, len(reservations))
 	cancelling := command.Lease.Run.Status.CancellationRequestedAt != nil
 	for id, slot := range reservations {
-		q, ok := commands[id]
-		digest, e := devopsbuildv1.DigestRequest(q)
-		if !ok || e != nil || slot.CommandID != q.CommandID || slot.RequestDigest != digest {
-			return NodeDecision{}, ErrInvalidCommand
-		}
+		q := commands[id]
 		if observed := slot.Observation; observed != nil {
 			if devopsbuildv1.ValidateObservation(q, *observed) != nil {
 				return NodeDecision{}, ErrInvalidReceipt
