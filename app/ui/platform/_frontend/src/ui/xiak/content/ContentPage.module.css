@@ -31,8 +31,10 @@
 }
 
 .headerContent { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--xiak-spacing-default); }
-/* A local title shares its baseline with the compact commands once authorized. */
-.header:not([data-module-heading]) .headerContent { min-height: var(--xiak-control-height); }
+/* A verified title can move to the banner. A remaining return link still
+   occupies the same row as it did while waiting for the display name. */
+.header:not([data-module-heading]) .headerContent,
+.header:has(.returnLink) .headerContent { min-height: var(--xiak-control-height); }
 .headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-toolbar-gap); }
 .headerControls, .directoryToolbar { --xiak-control-height-small: var(--xiak-control-height); }
 .headerControls:not(:has(> .refresh, > .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
@@ -290,10 +292,22 @@ button.returnLink > svg {
 }
 @container matrix-content-frame (max-width: 22rem) {
   .header, .headerContent, .headerControls { column-gap: var(--xiak-spacing-narrow); }
+  /* A late primary action shares one line with the local title and refresh.
+     Retain the full touch target and the label in the accessibility tree. */
+  .header .headerControls .directCommand[data-button-variant="primary"]:has(> svg + span) {
+    width: var(--xiak-control-height);
+    padding-inline: 0;
+  }
+  .header .headerControls .directCommand[data-button-variant="primary"] > svg + span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
 }
 @container matrix-content-frame (max-width: 18.5rem) {
   .identity:has(> .returnLink) { --xiak-font-size-control: var(--xiak-font-size-small); column-gap: var(--xiak-spacing-narrow); }
   .headerActions [data-button-variant="primary"]:has(> svg + span) { padding-inline: var(--xiak-spacing-compact); }
-  .headerActions [data-button-variant="primary"]:not([data-loading]):has(> span) > svg[aria-hidden="true"] { display: none; }
+  .headerActions [data-button-variant="primary"]:not([data-loading], .directCommand):has(> span) > svg[aria-hidden="true"] { display: none; }
 }
 }
