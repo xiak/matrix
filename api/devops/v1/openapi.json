@@ -908,6 +908,51 @@
         ],
         "type": "object"
       },
+      "CheckSourceSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "archiveBytes": {
+            "maximum": 67108864,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "archiveDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expandedBytes": {
+            "maximum": 536870912,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "mergeBase": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "pathCount": {
+            "maximum": 20000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trustedBaseCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archiveBytes",
+          "archiveDigest",
+          "expandedBytes",
+          "headCommit",
+          "pathCount",
+          "trustedBaseCommit"
+        ],
+        "type": "object"
+      },
       "CheckSummary": {
         "additionalProperties": false,
         "properties": {
@@ -1002,6 +1047,73 @@
       },
       "CheckTaskTiming": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "snapshot"
+                  ]
+                },
+                {
+                  "required": [
+                    "checkout"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "else": {
+                "properties": {
+                  "snapshot": {
+                    "not": {
+                      "required": [
+                        "mergeBase"
+                      ]
+                    }
+                  }
+                }
+              },
+              "if": {
+                "properties": {
+                  "checkout": {
+                    "properties": {
+                      "mode": {
+                        "enum": [
+                          "MERGE_CANDIDATE"
+                        ],
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "properties": {
+                "stage": {
+                  "enum": [
+                    "FETCH"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "completedAt",
+                "checkout",
+                "snapshot"
+              ],
+              "then": {
+                "properties": {
+                  "snapshot": {
+                    "required": [
+                      "mergeBase"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ],
         "dependentRequired": {
           "completedAt": [
             "elapsedUs"
@@ -1022,6 +1134,9 @@
             "minimum": 1,
             "type": "integer"
           },
+          "checkout": {
+            "$ref": "#/components/schemas/CheckoutStep"
+          },
           "completedAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -1032,6 +1147,9 @@
           },
           "reclaimed": {
             "type": "boolean"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/CheckSourceSnapshot"
           },
           "stage": {
             "enum": [
@@ -1389,6 +1507,104 @@
         "required": [
           "from",
           "until"
+        ],
+        "type": "object"
+      },
+      "CheckoutStep": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "CHECKOUT"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "HEAD",
+              "MERGE_CANDIDATE"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "version"
+        ],
+        "type": "object"
+      },
+      "CheckoutTask": {
+        "additionalProperties": false,
+        "properties": {
+          "execution": {
+            "enum": [
+              "FETCH"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "CHECKOUT"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "enum": [
+              "CHANGE"
+            ],
+            "type": "string"
+          },
+          "modes": {
+            "const": [
+              "HEAD",
+              "MERGE_CANDIDATE"
+            ]
+          },
+          "network": {
+            "enum": [
+              "SOURCE_CONNECTION"
+            ],
+            "type": "string"
+          },
+          "output": {
+            "enum": [
+              "SOURCE_SNAPSHOT"
+            ],
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "MATRIX"
+            ],
+            "type": "string"
+          },
+          "requiredActions": {
+            "const": [
+              "devops.pipeline.activate"
+            ]
+          },
+          "timeoutSeconds": {
+            "const": 120
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "execution",
+          "id",
+          "input",
+          "modes",
+          "network",
+          "output",
+          "provider",
+          "requiredActions",
+          "timeoutSeconds",
+          "version"
         ],
         "type": "object"
       },
@@ -3677,6 +3893,9 @@
       },
       "OfficialTask": {
         "oneOf": [
+          {
+            "$ref": "#/components/schemas/CheckoutTask"
+          },
           {
             "$ref": "#/components/schemas/SourceTask"
           },
@@ -6422,6 +6641,9 @@
       "ProjectVerificationPlan": {
         "additionalProperties": false,
         "properties": {
+          "checkout": {
+            "$ref": "#/components/schemas/CheckoutStep"
+          },
           "graph": {
             "$ref": "#/components/schemas/VerificationGraph"
           },
@@ -6457,6 +6679,7 @@
           }
         },
         "required": [
+          "checkout",
           "graph",
           "limits",
           "planDigest",
@@ -11004,14 +11227,14 @@
       },
       "TaskCatalog": {
         "additionalProperties": false,
-        "description": "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles use the same required source checks. Graph dependencies determine which checks are ready.",
+        "description": "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles acquire a pinned source snapshot with CHECKOUT before the two required offline checks. Graph dependencies determine which checks are ready.",
         "properties": {
           "items": {
             "items": {
               "$ref": "#/components/schemas/OfficialTask"
             },
-            "maxItems": 5,
-            "minItems": 5,
+            "maxItems": 6,
+            "minItems": 6,
             "type": "array"
           },
           "projectId": {

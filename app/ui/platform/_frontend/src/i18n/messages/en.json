@@ -350,7 +350,16 @@
       "FETCH": "Fetch source",
       "VERIFY": "Run checks",
       "REPORT": "Report result"
-    }
+    },
+    "pendingSnapshot": "Waiting for the source snapshot receipt.",
+    "missingSnapshot": "No snapshot receipt is available for this attempt.",
+    "headCommit": "Source commit",
+    "trustedBaseCommit": "Trusted base commit",
+    "mergeBase": "Merge base",
+    "archiveDigest": "Snapshot archive digest",
+    "archiveBytes": "Archive size",
+    "expandedBytes": "Expanded size",
+    "pathCount": "Paths"
   },
   "SupplyChain": {
     "title": "Quality & supply chain",
@@ -900,14 +909,16 @@
       "GO_VET": "Go static analysis",
       "PLAN_REVIEW": "Requirement review",
       "PLAN_WINDOW": "Release window",
-      "PLAN_CHANGES": "Linked changes"
+      "PLAN_CHANGES": "Linked changes",
+      "CHECKOUT": "Check out source"
     },
     "summary": {
       "GO_TEST": "Run go test on the snapshot’s Go code.",
       "GO_VET": "Use go vet to identify suspicious code.",
       "PLAN_REVIEW": "Check that every requirement is in the reviewed state.",
       "PLAN_WINDOW": "Check each planned time, including the start and excluding the end.",
-      "PLAN_CHANGES": "Check that each requirement links to at least one change."
+      "PLAN_CHANGES": "Check that each requirement links to at least one change.",
+      "CHECKOUT": "Use the pinned head or a trial merge with the trusted base to produce a snapshot for checks."
     },
     "pipelineHint": "Requires a bound source and a Go 1.26 verification environment. The listed permission only activates the pipeline. This task cannot run on its own.",
     "planHint": "Reads the project and its requirements without accessing Git. These checks do not verify merges, coverage or deployments, grant approvals or start releases.",
@@ -939,7 +950,18 @@
     "blockers": "Blocking requirements",
     "versions": "Requirement versions",
     "digest": "Input digest",
-    "scope": "Results cover only your selection. Starting a release rechecks the plan, linked changes and coverage of candidate artifacts."
+    "scope": "Results cover only your selection. Starting a release rechecks the plan, linked changes and coverage of candidate artifacts.",
+    "CHANGE": "Merge request",
+    "FETCH": "Fetch before checks",
+    "connection": "Bound source connection only",
+    "HEAD": "Fetch head",
+    "MERGE_CANDIDATE": "Trial merge",
+    "checkoutTimeout": "{seconds} seconds",
+    "checkoutHint": "Once active, the pipeline takes one snapshot per admitted change. All checks use that snapshot. The repository and commits come from the change.",
+    "modes": {
+      "HEAD": "Use the source commit of the change.",
+      "MERGE_CANDIDATE": "Combine the source commit with the trusted base. Conflicts stop the run. The repository stays unchanged."
+    }
   },
   "ModuleUsage": {
     "title": "Go module usage",

@@ -1298,6 +1298,14 @@ func deliverySchemas(s object) {
 	second := object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
 	planIDs := enum("PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES")
 	v1 := object{"const": 1}
+	closed("CheckoutTask", object{
+		"id": enum("CHECKOUT"), "version": v1, "provider": enum("MATRIX"), "input": enum("CHANGE"),
+		"output": enum("SOURCE_SNAPSHOT"), "execution": enum("FETCH"), "network": enum("SOURCE_CONNECTION"),
+		"modes":           object{"const": []string{devopsv1.CheckoutHead, devopsv1.CheckoutMergeCandidate}},
+		"timeoutSeconds":  object{"const": devopsv1.CheckoutTimeoutSeconds},
+		"requiredActions": object{"const": []string{"devops.pipeline.activate"}},
+	})
+	closed("CheckoutStep", object{"id": enum("CHECKOUT"), "version": v1, "mode": enum(devopsv1.CheckoutHead, devopsv1.CheckoutMergeCandidate)})
 	closed("SourceTask", object{
 		"id": enum("GO_TEST", "GO_VET"), "version": v1, "provider": enum("MATRIX"), "input": enum("SOURCE_SNAPSHOT"),
 		"output": enum("TEST_RESULT", "VET_RESULT"), "execution": enum("FIXED_PIPELINE"), "network": enum("NONE"),
@@ -1309,11 +1317,11 @@ func deliverySchemas(s object) {
 		"output": enum("REQUIREMENT_BLOCKERS"), "execution": enum("READ_ONLY"), "network": enum("NONE"),
 		"requiredActions": object{"const": []string{"devops.project.read", "devops.requirement.read"}},
 	})
-	s["OfficialTask"] = object{"oneOf": []any{ref("SourceTask"), ref("PlanTask")}}
+	s["OfficialTask"] = object{"oneOf": []any{ref("CheckoutTask"), ref("SourceTask"), ref("PlanTask")}}
 	wave := object{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": ref("VerificationStepKind")}
-	closed("ProjectVerificationPlan", object{"scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
-	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 5, 5)})
-	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles use the same required source checks. Graph dependencies determine which checks are ready."
+	closed("ProjectVerificationPlan", object{"checkout": ref("CheckoutStep"), "scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
+	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 6, 6)})
+	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles acquire a pinned source snapshot with CHECKOUT before the two required offline checks. Graph dependencies determine which checks are ready."
 	closed("PlanTaskVersion", object{"id": planIDs, "version": v1})
 	selected := list("PlanTaskVersion", 1, 3)
 	selected["uniqueItems"] = true
@@ -1443,14 +1451,29 @@ func deliverySchemas(s object) {
 	}
 	s["CheckVerification"] = object{"type": "object", "enum": receiptOptions,
 		"description": "Settled outcomes in catalog order. Optional waves describe dependency readiness, not measured concurrency. NOT_RUN records an unmet predecessor. No per-step duration is inferred."}
+	closed("CheckSourceSnapshot", object{
+		"headCommit": objectID, "trustedBaseCommit": objectID, "mergeBase": objectID, "archiveDigest": digest,
+		"archiveBytes":  object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumSourceArchiveBytes},
+		"expandedBytes": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumSourceExpandedBytes},
+		"pathCount":     object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumSourcePathCount},
+	}, "mergeBase")
 	closed("CheckTaskTiming", object{
 		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
 		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b, "verification": ref("CheckVerification"),
-	}, "completedAt", "elapsedUs", "verification")
+		"checkout": ref("CheckoutStep"), "snapshot": ref("CheckSourceSnapshot"),
+	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot")
 	taskTiming := s["CheckTaskTiming"].(object)
 	taskTiming["dependentRequired"] = timestamps
 	taskTiming["if"] = object{"required": []string{"verification"}}
 	taskTiming["then"] = object{"properties": object{"stage": object{"const": "VERIFY"}}, "required": []string{"completedAt"}}
+	taskTiming["allOf"] = []any{object{
+		"if": object{"anyOf": []any{object{"required": []string{"snapshot"}}, object{"required": []string{"checkout"}}}},
+		"then": object{"properties": object{"stage": enum("FETCH")}, "required": []string{"completedAt", "checkout", "snapshot"},
+			"if":   object{"properties": object{"checkout": object{"properties": object{"mode": enum(devopsv1.CheckoutMergeCandidate)}}}},
+			"then": object{"properties": object{"snapshot": object{"required": []string{"mergeBase"}}}},
+			"else": object{"properties": object{"snapshot": object{"not": object{"required": []string{"mergeBase"}}}}},
+		},
+	}}
 	taskTiming["description"] = "One command per stage and attempt. A reclaimed command retains its original start and includes any recovery delay."
 	closed("ChangeTiming", object{
 		"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,

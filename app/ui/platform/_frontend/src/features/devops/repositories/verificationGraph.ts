@@ -1,6 +1,6 @@
 import { HttpProblem, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
-import { matchesSourceLimits, type sourceLimits } from "./taskCatalog";
+import { matchesSourceLimits, validCheckout, type CheckoutStep, type sourceLimits } from "./taskCatalog";
 
 const fixed = "GO_1_26_OFFLINE_V1";
 const dag = "GO_1_26_OFFLINE_DAG_V1";
@@ -10,6 +10,7 @@ type SourceID = "GO_TEST" | "GO_VET";
 const tasks: SourceID[] = ["GO_TEST", "GO_VET"];
 type Graph = { mergeCandidate?: true; nodes: { task: { id: SourceID; version: 1 }; needs: SourceID[] }[] };
 type Plan = {
+  checkout: CheckoutStep;
   scope: { tenantId: string }; projectId: string; graph: Graph; waves: SourceID[][];
   toolchainImageDigest: string; planDigest: string; limits: typeof sourceLimits;
 };
@@ -86,6 +87,7 @@ export async function previewGraph(context: Context, order: Order, toolchain: st
     body: JSON.stringify(graph(order, trial))
   });
   if (status !== 200 || body?.scope?.tenantId !== context.tenant || body.projectId !== context.project ||
+      !validCheckout(body.checkout) || body.checkout.mode !== (trial ? "MERGE_CANDIDATE" : "HEAD") ||
       !sameGraph(body.graph, order, trial) || !digest(body.planDigest) || !digest(toolchain) || body.toolchainImageDigest !== toolchain ||
       JSON.stringify(body.waves) !== JSON.stringify(stages(order)) ||
       !matchesSourceLimits(body.limits)) invalid();

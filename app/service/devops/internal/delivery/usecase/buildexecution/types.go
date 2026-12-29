@@ -109,7 +109,7 @@ func ValidateCommand(value Command) error {
 		value.Revision.ActivatedAt.After(run.CreatedAt) {
 		problems = append(problems, errors.New("PipelineRevision does not bind the PipelineRun"))
 	}
-	if g := value.Revision.Spec.VerificationGraph; g != nil && g.MergeCandidate {
+	if value.Revision.Spec.Checkout().Mode == devopsv1.CheckoutMergeCandidate {
 		if run.MergeTrial == nil || run.MergeTrial.Status != "PREPARED" || run.MergeTrial.ArchiveDigest != value.Archive.ArchiveDigest || run.MergeTrial.MergeBase != value.Archive.MergeBase {
 			problems = append(problems, errors.New("verification requires the prepared merge archive"))
 		}

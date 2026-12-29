@@ -3735,6 +3735,8 @@ const sourceTask = { ...registeredTask, input: "SOURCE_SNAPSHOT", execution: "FI
   limits: { stepTimeoutSeconds: 600, runTimeoutSeconds: 1200, cpuMillis: 2000, memoryBytes: 2147483648,
     writableBytes: 2147483648, processLimit: 256, maxLogBytes: 8388608 } };
 const catalogItems = [
+  { ...registeredTask, id: "CHECKOUT", input: "CHANGE", execution: "FETCH", network: "SOURCE_CONNECTION", output: "SOURCE_SNAPSHOT",
+    modes: ["HEAD", "MERGE_CANDIDATE"], timeoutSeconds: 120, requiredActions: ["devops.pipeline.activate"] },
   { ...sourceTask, id: "GO_TEST", output: "TEST_RESULT" }, { ...sourceTask, id: "GO_VET", output: "VET_RESULT" },
   ...["PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES"].map(id => ({ ...registeredTask, id, input: "RELEASE_PLAN",
     execution: "READ_ONLY", output: "REQUIREMENT_BLOCKERS", requiredActions: ["devops.project.read", "devops.requirement.read"] }))
@@ -3749,7 +3751,7 @@ async function visitMarket(replies: (Response | Promise<Response>)[] = []) {
   expect(f).toHaveBeenCalledTimes(2);
   projectAction("task-market").focus();
   fireEvent.click(projectAction("task-market"));
-  await waitFor(() => expect(taskCount()).toBe(5));
+  await waitFor(() => expect(taskCount()).toBe(6));
   expect(f.mock.calls[2]![0]).toBe(installedRoutes.devops + "projects/sales/task-catalog");
   expect(f.mock.calls[2]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
   return f;
@@ -3760,7 +3762,10 @@ const sourceGraph = (vetFirst = false) => ({ nodes: [
   { task: { id: "GO_TEST", version: 1 }, needs: vetFirst ? ["GO_VET"] : [] },
   { task: { id: "GO_VET", version: 1 }, needs: [] }
 ] });
+const checkout = { id: "CHECKOUT", version: 1, mode: "HEAD" };
+const trialCheckout = { ...checkout, mode: "MERGE_CANDIDATE" };
 const sourcePlan = (vetFirst = false) => ({
+  checkout,
   scope: { tenantId: "tenant" }, projectId: "sales", toolchainImageDigest: digest, limits: sourceTask.limits, planDigest: digest,
   graph: sourceGraph(vetFirst), waves: vetFirst ? [["GO_VET"], ["GO_TEST"]] : [["GO_TEST", "GO_VET"]]
 });
@@ -3813,15 +3818,16 @@ it("edits graph dependencies both ways without Git or a pipeline and previews on
 
 it("rejects previews whose project, ordering, tasks or toolchain differ from the local graph", async () => {
   const f = await visitMarket([{ projectId: "other" }, { scope: { tenantId: "other" } }, { waves: sourcePlan(true).waves },
+    { checkout: undefined }, { checkout: trialCheckout }, { checkout: { ...checkout, version: 2 } },
     { graph: sourceGraph(true) }, { toolchainImageDigest: "sha256:" + "d".repeat(64) },
     { limits: { ...sourceTask.limits, cpuMillis: 9999 } }].map(changes => Response.json({ ...sourcePlan(), ...changes })));
   fireEvent.click(projectAction("verification-graph"));
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 9; i++) {
     fireEvent.click(projectAction("preview-graph"));
     await screen.findByRole("alert");
     expect(document.querySelector("[data-graph-plan]")).toBeNull();
   }
-  expect(f).toHaveBeenCalledTimes(9);
+  expect(f).toHaveBeenCalledTimes(12);
 });
 
 async function openSourceGraph(initial: ReturnType<typeof sourcePipeline>, plan: ReturnType<typeof sourcePlan>, ...replies: Response[]) {
@@ -3833,7 +3839,7 @@ async function openSourceGraph(initial: ReturnType<typeof sourcePipeline>, plan:
   fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!);
   await waitFor(() => expect(document.querySelector('[data-directory="pipelines"][data-state="ready"]')).toBeTruthy());
   fireEvent.click(projectAction("task-market"));
-  await waitFor(() => expect(taskCount()).toBe(5));
+  await waitFor(() => expect(taskCount()).toBe(6));
   fireEvent.click(projectAction("verification-graph"));
   fireEvent.change(document.querySelector('[name="graph-pipeline"]')!, { target: { value: "dispatch" } });
   await waitFor(() => expect(document.querySelector('[data-graph-version="3"]')).toBeTruthy());
@@ -3846,7 +3852,7 @@ it("requires preview of the exact trial input and rejects a head-only readback w
   const readback = sourcePipeline(4, true);
   readback.draft.contentDigest = digest;
   const stored = { ...readback, draft: { ...readback.draft, spec: { ...readback.draft.spec, verificationGraph: trial } } };
-  const f = await openSourceGraph(sourcePipeline(3, true), { ...sourcePlan(), graph: trial }, Response.json(stored), Response.json(readback));
+  const f = await openSourceGraph(sourcePipeline(3, true), { ...sourcePlan(), checkout: trialCheckout, graph: trial }, Response.json(stored), Response.json(readback));
   fireEvent.click(document.querySelector('input[name="merge-candidate"]')!);
   expect(projectAction("activate-graph").disabled).toBe(true);
   expect(projectAction("save-graph").disabled).toBe(true);
@@ -3973,6 +3979,24 @@ it.each([403,409,412,503,200])("withdraws draft and plan after write uncertainty
   expect(f).toHaveBeenCalledTimes(status === 200 ? 8 : 7);
 });
 
+it("opens the required checkout from the change filter without a connection and returns to the same task", async () => {
+  const f = await visitMarket();
+  fireEvent.change(document.querySelector('select[name="task-input"]')!, { target: { value: "CHANGE" } });
+  expect(taskCount()).toBe(1);
+  fireEvent.click(marketTask("CHECKOUT"));
+  const details = screen.getByRole("dialog").querySelector("[data-task-detail=CHECKOUT]")!;
+  expect(details.textContent).toContain("120");
+  expect(details.textContent).toContain("devops.pipeline.activate");
+  expect(projectAction("plan-check")).toBeNull();
+  fireEvent.click(projectAction("arrange-checkout"));
+  expect(document.querySelector("[data-checkout-mode=HEAD]")?.textContent).toContain("CHECKOUT@1");
+  fireEvent.click(projectAction("back"));
+  await waitFor(() => expect(document.activeElement).toBe(marketTask("CHECKOUT")));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(taskCount()).toBe(1);
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
 it("browses only registered task versions on demand by exact project, with local input filters and focus return", async () => {
   const f = await visitMarket();
   const filter = document.querySelector('select[name="task-input"]')!;
@@ -3999,7 +4023,7 @@ it("browses only registered task versions on demand by exact project, with local
   expect(detail.textContent).not.toContain(digest);
   fireEvent(detail, new Event("cancel", { cancelable: true }));
   fireEvent.change(filter, { target: { value: "ALL" } });
-  expect(taskCount()).toBe(5);
+  expect(taskCount()).toBe(6);
   fireEvent.click(projectAction("back"));
   expect(document.activeElement).toBe(projectAction("task-market"));
   expect(f).toHaveBeenCalledTimes(3);
@@ -4014,7 +4038,7 @@ it("clears task market data at refresh, denial and session expiry without backgr
   await screen.findByRole("alert");
   expect(taskCount()).toBe(0);
   fireEvent.click(projectAction("refresh-task-market"));
-  await waitFor(() => expect(taskCount()).toBe(5));
+  await waitFor(() => expect(taskCount()).toBe(6));
   fireEvent.click(projectAction("refresh-task-market"));
   await waitFor(() => expect(expire).toHaveBeenCalledWith("browser"));
   expect(projectAction("task-market")).toBeNull();
@@ -4036,7 +4060,7 @@ it("opens the task market with no Git and drops stale reads across project chang
   expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
   fireEvent.change(document.querySelector("select[name=project]")!, { target: { value: "tools" } });
   fireEvent.click(projectAction("task-market"));
-  await waitFor(() => expect(taskCount()).toBe(5));
+  await waitFor(() => expect(taskCount()).toBe(6));
   await act(async () => { pending.resolve(refused(401)); await pending.promise; });
   expect(document.querySelector("[data-task-market=tools]")).toBeTruthy();
   expect(f.mock.calls[4]![0]).toBe("/api/devops/v1/projects/tools/task-catalog");
@@ -4048,12 +4072,15 @@ it("rejects unverified scopes, task substitutions, expanded permissions and unsu
   vi.stubGlobal("fetch", f);
   for (const invalid of [page(catalogItems, { projectId: "sales", scope: { tenantId: "other" } }), catalogPage("tools"),
     page(catalogItems.slice(1), { projectId: "sales" }), page([...catalogItems].reverse(), { projectId: "sales" }),
+    ...[{ network: "ANY" }, { modes: ["HEAD"] }, { timeoutSeconds: 300 }, { ref: "main" }, { limits: sourceTask.limits },
+      { output: "VET_RESULT" }, { requiredActions: [] }].map(overrides =>
+        page([{ ...catalogItems[0], ...overrides }, ...catalogItems.slice(1)], { projectId: "sales" })),
     ...[{ id: "GO_VET" }, { provider: "TEAM" }, { version: 2 }, { execution: "READ_ONLY" }, { output: "VET_RESULT" },
       { requiredActions: ["devops.pipeline.activate", "devops.project.create"] }, { network: "ANY" }, { toolchainDigest: "abc" },
       { limits: { ...sourceTask.limits, memoryBytes: 1 } }].map(overrides =>
-        page([{ ...catalogItems[0], ...overrides }, ...catalogItems.slice(1)], { projectId: "sales" })),
+        page([catalogItems[0], { ...catalogItems[1], ...overrides }, ...catalogItems.slice(2)], { projectId: "sales" })),
     ...[{ toolchainDigest: digest }, { limits: sourceTask.limits }, { requiredActions: ["devops.project.read"] }].map(overrides =>
-      page([...catalogItems.slice(0, 4), { ...catalogItems[4], ...overrides }], { projectId: "sales" }))]) {
+      page([...catalogItems.slice(0, 5), { ...catalogItems[5], ...overrides }], { projectId: "sales" }))]) {
     f.mockResolvedValueOnce(invalid);
     await expect(taskCatalog(installedRoutes, "tenant", "sales", "browser", new AbortController().signal))
       .rejects.toThrow("INVALID_TASK_CATALOG");
@@ -5004,6 +5031,8 @@ function stepResult(conclusion: string, test: string, vet: string) {
   ] };
 }
 const passedSteps = stepResult("PASSED", "PASSED", "PASSED");
+const sourceReceipt = { headCommit: candidate.headCommit, trustedBaseCommit: "a".repeat(40),
+  archiveDigest: sourceDigest, archiveBytes: 542, expandedBytes: 3156, pathCount: 4 };
 const timing = {
   scope: archive.scope, projectId: "sales", pipelineId: "orders", inputDigest: digest, runId, checkState: "SUCCEEDED",
   startedAt: observedAt, completedAt: finished, elapsedUs: 2000001, firstClaimUs: 100000, taskUs: 1750000, gapUs: 150001,
@@ -5131,7 +5160,7 @@ it("binds both metrics routes to the exact scope, checks nearest ranks, and neve
 });
 
 it("only reads MR timing on demand, preserving exact microseconds and changing coverage without reusing totals", async () => {
-  let value: unknown = timing;
+  let value: unknown = { ...timing, tasks: [{ ...timing.tasks[0], checkout, snapshot: sourceReceipt }, ...timing.tasks.slice(1)] };
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
     path === changePath + "?pipelineId=orders" ? Response.json(timed) : path === timingPath ? Response.json(value) : missing());
   render(changes());
@@ -5143,6 +5172,15 @@ it("only reads MR timing on demand, preserving exact microseconds and changing c
   expect(count()).toBe(1);
   expect(panel("COMPLETE")!.textContent).toContain("2.000001 s");
   expect(panel("COMPLETE")!.textContent).toContain("150.001 ms");
+  const fetchTask = panel("COMPLETE")!.querySelector("[data-timing-stage=FETCH]")!;
+  fireEvent.click(fetchTask.querySelector("summary")!);
+  const receipt = fetchTask.querySelector("[data-checkout-receipt=HEAD]")!;
+  const hashes = receipt.querySelectorAll("summary");
+  expect(Array.from(hashes, item => item.getAttribute("aria-label"))).toEqual(
+    [sourceReceipt.headCommit, sourceReceipt.trustedBaseCommit, sourceReceipt.archiveDigest]);
+  fireEvent.click(hashes[2]!);
+  expect(hashes[2]!.parentElement?.querySelector(":scope > code")?.textContent).toBe(sourceDigest);
+  for (const field of ["CHECKOUT@1", sourceDigest, candidate.headCommit, "542 B", "3156 B"]) expect(receipt.textContent).toContain(field);
   const verification = panel("COMPLETE")!.querySelector<HTMLElement>("[data-timing-stage=VERIFY]")!;
   fireEvent.click(verification.querySelector("summary")!);
   expect(verification.querySelector('[data-check-step=GO_TEST][data-result=PASSED]')?.textContent).toMatch(/Go /);
@@ -5270,6 +5308,18 @@ it("binds combined and installed timing reads to the exact check and validates t
     return response;
   };
   await expect(read(timing)).resolves.toEqual(timing);
+  const trial = { ...sourceReceipt, mergeBase: "b".repeat(40) };
+  const captured = (receipt: object) => ({ ...timing, tasks: [{ ...timing.tasks[0], ...receipt }, ...timing.tasks.slice(1)] });
+  const valid = captured({ checkout: trialCheckout, snapshot: trial });
+  await expect(read(valid)).resolves.toEqual(valid);
+  for (const entry of [{ checkout }, { snapshot: sourceReceipt }, { checkout, snapshot: trial },
+    { checkout: trialCheckout, snapshot: sourceReceipt }, { checkout: { ...checkout, version: 2 }, snapshot: sourceReceipt },
+    ...[{ headCommit: "d".repeat(40) }, { trustedBaseCommit: "a".repeat(39) }, { archiveDigest: "none" },
+      { pathCount: 20001 }, { expandedBytes: -1 }, { archiveBytes: 0 }, { url: "extra" }].map(fields =>
+      ({ checkout, snapshot: { ...sourceReceipt, ...fields } }))]) {
+    await expect(read(captured(entry))).rejects.toThrow();
+  }
+  await expect(read({ ...timing, tasks: [timing.tasks[0], { ...verify, checkout, snapshot: sourceReceipt }, timing.tasks[2]] })).rejects.toThrow();
   const [first, second] = passedSteps.steps;
   for (const verification of [null, {}, { ...passedSteps, steps: [first] }, { ...passedSteps, steps: [second, first] },
     { ...passedSteps, steps: [first, { ...second, ordinal: 1 }] }, { ...passedSteps, steps: [first, { ...second, kind: "BUILD" }] },

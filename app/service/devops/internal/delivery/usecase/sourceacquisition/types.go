@@ -20,7 +20,7 @@ const (
 	LeaseDuration       = 30 * time.Second
 	HeartbeatInterval   = 10 * time.Second
 	HeartbeatMaximumAge = 30 * time.Second
-	AcquisitionDeadline = 2 * time.Minute
+	AcquisitionDeadline = devopsv1.CheckoutTimeoutSeconds * time.Second
 
 	MaximumArchiveBytes  = sourcearchive.MaximumArchiveBytes
 	MaximumExpandedBytes = sourcearchive.MaximumExpandedBytes
@@ -47,11 +47,6 @@ type Command struct {
 	BindingRevision devopsv1.RepositoryBinding
 	Revision        devopsv1.PipelineRevision
 	Event           devopsv1.SourceEvent
-}
-
-func (c Command) MergeCandidate() bool {
-	g := c.Revision.Spec.VerificationGraph
-	return g != nil && g.MergeCandidate
 }
 
 type ArchiveContent = sourcearchive.Content
@@ -170,7 +165,7 @@ func ValidateReceipt(command Command, value sourcearchive.Receipt) error {
 		ValidateCommand(command),
 		sourcearchive.ValidateReceipt(value),
 	)
-	if (value.MergeBase != "") != command.MergeCandidate() {
+	if (value.MergeBase != "") != (command.Revision.Spec.Checkout().Mode == devopsv1.CheckoutMergeCandidate) {
 		return ErrInvalidReceipt
 	}
 	if value.TenantID != command.Lease.TenantID ||
@@ -189,7 +184,7 @@ func ValidateReceipt(command Command, value sourcearchive.Receipt) error {
 
 // Trial records which files were prepared. A prepared snapshot is not a successful check.
 func (c Completion) Trial() *devopsv1.MergeTrial {
-	if !c.Command.MergeCandidate() || c.State == devopsv1.PipelineRunCancelled {
+	if c.Command.Revision.Spec.Checkout().Mode != devopsv1.CheckoutMergeCandidate || c.State == devopsv1.PipelineRunCancelled {
 		return nil
 	}
 	if c.Receipt != nil {
@@ -202,7 +197,7 @@ func (c Completion) Trial() *devopsv1.MergeTrial {
 }
 
 func ValidateCompletion(value Completion) error {
-	if value.TrialConflict && (!value.Command.MergeCandidate() || value.State != devopsv1.PipelineRunFailed || value.Reason != devopsv1.PipelineRunReasonSourceUnavailable) {
+	if value.TrialConflict && (value.Command.Revision.Spec.Checkout().Mode != devopsv1.CheckoutMergeCandidate || value.State != devopsv1.PipelineRunFailed || value.Reason != devopsv1.PipelineRunReasonSourceUnavailable) {
 		return errors.New("conflict requires a failed trial fetch")
 	}
 

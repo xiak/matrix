@@ -3,7 +3,7 @@
 import { useCallback, useState } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
-import { Badge, Button, Dialog, Spinner } from "@ui/xiak";
+import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import type { TimingReference, DeliveryRoutes } from "../repositories/delivery";
 import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
 import { useProjectRead } from "./useProjectRead";
@@ -25,6 +25,29 @@ function TimeRange({ startedAt, completedAt }: Pick<ChangeTiming, "startedAt" | 
 }
 
 const resultTones = { PASSED: "success", FAILED: "danger", CANCELLED: "warning", NOT_RUN: "neutral" } as const;
+
+function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
+  const t = useTranslations("ChangeTiming");
+  const market = useTranslations("TaskMarket");
+  const { checkout, snapshot } = task;
+  if (!checkout || !snapshot) return <p>{t(task.completedAt ? "missingSnapshot" : "pendingSnapshot")}</p>;
+  return <div data-checkout-receipt={checkout.mode}>
+    <div className={styles.line}><strong>{market(checkout.mode)}</strong><code>{checkout.id}@{checkout.version}</code></div>
+    <dl className={styles.steps}>
+      {(["headCommit", "trustedBaseCommit", "mergeBase", "archiveDigest"] as const).map(key => {
+        const value = snapshot[key];
+        return value && <div key={key} className={styles.line}>
+          <dt>{t(key)}</dt><dd><Table.Identifier value={value} /></dd>
+        </div>;
+      })}
+    </dl>
+    <dl className={styles.totals}>
+      <div><dt>{t("archiveBytes")}</dt><dd>{snapshot.archiveBytes} B</dd></div>
+      <div><dt>{t("expandedBytes")}</dt><dd>{snapshot.expandedBytes} B</dd></div>
+      <div><dt>{t("pathCount")}</dt><dd>{snapshot.pathCount}</dd></div>
+    </dl>
+  </div>;
+}
 
 function VerificationResults({ task }: { task: ChangeTiming["tasks"][number] }) {
   const t = useTranslations("ChangeTiming");
@@ -77,6 +100,7 @@ function Summary({ timing }: { timing: ChangeTiming }) {
             </span>
           </summary>
           <TimeRange {...task} />
+          {task.stage === "FETCH" && <CheckoutResult task={task} />}
           {task.stage === "VERIFY" && <VerificationResults task={task} />}
           {task.reclaimed && <p>{t("recovery")}</p>}
         </details>

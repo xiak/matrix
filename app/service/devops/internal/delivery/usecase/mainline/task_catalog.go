@@ -18,6 +18,8 @@ type TaskDefinition struct {
 	Execution       string                     `json:"execution"`
 	Network         string                     `json:"network"`
 	RequiredActions []iam.Action               `json:"requiredActions"`
+	Modes           []string                   `json:"modes,omitempty"`
+	TimeoutSeconds  uint32                     `json:"timeoutSeconds,omitempty"`
 	ToolchainDigest string                     `json:"toolchainDigest,omitempty"`
 	Limits          *devops.VerificationLimits `json:"limits,omitempty"`
 }
@@ -62,6 +64,12 @@ func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCata
 	}
 	id := project.Metadata.ID
 	out := TaskCatalog{Scope: project.Metadata.Scope, Project: id}
+	out.Items = append(out.Items, TaskDefinition{
+		TaskVersion: devops.ResolveCheckout(false).TaskVersion, Provider: "MATRIX",
+		Input: "CHANGE", Output: "SOURCE_SNAPSHOT", Execution: "FETCH", Network: "SOURCE_CONNECTION",
+		RequiredActions: []iam.Action{iam.ActionDevOpsPipelineActivate},
+		Modes:           []string{devops.CheckoutHead, devops.CheckoutMergeCandidate}, TimeoutSeconds: devops.CheckoutTimeoutSeconds,
+	})
 	for _, task := range devops.SourceTaskVersions() {
 		var output string
 		switch devops.VerificationStepKind(task.ID) {

@@ -6567,6 +6567,12 @@ AS $function$
             'startedAt', to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
             'completedAt', to_char(t.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
             'reclaimed', t.fencing_token > 1,
+            'snapshot', CASE WHEN a.command_id IS NOT NULL THEN jsonb_build_object(
+                'headCommit',a.head_commit,'trustedBaseCommit',a.trusted_base_commit,
+                'archiveDigest',a.archive_digest,'archiveBytes',a.archive_bytes,
+                'expandedBytes',a.expanded_bytes,'pathCount',a.path_count,
+                'mergeBase',r.document#>>'{mergeTrial,mergeBase}'
+            ) END,
             'verification', CASE WHEN b.command_id IS NOT NULL THEN jsonb_build_object(
                 'conclusion', b.conclusion,
                 'steps', (SELECT jsonb_agg(jsonb_build_object(
@@ -6578,6 +6584,10 @@ AS $function$
                       ELSE '{}'::jsonb END END
         ) ORDER BY t.created_at, t.stage, t.attempt)
           FROM delivery.pipeline_run_tasks t
+          LEFT JOIN delivery.source_archives a
+            ON t.stage = 'FETCH' AND t.status = 'COMPLETED'
+           AND a.tenant_id = t.tenant_id AND a.run_id = t.run_id
+           AND a.input_digest = t.input_digest AND a.command_id = t.command_id
           LEFT JOIN delivery.build_receipts b
             ON t.stage = 'VERIFY' AND t.status = 'COMPLETED'
            AND b.tenant_id = t.tenant_id AND b.run_id = t.run_id

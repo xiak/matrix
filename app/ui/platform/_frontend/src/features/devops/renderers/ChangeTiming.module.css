@@ -29,13 +29,14 @@
 .totals dd { margin-block-start: .125rem; font-weight: var(--xiak-font-weight-semibold); }
 .panel ol { list-style: none; padding: 0; }
 .panel li + li { border-block-start: var(--xiak-border-subtle); }
-.panel summary { cursor: pointer; padding-block: .625rem; }
-.panel summary::marker { color: var(--xiak-color-accent-text); }
-.panel summary .line { display: inline-flex; width: calc(100% - 1.375rem); vertical-align: middle; }
-.panel summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
+.panel li > details > summary { cursor: pointer; padding-block: .625rem; }
+.panel li > details > summary::marker { color: var(--xiak-color-accent-text); }
+.panel li > details > summary .line { display: inline-flex; width: calc(100% - 1.375rem); vertical-align: middle; }
+.panel li > details > summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .panel details .range, .panel details p { padding-block: .25rem .5rem; }
 .steps { display: grid; gap: var(--xiak-space-8); padding-block: .25rem .75rem; }
 .steps dt { color: inherit; }
+.steps details > code { display: block; word-break: break-all; text-wrap: balance; user-select: all; }
 @media (pointer: coarse) {
-  .panel summary { min-height: 2.75rem; }
+  .panel li > details > summary { min-height: 2.75rem; }
 }

@@ -1,5 +1,6 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes, type TimingReference } from "./delivery";
+import { validCheckout, type CheckoutStep } from "./taskCatalog";
 import { isUTCInstant } from "./releaseImpact";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
@@ -14,7 +15,14 @@ type Verification = {
     { ordinal: 2; kind: "GO_VET"; conclusion: Result | "NOT_RUN" }
   ];
 };
-type Task = Span & { stage: typeof stages[number]; attempt: number; reclaimed: boolean; verification?: Verification };
+type Snapshot = {
+  headCommit: string; trustedBaseCommit: string; mergeBase?: string;
+  archiveDigest: string; archiveBytes: number; expandedBytes: number; pathCount: number;
+};
+type Task = Span & {
+  stage: typeof stages[number]; attempt: number; reclaimed: boolean;
+  verification?: Verification; checkout?: CheckoutStep; snapshot?: Snapshot;
+};
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
     coverage: "COMPLETE" | "PARTIAL" | "OPEN" | "MISSING";
@@ -39,6 +47,20 @@ export function checkSpan({ startedAt, completedAt, elapsedUs }: Span) {
   const end = micros(completedAt);
   if (end - start !== BigInt(elapsedUs)) invalid();
   return { start, end };
+}
+
+function validSnapshot({ checkout, snapshot }: Task, head?: string) {
+  if (!validCheckout(checkout) || !snapshot) return false;
+  const commit = (value?: string) => typeof value === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+  const trial = checkout.mode === "MERGE_CANDIDATE";
+  return Object.keys(snapshot).length === (trial ? 7 : 6) &&
+    commit(snapshot.headCommit) && (head === undefined || snapshot.headCommit === head) &&
+    commit(snapshot.trustedBaseCommit) && snapshot.trustedBaseCommit.length === snapshot.headCommit.length &&
+    (trial ? commit(snapshot.mergeBase) && snapshot.mergeBase?.length === snapshot.headCommit.length : snapshot.mergeBase === undefined) &&
+    typeof snapshot.archiveDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(snapshot.archiveDigest) &&
+    Number.isSafeInteger(snapshot.archiveBytes) && snapshot.archiveBytes > 0 && snapshot.archiveBytes <= 64 * 1024 * 1024 &&
+    Number.isSafeInteger(snapshot.expandedBytes) && snapshot.expandedBytes >= 0 && snapshot.expandedBytes <= 512 * 1024 * 1024 &&
+    Number.isSafeInteger(snapshot.pathCount) && snapshot.pathCount >= 0 && snapshot.pathCount <= 20000;
 }
 
 function validVerification(value: Verification, next: Task | undefined, check: ChangeFlow["checkState"]) {
@@ -92,6 +114,9 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
     const { stage, attempt, reclaimed } = task;
     const current = stages.indexOf(stage);
     const times = checkSpan(task);
+    if ((task.checkout !== undefined || task.snapshot !== undefined) &&
+        (stage !== "FETCH" || times.end === undefined || tasks[index + 1]?.stage === "FETCH" ||
+          !validSnapshot(task, flow.headCommit))) invalid();
     if (task.verification !== undefined && (stage !== "VERIFY" || times.end === undefined ||
         !validVerification(task.verification, tasks[index + 1], data.checkState))) invalid();
     if (current < 0 || current < priorStage || !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||

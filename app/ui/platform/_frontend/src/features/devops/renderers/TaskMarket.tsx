@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { CalendarClock, ChevronRight, FileCheck2, FlaskConical, Link2, ScanSearch } from "lucide-react";
+import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FlaskConical, Link2, ScanSearch } from "lucide-react";
 import { Alert, Badge, Button, Card, Checkbox, ContentPage, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
 import { limits, planTime, validText } from "../domain/requirement";
 import { checkPlan, type PlanCheck } from "../repositories/planCheck";
@@ -18,16 +18,18 @@ type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
   onBack(): void; onExpired(): void;
 };
-const icons = { GO_TEST: FlaskConical, GO_VET: ScanSearch, PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2 };
-const inputs = ["SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
+const icons = { CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2 };
+const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
 export default function TaskMarket({ routes, tenant, project, credential, onBack, onExpired, pipelines, salesClosed }: Props) {
   const t = useTranslations("TaskMarket");
   const [filter, setFilter] = useState("ALL");
-  const [view, show] = useState<"market" | "graph" | "returned">("market");
+  const checkout = useRef<HTMLButtonElement>(null);
+  const [view, show] = useState<"market" | "graph" | "returned" | "checkout">("market");
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (view === "returned") trigger.current?.focus();
+    if (view === "checkout") checkout.current?.focus();
   }, [view]);
   const [revision, reload] = useState(0);
   const [selected, select] = useState<CatalogTask["id"]>();
@@ -38,7 +40,7 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
   const source = result?.data?.find(task => task.input === "SOURCE_SNAPSHOT");
   if (view === "graph" && source) return <VerificationGraph project={project} pipelines={pipelines} salesClosed={salesClosed}
     toolchain={source.toolchainDigest} context={{ tenant, project: project.id, routes, credential }}
-    onBack={() => show("returned")} onExpired={onExpired} />;
+    onBack={() => { show(selected === "CHECKOUT" ? "checkout" : "returned"); select(undefined); }} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
     <ContentPage.Heading title={t("title")} scrollKey="task-market" focus={view === "market"}
       back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
@@ -63,7 +65,7 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
         <section key={input} className={styles.group} aria-label={t(input)}>
           <div className={styles.line}>
             <h3>{t(input)}</h3>
-            <span className={styles.hint}>{t(input === "SOURCE_SNAPSHOT" ? "FIXED_PIPELINE" : "READ_ONLY")}</span>
+            <span className={styles.hint}>{t(input === "CHANGE" ? "FETCH" : input === "SOURCE_SNAPSHOT" ? "FIXED_PIPELINE" : "READ_ONLY")}</span>
             {input === "SOURCE_SNAPSHOT" && <Button ref={trigger} data-action="verification-graph"
               size="small" variant="secondary" onClick={() => show("graph")}>{t("arrange")}</Button>}
           </div>
@@ -71,7 +73,7 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
             {result.data.filter(task => task.input === input).map(task => {
               const Icon = icons[task.id];
               return <Button key={task.id} variant="secondary" className={styles.task} aria-haspopup="dialog"
-                data-task-id={task.id} data-task-version={task.version} onClick={() => select(task.id)}>
+                ref={task.id === "CHECKOUT" ? checkout : undefined} data-task-id={task.id} data-task-version={task.version} onClick={() => select(task.id)}>
                 <span className={styles.icon}><Icon size={20} aria-hidden /></span>
                 <span className={styles.copy}>
                   <span className={styles.line}><strong>{t(`names.${task.id}`)}</strong><Badge>v{task.version}</Badge></span>
@@ -83,12 +85,12 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
           </div>
         </section>)}
     {detail && <TaskDialog task={detail} project={project} routes={routes} tenant={tenant} credential={credential}
-      onExpired={onExpired} onClose={() => select(undefined)} />}
+      onExpired={onExpired} onArrange={() => show("graph")} onClose={() => select(undefined)} />}
   </section>;
 }
 
 type Context = Omit<Props, "onBack" | "pipelines" | "salesClosed">;
-function TaskDialog({ task, onClose, ...context }: Context & { task: CatalogTask; onClose(): void }) {
+function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: CatalogTask; onClose(): void; onArrange(): void }) {
   const t = useTranslations("TaskMarket");
   const [checking, setChecking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -121,7 +123,8 @@ function TaskDialog({ task, onClose, ...context }: Context & { task: CatalogTask
     report.current.scrollIntoView?.({ block: "start" });
   }, [result]);
   return <Dialog open title={checking ? t("planCheck") : t(`names.${task.id}`)} closeLabel={t("close")} onClose={onClose}
-    footer={task.input === "RELEASE_PLAN" && (checking ? <>
+    footer={task.id === "CHECKOUT" ? <Button data-action="arrange-checkout" onClick={onArrange}>{t("arrange")}</Button> :
+      task.input === "RELEASE_PLAN" && (checking ? <>
       <Button variant="secondary" data-action="task-details" onClick={() => { submit(undefined); setChecking(false); }}>
         {t("taskDetails")}
       </Button>
@@ -211,10 +214,16 @@ function TaskDetail({ task }: { task: CatalogTask }) {
     <dl className={styles.facts}>
       <div><dt>{t("input")}</dt><dd>{t(task.input)}</dd></div>
       <div><dt>{t("output")}</dt><dd>{t(task.output)}</dd></div>
-      <div><dt>{t("execution")}</dt><dd>{t(task.execution)} · {t("offline")}</dd></div>
+      <div><dt>{t("execution")}</dt><dd>{t(task.execution)} · {t(task.network === "SOURCE_CONNECTION" ? "connection" : "offline")}</dd></div>
       <div><dt>{t("permissions")}</dt><dd>{task.requiredActions.map(action => <code key={action}>{action}</code>)}</dd></div>
     </dl>
-    {task.input === "SOURCE_SNAPSHOT" ? <>
+    {task.input === "CHANGE" ? <>
+      <p className={styles.hint}>{t("checkoutHint")}</p>
+      <dl className={styles.facts}>
+        {task.modes.map(mode => <div key={mode}><dt>{t(mode)}</dt><dd>{t(`modes.${mode}`)}</dd></div>)}
+        <div><dt>{t("timeout")}</dt><dd>{t("checkoutTimeout", { seconds: task.timeoutSeconds })}</dd></div>
+      </dl>
+    </> : task.input === "SOURCE_SNAPSHOT" ? <>
       <p className={styles.hint}>{t("pipelineHint")}</p>
       <dl className={styles.facts}>
         <div><dt>{t("timeout")}</dt><dd>{t("timeouts", {

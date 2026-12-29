@@ -19,6 +19,7 @@ const (
 	FixedLogPageChunkCount           = 4
 	FixedMaxLogPageBytes      int64  = 640 * 1024
 
+	CheckoutTimeoutSeconds            = 120
 	MaximumSourceArchiveBytes  int64  = 64 * 1024 * 1024
 	MaximumSourceExpandedBytes int64  = 512 * 1024 * 1024
 	MaximumSourcePathCount     uint64 = 20_000

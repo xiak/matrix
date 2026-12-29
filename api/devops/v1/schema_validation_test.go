@@ -254,7 +254,7 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 		{reversed, [][]string{{test.ID, vet.ID}}}, {serial, [][]string{{test.ID}, {vet.ID}}}, {vetFirst, [][]string{{vet.ID}, {test.ID}}},
 	} {
 		plan, err := CompileVerificationGraph(*tc.draft.VerificationGraph)
-		if err != nil || !reflect.DeepEqual(plan.Waves, tc.waves) || plan.Graph.Nodes[0].Task != test || ValidateDigest("plan", plan.PlanDigest) != nil || plan.Limits != FixedVerificationLimits() || plan.ToolchainImageDigest != Go126OfflineToolchainImageDigest {
+		if err != nil || plan.Checkout != ResolveCheckout(false) || plan.Checkout != (PipelineRevisionSpec{}).Checkout() || !reflect.DeepEqual(plan.Waves, tc.waves) || plan.Graph.Nodes[0].Task != test || ValidateDigest("plan", plan.PlanDigest) != nil || plan.Limits != FixedVerificationLimits() || plan.ToolchainImageDigest != Go126OfflineToolchainImageDigest {
 			t.Fatalf("wrong plan %#v %v", plan, err)
 		}
 		plans[plan.PlanDigest] = true
@@ -264,7 +264,7 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 	trial := parallel
 	trial.VerificationGraph = &VerificationGraph{MergeCandidate: true, Nodes: parallel.VerificationGraph.Nodes}
 	combined, err := CompileVerificationGraph(*trial.VerificationGraph)
-	if err != nil || !combined.Graph.MergeCandidate || combined.PlanDigest == p.PlanDigest || PipelineDraftSpecDigest(trial) == PipelineDraftSpecDigest(parallel) {
+	if err != nil || combined.Checkout != ResolveCheckout(true) || combined.Checkout.Mode != CheckoutMergeCandidate || !combined.Graph.MergeCandidate || combined.PlanDigest == p.PlanDigest || PipelineDraftSpecDigest(trial) == PipelineDraftSpecDigest(parallel) {
 		t.Fatal("trial input must change immutable identity", err)
 	}
 

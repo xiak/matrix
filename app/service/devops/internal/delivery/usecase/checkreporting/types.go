@@ -97,7 +97,7 @@ func (j *VerificationJoin) valid(c Command) bool {
 	run := c.Lease.Run
 	graph := c.Revision.Spec.VerificationGraph
 	if j == nil || graph == nil || c.BuildReceipt != (devopsbuildv1.Receipt{}) ||
-		graph.MergeCandidate != (run.MergeTrial != nil) || run.MergeTrial != nil && (run.MergeTrial.Status != "PREPARED" || run.MergeTrial.ArchiveDigest != j.SourceArchiveDigest) ||
+		(c.Revision.Spec.Checkout().Mode == devopsv1.CheckoutMergeCandidate) != (run.MergeTrial != nil) || run.MergeTrial != nil && (run.MergeTrial.Status != "PREPARED" || run.MergeTrial.ArchiveDigest != j.SourceArchiveDigest) ||
 		j.TenantID != c.Lease.TenantID || j.RunID != run.ID || j.InputDigest != run.InputDigest ||
 		j.PipelineRevisionID != c.Revision.ID || j.PipelineRevisionDigest != c.Revision.ContentDigest ||
 		j.ExecutorProfile != c.Revision.Spec.ExecutorProfile || j.ToolchainImageDigest != c.Revision.Spec.ToolchainImageDigest ||
