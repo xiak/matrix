@@ -2500,7 +2500,6 @@
     "organizationAccess": "Organization and access",
     "identityAccess": "Identity and access",
     "accountSecurity": "Security",
-    "shortcuts": "Shortcuts",
     "retryMetric": "Reload {label}",
     "readRetry": "Retry",
     "auditUnavailable": "Activity records are temporarily unavailable",

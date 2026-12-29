@@ -8,15 +8,16 @@ export const serviceCategories = ["applications", "databases", "analytics", "mid
 export type ServiceCategory = typeof serviceCategories[number];
 
 export const serviceDirectory = [
-  { id: "applications", discovery: "application", category: "applications", group: "hosting", icon: "paas", href: "/console/applications/", sections: ["applications"] },
+  { id: "applications", installedId: "application-paas", discovery: "application", category: "applications", group: "hosting", icon: "paas", href: "/console/applications/", sections: ["applications"] },
   ...managedServiceProducts.map(({ id, category, group, icon }) => ({
     id, category, group, icon, discovery: "managed" as const,
     href: `/console/products/${id}/`, sections: [] as const
   })),
-  { id: "devops", discovery: "installed", category: "delivery", group: "delivery", icon: "devops", href: "/console/devops/", sections: ["devops"] },
+  { id: "devops", installedId: "devops", discovery: "installed", category: "delivery", group: "delivery", icon: "devops", href: "/console/devops/", sections: ["devops"] },
   { id: "monitoring", discovery: "preview", category: "management", group: "monitoring", icon: "observability", href: "/console/observability/", sections: ["observability"] },
   { id: "logs", discovery: "preview", category: "management", group: "logData", icon: "observability", href: "/console/logs/", sections: ["logs"] },
-] as const satisfies ReadonlyArray<{ id: string; discovery: "application" | "managed" | "installed" | "preview"; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] }>;
+] as const satisfies ReadonlyArray<{ id: string; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] } &
+  ({ discovery: "application" | "installed"; installedId: string } | { discovery: "managed" | "preview" })>;
 
 // Console administration has routes and navigation, but cannot be activated,
 // counted, searched or favorited as tenant products.

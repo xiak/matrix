@@ -218,6 +218,34 @@ sidebar, banner and inactive content together. A product must never project
 the portal or another product from its own menu definitions. A return to the
 portal must replace the menu once, including on a delayed route or Back.
 
+Keep MATRIX typography, icons, colors and the shared sidebar component.
+Use [GitLab's workspace navigation](https://docs.gitlab.com/tutorials/left_sidebar/),
+[Ant Design's separate selection and expansion state](https://ant.design/components/menu/)
+and [Ant Design Pro's permission-aware menus](https://beta-pro.ant.design/docs/advanced-menu/)
+as interaction references. Verify these behaviors in the MATRIX shell at
+desktop and mobile widths.
+
+The workspace owns the menu. Account capabilities and available products
+determine its groups and their order. Child routes inherit their workspace.
+Selecting a personal page, an IAM directory or a detail changes the active
+item while preserving rows, scroll position and expanded branches. A deep
+link may expand its parent. Show accepted navigation immediately on an
+existing link and keep `aria-current` on the committed page until the
+destination takes over.
+
+A registered product supplies its own navigation in the same sidebar. The
+shell owns the return link, focus, collapse state and mobile drawer. Only
+the active authorized product can contribute actions. Discard contributions
+when the product or identity changes. Keep backend permission checks on
+every protected read and command.
+
+Measure click-to-selection feedback independently of content readiness.
+With a delayed route, the authorized target must show feedback while the
+current page remains committed. Switching among children of the same product
+must not request the account identity or product inventory solely to rebuild
+its navigation. Verify that navigating away and returning to that product
+does not revive an old callback or a previous user's actions.
+
 Mount a collection's search, actions and column headings in their final
 positions. Place loading feedback inside the changing region. An announcement
 without visible content must not occupy a flex or grid track. Preserve focus,
@@ -228,8 +256,9 @@ Verify cold entry, menu navigation, refresh and Back, including delayed or
 denied reads. For a fixed viewport and navigation mode, compare the workspace
 origin on each painted frame from first render through readiness, including
 frames immediately after input. Allow at most one CSS pixel of rounding.
-Measure the sidebar row, its icon and its label independently on repeated
-round trips between the home page and product directory. On first load,
+Measure the sidebar row, its icon and its label independently on round
+trips from home to personal sessions and the product directory. Check
+node identity as well as position under unchanged permissions. On first load,
 publish ordered groups together when the earlier product group is known.
 The home link and page content remain independent. Keep the same authorized
 menu during a same-session recheck. A pending read cannot grant
@@ -1521,7 +1550,8 @@ remain keyboard usable, visibly focused, reduced-motion compatible, and
 readable at 360 CSS pixels without horizontal page scrolling.
 
 The shell builds navigation from the current identity and the authorized
-product list. IAM keeps the permitted portal shortcuts in its context menu.
+product list. Personal and authorized management links share the portal
+menu with the installed products.
 A layout change must preserve each permission check and the route of every
 shortcut. Permission changes apply to the header and the empty-state action
 together.

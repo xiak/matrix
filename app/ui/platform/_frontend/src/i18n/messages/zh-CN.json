@@ -2500,7 +2500,6 @@
     "organizationAccess": "组织与权限",
     "identityAccess": "身份与权限",
     "accountSecurity": "安全管理",
-    "shortcuts": "快捷入口",
     "retryMetric": "重新读取{label}",
     "readRetry": "重新读取",
     "auditUnavailable": "暂时无法读取操作记录",

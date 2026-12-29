@@ -1,21 +1,5 @@
-import { serviceViews, type ControlPlaneRouteSelection, type ServiceView } from "../domain/selection";
+import { consoleSections, serviceViews, type ControlPlaneRouteSelection, type ServiceView } from "../domain/selection";
 import { isManagedServiceProductId } from "../domain/managedServiceProduct";
-
-const known = new Set([
-  "messages",
-  "resources",
-  "applications",
-  "operations",
-  "catalog",
-  "quotas",
-  "installations",
-  "regions",
-  "devops",
-  "observability",
-  "audit",
-  "access",
-  "logs"
-]);
 
 export function parseControlPlaneRoute(
   segments?: string[]
@@ -30,7 +14,7 @@ export function parseControlPlaneRoute(
     if (page === "specifications") return { section: "catalog", product, view: "specifications" };
     return { section: "catalog", product };
   }
-  if (segment && known.has(segment)) {
+  if (segment && Object.hasOwn(consoleSections, segment)) {
     const section = segment as ControlPlaneRouteSelection["section"];
     const view = segments?.[1];
     const views: readonly string[] = section in serviceViews ? serviceViews[section as keyof typeof serviceViews] : [];

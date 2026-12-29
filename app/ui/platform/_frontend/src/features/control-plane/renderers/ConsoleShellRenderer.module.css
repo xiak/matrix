@@ -487,8 +487,7 @@
   border-bottom-color: var(--console-page-divider, var(--console-divider));
   --xiak-font-size-page-context: var(--console-page-title, var(--xiak-font-size-subtitle));
 }
-.shellBase a[data-navigation-pending="true"]:not([data-selected="true"]) { color: var(--xiak-color-accent-text); }
-.contextItem[data-navigation-pending="true"]:not([data-selected="true"])::before { background: var(--xiak-color-bg-item-hover); }
+.shellBase a[data-navigation-pending="true"] { cursor: progress; }
 
 @container matrix-control-shell (width < 35rem) {
   .contextMenu[data-product] .contextHeader { min-height: var(--xiak-layout-header-height); }

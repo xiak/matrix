@@ -127,17 +127,15 @@ function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, chil
     if (target === committed && !isPending) { options?.onAccepted?.(); return; }
     if (target === destination?.href && isPending) { options?.onAccepted?.(); return; }
     const proceed = () => {
-      // An entity query changes this client-owned workspace, not its page.
-      // Next integrates native history with useSearchParams without fetching
-      // another RSC tree or replacing the persistent console shell.
-      if (target.split(/[?#]/)[0] === committed.split(/[?#]/)[0]) {
-        if (options?.replace) window.history.replaceState(null, "", href);
-        else window.history.pushState(null, "", href);
-        options?.onAccepted?.();
-        return;
-      }
       setDestination({ href: target, onAccepted: options?.onAccepted });
       startTransition(() => {
+        // Native history also schedules a Next transition. Announce the
+        // accepted link immediately without requesting a second RSC tree.
+        if (target.split(/[?#]/)[0] === committed.split(/[?#]/)[0]) {
+          if (options?.replace) window.history.replaceState(null, "", href);
+          else window.history.pushState(null, "", href);
+          return;
+        }
         const navigate = options?.replace ? router.replace : router.push;
         // ContentPage owns its scroll viewport and route-position memory.
         // Next's document scroll handling otherwise advances that viewport by
@@ -169,7 +167,7 @@ export function ConsoleLink({ href, onNavigate, onAccepted, ...props }: Omit<Com
     onNavigate?.({ preventDefault() { cancelled = true; event.preventDefault(); } });
     if (!cancelled) onAccepted?.();
   }} />;
-  const pending = navigation.pendingHref === canonicalHref(href);
+  const pending = navigation.pendingHref !== null && navigation.pendingHref === canonicalHref(href);
   return <Link {...props} href={href} aria-busy={pending || undefined} data-navigation-pending={pending ? "true" : undefined} onNavigate={(event) => {
     let cancelled = false;
     onNavigate?.({ preventDefault() { cancelled = true; } });

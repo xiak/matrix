@@ -767,14 +767,17 @@ async function openDeliveryProduct(target) {
     const offsets = [];
     // The member and installed products are fixed for this scenario. Compare
     // the actual row, glyph and label, not just the width of the outer shell.
+    const nodes = new WeakMap();
+    let serial = 0;
     function positions() {
-      const rows = document.querySelectorAll("#console-product-navigation nav a[href]");
+      const rows = document.querySelectorAll("#console-product-navigation nav :is(a[href], button, p)");
       return Array.from(rows, row => {
+        if (!nodes.has(row)) nodes.set(row, ++serial);
         const coords = [row, row.querySelector("svg"), row.children[1]].flatMap(element => {
           const box = element?.getBoundingClientRect();
           return box ? [box.x, box.y] : [];
         });
-        return { href: row.getAttribute("href"), coords };
+        return { node: nodes.get(row), href: row.getAttribute("href"), coords };
       });
     }
     const baseline = positions();
@@ -783,8 +786,8 @@ async function openDeliveryProduct(target) {
     function record() {
       if (!moved && !new URLSearchParams(location.search).has("service")) {
         const current = positions();
-        if (baseline.length !== current.length || baseline.some(({ href, coords }, i) =>
-          current[i].href !== href || current[i].coords.length !== coords.length ||
+        if (baseline.length !== current.length || baseline.some(({ node, href, coords }, i) =>
+          current[i].node !== node || current[i].href !== href || current[i].coords.length !== coords.length ||
           coords.some((n, j) => Math.abs(current[i].coords[j] - n) > 1))) moved = { baseline, current };
       }
       const main = document.querySelector("main");
@@ -809,6 +812,14 @@ async function openDeliveryProduct(target) {
   });
   const home = target.locator('#console-product-navigation a[href="/console/"]:visible').first();
   const product = target.locator('main a[href="/console/?service=devops"]:visible').first();
+  // Cross a page boundary as well as changing query parameters. The visual
+  // selection precedes the committed page, which owns aria-current.
+  await target.locator('#console-product-navigation a[href="/console/access/sessions/"]:visible').first().click();
+  await target.waitForURL(origin + "/console/access/sessions/");
+  await target.locator('#console-product-navigation a[href="/console/access/sessions/"][aria-current="page"]').waitFor();
+  await home.click();
+  await target.waitForURL(origin + "/console/");
+  await target.locator('#console-product-navigation a[href="/console/"][aria-current="page"]').waitFor();
   for (let visit = 0; visit < 3; visit++) {
     if (visit) {
       await home.click();
@@ -824,7 +835,7 @@ async function openDeliveryProduct(target) {
   const { offsets, rows, moved } = await capture.evaluate(finish => finish());
   await capture.dispose();
   assert.ok(rows > 0, "Missing workspace navigation");
-  assert.equal(moved, undefined, `Sidebar moved while revisiting the catalog: ${JSON.stringify(moved)}`);
+  assert.equal(moved, undefined, `Portal sidebar moved or remounted: ${JSON.stringify(moved)}`);
   for (const axis of ["x", "y"]) {
     const values = offsets.map(point => point[axis]);
     assert.ok(values.length && Math.max(...values) - Math.min(...values) <= 1,
