@@ -7,7 +7,7 @@ import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus, RefreshCw } from "lu
 import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
+import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, type WorkbenchRun } from "../repositories/delivery";
 import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
 import { registrationClient } from "../repositories/registration";
@@ -17,6 +17,7 @@ import styles from "./PipelineConsole.module.css";
 // The project and pipeline pickers belong to the same render. Only the
 // selected pipeline's details and applicable grants depend on a timeline.
 const DeliveryWorkbench = lazy(() => import("./DeliveryWorkbench").then(m => ({ default: m.DeliveryWorkbench })));
+const ChangeTimingDialog = lazy(() => import("./ChangeTiming").then(m => ({ default: m.ChangeTimingDialog })));
 const HostingObserver = lazy(() => import("./HostingObserver").then(m => ({ default: m.HostingObserver })));
 const HostingPermissions = lazy(() => import("./HostingPermissions").then(m => ({ default: m.HostingPermissions })));
 const DeliveryDelegation = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.DeliveryDelegation })));
@@ -57,6 +58,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   const [query, choose] = useState(entry?.pipelineId ?? initialPipeline ?? "");
   function setQuery(pipeline: string) { choose(pipeline); onPipeline?.(pipeline); }
   const [result, setResult] = useState<Timeline>();
+  const [inspection, inspect] = useState<WorkbenchRun>();
   const [notice, setNotice] = useState<Notice>();
   const [expanded, setExpanded] = useState<boolean>();
   const [pending, setPending] = useState(false);
@@ -78,6 +80,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
   function clear() {
     active.current?.abort();
+    inspect(undefined);
     setPending(false);
     setExpanded(undefined);
     setResult(undefined);
@@ -283,7 +286,12 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       </div>}
       <DeliveryWorkbench key={result.pipelineId} timeline={result} pending={pending}
         entry={entry?.pipelineId === result.pipelineId ? entry : undefined}
+        inspectRun={flow => inspect({ scope: { tenantId: tenant }, projectId: project, pipelineId: result.pipelineId, flow })}
         onRollback={restore} readLog={client.log} onExpired={() => { clear(); expire(credential); }} />
+      {inspection && !pending && result.flows.includes(inspection.flow) && <Suspense fallback={null}>
+        <ChangeTimingDialog routes={routes} credential={credential} evidence={inspection} close={() => inspect(undefined)}
+          onExpired={() => { clear(); expire(credential); }} invalidate={error => { clear(); setNotice(error); }} />
+      </Suspense>}
       <h3><Boxes aria-hidden />{t("artifacts")}</h3>
       {!result.artifacts.length && <p>{t("noArtifact")}</p>}
       {result.artifacts.map((version) => <details key={version.id}>

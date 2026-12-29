@@ -10,7 +10,7 @@
 }
 .panel h3, .panel p, .panel dd, .panel dl, .panel ol { margin: 0; }
 .panel h3, .panel strong { font-size: inherit; font-weight: var(--xiak-font-weight-semibold); }
-.panel section {
+.panel > section {
   display: grid;
   gap: .5rem;
   padding-block-start: var(--xiak-spacing-comfortable);
@@ -41,7 +41,7 @@
 .range time, .interval > span { text-wrap: balance; }
 .interval > span { display: block; }
 .interval strong { color: var(--xiak-color-text-strong); white-space: nowrap; }
-.logs { flex-basis: 100%; }
+.logs { flex-basis: 100%; min-width: 0; }
 .output { display: grid; justify-items: start; grid-template-columns: minmax(0, 1fr); gap: var(--xiak-space-8); }
 .output pre {
   box-sizing: border-box;
@@ -78,7 +78,7 @@
   padding: var(--xiak-spacing-default);
 }
 button.job { cursor: pointer; }
-button.job:hover, button.job:focus-visible {
+button.job:hover, button.job:focus-visible, button.job[aria-expanded="true"] {
   background: var(--xiak-color-bg-item-selected);
   border-color: var(--xiak-color-border-accent);
 }
