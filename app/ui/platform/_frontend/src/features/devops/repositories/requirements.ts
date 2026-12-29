@@ -340,6 +340,60 @@ export type DutyView = Lane & {
   members: Pick<RequirementSummary, "id" | "version" | "title" | "state">[];
   decision?: DutyDecision; actors?: Requirement["actors"];
 };
+export type SourceBaseline = Lane & {
+  digest: string; previousDigest?: string; actor: string; reason: string; dutyVersion: number;
+  sourceConnectionIds: string[]; report: ReleaseIntegration;
+};
+export type BaselineView = SourceBaseline | (Lane & { version: 0; report?: never; digest?: never });
+
+function checkBaseline(b: BaselineView) {
+  if (!b.report) {
+    if (b.version !== 0 || Object.keys(b).some(k => !["scope", "projectId", "release", "channel", "version"].includes(k))) reject();
+    return;
+  }
+  const r = b.report;
+  if (!positive(b.version) || !positive(b.dutyVersion) || !principal(b.actor) || !validText("reason", b.reason) ||
+      !digest(b.digest) || (b.version === 1 ? b.previousDigest !== undefined :
+        !b.previousDigest || !digest(b.previousDigest) || b.previousDigest === b.digest) ||
+      r.scope?.tenantId !== b.scope.tenantId || r.projectId !== b.projectId || r.release !== b.release ||
+      r.status !== "MERGED" || r.reconciliation?.status !== "MATCHED") reject();
+  checkRelease(r, r.digest);
+  if (!Array.isArray(b.sourceConnectionIds) || b.sourceConnectionIds.length !== r.items.length || !b.sourceConnectionIds.every(principal)) reject();
+}
+
+export function maySeal(report: ReleaseIntegration, view: BaselineView, duty: DutyView, actor: string) {
+  return report.status === "MERGED" && report.reconciliation?.status === "MATCHED" && report.digest !== view.report?.digest &&
+    view.release === report.release && duty.release === report.release && view.channel === duty.channel &&
+    duty.activeStatus === "ACTIVE" && duty.decision?.active?.user === actor &&
+    duty.members.length === report.members.length && duty.members.every((m, i) => {
+      const r = report.members[i]!;
+      return m.id === r.id && m.version === r.version && m.state === r.state && m.title === r.title;
+    });
+}
+
+export function sameBaseline(a: SourceBaseline, b?: BaselineView) {
+  return !!b?.report && b.digest === a.digest && b.previousDigest === a.previousDigest && b.version === a.version &&
+    b.actor === a.actor && b.reason === a.reason && b.dutyVersion === a.dutyVersion && b.report.observedAt === a.report.observedAt &&
+    b.sourceConnectionIds.every((id, i) => a.sourceConnectionIds[i] === id) && sameSnapshot(a.report, b.report);
+}
+
+function sameSnapshot(r: ReleaseIntegration, next: ReleaseIntegration) {
+  return next.digest === r.digest && next.policy.digest === r.policy.digest && next.policy.version === r.policy.version &&
+    next.members.length === r.members.length && next.members.every((m, i) => {
+      const selected = r.members[i]!;
+      return m.id === selected.id && m.version === selected.version && m.title === selected.title && m.state === selected.state &&
+        m.admission === selected.admission &&
+        m.decisionVersion === selected.decisionVersion && m.basisDigest === selected.basisDigest &&
+        m.runIds.length === selected.runIds.length && m.runIds.every((id, j) => id === selected.runIds[j]);
+    }) && next.items.length === r.items.length && next.items.every((row, i) => {
+      const orig = r.items[i]!;
+      return row.pipelineId === orig.pipelineId && row.runId === orig.runId && row.inputDigest === orig.inputDigest &&
+        row.repositoryBindingId === orig.repositoryBindingId && row.changeNumber === orig.changeNumber &&
+        row.headCommit === orig.headCommit && row.baseCommit === orig.baseCommit && row.mergeCommit === orig.mergeCommit &&
+        next.reconciliation?.items[i]?.archiveDigest === r.reconciliation?.items[i]?.archiveDigest;
+    }) && r.reconciliation?.prior?.receiptDigest === next.reconciliation?.prior?.receiptDigest;
+}
+
 function sameTerm(a?: DutyTerm, b?: DutyTerm) {
   return a?.user === b?.user && a?.assignedBy === b?.assignedBy && a?.expiresAt === b?.expiresAt &&
     a?.basisDigest === b?.basisDigest && a?.requestVersion === b?.requestVersion;
@@ -525,6 +579,40 @@ export function requirementsClient(tenant: string, project: string, credential: 
       } else if (!prior || (action === "ASSIGN" && !sameTerm(body.pending, { ...prior, assignedBy: actor })) ||
           (action === "ACCEPT" && !sameTerm(body.active, prior))) reject();
       if (action !== "ACCEPT" && action !== "END" && !sameTerm(body.active, live(view.decision?.active))) reject();
+      return body;
+    },
+    async baseline(release: string, channel: DutyChannel, version: number | undefined, signal: AbortSignal) {
+      checkProject();
+      if (!validText("release", release) || !["NORMAL", "HOTFIX"].includes(channel) ||
+          (version !== undefined && !positive(version))) reject();
+      const q = new URLSearchParams({ release, channel });
+      if (version !== undefined) q.set("version", String(version));
+      const { body, status } = await requestJSONResponse<BaselineView>(projectRoot + "/release-baseline?" + q,
+        { method: "GET", headers, signal });
+      if (status !== 200 || !scoped(body) || body.release !== release || body.channel !== channel ||
+          (version !== undefined && body.version !== version)) reject();
+      checkBaseline(body);
+      return body;
+    },
+    async seal(report: ReleaseIntegration, view: BaselineView, duty: DutyView, actor: string, reason: string,
+      key: string, signal: AbortSignal) {
+      checkProject();
+      checkRelease(report, report.digest);
+      checkBaseline(view);
+      checkDuty(duty);
+      if (!scoped(report) || !scoped(view) || !scoped(duty) || !validText("release", report.release) ||
+          !validText("reason", reason) || !key || !principal(actor) || !["NORMAL", "HOTFIX"].includes(view.channel) ||
+          !maySeal(report, view, duty, actor)) reject();
+      const { body, status } = await requestJSONResponse<SourceBaseline>(projectRoot + "/release-baseline", {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ release: report.release, channel: view.channel, expectedVersion: view.version, dutyVersion: duty.version,
+          reason, reportDigest: report.digest, jointReceiptDigest: report.reconciliation?.prior?.receiptDigest ?? "" })
+      });
+      if (status !== 200 || !scoped(body) || body.release !== report.release || body.channel !== view.channel ||
+          body.version !== view.version + 1 || body.previousDigest !== view.digest || body.dutyVersion !== duty.version ||
+          body.actor !== actor || body.reason !== reason) reject();
+      checkBaseline(body);
+      if (!sameSnapshot(report, body.report) || instant(body.report.observedAt) < instant(report.observedAt)) reject();
       return body;
     },
     async startJoint(report: ReleaseIntegration, hostRunId: string, key: string, signal: AbortSignal) {

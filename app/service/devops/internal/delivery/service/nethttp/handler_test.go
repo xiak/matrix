@@ -2146,6 +2146,9 @@ func (s *releaseEvidence) IntegrationMembers(_ context.Context, release string, 
 }
 
 type jointEvidence struct {
+	duty  mainline.DutyRecord
+	saved mainline.BaselineRecord
+
 	proof func(domain.MergeProbe) (domain.MergeObservation, error)
 	prior *domain.JointCheck
 	*releaseEvidence
@@ -2154,6 +2157,27 @@ type jointEvidence struct {
 	recorded domain.JointPlan
 	ids      []string
 	key      string
+}
+
+func (s *jointEvidence) DutyRecord(context.Context, domain.DutyKey, uint64, string) (mainline.DutyRecord, error) {
+	return s.duty, nil
+}
+func (s *jointEvidence) BaselineRecord(_ context.Context, k domain.DutyKey, version uint64, key string) (mainline.BaselineRecord, error) {
+	r := s.saved
+	if r.Baseline.DutyKey != k || version != 0 && r.Baseline.Version != version {
+		return mainline.BaselineRecord{Baseline: domain.SourceBaseline{DutyKey: k}}, nil
+	}
+	if r.KeyDigest != key {
+		r.KeyDigest = ""
+	}
+	return r, nil
+}
+func (s *jointEvidence) SaveBaseline(_ context.Context, r mainline.BaselineRecord) error {
+	if s.saved.Baseline.Version != 0 {
+		return errors.New("repeated seal")
+	}
+	s.saved = r
+	return nil
 }
 
 func (s *jointEvidence) ObserveMerge(_ context.Context, q domain.MergeProbe) (domain.MergeObservation, error) {
@@ -2324,6 +2348,141 @@ func TestIntegrationJointRequiresEachReplayAndRechecksAfterReadingSources(t *tes
 		return domain.MergeObservation{}, nil
 	}
 	call(nil, "", 403)
+	t.Run("sealing and original history require independent authorization", func(t *testing.T) {
+		const path = "/v1/projects/shop/release-baseline"
+		const lane = "?release=spring&channel=NORMAL"
+		send := func(body any, suffix, key string, want int) domain.SourceBaseline {
+			t.Helper()
+			verb := "GET"
+			var data []byte
+			if body != nil {
+				verb = "POST"
+				data, _ = json.Marshal(body)
+			}
+			req := httptest.NewRequest(verb, path+suffix, bytes.NewReader(data))
+			if key != "" {
+				req.Header.Set("Idempotency-Key", key)
+			}
+			if data != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			req.Header.Set("Authorization", "Bearer console")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			var b domain.SourceBaseline
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || want == 200 && json.Unmarshal(w.Body.Bytes(), &b) != nil || want != 200 && strings.Contains(w.Body.String(), "checkout") {
+				t.Fatalf("want %d, received %d: %.280s", want, w.Code, w.Body)
+			}
+			return b
+		}
+		k := domain.DutyKey{Scope: scope, Project: "shop", Release: "spring", Channel: "NORMAL"}
+		basis, e := k.Basis([]domain.RequirementSummary{store.member.RequirementSummary}, 20)
+		if e != nil {
+			t.Fatal(e)
+		}
+		keeper := "keeper"
+		store.duty = mainline.DutyRecord{Decision: domain.DutyDecision{DutyKey: k, Version: 3, Active: &domain.DutyTerm{User: keeper, AssignedBy: "dispatcher", Digest: basis.Digest, ExpiresAt: at.Add(time.Hour)}}}
+		revokeAfter := false
+		viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+			d.Subject.ID = keeper
+			d.DecisionID = "seal-" + strconv.Itoa(viewer.calls)
+			if q.Action == denyAction || q.Action == iamv1.ActionDevOpsIntegrationSeal && revokeAfter {
+				return port.ErrActionDenied
+			}
+			return nil
+		}
+		denyAction = ""
+		seal := domain.SealCommand{Channel: k.Channel, Release: k.Release, ReportDigest: partial.Digest, DutyVersion: 3, Expected: new(uint64), Reason: "first batch", Receipt: store.prior.Receipt}
+		for _, path := range []string{"", lane + "&tenantId=other", lane + "&version=0", lane + "&release=spring", lane + "&version=01"} {
+			send(nil, path, "", 400)
+		}
+		send(nil, lane, "key", 400)
+		send(seal, "", "", 400)
+		send(seal, lane, "bad", 400)
+		send(map[string]any{"actor": "keeper"}, "", "bad", 400)
+		if initial := send(nil, lane, "", 200); initial.Version != 0 || initial.DutyKey != k {
+			t.Fatal(initial)
+		}
+		send(nil, lane+"&version=1", "", 404)
+		proof := func(probe domain.MergeProbe) (domain.MergeObservation, error) {
+			v := store.inputs[probe.Number-1]
+			return domain.MergeObservation{State: "MERGED", Commit: v.Commit, Tip: v.Commit, Head: v.Head, Base: v.Base, ReviewsSatisfied: true, Archive: v.Trial.ArchiveDigest}, nil
+		}
+		store.proof = proof
+		send(seal, "", "partial", 409)
+		v := &store.inputs[1]
+		v.Commit, v.FirstMergeEvent = strings.Repeat("e", 40), at
+		v.MergeSeen, v.BaseMoved = true, true
+		query = ""
+		merged := call(nil, "", 200)
+		seal.ReportDigest = merged.Digest
+		store.proof = func(domain.MergeProbe) (domain.MergeObservation, error) {
+			t.Error("observed before authority")
+			return domain.MergeObservation{}, nil
+		}
+		for _, a := range []iamv1.Action{iamv1.ActionDevOpsIntegrationDuty, iamv1.ActionDevOpsIntegrationSeal, iamv1.ActionDevOpsSourceConnectionRead, iamv1.ActionDevOpsRunRead} {
+			denyAction = a
+			send(seal, "", "denied", 403)
+		}
+		denyAction = ""
+		ledger.SalesClosed = true
+		send(seal, "", "closed", 403)
+		ledger.SalesClosed = false
+		keeper = "other"
+		send(seal, "", "wrong-user", 403)
+		keeper = "keeper"
+		store.proof = func(probe domain.MergeProbe) (domain.MergeObservation, error) {
+			if probe.Number == 1 {
+				revokeAfter = true
+			}
+			return proof(probe)
+		}
+		send(seal, "", "revoked", 403)
+		revokeAfter = false
+		store.proof = func(probe domain.MergeProbe) (domain.MergeObservation, error) {
+			if probe.Number == 1 {
+				store.duty.Decision.Version++
+			}
+			return proof(probe)
+		}
+		send(seal, "", "handover", 409)
+		store.duty.Decision.Version = 3
+		store.proof = func(probe domain.MergeProbe) (domain.MergeObservation, error) {
+			obs, _ := proof(probe)
+			if probe.Number == 1 {
+				obs.Tip = obs.Head
+			}
+			return obs, nil
+		}
+		send(seal, "", "drift", 409)
+		store.proof = proof
+		wrong := seal
+		wrong.Receipt = domain.ContentDigest(nil)
+		send(wrong, "", "wrong-receipt", 409)
+		if store.saved.Baseline.Version != 0 {
+			t.Fatal("persisted incomplete evidence")
+		}
+		denyAction = iamv1.ActionDevOpsRunReplay
+		saved := send(seal, "", "one", 200)
+		if !saved.Valid() || saved.Version != 1 || len(store.saved.Decisions) != 22 || saved.Actor != "keeper" || saved.Report.Items[1].Commit != v.Commit {
+			t.Fatal("invalid baseline", saved)
+		}
+		store.proof = func(domain.MergeProbe) (domain.MergeObservation, error) {
+			t.Error("read provider for history")
+			return domain.MergeObservation{}, nil
+		}
+		store.inputs = nil
+		if send(nil, lane+"&version=1", "", 200).Digest != saved.Digest || send(seal, "", "one", 200).Digest != saved.Digest {
+			t.Fatal("lost original version")
+		}
+		seal.Reason = "new request"
+		send(seal, "", "one", 409)
+		send(nil, lane+"&version=2", "", 404)
+		denyAction = iamv1.ActionDevOpsRepositoryBindingRead
+		send(nil, lane, "", 403)
+		seal.Reason = "first batch"
+		send(seal, "", "one", 403)
+	})
 }
 
 func TestIntegrationReleaseRechecksAllReadersAndExactMembership(t *testing.T) {

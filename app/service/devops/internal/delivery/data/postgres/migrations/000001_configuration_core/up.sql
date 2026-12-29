@@ -2039,6 +2039,99 @@ REVOKE ALL ON FUNCTION delivery.check_release_duty_decision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER release_duty_decision BEFORE INSERT ON delivery.release_duty_decisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_release_duty_decision();
 
+CREATE TABLE IF NOT EXISTS delivery.source_baselines (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    release_name text COLLATE "C" NOT NULL,
+    channel text NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    duty_version bigint NOT NULL,
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) BETWEEN 16 AND 72
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text COLLATE "C" NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    digest text COLLATE "C" NOT NULL CHECK (digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,release_name,channel,version),
+    UNIQUE (tenant_id,project_id,release_name,channel,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id,release_name,channel,duty_version)
+        REFERENCES delivery.release_duty_decisions(tenant_id,project_id,release_name,channel,version),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'release'=release_name AND document->>'channel'=channel
+        AND (document->>'version')::bigint=version AND (document->>'dutyVersion')::bigint=duty_version
+        AND document->>'actor'=actor_id AND document->>'digest'=digest
+        AND char_length(document->>'reason') BETWEEN 1 AND 240
+        AND document#>'{report,scope}'=document->'scope' AND document#>>'{report,projectId}'=project_id
+        AND document#>>'{report,release}'=release_name AND document#>>'{report,status}'='MERGED'
+        AND document#>>'{report,digest}' ~ '^sha256:[a-f0-9]{64}$'
+        AND (document#>>'{report,observedAt}')::timestamptz=recorded_at
+        AND document#>>'{report,reconciliation,status}'='MATCHED'
+        AND jsonb_array_length(document#>'{report,members}') BETWEEN 1 AND 20
+        AND jsonb_array_length(document#>'{report,items}') BETWEEN 1 AND 8
+        AND jsonb_array_length(document#>'{report,items}')=jsonb_array_length(document#>'{report,reconciliation,items}')
+        AND jsonb_array_length(document#>'{report,items}')=jsonb_array_length(document->'sourceConnectionIds')) IS TRUE)
+);
+ALTER TABLE delivery.source_baselines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.source_baselines FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_source_baseline() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior delivery.source_baselines%ROWTYPE;
+    duty delivery.release_duty_decisions%ROWTYPE;
+    report jsonb := NEW.document->'report';
+    joint jsonb := report#>'{reconciliation,prior}';
+    items jsonb := report->'items';
+BEGIN
+    SELECT * INTO prior FROM delivery.source_baselines
+      WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND release_name=NEW.release_name
+        AND channel=NEW.channel ORDER BY version DESC LIMIT 1;
+    SELECT * INTO duty FROM delivery.release_duty_decisions
+      WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND release_name=NEW.release_name
+        AND channel=NEW.channel ORDER BY version DESC LIMIT 1;
+    IF NEW.recorded_at<>transaction_timestamp() OR NEW.version<>coalesce(prior.version,0)+1
+       OR NEW.document->>'previousDigest' IS DISTINCT FROM prior.digest OR NEW.recorded_at<prior.recorded_at
+       OR report->>'digest'=prior.document#>>'{report,digest}'
+       OR duty.version IS DISTINCT FROM NEW.duty_version OR duty.document#>>'{active,user}' IS DISTINCT FROM NEW.actor_id
+       OR ((duty.document#>>'{active,expiresAt}')::timestamptz>NEW.recorded_at) IS NOT TRUE THEN
+        RAISE EXCEPTION 'source baseline or duty changed' USING ERRCODE='40001';
+    END IF;
+    IF (SELECT count(DISTINCT id) FROM unnest(NEW.decision_ids) auth(id))<>cardinality(NEW.decision_ids) THEN
+        RAISE EXCEPTION 'reused baseline authority' USING ERRCODE='42501';
+    END IF;
+    IF EXISTS (
+        SELECT FROM jsonb_array_elements(items) WITH ORDINALITY x(item,n)
+        JOIN jsonb_array_elements(report#>'{reconciliation,items}') WITH ORDINALITY y(cmp,n) USING(n)
+        LEFT JOIN delivery.pipeline_runs r ON r.tenant_id=NEW.tenant_id AND r.project_id=NEW.project_id
+          AND r.id=item->>'runId' AND r.pipeline_id=item->>'pipelineId'
+          AND r.repository_binding_id=item->>'repositoryBindingId' AND r.input_digest=item->>'inputDigest'
+        LEFT JOIN delivery.source_events e ON e.tenant_id=r.tenant_id AND e.project_id=r.project_id
+          AND e.id=r.source_event_id AND e.source_connection_id=NEW.document->'sourceConnectionIds'->>(n::int-1)
+        WHERE (e.id IS NOT NULL AND r.state='SUCCEEDED' AND item->>'status'='MERGED'
+          AND item->>'mergeCommit' ~ '^[0-9a-f]{40}$' AND cmp->>'runId'=r.id AND cmp->>'status'='MATCHED'
+          AND cmp->>'archiveDigest'=r.document#>>'{mergeTrial,archiveDigest}') IS NOT TRUE
+    ) THEN
+        RAISE EXCEPTION 'invalid sealed source' USING ERRCODE='40001';
+    END IF;
+    IF jsonb_array_length(items)>1 AND NOT EXISTS (
+        SELECT FROM (SELECT * FROM delivery.joint_checks
+          WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND release_name=NEW.release_name
+            AND digest=joint->>'digest' ORDER BY attempt DESC LIMIT 1) j
+        WHERE j.status='PASSED' AND j.attempt=(joint->>'attempt')::bigint
+          AND j.receipt->>'contentDigest'=joint->>'receiptDigest'
+    ) THEN
+        RAISE EXCEPTION 'joint result changed' USING ERRCODE='40001';
+    END IF;
+    RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION delivery.check_source_baseline() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER source_baseline BEFORE INSERT ON delivery.source_baselines
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_source_baseline();
+
 CREATE TABLE IF NOT EXISTS delivery.integration_decisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -2510,7 +2603,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -10185,6 +10278,7 @@ GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT (tenant_id,project_id,release_name,digest,attempt,actor_id,request_id,decision_ids,key_digest,input_digest,execution_id,plan)
     ON delivery.joint_checks TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_duty_decisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.source_baselines TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.integration_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;

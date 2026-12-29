@@ -157,6 +157,16 @@
         ],
         "type": "object"
       },
+      "BaselineView": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/EmptyBaseline"
+          },
+          {
+            "$ref": "#/components/schemas/SourceBaseline"
+          }
+        ]
+      },
       "BuildEvidence": {
         "additionalProperties": false,
         "properties": {
@@ -2373,6 +2383,37 @@
           "members",
           "observedAt",
           "pendingStatus",
+          "projectId",
+          "release",
+          "scope",
+          "version"
+        ],
+        "type": "object"
+      },
+      "EmptyBaseline": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "version": {
+            "const": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel",
           "projectId",
           "release",
           "scope",
@@ -9624,6 +9665,50 @@
         ],
         "type": "object"
       },
+      "SealCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "dutyVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "jointReceiptDigest": {
+            "pattern": "^(sha256:[a-f0-9]{64})?$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reportDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel",
+          "dutyVersion",
+          "expectedVersion",
+          "jointReceiptDigest",
+          "reason",
+          "release",
+          "reportDigest"
+        ],
+        "type": "object"
+      },
       "SignedTransition": {
         "additionalProperties": false,
         "properties": {
@@ -9849,6 +9934,127 @@
           "tag",
           "title",
           "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "SourceBaseline": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "previousDigest": false
+              }
+            },
+            "if": {
+              "properties": {
+                "version": {
+                  "minimum": 2
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "previousDigest"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "report": {
+                "properties": {
+                  "items": {
+                    "minItems": 1
+                  },
+                  "members": {
+                    "minItems": 1
+                  },
+                  "reconciliation": {
+                    "properties": {
+                      "status": {
+                        "enum": [
+                          "MATCHED"
+                        ],
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "status": {
+                    "enum": [
+                      "MERGED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest",
+                  "reconciliation"
+                ]
+              }
+            }
+          }
+        ],
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "dutyVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "previousDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "report": {
+            "$ref": "#/components/schemas/ReleaseIntegration"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "sourceConnectionIds": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceID"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "actor",
+          "channel",
+          "digest",
+          "dutyVersion",
+          "projectId",
+          "reason",
+          "release",
+          "report",
+          "scope",
+          "sourceConnectionIds",
           "version"
         ],
         "type": "object"
@@ -13468,6 +13674,163 @@
         "summary": "Activate or restore the project's release plan limits"
       }
     },
+    "/v1/projects/{projectId}/release-baseline": {
+      "get": {
+        "operationId": "readSourceBaseline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DutyChannel"
+            }
+          },
+          {
+            "description": "Omit for the latest view. A positive revision returns the snapshot at the decision.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "$ref": "#/components/schemas/RequirementVersion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaselineView"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the latest sealed source snapshot or a specific revision, with fresh authorization on all original sources"
+      },
+      "post": {
+        "description": "Requires current assigned duty and explicit integration duty and seal permissions. Confirm the latest baseline version (zero if none), duty version, MERGED report digest and prior joint receipt digest (empty string for one source). The server rechecks every source and current admission. Submit a single Idempotency-Key per intent.",
+        "operationId": "sealSourceBaseline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SealCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceBaseline"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Recheck and seal exact merged source commits without merging, publishing or deploying"
+      }
+    },
     "/v1/projects/{projectId}/release-duty": {
       "get": {
         "operationId": "getReleaseDuty",
@@ -13502,7 +13865,7 @@
             }
           },
           {
-            "description": "Omit for current membership and time. A positive revision returns the snapshot at the decision.",
+            "description": "Omit for the latest view. A positive revision returns the snapshot at the decision.",
             "in": "query",
             "name": "version",
             "schema": {

@@ -218,6 +218,10 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/verification-plan": object{"post": deliveryOperation("previewVerificationGraph", "Compile official checks and their dependencies without starting any tasks", "VerificationGraph", "ProjectVerificationPlan")},
 		"/v1/projects/{projectId}/task-catalog":      object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
 		"/v1/projects/{projectId}/plan-check":        object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
+		"/v1/projects/{projectId}/release-baseline": object{
+			"get":  deliveryOperation("readSourceBaseline", "Read the latest sealed source snapshot or a specific revision, with fresh authorization on all original sources", "", "BaselineView"),
+			"post": deliveryOperation("sealSourceBaseline", "Recheck and seal exact merged source commits without merging, publishing or deploying", "SealCommand", "SourceBaseline"),
+		},
 		"/v1/projects/{projectId}/release-duty": object{
 			"get":  deliveryOperation("getReleaseDuty", "Inspect integration duty for an exact release and channel, optionally at a past revision", "", "DutyView"),
 			"post": deliveryOperation("decideReleaseDuty", "Request, assign, accept or close integration duty", "DutyCommand", "DutyDecision"),
@@ -895,13 +899,13 @@ func deliveryOperation(name, summary, input, output string) object {
 	if output == "TaskCatalog" || output == "ProjectVerificationPlan" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
-	if output == "DutyView" || output == "DutyDecision" {
+	if output == "DutyView" || output == "DutyDecision" || output == "BaselineView" || output == "SourceBaseline" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 		if input == "" {
 			responses["404"] = openapi31.ProblemResponses("404")["404"]
 			params = append(params, object{"name": "release", "in": "query", "required": true, "schema": object{"type": "string", "minLength": 1, "maxLength": 64}},
 				object{"name": "channel", "in": "query", "required": true, "schema": openapi31.ComponentRef("#/components/schemas/DutyChannel")},
-				object{"name": "version", "in": "query", "schema": openapi31.ComponentRef("#/components/schemas/RequirementVersion"), "description": "Omit for current membership and time. A positive revision returns the snapshot at the decision."})
+				object{"name": "version", "in": "query", "schema": openapi31.ComponentRef("#/components/schemas/RequirementVersion"), "description": "Omit for the latest view. A positive revision returns the snapshot at the decision."})
 		}
 	}
 	if output == "PlanPolicyRevision" {
@@ -948,6 +952,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
+	}
+	if input == "SealCommand" {
+		op["description"] = "Requires current assigned duty and explicit integration duty and seal permissions. Confirm the latest baseline version (zero if none), duty version, MERGED report digest and prior joint receipt digest (empty string for one source). The server rechecks every source and current admission. Submit a single Idempotency-Key per intent."
 	}
 	if input == "DutyCommand" {
 		op["description"] = "Requires project and requirement read plus integration duty for REQUEST, ACCEPT or WITHDRAW, or integration assign for ASSIGN, CANCEL or END. Separate the candidate from the dispatcher. One Idempotency-Key per intent. No repository, review or release rights are conferred."
@@ -1319,6 +1326,14 @@ func deliverySchemas(s object) {
 	closed("ReleaseReconciliation", object{"status": enum("BLOCKED", "MATCHED", "REMAINING"), "reason": enum("SOURCE", "ADMISSION", "JOINT"), "items": list("MergeComparison", 1, 8), "prior": ref("JointCheck")}, "reason", "prior")
 	closed("ReleaseIntegration", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "policy": ref("PlanPolicy"), "observedAt": stamp,
 		"status": enum("EMPTY", "LIMIT", "READY", "BLOCKED", "PARTIAL", "MERGED"), "members": list("IntegrationMember", 0, 20), "items": list("IntegrationItem", 0, 8), "conflicts": list("CompetingChanges", 0, 28), "digest": digest, "joint": ref("JointCheck"), "reconciliation": ref("ReleaseReconciliation")}, "digest", "joint", "reconciliation")
+	closed("SealCommand", object{"release": release, "channel": lane, "expectedVersion": n, "dutyVersion": rev, "reportDigest": digest, "jointReceiptDigest": object{"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"}, "reason": reason})
+	closed("EmptyBaseline", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "channel": lane, "version": object{"type": "integer", "const": 0}})
+	closed("SourceBaseline", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "channel": lane, "version": rev, "dutyVersion": rev, "digest": digest, "previousDigest": digest, "actor": id, "reason": reason, "report": ref("ReleaseIntegration"), "sourceConnectionIds": object{"type": "array", "minItems": 1, "maxItems": 8, "items": id}}, "previousDigest")
+	s["SourceBaseline"].(object)["allOf"] = []any{
+		object{"if": object{"properties": object{"version": object{"minimum": 2}}}, "then": object{"required": []string{"previousDigest"}}, "else": object{"properties": object{"previousDigest": false}}},
+		object{"properties": object{"report": object{"required": []string{"digest", "reconciliation"}, "properties": object{"status": enum("MERGED"), "members": object{"minItems": 1}, "items": object{"minItems": 1}, "reconciliation": object{"properties": object{"status": enum("MATCHED")}}}}}},
+	}
+	s["BaselineView"] = object{"oneOf": []any{ref("EmptyBaseline"), ref("SourceBaseline")}}
 	closed("RequirementSummary", summary)
 	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
 	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}
