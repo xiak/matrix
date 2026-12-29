@@ -496,6 +496,129 @@
         ],
         "type": "object"
       },
+      "CheckHistory": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "evidenceDigest": false,
+              "items": {
+                "maxItems": 0
+              },
+              "progress": false,
+              "status": {
+                "const": "LIMIT"
+              },
+              "summary": false
+            }
+          },
+          {
+            "properties": {
+              "evidenceDigest": false,
+              "items": {
+                "maxItems": 0
+              },
+              "status": {
+                "const": "GAP"
+              },
+              "summary": false
+            },
+            "required": [
+              "progress"
+            ]
+          },
+          {
+            "properties": {
+              "progress": {
+                "properties": {
+                  "conflicts": {
+                    "const": 0
+                  }
+                }
+              },
+              "status": {
+                "const": "READY"
+              },
+              "summary": {
+                "properties": {
+                  "open": {
+                    "const": 0
+                  }
+                }
+              }
+            },
+            "required": [
+              "summary",
+              "evidenceDigest",
+              "progress"
+            ]
+          }
+        ],
+        "properties": {
+          "evidenceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryItem"
+            },
+            "maxItems": 64,
+            "minItems": 0,
+            "type": "array"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/HistoryProgress"
+          },
+          "projectIds": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceID"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "status": {
+            "enum": [
+              "READY",
+              "GAP",
+              "LIMIT"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/CheckSummary"
+          },
+          "window": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CheckWindow"
+              },
+              {
+                "properties": {
+                  "pipelineId": false
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "observedAt",
+          "projectIds",
+          "scope",
+          "status",
+          "window"
+        ],
+        "type": "object"
+      },
       "CheckMetrics": {
         "additionalProperties": false,
         "oneOf": [
@@ -2673,6 +2796,110 @@
         "required": [
           "path",
           "version"
+        ],
+        "type": "object"
+      },
+      "HistoryItem": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CheckSample"
+              },
+              {
+                "properties": {
+                  "checkState": {
+                    "enum": [
+                      "SUCCEEDED",
+                      "FAILED",
+                      "CANCELLED",
+                      "MANUAL_INTERVENTION"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "completedAt"
+                ]
+              }
+            ]
+          },
+          "eventId": {
+            "pattern": "^audit-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "processedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "receivedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "check",
+          "eventId",
+          "processedAt",
+          "projectId",
+          "receivedAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "HistoryPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "runId",
+          "startedAt"
+        ],
+        "type": "object"
+      },
+      "HistoryProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "conflicts": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expected": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "indexed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lastProcessedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "through": {
+            "$ref": "#/components/schemas/HistoryPosition"
+          }
+        },
+        "required": [
+          "conflicts",
+          "expected",
+          "indexed"
         ],
         "type": "object"
       },
@@ -11067,6 +11294,85 @@
         },
         "security": [],
         "summary": "Get DevOps readiness"
+      }
+    },
+    "/v1/check-history": {
+      "get": {
+        "operationId": "getCheckHistory",
+        "parameters": [
+          {
+            "explode": true,
+            "in": "query",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "items": {
+                "$ref": "#/components/schemas/ResourceID"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "style": "form"
+          },
+          {
+            "description": "Inclusive UTC admission time.",
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive UTC admission time.",
+            "in": "query",
+            "name": "until",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckHistory"
+                }
+              }
+            },
+            "description": "Visible terminal MR checks in descending admission order. GAP reports contiguous progress only. Above 64 visible checks LIMIT requires a narrower window. No partial totals."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Reconcile archived terminal MR checks for authorized projects over up to 31 days"
       }
     },
     "/v1/my-work": {

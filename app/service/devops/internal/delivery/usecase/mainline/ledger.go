@@ -53,7 +53,8 @@ type Transaction interface {
 	SaveRequirement(context.Context, RequirementRecord) error
 	ChangeRows(context.Context, ChangeFilter, devops.ResourceID, ProjectChange, int) ([]ProjectChange, error)
 	PublicationIndex(context.Context, string, PublicationKey, int) ([]PublicationKey, error)
-	CheckIndex(context.Context, domain.CheckWindow, CheckKey, int) ([]CheckKey, error)
+	CheckIndex(context.Context, CheckSelection, CheckKey, int) ([]CheckKey, error)
+	CheckHistory(context.Context, []devops.ResourceID) ([]CheckRecord, error)
 	CheckEvidence(context.Context, []devops.ResourceID) ([]CheckRecord, error)
 	CheckWindows(context.Context, devops.ResourceID, devops.ResourceID) (devops.PipelineRun, []domain.CheckTaskWindow, error)
 	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)

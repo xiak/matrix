@@ -2571,6 +2571,31 @@ ALTER TABLE delivery.build_receipts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.build_receipts FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.check_receipts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.check_receipts FORCE ROW LEVEL SECURITY;
+-- Independent receipts. No producer, audit lease or log body depends
+-- on this rebuildable projection.
+CREATE TABLE IF NOT EXISTS delivery.check_history (
+    tenant_id text COLLATE "C" NOT NULL,
+    event_id text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    schema_version smallint NOT NULL DEFAULT 1,
+    source_digest bytea NOT NULL,
+    received_at timestamptz(6) NOT NULL,
+    processed_at timestamptz(6) NOT NULL,
+    task_windows jsonb NOT NULL,
+    PRIMARY KEY (tenant_id, event_id),
+    UNIQUE (tenant_id, run_id),
+    CONSTRAINT check_history_values_valid CHECK (
+        schema_version = 1 AND octet_length(source_digest) = 32
+        AND jsonb_typeof(task_windows) = 'array'
+        AND event_id ~ '^audit-[0-9a-f]{64}$'
+        AND run_id ~ '^pipeline-run-[0-9a-f]{48}$'
+    )
+);
+CREATE INDEX IF NOT EXISTS terminal_check_events_idx
+    ON delivery.audit_outbox (created_at, tenant_id, event_id)
+    WHERE document->>'action' = 'devops.pipeline-run.completed';
+ALTER TABLE delivery.check_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.check_history FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.pipeline_run_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.pipeline_run_logs FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery.mutations ENABLE ROW LEVEL SECURITY;
@@ -2599,7 +2624,7 @@ BEGIN
         'repository_binding_revisions', 'pipelines', 'pipeline_revisions',
         'source_events', 'pipeline_runs', 'pipeline_run_tasks',
         'source_archives', 'build_receipts', 'check_receipts',
-        'pipeline_run_logs',
+        'pipeline_run_logs', 'check_history',
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
@@ -2625,6 +2650,14 @@ $matrix_delivery_policy$;
 
 DO $matrix_audit_outbox_owner_policy$
 BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policies
+         WHERE schemaname = 'delivery' AND tablename = 'check_history'
+           AND policyname = 'owner_check_history'
+    ) THEN
+        CREATE POLICY owner_check_history ON delivery.check_history
+            TO matrix_devops_owner USING (true) WITH CHECK (true);
+    END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_policies
          WHERE schemaname = 'delivery' AND tablename = 'audit_outbox'
@@ -6529,6 +6562,98 @@ REVOKE ALL ON FUNCTION delivery.read_check_windows(text, text, text)
     FROM PUBLIC, matrix_devops_worker, matrix_devops_check_reporter,
          matrix_devops_source_fetcher, matrix_devops_source_observer;
 GRANT EXECUTE ON FUNCTION delivery.read_check_windows(text, text, text) TO matrix_devops_api;
+
+-- Terminal events and run/task state commit atomically. Match receipts
+-- rather than a high timestamp: an earlier transaction may commit late.
+CREATE OR REPLACE FUNCTION delivery.project_check_history()
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+DECLARE
+    previous_context text := current_setting('matrix.devops_tenant_id',true);
+    entry record;
+    inserted integer := 0;
+BEGIN
+    IF NOT pg_try_advisory_xact_lock(144859246, 1) THEN
+        RETURN 0;
+    END IF;
+    FOR entry IN
+        SELECT e.tenant_id, e.event_id, e.created_at, e.document,
+               r.id, r.project_id, r.pipeline_id
+          FROM delivery.audit_outbox e
+          JOIN delivery.pipeline_runs r
+            ON r.tenant_id = e.tenant_id AND r.id = e.document#>>'{target,id}'
+         WHERE e.document->>'action' = 'devops.pipeline-run.completed'
+           AND NOT EXISTS (SELECT 1 FROM delivery.check_history h
+                            WHERE h.tenant_id=e.tenant_id AND h.event_id=e.event_id)
+           AND e.operation_id = r.id || ':terminal:' || r.resource_version::text
+           AND e.event_id = 'audit-' || encode(sha256(convert_to('matrix-devops-audit-event-v1','UTF8')
+               || decode('00','hex') || convert_to(e.operation_id,'UTF8')), 'hex')
+           AND e.document->>'apiVersion' = 'audit.matrix.xiak.com/v1'
+           AND e.document->>'kind' = 'AuditEvent'
+           AND e.document->>'operationId' = e.operation_id
+           AND e.document->>'eventId' = e.event_id
+           AND e.document->>'tenantId' = e.tenant_id
+           AND e.document#>>'{target,kind}' = 'PIPELINE_RUN'
+           AND e.document->>'result' = 'SUCCEEDED'
+           AND e.document->>'outcome' = r.state
+           AND e.document->>'reason' = r.reason
+           AND e.document->>'requestDigest' = r.input_digest
+           AND r.completed_at = e.created_at
+           AND CASE WHEN pg_input_is_valid(e.document->>'occurredAt','timestamptz')
+                    THEN (e.document->>'occurredAt')::timestamptz = r.completed_at ELSE false END
+         ORDER BY e.created_at, e.tenant_id, e.event_id
+         LIMIT 32
+    LOOP
+        PERFORM set_config('matrix.devops_tenant_id',entry.tenant_id,true);
+        INSERT INTO delivery.check_history (
+            tenant_id,event_id,run_id,source_digest,received_at,processed_at,task_windows
+        )
+        SELECT entry.tenant_id,entry.event_id,entry.id,
+               sha256(convert_to(jsonb_build_array(entry.document,w.run_document,w.task_windows)::text,'UTF8')),
+               entry.created_at,clock_timestamp(),w.task_windows
+          FROM delivery.read_check_windows(entry.project_id,entry.pipeline_id,entry.id) w
+        ON CONFLICT DO NOTHING;
+        IF FOUND THEN
+            inserted := inserted + 1;
+        END IF;
+    END LOOP;
+    PERFORM set_config('matrix.devops_tenant_id',COALESCE(previous_context,''),true);
+    RETURN inserted;
+END
+$function$;
+REVOKE ALL ON FUNCTION delivery.project_check_history()
+    FROM PUBLIC, matrix_devops_api, matrix_devops_check_reporter,
+         matrix_devops_source_fetcher, matrix_devops_source_observer;
+GRANT EXECUTE ON FUNCTION delivery.project_check_history() TO matrix_devops_worker;
+
+-- The web role has no direct access to receipts or audit documents.
+CREATE OR REPLACE FUNCTION delivery.read_check_history(requested_runs text[])
+RETURNS TABLE (run_document jsonb, task_windows jsonb, event_id text,
+               received_at timestamptz, processed_at timestamptz, conflict boolean)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+    SELECT r.document,COALESCE(h.task_windows,'[]'::jsonb),COALESCE(h.event_id,''),
+           h.received_at,h.processed_at,
+           h.event_id IS NOT NULL AND (
+               h.schema_version <> 1 OR e.created_at IS DISTINCT FROM h.received_at
+               OR h.source_digest IS DISTINCT FROM
+                  sha256(convert_to(jsonb_build_array(e.document,r.document,h.task_windows)::text,'UTF8'))
+           )
+      FROM delivery.pipeline_runs r
+      LEFT JOIN delivery.check_history h ON h.tenant_id=r.tenant_id AND h.run_id=r.id
+      LEFT JOIN delivery.audit_outbox e ON e.tenant_id=h.tenant_id AND e.event_id=h.event_id
+     WHERE r.tenant_id=delivery.current_tenant_id()
+       AND cardinality(requested_runs) BETWEEN 1 AND 64
+       AND r.id=ANY(requested_runs) AND r.completed_at IS NOT NULL
+     ORDER BY r.created_at DESC,r.id DESC
+$function$;
+REVOKE ALL ON FUNCTION delivery.read_check_history(text[])
+    FROM PUBLIC, matrix_devops_worker, matrix_devops_check_reporter,
+         matrix_devops_source_fetcher, matrix_devops_source_observer;
+GRANT EXECUTE ON FUNCTION delivery.read_check_history(text[]) TO matrix_devops_api;
 
 CREATE OR REPLACE FUNCTION delivery.read_pipeline_run_logs(
     requested_run_id text,

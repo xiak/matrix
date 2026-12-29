@@ -28,6 +28,14 @@ func NewAuditOutboxRepository(pool *pgxpool.Pool) (*AuditOutboxRepository, error
 	return &AuditOutboxRepository{pool: pool}, nil
 }
 
+// ProjectCheckHistory consumes committed terminal facts without taking
+// ownership of an audit event or changing its delivery state.
+func ProjectCheckHistory(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+	var count int
+	err := pool.QueryRow(ctx, "SELECT delivery.project_check_history()").Scan(&count)
+	return count, err
+}
+
 func (repository *AuditOutboxRepository) Claim(
 	ctx context.Context,
 	workerID string,

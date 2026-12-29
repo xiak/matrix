@@ -100,11 +100,17 @@ func (t mainlineTx) PublicationIndex(ctx context.Context, anchor string, after m
 	return keys, rows.Err()
 }
 
-func (t mainlineTx) CheckIndex(ctx context.Context, window domain.CheckWindow, after mainline.CheckKey, limit int) ([]mainline.CheckKey, error) {
-	sql := `SELECT pipeline_id,id,created_at FROM delivery.pipeline_runs
-		WHERE tenant_id=$1 AND project_id=$2 AND created_at >= $3 AND created_at < $4
-		AND ($5='' OR pipeline_id=$5)`
+func (t mainlineTx) CheckIndex(ctx context.Context, selection mainline.CheckSelection, after mainline.CheckKey, limit int) ([]mainline.CheckKey, error) {
+	window := selection.Window
+	sql := `SELECT project_id,pipeline_id,id,created_at FROM delivery.pipeline_runs
+        WHERE tenant_id=$1 AND created_at >= $3 AND created_at < $4 AND ($5='' OR pipeline_id=$5)`
 	args := []any{t.auth.TenantID, t.auth.Resource.ID, window.From, window.Until, window.PipelineID, limit}
+	if len(selection.TerminalProjects) > 0 {
+		sql += " AND project_id=ANY($2::text[]) AND completed_at IS NOT NULL"
+		args[1] = selection.TerminalProjects
+	} else {
+		sql += " AND project_id=$2"
+	}
 	if after.RunID != "" {
 		sql += " AND (created_at,id)<($7,$8)"
 		args = append(args, after.StartedAt, after.RunID)
@@ -117,11 +123,40 @@ func (t mainlineTx) CheckIndex(ctx context.Context, window domain.CheckWindow, a
 	var out []mainline.CheckKey
 	for rows.Next() {
 		var k mainline.CheckKey
-		if err := rows.Scan(&k.PipelineID, &k.RunID, &k.StartedAt); err != nil {
+		if err := rows.Scan(&k.ProjectID, &k.PipelineID, &k.RunID, &k.StartedAt); err != nil {
 			return nil, err
 		}
 		k.StartedAt = k.StartedAt.UTC()
 		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (t mainlineTx) CheckHistory(ctx context.Context, ids []devops.ResourceID) ([]mainline.CheckRecord, error) {
+	rows, err := t.tx.Query(ctx, `SELECT * FROM delivery.read_check_history($1::text[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []mainline.CheckRecord
+	for rows.Next() {
+		var run, tasks []byte
+		var receipt mainline.HistoryReceipt
+		if err := rows.Scan(&run, &tasks, &receipt.EventID, &receipt.ReceivedAt, &receipt.ProcessedAt, &receipt.Conflict); err != nil {
+			return nil, err
+		}
+		if receipt.Conflict {
+			tasks = []byte("[]")
+		}
+		r, windows, err := decodeCheckEvidence(run, tasks)
+		if err != nil {
+			return nil, err
+		}
+		record := mainline.CheckRecord{Run: r, Tasks: windows}
+		if receipt.EventID != "" {
+			record.Receipt = &receipt
+		}
+		out = append(out, record)
 	}
 	return out, rows.Err()
 }
