@@ -3,7 +3,7 @@
 @layer xiak {
 .trigger {
   display: inline-flex;
-  min-width: 0;
+  min-width: min(100%, var(--xiak-control-height-small));
   max-width: 100%;
   min-height: var(--xiak-control-height-small);
   align-items: center;
@@ -21,7 +21,6 @@
 }
 .trigger bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trigger[data-icon] {
-  min-width: var(--xiak-control-height-small);
   justify-content: center;
   color: var(--xiak-color-text-muted);
 }
@@ -71,8 +70,4 @@
   user-select: all;
 }
 .error { margin-top: var(--xiak-spacing-tight); color: var(--xiak-color-status-warning); }
-@media (pointer: coarse) {
-  .trigger, .actions button { min-height: 2.25rem; }
-  .trigger[data-icon] { min-width: 2.25rem; }
-}
 }

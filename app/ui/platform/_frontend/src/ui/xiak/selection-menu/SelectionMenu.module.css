@@ -1,8 +1,8 @@
 @layer base, xiak, features;
 
 @layer xiak {
-.trigger { display: inline-flex; height: var(--xiak-control-height); align-items: center; justify-content: center; gap: var(--xiak-spacing-tight); border: var(--xiak-border-transparent); border-radius: var(--xiak-radius-control); padding: 0 var(--xiak-control-padding-inline); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); background: transparent; color: var(--xiak-color-text-muted); cursor: pointer; white-space: nowrap; }
-.trigger svg, .item svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); flex: none; }
+.trigger { display: inline-flex; height: var(--xiak-control-height); align-items: center; justify-content: center; gap: var(--xiak-control-gap); border: var(--xiak-border-transparent); border-radius: var(--xiak-radius-control); padding: 0 var(--xiak-control-padding-inline); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); background: transparent; color: var(--xiak-color-text-muted); cursor: pointer; white-space: nowrap; }
+.trigger svg, .item svg { width: var(--xiak-control-icon-size); height: var(--xiak-control-icon-size); flex: none; }
 .trigger .chevron { width: 0.75rem; height: 0.75rem; }
 .trigger:hover:not(:disabled), .trigger[data-state="open"]:not(:disabled) { background: var(--xiak-color-bg-item-hover); color: var(--xiak-color-text-strong); }
 .trigger:active:not(:disabled) { background: var(--xiak-color-bg-control-pressed); }

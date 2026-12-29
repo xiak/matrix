@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { GitPullRequest, Plus, X } from "lucide-react";
 import {
-  Alert, Button, Checkbox, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TextArea
+  Alert, Button, Checkbox, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TextArea, Wizard
 } from "@ui/xiak";
 import { limits, planTime, risks, validRequirementId, validText } from "../domain/requirement";
 import { validSearch, type ChangeReference, type deliveryClient } from "../repositories/delivery";
@@ -108,8 +108,10 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
     </FormField>;
   }
   return <>
-    <form noValidate className={styles.form} onSubmit={(event) => {
-      event.preventDefault();
+    <Wizard.Page title={t(item ? "edit" : "new")} busy={busy} hint={t("draftHint")} actions={<>
+      <Button variant="secondary" disabled={busy} data-action="cancel-edit" onClick={onCancel}>{t("cancel")}</Button>
+      <Button type="submit" data-action="SAVE" disabled={busy || stale}>{busy && <Spinner />}{t("SAVE")}</Button>
+    </>} onSubmit={() => {
       check(true);
       if (valid && plannedAt && !busy && !stale && !picker) onSave(id, { ...fields, plannedAt, risk, changes });
     }}>
@@ -144,14 +146,7 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
           </div>)}
         </section>
       </fieldset>
-      <div className={styles.footer}>
-        <p>{t("draftHint")}</p>
-        <div className={styles.row}>
-          <Button variant="secondary" disabled={busy} data-action="cancel-edit" onClick={onCancel}>{t("cancel")}</Button>
-          <Button type="submit" data-action="SAVE" disabled={busy || stale}>{busy && <Spinner />}{t("SAVE")}</Button>
-        </div>
-      </div>
-    </form>
+    </Wizard.Page>
     {picker && <ChangePicker source={source} selected={changes} onCancel={() => showPicker(false)}
       onApply={(refs) => { setChanges(refs); showPicker(false); }} />}
   </>;

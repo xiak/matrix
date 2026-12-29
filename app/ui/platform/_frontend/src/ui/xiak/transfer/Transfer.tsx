@@ -93,12 +93,12 @@ export function Transfer({ options, selected, onSelect, onClear, labels, filter,
         {review ? null : filter}
       </div> : null}
       <div className={styles.actions}>
-        <Button ref={scope} size="small" variant="secondary" className={styles.scope}
+        <Button ref={scope} variant="secondary" className={styles.scope}
           aria-pressed={Boolean(review)} aria-controls={id} aria-label={labels.onlySelected} aria-description={labels.selected}
           disabled={!selected.length && !review} onClick={toggleScope}>
           <ListFilter aria-hidden="true" />{labels.onlySelected}<span className={styles.count} aria-hidden="true">{selected.length}</span>
         </Button>
-        {review && selected.length > 0 ? <Button size="small" variant="ghost" onClick={() => { scope.current?.focus(); onClear(); }}>{labels.clearSelected}</Button> : null}
+        {review && selected.length > 0 ? <Button variant="ghost" onClick={() => { scope.current?.focus(); onClear(); }}>{labels.clearSelected}</Button> : null}
       </div>
     </div>
     <div id={id}>{!review && source ? source : <>

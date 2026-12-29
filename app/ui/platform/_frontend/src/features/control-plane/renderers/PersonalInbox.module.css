@@ -112,15 +112,16 @@
 .toolbar {
   display: grid;
   align-items: center;
+  --xiak-control-height-small: var(--xiak-control-height);
   --status-width: 5.6rem;
-  grid-template-columns: var(--status-width) minmax(0, 11.75rem) 1fr;
-  gap: var(--xiak-spacing-tight);
-  margin-bottom: var(--xiak-spacing-default);
+  grid-template-columns: var(--status-width) minmax(0, var(--xiak-directory-search-width)) 1fr;
+  gap: var(--xiak-toolbar-gap);
+  margin-bottom: var(--xiak-space-16);
 }
 .toolbar > :has(> .compactCategory) { display: none; }
 .toolbar .status, .toolbar .compactCategory { background: var(--xiak-color-bg-panel-hover); border-color: transparent; }
 .toolbar .search { min-width: 0; }
-.messageActions { display: flex; justify-self: end; align-items: center; gap: var(--xiak-spacing-narrow); }
+.messageActions { display: flex; justify-self: end; align-items: center; gap: var(--xiak-toolbar-gap); }
 .toolbar .mark { font-variant-numeric: tabular-nums; padding-inline: var(--xiak-spacing-compact); }
 .toolbar .mark:enabled, .settings { color: var(--xiak-color-text-base); }
 .toolbar .mark:enabled:hover, .settings:hover { color: var(--xiak-color-accent-text); }

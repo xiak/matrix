@@ -990,6 +990,7 @@
     "targetUnavailable": "暂时无法核对"
   },
   "ProjectRepositories": {
+    "returnList": "返回代码仓库",
     "loadingSources": "正在读取已授权的连接…",
     "sourcesChanged": "连接目录已变化，请从第一页重新读取。",
     "sourceUnavailable": "暂时无法读取连接目录。请重试或输入连接 ID。",
@@ -1854,6 +1855,7 @@
     "allProjects": "全部项目",
     "backToWork": "返回我的工作",
     "backToProjects": "返回项目管理",
+    "returnTo": "返回{page}",
     "chooseFor": "选择项目 · {label}",
     "quickLinks": "常用入口",
     "viewReviews": "按项目查看发布审批",

@@ -23,7 +23,7 @@
   min-width: 0;
 }
 .panel h3 { font-size: 1rem; margin-block: 1.75rem 0.6rem; }
-.panel svg { width: 1rem; height: 1rem; flex-shrink: 0; }
+.panel :where(svg:not(button *)) { flex-shrink: 0; }
 .panel h3 svg { color: var(--xiak-color-accent-text); }
 .properties dt, .binding { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .panel .line, .panel > details { padding-block: 0.75rem; border-top: var(--xiak-border-subtle); }
@@ -362,8 +362,8 @@
 @container xiak-table (width < 28rem) {
   .directoryProject button svg { display: none; }
 }
-.projectActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
-.productActions { display: flex; align-items: center; gap: var(--xiak-space-8); }
+.projectActions { display: flex; flex-wrap: wrap; gap: var(--xiak-toolbar-gap); margin-inline-start: auto; }
+.productActions { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); }
 .productActions > span { font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
 .resourceSummary { display: flex; align-items: center; gap: .5rem; min-width: 0; }
 .resourceSummary > .resources { min-width: 0; flex: 1; }
@@ -372,33 +372,31 @@
   .masthead .projectActions { margin-inline-start: 0; }
 }
 @media (max-width: 36rem) { .productActions > span { display: none; } }
-.masthead .project { gap: .5rem; }
-.masthead .project .line { gap: .375rem; font-size: var(--xiak-font-size-small); }
+.masthead, .header { --xiak-control-height-small: var(--xiak-control-height); }
+.masthead .project { gap: var(--xiak-toolbar-gap); }
+.masthead .project .line { gap: var(--xiak-toolbar-gap); font-size: var(--xiak-font-size-small); }
 .masthead .project .line button span { display: none; }
 .masthead .project .line > span { font-size: var(--xiak-font-size-caption); }
-.masthead .project .line button { padding-inline: .375rem; }
+.masthead .project .line button { width: var(--xiak-control-height); padding-inline: 0; }
 .masthead .project .select { max-width: min(100%, 12rem); }
 .project > * { max-width: 100%; min-width: 0; }
 .project label, .panel > .header > .lookup label { display: flex; align-items: center; gap: .625rem; }
 .project label > span, .panel > .header > .lookup label > span { flex-shrink: 0; }
-.workspace svg { width: 1.125rem; height: 1.125rem; }
 .resources { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .resources > div { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-space-8); }
 .resources dt { display: inline-flex; gap: var(--xiak-space-8); align-items: center; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-medium); }
 .resources dd { margin: 0; }
 
-.resources svg { color: var(--xiak-color-accent-text); }
-.activation, .firstProject {
+.resources svg { width: var(--xiak-control-icon-size); height: var(--xiak-control-icon-size); color: var(--xiak-color-accent-text); }
+.activation {
   border: var(--xiak-border-subtle);
   border-radius: var(--xiak-radius-panel);
   background: var(--xiak-color-bg-panel);
   padding: var(--xiak-panel-padding);
   gap: var(--xiak-spacing-comfortable);
 }
-.activation h3, .firstProject h3 { margin: 0; }
+.activation h3 { margin: 0; }
 .activation .lookup { max-width: 32rem; }
-.firstProject { display: grid; width: min(100%, 28rem); justify-self: center; }
-.firstProject > button { justify-self: end; }
 .workspace dialog:has(.projectForm) { --xiak-dialog-width: 26rem; }
 .workspace dialog:has(.projectForm) > header { padding-block: var(--xiak-space-8); }
 .workspace dialog:has(.projectForm) > footer { padding-block: var(--xiak-spacing-tight); }
@@ -408,21 +406,19 @@
   gap: var(--xiak-space-16);
   min-width: 0;
 }
-.projectForm input:not(:focus-visible, [aria-invalid="true"]) { border-color: var(--xiak-color-border-control); }
 .nameLength, .projectTenant { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); }
 .nameLength { font-variant-numeric: tabular-nums; }
-.projectTenant { display: flex; align-items: center; gap: var(--xiak-space-8); }
-.projectTenant svg { flex: none; width: 1rem; height: 1rem; }
+.projectTenant { margin-inline-start: auto; display: flex; align-items: center; gap: var(--xiak-space-8); }
+.projectTenant svg { flex: none; width: var(--xiak-control-icon-size); height: var(--xiak-control-icon-size); }
 .projectTenant bdi { color: var(--xiak-color-text-strong); overflow-wrap: anywhere; }
 @container (max-width: 25rem) {
-  .activation .lookup button, .firstProject > button { width: 100%; }
+  .activation .lookup button { width: 100%; }
 }
 .select { max-width: min(100%, 28rem); }
 .workspace .header > *, .workspace .lookup > * { max-width: 100%; min-width: 0; }
 .workspace .lookup > :first-child { flex: 1 1 12rem; }
 .workspace .panel > .header > .lookup { flex: 1 1 21rem; max-width: 21rem; }
 .workspace .panel > .header { gap: .75rem; }
-.workspace .header select, .masthead .project select { font-size: var(--xiak-font-size-small); }
 .workspace .context { font-size: var(--xiak-font-size-small); margin-top: .5rem; }
 .workspace .header > .line { padding: 0; }
 .context [data-status], .executor [data-status] { white-space: normal; line-height: 1.5; }
@@ -440,11 +436,7 @@
     flex-wrap: nowrap;
     justify-content: flex-end;
     gap: 0;
-    /* Keep the glyph at the card edge and the rest of the hit area in the gutter. */
-    margin-inline-end: max(calc(-1 * var(--xiak-scroll-inset-inline)), calc((var(--xiak-icon-size) - var(--xiak-touch-target)) / 2));
   }
-  .workspace[data-project-home] .masthead .project .line { margin-inline-end: 0; }
-  .masthead .project .line button { min-width: var(--xiak-touch-target); }
   .executor { margin-inline-start: 0; }
   .executor button[aria-expanded] { padding-inline-start: 0; }
   .workspace .panel > .header > .lookup { flex-basis: 100%; max-width: none; }

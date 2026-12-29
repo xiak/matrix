@@ -64,6 +64,15 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     if (!signal.aborted) attempts.current.delete(identity);
   }
 
+  if (adding && page && !salesClosed) return <section className={styles.workspace} data-project-repositories={project.id}>
+    <ContentPage.Heading title={t("title")} scrollKey="add-repository" />
+    <RepositoryPicker client={client} project={project}
+      onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
+      onClose={submitted => {
+        setAdding(false);
+        if (submitted) { browse([]); refresh(); }
+      }} />
+  </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
     <ContentPage.Heading title={t("title")} scrollKey="project-repositories" focus
       back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
@@ -71,7 +80,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     <div className={styles.summary}>
       <span>{t("project")} <strong><bdi>{project.name}</bdi>{project.id !== project.name && <> · <bdi>{project.id}</bdi></>}</strong></span>
       <span>{t(salesClosed ? "closed" : "scope")}</span>
-      {!salesClosed && page && <Button className={styles.add} data-action="add-repository" aria-haspopup="dialog"
+      {!salesClosed && page && <Button className={styles.add} data-action="add-repository"
         onClick={() => setAdding(true)}><Plus aria-hidden="true" />{t("add")}</Button>}
     </div>
     <ContentPage.Directory>
@@ -119,12 +128,6 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
           next={next ? () => turn([...cursors, next]) : undefined} />
       </Table.Footer>}
     </ContentPage.Directory>
-    {adding && page && !salesClosed && <RepositoryPicker client={client} project={project}
-      onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
-      onClose={submitted => {
-        setAdding(false);
-        if (submitted) { browse([]); refresh(); }
-      }} />}
   </section>;
 }
 

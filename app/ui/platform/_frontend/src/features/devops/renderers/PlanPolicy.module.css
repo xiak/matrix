@@ -1,4 +1,3 @@
-.refresh { margin-inline-start: auto; }
 .content, .record, .comparison {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

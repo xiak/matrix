@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Building2 } from "lucide-react";
-import { Alert, Button, Dialog, FormField, Input, Typography } from "@ui/xiak";
+import { Alert, Button, FormField, Input, Typography, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "../repositories/delivery";
 import { projectNamePattern, setupClient, type ResourceChoice } from "../repositories/provisioning";
@@ -9,9 +9,9 @@ import styles from "./PipelineConsole.module.css";
 
 type Notice = "readOnlyDemo" | "createDenied" | "createConflict" | "projectLimit" | "createUnconfirmed" | "createdNoRead" | "createdUnconfirmed";
 
-export default function ProjectCreation({ tenant, credential, routes, projects, busy, setBusy, onClose, onCreated, onExpired, onPreview }: {
+export default function ProjectCreation({ tenant, credential, routes, projects, busy, setBusy, backLabel, onClose, onCreated, onExpired, onPreview }: {
   tenant: string; credential: string; routes: DeliveryRoutes; projects: ResourceChoice[];
-  busy: boolean; setBusy(value: boolean): void; onClose(): void;
+  backLabel?: string; busy: boolean; setBusy(value: boolean): void; onClose(): void;
   onCreated(project: ResourceChoice): void; onExpired(): void; onPreview?(project: ResourceChoice): void;
 }) {
   const t = useTranslations("PipelineConsole");
@@ -33,7 +33,7 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
   const invalid = invalidName || !id || !!idError;
 
   useEffect(() => {
-    if (!first) nameInput.current?.focus({ preventScroll: true });
+    if (!first) nameInput.current?.focus();
     return () => {
       pending.current?.abort();
       pending.current = null;
@@ -92,38 +92,37 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
 
   const submitButton = readOnly && onPreview
     ? <Button type="button" disabled={invalid} onClick={() => onPreview({ id, name: title })}>{t("previewProject")}</Button>
-    : <Button type="submit" form={form} disabled={invalid || readOnly} loading={busy}>
+    : <Button type="submit" disabled={invalid || readOnly} loading={busy}>
       {t(created ? "recheckProject" : first ? "openProduct" : "createProject")}
     </Button>;
   const nameError = name && invalidName ? t("projectNameRule") : undefined;
-  const fields = <form id={form} className={styles.projectForm} onSubmit={event => { event.preventDefault(); void submit(); }}>
-    <div className={styles.projectTenant}><Building2 aria-hidden />{t("projectTenant")}<bdi>{tenant}</bdi></div>
-    <FormField id={form + "-name"} label={t("projectName")} error={nameError}
-      labelAction={<span className={styles.nameLength}>{Array.from(title).length} / 63</span>}>
-      <Input ref={nameInput} id={form + "-name"} name="project-name" required autoComplete="off"
-        placeholder={t("projectNameExample")} value={name} disabled={busy || created} invalid={!!nameError}
-        aria-describedby={nameError ? form + "-name-error" : undefined}
-        onChange={e => { edit(); setName(e.currentTarget.value); }} />
-    </FormField>
-    <FormField id={form + "-id"} label={t("projectId")} error={idError} hint={t("newProjectIdHint")} replaceHintOnError>
-      <Input id={form + "-id"} name="project-id" required autoComplete="off" autoCapitalize="none" spellCheck={false}
-        placeholder="order-service" value={id} disabled={busy || created} invalid={!!idError}
-        aria-describedby={form + (idError ? "-id-error" : "-id-hint")}
-        onChange={e => { edit(); setCustomId(e.currentTarget.value); }} />
-    </FormField>
+  return <Wizard.Page title={t(first ? "activateProduct" : "addProject")}
+    back={backLabel ? { label: backLabel, onClick: onClose } : undefined}
+    context={<div className={styles.projectTenant}><Building2 aria-hidden />{t("projectTenant")}<bdi>{tenant}</bdi></div>}
+    busy={busy} onSubmit={() => void submit()} actions={<>
+      {!first && <Button variant="secondary" type="button" disabled={busy} onClick={onClose}>
+        {t(created ? "closeProjectForm" : "cancelProject")}
+      </Button>}
+      {submitButton}
+    </>}>
+    {first && <Typography.Text tone="muted">{t("activateHint")}</Typography.Text>}
+    <FormField.Group>
+      <FormField id={form + "-name"} label={t("projectName")} error={nameError}
+        labelAction={<span className={styles.nameLength}>{Array.from(title).length} / 63</span>}>
+        <Input ref={nameInput} id={form + "-name"} name="project-name" required autoComplete="off"
+          placeholder={t("projectNameExample")} value={name} disabled={busy || created} invalid={!!nameError}
+          aria-describedby={nameError ? form + "-name-error" : undefined}
+          onChange={e => { edit(); setName(e.currentTarget.value); }} />
+      </FormField>
+      <FormField id={form + "-id"} label={t("projectId")} error={idError} hint={t("newProjectIdHint")} replaceHintOnError>
+        <Input id={form + "-id"} name="project-id" required autoComplete="off" autoCapitalize="none" spellCheck={false}
+          placeholder="order-service" value={id} disabled={busy || created} invalid={!!idError}
+          aria-describedby={form + (idError ? "-id-error" : "-id-hint")}
+          onChange={e => { edit(); setCustomId(e.currentTarget.value); }} />
+      </FormField>
+    </FormField.Group>
     {notice && <Alert status={readOnly ? "info" : "warning"}>
       <span role="alert">{t(readOnly && onPreview ? "previewProjectHint" : notice)}</span>
     </Alert>}
-  </form>;
-  if (first) return <section className={styles.firstProject}>
-    <Typography.Title as="h3" level={3}>{t("activateProduct")}</Typography.Title>
-    <Typography.Text tone="muted">{t("activateHint")}</Typography.Text>
-    {fields}
-    {submitButton}
-  </section>;
-  return <Dialog open title={t("addProject")} closeLabel={t("closeProjectForm")} busy={busy} onClose={onClose}
-    footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>{t(created ? "closeProjectForm" : "cancelProject")}</Button>
-      {submitButton}</>}>
-    {fields}
-  </Dialog>;
+  </Wizard.Page>;
 }

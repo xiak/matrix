@@ -182,6 +182,8 @@ function Chart({ plan, selected, counts, folded, select, toggle, expanded, toggl
           {nodes.map(node => {
             const w = !node.depth ? 178 : node.depth === 1 ? 164 : 152;
             const h = half(node.depth);
+            // Keep the branch control between rows, including in the dense layout.
+            const branchGap = dy - h - half(node.depth + 1);
             const Icon = !node.depth ? Building2 : node.depth > 1 ? Folder : topIcons[node.index % topIcons.length]!;
             const expanded = !folded.has(node.id);
             const caption = t(expanded ? "collapse" : "expand", { name: node.name });
@@ -193,7 +195,7 @@ function Chart({ plan, selected, counts, folded, select, toggle, expanded, toggl
                   <i><Icon aria-hidden="true" /></i><span>{node.name}</span>{counts && <small>{node.count}</small>}
                 </button>
               </foreignObject>
-              {node.branch && <foreignObject x={-11} y={h} width={22} height={22}>
+              {node.branch && <foreignObject x={-branchGap / 2} y={h} width={branchGap} height={branchGap}>
                 <button type="button" className={styles.fold} aria-label={caption} aria-expanded={expanded} title={caption}
                   onClick={() => toggle(node.id)}>{expanded ? <Minus /> : <Plus />}</button>
               </foreignObject>}

@@ -15,7 +15,7 @@
 
 .header {
   /* Align the outer icon boxes with the body while keeping the full button hit area. */
-  --xiak-header-icon-margin: max(calc(var(--xiak-spacing-narrow) - var(--xiak-scroll-inset-inline)), calc((var(--xiak-icon-size) - var(--xiak-control-height-small)) / 2));
+  --xiak-header-icon-margin: max(calc(var(--xiak-spacing-narrow) - var(--xiak-scroll-inset-inline)), calc((var(--xiak-control-icon-size) - var(--xiak-control-height)) / 2));
   position: relative;
   display: flex;
   flex: none;
@@ -32,8 +32,9 @@
 
 .headerContent { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--xiak-spacing-default); }
 /* A local title shares its baseline with the compact commands once authorized. */
-.header:not([data-module-heading]) .headerContent { min-height: var(--xiak-control-height-small); }
-.headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-spacing-tight); }
+.header:not([data-module-heading]) .headerContent { min-height: var(--xiak-control-height); }
+.headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-toolbar-gap); }
+.headerControls, .directoryToolbar { --xiak-control-height-small: var(--xiak-control-height); }
 .headerControls:not(:has(> .refresh, > .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
 .header[data-module-heading] .title {
   position: absolute;
@@ -65,7 +66,7 @@
   max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--xiak-spacing-tight);
+  gap: var(--xiak-toolbar-gap);
 }
 .headerActions [data-button-variant="primary"] {
   --xiak-color-button-primary: var(--xiak-color-accent-haze);
@@ -81,7 +82,7 @@
   margin-inline-end: var(--xiak-header-icon-margin);
 }
 .headerControls :is(.refresh, .utilityCommand):focus-visible { outline-offset: 0; }
-.commandBar { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: var(--xiak-spacing-tight); }
+.commandBar { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: var(--xiak-toolbar-gap); }
 .expandedCommands { display: contents; }
 .directCommand { min-width: 0; }
 /* Commands portaled to the global banner sit outside the page container.
@@ -184,12 +185,11 @@ button.returnLink > svg {
 }
 .directory:has(> .directoryToolbar) { container: xiak-directory / inline-size; }
 .directoryToolbar {
-  --xiak-control-height: max(1.8rem, var(--xiak-control-height-small));
   display: flex;
   min-width: 0;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--xiak-space-8);
+  gap: var(--xiak-toolbar-gap);
   padding-bottom: var(--xiak-space-16);
 }
 /* The field spans the table edge. Only its icon follows the first cell inset. */
@@ -197,7 +197,7 @@ button.returnLink > svg {
   --xiak-control-padding-inline: var(--xiak-table-cell-padding-inline);
   min-width: 0;
   flex: 1 1 11rem;
-  max-width: var(--xiak-directory-search-width, 16rem);
+  max-width: var(--xiak-directory-search-width);
 }
 @container xiak-directory (max-width: 50rem) {
   .directorySearch { --xiak-control-padding-inline: var(--xiak-table-edge); }

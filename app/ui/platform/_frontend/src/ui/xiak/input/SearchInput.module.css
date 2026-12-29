@@ -2,8 +2,8 @@
 
 @layer xiak {
 .root { position: relative; min-width: 0; width: 100%; }
-.root > svg { position: absolute; inset-inline-start: var(--xiak-control-padding-inline); top: 50%; width: var(--xiak-icon-size); height: var(--xiak-icon-size); transform: translateY(-50%); color: var(--xiak-color-text-muted); pointer-events: none; }
-.input { padding-inline-start: calc(var(--xiak-control-padding-inline) * 2 + var(--xiak-icon-size)); }
+.root > svg { position: absolute; inset-inline-start: var(--xiak-control-padding-inline); top: 50%; width: var(--xiak-control-icon-size); height: var(--xiak-control-icon-size); transform: translateY(-50%); color: var(--xiak-color-text-muted); pointer-events: none; }
+.input { padding-inline-start: calc(var(--xiak-control-padding-inline) + var(--xiak-control-icon-size) + var(--xiak-control-gap)); }
 .input:placeholder-shown { text-overflow: ellipsis; }
 .root .input:not(:disabled, :focus, [aria-invalid="true"]) {
   border-color: transparent;

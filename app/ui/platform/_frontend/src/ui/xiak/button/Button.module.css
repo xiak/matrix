@@ -6,7 +6,7 @@
   min-width: 0;
   align-items: center;
   justify-content: center;
-  gap: var(--xiak-spacing-compact);
+  gap: var(--xiak-control-gap);
   border: var(--xiak-border-transparent);
   border-radius: var(--xiak-radius-control);
   font: inherit;
@@ -37,8 +37,8 @@
 }
 
 .button > svg {
-  width: var(--xiak-icon-size);
-  height: var(--xiak-icon-size);
+  width: var(--xiak-control-icon-size);
+  height: var(--xiak-control-icon-size);
   flex: none;
   stroke-width: 1.75;
 }
@@ -51,14 +51,14 @@
 
 .default {
   min-height: var(--xiak-control-height);
-  padding: var(--xiak-spacing-narrow) var(--xiak-spacing-default);
+  padding: var(--xiak-control-padding-block) var(--xiak-button-padding-inline);
   font-size: var(--xiak-font-size-control);
 }
 
 .large {
   min-height: var(--xiak-control-height-large);
-  padding: var(--xiak-spacing-narrow) var(--xiak-spacing-comfortable);
-  font-size: var(--xiak-font-size-small);
+  padding: var(--xiak-control-padding-block-large) var(--xiak-button-padding-inline-large);
+  font-size: var(--xiak-font-size-subtitle);
 }
 
 .primary {
@@ -116,9 +116,8 @@
 .iconOnly.small { width: var(--xiak-control-height-small); }
 .iconOnly.large { width: var(--xiak-control-height-large); }
 
-@media (max-width: 46.875em) {
+@media (width < 48em) {
   .button:not(.iconOnly) {
-    padding-inline: var(--xiak-space-8);
     text-wrap: balance;
     overflow-wrap: anywhere;
   }

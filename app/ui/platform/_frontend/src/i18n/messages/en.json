@@ -990,6 +990,7 @@
     "targetUnavailable": "Check unavailable"
   },
   "ProjectRepositories": {
+    "returnList": "Back to repositories",
     "loadingSources": "Loading authorized connections…",
     "sourcesChanged": "The connection list changed. Reload from the first page.",
     "sourceUnavailable": "Connections are unavailable. Retry or enter a connection ID.",
@@ -1854,6 +1855,7 @@
     "allProjects": "All projects",
     "backToWork": "Back to my work",
     "backToProjects": "Back to projects",
+    "returnTo": "Back to {page}",
     "chooseFor": "Choose a project · {label}",
     "quickLinks": "Shortcuts",
     "viewReviews": "Check release reviews by project",

@@ -3,7 +3,9 @@
 import { Check } from "lucide-react";
 import { useId, useLayoutEffect, useRef, type FocusEvent, type FormEventHandler, type ReactNode, type Ref } from "react";
 import { classNames } from "../utils";
+import { ContentPage } from "../content/ContentPage";
 import { Steps } from "../steps/Steps";
+import { Typography } from "../typography/Typography";
 import styles from "./Wizard.module.css";
 
 // A field can be in the scrollport but underneath the sticky action bar.
@@ -79,4 +81,32 @@ function Review({ children }: { children: ReactNode }) {
   return <dl className={styles.review}>{children}</dl>;
 }
 
-export const Wizard = Object.assign(Workflow, { Footer, Preview, Review });
+/** An editor replaces its parent list. Steps are present only for a multi-step task. */
+function Page({ title, back, context, progress, busy, onSubmit, children, hint, actions }: {
+  title: string; back?: { label: string; onClick(): void }; context?: ReactNode;
+  progress?: { items: readonly { id: string; label: string }[]; current: number; onChange?(index: number): void };
+  busy?: boolean; onSubmit?(): void; children: ReactNode; hint?: ReactNode; actions: ReactNode;
+}) {
+  return <div className={styles.editor} onKeyDown={event => {
+    if (!back || busy || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    back.onClick();
+  }}>
+    {(back || context) && <header className={styles.editorHeader}>
+      {back && <ContentPage.ReturnLink action="back" {...back} disabled={busy} />}
+      <Typography.Title level={3} as="h2">{title}</Typography.Title>
+      {context}
+    </header>}
+    <form noValidate aria-label={title} aria-busy={busy} onSubmit={event => {
+      event.preventDefault();
+      if (!busy) onSubmit?.();
+    }}>
+      {progress && <Steps label={title} {...progress} disabled={busy} />}
+      <fieldset className={styles.body} disabled={busy} onFocus={revealField}>{children}</fieldset>
+      <Footer hint={hint}>{actions}</Footer>
+    </form>
+  </div>;
+}
+
+export const Wizard = Object.assign(Workflow, { Page, Footer, Preview, Review });

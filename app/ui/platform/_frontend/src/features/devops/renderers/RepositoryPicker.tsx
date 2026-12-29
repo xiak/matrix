@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID } from "../repositories/delivery";
 import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
@@ -55,7 +55,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
   const close = () => onClose(submitted);
   const focus = useCallback(() => {
     region.current?.focus({ preventScroll: true });
-    region.current?.scrollIntoView?.({ block: "start" });
+    region.current?.closest("form")?.scrollIntoView?.({ block: "nearest" });
   }, []);
   const confirming = !!choices;
   function changeSources(anchors: string[], byId = false) {
@@ -64,7 +64,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     browse(anchors);
     focus();
   }
-  useEffect(() => { if (query || confirming) focus(); }, [focus, query, confirming, result]);
+  useEffect(() => { focus(); }, [focus, query, confirming, result]);
   useLayoutEffect(() => () => active.current?.abort(), []);
   const changePage = (next?: Selection) => {
     setSelected([]);
@@ -124,7 +124,19 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     <Button disabled={!ready} data-action="discover-repositories"
       onClick={() => ready && changePage({ source, page: 1 })}>{t("discover")}</Button>
   </>;
-  return <Dialog open title={t(choices ? "review" : "add")} onClose={close} busy={busy} closeLabel={t("close")} footer={footer}>
+  return <Wizard.Page title={t("add")} back={{ label: t("returnList"), onClick: close }}
+    busy={busy} actions={footer} progress={{
+      items: [
+        { id: "source", label: t("choose") },
+        { id: "repositories", label: t("discover") },
+        { id: "review", label: t("review") }
+      ],
+      current: choices ? 2 : query ? 1 : 0,
+      onChange: submitted ? undefined : index => {
+        review(undefined);
+        if (index === 0) changePage();
+      }
+    }}>
     <div ref={region} className={styles.picker} tabIndex={-1} data-repository-picker={project.id}>
       <strong>{t("project")} <bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
       {!query ? <>
@@ -200,7 +212,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
           </>}
       </>}
     </div>
-  </Dialog>;
+  </Wizard.Page>;
 }
 
 function Identity({ spec }: { spec: RepositoryBindingSpec }) {

@@ -140,7 +140,7 @@ export default function PlanPolicyDialog({ routes, tenant, project, credential, 
   </>;
   return <Dialog open title={t(confirming ? "confirmTitle" : "title")} busy={busy} footer={footer}
     closeLabel={t(confirming ? "cancel" : "close")} onClose={dismiss} loading={!result ? t("loading") : undefined}
-    headerActions={!confirming && <Button variant="ghost" className={styles.refresh} size="small" iconOnly aria-label={t("refresh")} title={t("refresh")}
+    headerActions={!confirming && <Button variant="ghost" iconOnly aria-label={t("refresh")} title={t("refresh")}
       data-policy-action="REFRESH" disabled={!result} onClick={() => load()}><RefreshCw aria-hidden /></Button>}>
     <div className={styles.content} data-policy-version={policy?.version} data-policy-source={policy?.source}>
       <div className={styles.summary} ref={heading} tabIndex={-1}>
