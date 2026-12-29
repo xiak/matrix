@@ -92,6 +92,42 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 	writeDelivery(w, r, page, e)
 }
 
+func (v *handler) personalWork(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	after := q.Get("after")
+	if err != nil || r.URL.ForceQuery || r.URL.RawQuery != "" && (strings.Contains(r.URL.RawQuery, "&") || devops.ValidateID("after", after) != nil) {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid project cursor", "use the previous page's nextAfter", false)
+		return
+	}
+	a, ok := v.authorizeResource(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, "collection", true)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	page, err := v.config.Mainline.PersonalWork(r.Context(), a, devops.ResourceID(after), func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, id)
+	}, func() (port.Authorization, error) {
+		return v.authorizeRelatedResource(r, a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
+	})
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	if err == nil {
+		if _, err = v.authorizeRelatedResource(r, a, a.Action, a.Resource.Kind, "collection", true); err != nil {
+			writeAuthorizationError(w, requestID(r), err)
+			return
+		}
+	}
+	writeDelivery(w, r, page, err)
+}
+
 func (v *handler) moduleUsage(w http.ResponseWriter, r *http.Request) {
 	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
 		return

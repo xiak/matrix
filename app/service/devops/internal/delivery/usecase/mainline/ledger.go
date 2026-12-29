@@ -64,6 +64,7 @@ type Transaction interface {
 	EnforceRelease(context.Context, devops.ResourceID, uint64, string, []string) error
 	SaveRelease(context.Context, domain.ReleaseFlow, string, string, string, []string) error
 	Resources(context.Context, devops.ResourceID, int) ([]devops.WorkspaceResource, error)
+	WorkCandidates(context.Context, devops.ResourceID, int) ([]WorkCandidate, error)
 	RollbackAuthority(context.Context, devops.ResourceID) (devops.ResourceID, bool, error)
 	RequestRollback(context.Context, domain.RollbackRequest, string) error
 	Advertise(context.Context, domain.CapacityObservation) error

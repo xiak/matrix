@@ -12,6 +12,7 @@ matrix_go_library(
         "ledger.go",
         "machines.go",
         "module_usage.go",
+        "personal_work.go",
         "plan_policy.go",
         "pool_heartbeat.go",
         "pool_observer.go",

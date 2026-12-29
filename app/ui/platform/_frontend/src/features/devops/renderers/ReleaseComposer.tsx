@@ -83,8 +83,8 @@ function useApprovalDeadline(deadline: string | undefined, onExpire: () => void)
   }, [deadline, onExpire]);
 }
 
-export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, onBack, onExpired, reviewLink }:
-  Props & { tenant: string; reviewLink?: ReviewLink }) {
+export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, onBack, onExpired, reviewLink, subjectId }:
+  Props & { tenant: string; reviewLink?: ReviewLink; subjectId?: string }) {
   const t = useTranslations("ReleaseFlow");
   const planText = useTranslations("ReleasePlan");
   const [flow, setFlow] = useState<ReleaseFlow>();
@@ -179,7 +179,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const canPause = flow?.candidates.every((c) => ["NONE", "DEPLOYED", "ROLLED_BACK", "SUPERSEDED"].includes(c.phase));
   const allowed = (action: Decision, status = planStatus) => {
     if (locked || !flow || (salesClosed && !["CANCEL", "RESET", "DEACTIVATE"].includes(action))) return false;
-    if ((action === "APPROVE" || action === "REJECT") && problem === "expired") return false;
+    if ((action === "APPROVE" || action === "REJECT") &&
+        (problem === "expired" || subjectId && [flow.author, flow.activatedBy, flow.startedBy].includes(subjectId))) return false;
     if (flow.plan && action === "RELEASE") return status === "OPEN";
     if (flow.plan && (action === "APPROVE" || action === "REJECT")) return status === "OPEN" || status === "UPCOMING";
     if (action === "ACTIVATE") return flow.state === "DRAFT" && !draft && !issue;

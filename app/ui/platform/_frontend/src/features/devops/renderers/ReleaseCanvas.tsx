@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Ban, CheckCircle2, ChevronRight, CircleDashed, CircleStop, CircleX, GitBranch, GitPullRequest,
   LayoutGrid, ListTree, LoaderCircle, PanelRight, Plus, Rocket, SkipForward, SlidersHorizontal, Trash2, UserCheck, Workflow } from "lucide-react";
@@ -37,6 +37,22 @@ export function template(pipelines: ResourceChoice[], branch: boolean): Graph {
   return graph;
 }
 
+// API-created flows may have no layout. Keep the frozen graph intact, and
+// always respect a saved placement, including individual nodes at the origin.
+export function canvasLayout(graph: Graph): Graph {
+  if (graph.nodes.length < 2 || graph.nodes.some(n => n.x !== 0 || n.y !== 0)) return graph;
+  const columns: Kind[][] = [["VERIFY"], ["CONDITION"], ["STOP", "APPROVAL"], ["RELEASE"]];
+  const groups = columns.map(kinds => kinds.flatMap(kind => graph.nodes.filter(n => n.kind === kind)))
+    .filter(group => group.length);
+  const height = Math.max(...groups.map(group => group.length));
+  const positions = new Map<string, Point>();
+  groups.forEach((group, column) => group.forEach((node, row) => {
+    const y = 49 + (height - group.length) * 62 + row * 124;
+    positions.set(node.id, { x: 24 + column * 228, y });
+  }));
+  return { ...graph, nodes: graph.nodes.map(n => ({ ...n, ...positions.get(n.id) })) };
+}
+
 function freePosition(graph: Graph, kind: Kind): Point {
   const free = (x: number, y: number) =>
     graph.nodes.every((node) => Math.abs(node.x - x) > 184 || Math.abs(node.y - y) > 88);
@@ -56,9 +72,10 @@ type CanvasProps = {
   editable: boolean; onChange: (next: Graph) => void;
 };
 
-export function ReleaseCanvas({ graph, steps, state: batchState, pipelines, editable, onChange }: CanvasProps) {
+export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipelines, editable, onChange }: CanvasProps) {
   const t = useTranslations("ReleaseFlow");
   const kindName = (kind: Kind) => t(kind === "RELEASE" ? "RELEASE_NODE" : kind);
+  const graph = useMemo(() => canvasLayout(saved), [saved]);
   const [selected, select] = useState(() => {
     const relevant = graph.nodes.find((n) =>
       (batchState === "WAITING_APPROVAL" && n.kind === "APPROVAL" &&

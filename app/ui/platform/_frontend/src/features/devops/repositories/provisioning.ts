@@ -1,5 +1,6 @@
 import { HttpProblem, requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, checkSlot, type BuildCommand, type SlotStatus } from "./delivery";
+import { isUTCInstant } from "./releaseImpact";
 
 export type Location = { applicationId: string; deploymentId: string; component: string; generation: number; resourceVersion: number };
 export type RepositoryBindingSpec = {
@@ -15,41 +16,52 @@ export type Slot = {
   };
 };
 export type ResourceChoice = { id: string; name: string; projectId?: string };
-export type WorkReview = { title: string; version: number; digest: string; expiresAt: string };
+export type WorkReview = { title?: string; version: number; digest: string; expiresAt: string };
 export type WorkChange = {
-  title: string; pipelineId: string; changeNumber: number; runId: string; checkState: "FAILED" | "SUCCEEDED";
-  updatedAt?: string;
+  pipelineId: string; changeNumber: number; runId: string; checkState: "FAILED" | "SUCCEEDED"; updatedAt: string;
 };
-const releaseStates = ["WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED"] as const;
-type WorkRelease = { title: string; version: number; state: typeof releaseStates[number] };
-type PersonalWork = {
-  subjectId: string; projectId: string; sample?: true; review?: WorkReview; changes: WorkChange[];
-  release?: WorkRelease;
+const releaseStates = ["WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED", "REJECTED", "CANCELLED", "EXPIRED"] as const;
+type WorkRelease = { title?: string; version: number; state: typeof releaseStates[number] };
+type PersonalWork = { projectId: string; review?: WorkReview; replays: WorkChange[]; release?: WorkRelease };
+type WorkPage = {
+  scope: { tenantId: string }; subjectId: string; observedAt: string; items: PersonalWork[]; nextAfter?: string;
 };
 
-// An ordinary project list grants no access to reviews or attributed changes.
-// Use a personal summary only for the exact identity and already verified project.
-export function personalWork(item: ResourceChoice, principal?: string): PersonalWork | undefined {
-  if (!principal || !("myWork" in item)) return;
-  const work = item.myWork as PersonalWork;
-  if (!work || work.subjectId !== principal || work.projectId !== item.id ||
-      work.sample !== undefined && work.sample !== true || !Array.isArray(work.changes) || work.changes.length > 20) return;
-  const title = (v: string) => typeof v === "string" && v.trim() && v.length <= 240;
-  const date = (v: string) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) && Number.isFinite(Date.parse(v));
-  const { review, release } = work;
-  if (review !== undefined && (!review || !title(review.title) || !valid(review.version) ||
-      typeof review.digest !== "string" || !digest.test(review.digest) || !date(review.expiresAt))) return;
-  if (release !== undefined && (!release || review || !title(release.title) || !valid(release.version) ||
-      !releaseStates.includes(release.state))) return;
+// Project names come from the authorized directory, personal items only from the
+// current session's index. Never expose a partial index if a later page fails.
+export async function personalWork(routes: DeliveryRoutes, tenant: string, credential: string, principal: string,
+  projects: ResourceChoice[], signal: AbortSignal) {
+  const directory = new Map(projects.map(p => [p.id, p]));
+  const entries: { project: ResourceChoice; summary: PersonalWork }[] = [];
   const runs = new Set<string>();
-  for (const row of work.changes) {
-    if (!row || !title(row.title) || !id(row.pipelineId) || !valid(row.changeNumber) ||
-        typeof row.runId !== "string" || !/^pipeline-run-[a-f0-9]{48}$/.test(row.runId) || runs.has(row.runId) ||
-        row.updatedAt !== undefined && !date(row.updatedAt) ||
-        row.checkState !== "FAILED" && row.checkState !== "SUCCEEDED") return;
-    runs.add(row.runId);
+  const title = (v?: string) => v === undefined || typeof v === "string" && v.trim() && v.length <= 240;
+  let after = "";
+  for (;;) {
+    const { status, body } = await requestJSONResponse<WorkPage>(routes.devops + "my-work" +
+      (after ? "?after=" + encodeURIComponent(after) : ""), { headers: { Authorization: "Bearer " + credential }, signal });
+    if (status !== 200 || !body || body.scope?.tenantId !== tenant || body.subjectId !== principal ||
+        !isUTCInstant(body.observedAt) || !Array.isArray(body.items) || body.items.length > 8) conflict();
+    for (const summary of body.items) {
+      const project = directory.get(summary?.projectId);
+      if (!project || project.id <= after || !Array.isArray(summary.replays) || summary.replays.length > 20) conflict();
+      const { review, release } = summary;
+      if (review !== undefined && (!review || !title(review.title) || !valid(review.version) ||
+          typeof review.digest !== "string" || !digest.test(review.digest) || !isUTCInstant(review.expiresAt))) conflict();
+      if (release !== undefined && (!release || review || !title(release.title) || !valid(release.version) ||
+          !releaseStates.includes(release.state))) conflict();
+      if (!release && !review && !summary.replays.length) conflict();
+      for (const row of summary.replays) {
+        if (!row || !id(row.pipelineId) || !valid(row.changeNumber) || !isUTCInstant(row.updatedAt) ||
+            typeof row.runId !== "string" || !/^pipeline-run-[a-f0-9]{48}$/.test(row.runId) || runs.has(row.runId) ||
+            row.checkState !== "FAILED" && row.checkState !== "SUCCEEDED") conflict();
+        runs.add(row.runId);
+      }
+      entries.push({ project, summary });
+      after = project.id;
+    }
+    if (body.nextAfter === undefined) return entries;
+    if (body.items.length !== 8 || body.nextAfter !== after || entries.length >= directory.size) conflict();
   }
-  return work;
 }
 export type Directory = { projects: ResourceChoice[]; connections: ResourceChoice[]; pipelines: ResourceChoice[] };
 type Page = { scope: { tenantId: string }; items: ResourceChoice[]; nextAfter?: string };

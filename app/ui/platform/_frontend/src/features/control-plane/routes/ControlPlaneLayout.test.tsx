@@ -1886,13 +1886,15 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const review = { title: "Orders 1.2", version: 2, digest: "sha256:" + "a".repeat(64), expiresAt: "2099-01-01T00:00:00Z" };
-    const change = { title: "New delivery fee", pipelineId: "freight", changeNumber: 9, runId: "pipeline-run-" + "b".repeat(48), checkState: "FAILED" };
+    const change = { updatedAt: "2026-01-01T00:00:00Z", pipelineId: "freight", changeNumber: 9, runId: "pipeline-run-" + "b".repeat(48), checkState: "FAILED" };
     const read = vi.fn(async (path: string) => {
-      if (path.endsWith("/projects")) return Response.json({ scope: { tenantId: "company" }, items: [
-        { id: "orders", name: "Orders", myWork: { projectId: "orders", subjectId: route.user, review, changes: [] } },
-        { id: "sales", name: "Sales", myWork: { projectId: "sales", subjectId: route.user, changes: [change] } },
-        { id: "tax", name: "Tax", myWork: { projectId: "tax", subjectId: "someone-else", review: { ...review, title: "Private" }, changes: [] } }
+      const scope = { tenantId: "company" };
+      if (path.endsWith("/projects")) return Response.json({ scope, items: [
+        { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" },
+        { id: "tax", name: "Tax", myWork: { projectId: "tax", subjectId: route.user, review: { ...review, title: "Private" }, changes: [] } }
       ] });
+      if (path.endsWith("/my-work")) return Response.json({ scope, subjectId: route.user, observedAt: change.updatedAt,
+        items: [{ projectId: "orders", review, replays: [] }, { projectId: "sales", replays: [change] }] });
       if (path.endsWith("/projects/orders/release-review")) return Response.json({ projectId: "orders", version: 3, mode: "PREVIEW", status: "NONE" });
       if (path.endsWith("/pipelines")) return Response.json({ scope: { tenantId: "company" }, items: [] });
       throw new Error(path);
@@ -1901,31 +1903,68 @@ describe("live console authority and navigation", () => {
     window.history.replaceState(null, "", "/console/?service=devops");
     render(app());
     await screen.findByText("Orders 1.2");
-    expect(screen.getAllByText("New delivery fee")).toHaveLength(1);
+    expect(screen.getAllByText("MR #9")).toHaveLength(1);
     expect(screen.queryByText("Private")).toBeNull();
     expect(document.querySelector("select[name=project],select[name=pipeline]")).toBeNull();
-    expect(read.mock.calls.every(([path]) => path.endsWith("/projects"))).toBe(true);
+    expect(read.mock.calls.map(([path]) => path.split("/").pop())).toEqual(["projects", "my-work"]);
     fireEvent.click(document.querySelector("[data-work-review=orders]")!);
     await waitFor(() => expect(document.querySelector("[data-review-status=NONE]")).toBeTruthy());
     expect(read.mock.calls.filter(([path]) => path.endsWith("/release-review"))).toHaveLength(1);
     expect(document.querySelector("[data-action=APPROVE]")).toBeNull();
   });
 
+  it("discards the whole inbox when a later page loses its identity or permission, and never reuses an old review", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    const projects = [..."abcdefghi"].map(id => ({ id, name: id }));
+    const rows = projects.map(({ id }) => ({ projectId: id, replays: [],
+      release: { version: 2, title: "Deploy " + id, state: "BLOCKED" } }));
+    const scope = { tenantId: "company" };
+    let result = "cross-user";
+    const read = vi.fn(async (path: string) => {
+      if (path.endsWith("/projects")) return Response.json({ scope, items: projects });
+      const page = { scope, subjectId: route.user, observedAt: "2026-01-01T00:00:00Z" };
+      if (path.endsWith("/my-work")) return Response.json({ ...page, items: rows.slice(0, 8), nextAfter: "h" });
+      if (!path.endsWith("/my-work?after=h")) throw new Error(path);
+      if (result === "denied") return new Response(null, { status: 403 });
+      return Response.json({ ...page, subjectId: result === "cross-user" ? "other" : route.user, items: rows.slice(8) });
+    });
+    vi.stubGlobal("fetch", read);
+    window.history.replaceState(null, "", "/console/?service=devops");
+    render(app());
+    await waitFor(() => expect(document.querySelector("[data-inbox=changed]")).toBeTruthy());
+    expect(screen.queryByText("Deploy a")).toBeNull();
+    result = "ready";
+    fireEvent.click(document.querySelector("[data-action=refresh-my-work]")!);
+    await screen.findByText("Deploy a");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.getByText("Deploy i")).toBeTruthy();
+    result = "denied";
+    fireEvent.click(document.querySelector("[data-action=refresh-my-work]")!);
+    expect(screen.queryByText("Deploy i")).toBeNull();
+    await waitFor(() => expect(document.querySelector("[data-inbox=denied]")).toBeTruthy());
+    expect(document.querySelector("[data-work-kind]")).toBeNull();
+    expect(document.querySelector("[data-work-project=a]")).toBeTruthy();
+  });
+
   it("prioritizes deadlines and blockers, searches across pages and keeps the position on return", async () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const changes = Array.from({ length: 14 }, (_, i) => ({
-      title: "Patch " + i, pipelineId: "freight", changeNumber: 100 + i,
+      updatedAt: "2026-01-01T00:00:00Z", pipelineId: "freight", changeNumber: 100 + i,
       runId: "pipeline-run-" + i.toString(16).padStart(48, "0"), checkState: i < 10 ? "FAILED" : "SUCCEEDED"
     }));
     const items = ["a", "b", "c", "d"].map((id, index) => ({
-      id, name: "Project " + id, myWork: { subjectId: route.user, projectId: id, changes: index === 0 ? changes : [],
-        ...(index < 2 ? { review: { version: 3, title: "Review " + id, digest: "sha256:" + id.repeat(64),
-          expiresAt: index ? "2098-01-01T00:00:00Z" : "2099-01-01T00:00:00Z" } }
-          : { release: { version: 4, title: "Ship " + id, state: index === 2 ? "SUCCEEDED" : "BLOCKED" } }) }
+      projectId: id, replays: index === 0 ? changes : [],
+      ...(index < 2 ? { review: { version: 3, title: "Review " + id, digest: "sha256:" + id.repeat(64),
+        expiresAt: index ? "2098-01-01T00:00:00Z" : "2099-01-01T00:00:00Z" } }
+        : { release: { version: 4, title: "Ship " + id, state: index === 2 ? "SUCCEEDED" : "BLOCKED" } })
     }));
     const read = vi.fn(async (path: string) => {
-      if (path.endsWith("/projects")) return Response.json({ scope: { tenantId: "company" }, items });
+      if (path.endsWith("/projects")) return Response.json({ scope: { tenantId: "company" },
+        items: items.map(({ projectId: id }) => ({ id, name: "Project " + id })) });
+      if (path.endsWith("/my-work")) return Response.json({ scope: { tenantId: "company" }, subjectId: route.user,
+        observedAt: "2026-01-01T00:00:00Z", items });
       if (path.endsWith("/pipelines")) return Response.json({ scope: { tenantId: "company" }, items: [] });
       if (path.includes("/changes?")) return Response.json({ scope: { tenantId: "company" }, projectId: "a", items: [] });
       throw new Error(path);
@@ -1947,17 +1986,17 @@ describe("live console authority and navigation", () => {
     fireEvent.click(document.querySelector("[data-action=filter-work]")!);
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#113" } });
     expect(rows()).toHaveLength(1);
-    expect(rows()[0]?.textContent).toContain("Patch 13");
+    expect(rows()[0]?.textContent).toContain("MR #113");
     fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-    expect(rows()[0]?.textContent).toContain("Patch 6");
-    expect(read.mock.calls.every(([path]) => path.endsWith("/projects"))).toBe(true);
+    expect(rows()[0]?.textContent).toContain("MR #106");
+    expect(read.mock.calls.map(([path]) => path.split("/").pop())).toEqual(["projects", "my-work"]);
     fireEvent.click(rows()[0]!);
     await waitFor(() => expect(read.mock.calls.some(([path]) => path.includes("q=" + changes[6]!.runId))).toBe(true));
     await screen.findByText("全部变更");
     expect(document.querySelector("select[name=project],input[name=flow-search],[data-run-id]")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回我的工作" }));
-    await screen.findByText("Patch 6");
+    await screen.findByText("MR #106");
     expect(rows()[0]).toBe(document.activeElement);
     expect(screen.queryByText("Review b")).toBeNull();
   });
@@ -2035,8 +2074,6 @@ describe("live console authority and navigation", () => {
         { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" }
       ] });
       if (path.endsWith("/source-connections") || path.endsWith("/pipelines")) return Response.json({ scope, items: [] });
-      if (path.endsWith("/projects/sales/go-module-usage"))
-        return Response.json({ scope, projectId: "sales", observedAt: "2026-12-29T10:00:00Z", items: [] });
       if (path.endsWith("/projects/sales/requirements") || path.endsWith("/projects/sales/repository-bindings"))
         return Response.json({ scope, projectId: "sales", items: [] });
       if (path.endsWith("/projects/sales/release-review"))
@@ -2075,15 +2112,6 @@ describe("live console authority and navigation", () => {
     fireEvent.click(sidebar.getByRole("button", { name: "代码仓库" }));
     await waitFor(() => expect(read.mock.calls.some(([path]) => path.endsWith("/projects/sales/repository-bindings"))).toBe(true));
     expect(sidebar.getByRole("button", { name: "代码仓库" }).getAttribute("aria-current")).toBe("page");
-    const usage = sidebar.getByRole("button", { name: "Go 组件使用" });
-    expect(read.mock.calls.some(([path]) => path.endsWith("/go-module-usage"))).toBe(false);
-    fireEvent.click(usage);
-    await waitFor(() => expect(document.querySelector("[data-module-usage=sales]")).toBeTruthy());
-    expect(usage.getAttribute("aria-current")).toBe("page");
-    expect(read.mock.calls.filter(([path]) => path.endsWith("/projects/sales/go-module-usage"))).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "返回项目工作台" }));
-    await waitFor(() => expect(document.activeElement).toBe(usage));
-    expect(document.querySelector<HTMLSelectElement>("select[name=project]")?.value).toBe("sales");
     fireEvent.click(sidebar.getByRole("button", { name: "我的工作" }));
     expect(document.querySelector("select[name=project]")).toBeNull();
     expect(document.querySelector("[data-recent=project-repositories]")).toBeTruthy();

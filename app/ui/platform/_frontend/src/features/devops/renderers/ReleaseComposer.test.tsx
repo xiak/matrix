@@ -6,7 +6,7 @@ import { preparePlan, planStatusAt, validPlan } from "../domain/releasePlan";
 import { installedRoutes } from "../repositories/delivery";
 import { releaseFlow, releasePermissions, releaseReview } from "../repositories/releaseFlow";
 import DevOpsWorkspace from "./DevOpsWorkspace";
-import { template } from "./ReleaseCanvas";
+import { canvasLayout, template } from "./ReleaseCanvas";
 import ReleaseComposer, { ProjectReview } from "./ReleaseComposer";
 
 const expire = vi.fn();
@@ -37,7 +37,7 @@ const preview = {
 };
 const previewState = (state: string) => waitFor(() =>
   expect(document.querySelector("[data-release-permissions]")?.getAttribute("data-release-permissions")).toBe(state));
-const view = (closed = false) => <LocaleProvider><ReleaseComposer tenant="store" project={project} pipelines={pipelines}
+const view = (closed = false, subjectId?: string) => <LocaleProvider><ReleaseComposer tenant="store" subjectId={subjectId} project={project} pipelines={pipelines}
   routes={installedRoutes} credential="subject" onBack={() => {}} salesClosed={closed} onExpired={expire} /></LocaleProvider>;
 const action = (key: string) => document.querySelector<HTMLButtonElement>(`[data-action="${key}"]`)!;
 const choose = (name: string, value: string) => fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
@@ -58,6 +58,19 @@ function service(...replies: (object | number)[]) {
   vi.stubGlobal("fetch", f);
   return f;
 }
+
+it.each(["builder", "operator", "requester", "another"])("keeps both review decisions independent of the author, activator and starter for %s", async actor => {
+  const f = service(batch);
+  render(view(false, actor));
+  await stage("WAITING_APPROVAL");
+  for (const key of ["APPROVE", "REJECT"]) {
+    expect(action(key).disabled).toBe(actor !== "another");
+    if (actor !== "another") fireEvent.click(action(key));
+  }
+  expect(document.querySelector("input[name=release-reason]")).toBeNull();
+  expect(action("CANCEL").disabled).toBe(false);
+  expect(f).toHaveBeenCalledTimes(1);
+});
 
 it("does not substitute a replacement approval for the batch linked from my work", async () => {
   const read = service(task);
@@ -660,6 +673,25 @@ function addVerification() {
   if (button.closest("[hidden]")) fireEvent.click(screen.getByRole("button", { name: /添加节点|Add node/ }));
   fireEvent.click(button);
 }
+
+it.each([true, false])("separates unpositioned API nodes without rewriting the batch or saved layouts (branch %s)", branch => {
+  const flow = template(pipelines, branch);
+  const input = { ...flow, nodes: flow.nodes.map(n => ({ ...n, x: 0, y: 0 })) };
+  const view = canvasLayout(input);
+  expect(input.nodes.every(n => n.x === 0 && n.y === 0)).toBe(true);
+  expect(view.nodes.map(n => n.id)).toEqual(input.nodes.map(n => n.id));
+  expect(view.edges).toEqual(input.edges);
+  for (const node of view.nodes) {
+    for (const peer of view.nodes) {
+      if (node !== peer) expect(Math.abs(node.x - peer.x) > 184 || Math.abs(node.y - peer.y) > 88).toBe(true);
+    }
+    for (const edge of view.edges.filter(e => e.from === node.id)) {
+      expect(view.nodes.find(n => n.id === edge.to)!.x).toBeGreaterThan(node.x);
+    }
+  }
+  const placed = { ...flow, nodes: flow.nodes.map((n, i) => i === 0 ? { ...n, x: 0, y: 0 } : n) };
+  expect(canvasLayout(placed)).toEqual(placed);
+});
 
 it("lets compact cards reconnect a check without bypassing review or changing saved positions", async () => {
   const f = service(draft, { ...draft, version: 2 });

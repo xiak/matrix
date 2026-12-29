@@ -447,7 +447,11 @@ func (v *handler) authorizeMember(r *http.Request, a port.Authorization, id devo
 }
 
 func (v *handler) authorizeRelated(r *http.Request, a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
-	check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: action,
+	return v.authorizeRelatedResource(r, a, action, kind, id, false)
+}
+
+func (v *handler) authorizeRelatedResource(r *http.Request, a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID, list bool) (port.Authorization, error) {
+	check := port.AuthorizationRequest{Credential: r.Header.Get("Authorization"), Action: action, List: list,
 		Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: a.RequestID, CorrelationID: a.CorrelationID, TraceParent: a.TraceParent}
 	instance, err := v.authorizer.Authorize(r.Context(), check)
 	if err != nil {
