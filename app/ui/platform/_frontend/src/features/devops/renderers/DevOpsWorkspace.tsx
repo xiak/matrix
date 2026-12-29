@@ -417,6 +417,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (repositoryProject === project && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         <ProjectRepositories key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+          sourceDirectory={{ connections: connectionsReady ? verified?.connections : undefined,
+            loading: status["source-connections"] === "loading",
+            failed: !connectionsReady && !["idle", "loading"].includes(status["source-connections"]),
+            load: () => retry("source-connections") }}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "repositories"; showRepositories(undefined); }} />
       </Suspense>;

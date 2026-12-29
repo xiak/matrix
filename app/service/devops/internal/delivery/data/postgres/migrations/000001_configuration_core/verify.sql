@@ -70,7 +70,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'), ('check_history'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('repository_lookups'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks'),
             ('source_fetcher_heartbeat'), ('source_observer_heartbeat'),
@@ -105,7 +105,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'), ('check_history'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('repository_lookups'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks')
      ) AS required(table_name)
@@ -585,6 +585,10 @@ BEGIN
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, requested_lease_seconds integer'),
             ('append_build_logs',
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, submitted_batch jsonb'),
+            ('request_repositories','request_ticket text, requested_source text, expected_version bigint, query_spec jsonb'),
+            ('claim_repository_lookup',''),
+            ('reply_repository_lookup','requested_tenant text, request_ticket text, observation jsonb'),
+            ('take_repository_lookup','request_ticket text, abandon boolean'),
             ('project_check_history', ''),
             ('read_check_history', 'requested_runs text[]'),
             ('read_check_windows',
@@ -638,6 +642,21 @@ BEGIN
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'delivery protected functions are missing or unsafe: %', missing;
     END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname='delivery'
+         AND tablename='repository_lookups' AND policyname='owner_source_observer'
+         AND roles=ARRAY['matrix_devops_owner']::name[] AND qual='true' AND with_check='true'
+    ) OR EXISTS (
+        SELECT 1 FROM unnest(ARRAY['matrix_devops_api','matrix_devops_worker',
+            'matrix_devops_source_fetcher','matrix_devops_source_observer','matrix_devops_check_reporter']) AS runtime(role_name)
+         WHERE has_any_column_privilege(role_name,'delivery.repository_lookups','SELECT,INSERT,UPDATE,REFERENCES')
+            OR has_table_privilege(role_name,'delivery.repository_lookups','DELETE,TRUNCATE,TRIGGER')
+            OR has_function_privilege(role_name,'delivery.request_repositories(text,text,bigint,jsonb)','EXECUTE') <> (role_name='matrix_devops_api')
+            OR has_function_privilege(role_name,'delivery.take_repository_lookup(text,boolean)','EXECUTE') <> (role_name='matrix_devops_api')
+            OR has_function_privilege(role_name,'delivery.claim_repository_lookup()','EXECUTE') <> (role_name='matrix_devops_source_observer')
+            OR has_function_privilege(role_name,'delivery.reply_repository_lookup(text,text,jsonb)','EXECUTE') <> (role_name='matrix_devops_source_observer')
+    ) THEN RAISE EXCEPTION 'repository discovery boundary is invalid'; END IF;
 
     IF to_regclass('delivery.terminal_check_events_idx') IS NULL OR NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname='delivery'
@@ -1175,7 +1194,7 @@ BEGIN
         'repository_binding_revisions', 'pipelines', 'pipeline_revisions',
         'source_events', 'pipeline_runs', 'pipeline_run_tasks',
         'source_archives', 'build_receipts', 'check_receipts',
-        'pipeline_run_logs', 'check_history', 'mutations',
+        'pipeline_run_logs', 'check_history', 'repository_lookups', 'mutations',
         'audit_operations', 'audit_outbox', 'source_observation_tasks',
         'source_fetcher_heartbeat', 'source_observer_heartbeat',
         'build_worker_heartbeat', 'check_reporter_heartbeat'
@@ -1202,7 +1221,7 @@ BEGIN
         IF table_name NOT IN (
             'pipeline_run_tasks', 'audit_outbox', 'audit_operations',
             'source_archives', 'build_receipts', 'check_receipts',
-            'pipeline_run_logs', 'check_history',
+            'pipeline_run_logs', 'check_history', 'repository_lookups',
             'source_observation_tasks',
             'source_fetcher_heartbeat', 'source_observer_heartbeat',
             'build_worker_heartbeat', 'check_reporter_heartbeat'
@@ -1247,6 +1266,8 @@ BEGIN
                 to_regprocedure(
                     'delivery.complete_source_observation(text,text,text,bigint,text,bigint,jsonb,jsonb)'
                 ),
+                to_regprocedure('delivery.claim_repository_lookup()'),
+                to_regprocedure('delivery.reply_repository_lookup(text,text,jsonb)'),
                 to_regprocedure('delivery.source_observer_readiness()')
            )
     ) THEN

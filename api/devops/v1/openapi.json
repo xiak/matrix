@@ -1549,6 +1549,12 @@
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "sourceConnectionVersion": {
+            "description": "Confirm this connection version and a fresh remote repository read before creating the binding. Omit only for a pending declarative configuration.",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
           "spec": {
             "$ref": "#/components/schemas/RepositoryBindingSpec"
           }
@@ -7484,6 +7490,54 @@
           "health",
           "observedAt",
           "reason"
+        ],
+        "type": "object"
+      },
+      "RepositoryCandidates": {
+        "additionalProperties": false,
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryBindingSpec"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "page": {
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "sourceConnectionVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hasMore",
+          "items",
+          "observedAt",
+          "page",
+          "projectId",
+          "scope",
+          "sourceConnectionId",
+          "sourceConnectionVersion"
         ],
         "type": "object"
       },
@@ -15608,6 +15662,85 @@
         "summary": "Submit, review or withdraw one project integration request without modifying a repository"
       }
     },
+    "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories": {
+      "get": {
+        "operationId": "discoverRepositories",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": true,
+            "schema": {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryCandidates"
+                }
+              }
+            },
+            "description": "Repositories visible through this connection's read identity. Some entries can be filtered out. Check hasMore even on empty pages."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Discover readable sources within one authorized project and connection"
+      }
+    },
     "/v1/projects/{projectId}/task-catalog": {
       "get": {
         "operationId": "listProjectTasks",
@@ -15803,6 +15936,9 @@
             "$ref": "#/components/responses/ProblemResponse"
           },
           "422": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
             "$ref": "#/components/responses/ProblemResponse"
           },
           "500": {

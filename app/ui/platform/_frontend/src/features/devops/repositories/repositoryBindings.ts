@@ -17,6 +17,10 @@ export type RepositoryBinding = {
   contentDigest: string;
   status: { health: Health; reason: (typeof reasons)[Health][number]; observedAt: string };
 };
+export type RepositoryCandidates = {
+  scope: Scope; projectId: string; sourceConnectionId: string; sourceConnectionVersion: number;
+  observedAt: string; page: number; hasMore: boolean; items: RepositoryBindingSpec[];
+};
 type Page = { scope: Scope; projectId: string; items: RepositoryBinding[]; nextAfter?: string };
 
 const name = new RegExp("^" + namePattern + "$");
@@ -30,21 +34,40 @@ function stamp(value: string) {
   return value.slice(0, 19) + value.slice(20, -1).padEnd(6, "0");
 }
 
+function validSpec(spec: RepositoryBindingSpec) {
+  const branch = spec?.trustedDefaultBranch;
+  const path = spec?.repositoryPath;
+  return id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && typeof path === "string" &&
+    !path.includes("..") && path.split("/").length === 2 && path.split("/").every(part => segment.test(part)) &&
+    typeof branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
+    !branch.includes("..") && !branch.endsWith(".") &&
+    branch.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+function sameSpec(a: RepositoryBindingSpec, b: RepositoryBindingSpec) {
+  return a.sourceConnectionId === b.sourceConnectionId && a.externalRepositoryId === b.externalRepositoryId &&
+    a.repositoryPath === b.repositoryPath && a.trustedDefaultBranch === b.trustedDefaultBranch;
+}
+
+function matches(page: RepositoryCandidates, tenant: string, project: string, source: string, number: number) {
+  return page?.scope?.tenantId === tenant && page.projectId === project && page.sourceConnectionId === source &&
+    page.page === number && Number.isSafeInteger(page.sourceConnectionVersion) && page.sourceConnectionVersion > 0 &&
+    typeof page.hasMore === "boolean" && !(page.hasMore && number >= 10000) && !!stamp(page.observedAt) &&
+    Array.isArray(page.items) && page.items.length <= 8 && page.items.every((item, index) =>
+      validSpec(item) && item.sourceConnectionId === source &&
+      page.items.findIndex(other => other.externalRepositoryId === item.externalRepositoryId ||
+        other.repositoryPath === item.repositoryPath) === index);
+}
+
 function validBinding(item: RepositoryBinding, tenant: string, project: string) {
   const meta = item?.metadata;
   const spec = item?.spec;
-  const branch = spec?.trustedDefaultBranch;
-  const path = spec?.repositoryPath;
   const status = item?.status;
   return item?.apiVersion === "devops.matrix.xiak.com/v1" && item.kind === "RepositoryBinding" &&
     item.projectId === project && meta?.scope?.tenantId === tenant && id(meta.id) &&
     typeof meta.name === "string" && name.test(meta.name) && Number.isSafeInteger(meta.resourceVersion) && meta.resourceVersion > 0 &&
     typeof item.contentDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(item.contentDigest) &&
-    id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && typeof path === "string" &&
-    !path.includes("..") && path.split("/").length === 2 && path.split("/").every(part => segment.test(part)) &&
-    typeof branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
-    !branch.includes("..") && !branch.endsWith(".") &&
-    branch.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock")) &&
+    validSpec(spec) &&
     typeof status?.health === "string" && Object.hasOwn(reasons, status.health) &&
     reasons[status.health].some(reason => reason === status.reason) &&
     stamp(meta.createdAt) <= stamp(status.observedAt) && stamp(status.observedAt) <= stamp(meta.updatedAt);
@@ -54,8 +77,7 @@ function sameBinding(a: RepositoryBinding, b: RepositoryBinding) {
   return a.metadata.id === b.metadata.id && a.metadata.resourceVersion === b.metadata.resourceVersion &&
     a.metadata.name === b.metadata.name && a.metadata.createdAt === b.metadata.createdAt &&
     a.metadata.updatedAt === b.metadata.updatedAt && a.contentDigest === b.contentDigest &&
-    a.spec.sourceConnectionId === b.spec.sourceConnectionId && a.spec.externalRepositoryId === b.spec.externalRepositoryId &&
-    a.spec.repositoryPath === b.spec.repositoryPath && a.spec.trustedDefaultBranch === b.spec.trustedDefaultBranch &&
+    sameSpec(a.spec, b.spec) &&
     a.status.health === b.status.health && a.status.reason === b.status.reason && a.status.observedAt === b.status.observedAt;
 }
 
@@ -76,6 +98,27 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
       }
       if (body.nextAfter !== undefined && (!body.items.length || body.nextAfter !== previous)) reject();
       return body;
+    },
+    async discover(source: string, number: number, signal: AbortSignal) {
+      if (!credential || !tenant || !id(project) || !id(source) || !Number.isSafeInteger(number) || number < 1 || number > 10000) reject();
+      const path = routes.devops + "projects/" + encodeURIComponent(project) + "/source-connections/" +
+        encodeURIComponent(source) + "/repositories?page=" + number;
+      const { body, status } = await requestJSONResponse<RepositoryCandidates>(path, { method: "GET", headers, signal });
+      if (status !== 200 || !matches(body, tenant, project, source, number)) reject();
+      return body;
+    },
+    async add(page: RepositoryCandidates, spec: RepositoryBindingSpec, binding: string, key: string, signal: AbortSignal) {
+      if (!credential || !tenant || !id(project) || !key || !name.test(binding) || !validSpec(spec) ||
+          !matches(page, tenant, project, spec.sourceConnectionId, page.page) ||
+          !page.items.some(item => sameSpec(item, spec))) reject();
+      const { sourceConnectionId, externalRepositoryId, repositoryPath, trustedDefaultBranch } = spec;
+      const { body, status } = await requestJSONResponse<RepositoryBinding>(routes.devops + "repository-bindings", {
+        method: "POST", signal, headers: { ...headers, "Idempotency-Key": key, "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId: project, id: binding, name: binding, sourceConnectionVersion: page.sourceConnectionVersion,
+          spec: { sourceConnectionId, externalRepositoryId, repositoryPath, trustedDefaultBranch } })
+      });
+      if (status !== 201 || !validBinding(body, tenant, project) || body.metadata.id !== binding ||
+          body.metadata.name !== binding || !sameSpec(body.spec, spec)) reject();
     },
     async recheck(item: RepositoryBinding, key: string, signal: AbortSignal) {
       if (!tenant || !credential || !id(project) || !key || !validBinding(item, tenant, project)) reject();

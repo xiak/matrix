@@ -112,6 +112,17 @@ func (transaction *configurationTransaction) LoadProject(
 	return value, true, nil
 }
 
+// Only user configuration mutations advance this revision. An observer's
+// periodic health receipt increments resource_version without changing access.
+func (transaction *configurationTransaction) SourceConfigurationVersion(ctx context.Context, id devopsv1.ResourceID) (uint64, error) {
+	var version uint64
+	err := transaction.tx.QueryRow(ctx, `SELECT (result_document#>>'{sourceConnection,metadata,resourceVersion}')::bigint
+    FROM delivery.mutations WHERE tenant_id=$1 AND command_target_id=$2
+      AND mutation_kind IN ('CREATE_SOURCE_CONNECTION','UPDATE_SOURCE_CONNECTION')
+    ORDER BY (result_document#>>'{sourceConnection,metadata,resourceVersion}')::bigint DESC LIMIT 1`, transaction.tenantID, id).Scan(&version)
+	return version, err
+}
+
 func (transaction *configurationTransaction) LoadSourceConnection(
 	ctx context.Context,
 	id devopsv1.ResourceID,

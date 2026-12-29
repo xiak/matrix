@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "pipelineconfiguration",
     srcs = [
+        "discovery.go",
         "service.go",
         "types.go",
     ],
@@ -26,6 +27,7 @@ go_test(
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
     ],
 )

@@ -227,6 +227,9 @@ func ValidateRepositoryBinding(value RepositoryBinding) error {
 
 func ValidateCreateRepositoryBindingRequest(value CreateRepositoryBindingRequest) error {
 	var problems []error
+	if version := value.SourceConnectionVersion; version != nil && (*version == 0 || *version > MaximumContractInteger) {
+		problems = append(problems, errors.New("invalid source connection version"))
+	}
 	problems = append(problems,
 		ValidateID("id", string(value.ID)),
 		ValidateID("projectId", string(value.ProjectID)),

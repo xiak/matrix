@@ -25,6 +25,7 @@ matrix_go_library(
         "release_duty.go",
         "release_flow.go",
         "repository.go",
+        "repository_discovery.go",
         "requirement.go",
         "route_build.go",
         "route_effect.go",

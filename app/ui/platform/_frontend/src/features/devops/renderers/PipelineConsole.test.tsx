@@ -1420,7 +1420,7 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
   vi.stubGlobal("fetch", f);
   const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
   for (const patch of [
-    { template: unbound.template }, { template: { ...routeGrant.template, version: 12 } }, { permission: unbound.permission },
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 13 } }, { permission: unbound.permission },
     { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
     { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
     { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
@@ -1606,7 +1606,7 @@ it("fails closed on mixed purposes, invalid signed states, timestamps, assignmen
     routeGrant, { ...waitingRoute, state: "INACTIVE" }, { ...routeHeartbeat, state: "WAITING_POOL" },
     { ...routeHeartbeat, state: "BLOCKED" }, { ...routeHeartbeat, state: undefined }, { ...waitingRoute, state: "ONLINE" },
     { ...routeHeartbeat, permission: routeGrant.permission }, { ...routeHeartbeat, template: routeGrant.template },
-    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 11 } }, { ...waitingRoute, observedAt },
+    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 12 } }, { ...waitingRoute, observedAt },
     { ...signedRoute, observedAt: undefined }, { ...signedRoute, state: "STALE", observedAt: "2026-02-30T12:34:56Z" },
     { ...signedRoute, observedAt: "2026-12-19T22:01:02-03:00" }, { ...signedRoute, state: "STALE", observedAt: null },
     { ...signedRoute, assignmentVersion: 2 }, { ...signedRoute, target: undefined }, { ...signedRoute, registryPin: digest }
@@ -2243,9 +2243,9 @@ it("requires an assigned target and strictly separates paired route fields and a
 });
 
 it.each([
-  ["observer", routeGrant, 11], ["heartbeat", routeHeartbeat, 10], ["build-claim", buildClaim, 9], ["build-receipt", buildReceipt, 9],
-  ["publication-read", publicationRead, 8], ["publication-write", publicationWrite, 8], ["hosting-observer", routeHosting, 7],
-  ["hosting-release", routeRelease, 6], ["hosting-rollback", routeRollback, 6]
+  ["observer", routeGrant, 12], ["heartbeat", routeHeartbeat, 11], ["build-claim", buildClaim, 10], ["build-receipt", buildReceipt, 10],
+  ["publication-read", publicationRead, 9], ["publication-write", publicationWrite, 9], ["hosting-observer", routeHosting, 8],
+  ["hosting-release", routeRelease, 7], ["hosting-rollback", routeRollback, 7]
 ] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -2518,7 +2518,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 14 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 15 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -2570,7 +2570,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 14 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 15 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -2615,7 +2615,7 @@ const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
 
 it.each([
-  ["observer", unbound, 15], ["heartbeat", inactive, 14], ["claim", claimPlan, 13], ["receipt", receiptPlan, 13]
+  ["observer", unbound, 16], ["heartbeat", inactive, 15], ["claim", claimPlan, 14], ["receipt", receiptPlan, 14]
 ] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -2768,7 +2768,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 15 } },
+    { ...inactive, template: { ...inactive.template, version: 16 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -2940,7 +2940,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 16 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 17 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
@@ -4313,6 +4313,133 @@ it("refuses mismatched recheck receipts, clears on 403 and expires a 401 without
   expect(document.querySelector("[data-project-repositories]")).toBeNull();
   expect(projectAction("project-repositories")).toBeNull();
   expect(f).toHaveBeenCalledTimes(7);
+});
+
+const discoveryPage = {
+  scope: { tenantId: "tenant" }, projectId: "sales", sourceConnectionId: "gitea-east", sourceConnectionVersion: 7,
+  page: 1, hasMore: false, observedAt: "2027-01-26T02:03:03.120001Z",
+  items: [repoItem().spec, { ...repoItem().spec, repositoryPath: "shop/shipping", externalRepositoryId: "43" }]
+};
+const selectedRepositories = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[name="select-repository"]'));
+const addedRepository = (index: number) => {
+  const spec = discoveryPage.items[index]!;
+  const item = repoItem("gitea-east-" + spec.externalRepositoryId);
+  return { ...item, metadata: { ...item.metadata, name: item.metadata.id }, spec };
+};
+async function discoverById() {
+  await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
+  fireEvent.click(projectAction("add-repository"));
+  fireEvent.change(document.querySelector('input[name="source-connection-id"]')!, { target: { value: "gitea-east" } });
+  fireEvent.click(projectAction("discover-repositories"));
+}
+
+it("discovers repositories by exact source and retries only the unconfirmed binding with the original intent", async () => {
+  const first = addedRepository(0), second = addedRepository(1);
+  const f = await visitRepositories([repoPage([]), Response.json(discoveryPage), Response.json(first, { status: 201 }),
+    Response.json({}, { status: 503 }), Response.json(second, { status: 201 }), repoPage([first, second])]);
+  await discoverById();
+  await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/sales/source-connections/gitea-east/repositories?page=1");
+  for (const field of selectedRepositories()) fireEvent.click(field);
+  fireEvent.click(projectAction("review-repositories"));
+  const ids = document.querySelectorAll<HTMLInputElement>('input[name="binding-id"]');
+  fireEvent.change(ids[1]!, { target: { value: ids[0]!.value } });
+  expect(projectAction("confirm-repositories").disabled).toBe(true);
+  fireEvent.change(ids[1]!, { target: { value: second.metadata.id } });
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.click(projectAction("confirm-repositories"));
+  await waitFor(() => expect(document.querySelector('[data-binding-result="uncertain"]')).toBeTruthy());
+  expect(document.querySelectorAll('[data-binding-result="added"]')).toHaveLength(1);
+  fireEvent.click(projectAction("confirm-repositories"));
+  await waitFor(() => expect(document.querySelectorAll('[data-binding-result="added"]')).toHaveLength(2));
+  expect(f).toHaveBeenCalledTimes(7);
+  for (const [i, item] of [first, second, second].entries()) {
+    const [url, options] = f.mock.calls[i + 4]!;
+    expect(url).toBe(installedRoutes.devops + "repository-bindings");
+    expect(options.method).toBe("POST");
+    expect(JSON.parse(options.body)).toEqual({ id: item.metadata.id, name: item.metadata.id, projectId: "sales",
+      spec: item.spec, sourceConnectionVersion: 7 });
+  }
+  const keys = f.mock.calls.slice(4).map(call => call[1].headers["Idempotency-Key"]);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[0]).not.toBe(keys[1]);
+  expect(keys[1]).toBe(keys[2]);
+  fireEvent.click(projectAction("finish-repositories"));
+  await waitFor(() => expect(bindingRow(second.metadata.id)).toBeTruthy());
+  expect(f).toHaveBeenCalledTimes(8);
+  expect(f.mock.calls[7]![0]).toBe(repositoryPath);
+});
+
+it("opens the optional source directory on request and keeps precise discovery available after a directory denial", async () => {
+  const f = await visitRepositories([repoPage([]), Response.json({}, { status: 403 }),
+    page([{ id: "gitea-east", name: "east" }]), Response.json(discoveryPage)]);
+  await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
+  fireEvent.click(projectAction("add-repository"));
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(projectAction("load-sources"));
+  await waitFor(() => expect(projectAction("load-sources").disabled).toBe(false));
+  expect(document.querySelector('input[name="source-connection-id"]')).toBeTruthy();
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "source-connections");
+  fireEvent.click(projectAction("load-sources"));
+  await waitFor(() => expect(document.querySelector('select[name="repository-source"]')).toBeTruthy());
+  fireEvent.change(document.querySelector('select[name="repository-source"]')!, { target: { value: "gitea-east" } });
+  expect(f).toHaveBeenCalledTimes(5);
+  fireEvent.click(projectAction("discover-repositories"));
+  await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
+  expect(f).toHaveBeenCalledTimes(6);
+});
+
+it("clears the repository selection on pagination and drops the page on a withdrawn grant", async () => {
+  const f = await visitRepositories([repoPage([repoItem()]), Response.json({ ...discoveryPage, hasMore: true }),
+    Response.json({ ...discoveryPage, page: 2, items: [] }), Response.json({}, { status: 403 })]);
+  await discoverById();
+  await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
+  fireEvent.click(selectedRepositories()[0]!);
+  fireEvent.click(projectAction("next-repositories"));
+  expect(selectedRepositories()).toHaveLength(0);
+  await waitFor(() => expect(projectAction("previous-repositories")).toBeTruthy());
+  expect(projectAction("review-repositories").disabled).toBe(true);
+  fireEvent.click(projectAction("previous-repositories"));
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(bindingRow()).toBeNull();
+  expect(document.querySelector("[data-repository-picker]")).toBeNull();
+  expect(f.mock.calls.every(call => call[1].method !== "POST")).toBe(true);
+});
+
+it("keeps a conflict for manual review without silently replacing any binding", async () => {
+  const f = await visitRepositories([repoPage([]), Response.json(discoveryPage), Response.json({}, { status: 409 })]);
+  await discoverById();
+  await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
+  fireEvent.click(selectedRepositories()[0]!);
+  fireEvent.click(projectAction("review-repositories"));
+  fireEvent.click(projectAction("confirm-repositories"));
+  await waitFor(() => expect(document.querySelector('[data-binding-result="conflict"]')).toBeTruthy());
+  expect(projectAction("confirm-repositories")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("rejects untrusted repository pages and mismatched creation receipts", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
+  const { signal } = new AbortController();
+  const spec = discoveryPage.items[0]!;
+  for (const patch of [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { page: 2 }, { sourceConnectionId: "other" },
+    { sourceConnectionVersion: 0 }, { sourceConnectionVersion: 1.5 }, { hasMore: 1 }, { observedAt: "yesterday" },
+    { items: null }, { items: [spec, spec] }, { items: [spec, { ...spec, externalRepositoryId: "11" }] },
+    { items: [spec, { ...spec, repositoryPath: "shop/other" }] }, { items: [{ ...spec, sourceConnectionId: "other" }] },
+    { items: [{ ...spec, trustedDefaultBranch: "../" }] }
+  ]) {
+    f.mockResolvedValueOnce(Response.json({ ...discoveryPage, ...patch }));
+    await expect(client.discover("gitea-east", 1, signal)).rejects.toThrow();
+  }
+  const item = addedRepository(0);
+  for (const changed of [{ ...item, projectId: "other" }, { ...item, spec: { ...spec, externalRepositoryId: "different" } },
+    { ...item, metadata: { ...item.metadata, id: "different" } }]) {
+    f.mockResolvedValueOnce(Response.json(changed, { status: 201 }));
+    await expect(client.add(discoveryPage, spec, item.metadata.id, "key", signal)).rejects.toThrow();
+  }
 });
 
 it("rejects cross-project, malformed and out-of-order repository evidence without consulting pipeline or source catalogs", async () => {

@@ -13,6 +13,7 @@ import (
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
@@ -343,7 +344,8 @@ func TestPipelineConfigurationRejectsMismatchedAuthorityAndRetriesSerialization(
 	}
 }
 
-func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *testing.T) {
+func repositoryProject(t *testing.T) (*Usecase, *memoryRepository) {
+	t.Helper()
 	repo := newMemoryRepository()
 	u, err := NewUsecase(repo, Config{MaxTransactionAttempts: 2})
 	if err != nil {
@@ -368,6 +370,132 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
+
+	return u, repo
+}
+
+type testDiscovery func(devopsv1.SourceConnection, domain.RepositoryLookup) domain.RepositoryObservation
+
+func (f testDiscovery) LookupRepositories(_ context.Context, c devopsv1.SourceConnection, q domain.RepositoryLookup) (domain.RepositoryObservation, time.Time, error) {
+	return f(c, q), c.Metadata.UpdatedAt, nil
+}
+
+func TestRepositoryDiscoveryReauthorizesAndConfirmsTheExactSelectionOnce(t *testing.T) {
+	u, repo := repositoryProject(t)
+	ctx := t.Context()
+	request := repositoryRequest("freight", "checkout", "git", "matrix/freight", "main")
+	observed := uint64(1)
+	request.SourceConnectionVersion = &observed
+	allowed := true
+	auth := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if action == iamv1.ActionDevOpsSourceConnectionDiscover && !allowed {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		return authorization(action, kind, id), nil
+	}
+	query := DiscoverRepositoriesQuery{ProjectRead: authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "checkout"), ProjectID: "checkout", SourceID: "git", Page: 1, Authorize: auth}
+	command := CreateRepositoryBindingCommand{
+		Authorization: authorization(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, request.ID),
+		Request:       request, IdempotencyKey: "selection-freight", Authorize: auth,
+	}
+	calls := 0
+	revoke := true
+	outcome := domain.SourceReadable
+	u.config.Discoveries = testDiscovery(func(c devopsv1.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
+		if !repo.mu.TryLock() {
+			t.Fatal("remote call inside configuration transaction")
+		}
+		repo.mu.Unlock()
+		calls++
+		if c.Metadata.ID != "git" || q.Confirm != nil && *q.Confirm != request.Spec || q.Confirm == nil && q.Page != 1 {
+			t.Fatal("wrong selection")
+		}
+		if revoke {
+			allowed = false
+		}
+		if outcome != domain.SourceReadable {
+			return domain.RepositoryObservation{Status: outcome}
+		}
+		return domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{request.Spec}}
+	})
+	if page, err := u.DiscoverRepositories(ctx, query); !errors.Is(err, port.ErrPermissionDenied) || len(page.Items) > 0 || calls != 1 {
+		t.Fatalf("late revocation failed: %v", err)
+	}
+	if _, err := u.CreateRepositoryBinding(ctx, command); !errors.Is(err, port.ErrPermissionDenied) || calls != 1 {
+		t.Fatalf("discovery permission bypass: %v", err)
+	}
+	allowed = true
+	revoke = false
+	bad := query
+	bad.Authorize = func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		g := authorization(action, kind, id)
+		g.Subject.ID = "another"
+		return g, nil
+	}
+	if _, err := u.DiscoverRepositories(ctx, bad); !errors.Is(err, port.ErrAuthorizationUnavailable) || calls != 1 {
+		t.Fatalf("mixed identity: %v", err)
+	}
+	page, err := u.DiscoverRepositories(ctx, query)
+	if err != nil || page.ProjectID != "checkout" || page.SourceConnectionVersion != 1 || len(page.Items) != 1 || page.Items[0] != request.Spec || calls != 2 {
+		t.Fatalf("invalid page: %v", err)
+	}
+	observed = 2
+	if _, err := u.CreateRepositoryBinding(ctx, command); !errors.Is(err, ErrRepositoryChanged) || calls != 2 {
+		t.Fatalf("stale connection: %v", err)
+	}
+	observed = 1
+	outcome = domain.SourceChanged
+	if _, err := u.CreateRepositoryBinding(ctx, command); !errors.Is(err, ErrRepositoryChanged) || calls != 3 {
+		t.Fatalf("stale repository: %v", err)
+	}
+	outcome = domain.SourceReadable
+	revoke = true
+	if _, err := u.CreateRepositoryBinding(ctx, command); !errors.Is(err, port.ErrPermissionDenied) || len(repo.state.bindings) != 0 {
+		t.Fatalf("grants withdrawn during confirmation: %v", err)
+	}
+	allowed = true
+	revoke = false
+	// A periodic health observation between the selection and its submission.
+	tick := repo.state.connections["git"]
+	tick.Metadata.ResourceVersion++
+	repo.state.connections["git"] = tick
+	result, err := u.CreateRepositoryBinding(ctx, command)
+	if err != nil || result.Replayed || result.Value.Spec != request.Spec || calls != 5 {
+		t.Fatalf("not confirmed: %v", err)
+	}
+	changed := tick.Spec
+	changed.FetchCredentialRef = "fetch-next"
+	for _, spec := range []devopsv1.SourceConnectionSpec{changed, tick.Spec} {
+		current := repo.state.connections["git"]
+		_, err := u.UpdateSourceConnection(ctx, UpdateSourceConnectionCommand{
+			Authorization:      authorization(iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, "git"),
+			SourceConnectionID: "git", ExpectedResourceVersion: current.Metadata.ResourceVersion,
+			Request: devopsv1.UpdateSourceConnectionRequest{Spec: spec}, IdempotencyKey: "rotate-discovery-" + string(spec.FetchCredentialRef)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	another := command
+	another.Request.ID = "second"
+	another.Authorization = authorization(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, "second")
+	if _, err := u.CreateRepositoryBinding(ctx, another); !errors.Is(err, ErrRepositoryChanged) || calls != 5 {
+		t.Fatalf("accepted rotated source: %v", err)
+	}
+	u.config.Discoveries = nil
+	replay, err := u.CreateRepositoryBinding(ctx, command)
+	if err != nil || !replay.Replayed || replay.Value.ContentDigest != result.Value.ContentDigest || len(repo.state.bindings) != 1 {
+		t.Fatalf("lost response did not replay: %v", err)
+	}
+	allowed = false
+	if _, err := u.CreateRepositoryBinding(ctx, command); !errors.Is(err, port.ErrPermissionDenied) {
+		t.Fatalf("replayed to revoked caller: %v", err)
+	}
+}
+
+func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *testing.T) {
+	u, repo := repositoryProject(t)
+	ctx := t.Context()
+	const project = "checkout"
 	visible := map[devopsv1.ResourceID]bool{}
 	for n := 0; n < 103; n++ {
 		id := devopsv1.ResourceID(fmt.Sprintf("link-%03d", n))
@@ -545,6 +673,15 @@ func (tx *memoryTransaction) ProjectCapacityReached(_ context.Context, limit uin
 func (tx *memoryTransaction) LoadProject(_ context.Context, id devopsv1.ResourceID) (devopsv1.DevOpsProject, bool, error) {
 	v, ok := tx.repository.state.projects[id]
 	return v, ok, nil
+}
+func (tx *memoryTransaction) SourceConfigurationVersion(_ context.Context, id devopsv1.ResourceID) (uint64, error) {
+	var latest uint64
+	for _, m := range tx.repository.state.mutations {
+		if c := m.Result.SourceConnection; c != nil && c.Metadata.ID == id && (m.Record.Kind == MutationCreateSourceConnection || m.Record.Kind == MutationUpdateSourceConnection) {
+			latest = max(latest, c.Metadata.ResourceVersion)
+		}
+	}
+	return latest, nil
 }
 func (tx *memoryTransaction) LoadSourceConnection(_ context.Context, id devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error) {
 	v, ok := tx.repository.state.connections[id]
