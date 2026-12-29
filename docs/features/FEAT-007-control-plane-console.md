@@ -300,6 +300,10 @@ with a return action, user expansion or scroll restoration has its own layout.
    the list and its toolbar while editing. Share the return link, heading,
    form layout and actions. Supply progress only for multi-step forms.
    The feature owns the active step, validation and return destination.
+   Start with the business fields. Generate technical identifiers for
+   users and offer overrides in `Wizard.Options` only for fixed external
+   references. Use `FormField.Group` to pair related, short fields. Below
+   32rem of available group width, the pair stacks in reading order.
 3. Business components own terms, permissions, requests, navigation, command
    recovery and cancellation in their feature. Keep API calls and domain
    decisions out of shared controls. Use the same table actions and choices

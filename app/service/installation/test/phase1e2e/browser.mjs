@@ -207,12 +207,16 @@ async function enterDelivery(phase) {
 // exact three runs during review, again after independent quote probes.
 async function checkoutRequirement(action, candidates, phase) {
   phase("requirement-" + action);
-  const id = "checkout-pricing";
-  const path = "/api/platform/devops/v1/projects/phase1-project/requirements/" + id;
+  const collection = "/api/platform/devops/v1/projects/phase1-project/requirements";
+  const title = "Checkout quote adjustments";
+  let id;
   const press = (name) => page.locator('button[data-action="' + name + '"]').click();
   const expectRecord = async (method, send, state, version) => {
     const [response] = await Promise.all([
-      page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === method),
+      page.waitForResponse((r) => {
+        const path = new URL(r.url()).pathname;
+        return r.request().method() === method && (id ? path === collection + "/" + id : path.startsWith(collection + "/"));
+      }),
       send()
     ]);
     if (!state) {
@@ -223,6 +227,12 @@ async function checkoutRequirement(action, candidates, phase) {
     assert.equal(response.status(), 200);
     const result = await response.json();
     assert.equal(result.projectId, "phase1-project");
+    if (action === "SAVE") {
+      id = result.id;
+      assert.match(id, /^[a-z0-9][a-z0-9-]{0,47}$/);
+    }
+    assert.equal(new URL(response.url()).pathname, collection + "/" + id);
+    assert.equal(result.title, title);
     assert.equal(result.id, id);
     assert.equal(result.version, version);
     assert.equal(result.state, state);
@@ -250,8 +260,9 @@ async function checkoutRequirement(action, candidates, phase) {
   await press("requirements");
   if (action === "SAVE") {
     await press("new-requirement");
+    assert.equal(await page.locator('[name="requirement-id"]').count(), 0);
     const fields = {
-      "requirement-id": id, title: "Checkout quote adjustments", release: "checkout-1",
+      title, release: "checkout-1",
       plannedAt: new Date(Date.now() + 3600000).toISOString().slice(0, 16),
       design: "Change the freight, packing and tax quotes as one release.",
       criteria: "For 12345, verify freight 0, packing 150 and tax 1018 on the deployed revisions."
@@ -268,13 +279,15 @@ async function checkoutRequirement(action, candidates, phase) {
   }
   await page.locator('[name="requirement-release"]').fill("checkout-1");
   const [calendar] = await Promise.all([
-    page.waitForResponse((r) => new URL(r.url()).pathname === path.slice(0, path.lastIndexOf("/")) &&
+    page.waitForResponse((r) => new URL(r.url()).pathname === collection &&
       new URL(r.url()).searchParams.get("release") === "checkout-1"),
     press("filter-release")
   ]);
   assert.equal(calendar.status(), 200);
   const { items } = await calendar.json();
-  assert.deepEqual(items.map((item) => item.id), [id]);
+  assert.deepEqual(items.map((item) => item.title), [title]);
+  id = items[0].id;
+  assert.match(id, /^[a-z0-9][a-z0-9-]{0,47}$/);
   await press("version-calendar");
   await page.locator('[data-calendar-month="' + items[0].plannedAt.slice(0, 7) + '"]').waitFor();
   await page.locator('[data-calendar-month] [data-requirement-id="' + id + '"]').waitFor();
@@ -630,7 +643,9 @@ async function jointRelease(action, phase) {
   }
   const checkPlan = async (batch) => {
     assert.equal(batch.plan.release, "checkout-1");
-    assert.deepEqual(batch.plan.requirements, [{id:"checkout-pricing", version:2}]);
+    assert.equal(batch.plan.requirements.length, 1);
+    assert.match(batch.plan.requirements[0].id, /^[a-z0-9][a-z0-9-]{0,47}$/);
+    assert.equal(batch.plan.requirements[0].version, 2);
     assert.equal(batch.expiresAt, batch.plan.closesAt);
     const status = batch.state === "SUCCEEDED" ? "COMPLETED" : "OPEN";
     assert.equal(batch.planStatus, status);
@@ -1521,6 +1536,7 @@ try {
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("enable-product");
           await page.locator('input[name="project-name"]').fill("交付验收");
+          await page.locator('[data-action="advanced-options"]').click();
           await page.locator('input[name="project-id"]').fill("phase1-project");
           await page.getByRole("button", {name:/开通并创建项目|Enable and create project/}).click();
           await waitForDeliveryProject(page);

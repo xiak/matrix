@@ -6,7 +6,7 @@ import { GitPullRequest, Plus, X } from "lucide-react";
 import {
   Alert, Button, Checkbox, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TextArea, Wizard
 } from "@ui/xiak";
-import { limits, planTime, risks, validRequirementId, validText } from "../domain/requirement";
+import { limits, planTime, risks, validText } from "../domain/requirement";
 import { validSearch, type ChangeReference, type deliveryClient } from "../repositories/delivery";
 import type { Requirement, RequirementContent } from "../repositories/requirements";
 import { useProjectRead } from "./useProjectRead";
@@ -82,10 +82,9 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
 
 export function RequirementEditor({ source, item, busy, stale, onSave, onCancel }: {
   source: Source; item?: Requirement; busy: boolean; stale: boolean;
-  onSave(id: string, content: RequirementContent): void; onCancel(): void;
+  onSave(content: RequirementContent): void; onCancel(): void;
 }) {
   const t = useTranslations("Requirements");
-  const [id, setId] = useState(item?.id ?? "");
   const [fields, setFields] = useState({
     title: item?.title ?? "", release: item?.release ?? "", design: item?.design ?? "", criteria: item?.criteria ?? ""
   });
@@ -96,7 +95,7 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
   const [changes, setChanges] = useState(item?.changes ?? []);
   const [picker, showPicker] = useState(false);
   const [checked, check] = useState(false);
-  const valid = validRequirementId(id) && !!plannedAt &&
+  const valid = !!plannedAt &&
     (Object.keys(fields) as (keyof typeof fields)[]).every((key) => validText(key, fields[key]));
   function field(key: keyof typeof fields) {
     const Control = key === "design" || key === "criteria" ? TextArea : Input;
@@ -113,28 +112,27 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
       <Button type="submit" data-action="SAVE" disabled={busy || stale}>{busy && <Spinner />}{t("SAVE")}</Button>
     </>} onSubmit={() => {
       check(true);
-      if (valid && plannedAt && !busy && !stale && !picker) onSave(id, { ...fields, plannedAt, risk, changes });
+      if (valid && plannedAt && !busy && !stale && !picker) onSave({ ...fields, plannedAt, risk, changes });
     }}>
       <fieldset className={styles.formGrid} disabled={busy || stale}>
-        <FormField label={t("id")} id="requirement-id" hint={t("idHint")} replaceHintOnError
-          error={checked && !validRequirementId(id) ? t("idError") : undefined}>
-          <Input id="requirement-id" name="requirement-id" value={id} required readOnly={!!item}
-            invalid={checked && !validRequirementId(id)} onChange={(e) => setId(e.currentTarget.value)} />
-        </FormField>
         {field("title")}
-        {field("release")}
-        <FormField id="plannedAt" label={t("plannedAt")} error={checked && !plannedAt ? t("timeError") : undefined}>
-          <Input id="plannedAt" type="datetime-local" step="1" name="plannedAt" value={plan} required
-            invalid={checked && !plannedAt} onChange={(e) => setPlan(e.currentTarget.value)} />
-        </FormField>
-        <FormField label={t("risk")} id="risk">
-          <NativeSelect id="risk" name="risk" value={risk} required onChange={(e) => setRisk(e.currentTarget.value as typeof risk)}>
-            {risks.map((level) => <option key={level} value={level}>{t(level)}</option>)}
-          </NativeSelect>
-        </FormField>
-        <div className={styles.wide}>{field("design")}</div>
-        <div className={styles.wide}>{field("criteria")}</div>
-        <section className={styles.wide}>
+        <FormField.Group>
+          {field("release")}
+          <FormField id="plannedAt" label={t("plannedAt")} error={checked && !plannedAt ? t("timeError") : undefined}>
+            <Input id="plannedAt" type="datetime-local" step="1" name="plannedAt" value={plan} required
+              invalid={checked && !plannedAt} onChange={(e) => setPlan(e.currentTarget.value)} />
+          </FormField>
+        </FormField.Group>
+        <div className={styles.risk}>
+          <FormField label={t("risk")} id="risk">
+            <NativeSelect id="risk" name="risk" value={risk} required onChange={(e) => setRisk(e.currentTarget.value as typeof risk)}>
+              {risks.map((level) => <option key={level} value={level}>{t(level)}</option>)}
+            </NativeSelect>
+          </FormField>
+        </div>
+        {field("design")}
+        {field("criteria")}
+        <section>
           <div className={styles.row}><strong>{t("changes")} · {changes.length}/8</strong>
             <Button size="small" variant="secondary" data-action="choose-changes" aria-haspopup="dialog"
               onClick={() => showPicker(true)}><Plus aria-hidden />{t("choose")}</Button>
