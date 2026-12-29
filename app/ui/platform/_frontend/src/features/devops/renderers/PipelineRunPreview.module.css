@@ -146,7 +146,7 @@
 .junction[data-passed=false] path { stroke-dasharray: 4 3; }
 .hop .step, .root .job {
   border: 1px solid color-mix(in srgb, var(--mute) 24%, var(--paper));
-  border-radius: 28px;
+  border-radius: 8px;
   color: var(--ink);
   background: var(--paper);
   font-size: 13px;
@@ -203,7 +203,7 @@
 .detail[data-expanded=true] .diagram > div, .detail[data-expanded=true] .graph { height: 100%; }
 .graph {
   --g-editor-background: transparent;
-  --g-workflow-line-color-default: var(--wire);
+  --g-workflow-line-color-default: color-mix(in srgb, var(--mute) 54%, var(--paper));
   --g-workflow-line-color-selected: var(--busy);
   --g-workflow-line-color-hovered: var(--busy);
   position: relative;
@@ -223,7 +223,7 @@
 .diagram[data-dense=true] .columnLabel { font-size: 13px; }
 .graph .pin { position: absolute; pointer-events: none; opacity: 0; }
 .graph [data-flow-grab] * { cursor: inherit; }
-.inactive svg g > path:first-child { stroke-dasharray: 4 3; }
+.inactive svg g > path:first-child { stroke-dasharray: 3 3; }
 .columnLabel { font-size: 14px; color: var(--mute); justify-content: center; width: 184px; height: 24px; }
 .columnLabel strong { font-weight: 500; }
 .jobFrame { width: 184px; height: 38px; display: flex; }
@@ -380,7 +380,7 @@
   .problem { font-size: 12px; padding-inline: 10px; gap: 5px; }
   .problem > button { white-space: nowrap; flex: none; }
   .cards { grid-template-columns: 1fr; padding: 12px; }
-  .cards .taskList .job { border-radius: 8px; min-height: 44px; }
+  .cards .taskList .job { min-height: 44px; }
   .cards[data-tasks=steps] .taskList:not(:first-child)::before { top: -16px; left: 50%; height: 16px; border-top: none; border-left: 1px solid var(--wire); }
 }
 @container run (width < 305px) {
