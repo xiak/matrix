@@ -176,12 +176,12 @@
 .hop .step[aria-pressed=true] { outline: 1px solid var(--busy); outline-offset: -1px; }
 .bar { min-height: 48px; padding: 6px 12px; justify-content: space-between; }
 .caption { color: var(--mute); font-size: 13px; font-variant-numeric: tabular-nums; }
-/* Balance the visible title edge against the space inside the chevron. */
+/* Count the chevron's built-in whitespace towards the 8px gaps on both sides. */
 .caption .fold { padding-inline: 4px 7px; color: var(--ink); font-size: 14px; gap: 8px; }
 .caption .fold strong { font-weight: var(--xiak-font-weight-semibold); }
 .caption .fold[disabled] { padding-inline: 4px; opacity: 1; background: transparent; color: var(--ink); }
 .caption .fold[disabled] svg:first-child { display: none; }
-.caption .fold > svg:first-child { color: var(--mute); }
+.caption .fold > svg:first-child { color: var(--mute); margin-inline-end: -4px; }
 .counts { gap: 14px; margin-inline-start: 6px; border-inline-start: 1px solid var(--stroke); padding-inline-start: 14px; }
 .counts [data-count=passed] { color: var(--pass); }
 .tools { gap: 3px; }
@@ -376,7 +376,6 @@
   .actions select, .actions button { min-height: 40px; }
   .runSelect { flex: 1; min-width: 0; }
   .caption { width: 100%; justify-content: space-between; }
-  .caption .fold { padding-inline: 0 3px; }
   .counts { flex: 1 0 100%; margin-inline-start: 2px; gap: 8px; font-size: 12px; min-height: 30px; }
   .bar { position: relative; row-gap: 0; padding-block: 6px; }
   .tools { margin-left: auto; }
