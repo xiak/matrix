@@ -355,9 +355,12 @@ function LogFeed({ output, previews, status, single = false }: Pick<ReturnType<t
   useLayoutEffect(() => {
     const region = pane.current;
     if (!region || !pinned) return;
-    region.scrollTop = region.scrollHeight;
     lastScroll.current = region.scrollTop;
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      region.scrollTop = region.scrollHeight;
+      return;
+    }
+    // Observe before scrolling so a burst in mid-flight also moves the target.
     const observer = new ResizeObserver(() => {
       if (region.scrollHeight - region.clientHeight - region.scrollTop < 1) return;
       region.scrollTo({ top: region.scrollHeight, behavior: scrollBehavior() });
@@ -386,10 +389,8 @@ function LogFeed({ output, previews, status, single = false }: Pick<ReturnType<t
       </div>
     </div>
     {!pinned && <Button size="small" variant="secondary" className={styles.latest} onClick={() => {
-      const region = pane.current;
-      if (!region) return;
-      region.focus({ preventScroll: true });
-      region.scrollTo({ top: region.scrollHeight, behavior: scrollBehavior() });
+      pane.current?.focus({ preventScroll: true });
+      pin(true);
     }}><ArrowDown aria-hidden />{t("latest")}</Button>}
   </div>;
 }

@@ -352,6 +352,40 @@ it("keeps overlapping lines in place and shows repeated new lines once per occur
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+it("follows a growing feed during the return to latest and stops when the reader scrolls up", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(output(chunks(0, 1), insight(1), endLog(1))));
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  const feed = (await screen.findByText("核验 1")).closest<HTMLElement>('[role="region"]')!;
+  let height = 600;
+  Object.defineProperties(feed, { scrollHeight: { get: () => height }, clientHeight: { value: 300 } });
+  feed.scrollTo = vi.fn();
+  feed.scrollTop = 300;
+  fireEvent.scroll(feed);
+  feed.scrollTop = 0;
+  fireEvent.scroll(feed);
+
+  // Grow the output before the first smooth scroll has reached its target.
+  const observations = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private notify: () => void) {}
+    observe(el: Element) { if (el === feed || feed.contains(el)) observations.add(this.notify); }
+    disconnect() { observations.delete(this.notify); }
+  });
+  fireEvent.click(screen.getByRole("button", { name: "回到最新输出" }));
+  observations.forEach(notify => notify());
+  feed.scrollTop = 80;
+  fireEvent.scroll(feed);
+  height = 900;
+  observations.forEach(notify => notify());
+  expect(feed.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 900 }));
+  feed.scrollTop = 40;
+  fireEvent.scroll(feed);
+  height = 1100;
+  observations.forEach(notify => notify());
+  expect(feed.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 900 }));
+});
+
 it("presents a bounded live tail and expands every received line of a disjoint burst without a new read", async () => {
   let send!: (value: string) => void;
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(stream(new ReadableStream({
