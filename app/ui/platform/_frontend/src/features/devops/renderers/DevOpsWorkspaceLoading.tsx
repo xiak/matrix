@@ -1,6 +1,6 @@
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { Card, LoadingFeedback, Skeleton, Typography } from "@ui/xiak";
+import { Card, LoadingFeedback, PageHeader, Skeleton, Typography } from "@ui/xiak";
 import type { DevOpsView } from "./devOpsMenu";
 import styles from "./MyWork.module.css";
 
@@ -25,11 +25,9 @@ export function DevOpsWorkspaceLoading({ view }: { view: DevOpsView }) {
           </section>
         </div>
       </> : <>
-        {view === "pipelines" && <Skeleton shape="control" className={styles.projectPending} />}
-        <div>
-          <Typography.Title as="h2" level={3}>{t(view === "environments" ? "views.environments" : "title")}</Typography.Title>
-          {view === "environments" && <Typography.Text tone="muted">{t("environmentHint")}</Typography.Text>}
-        </div>
+        <PageHeader title={t(`views.${view}`)}
+          context={view === "pipelines" && <Skeleton shape="control" className={styles.projectPending} />} />
+        {view === "environments" && <Typography.Text tone="muted">{t("environmentHint")}</Typography.Text>}
         <Card.Loading />
       </>}
     </div>

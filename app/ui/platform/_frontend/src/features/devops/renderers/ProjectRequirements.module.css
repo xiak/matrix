@@ -15,8 +15,6 @@
   gap: var(--xiak-toolbar-gap);
 }
 .month { justify-content: space-between; }
-.directoryHeader .row { gap: var(--xiak-toolbar-gap); }
-.directoryHeader .row + .row { margin-inline-start: auto; }
 .tools form {
   display: flex;
   flex: 1 1 13rem;
@@ -350,11 +348,11 @@
   .table td:nth-child(4) { overflow-wrap: normal; }
   .workspace .table :is(th, td) { padding-inline: .5rem; }
   .header, .header .row { gap: .375rem; }
-  .header:not(.directoryHeader) .row + .row { width: 100%; justify-content: flex-end; }
-  .header:not(.directoryHeader) button, .reference button { padding-inline: .375rem; }
-  .header .toolLabel { display: none; }
-  .header button:has(.toolLabel) { min-width: 2.25rem; }
-  .record .header [data-action=next-version] { margin-inline-end: auto; }
+  .header .row + .row { width: 100%; justify-content: flex-end; }
+  .header button, .reference button { padding-inline: .375rem; }
+  .toolLabel { display: none; }
+  .record button:has(.toolLabel) { min-width: 2.25rem; }
+  .record [data-action=next-version] { margin-inline-end: auto; }
   .header .row:first-child button { padding-inline-start: 0; }
   .workspace button:not([data-action=open-requirement]) { white-space: normal; }
   .risk { width: 100%; }
@@ -365,6 +363,6 @@
   .reference button { max-width: 8rem; }
 }
 @container (max-width: 16rem) {
-  .header .editLabel { display: none; }
-  .header [data-action=edit-requirement] { min-width: 2.25rem; }
+  .editLabel { display: none; }
+  .record [data-action=edit-requirement] { min-width: 2.25rem; }
 }

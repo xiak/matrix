@@ -244,14 +244,11 @@
   color: var(--xiak-color-text-strong);
   overflow-wrap: anywhere;
 }
-.projectHeading, .filters, .wait, .check { display: flex; align-items: center; gap: .5rem; }
-.projectHeading { flex-wrap: wrap; gap: .75rem; }
-.projectHeading h2 { margin: 0; }
-.projectHeading[data-focused] + .board .detail { border-block-start: none; padding-inline: 0; }
-.projectHeading svg, .check svg { width: 1rem; height: 1rem; }
-.projectActions { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); margin-inline-start: auto; }
-.projectHeading select { width: min(18rem, 100%); }
-.projectHeading > *, .filters > *, .project select { min-width: 0; max-width: 100%; }
+.filters, .wait, .check { display: flex; align-items: center; gap: .5rem; }
+.project[data-focused] .board .detail { border-block-start: none; padding-inline: 0; }
+.check svg { width: 1rem; height: 1rem; }
+.projectSelect { width: 18rem; }
+.filters > *, .project select { min-width: 0; max-width: 100%; }
 .project select { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .filters {
   display: grid;
@@ -342,11 +339,9 @@
   .filters > :last-child span { display: none; }
 }
 @container changes (max-width: 38rem) {
-  .projectHeading { gap: .5rem; }
-  .projectHeading[data-focused] h2 { order: 1; flex-basis: 100%; }
-  .projectActions button span { display: none; }
-  .projectActions button { padding-inline: .5rem; }
-  .projectHeading select { order: 1; width: 100%; }
+  .metrics span { display: none; }
+  button.metrics { width: var(--xiak-control-height); padding-inline: 0; }
+  .projectSelect { flex: 1 1 min(13rem, calc(100% - 2 * var(--xiak-control-height) - 2 * var(--xiak-toolbar-gap))); }
   .project .selector .runs { max-height: 10rem; }
   .selector .row { padding: .5rem .625rem; }
 }

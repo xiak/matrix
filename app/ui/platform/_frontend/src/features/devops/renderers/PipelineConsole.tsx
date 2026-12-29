@@ -1,9 +1,10 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
-import { Boxes, ChevronDown, ChevronRight, GitBranch, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, ContentPage, DelayedSpinner, FormField, LoadingNotice, Typography } from "@ui/xiak";
+import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus, RefreshCw } from "lucide-react";
+import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, FormField, LoadingNotice, PageHeader, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
@@ -23,6 +24,7 @@ const PairedGrants = lazy(() => import("./ExecutorDelegation").then(m => ({ defa
 const RouteHosting = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.RouteHosting })));
 
 type Props = {
+  commandSlot?: HTMLDivElement | null; sample?: ReactNode;
   restoring?: boolean;
   pipelinesPending?: boolean;
   entry?: ChangeSelection;
@@ -37,7 +39,7 @@ export default function PipelineConsole(props: Props) {
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", restoring, pipelinesPending, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
+function Workspace({ view = "overview", commandSlot, sample, restoring, pipelinesPending, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
@@ -175,9 +177,18 @@ function Workspace({ view = "overview", restoring, pipelinesPending, routes, ten
   const environments = view === "environments";
   const slot = result?.executor;
   const showConfig = expanded ?? (!slot?.ready || !result?.flows.length);
+  const commands = !creating && <>
+    <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
+      onClick={() => { clear(); setCreating("manage"); }}>
+      <span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span>
+    </Button>
+    {!environments && <Button type="button" ref={createButton} size="small" disabled={restoring || !canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}><Plus aria-hidden />{t("create")}</Button>}
+  </>;
+  const hint = (environments || !pipelinesPending) && <Typography.Text tone="muted">{t(environments ? "environmentHint" :
+    pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>;
   return <Card variant="plain" className={styles.panel} aria-label={t("title")} aria-busy={pending || !!restoring}>
-    <div className={styles.header}>
-      {!creating && view === "overview" && pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending && !restoring) void load(); }}>
+    {view === "overview" ? <div className={styles.header}>
+      {!creating && pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending && !restoring) void load(); }}>
         <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required disabled={restoring} value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
           <option value="">{t("pickPipeline")}</option>
@@ -190,18 +201,13 @@ function Workspace({ view = "overview", restoring, pipelinesPending, routes, ten
           <span>{result ? t("refresh") : t("open")}</span>
         </Button>
       </form> :
-        <div><Typography.Title as="h2" level={3}>{t(environments ? "views.environments" : "title")}</Typography.Title>
-        {(environments || !pipelinesPending) && <Typography.Text tone="muted">{t(environments ? "environmentHint" :
-          pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>}</div>}
-      {!creating && <div className={styles.actions}>
-        {environments && <ContentPage.ActionSlot />}
-        <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
-          onClick={() => { clear(); setCreating("manage"); }}>
-          <span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span>
-        </Button>
-        {!environments && <Button type="button" ref={createButton} size="small" disabled={restoring || !canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}>{t("create")}</Button>}
-      </div>}
-    </div>
+        <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>{hint}</div>}
+      {commands && <div className={styles.actions}>{commands}</div>}
+    </div> : <>
+      {commandSlot === undefined ? <PageHeader title={t(`views.${view}`)} actions={commands} />
+        : commandSlot && createPortal(commands, commandSlot)}
+      {(hint || sample) && <div className={styles.deliveryHint}>{hint}{sample}</div>}
+    </>}
     {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
     {!creating && view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&
       <div className={styles.shortcuts} role="group" aria-label={t("quickAccess")}>

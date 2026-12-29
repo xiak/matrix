@@ -3,7 +3,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { BookMarked, Plus } from "lucide-react";
-import { Alert, Badge, Button, ContentPage, EmptyState, Table, TablePagination } from "@ui/xiak";
+import { Alert, Badge, Button, ContentPage, EmptyState, PageHeader, Table, TablePagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -14,12 +14,12 @@ import styles from "./ProjectRepositories.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  salesClosed: boolean; onBack(): void; onExpired(): void;
+  salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, onBack, onExpired, salesClosed }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, backLabel, onBack, onExpired, salesClosed }: Props) {
   const t = useTranslations("ProjectRepositories");
   const pager = useTranslations("ProjectChanges");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
@@ -74,15 +74,13 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
       }} />
   </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
-    <ContentPage.Heading title={t("title")} scrollKey="project-repositories" focus
-      back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
-      refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }} />
-    <div className={styles.summary}>
-      <span>{t("project")} <strong><bdi>{project.name}</bdi>{project.id !== project.name && <> · <bdi>{project.id}</bdi></>}</strong></span>
-      <span>{t(salesClosed ? "closed" : "scope")}</span>
-      {!salesClosed && page && <Button className={styles.add} data-action="add-repository"
-        onClick={() => setAdding(true)}><Plus aria-hidden="true" />{t("add")}</Button>}
-    </div>
+    <PageHeader title={t("title")} scrollKey="project-repositories" focus
+      back={{ label: backLabel, onClick: onBack }} context={project.name}
+      refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }}
+      actions={!salesClosed && page && <Button data-action="add-repository" onClick={() => setAdding(true)}>
+        <Plus aria-hidden />{t("add")}
+      </Button>} />
+    {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     <ContentPage.Directory>
       {problem ? <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert> :
         <Table compact={["main", "detail", "detail", "summary", "detail", "action"]} mobileLayout="grid"
@@ -167,6 +165,7 @@ function Recheck({ label, submit, stop, onExpired }: {
   const caption = t(state === "uncertain" ? "retry" : "recheck");
   return <>
     <Button data-action="recheck-repository" size="small" variant="secondary" aria-label={caption + " · " + label}
+      title={t("scope")} aria-description={t("scope")}
       loading={state === "sending"} disabled={state === "accepted"} onClick={send}>{caption}</Button>
     <div role="status" data-recheck-state={state}>
       {(state === "accepted" || state === "uncertain") && <small>{t(state)}</small>}

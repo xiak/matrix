@@ -325,15 +325,15 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.workspace { grid-template-columns: minmax(0, 1fr); gap: .75rem; container-type: inline-size; }
-.masthead, .project {
+.workspace { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-space-16); container-type: inline-size; }
+.project, .deliveryHint {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: .625rem;
+  gap: var(--xiak-toolbar-gap);
 }
-.masthead { justify-content: flex-start; gap: .5rem 1.25rem; }
+.deliveryHint { justify-content: space-between; }
+.deliveryHint, .deliveryHint > * { min-width: 0; max-width: 100%; }
 .directoryProject {
   display: flex;
   flex-wrap: wrap;
@@ -363,25 +363,13 @@
   .directoryProject button svg { display: none; }
 }
 .projectActions { display: flex; flex-wrap: wrap; gap: var(--xiak-toolbar-gap); margin-inline-start: auto; }
-.productActions { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); }
-.productActions > span { font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
-.resourceSummary { display: flex; align-items: center; gap: .5rem; min-width: 0; }
-.resourceSummary > .resources { min-width: 0; flex: 1; }
-@container (max-width: 64rem) {
-  .masthead .productActions > span { display: none; }
-  .masthead .projectActions { margin-inline-start: 0; }
-}
-@media (max-width: 36rem) { .productActions > span { display: none; } }
-.masthead, .header { --xiak-control-height-small: var(--xiak-control-height); }
-.masthead .project { gap: var(--xiak-toolbar-gap); }
-.masthead .project .line { gap: var(--xiak-toolbar-gap); font-size: var(--xiak-font-size-small); }
-.masthead .project .line button span { display: none; }
-.masthead .project .line > span { font-size: var(--xiak-font-size-caption); }
-.masthead .project .line button { width: var(--xiak-control-height); padding-inline: 0; }
-.masthead .project .select { max-width: min(100%, 12rem); }
-.project > * { max-width: 100%; min-width: 0; }
-.project label, .panel > .header > .lookup label { display: flex; align-items: center; gap: .625rem; }
-.project label > span, .panel > .header > .lookup label > span { flex-shrink: 0; }
+.header { --xiak-control-height-small: var(--xiak-control-height); }
+.commands { display: contents; }
+.project { min-width: 0; }
+.projectSelect { width: auto; max-width: 12rem; min-width: 0; text-overflow: ellipsis; }
+.project > span { font-size: var(--xiak-font-size-small); }
+.panel > .header > .lookup label { display: flex; align-items: center; gap: .625rem; }
+.panel > .header > .lookup label > span { flex-shrink: 0; }
 .resources { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .resources > div { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-space-8); }
 .resources dt { display: inline-flex; gap: var(--xiak-space-8); align-items: center; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-medium); }
@@ -424,19 +412,11 @@
 .context [data-status], .executor [data-status] { white-space: normal; line-height: 1.5; }
 .compact { display: none; }
 @container (max-width: 58rem) {
-  .masthead { gap: .5rem .75rem; }
-  .masthead .project .line > span { display: none; }
+  .project > span { display: none; }
 }
 @container (max-width: 46rem) {
-  .masthead .project { order: 2; width: 100%; }
-  .masthead .project .select { max-width: 100%; }
-  .project { gap: .375rem; }
-  .project > div:first-child { flex: 1 1 10rem; }
-  .masthead .project .line {
-    flex-wrap: nowrap;
-    justify-content: flex-end;
-    gap: 0;
-  }
+  .project { flex-wrap: nowrap; }
+  .projectSelect { flex: 1; }
   .executor { margin-inline-start: 0; }
   .executor button[aria-expanded] { padding-inline-start: 0; }
   .workspace .panel > .header > .lookup { flex-basis: 100%; max-width: none; }
@@ -469,8 +449,6 @@
   .panel > .header .lookup button span, .full { display: none; }
   .panel > .header .lookup button { min-width: var(--xiak-touch-target); }
   .compact { display: inline; }
-  .project .line { flex-shrink: 0; }
-  .project > div:first-child { flex-basis: 0; }
   .executor { gap: .25rem; }
   .executor button { padding-inline: .375rem; }
   .workspace .panel > .header .lookup > :first-child { flex: 1 1 0; }
@@ -478,7 +456,7 @@
 }
 @media (forced-colors: none) {
   /* Keep the native picker. Its built-in arrow ignores the inline padding. */
-  :is(.project, .panel > .header > .lookup) label:has(> .select) {
+  .panel > .header > .lookup label:has(> .select) {
     position: relative;
     & > .select {
       appearance: none;

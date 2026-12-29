@@ -2,9 +2,9 @@
 
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
-import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, RefreshCw, Server, X } from "lucide-react";
+import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider, LoadingNotice,
-  SearchInput, Table, TablePagination, defaultTablePageSize, Typography } from "@ui/xiak";
+  PageHeader, SearchInput, Table, TablePagination, defaultTablePageSize, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
@@ -115,6 +115,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const [switching, setSwitching] = useState(false);
   const projectInput = useRef<HTMLInputElement>(null);
   const projectSelect = useRef<HTMLSelectElement>(null);
+  const [commandSlot, setCommandSlot] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (switching || direct === "denied" || direct === "unavailable") projectInput.current?.focus();
     else if (direct === "ready") projectSelect.current?.focus();
@@ -127,7 +128,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const project = location?.project ?? position.project ?? currentProject ?? "";
   const restoreAdd = useRef(false);
   const [addTrigger, setAddTrigger] = useState<HTMLButtonElement | null>(null);
-  // The project toolbar can move into the directory slot as the list mounts.
   useEffect(() => {
     if (!restoreAdd.current || !addTrigger?.isConnected) return;
     restoreAdd.current = false;
@@ -331,6 +331,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setAdding(false);
     focusAfterBack.current = undefined;
   }, [location, project]);
+  const backLabel = projectHome || !publishMenu ? t("backToProjectWorkspace")
+    : view === "overview" ? t("backToWorkspace") : t("returnTo", { page: t(`views.${view}`) });
   const backToParent = () => write(projectHome ? { tab: "projects", project, home: true } : {});
   const openPage = useCallback((page: string, id?: string) => {
     if (!verified || opening) return;
@@ -405,7 +407,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (destination) return;
     if ((tab === "software-releases" || distribution?.project === project) && selected && verified && pipelinesReady) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <SoftwareReleases key={project} routes={routes} tenant={tenant} project={selected} credential={credential}
+        <SoftwareReleases key={project} backLabel={backLabel} routes={routes} tenant={tenant} project={selected} credential={credential}
           pipelines={verified.pipelines.filter(p => p.projectId === project)} initialPipeline={pipeline}
           source={distribution?.source} salesClosed={salesClosed} onExpired={() => expire(credential)}
           onPipeline={(pipelineId) => remember({ project, pipelineId })} onBack={() => distribution ? setDistribution(undefined) : backToParent()} />
@@ -413,14 +415,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "module-usage" && verified && selected) {
       return <Suspense fallback={<Card.Loading label={usage("loading")} />}>
-        <ModuleUsage key={project} project={selected} projects={verified.projects} routes={routes} tenant={tenant} credential={credential}
+        <ModuleUsage key={project} backLabel={backLabel} project={selected} projects={verified.projects} routes={routes} tenant={tenant} credential={credential}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "usage"; backToParent(); }} />
       </Suspense>;
     }
     if (tab === "task-market" && selected) {
       return <Suspense fallback={<Card.Loading label={tasks("loading")} />}>
-        <TaskMarket key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <TaskMarket key={project} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />
@@ -428,14 +430,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "project-repositories" && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectRepositories key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <ProjectRepositories key={project} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "repositories"; backToParent(); }} />
       </Suspense>;
     }
     if ((tab === "requirements" || planning?.project === project) && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectRequirements key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <ProjectRequirements key={project} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           subjectId={subjectId} salesClosed={salesClosed} linked={planning?.linked}
           onBack={() => { if (planning) setPlanning(undefined); else { focusAfterBack.current = "requirements"; backToParent(); } }}
           onExpired={() => expire(credential)} />
@@ -443,9 +445,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if ((location && (!selected || location.mode === "changes") || tab === "project-changes") && verified) {
       const back = () => { if (selected) setProject(selected.id); visit(undefined, true); };
-      if (!selected) return <><Button onClick={back}>{changes("back")}</Button><Alert status="warning">{t("denied")}</Alert></>;
+      if (!selected) return <>
+        <PageHeader title={changes("title")} back={{ label: backLabel, onClick: back }} />
+        <Alert status="warning">{t("denied")}</Alert>
+      </>;
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectChanges key={project} routes={routes} tenant={tenant} credential={credential} directory={verified}
+        <ProjectChanges key={project} backLabel={backLabel} routes={routes} tenant={tenant} credential={credential} directory={verified}
           fromWork={!!location && workView.anchor === project + "/" + location.filters.q}
           onCreateRelease={salesClosed || !pipelinesReady ? undefined : source => setDistribution({ project, source })}
           onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
@@ -455,10 +460,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (releasePage && verified && selected && (releasePage === "review" || pipelinesReady)) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         {releasePage === "review" ?
-          <ProjectReview key={project} project={selected} routes={routes} credential={credential} salesClosed={salesClosed} expected={expectedReview}
+          <ProjectReview key={project} backLabel={backLabel} project={selected} routes={routes} credential={credential} salesClosed={salesClosed} expected={expectedReview}
             onExpired={expire} onBack={() => { focusAfterBack.current = "review"; setReleasePage(undefined); }}
             onCompose={pipelinesReady ? setReleasePage : undefined} /> :
-          <ReleaseComposer key={project} subjectId={subjectId} routes={routes} credential={credential} project={selected} tenant={tenant}
+          <ReleaseComposer key={project} backLabel={backLabel} subjectId={subjectId} routes={routes} credential={credential} project={selected} tenant={tenant}
             pipelines={verified.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
             reviewLink={releasePage === "compose" ? undefined : releasePage}
             onExpired={expire} onBack={() => releasePage === "compose" ? backToParent() : setReleasePage("review")} />}
@@ -519,7 +524,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
   if (!destination && verified && (distribution || tab === "software-releases" || releasePage === "compose") && !pipelinesReady) {
     return <div className={styles.workspace} data-project-directory="ready">
-      <div className={styles.line}><ContentPage.ReturnLink action="back" label={t("backToWork")} onClick={() => { leavePage(); backToParent(); }} /></div>
+      <PageHeader title={menu.items.find(item => item.selected)?.label ?? t("projectWorkspace")}
+        back={{ label: backLabel, onClick: () => { leavePage(); backToParent(); } }} />
       {status.pipelines === "idle" || status.pipelines === "loading" ? <Card.Loading label={t("loadingWorkspace")} />
         : <Alert status="warning"><div className={styles.line}>{t(status.pipelines === "unavailable" ? "directoryUnavailable" : status.pipelines)}
           <Button variant="secondary" data-retry-directory="pipelines" onClick={() => retry("pipelines")}>{t("retryRead")}</Button>
@@ -533,8 +539,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         scrollKey={label ? "choose-" + destination : "my-work"} />
       {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
       {destination && label ? <>
-        <div className={styles.line}><ContentPage.ReturnLink action="back" label={t("backToWork")} onClick={() => chooseReview ? setChooseReview(false) : backToParent()} />
-          <Typography.Title as="h2" level={3}>{t("chooseFor", { label })}</Typography.Title></div>
+        <PageHeader title={t("chooseFor", { label })}
+          back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
         <ProjectDirectory list={projectList} update={setProjectList} directory={verified} project="" pipelinesReady={pipelinesReady}
           disabled={locked || (destination === "compose" || destination === "software-releases") && !canLoadPipelines}
           enter={id => openPage(destination, id)} />
@@ -581,29 +587,41 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         }} />
     </div>;
   }
-  const projectAction = direct ? <Button variant="ghost" data-action="switch-project-id" aria-expanded={switching}
+  const projectAction = direct ? <Button variant="ghost" iconOnly={!managing} data-action="switch-project-id" aria-expanded={switching}
     aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
     <ArrowLeftRight aria-hidden />{managing && t("switchProject")}
-  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} ref={setAddTrigger}
+  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} iconOnly={!managing} ref={setAddTrigger}
     disabled={locked} aria-label={t("addProject")} title={t("addProject")} onClick={() => setAdding(true)}>
-    <Plus aria-hidden /><span>{t("addProject")}</span></Button>;
+    <Plus aria-hidden />{managing && <span>{t("addProject")}</span>}</Button>;
+  const pageView = projectHome ? "overview" : view;
+  const projectPicker = !managing && directory && active && pageView !== "environments" && <div className={styles.project}>
+    <NativeSelect aria-label={t("project")} ref={projectSelect} className={styles.projectSelect} name="project" value={project} title={project}
+      disabled={locked} onChange={(event) => selectProject(event.currentTarget.value)}>
+      {!project && <option value="" disabled>{t("pickProject")}</option>}
+      {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
+    </NativeSelect>
+    {pipelinesReady && selected && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
+    {projectAction}
+  </div>;
+  const sample = RunExample && sampleAvailable && <Button variant="ghost" data-action="run-example" onClick={() => showRun(true)}>
+    <GitBranch aria-hidden />多仓流水线 · 交互样例
+  </Button>;
   return <div className={styles.workspace} data-project-directory={projectState} data-project-home={projectHome || undefined}>
-    {RunExample && sampleAvailable &&
-      <Button variant="secondary" size="small" data-action="run-example" onClick={() => showRun(true)}>
-        <GitBranch aria-hidden />多仓流水线 · 交互样例
-      </Button>}
-    <ContentPage.Heading title={t(managing || projectHome ? "manageProjects" : work ? "myWork" : `views.${view}`)}
-      scrollKey={managing ? "devops-projects" : undefined} focus={managing} actions={<div className={styles.productActions}>
-      {!managing && <span title={version}>{version}</span>}
-      <Button variant="ghost" iconOnly aria-label={reloadLabel} title={reloadLabel} data-action={recheck ? "recheck-project" : undefined}
-        loading={refreshing && "rotate"} disabled={opening || refreshing || projectState === "loading"}
-        onClick={() => recheck ? readById(recheck.id) : refresh()}><RefreshCw aria-hidden /></Button>
-      {(direct === "ready" || direct === "loading") && <Button variant="ghost" iconOnly data-action="leave-project"
-        aria-label={t("leaveProject")} title={t("leaveProject")} onClick={() => { invalidate(); setDirect("prompt"); }}>
-        <X aria-hidden />
-      </Button>}
-      {managing && verified && active && projectAction}
-    </div>} />
+    <PageHeader title={t(managing ? "manageProjects" : projectHome ? "projectWorkspace" : work ? "myWork" : `views.${view}`)}
+      scrollKey={managing ? "devops-projects" : projectHome ? "project-home" : pageView} focus={managing}
+      back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
+      context={!managing && pageView === "environments" ? version : projectPicker}
+      refresh={{ label: reloadLabel, action: recheck ? "recheck-project" : undefined, refreshing,
+        disabled: opening || refreshing || projectState === "loading", onClick: () => recheck ? readById(recheck.id) : refresh() }}
+      actions={<>
+        {(direct === "ready" || direct === "loading") && <Button variant="ghost" iconOnly data-action="leave-project"
+          aria-label={t("leaveProject")} title={t("leaveProject")} onClick={() => { invalidate(); setDirect("prompt"); }}>
+          <X aria-hidden />
+        </Button>}
+        {managing && verified && active && projectAction}
+        {!managing && publishMenu && (projectHome || direct) && selected && review}
+        {!managing && pageView !== "overview" && <div className={styles.commands} ref={setCommandSlot} />}
+      </>} />
     {direct && (!verified || switching) && <form className={styles.activation} data-project-lookup={direct}
       onSubmit={event => { event.preventDefault(); readById(lookup); }}>
       <Typography.Title as="h3" level={3}>{t("openById")}</Typography.Title>
@@ -620,33 +638,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <span role="alert">{t(direct === "denied" ? "projectNotAccessible" : "projectUnverified")}</span>
       </Alert>}
     </form>}
-    {projectHome && <div className={styles.line}>
-      <ContentPage.ReturnLink action="back" label={t("backToProjects")} onClick={() => write({ tab: "projects" })} />
-      <Typography.Title as="h2" level={3}>{t("projectWorkspace")}</Typography.Title>
+    {!publishMenu && projectPicker && project && <div className={styles.projectActions}>
+      {review}
+      {menu.items.filter(item => !item.routeId && item.id !== "projects").map(({ id, icon: Icon, label, ref, disabled, dialog, onSelect }) =>
+        <Button key={id} ref={ref} data-action={id} size="small" variant="secondary" aria-haspopup={dialog ? "dialog" : undefined}
+          disabled={disabled} onClick={onSelect}><Icon aria-hidden />{label}</Button>)}
     </div>}
-    {!managing && directory && active && (projectHome || view !== "environments") && <div className={styles.masthead}>
-      <div className={styles.project}>
-        <FormField label={t("project")}><NativeSelect ref={projectSelect} className={styles.select} name="project" value={project} title={project}
-          disabled={locked} onChange={(event) => selectProject(event.currentTarget.value)}>
-          {!project && <option value="" disabled>{t("pickProject")}</option>}
-          {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
-        </NativeSelect></FormField>
-        <div className={styles.line}>
-          {pipelinesReady && selected && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
-          <ContentPage.ActionSlot />
-          {projectAction}
-        </div>
-      </div>
-      {!publishMenu && project && <div className={styles.projectActions}>
-        {review}
-        {menu.items.filter(item => !item.routeId && item.id !== "projects").map(({ id, icon: Icon, label, ref, disabled, dialog, onSelect }) =>
-          <Button key={id} ref={ref} data-action={id} size="small" variant="secondary" aria-haspopup={dialog ? "dialog" : undefined}
-            disabled={disabled} onClick={onSelect}><Icon aria-hidden />{label}</Button>)}
-      </div>}
-    </div>}
-    {publishMenu && (projectHome || direct) && selected && <div className={styles.line}>{review}</div>}
     {policyDialog}
-    {!active && <div className={styles.resourceSummary}>{resources}<ContentPage.ActionSlot /></div>}
+    {!active && resources}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
@@ -678,7 +677,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} directory={verified} project={project}
         pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter} />}
       {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
-        view={projectHome ? "overview" : view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
+        view={pageView} commandSlot={commandSlot} sample={sample}
+        routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
         initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
         entry={pipelinesReady && !removed && location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
         directory={directory} canCreate={!!verified && connected && (linked || git && zot) && !salesClosed && pipelinesReady} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}

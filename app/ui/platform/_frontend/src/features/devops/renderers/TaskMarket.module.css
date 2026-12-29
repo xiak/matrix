@@ -9,7 +9,7 @@
 .workspace {
   container-type: inline-size;
   align-content: start;
-  gap: var(--xiak-spacing-wide);
+  gap: var(--xiak-space-16);
 }
 .toolbar, .toolbar label, .line, .icon {
   display: flex;

@@ -31,27 +31,22 @@
 }
 @keyframes turning { to { transform: rotate(360deg); } }
 
-.intro { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 14px; row-gap: 7px; }
-.run, .actions, .meta, .meta > span, .caption, .counts, .tools, .bar, .tabs, .entry, .jobLinks,
+.intro { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--xiak-toolbar-gap); }
+.meta, .meta > span, .caption, .counts, .tools, .bar, .tabs, .entry, .jobLinks,
 .problem, .zoom, .repoHeading, .columnLabel, .repo, .stage, .taskList > strong {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.run, .meta, .bar, .caption, .entry, .jobLinks { flex-wrap: wrap; }
-.run { gap: 12px; }
-.run h2 { margin: 0; font-size: var(--xiak-font-size-body); font-weight: var(--xiak-font-weight-semibold); line-height: 1.4; }
-.run > button { padding-inline-start: 0; }
-.actions { gap: 10px; }
+.meta, .bar, .caption, .entry, .jobLinks { flex-wrap: wrap; }
 .runSelect { position: relative; width: 162px; }
 .runSelect svg { position: absolute; top: calc(50% - 8px); right: 10px; pointer-events: none; color: var(--mute); }
-.actions select { font-size: var(--xiak-font-size-small); width: 100%; appearance: none; height: 34px; padding-inline: 10px 32px; }
+.runSelect select { font-size: var(--xiak-font-size-small); width: 100%; appearance: none; padding-inline: 10px 32px; }
 @media (forced-colors: active) {
-  .actions select { appearance: auto; padding-right: 6px; }
+  .runSelect select { appearance: auto; padding-right: 6px; }
   .runSelect svg { display: none; }
 }
-.actions button { min-height: 34px; white-space: nowrap; flex: none; padding-inline: 12px; }
 .meta { color: var(--mute); column-gap: 20px; row-gap: 6px; grid-column: 1/-1; font-size: 13px; font-variant-numeric: tabular-nums; }
 .meta > span { gap: 6px; white-space: nowrap; }
 .meta svg { width: 14px; height: 14px; }
@@ -322,12 +317,8 @@
   .stage svg, .step svg { width: 14px; height: 14px; }
 }
 @container run (width < 760px) {
-  .intro { grid-template-columns: 1fr; row-gap: 12px; }
-  .actions { grid-row: 3; }
-  .run { gap: 8px; }
   .meta { font-size: 12px; column-gap: 12px; }
   .intro .meta > span:nth-child(2) { display: none; }
-  .actions button { margin-left: auto; }
   .repo { gap: 5px; }
   .repo strong { font-size: 13px; }
   .caption { gap: 6px; }
@@ -370,10 +361,6 @@
   .meta { justify-content: space-between; column-gap: 6px; }
   .meta > span { gap: 4px; }
   .intro .meta > span:nth-child(1) { display: none; }
-  .run h2 { font-size: 14px; }
-  .run { column-gap: 10px; }
-  .run > button { width: 100%; justify-content: flex-start; min-height: 28px; }
-  .actions select, .actions button { min-height: 40px; }
   .runSelect { flex: 1; min-width: 0; }
   .caption { width: 100%; justify-content: space-between; }
   .counts { flex: 1 0 100%; margin-inline-start: 2px; gap: 8px; font-size: 12px; min-height: 30px; }

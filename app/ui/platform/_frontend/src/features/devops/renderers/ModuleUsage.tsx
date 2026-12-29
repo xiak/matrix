@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Card, ContentPage, FormField, NativeSelect, Table } from "@ui/xiak";
+import { Alert, Badge, Button, Card, PageHeader, FormField, NativeSelect, Table } from "@ui/xiak";
 import { moduleUsage } from "../repositories/moduleUsage";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -11,7 +11,7 @@ import styles from "./ModuleUsage.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  projects: ResourceChoice[]; onBack(): void; onExpired(): void;
+  projects: ResourceChoice[]; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Pages = Awaited<ReturnType<typeof moduleUsage>>;
 type Item = Pages[number]["items"][number];
@@ -21,7 +21,7 @@ const describe = (p: ResourceChoice) => p.name === p.id ? p.id : p.name + " · "
 const coordinate = (m: Pick<Linked, "path" | "version">) => m.path + "@" + m.version;
 const utc = (s: string) => <time dateTime={s}>{s.slice(0, 10)} {s.slice(11, 19)} UTC</time>;
 
-export default function ModuleUsage({ routes, tenant, credential, project, projects, onBack, onExpired }: Props) {
+export default function ModuleUsage({ routes, tenant, credential, project, projects, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("ModuleUsage");
   const [compare, setCompare] = useState("");
   const [cursors, setCursors] = useState(() => new Map<string, string | undefined>());
@@ -62,20 +62,19 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
     setCursors(new Map(cursors).set(id, after));
   }
   return <section className={styles.workspace} data-module-usage={project.id} aria-label={t("title")}>
-    <ContentPage.Heading title={t("title")} scrollKey="module-usage" focus
-      back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
+    <PageHeader title={t("title")} context={project.name} scrollKey="module-usage" focus
+      back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-usage", label: t("refresh"), refreshing: !result, onClick: () => refresh(false) }} />
-    <div className={styles.line}>
-      <strong><bdi>{describe(project)}</bdi></strong>
-      {projects.length > 1 && <label>{t("compare")}
+    {projects.length > 1 && <div className={styles.line}>
+      <label>{t("compare")}
         <NativeSelect name="compare-project" value={other ?? ""} onChange={e => {
           setCompare(e.currentTarget.value); setCursors(new Map()); setVerify(false);
         }}>
           <option value="">{t("single")}</option>
           {projects.filter(p => p.id !== project.id).map(p => <option key={p.id} value={p.id}>{describe(p)}</option>)}
         </NativeSelect>
-      </label>}
-    </div>
+      </label>
+    </div>}
     {!result ? <Card.Loading label={t(verify ? "checking" : "loading")} /> :
       result.error ? <Alert status="warning"><span role="alert">{t(result.error === "missing" ? "denied" : result.error)}</span></Alert> :
         <>

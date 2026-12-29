@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { GitCommitHorizontal, Package, Pencil, Plus, RefreshCw, Tag } from "lucide-react";
 import {
   Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
-  ContentPage, Table, TablePagination, TextArea, UserReference, useCursorPagination, useTableHistory, type CursorPosition
+  ContentPage, PageHeader, Table, TablePagination, TextArea, UserReference, useCursorPagination, useTableHistory, type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { limits, validText } from "../domain/requirement";
@@ -25,7 +25,7 @@ type Position = { pipeline: string; pages: string[]; cursor: CursorPosition };
 type Props = {
   tenant: string; project: ResourceChoice; pipelines: ResourceChoice[]; credential: string; routes: DeliveryRoutes;
   initialPipeline?: string; source?: ReleaseSource; salesClosed: boolean;
-  onPipeline(id: string): void; onBack(): void; onExpired(): void;
+  onPipeline(id: string): void; backLabel?: string; onBack(): void; onExpired(): void;
 };
 type Client = ReturnType<typeof softwareReleasesClient>;
 type Context = Pick<Props, "onExpired"> & { client: Client; onDenied(): void };
@@ -72,23 +72,22 @@ export default function SoftwareReleases(props: Props) {
   const context = { client, onExpired, onDenied: () => { reset(); deny(true); } };
   const list = !selection || denied;
   return <section ref={top} className={styles.workspace} data-software-releases={project.id} aria-label={t("heading")} tabIndex={-1}>
-    <ContentPage.Heading title={t(list ? "heading" : "details")} scrollKey={list ? "release-directory" : "release-record"}
-      back={{ action: "back", label: t(!list ? "returnList" : props.source ? "changes" : "back"), disabled: busy,
+    <PageHeader title={t(list ? "heading" : "details")} context={project.name} scrollKey={list ? "release-directory" : "release-record"}
+      back={{ label: !list ? t("returnList") : props.source ? t("changes") : props.backLabel ?? t("back"), disabled: busy,
         onClick: () => list ? onBack() : select(undefined) }}
       refresh={pipeline && list ? { action: "refresh-releases", label: t("refresh"), onClick: () => { deny(false); refresh(revision + 1); } } : undefined}
-      actions={pipeline && list && !denied && !salesClosed && <Button data-action="new-release" size="small" aria-haspopup="dialog" onClick={() => pick(true)}>
+      actions={pipeline && list && !denied && !salesClosed && <Button data-action="new-release" aria-haspopup="dialog" onClick={() => pick(true)}>
         <Plus aria-hidden /><span>{t("create")}</span></Button>} />
-    {pipeline && !list && <div className={styles.line}><strong>{project.name}</strong>
+    {pipeline && !list && <div className={styles.line}>
       <span className={styles.muted}>{t("pipeline")} · {pipeline.id}</span></div>}
-    {list && <div className={styles.toolbar}>
-      {pipeline && <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
+    {pipeline && list && <div className={styles.toolbar}>
+      <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
         onChange={(event) => {
           const id = event.currentTarget.value;
           reset(); deny(false); choose(id); props.onPipeline(id);
         }}>
         {choices.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === p.name ? "" : " · " + p.id}</option>)}
-      </NativeSelect>}
-      <span className={styles.muted}>{project.name}</span>
+      </NativeSelect>
     </div>}
     {!pipeline ? <EmptyState compact icon={<Tag />} title={t("noPipeline")} /> :
       denied ? <Alert status="warning">{t("denied")}</Alert> : !selection ? <>

@@ -158,14 +158,6 @@ form:has(> .footer) :is(input, textarea, select, [role="combobox"]),
 .options > div:not([hidden]) { display: grid; gap: var(--xiak-space-16); min-width: 0; }
 .options > button { justify-self: start; max-width: 100%; padding-inline: 0; color: var(--xiak-color-text-muted); }
 .options bdi { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.editorHeader {
-  --xiak-control-height-small: var(--xiak-control-height);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--xiak-toolbar-gap) var(--xiak-space-16);
-}
-.editorHeader h2 { margin: 0; }
 .editor > form {
   width: 100%;
   min-width: 0;
