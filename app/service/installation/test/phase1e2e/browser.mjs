@@ -759,11 +759,77 @@ async function jointRelease(action, phase) {
 }
 
 async function openDeliveryProduct(target) {
-  await target.locator('a[href="/console/?view=products"]:visible').first().click();
-  await target.waitForURL(origin + "/console/?view=products");
-  await target.locator('main a[href="/console/?service=devops"]:visible').first().click();
+  const directory = target.locator('#console-product-navigation a[href="/console/?view=products"]:visible').first();
+  await directory.waitFor();
+  // Layout shifts following a click are excluded from CLS. Sample the actual
+  // workspace inset through both transitions, including intermediate frames.
+  const capture = await target.evaluateHandle(() => {
+    const offsets = [];
+    // The member and installed products are fixed for this scenario. Compare
+    // the actual row, glyph and label, not just the width of the outer shell.
+    function positions() {
+      const rows = document.querySelectorAll("#console-product-navigation nav a[href]");
+      return Array.from(rows, row => {
+        const coords = [row, row.querySelector("svg"), row.children[1]].flatMap(element => {
+          const box = element?.getBoundingClientRect();
+          return box ? [box.x, box.y] : [];
+        });
+        return { href: row.getAttribute("href"), coords };
+      });
+    }
+    const baseline = positions();
+    let moved;
+    let frame;
+    function record() {
+      if (!moved && !new URLSearchParams(location.search).has("service")) {
+        const current = positions();
+        if (baseline.length !== current.length || baseline.some(({ href, coords }, i) =>
+          current[i].href !== href || current[i].coords.length !== coords.length ||
+          coords.some((n, j) => Math.abs(current[i].coords[j] - n) > 1))) moved = { baseline, current };
+      }
+      const main = document.querySelector("main");
+      const body = main?.querySelector("[data-page-scroll]");
+      if (!body) return;
+      const box = body.getBoundingClientRect();
+      const style = getComputedStyle(body);
+      const x = box.left + parseFloat(style.paddingLeft);
+      const y = box.top + parseFloat(style.paddingTop);
+      if (offsets.at(-1)?.x !== x || offsets.at(-1)?.y !== y) offsets.push({ x, y });
+    }
+    function sample() {
+      record();
+      frame = requestAnimationFrame(sample);
+    }
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      record();
+      return { offsets, rows: baseline.length, moved };
+    };
+  });
+  const home = target.locator('#console-product-navigation a[href="/console/"]:visible').first();
+  const product = target.locator('main a[href="/console/?service=devops"]:visible').first();
+  for (let visit = 0; visit < 3; visit++) {
+    if (visit) {
+      await home.click();
+      await target.waitForURL(origin + "/console/");
+    }
+    await directory.click();
+    await target.waitForURL(origin + "/console/?view=products");
+    await product.waitFor();
+  }
+  await product.click();
   await target.waitForURL((url) => url.searchParams.get("service") === "devops");
   await target.locator("[data-my-work], [data-project-directory=ready]").first().waitFor();
+  const { offsets, rows, moved } = await capture.evaluate(finish => finish());
+  await capture.dispose();
+  assert.ok(rows > 0, "Missing workspace navigation");
+  assert.equal(moved, undefined, `Sidebar moved while revisiting the catalog: ${JSON.stringify(moved)}`);
+  for (const axis of ["x", "y"]) {
+    const values = offsets.map(point => point[axis]);
+    assert.ok(values.length && Math.max(...values) - Math.min(...values) <= 1,
+      `Workspace moved on ${axis} during catalog and DevOps navigation (CSS px): ${values.join(" → ")}`);
+  }
   if (process.env.MATRIX_CONSOLE_ACTION === "compose-approve") {
     await target.locator('[data-inbox="ready"] [data-work-review="phase1-project"]').waitFor();
   }

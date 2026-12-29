@@ -138,6 +138,12 @@ function TenantDirectory({ scene }: { scene: AccountAccessScene }) {
 
 type AccountAccessRendererProps = { prepareCreate?: boolean; affiliation?(id: string): React.ReactNode; createAccount?: boolean; view?: AccountAccessView; entityId?: string; policyMethod?: string; userTab?: AccountUserDetailTab; settingsSection?: AccountSettingsSection; onSettingsSectionChange?(section: AccountSettingsSection): void; onNavigate(view: AccountAccessView, id?: string, method?: PolicyCreationMethod, userTab?: AccountUserDetailTab): void };
 
+// These two workspaces have a command row with a title distinct from the
+// navigation label. Its presence does not depend on the caller's grants.
+export function hasAccountCommandHeading(view?: string) {
+  return view === "security-reports" || view === "role-access";
+}
+
 // Static route labels are available before session recovery. Never use an
 // unverified entity ID as a display name while waiting for the directory.
 export function accountAccessTitle(view: AccountAccessView, messages: Messages) {
@@ -154,7 +160,7 @@ export function accountAccessTitle(view: AccountAccessView, messages: Messages) 
     "policy-configuration": workspace.policyConfigurationReview,
     "access-diagnosis": workspace.currentAccessDiagnosis,
     "access-analysis": workspace.accessAnalysis.title,
-    "security-reports": workspace.securityReportDirectory.title,
+    "security-reports": workspace.securityReportLive.title,
     "authorization-profiles": messages.AuthorizationProfilePublishingPreview.workspaceTitle,
     providers: workspace.providers,
     federations: workspace.federations,
@@ -166,7 +172,7 @@ export function accountAccessTitle(view: AccountAccessView, messages: Messages) 
     "policy-language": workspace.policyLanguagePreview,
     "create-role": workspace.createRole,
     sessions: messages.OwnSessions.title,
-    "role-access": account.roleAccessTitle
+    "role-access": messages.RoleSelfServiceLive.title
   } satisfies Record<AccountAccessView, string>)[view];
 }
 
@@ -263,11 +269,13 @@ function ManagedAccountAccessRenderer({ view = "overview", prepareCreate, affili
   const policyVisit = usePolicyVisit(view === "policies" && !entityId && !workspace);
   const groupVisit = useGroupVisit(view === "groups" && !entityId && !workspace);
   const roleVisit = useRoleVisit(view === "roles" && !entityId && !workspace);
-  const pendingDirectory = !scene && showPageLoading && !access.error;
-  const liveGroups = view === "groups" && !entityId && !workspace && !denied && (scene && access.groups || pendingDirectory && groupVisit.display);
-  const liveRoles = view === "roles" && !entityId && !workspace && !denied && (scene && access.roles || pendingDirectory && roleVisit.display);
+  // Mount the real collection while its client is being verified, even on
+  // the first visit. Its toolbar owns the actions and only its rows load.
+  const pendingDirectory = !scene && showPageLoading && !access.error && !capabilities.hasPreviewWorkspace && !entityId;
+  const liveGroups = view === "groups" && !entityId && !workspace && !denied && (scene && access.groups || pendingDirectory);
+  const liveRoles = view === "roles" && !entityId && !workspace && !denied && (scene && access.roles || pendingDirectory);
   const livePolicies = view === "policies" && !workspace && !denied &&
-    (scene || showPageLoading && !access.error && !entityId && policyVisit.display);
+    (scene || pendingDirectory);
   useLayoutEffect(() => {
     if (view === "tenants" && (denied || scene?.directoryFailures?.accounts || (!scene && access.error))) tenantVisit.forget();
     // An IAM response may revoke a sibling directory while we are away.

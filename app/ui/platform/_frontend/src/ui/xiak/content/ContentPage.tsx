@@ -97,15 +97,17 @@ function Header({ className, moduleTitle, moduleTools, title, back, leading, tra
   // Keep one stable, focusable H1 in main even when the banner already
   // displays this title. Back links and more specific headings stay local.
   const above = safeBack?.placement === "above";
-  const inBanner = !above && Boolean(moduleTitle && (moduleTitle === pageTitle || (!safeBack && state?.actionSlot && pageTitle === title)));
+  // The banner owns the route even before a verified display name is known.
+  const inBanner = !above && moduleTitle !== undefined && (moduleTitle === pageTitle || (!safeBack && Boolean(state?.actionSlot) && pageTitle === title));
   useLayoutEffect(() => { if (navigationFocusKey) titleRef.current?.focus({ preventScroll: true }); }, [navigationFocusKey]);
   useLayoutEffect(() => { if (focus) titleRef.current?.focus({ preventScroll: true }); }, [owner, focus]);
-  // The collection owns its toolbar. A lone module utility can live beside
-  // its name. Specific titles and back links always keep their own controls.
+  // The collection owns its toolbar. Route-level tools otherwise belong to
+  // the module. Specific titles and back links keep their own controls.
   const destination = inBanner && !safeBack
-    ? state?.actionSlot ?? (!heading?.hasActions && !trailing && (utility || heading?.refresh) ? moduleTools : null)
+    ? state?.actionSlot ?? (!heading?.hasActions && (trailing || utility || heading?.refresh) ? moduleTools : null)
     : null;
-  const controls = <div className={styles.headerControls} inert={pending || undefined} aria-hidden={pending || undefined}>
+  const controls = <div className={styles.headerControls} data-module-tools={Boolean(destination && destination === moduleTools) || undefined}
+    inert={pending || undefined} aria-hidden={pending || undefined}>
       {setTarget ? <div className={styles.headerActions} hidden={!heading} inert={rechecking || undefined} ref={setTarget} /> : null}
       {trailing ? <div className={styles.headerActions}>{trailing}</div> : null}
       {heading?.refresh && <Refresh {...heading.refresh} />}
@@ -253,7 +255,7 @@ function Body({ children, className, inactive = false, pending = false, transiti
   const positionKey = transitionKey === undefined ? undefined : scrollKey ? `${transitionKey}#${scrollKey}` : transitionKey;
   const transitioning = pending || inactive;
   useLayoutEffect(() => { if (!transitioning && positionKey !== undefined && viewport.current) viewport.current.scrollTop = positions?.get(positionKey) ?? 0; }, [positionKey, positions, transitioning]);
-  if (transitionKey === undefined) return <div {...props} aria-busy={inactive || rechecking || props["aria-busy"]} className={classNames(styles.body, className)} inert={inactive || rechecking || props.inert}>{children}</div>;
+  if (transitionKey === undefined) return <div {...props} data-page-scroll="" aria-busy={inactive || rechecking || props["aria-busy"]} className={classNames(styles.body, className)} inert={inactive || rechecking || props.inert}>{children}</div>;
   // Route preparation never introduces a page-sized blank layer. A cached
   // destination can paint its stable frame immediately; otherwise the last
   // committed content remains visible until destination structure exists.

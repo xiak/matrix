@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Alert, Button, Card, Sider } from "@ui/xiak";
 import { useEffectiveCredential, useExpireEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
@@ -16,9 +16,13 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
   const credential = useEffectiveCredential();
   const expire = useExpireEffectiveCredential();
   const [attempt, retry] = useState(0);
-  const [result, setResult] = useState<{ credential: string; attempt: number; source: string; state: ServiceListState }>();
+  // Scope the observation to a continuous visit, as in useConsoleRead. A
+  // disabled reader or a change of identity/source ends that visit.
+  const scope = useMemo(() => active && credential ? { credential, source } : null, [active, credential, source]);
+  const [result, setResult] = useState<{ scope: NonNullable<typeof scope>; attempt: number; state: ServiceListState }>();
   useEffect(() => {
-    if (!active || !credential) return;
+    if (!scope) return;
+    const { credential, source } = scope;
     const controller = new AbortController();
     // Keep the committed view during a handoff. Stop on errors or after a
     // minute so an interrupted change cannot keep an idle session alive.
@@ -27,7 +31,7 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
     const read = async () => {
       timer = setTimeout(() => {
         controller.abort();
-        setResult({ credential, attempt, source, state: "unavailable" });
+        setResult({ scope, attempt, state: "unavailable" });
       }, 10000);
       const state = await controlPlaneInventory(credential, controller.signal, source);
       if (controller.signal.aborted) return;
@@ -37,15 +41,15 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
         expire(credential);
         return;
       }
-      setResult({ credential, attempt, source, state });
+      setResult({ scope, attempt, state });
       if (typeof state === "object" && !Array.isArray(state) && Date.now() < until) {
         timer = setTimeout(read, 3000);
       }
     };
     void read();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [active, attempt, credential, expire, source]);
-  const current = active && credential && result?.credential === credential && result.source === source && (result.attempt === attempt || refresh === "retain") ? result.state : undefined;
+  }, [attempt, expire, scope]);
+  const current = scope && result?.scope === scope && (result.attempt === attempt || refresh === "retain") ? result.state : undefined;
   const changing = typeof current === "object" && !Array.isArray(current);
   return { state: changing ? current.active : current, paused: changing ? current.paused : undefined,
     refreshing: Boolean(current && result?.attempt !== attempt), credential, reload: () => retry((n) => n + 1) };

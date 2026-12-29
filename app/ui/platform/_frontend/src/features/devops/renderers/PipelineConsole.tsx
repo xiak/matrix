@@ -1,21 +1,26 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, ChevronRight, GitBranch, RefreshCw } from "lucide-react";
 import { NativeSelect, Alert, Badge, Button, Card, ContentPage, DelayedSpinner, FormField, LoadingNotice, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
-import { DeliveryWorkbench } from "./DeliveryWorkbench";
 import type { ChangeSelection } from "./changeNavigation";
 import { PipelineSetup } from "./PipelineSetup";
-import { DeliveryDelegation, PairedGrants, RouteHosting } from "./ExecutorDelegation";
-import { HostingObserver } from "./HostingObserver";
-import { HostingPermissions } from "./HostingPermissions";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
+
+// The project and pipeline pickers belong to the same render. Only the
+// selected pipeline's details and applicable grants depend on a timeline.
+const DeliveryWorkbench = lazy(() => import("./DeliveryWorkbench").then(m => ({ default: m.DeliveryWorkbench })));
+const HostingObserver = lazy(() => import("./HostingObserver").then(m => ({ default: m.HostingObserver })));
+const HostingPermissions = lazy(() => import("./HostingPermissions").then(m => ({ default: m.HostingPermissions })));
+const DeliveryDelegation = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.DeliveryDelegation })));
+const PairedGrants = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.PairedGrants })));
+const RouteHosting = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.RouteHosting })));
 
 type Props = {
   restoring?: boolean;
@@ -232,7 +237,7 @@ function Workspace({ view = "overview", restoring, pipelinesPending, routes, ten
       onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
     {pending && (result ? <LoadingNotice label={t("loading")} /> : <Card.Loading label={t("loading")} />)}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
-    {result && <>
+    {result && <Suspense fallback={<Card.Loading label={t("loading")} />}>
       <div className={styles.context}>
         <strong>{result.projectId} / {result.pipelineId}</strong>
         {result.deploymentHeld ? <Badge status="info">{t("JOINT_RELEASE_PENDING")}</Badge> :
@@ -284,7 +289,7 @@ function Workspace({ view = "overview", restoring, pipelinesPending, routes, ten
           <dt>{t("version")}</dt><dd>{version.id}</dd>
         </dl>
       </details>)}
-    </>}
+    </Suspense>}
   </Card>;
 }
 

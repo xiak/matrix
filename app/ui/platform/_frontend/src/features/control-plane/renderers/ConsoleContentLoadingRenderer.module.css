@@ -7,6 +7,15 @@
 }
 
 .plot { height: 11rem; }
+.catalogHelp {
+  display: grid;
+  align-items: center;
+  width: min(100%, 9rem);
+  min-height: var(--xiak-control-height-small);
+  margin-block-end: var(--xiak-space-16);
+}
+.count { width: 6rem; height: var(--xiak-badge-height); }
+.offering { width: 7rem; height: 1lh; }
 
 .dashboardPlaceholder {
   display: grid;

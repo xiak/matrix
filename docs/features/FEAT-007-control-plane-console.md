@@ -203,6 +203,40 @@ Use the route and scene below to interpret the inventory.
 | Audit, logs with search, topics and collection, monitoring with health and alerts | Toolbar, identifier, table, status, empty and loading feedback | Filter, inspect, verify a range, reset obsolete results and retry. |
 | DevOps, pipelines and environments in both installations | Product workspace, enrollment, native project and repository choices, pool choices, delivery console | Activate, grant, bind, size a pool, track execution, deploy and roll back. Keep native values, form validation and disabled fieldsets. |
 
+### Stable navigation and first paint
+
+For the standalone and combined consoles, resolve the module title and the
+return destination from the route before loading data. The banner owns the
+module name. Keep one focusable H1 in the workspace. A detail, wizard or
+explicit local command can require its own row. A pending session, directory
+read or lazy module must never insert an extra title or command row. A public
+route label conveys no permission to add a shortcut or enable an action.
+
+In the authenticated console the destination renderer owns its entire frame.
+While the router is waiting, signal a busy link and keep the committed
+sidebar, banner and inactive content together. A product must never project
+the portal or another product from its own menu definitions. A return to the
+portal must replace the menu once, including on a delayed route or Back.
+
+Mount a collection's search, actions and column headings in their final
+positions. Place loading feedback inside the changing region. An announcement
+without visible content must not occupy a flex or grid track. Preserve focus,
+history and form state on revalidation. Remove unverified business data on
+loss of access.
+
+Verify cold entry, menu navigation, refresh and Back, including delayed or
+denied reads. For a fixed viewport and navigation mode, compare the workspace
+origin on each painted frame from first render through readiness, including
+frames immediately after input. Allow at most one CSS pixel of rounding.
+Measure the sidebar row, its icon and its label independently on repeated
+round trips between the home page and product directory. On first load,
+publish ordered groups together when the earlier product group is known.
+The home link and page content remain independent. Keep the same authorized
+menu during a same-session recheck. A pending read cannot grant
+entry to a product or keep a link after denial, sign-out or a scope change.
+Check the search field and table header separately. A deliberate view change
+with a return action, user expansion or scroll restoration has its own layout.
+
 ### Composition and acceptance
 
 1. Basic controls own typography, color, focus, sizing, pointer feedback,

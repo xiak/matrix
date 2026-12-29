@@ -55,7 +55,7 @@
 }
 @container matrix-page-content (max-width: 35rem) {
   .observation { flex-direction: column; align-items: start; gap: var(--xiak-space-8); margin-bottom: var(--xiak-spacing-tight); }
-  .statusHeading { max-width: 100%; flex-wrap: wrap; }
+  .statusHeading { max-width: 100%; flex-wrap: wrap; min-height: var(--xiak-control-height-small); }
   .statusToggle { display: inline-flex; gap: var(--xiak-spacing-micro); color: var(--xiak-color-accent-text); }
   .statusToggle svg { width: var(--xiak-control-chevron-size); height: var(--xiak-control-chevron-size); }
   .statusToggle[aria-expanded="true"] svg { transform: rotate(180deg); }

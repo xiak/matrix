@@ -31,6 +31,8 @@
 }
 
 .headerContent { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--xiak-spacing-default); }
+/* A local title shares its baseline with the compact commands once authorized. */
+.header:not([data-module-heading]) .headerContent { min-height: var(--xiak-control-height-small); }
 .headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-spacing-tight); }
 .headerControls:not(:has(> .refresh, > .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
 .header[data-module-heading] .title {
@@ -40,7 +42,10 @@
   clip-path: inset(50%);
 }
 .header[data-module-heading] .identity:not(:has(.returnLink)) { position: absolute; }
-/* Keep the H1 and its focus anchor mounted without reserving a visual row. */
+/* Static exports can carry a dormant detail header for a query route. It
+   must have exactly the same insets as a module heading in the banner. */
+.header[hidden] { display: none; }
+.header[hidden],
 .header[data-module-heading]:not(:has(.returnLink, .refresh, .utilityCommand, .headerActions:not([hidden], :empty))) {
   padding-block: 0;
   border-bottom: none;
@@ -79,6 +84,22 @@
 .commandBar { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: var(--xiak-spacing-tight); }
 .expandedCommands { display: contents; }
 .directCommand { min-width: 0; }
+/* Commands portaled to the global banner sit outside the page container.
+   Keep the same accessible button and focus as the available width changes. */
+@media (max-width: 40rem) {
+  .headerControls[data-module-tools] .commandBar { gap: 0; }
+  .headerControls[data-module-tools] .commandBar button:has(> svg) {
+    width: var(--xiak-header-control-height);
+    height: var(--xiak-header-control-height);
+    padding-inline: 0;
+  }
+  .headerControls[data-module-tools] .directCommand:has(> svg) > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
 .directCommand > span, .headerActions > [data-button-variant] > span {
   min-width: 0;
   white-space: normal;
@@ -117,7 +138,7 @@ button.returnLink > svg {
 }
 .returnLink:hover:enabled, .returnLink:focus-visible { color: var(--xiak-color-text-strong); }
 @media (min-width: 59.375em) {
-  .page:has(> .header .identity > .returnLink) {
+  .page:has(> .header:not([hidden]) .identity > .returnLink) {
     --xiak-scroll-inset-inline: clamp(var(--xiak-space-24), calc(1.875vw - .15rem), 2.25rem);
   }
   .header:has(.identity > .returnLink) { padding-block-start: clamp(var(--xiak-space-16), .85vw, 1.05rem); }

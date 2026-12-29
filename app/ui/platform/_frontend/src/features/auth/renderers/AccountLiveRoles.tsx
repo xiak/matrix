@@ -585,13 +585,12 @@ export function AccountLiveRolesWorkspace({ client, serviceRoleTemplates, servic
     <ContentPage.Heading title={w("roles")} scrollKey="live-role-directory" actions={<ContentPage.Commands label={collection("pageActions")} moreLabel={collection("moreActions")}
       primary={{ id: "create", label: w("createRole"), icon: <Plus aria-hidden="true" />, disabled: !client?.canCreate, disabledReason: client?.createRestrictionReason ?? undefined, onSelect: onCreate }}
       secondary={serviceLinkedRoles || serviceRoleTemplates ? [{ id: "service-authorization", label: t("serviceAuthorization"), variant: "secondary", onSelect: () => onOpen("service-authorizations") }] : []} />} />
-    <TableToolbar pageActions={<ContentPage.ActionSlot />} loading={phase === "loading"}
+    <TableToolbar pageActions={<ContentPage.ActionSlot />}
       labels={toolbarLabels}
       searchRef={search} search={{ label: t("searchRoles"), placeholder: collection("nameOrId"), value: query, onChange: (value) => { setQuery(value); setPage(1); } }}
       filters={[{ id: "state", label: w("state"), options: [
         { value: "all", label: w("all") }, { value: "ACTIVE", label: t("active") }, { value: "DISABLED", label: t("disabled") }
       ], value: state, onChange: (value) => { setState(value); setPage(1); } }]}
-      status={phase === "ready" && total > 0 ? t("loadedRoles", { count: total }) : undefined}
       help={{ label: t("directoryHelp"), description: t("liveDirectoryHint") }}
     />
     {phase === "loading" ? <LoadingNotice label={t("loadingRoles")} /> : null}
@@ -607,7 +606,7 @@ export function AccountLiveRolesWorkspace({ client, serviceRoleTemplates, servic
         </Table.Row>)}</tbody>
       </Table>
     {phase !== "error" ? <>
-        <Table.Footer note={nextAfter ? t("loadedSearchScope") : undefined}>
+        <Table.Footer note={phase === "ready" && total > 0 ? <span role="status">{t("loadedRoles", { count: total })}{nextAfter ? <> · {t("loadedSearchScope")}</> : null}</span> : undefined}>
         <TablePagination page={currentPage} pages={pages} pageSize={pageSize} loading={phase === "loading"} disabled={blocked || query !== deferredQuery} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
           trailing={loadMore} labels={{ summary: count ? w("page", { page: currentPage, pages }) : "", pageSize: w("pageSize"), previous: w("previous"), next: w("next") }} />
       </Table.Footer>
