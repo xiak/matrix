@@ -175,6 +175,52 @@ func (v *handler) moduleUsage(w http.ResponseWriter, r *http.Request) {
 	writeDelivery(w, r, page, err)
 }
 
+func (v *handler) checkHistory(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	q, parseErr := url.ParseQuery(r.URL.RawQuery)
+	var projects []devops.ResourceID
+	for _, id := range q["projectId"] {
+		projects = append(projects, devops.ResourceID(id))
+	}
+	q.Del("projectId")
+	window, valid := checkWindow(q.Encode())
+	if parseErr != nil || strings.Count(r.URL.RawQuery, "&") != 1+len(projects) || !valid || window.PipelineID != "" || !mainline.ValidHistoryProjects(projects) {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid history window", "select one to eight distinct projectId values and a UTC from and until up to 31 days apart", false)
+		return
+	}
+	a, ok := v.authorizeResource(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, "collection", true)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	pipelines, err := v.authorizeRelatedResource(r, a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
+	if err != nil {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	report, err := v.config.Mainline.CheckHistory(r.Context(), a, pipelines, projects, window, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, id)
+	})
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	if err == nil {
+		for _, read := range []port.Authorization{pipelines, a} {
+			if _, e := v.authorizeRelatedResource(r, a, read.Action, read.Resource.Kind, "collection", true); e != nil {
+				writeAuthorizationError(w, requestID(r), e)
+				return
+			}
+		}
+	}
+	writeDelivery(w, r, report, err)
+}
+
 func (v *handler) checkMetrics(w http.ResponseWriter, r *http.Request) {
 	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
 		return

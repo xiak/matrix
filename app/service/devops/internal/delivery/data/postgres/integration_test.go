@@ -3257,6 +3257,136 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if len(load("tenant-one", "user-two").Items) != 0 || len(load("tenant-two", "user-one").Items) != 0 {
 			t.Fatal("shared across user or tenant")
 		}
+
+		t.Run("terminal projection replays gaps without acknowledging audit", func(t *testing.T) {
+			assertDenied(t, func() error { _, err := pool.Exec(ctx, "SELECT delivery.project_check_history()"); return err })
+			assertDenied(t, func() error {
+				_, err := workerPool.Exec(ctx, "SELECT * FROM delivery.read_check_history('{}')")
+				return err
+			})
+			for _, p := range []*pgxpool.Pool{pool, workerPool} {
+				assertDenied(t, func() error { _, err := p.Exec(ctx, "SELECT * FROM delivery.check_history"); return err })
+			}
+			// Include the latest failed replay and earlier real terminal events.
+			window := domain.CheckWindow{From: failed.CreatedAt.Truncate(time.Second).Add(-time.Hour), Until: failed.CreatedAt.Truncate(time.Second).Add(time.Second)}
+			keys, err := admin.Query(ctx, `SELECT r.id FROM delivery.pipeline_runs r
+                JOIN delivery.audit_outbox e ON e.tenant_id=r.tenant_id AND e.operation_id=r.id||':terminal:'||r.resource_version::text
+                WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.completed_at IS NOT NULL AND r.created_at >= $3 AND r.created_at<$4
+                ORDER BY r.created_at DESC,r.id DESC LIMIT 3`, failed.Scope.TenantID, failed.ProjectID, window.From, window.Until)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var runs []devopsv1.ResourceID
+			for keys.Next() {
+				var id devopsv1.ResourceID
+				if err := keys.Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				runs = append(runs, id)
+			}
+			keys.Close()
+			if keys.Err() != nil || len(runs) != 3 || runs[0] != failed.ID {
+				t.Fatal("terminal fixtures", len(runs), keys.Err())
+			}
+			read := func(tenant devopsv1.TenantID, hide devopsv1.ResourceID) mainline.CheckHistory {
+				t.Helper()
+				project := authForTenant(tenant, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "collection")
+				project.List = true
+				pipes := authForTenant(tenant, iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, "collection")
+				pipes.List = true
+				report, e := ledger.CheckHistory(ctx, project, pipes, []devopsv1.ResourceID{failed.ProjectID}, window,
+					func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+						if kind == iamv1.ResourcePipelineRun && (id == hide || id != runs[0] && id != runs[1] && id != runs[2]) {
+							return port.Authorization{}, port.ErrPermissionDenied
+						}
+						return authForTenant(tenant, action, kind, id), nil
+					})
+				if e != nil || report.Scope.TenantID != tenant || report.Progress == nil || report.Items == nil {
+					t.Fatalf("terminal history %s: %v", report.Status, e)
+				}
+				return report
+			}
+			checkGap := func(report mainline.CheckHistory, indexed, conflicts int) {
+				t.Helper()
+				if report.Status != "GAP" || report.Progress.Expected != 3 || report.Progress.Indexed != indexed || report.Progress.Conflicts != conflicts ||
+					len(report.Items) > 0 || report.Summary != nil || report.Digest != "" {
+					t.Fatalf("partial history %s %+v", report.Status, report.Progress)
+				}
+			}
+			tenant := failed.Scope.TenantID
+			checkGap(read(tenant, ""), 0, 0)
+			audit := func() string {
+				t.Helper()
+				var digest string
+				if err := admin.QueryRow(ctx, `SELECT encode(sha256(convert_to(string_agg(row_to_json(e)::text,',' ORDER BY tenant_id,event_id),'UTF8')),'hex') FROM delivery.audit_outbox e`).Scan(&digest); err != nil {
+					t.Fatal(err)
+				}
+				return digest
+			}
+			original := audit()
+			tx, err := workerPool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var rolled int
+			if err := tx.QueryRow(ctx, "SELECT delivery.project_check_history()").Scan(&rolled); err != nil || rolled < 1 || rolled > 32 {
+				t.Fatal("rollback batch", rolled, err)
+			}
+			project := func() int {
+				t.Helper()
+				n, e := devopspostgres.ProjectCheckHistory(ctx, workerPool)
+				if e != nil || n < 0 || n > 32 {
+					t.Fatal("consume", n, e)
+				}
+				return n
+			}
+			if project() != 0 {
+				t.Fatal("concurrent worker claimed a duplicate batch")
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checkGap(read(tenant, ""), 0, 0)
+			total := 0
+			for n := project(); n != 0; n = project() {
+				total += n
+				if total > 1024 {
+					t.Fatal("nonterminating projection")
+				}
+			}
+			full := read(tenant, "")
+			if total < 3 || project() != 0 || full.Status != "READY" || full.Progress.Indexed != 3 || full.Progress.Through == nil || full.Progress.Through.RunID != failed.ID ||
+				full.Summary == nil || full.Summary.Failed == 0 || full.Digest == "" || len(full.Items) != 3 || full.Items[0].Check.State != devopsv1.PipelineRunFailed ||
+				full.Items[0].Version != failed.Status.ResourceVersion || !full.Items[0].Check.Replay {
+				t.Fatalf("terminal outcome %s %+v", full.Status, full.Progress)
+			}
+			if other := read("tenant-other", ""); other.Status != "READY" || other.Progress.Expected != 0 || other.Progress.Through != nil || other.Progress.LastProcessedAt != nil {
+				t.Fatal("history leaked to another tenant")
+			}
+			graphFixtureExec(t, ctx, admin, "DELETE FROM delivery.check_history WHERE tenant_id=$1 AND run_id=$2", tenant, runs[1])
+			gap := read(tenant, "")
+			checkGap(gap, 2, 0)
+			if gap.Progress.Through == nil || gap.Progress.Through.RunID != runs[2] {
+				t.Fatal("position advanced across a missing event")
+			}
+			if masked := read(tenant, runs[1]); masked.Status != "READY" || masked.Progress.Expected != 2 || len(masked.Items) != 2 || masked.Digest == full.Digest {
+				t.Fatal("denied run created visible gap")
+			}
+			if project() != 1 || read(tenant, "").Digest != full.Digest || audit() != original {
+				t.Fatal("late replay changed evidence or acknowledged audit")
+			}
+			graphFixtureExec(t, ctx, admin, `UPDATE delivery.check_history SET source_digest=sha256('different') WHERE tenant_id=$1 AND run_id=$2`, tenant, runs[2])
+			if project() != 0 {
+				t.Fatal("replaced existing receipt")
+			}
+			conflict := read(tenant, "")
+			checkGap(conflict, 2, 1)
+			if conflict.Progress.Through != nil {
+				t.Fatal("position crosses a conflicting receipt")
+			}
+			t.Logf("terminal history consumed %d events, replayed one gap; 3 visible, 2 after withdrawal, original audit intact", total)
+		})
 	})
 
 }

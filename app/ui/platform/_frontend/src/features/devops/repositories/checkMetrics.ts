@@ -88,16 +88,87 @@ export async function checkMetrics(routes: DeliveryRoutes, credential: string, t
     return report;
   }
   if (report.status !== "READY" || !digest(report.evidenceDigest)) invalid();
+  verifySamples(window, report.items, report.summary);
+  return report;
+}
+
+function verifySamples(window: CheckWindow, items: CheckSample[], summary: Summary) {
   const from = BigInt(Date.parse(window.from)) * 1000n;
   let previous = BigInt(Date.parse(window.until)) * 1000n;
   const seen = new Set<string>();
-  for (const [i, row] of report.items.entries()) {
+  for (const [i, row] of items.entries()) {
     const start = checkSample(row);
     if (seen.has(row.runId) || (window.pipelineId && window.pipelineId !== row.pipelineId) ||
-        start < from || start > previous || (start === previous && (!i || row.runId >= report.items[i - 1]!.runId))) invalid();
+        start < from || start > previous || (start === previous && (!i || row.runId >= items[i - 1]!.runId))) invalid();
     previous = start;
     seen.add(row.runId);
   }
-  checkSummary(report.summary, report.items);
-  return report;
+  checkSummary(summary, items);
 }
+
+export type HistoryItem = {
+  projectId: string; eventId: string; version: number; receivedAt: string; processedAt: string; check: CheckSample;
+};
+type Progress = {
+  expected: number; indexed: number; conflicts: number; lastProcessedAt?: string;
+  through?: { startedAt: string; runId: string };
+};
+type HistoryResponse = {
+  scope: { tenantId: string }; window: CheckWindow; observedAt: string; projectIds: string[]; items: HistoryItem[];
+} & ({ status: "READY"; progress: Progress; summary: Summary; evidenceDigest: string } |
+  { status: "GAP"; progress: Progress; summary?: never; evidenceDigest?: never } |
+  { status: "LIMIT"; progress?: never; summary?: never; evidenceDigest?: never });
+
+const instant = (startedAt: string) => checkSpan({ startedAt }).start;
+
+export async function checkHistory(routes: DeliveryRoutes, credential: string, tenant: string,
+  projects: string[], window: CheckWindow, signal: AbortSignal) {
+  if (!tenant || !validWindow(window) || window.pipelineId !== undefined || !projects.length ||
+      projects.length > 8 || !projects.every(id) || new Set(projects).size !== projects.length) invalid();
+  const expected = [...projects].sort();
+  const params = new URLSearchParams({ from: window.from, until: window.until });
+  expected.forEach(project => params.append("projectId", project));
+  const { status, body: report } = await requestJSONResponse<HistoryResponse>(
+    routes.devops + "check-history?" + params, { signal, headers: { Authorization: "Bearer " + credential } });
+  if (status !== 200 || report.scope?.tenantId !== tenant || !isUTCInstant(report.observedAt) ||
+      report.window?.from !== window.from || report.window.until !== window.until || report.window.pipelineId !== undefined ||
+      !Array.isArray(report.projectIds) || report.projectIds.length !== expected.length ||
+      report.projectIds.some((p, i) => p !== expected[i]) || !Array.isArray(report.items) || report.items.length > 64) invalid();
+  if (report.status !== "READY" && (report.items.length || report.summary !== undefined || report.evidenceDigest !== undefined)) invalid();
+  if (report.status === "LIMIT") {
+    if (report.progress !== undefined) invalid();
+    return { ...report, items: [] as CheckSample[] };
+  }
+  const p = report.progress;
+  const observed = instant(report.observedAt);
+  if (!p || !count(p.expected, 64) || !count(p.indexed, p.expected) || !count(p.conflicts, p.expected - p.indexed) ||
+      (p.indexed > 0) !== (p.lastProcessedAt !== undefined) || (p.lastProcessedAt !== undefined && instant(p.lastProcessedAt) > observed) ||
+      (p.through !== undefined && (!p.indexed || !/^pipeline-run-[a-f0-9]{48}$/.test(p.through.runId) ||
+        instant(p.through.startedAt) < instant(window.from) || instant(p.through.startedAt) >= instant(window.until)))) invalid();
+  if (report.status === "GAP") {
+    if (p.indexed === p.expected) invalid();
+    return { ...report, items: [] as CheckSample[] };
+  }
+  if (report.status !== "READY" || !digest(report.evidenceDigest) || p.indexed !== p.expected ||
+      p.expected !== report.items.length || p.through?.runId !== report.items[0]?.check.runId ||
+      p.through?.startedAt !== report.items[0]?.check.startedAt || report.summary.open) invalid();
+  const items = report.items.map(r => r.check);
+  verifySamples(window, items, report.summary);
+  const receipts = new Map<string, HistoryItem>();
+  const events = new Set<string>();
+  let latest: bigint | undefined;
+  for (const r of report.items) {
+    const received = instant(r.receivedAt);
+    const processed = instant(r.processedAt);
+    if (!expected.includes(r.projectId) || !/^audit-[a-f0-9]{64}$/.test(r.eventId) || events.has(r.eventId) ||
+        !Number.isSafeInteger(r.version) || r.version < 1 || !r.check.completedAt ||
+        received !== instant(r.check.completedAt) || processed < received || processed > observed) invalid();
+    events.add(r.eventId);
+    receipts.set(r.check.runId, r);
+    if (latest === undefined || processed > latest) latest = processed;
+  }
+  if (latest !== undefined && latest !== instant(p.lastProcessedAt!)) invalid();
+  return { ...report, items, receipts };
+}
+
+export type CheckHistory = Awaited<ReturnType<typeof checkHistory>>;

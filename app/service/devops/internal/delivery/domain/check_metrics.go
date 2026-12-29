@@ -124,8 +124,24 @@ func SummarizeChecks(scope devops.ResourceScope, project devops.ResourceID, wind
 	if report.Items == nil {
 		report.Items = []CheckSample{}
 	}
+	totals, err := SummarizeSamples(window, at, rows)
+	if err != nil {
+		return CheckMetrics{}, err
+	}
+	raw, err := json.Marshal([]any{"matrix.check-metrics.v1", scope, project, window, report.Items})
+	if err != nil {
+		return CheckMetrics{}, err
+	}
+	report.Digest = ContentDigest(raw)
+	report.Summary = &totals
+	return report, nil
+}
+
+// SummarizeSamples computes percentiles over individual runs, even when
+// their projects have very different sample counts.
+func SummarizeSamples(window CheckWindow, at time.Time, rows []CheckSample) (CheckSummary, error) {
 	if len(rows) > MaxCheckSamples || !window.Valid() || at.IsZero() {
-		return CheckMetrics{}, errCheckClock
+		return CheckSummary{}, errCheckClock
 	}
 	var totals CheckSummary
 	var elapsed, wait, tasks []int64
@@ -134,7 +150,7 @@ func SummarizeChecks(scope devops.ResourceScope, project devops.ResourceID, wind
 		if seen[r.RunID] || r.StartedAt.Before(window.From) || !r.StartedAt.Before(window.Until) ||
 			(window.PipelineID != "" && window.PipelineID != r.PipelineID) ||
 			i > 0 && (r.StartedAt.After(rows[i-1].StartedAt) || r.StartedAt.Equal(rows[i-1].StartedAt) && r.RunID >= rows[i-1].RunID) {
-			return CheckMetrics{}, errCheckClock
+			return CheckSummary{}, errCheckClock
 		}
 		seen[r.RunID] = true
 		switch r.State {
@@ -158,7 +174,7 @@ func SummarizeChecks(scope devops.ResourceScope, project devops.ResourceID, wind
 			totals.Missing++
 		case "OPEN":
 		default:
-			return CheckMetrics{}, errCheckClock
+			return CheckSummary{}, errCheckClock
 		}
 		if r.Replay {
 			totals.Replays++
@@ -177,11 +193,5 @@ func SummarizeChecks(scope devops.ResourceScope, project devops.ResourceID, wind
 		}
 	}
 	totals.Elapsed, totals.FirstClaim, totals.Tasks = percentiles(elapsed), percentiles(wait), percentiles(tasks)
-	raw, err := json.Marshal([]any{"matrix.check-metrics.v1", scope, project, window, report.Items})
-	if err != nil {
-		return CheckMetrics{}, err
-	}
-	report.Digest = ContentDigest(raw)
-	report.Summary = &totals
-	return report, nil
+	return totals, nil
 }

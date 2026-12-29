@@ -112,9 +112,45 @@ func run(ctx context.Context) error {
 	return processhttp.ServeWithBackground(
 		ctx, config.listenAddress, handler,
 		func(dispatchContext context.Context) error {
+			historyContext, stopHistory := context.WithCancel(dispatchContext)
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				runCheckHistory(historyContext, poolConfig.Copy())
+			}()
+			defer func() { stopHistory(); <-stopped }()
 			return runDispatchLoop(dispatchContext, dispatcher)
 		},
 	)
+}
+
+// Bound the consumer independently of both the audit queue and request
+// traffic. A failed transaction leaves its missing receipts discoverable.
+func runCheckHistory(ctx context.Context, config *pgxpool.Config) {
+	config.MinConns, config.MinIdleConns, config.MaxConns = 0, 0, 1
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "DevOps check history pool cannot start")
+		return
+	}
+	defer pool.Close()
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+		count, err := devopspostgres.ProjectCheckHistory(attempt, pool)
+		cancel()
+		delay := 5 * time.Second
+		if err != nil && ctx.Err() == nil {
+			_, _ = fmt.Fprintln(os.Stderr, "DevOps check history batch deferred")
+			delay = 30 * time.Second
+		} else if count > 0 {
+			delay = pollInterval
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
 }
 
 func runDispatchLoop(ctx context.Context, dispatcher *auditdispatch.Usecase) error {
