@@ -2138,7 +2138,12 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions").mockRejectedValue(new HttpProblem(403, "denied"));
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ scope: { tenantId: "company" }, items: [] })));
+    const scope = { tenantId: "company" };
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path.endsWith("/projects")) return Response.json({ scope, items: [{ id: "orders", name: "Orders" }] });
+      if (path.endsWith("/my-work")) return Response.json({ scope, subjectId: route.user, observedAt: "2026-01-01T00:00:00Z", items: [] });
+      throw new Error(path);
+    }));
     window.history.replaceState(null, "", "/console/devops/");
     let release!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -2149,8 +2154,8 @@ describe("live console authority and navigation", () => {
       return <ConsoleRouteLayout>{null}</ConsoleRouteLayout>;
     }
     render(<LocaleProvider><Suspense><Router /></Suspense></LocaleProvider>);
-    await screen.findByRole("button", { name: "项目管理" });
-    const back = menu().getByRole("link", { name: "返回控制台" });
+    const back = await screen.findByRole("link", { name: "返回控制台" });
+    await waitFor(() => expect(document.querySelector('[data-inbox="ready"]')).toBeTruthy());
     const rows = menu().getByRole("navigation").querySelectorAll("a,button");
     const heading = screen.getByRole("heading", { level: 1 });
     fireEvent.click(back);
