@@ -36,7 +36,11 @@ func (q DiscoverRepositoriesQuery) permit(action iam.Action, kind iam.ResourceKi
 	if q.Authorize == nil || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, q.ProjectID) != nil {
 		return port.Authorization{}, port.ErrAuthorizationUnavailable
 	}
-	p, err := q.Authorize(action, kind, id)
+	return q.Authorize.check(a, action, kind, id)
+}
+
+func (authorize RepositoryAuthorization) check(a port.Authorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+	p, err := authorize(action, kind, id)
 	if err != nil {
 		return port.Authorization{}, err
 	}
@@ -45,17 +49,23 @@ func (q DiscoverRepositoriesQuery) permit(action iam.Action, kind iam.ResourceKi
 	}
 	return p, nil
 }
+
 func sameLookupActor(a, b port.Authorization) bool {
 	return a.TenantID == b.TenantID && a.Subject == b.Subject && a.RequestID == b.RequestID && a.CorrelationID == b.CorrelationID && a.TraceParent == b.TraceParent
 }
+
 func (q DiscoverRepositoriesQuery) access() (port.Authorization, error) {
 	if _, err := q.permit(iam.ActionDevOpsRepositoryBindingList, iam.ResourceDevOpsProject, q.ProjectID); err != nil {
 		return port.Authorization{}, err
 	}
-	if _, err := q.permit(iam.ActionDevOpsSourceConnectionDiscover, iam.ResourceSourceConnection, q.SourceID); err != nil {
+	return q.Authorize.source(q.ProjectRead, q.SourceID)
+}
+
+func (authorize RepositoryAuthorization) source(owner port.Authorization, id devops.ResourceID) (port.Authorization, error) {
+	if _, err := authorize.check(owner, iam.ActionDevOpsSourceConnectionDiscover, iam.ResourceSourceConnection, id); err != nil {
 		return port.Authorization{}, err
 	}
-	return q.permit(iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, q.SourceID)
+	return authorize.check(owner, iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, id)
 }
 
 func (u *Usecase) DiscoverRepositories(ctx context.Context, q DiscoverRepositoriesQuery) (devops.RepositoryCandidates, error) {

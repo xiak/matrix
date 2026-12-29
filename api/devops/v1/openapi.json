@@ -7541,6 +7541,33 @@
         ],
         "type": "object"
       },
+      "RepositorySourcePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceResource"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
       "RequestDuty": {
         "additionalProperties": false,
         "properties": {
@@ -15214,7 +15241,7 @@
             }
           },
           {
-            "description": "Last visible binding ID from the previous page of this project. Restart on 409.",
+            "description": "Last visible ID from this directory in the selected project. Restart on 409.",
             "in": "query",
             "name": "after",
             "schema": {
@@ -15231,7 +15258,7 @@
                 }
               }
             },
-            "description": "Readable repository bindings in ascending binding ID order."
+            "description": "Resources visible to the caller in ascending ID order."
           },
           "400": {
             "$ref": "#/components/responses/ProblemResponse"
@@ -15660,6 +15687,69 @@
           }
         },
         "summary": "Submit, review or withdraw one project integration request without modifying a repository"
+      }
+    },
+    "/v1/projects/{projectId}/source-connections": {
+      "get": {
+        "operationId": "listProjectRepositorySources",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last visible ID from this directory in the selected project. Restart on 409.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositorySourcePage"
+                }
+              }
+            },
+            "description": "Resources visible to the caller in ascending ID order."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List connections authorized for repository discovery without contacting the remote or requiring an executor"
       }
     },
     "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories": {

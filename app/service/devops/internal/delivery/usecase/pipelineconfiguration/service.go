@@ -55,79 +55,131 @@ func (usecase *Usecase) GetSourceConnection(
 		})
 }
 
-// A project directory decision authorizes discovery, never an individual
-// binding. Keep IAM calls outside database snapshots and fetch only readable
-// documents, including for a sparse page with many hidden entries.
-func (usecase *Usecase) ListRepositoryBindings(ctx context.Context, q ListRepositoryBindingsQuery) (devopsv1.RepositoryBindingPage, error) {
-	var empty devopsv1.RepositoryBindingPage
+// The project grant only opens the directory. Check every candidate outside
+// the database transaction, then load only the authorized page. Both lists
+// page by visible IDs even when large stretches of candidates are denied.
+func (usecase *Usecase) repositoryIDs(ctx context.Context, q RepositoryDirectoryQuery, kind iamv1.ResourceKind) ([]devopsv1.ResourceID, devopsv1.ResourceID, error) {
 	a := q.Directory
-	if q.AuthorizeRead == nil || (q.After != "" && devopsv1.ValidateID("after", string(q.After)) != nil) {
-		return empty, ErrInvalidArgument
-	}
-	sameRequest := func(read port.Authorization) bool {
-		return a.TenantID == read.TenantID && a.Subject == read.Subject && a.RequestID == read.RequestID &&
-			a.CorrelationID == read.CorrelationID && a.TraceParent == read.TraceParent
+	if q.Authorize == nil || (q.After != "" && devopsv1.ValidateID("after", string(q.After)) != nil) {
+		return nil, "", ErrInvalidArgument
 	}
 	if port.ValidateAuthorizationForRequest(a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID) != nil ||
-		a.Subject.Kind != devopsv1.SubjectUser || !sameRequest(q.ProjectRead) ||
+		a.Subject.Kind != devopsv1.SubjectUser || !sameLookupActor(a, q.ProjectRead) ||
 		port.ValidateAuthorizationForRequest(q.ProjectRead, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, q.ProjectID) != nil {
-		return empty, port.ErrAuthorizationUnavailable
+		return nil, "", port.ErrAuthorizationUnavailable
 	}
 	if _, err := usecase.GetProject(ctx, GetProjectQuery{Authorization: q.ProjectRead, ProjectID: q.ProjectID}); err != nil {
-		return empty, err
+		return nil, "", err
 	}
-	page := devopsv1.RepositoryBindingPage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, Items: []devopsv1.RepositoryBinding{}}
-	const size = devopsv1.RepositoryBindingPageSize
+	const size = devopsv1.RepositoryDirectoryPageSize
 	const batch = 2 * size
 	ids := make([]devopsv1.ResourceID, 0, size)
-	// The cursor is a visible binding, never the last scanned private ID.
+	// The cursor is a visible item, never the last scanned private ID.
 	// Revalidate it in this project, including after an authorization change.
 	lower := q.After
 scan:
 	for {
 		rows, err := readConfiguration(ctx, usecase, a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID,
 			func(ctx context.Context, tx Transaction) ([]devopsv1.ResourceID, bool, error) {
-				rows, err := tx.ProjectBindingIDs(ctx, q.ProjectID, lower, batch+1)
+				var rows []devopsv1.ResourceID
+				var err error
+				switch kind {
+				case iamv1.ResourceSourceConnection:
+					rows, err = tx.SourceConnectionIDs(ctx, lower, batch+1)
+				case iamv1.ResourceRepositoryBinding:
+					rows, err = tx.ProjectBindingIDs(ctx, q.ProjectID, lower, batch+1)
+				default:
+					return nil, false, ErrInvalidArgument
+				}
 				return rows, true, err
 			})
 		if err != nil {
-			return empty, err
+			return nil, "", err
 		}
 		if q.After != "" && lower == q.After && (len(rows) == 0 || rows[0] != q.After) {
-			return empty, ErrBindingCursor
+			return nil, "", ErrRepositoryCursor
 		}
 		for i, id := range rows {
 			if devopsv1.ValidateID("id", string(id)) != nil || id < lower || i > 0 && id <= rows[i-1] {
-				return empty, errors.New("invalid stored repository binding order")
+				return nil, "", errors.New("invalid stored repository directory order")
 			}
 			if i == batch {
 				lower = id
 				continue scan
 			}
-			read, err := q.AuthorizeRead(id)
+			if kind == iamv1.ResourceSourceConnection {
+				_, err = q.Authorize.source(a, id)
+			} else {
+				_, err = q.Authorize.check(a, iamv1.ActionDevOpsRepositoryBindingRead, kind, id)
+			}
 			if errors.Is(err, port.ErrPermissionDenied) {
 				if id == q.After {
-					return empty, ErrBindingCursor
+					return nil, "", ErrRepositoryCursor
 				}
 				continue
 			}
 			if err != nil {
-				return empty, err
-			}
-			if !sameRequest(read) || port.ValidateAuthorizationForRequest(read, iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id) != nil {
-				return empty, port.ErrAuthorizationUnavailable
+				return nil, "", err
 			}
 			if id == q.After {
 				continue
 			}
 			if len(ids) == size {
-				page.NextAfter = ids[size-1]
-				break scan
+				return ids, ids[size-1], nil
 			}
 			ids = append(ids, id)
 		}
 		break
 	}
+
+	return ids, "", nil
+}
+
+func (usecase *Usecase) ListRepositorySources(ctx context.Context, q RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error) {
+	var empty devopsv1.RepositorySourcePage
+	ids, next, err := usecase.repositoryIDs(ctx, q, iamv1.ResourceSourceConnection)
+	if err != nil {
+		return empty, err
+	}
+	a := q.Directory
+	// A sparse tenant may require several IAM batches. A project grant lost
+	// during the scan must also prevent an otherwise empty successful reply.
+	for _, action := range []iamv1.Action{iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsRepositoryBindingList} {
+		if _, err := q.Authorize.check(a, action, iamv1.ResourceDevOpsProject, q.ProjectID); err != nil {
+			return empty, err
+		}
+	}
+	page := devopsv1.RepositorySourcePage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, NextAfter: next, Items: []devopsv1.WorkspaceResource{}}
+	if len(ids) == 0 {
+		return page, nil
+	}
+	values, err := readConfiguration(ctx, usecase, a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID, func(ctx context.Context, tx Transaction) ([]devopsv1.WorkspaceResource, bool, error) {
+		labels, err := tx.LoadSourceLabels(ctx, ids)
+		return labels, true, err
+	})
+	if err != nil {
+		return empty, err
+	}
+	if len(values) != len(ids) {
+		return empty, ErrRepositoryCursor
+	}
+	for i, label := range values {
+		if label.ID != ids[i] || label.Name == "" || label.ProjectID != "" {
+			return empty, errors.New("stored source does not match the authorized directory")
+		}
+	}
+	page.Items = values
+	return page, nil
+}
+
+func (usecase *Usecase) ListRepositoryBindings(ctx context.Context, q RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error) {
+	var empty devopsv1.RepositoryBindingPage
+	ids, next, err := usecase.repositoryIDs(ctx, q, iamv1.ResourceRepositoryBinding)
+	if err != nil {
+		return empty, err
+	}
+	a := q.Directory
+	page := devopsv1.RepositoryBindingPage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, NextAfter: next, Items: []devopsv1.RepositoryBinding{}}
 	if len(ids) == 0 {
 		return page, nil
 	}
@@ -140,7 +192,7 @@ scan:
 		return empty, err
 	}
 	if len(values) != len(ids) {
-		return empty, ErrBindingCursor
+		return empty, ErrRepositoryCursor
 	}
 	for i, b := range values {
 		if b.Metadata.Scope != page.Scope || b.Metadata.ID != ids[i] || b.ProjectID != q.ProjectID || devopsv1.ValidateRepositoryBinding(b) != nil {

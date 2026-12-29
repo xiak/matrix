@@ -492,6 +492,110 @@ func TestRepositoryDiscoveryReauthorizesAndConfirmsTheExactSelectionOnce(t *test
 	}
 }
 
+func TestRepositorySourcesNeedBothPermissionsAndNeverConsultGitOrCapacity(t *testing.T) {
+	u, repo := repositoryProject(t)
+	ctx := t.Context()
+	// No discovery adapter, bindings, pipelines or delivery executors.
+	for n := 0; n < 52; n++ {
+		c := repo.state.connections["git"]
+		c.Metadata.ID = devopsv1.ResourceID(fmt.Sprintf("src-%02d", n))
+		c.Metadata.Name = "team"
+		repo.state.connections[c.Metadata.ID] = c
+	}
+	revoked := devopsv1.ResourceID("")
+	lostProject := false
+	q := RepositoryDirectoryQuery{ProjectID: "checkout",
+		ProjectRead: authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "checkout"),
+		Directory:   authorization(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, "checkout"),
+		Authorize: func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if !repo.mu.TryLock() {
+				t.Fatal("directory waited for IAM in a transaction")
+			}
+			repo.mu.Unlock()
+			if kind == iamv1.ResourceDevOpsProject {
+				if id != "checkout" || lostProject {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				return authorization(action, kind, id), nil
+			}
+			if kind != iamv1.ResourceSourceConnection {
+				t.Fatal("unexpected resource")
+			}
+			// Both a read-only grant and a discovery-only grant must be filtered.
+			if action == iamv1.ActionDevOpsSourceConnectionDiscover && (id == "git" || id == revoked || id[len(id)-1]%2 == 1) ||
+				action == iamv1.ActionDevOpsSourceConnectionRead && id == "src-00" {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return authorization(action, kind, id), nil
+		}}
+	page, err := u.ListRepositorySources(ctx, q)
+	if err != nil || page.ProjectID != q.ProjectID || page.Scope.TenantID != q.Directory.TenantID || len(page.Items) != 24 || page.NextAfter != "src-48" {
+		t.Fatalf("directory: items=%d next=%q err=%v", len(page.Items), page.NextAfter, err)
+	}
+	for i, v := range page.Items {
+		if v.ID != devopsv1.ResourceID(fmt.Sprintf("src-%02d", 2*(i+1))) || v.Name != "team" || v.ProjectID != "" {
+			t.Fatalf("wrong connection %+v", v)
+		}
+	}
+	q.After = page.NextAfter
+	tail, err := u.ListRepositorySources(ctx, q)
+	if err != nil || len(tail.Items) != 1 || tail.Items[0].ID != "src-50" || tail.NextAfter != "" {
+		t.Fatal("visible tail", err)
+	}
+	revoked = q.After
+	for _, id := range []devopsv1.ResourceID{"missing", "src-00", revoked} {
+		q.After = id
+		if p, err := u.ListRepositorySources(ctx, q); !errors.Is(err, ErrRepositoryCursor) || len(p.Items) > 0 || p.NextAfter != "" {
+			t.Fatal("stale cursor", err)
+		}
+	}
+	q.After = ""
+	revoked = "src-50"
+	if p, err := u.ListRepositorySources(ctx, q); err != nil || len(p.Items) != 24 || p.NextAfter != "" {
+		t.Fatal("invisible tail generated next page", err)
+	}
+	lostProject = true
+	if p, err := u.ListRepositorySources(ctx, q); !errors.Is(err, port.ErrPermissionDenied) || len(p.Items) > 0 {
+		t.Fatal("project grant changed while reading", err)
+	}
+	lostProject = false
+	allow := q.Authorize
+	for _, problem := range []string{"unavailable", "actor", "tenant", "purpose", "resource", "request"} {
+		q.Authorize = func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			decision, err := allow(a, k, id)
+			if id == "src-06" && a == iamv1.ActionDevOpsSourceConnectionRead {
+				switch problem {
+				case "unavailable":
+					return port.Authorization{}, port.ErrAuthorizationUnavailable
+				case "actor":
+					decision.Subject.ID = "other"
+				case "tenant":
+					decision.TenantID = "other"
+				case "purpose":
+					decision.Action = iamv1.ActionDevOpsSourceConnectionDiscover
+				case "resource":
+					decision.Resource.ID = "src-08"
+				case "request":
+					decision.RequestID = "other"
+				}
+			}
+			return decision, err
+		}
+		if p, err := u.ListRepositorySources(ctx, q); !errors.Is(err, port.ErrAuthorizationUnavailable) || len(p.Items) > 0 || p.NextAfter != "" {
+			t.Fatal("partial page on "+problem, err)
+		}
+	}
+	q.Authorize = func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if k == iamv1.ResourceSourceConnection {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		return allow(a, k, id)
+	}
+	if p, err := u.ListRepositorySources(ctx, q); err != nil || p.Items == nil || len(p.Items) != 0 || p.NextAfter != "" {
+		t.Fatal("empty directory disclosed denied entries", err)
+	}
+}
+
 func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *testing.T) {
 	u, repo := repositoryProject(t)
 	ctx := t.Context()
@@ -511,10 +615,10 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 			t.Fatal(err)
 		}
 	}
-	q := ListRepositoryBindingsQuery{
+	q := RepositoryDirectoryQuery{
 		ProjectID: project, ProjectRead: authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project),
 		Directory: authorization(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, project),
-		AuthorizeRead: func(id devopsv1.ResourceID) (port.Authorization, error) {
+		Authorize: func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
 			if !repo.mu.TryLock() {
 				t.Fatal("IAM called within transaction")
 			}
@@ -545,7 +649,7 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 	visible[first.NextAfter] = false
 	for _, cursor := range []devopsv1.ResourceID{first.NextAfter, "link-001", "missing"} {
 		q.After = cursor
-		if stale, err := u.ListRepositoryBindings(ctx, q); !errors.Is(err, ErrBindingCursor) || len(stale.Items) != 0 || stale.NextAfter != "" {
+		if stale, err := u.ListRepositoryBindings(ctx, q); !errors.Is(err, ErrRepositoryCursor) || len(stale.Items) != 0 || stale.NextAfter != "" {
 			t.Fatalf("stale anchor %q: %v", cursor, err)
 		}
 	}
@@ -562,7 +666,7 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 	}
 	visible["link-000"] = true
 	visible["link-002"] = true
-	read := q.AuthorizeRead
+	read := q.Authorize
 	for _, mutate := range []func(*port.Authorization){
 		func(a *port.Authorization) { a.Subject.ID = "somebody-else" },
 		func(a *port.Authorization) { a.TenantID = "other" },
@@ -571,8 +675,8 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 		func(a *port.Authorization) { a.List = true },
 		func(a *port.Authorization) { a.Action = iamv1.ActionDevOpsRepositoryBindingRecheck },
 	} {
-		q.AuthorizeRead = func(id devopsv1.ResourceID) (port.Authorization, error) {
-			a, err := read(id)
+		q.Authorize = func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			a, err := read(action, kind, id)
 			if id == "link-002" {
 				mutate(&a)
 			}
@@ -686,6 +790,25 @@ func (tx *memoryTransaction) SourceConfigurationVersion(_ context.Context, id de
 func (tx *memoryTransaction) LoadSourceConnection(_ context.Context, id devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error) {
 	v, ok := tx.repository.state.connections[id]
 	return v, ok, nil
+}
+func (tx *memoryTransaction) SourceConnectionIDs(_ context.Context, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+	var ids []devopsv1.ResourceID
+	for id := range tx.repository.state.connections {
+		if id >= lower {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids[:min(len(ids), limit)], nil
+}
+func (tx *memoryTransaction) LoadSourceLabels(_ context.Context, ids []devopsv1.ResourceID) ([]devopsv1.WorkspaceResource, error) {
+	var labels []devopsv1.WorkspaceResource
+	for _, id := range ids {
+		if c, ok := tx.repository.state.connections[id]; ok {
+			labels = append(labels, devopsv1.WorkspaceResource{ID: id, Name: c.Metadata.Name})
+		}
+	}
+	return labels, nil
 }
 func (tx *memoryTransaction) ProjectBindingIDs(_ context.Context, project, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
 	var ids []devopsv1.ResourceID

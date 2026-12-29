@@ -175,6 +175,41 @@ func (transaction *configurationTransaction) LoadRepositoryBinding(
 const bindingSelect = `SELECT id,project_id,source_connection_id,external_repository_id,
         content_digest,resource_version,document FROM delivery.repository_bindings`
 
+func (transaction *configurationTransaction) SourceConnectionIDs(ctx context.Context, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+	rows, err := transaction.tx.Query(ctx, `SELECT id FROM delivery.source_connections
+        WHERE tenant_id=$1 AND id>=$2 ORDER BY id LIMIT $3`, transaction.tenantID, lower, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[devopsv1.ResourceID])
+}
+
+// Project pickers must not load connection endpoints or secret references.
+func (transaction *configurationTransaction) LoadSourceLabels(ctx context.Context, ids []devopsv1.ResourceID) ([]devopsv1.WorkspaceResource, error) {
+	rows, err := transaction.tx.Query(ctx, `SELECT id,resource_version,document->'metadata' FROM delivery.source_connections
+        WHERE tenant_id=$1 AND id=ANY($2::text[]) ORDER BY id`, transaction.tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (devopsv1.WorkspaceResource, error) {
+		var id devopsv1.ResourceID
+		var version uint64
+		var document []byte
+		var meta devopsv1.ResourceMetadata
+		var empty devopsv1.WorkspaceResource
+		if err := row.Scan(&id, &version, &document); err != nil {
+			return empty, err
+		}
+		if err := decodeDocument("SourceConnection metadata", document, &meta); err != nil {
+			return empty, err
+		}
+		if devopsv1.ValidateResourceMetadata(meta) != nil || id != meta.ID || meta.Scope.TenantID != transaction.tenantID || version != meta.ResourceVersion {
+			return empty, errors.New("stored source connection label mismatch")
+		}
+		return devopsv1.WorkspaceResource{ID: id, Name: meta.Name}, nil
+	})
+}
+
 func (transaction *configurationTransaction) ProjectBindingIDs(ctx context.Context, project, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
 	rows, err := transaction.tx.Query(ctx, `SELECT id FROM delivery.repository_bindings
         WHERE tenant_id=$1 AND project_id=$2 AND id>=$3 ORDER BY id LIMIT $4`, transaction.tenantID, project, lower, limit)

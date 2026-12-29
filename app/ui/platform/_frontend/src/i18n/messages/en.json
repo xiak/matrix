@@ -990,7 +990,10 @@
     "targetUnavailable": "Check unavailable"
   },
   "ProjectRepositories": {
-    "noDirectory": "No connections available to select. If you have access to a specific connection, enter its ID.",
+    "loadingSources": "Loading authorized connections…",
+    "sourcesChanged": "The connection list changed. Reload from the first page.",
+    "sourceUnavailable": "Connections are unavailable. Retry or enter a connection ID.",
+    "noDirectory": "No connections available. Check the connection setup and your read and discovery permissions.",
     "add": "Add repositories",
     "connectionId": "Source connection ID",
     "choose": "Select a source connection",
@@ -2179,7 +2182,7 @@
     "createProject": "Create project",
     "pipelineCount": "Pipelines · {count}",
     "noPipeline": "No pipelines are visible in this project.",
-    "noProjectConnection": "No delivery connection is available. You can still manage requirements and plans.",
+    "noProjectConnection": "No delivery connection is available. You can still add repositories and manage requirements and plans.",
     "pickProject": "Select a project again",
     "readingDirectory": "Loading {label}…",
     "retryDirectory": "Reload {label}",

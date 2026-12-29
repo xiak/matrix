@@ -4354,68 +4354,132 @@ const addedRepository = (index: number) => {
 async function discoverById() {
   await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
   fireEvent.click(projectAction("add-repository"));
+  await waitFor(() => expect(projectAction("load-sources")).toBeTruthy());
+  fireEvent.click(projectAction("toggle-source"));
   fireEvent.change(document.querySelector('input[name="source-connection-id"]')!, { target: { value: "gitea-east" } });
   fireEvent.click(projectAction("discover-repositories"));
 }
 
 it("discovers repositories by exact source and retries only the unconfirmed binding with the original intent", async () => {
   const first = addedRepository(0), second = addedRepository(1);
-  const f = await visitRepositories([repoPage([]), Response.json(discoveryPage), Response.json(first, { status: 201 }),
+  const f = await visitRepositories([repoPage([]), refused(503), Response.json(discoveryPage), Response.json(first, { status: 201 }),
     Response.json({}, { status: 503 }), Response.json(second, { status: 201 }), repoPage([first, second])]);
   await discoverById();
   await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
-  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/sales/source-connections/gitea-east/repositories?page=1");
+  expect(f.mock.calls[4]![0]).toBe(installedRoutes.devops + "projects/sales/source-connections/gitea-east/repositories?page=1");
   for (const field of selectedRepositories()) fireEvent.click(field);
   fireEvent.click(projectAction("review-repositories"));
   const ids = document.querySelectorAll<HTMLInputElement>('input[name="binding-id"]');
   fireEvent.change(ids[1]!, { target: { value: ids[0]!.value } });
   expect(projectAction("confirm-repositories").disabled).toBe(true);
   fireEvent.change(ids[1]!, { target: { value: second.metadata.id } });
-  expect(f).toHaveBeenCalledTimes(4);
+  expect(f).toHaveBeenCalledTimes(5);
   fireEvent.click(projectAction("confirm-repositories"));
   await waitFor(() => expect(document.querySelector('[data-binding-result="uncertain"]')).toBeTruthy());
   expect(document.querySelectorAll('[data-binding-result="added"]')).toHaveLength(1);
   fireEvent.click(projectAction("confirm-repositories"));
   await waitFor(() => expect(document.querySelectorAll('[data-binding-result="added"]')).toHaveLength(2));
-  expect(f).toHaveBeenCalledTimes(7);
+  expect(f).toHaveBeenCalledTimes(8);
   for (const [i, item] of [first, second, second].entries()) {
-    const [url, options] = f.mock.calls[i + 4]!;
+    const [url, options] = f.mock.calls[i + 5]!;
     expect(url).toBe(installedRoutes.devops + "repository-bindings");
     expect(options.method).toBe("POST");
     expect(JSON.parse(options.body)).toEqual({ id: item.metadata.id, name: item.metadata.id, projectId: "sales",
       spec: item.spec, sourceConnectionVersion: 7 });
   }
-  const keys = f.mock.calls.slice(4).map(call => call[1].headers["Idempotency-Key"]);
+  const keys = f.mock.calls.slice(5).map(call => call[1].headers["Idempotency-Key"]);
   expect(keys[0]).toBeTruthy();
   expect(keys[0]).not.toBe(keys[1]);
   expect(keys[1]).toBe(keys[2]);
   fireEvent.click(projectAction("finish-repositories"));
   await waitFor(() => expect(bindingRow(second.metadata.id)).toBeTruthy());
-  expect(f).toHaveBeenCalledTimes(8);
-  expect(f.mock.calls[7]![0]).toBe(repositoryPath);
+  expect(f).toHaveBeenCalledTimes(9);
+  expect(f.mock.calls[8]![0]).toBe(repositoryPath);
 });
 
-it("opens the optional source directory on request and keeps precise discovery available after a directory denial", async () => {
-  const f = await visitRepositories([repoPage([]), Response.json({}, { status: 403 }),
-    page([{ id: "gitea-east", name: "east" }]), Response.json(discoveryPage)]);
+const sourceDirectoryPath = installedRoutes.devops + "projects/sales/source-connections";
+const sourceSelect = () => document.querySelector<HTMLSelectElement>('select[name="repository-source"]');
+const sourceEast = { id: "gitea-east", name: "east" }, sourceWest = { id: "gitea-west", name: "west" };
+async function openPicker() {
   await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
   fireEvent.click(projectAction("add-repository"));
+}
+it("offers sources to a single project reader without a delivery directory or remote read", async () => {
+  const f = await visitRepositories([repoPage([]), repoPage([sourceEast, sourceWest]), Response.json(discoveryPage)]);
   expect(f).toHaveBeenCalledTimes(3);
-  fireEvent.click(projectAction("load-sources"));
-  await waitFor(() => expect(projectAction("load-sources").disabled).toBe(false));
-  expect(document.querySelector('input[name="source-connection-id"]')).toBeTruthy();
-  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "source-connections");
-  fireEvent.click(projectAction("load-sources"));
-  await waitFor(() => expect(document.querySelector('select[name="repository-source"]')).toBeTruthy());
-  fireEvent.change(document.querySelector('select[name="repository-source"]')!, { target: { value: "gitea-east" } });
-  expect(f).toHaveBeenCalledTimes(5);
+  await openPicker();
+  await waitFor(() => expect(sourceSelect()?.options).toHaveLength(3));
+  expect(f.mock.calls[3]![0]).toBe(sourceDirectoryPath);
+  expect(f.mock.calls[3]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
+  expect(projectAction("discover-repositories").disabled).toBe(true);
+  fireEvent.change(sourceSelect()!, { target: { value: "gitea-east" } });
+  expect(f).toHaveBeenCalledTimes(4);
   fireEvent.click(projectAction("discover-repositories"));
   await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
-  expect(f).toHaveBeenCalledTimes(6);
+  expect(f.mock.calls[4]![0]).toBe(sourceDirectoryPath + "/gitea-east/repositories?page=1");
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("clears the selected connection while paging sources and restarts only on demand after a stale anchor", async () => {
+  const first = () => repoPage([sourceEast], { nextAfter: sourceEast.id });
+  const f = await visitRepositories([repoPage([]), first(), repoPage([sourceWest]), first(), refused(409), repoPage([])]);
+  await openPicker();
+  await waitFor(() => expect(sourceSelect()).toBeTruthy());
+  fireEvent.change(sourceSelect()!, { target: { value: sourceEast.id } });
+  fireEvent.click(projectAction("next-sources"));
+  expect(sourceSelect()).toBeNull();
+  await waitFor(() => expect(sourceSelect()?.options[1]?.value).toBe(sourceWest.id));
+  expect(sourceSelect()!.value).toBe("");
+  expect(projectAction("discover-repositories").disabled).toBe(true);
+  fireEvent.click(projectAction("previous-sources"));
+  await waitFor(() => expect(sourceSelect()?.options[1]?.value).toBe(sourceEast.id));
+  fireEvent.click(projectAction("next-sources"));
+  await waitFor(() => expect(projectAction("load-sources")).toBeTruthy());
+  expect(sourceSelect()).toBeNull();
+  expect(f).toHaveBeenCalledTimes(7);
+  fireEvent.click(projectAction("load-sources"));
+  await screen.findByText(/没有可选连接|No connections available/);
+  expect(f.mock.calls.slice(3).map(([url]) => url)).toEqual(["", "?after=gitea-east", "", "?after=gitea-east", ""]
+    .map(cursor => sourceDirectoryPath + cursor));
+});
+
+it("ignores a late source page after switching to ID and purges the project on access loss", async () => {
+  const slow = delayedDirectory();
+  const f = await visitRepositories([repoPage([repoItem()]), slow.promise, refused()]);
+  await openPicker();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  fireEvent.click(projectAction("toggle-source"));
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  await act(async () => { slow.resolve(repoPage([sourceEast])); await slow.promise; });
+  expect(sourceSelect()).toBeNull();
+  expect(document.querySelector('input[name="source-connection-id"]')).toBeTruthy();
+  fireEvent.click(projectAction("toggle-source"));
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(document.querySelector("[data-repository-picker]")).toBeNull();
+  expect(bindingRow()).toBeNull();
+  expect(f.mock.calls.slice(3).map(([url]) => url)).toEqual([sourceDirectoryPath, sourceDirectoryPath]);
+});
+
+it("rejects source pages from another project or tenant, hidden cursors and non-label fields", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
+  const { signal } = new AbortController();
+  for (const patch of [
+    { projectId: "other" }, { scope: { tenantId: "other" } }, { nextAfter: "not-visible" }, { items: null },
+    { items: [sourceWest, sourceEast] }, { items: [sourceEast, sourceEast] }, { items: [{ ...sourceEast, id: "bad/path" }] },
+    { items: [{ ...sourceEast, name: 5 }] }, { items: [{ ...sourceEast, projectId: "other" }] },
+    { items: [{ ...sourceEast, spec: {} }] }, { items: [], nextAfter: "anchor" }
+  ]) {
+    f.mockResolvedValueOnce(repoPage([sourceEast], patch));
+    await expect(client.sources(undefined, signal)).rejects.toThrow();
+  }
+  f.mockResolvedValueOnce(repoPage([sourceEast]));
+  await expect(client.sources(sourceEast.id, signal)).rejects.toThrow();
 });
 
 it("clears the repository selection on pagination and drops the page on a withdrawn grant", async () => {
-  const f = await visitRepositories([repoPage([repoItem()]), Response.json({ ...discoveryPage, hasMore: true }),
+  const f = await visitRepositories([repoPage([repoItem()]), refused(503), Response.json({ ...discoveryPage, hasMore: true }),
     Response.json({ ...discoveryPage, page: 2, items: [] }), Response.json({}, { status: 403 })]);
   await discoverById();
   await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
@@ -4432,7 +4496,7 @@ it("clears the repository selection on pagination and drops the page on a withdr
 });
 
 it("keeps a conflict for manual review without silently replacing any binding", async () => {
-  const f = await visitRepositories([repoPage([]), Response.json(discoveryPage), Response.json({}, { status: 409 })]);
+  const f = await visitRepositories([repoPage([]), refused(503), Response.json(discoveryPage), Response.json({}, { status: 409 })]);
   await discoverById();
   await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
   fireEvent.click(selectedRepositories()[0]!);
@@ -4440,7 +4504,7 @@ it("keeps a conflict for manual review without silently replacing any binding", 
   fireEvent.click(projectAction("confirm-repositories"));
   await waitFor(() => expect(document.querySelector('[data-binding-result="conflict"]')).toBeTruthy());
   expect(projectAction("confirm-repositories")).toBeNull();
-  expect(f).toHaveBeenCalledTimes(5);
+  expect(f).toHaveBeenCalledTimes(6);
 });
 
 it("rejects untrusted repository pages and mismatched creation receipts", async () => {

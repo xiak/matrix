@@ -8,19 +8,18 @@ import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
-import { RepositoryPicker, type SourceDirectory } from "./RepositoryPicker";
+import { RepositoryPicker } from "./RepositoryPicker";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  sourceDirectory: SourceDirectory;
   salesClosed: boolean; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, sourceDirectory, onBack, onExpired, salesClosed }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, onBack, onExpired, salesClosed }: Props) {
   const t = useTranslations("ProjectRepositories");
   const pager = useTranslations("ProjectChanges");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
@@ -120,7 +119,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
           next={next ? () => turn([...cursors, next]) : undefined} />
       </Table.Footer>}
     </ContentPage.Directory>
-    {adding && page && !salesClosed && <RepositoryPicker client={client} project={project} sourceDirectory={sourceDirectory}
+    {adding && page && !salesClosed && <RepositoryPicker client={client} project={project}
       onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
       onClose={submitted => {
         setAdding(false);
