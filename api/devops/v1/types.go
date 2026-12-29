@@ -116,11 +116,32 @@ type RepositoryBindingPage struct {
 	NextAfter ResourceID          `json:"nextAfter,omitempty"`
 }
 
+const (
+	RepositoryDiscoveryPageSize = 8
+	MaxRepositoryPage           = 10000
+)
+
+// Only the read identity of the approved connection is used. These are
+// candidates, not bindings, webhook permissions or delivery assignments.
+type RepositoryCandidates struct {
+	Scope                   ResourceScope           `json:"scope"`
+	ProjectID               ResourceID              `json:"projectId"`
+	SourceConnectionID      ResourceID              `json:"sourceConnectionId"`
+	SourceConnectionVersion uint64                  `json:"sourceConnectionVersion"`
+	ObservedAt              time.Time               `json:"observedAt"`
+	Page                    uint64                  `json:"page"`
+	HasMore                 bool                    `json:"hasMore"`
+	Items                   []RepositoryBindingSpec `json:"items"`
+}
+
 type CreateRepositoryBindingRequest struct {
-	ID        ResourceID            `json:"id"`
-	Name      string                `json:"name"`
-	ProjectID ResourceID            `json:"projectId"`
-	Spec      RepositoryBindingSpec `json:"spec"`
+	// The project picker confirms a fresh remote read. Preconfigured
+	// deployments also support provisioning pending bindings offline.
+	SourceConnectionVersion *uint64               `json:"sourceConnectionVersion,omitempty"`
+	ID                      ResourceID            `json:"id"`
+	Name                    string                `json:"name"`
+	ProjectID               ResourceID            `json:"projectId"`
+	Spec                    RepositoryBindingSpec `json:"spec"`
 }
 
 type UpdateRepositoryBindingRequest struct {

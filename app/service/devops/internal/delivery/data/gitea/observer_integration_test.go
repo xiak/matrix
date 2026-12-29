@@ -96,9 +96,39 @@ func TestRealGitea1273MultipleConnections(t *testing.T) {
 			t.Fatalf("binding %s: %s, want %s, err=%v", r.Metadata.ID, result.Reason, want, err)
 		}
 	}
+	discover := func(t *testing.T, c devopsv1.SourceConnection, binding devopsv1.RepositoryBinding, want string) {
+		t.Helper()
+		request := domain.RepositoryLookup{Confirm: &binding.Spec}
+		reply := observer.ReadRepositories(t.Context(), c, request)
+		if !reply.Valid(c.Metadata.ID, request) || reply.Status != want {
+			t.Fatalf("repository %s: discovery returned %s, want %s", binding.Metadata.ID, reply.Status, want)
+		}
+	}
 	if !t.Run("before revocation", func(t *testing.T) {
 		// The subtest cleanup revokes only A's read token at Gitea.
 		fetchKeys[a.Spec.FetchCredentialRef] = staticCredentialResolver{purpose: sourcecredential.PurposeFetch, value: provisionRealToken(t, upstreamA, "read-a", read).value}
+		for _, c := range []devopsv1.SourceConnection{a, b} {
+			request := domain.RepositoryLookup{Page: 1}
+			page := observer.ReadRepositories(t.Context(), c, request)
+			if !page.Valid(c.Metadata.ID, request) || page.Status != domain.SourceReadable {
+				t.Fatalf("cannot list %s: %s", c.Metadata.ID, page.Status)
+			}
+			for _, binding := range []devopsv1.RepositoryBinding{freightA, freightB, packingA} {
+				if binding.Spec.SourceConnectionID != c.Metadata.ID {
+					continue
+				}
+				found := false
+				for _, spec := range page.Items {
+					if spec == binding.Spec {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing repository: %s", binding.Metadata.ID)
+				}
+				discover(t, c, binding, domain.SourceReadable)
+			}
+		}
 		verify(t, a, freightA, devopsv1.RepositoryBindingReasonObserved)
 		verify(t, b, freightB, devopsv1.RepositoryBindingReasonObserved)
 		verify(t, a, packingA, devopsv1.RepositoryBindingReasonObserved)
@@ -119,6 +149,8 @@ func TestRealGitea1273MultipleConnections(t *testing.T) {
 			if replacement.ID == renamed.ID {
 				t.Fatal("the replacement should have a distinct identity")
 			}
+			discover(t, a, packingA, domain.SourceChanged)
+			discover(t, a, moved, domain.SourceReadable)
 			verify(t, a, packingA, devopsv1.RepositoryBindingReasonIdentityMismatch)
 			verify(t, a, moved, devopsv1.RepositoryBindingReasonObserved)
 		})
@@ -128,6 +160,8 @@ func TestRealGitea1273MultipleConnections(t *testing.T) {
 	}) {
 		return
 	}
+	discover(t, a, freightA, domain.SourceDenied)
+	discover(t, b, freightB, domain.SourceReadable)
 	verify(t, a, freightA, devopsv1.RepositoryBindingReasonFetchPermissionDenied)
 	verify(t, a, packingA, devopsv1.RepositoryBindingReasonFetchPermissionDenied)
 	verify(t, b, freightB, devopsv1.RepositoryBindingReasonObserved)

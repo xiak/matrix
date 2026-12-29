@@ -1177,6 +1177,11 @@ CREATE TABLE IF NOT EXISTS delivery.mutations (
     )
 );
 
+CREATE INDEX IF NOT EXISTS source_configuration_revision
+    ON delivery.mutations(tenant_id, command_target_id,
+        ((result_document#>>'{sourceConnection,metadata,resourceVersion}')::bigint) DESC)
+    WHERE mutation_kind IN ('CREATE_SOURCE_CONNECTION','UPDATE_SOURCE_CONNECTION');
+
 ALTER TABLE delivery.mutations
     DROP CONSTRAINT IF EXISTS mutations_values_valid;
 ALTER TABLE delivery.mutations
@@ -1447,6 +1452,32 @@ BEGIN
     END IF;
 END
 $matrix_audit_outbox_state_constraint$;
+
+-- Short-lived handoff between the API and the existing source observer.
+-- No configuration mutation, credential, upstream URL or reusable catalog.
+CREATE TABLE IF NOT EXISTS delivery.repository_lookups (
+    tenant_id text COLLATE "C" NOT NULL,
+    ticket text COLLATE "C" NOT NULL,
+    source_id text COLLATE "C" NOT NULL,
+    source_version bigint NOT NULL,
+    lookup jsonb NOT NULL,
+    expires_at timestamptz NOT NULL,
+    claimed boolean NOT NULL DEFAULT false,
+    observed_at timestamptz,
+    answer jsonb,
+    PRIMARY KEY (tenant_id,ticket),
+    FOREIGN KEY (tenant_id,source_id) REFERENCES delivery.source_connections(tenant_id,id),
+    CONSTRAINT repository_lookup_shape CHECK (
+        ticket ~ '^[0-9a-f]{32}$' AND source_version > 0
+        AND jsonb_typeof(lookup)='object' AND octet_length(lookup::text)<=2048
+        AND (answer IS NULL)=(observed_at IS NULL)
+        AND (answer IS NULL OR (claimed AND observed_at<expires_at
+             AND jsonb_typeof(answer)='object' AND octet_length(answer::text)<=16384))
+    )
+);
+CREATE INDEX IF NOT EXISTS repository_lookups_expiry ON delivery.repository_lookups(expires_at);
+ALTER TABLE delivery.repository_lookups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.repository_lookups FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS delivery.source_observation_tasks (
     tenant_id text COLLATE "C" NOT NULL,
@@ -2626,6 +2657,7 @@ BEGIN
         'source_archives', 'build_receipts', 'check_receipts',
         'pipeline_run_logs', 'check_history',
         'mutations', 'audit_operations',
+        'repository_lookups',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
         'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
@@ -2801,6 +2833,7 @@ DECLARE
 BEGIN
     FOREACH table_name IN ARRAY ARRAY[
         'source_connections', 'repository_bindings',
+        'repository_lookups',
         'source_observation_tasks', 'source_observer_heartbeat',
         'audit_operations', 'audit_outbox'
     ]
@@ -9225,6 +9258,78 @@ REVOKE ALL ON FUNCTION delivery.record_check_reporter_heartbeat(text)
 GRANT EXECUTE ON FUNCTION delivery.record_check_reporter_heartbeat(text)
     TO matrix_devops_check_reporter;
 
+-- A caller cannot submit a connection document. Both submission and
+-- consumption compare the stored version, including credential rotation.
+CREATE OR REPLACE FUNCTION delivery.request_repositories(
+    request_ticket text, requested_source text, expected_version bigint, query_spec jsonb
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $function$
+DECLARE
+    tenant text := delivery.current_tenant_id();
+BEGIN
+    IF tenant IS NULL OR NOT EXISTS (
+        SELECT 1 FROM delivery.source_connections
+         WHERE tenant_id=tenant AND id=requested_source AND resource_version=expected_version
+    ) THEN RETURN false; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('repository-lookup:' || tenant,0));
+    IF (SELECT count(*) FROM delivery.repository_lookups
+         WHERE tenant_id=tenant AND expires_at>clock_timestamp()) >= 8 THEN
+        RAISE EXCEPTION USING ERRCODE='53300',MESSAGE='repository discovery busy';
+    END IF;
+    INSERT INTO delivery.repository_lookups(tenant_id,ticket,source_id,source_version,lookup,expires_at)
+        VALUES(tenant,request_ticket,requested_source,expected_version,query_spec,clock_timestamp()+interval '15 seconds');
+    RETURN true;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION delivery.claim_repository_lookup()
+RETURNS TABLE(tenant_id text, ticket text, source_version bigint, connection jsonb, lookup jsonb)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $function$
+BEGIN
+    DELETE FROM delivery.repository_lookups q WHERE q.expires_at <= statement_timestamp();
+    RETURN QUERY
+    WITH candidate AS (
+        SELECT q.tenant_id,q.ticket FROM delivery.repository_lookups q
+         WHERE NOT q.claimed AND q.expires_at>clock_timestamp()
+         ORDER BY q.expires_at,q.ticket LIMIT 1 FOR UPDATE SKIP LOCKED
+    )
+    UPDATE delivery.repository_lookups q SET claimed=true
+      FROM candidate e, delivery.source_connections c
+     WHERE q.tenant_id=e.tenant_id AND q.ticket=e.ticket
+       AND c.tenant_id=q.tenant_id AND c.id=q.source_id
+    RETURNING q.tenant_id,q.ticket,q.source_version,c.document,q.lookup;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION delivery.reply_repository_lookup(
+    requested_tenant text, request_ticket text, observation jsonb
+) RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $function$
+    UPDATE delivery.repository_lookups
+       SET observed_at=statement_timestamp(),answer=observation
+     WHERE tenant_id=requested_tenant AND ticket=request_ticket AND claimed
+       AND answer IS NULL AND expires_at>clock_timestamp();
+$function$;
+
+CREATE OR REPLACE FUNCTION delivery.take_repository_lookup(request_ticket text, abandon boolean)
+RETURNS TABLE(observed_at timestamptz, answer jsonb)
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $function$
+    DELETE FROM delivery.repository_lookups q USING delivery.source_connections c
+     WHERE q.tenant_id=delivery.current_tenant_id() AND q.ticket=request_ticket
+       AND q.tenant_id=c.tenant_id AND q.source_id=c.id
+       AND (abandon OR (q.answer IS NOT NULL AND q.expires_at>clock_timestamp()))
+    RETURNING q.observed_at,CASE WHEN q.source_version=c.resource_version THEN q.answer
+        ELSE '{"status":"CHANGED"}'::jsonb END;
+$function$;
+
+REVOKE ALL ON FUNCTION delivery.request_repositories(text,text,bigint,jsonb),
+    delivery.take_repository_lookup(text,boolean), delivery.claim_repository_lookup(),
+    delivery.reply_repository_lookup(text,text,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.request_repositories(text,text,bigint,jsonb),
+    delivery.take_repository_lookup(text,boolean) TO matrix_devops_api;
+
 CREATE OR REPLACE FUNCTION delivery.record_source_observer_heartbeat(
     requested_worker_id text
 )
@@ -10464,6 +10569,8 @@ GRANT EXECUTE ON FUNCTION delivery.claim_source_observation(text, integer)
 GRANT EXECUTE ON FUNCTION delivery.complete_source_observation(
     text, text, text, bigint, text, bigint, jsonb, jsonb
 ) TO matrix_devops_source_observer;
+GRANT EXECUTE ON FUNCTION delivery.claim_repository_lookup(),
+    delivery.reply_repository_lookup(text,text,jsonb) TO matrix_devops_source_observer;
 GRANT EXECUTE ON FUNCTION delivery.source_observer_readiness()
     TO matrix_devops_source_observer;
 

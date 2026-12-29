@@ -324,6 +324,14 @@ func writeAuthorizationError(response http.ResponseWriter, requestID string, err
 
 func writeWorkflowError(response http.ResponseWriter, requestID string, err error) {
 	switch {
+	case errors.Is(err, port.ErrPermissionDenied), errors.Is(err, port.ErrUnauthenticated), errors.Is(err, port.ErrAuthorizationUnavailable):
+		writeAuthorizationError(response, requestID, err)
+	case errors.Is(err, pipelineconfiguration.ErrRepositoryChanged):
+		writeProblem(response, requestID, http.StatusConflict, devopsv1.ErrorConflict, "Repository changed", "verify the connection and repository again", false)
+	case errors.Is(err, pipelineconfiguration.ErrRepositoryThrottled):
+		writeProblem(response, requestID, http.StatusTooManyRequests, devopsv1.ErrorResourceExhausted, "Provider busy", "retry discovery later", true)
+	case errors.Is(err, pipelineconfiguration.ErrRepositoryUnavailable), errors.Is(err, pipelineconfiguration.ErrRepositoryUnsupported):
+		writeProblem(response, requestID, http.StatusServiceUnavailable, devopsv1.ErrorUnavailable, "Source unavailable", "this source cannot confirm readable repositories", true)
 	case errors.Is(err, pipelineconfiguration.ErrInvalidArgument):
 		writeProblem(response, requestID, http.StatusUnprocessableEntity,
 			devopsv1.ErrorInvalidArgument, "Invalid argument", "request violates the DevOps workflow contract", false)

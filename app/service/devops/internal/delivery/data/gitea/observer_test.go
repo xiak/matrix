@@ -74,6 +74,58 @@ func TestPrivateManagedSourceUsesOnlyItsPinnedIngressAndReadIdentity(t *testing.
 	}
 }
 
+func TestRepositoryDiscoveryUsesFetchOnlyAndRechecksIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		mode        observerServerMode
+		wantList    string
+		wantConfirm string
+	}{
+		{"no report access", observerServerMode{denyReport: true}, domain.SourceReadable, domain.SourceReadable},
+		{"no pull", observerServerMode{denyFetch: true}, domain.SourceReadable, domain.SourceDenied},
+		{"missing", observerServerMode{missingRepository: true}, domain.SourceUnavailable, domain.SourceChanged},
+		{"renamed", observerServerMode{mismatchIdentity: true}, domain.SourceReadable, domain.SourceChanged},
+		{"unsupported version", observerServerMode{version: "9.9.9"}, domain.SourceUnsupported, domain.SourceUnsupported},
+		{"throttled", observerServerMode{throttle: true}, domain.SourceThrottled, domain.SourceThrottled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newObserverServer(t, tc.mode)
+			defer server.Close()
+			observer := observerForServer(t, server)
+			c := observerConnection(server.URL)
+			spec := observerBinding(t, c).Spec
+			page := domain.RepositoryLookup{Page: 2}
+			candidates := observer.ReadRepositories(t.Context(), c, page)
+			if candidates.Status != tc.wantList || !candidates.Valid(c.Metadata.ID, page) {
+				t.Fatalf("page: %#v", candidates)
+			}
+			if tc.wantList == domain.SourceReadable {
+				if !candidates.HasMore || tc.mode.denyFetch && len(candidates.Items) != 0 || !tc.mode.denyFetch && (len(candidates.Items) != 1 || candidates.Items[0].ExternalRepositoryID != "42") {
+					t.Fatalf("filter or page: %#v", candidates)
+				}
+			}
+			confirmation := domain.RepositoryLookup{Confirm: &spec}
+			checked := observer.ReadRepositories(t.Context(), c, confirmation)
+			if checked.Status != tc.wantConfirm || !checked.Valid(c.Metadata.ID, confirmation) {
+				t.Fatalf("confirmation: %#v", checked)
+			}
+			if tc.wantConfirm == domain.SourceReadable {
+				for _, kind := range []string{"id", "branch"} {
+					changed := spec
+					if kind == "id" {
+						changed.ExternalRepositoryID = "43"
+					} else {
+						changed.TrustedDefaultBranch = "next"
+					}
+					if got := observer.ReadRepositories(t.Context(), c, domain.RepositoryLookup{Confirm: &changed}); got.Status != domain.SourceChanged {
+						t.Fatalf("accepted changed %s: %s", kind, got.Status)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestConnectionObservationFailsClosedWithNormalizedReasons(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -164,6 +216,7 @@ func (resolver staticCredentialResolver) Resolve(
 }
 
 type observerServerMode struct {
+	throttle          bool
 	private           bool
 	version           string
 	rejectUser        bool
@@ -227,7 +280,16 @@ func newObserverServer(t *testing.T, mode observerServerMode) *httptest.Server {
 				return
 			}
 			_, _ = fmt.Fprintf(response, `{"id":1,"login":%q}`, token[:8])
-		case "/api/v1/repos/matrix/service":
+		case "/api/v1/user/repos", "/api/v1/repos/matrix/service":
+			if mode.throttle {
+				response.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			list := request.URL.Path == "/api/v1/user/repos"
+			if list && (request.Header.Get("Authorization") != "token "+observerFetch || request.URL.Query().Get("page") != "2" || request.URL.Query().Get("limit") != "8") {
+				response.WriteHeader(400)
+				return
+			}
 			if mode.missingRepository {
 				response.WriteHeader(http.StatusNotFound)
 				return
@@ -242,6 +304,11 @@ func newObserverServer(t *testing.T, mode observerServerMode) *httptest.Server {
 			}
 			if mode.unsupportedFormat {
 				objectFormat = "sha256"
+			}
+			if list {
+				response.Header().Set("Link", `<https://untrusted.example/repos?page=3>; rel="next"`)
+				_, _ = fmt.Fprint(response, `[{"id":123,"empty":true,"permissions":{"pull":true}},`)
+				defer fmt.Fprint(response, "]")
 			}
 			_, _ = fmt.Fprintf(response,
 				`{"id":42,"full_name":%q,"url":%q,"html_url":%q,"clone_url":%q,"default_branch":"main","object_format_name":%q,"permissions":{"pull":%t,"push":%t}}`,

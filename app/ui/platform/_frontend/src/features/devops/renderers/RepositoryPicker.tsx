@@ -1,0 +1,200 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
+import { Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
+import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import { pipelineID } from "../repositories/delivery";
+import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
+import type { RepositoryCandidates, repositoryBindingsClient } from "../repositories/repositoryBindings";
+import { useProjectRead } from "./useProjectRead";
+import styles from "./ProjectRepositories.module.css";
+
+export type SourceDirectory = {
+  connections?: ResourceChoice[];
+  loading: boolean;
+  failed: boolean;
+  load(): void;
+};
+
+type Props = {
+  client: ReturnType<typeof repositoryBindingsClient>;
+  project: ResourceChoice;
+  sourceDirectory: SourceDirectory;
+  onExpired(): void;
+  onDenied(): void;
+  onClose(submitted: boolean): void;
+};
+type Selection = { source: string; page: number };
+type Choice = {
+  spec: RepositoryBindingSpec; binding: string; key: string;
+  state?: "sending" | "added" | "uncertain" | "conflict" | "rejected";
+};
+const validName = new RegExp("^" + namePattern + "$");
+
+function suggestedId(spec: RepositoryBindingSpec) {
+  const part = (id: string) => id.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const suffix = part(spec.externalRepositoryId).slice(0, 30).replace(/-$/, "");
+  return part(spec.sourceConnectionId).slice(0, 62 - suffix.length).replace(/-$/, "") + "-" + suffix;
+}
+
+export function RepositoryPicker({ client, project, sourceDirectory, onExpired, onDenied, onClose }: Props) {
+  const t = useTranslations("ProjectRepositories");
+  const { connections, loading, failed } = sourceDirectory;
+  const [source, setSource] = useState("");
+  const [manual, setManual] = useState(!connections?.length);
+  const [query, setQuery] = useState<Selection>();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [choices, review] = useState<Choice[]>();
+  const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const active = useRef<AbortController>(undefined);
+  const region = useRef<HTMLDivElement>(null);
+  const request = useMemo(() => query && ((signal: AbortSignal) => client.discover(query.source, query.page, signal)), [client, query]);
+  const result = useProjectRead(request, onExpired, ({ error }) => {
+    if (error === "denied" || error === "missing") onDenied();
+  });
+  const page = result?.data;
+  const close = () => onClose(submitted);
+  const focus = useCallback(() => {
+    region.current?.focus({ preventScroll: true });
+    region.current?.scrollIntoView?.({ block: "start" });
+  }, []);
+  const confirming = !!choices;
+  useEffect(() => { if (query || confirming) focus(); }, [focus, query, confirming, result]);
+  useLayoutEffect(() => () => active.current?.abort(), []);
+  const changePage = (next?: Selection) => {
+    setSelected([]);
+    setQuery(next);
+  };
+  function confirm(list: RepositoryCandidates) {
+    review(list.items.filter(spec => selected.includes(spec.externalRepositoryId))
+      .map(spec => ({ spec, binding: suggestedId(spec), key: requestToken("console-") })));
+  }
+
+  const valid = choices?.every((row, index) => validName.test(row.binding) &&
+    choices.findIndex(other => other.binding === row.binding) === index);
+  const retry = choices?.some(row => row.state === "uncertain");
+  async function save() {
+    if (!page || !choices || !valid || active.current || (submitted && !retry)) return;
+    setBusy(true);
+    setSubmitted(true);
+    const batch = new AbortController();
+    active.current = batch;
+    const report = (row: Choice, state: Choice["state"]) =>
+      review(items => items?.map(item => item.key === row.key ? { ...item, state } : item));
+    for (const row of choices) {
+      if (batch.signal.aborted) return;
+      if (row.state && row.state !== "uncertain") continue;
+      report(row, "sending");
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), 20000);
+      try {
+        await client.add(page, row.spec, row.binding, row.key, AbortSignal.any([batch.signal, timeout.signal]));
+        if (batch.signal.aborted) return;
+        report(row, "added");
+      } catch (error) {
+        if (batch.signal.aborted) return;
+        const status = error instanceof HttpProblem ? error.status : 0;
+        if (status === 401) { onExpired(); return; }
+        if (status === 403 || status === 404) { onDenied(); return; }
+        report(row, status === 409 || status === 412 ? "conflict" :
+          status === 400 || status === 422 ? "rejected" : "uncertain");
+      } finally { clearTimeout(timer); }
+    }
+    active.current = undefined;
+    setBusy(false);
+    focus();
+  }
+  const footer = choices ? <>
+    <Button variant="secondary" disabled={busy} data-action={submitted ? "finish-repositories" : "edit-selection"}
+      onClick={() => submitted ? close() : review(undefined)}>{t(submitted ? "done" : "previous")}</Button>
+    {(!submitted || busy || retry) && <Button disabled={busy || !valid} loading={busy} data-action="confirm-repositories"
+      onClick={save}>{t(busy ? "saving" : submitted ? "retryRows" : "confirm")}</Button>}
+  </> : query ? <>
+    <Button variant="secondary" data-action="change-source" onClick={() => changePage()}>{t("switchSource")}</Button>
+    {result?.error ? <Button data-action="retry-discovery" onClick={() => changePage({ ...query })}>{t("retry")}</Button> :
+      <Button data-action="review-repositories" disabled={!page || !selected.length}
+        onClick={() => page && confirm(page)}>{t("next")}</Button>}
+  </> : <>
+    <Button variant="secondary" onClick={close}>{t("cancel")}</Button>
+    <Button disabled={!pipelineID.test(source)} data-action="discover-repositories"
+      onClick={() => changePage({ source, page: 1 })}>{t("discover")}</Button>
+  </>;
+  return <Dialog open title={t(choices ? "review" : "add")} onClose={close} busy={busy} closeLabel={t("close")} footer={footer}>
+    <div ref={region} className={styles.picker} tabIndex={-1} data-repository-picker={project.id}>
+      <strong>{t("project")} <bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
+      {!query ? <>
+        {manual || !connections?.length ?
+          <FormField label={t("connectionId")}>
+            <Input name="source-connection-id" autoComplete="off" value={source} maxLength={128}
+              onChange={e => { setManual(true); setSource(e.currentTarget.value); }} />
+          </FormField> :
+          <FormField label={t("connection")}>
+            <NativeSelect name="repository-source" value={source} onChange={e => setSource(e.currentTarget.value)}>
+              <option value="">{t("choose")}</option>
+              {connections.map(item => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id && " · " + item.id}</option>)}
+            </NativeSelect>
+          </FormField>}
+        {!!connections?.length ? <Button variant="secondary" className={styles.mode} data-action="toggle-source"
+          onClick={() => { setManual(!manual); setSource(""); }}>{t(manual ? "useDirectory" : "useId")}</Button> :
+          !connections && <Button variant="secondary" className={styles.mode} data-action="load-sources"
+            disabled={loading} loading={loading} onClick={() => { setManual(false); setSource(""); sourceDirectory.load(); }}>
+            {t("useDirectory")}
+          </Button>}
+        {(failed || connections?.length === 0) && <span role="status">{t("noDirectory")}</span>}
+        <span>{t("notice")}</span>
+      </> : <>
+        <div className={styles.source}>
+          <span>{t("connection")} · <bdi>{query.source}</bdi>{page && " · v" + page.sourceConnectionVersion}</span>
+          {page && <time dateTime={page.observedAt}>{page.observedAt.slice(0, 19).replace("T", " ")} UTC</time>}
+        </div>
+        {!result ? <span role="status">{t("loading")}</span> : !page ?
+          <Alert status="warning"><span role="alert">{t(result.error === "changed" ? "changedSource" : "discoveryFailed")}</span></Alert> :
+          choices ? <>
+            <div role="status">{submitted ? t(busy ? "saving" : "recorded") : t("confirmHint")}</div>
+            {choices.map(row => {
+              const invalid = !validName.test(row.binding) || choices.some(other => other !== row && other.binding === row.binding);
+              return <div className={styles.candidate} key={row.key} data-binding-result={row.state}>
+                <Identity spec={row.spec} />
+                {submitted ? <div className={styles.source}>
+                  <span>{t("binding")} · <bdi>{row.binding}</bdi></span>
+                  {row.state && <Badge status={row.state === "added" ? "success" : row.state === "sending" ? "info" : "warning"}>
+                    {t(row.state === "uncertain" ? "unknown" : row.state)}</Badge>}
+                </div> : <FormField label={t("binding")} error={invalid && t("invalidBinding")}>
+                  <Input name="binding-id" autoComplete="off" maxLength={63} value={row.binding} invalid={invalid}
+                    onChange={e => {
+                      const binding = e.currentTarget.value;
+                      review(choices.map(item => item === row ? { ...item, binding } : item));
+                    }} />
+                </FormField>}
+              </div>;
+            })}
+          </> : <>
+            <span>{t("choosePage")}</span>
+            {!page.items.length && <span role="status">{t("emptyPage")}</span>}
+            {page.items.map(spec => <div className={styles.candidate} key={spec.externalRepositoryId}>
+              <Checkbox name="select-repository" value={spec.externalRepositoryId} checked={selected.includes(spec.externalRepositoryId)}
+                onChange={e => setSelected(e.currentTarget.checked ? [...selected, spec.externalRepositoryId] :
+                  selected.filter(id => id !== spec.externalRepositoryId))}>
+                <Identity spec={spec} />
+              </Checkbox>
+            </div>)}
+            {(query.page > 1 || page.hasMore) && <div className={styles.source}>
+              <Button variant="secondary" disabled={query.page === 1} data-action="previous-repositories"
+                onClick={() => changePage({ source, page: query.page - 1 })}>{t("previousPage")}</Button>
+              <span>{query.page}</span>
+              <Button variant="secondary" disabled={!page.hasMore} data-action="next-repositories"
+                onClick={() => changePage({ source, page: query.page + 1 })}>{t("nextPage")}</Button>
+            </div>}
+          </>}
+      </>}
+    </div>
+  </Dialog>;
+}
+
+function Identity({ spec }: { spec: RepositoryBindingSpec }) {
+  const t = useTranslations("ProjectRepositories");
+  return <span className={styles.identity}>
+    <strong><bdi>{spec.repositoryPath}</bdi></strong>
+    <span>{t("branch")} · <bdi>{spec.trustedDefaultBranch}</bdi>　{t("external")} · <bdi>{spec.externalRepositoryId}</bdi></span>
+  </span>;
+}

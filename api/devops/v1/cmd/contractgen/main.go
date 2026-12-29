@@ -121,6 +121,7 @@ func buildDocument() object {
 			"RepositoryBindingSpec":          openapi31.StructType[devopsv1.RepositoryBindingSpec](),
 			"RepositoryBindingStatus":        openapi31.StructType[devopsv1.RepositoryBindingStatus](),
 			"RepositoryBinding":              openapi31.StructType[devopsv1.RepositoryBinding](),
+			"RepositoryCandidates":           openapi31.StructType[devopsv1.RepositoryCandidates](),
 			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
 			"UpdateRepositoryBindingRequest": openapi31.StructType[devopsv1.UpdateRepositoryBindingRequest](),
@@ -162,20 +163,21 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":          object{"get": softwareReleaseOperation(false, false)},
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":    object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
-		"/v1/projects/{projectId}/requirements":                             object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/release-integration":                      object{"get": releaseIntegrationOperation(), "post": jointOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation(), "post": integrationDecisionOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
-		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
-		"/v1/projects/{projectId}/go-module-usage":                          object{"get": moduleUsageOperation()},
-		"/v1/projects/{projectId}/check-metrics":                            object{"get": checkMetricsOperation()},
-		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/timing":                   object{"get": timingOperation()},
-		"/v1/projects/{projectId}/changes/{runId}/sbom":                     object{"get": supplyOperation(true)},
-		"/v1/projects/{projectId}/changes/{runId}":                          object{"get": projectChangesOperation(true)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                      object{"get": softwareReleaseOperation(false, false)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
+		"/v1/projects/{projectId}/requirements":                                         object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/release-integration":                                  object{"get": releaseIntegrationOperation(), "post": jointOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration":             object{"get": integrationOperation(), "post": integrationDecisionOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}":                         object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories": object{"get": repositoryCandidatesOperation()},
+		"/v1/projects/{projectId}/repository-bindings":                                  object{"get": projectBindingsOperation()},
+		"/v1/projects/{projectId}/go-module-usage":                                      object{"get": moduleUsageOperation()},
+		"/v1/projects/{projectId}/check-metrics":                                        object{"get": checkMetricsOperation()},
+		"/v1/projects/{projectId}/changes":                                              object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                         object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/timing":                               object{"get": timingOperation()},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":                                 object{"get": supplyOperation(true)},
+		"/v1/projects/{projectId}/changes/{runId}":                                      object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
 			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
@@ -346,6 +348,9 @@ func buildPaths() object {
 
 func createOperation(operationID, summary, requestSchema, responseSchema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "412", "413", "415", "422", "500", "503")
+	if operationID == "createRepositoryBinding" {
+		responses["429"] = openapi31.ProblemResponses("429")["429"]
+	}
 	if operationID == "createDevOpsProject" {
 		responses["429"] = object{
 			"description": "Tenant project capacity is exhausted. A quota change is required before retrying.",
@@ -826,6 +831,12 @@ func requirementOperation(detail, write bool) object {
 	responses["200"] = response("Authorized project requirements.", schema, nil)
 	op["parameters"] = params
 	return op
+}
+
+func repositoryCandidatesOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "429", "500", "503")
+	responses["200"] = response("Repositories visible through this connection's read identity. Some entries can be filtered out. Check hasMore even on empty pages.", "RepositoryCandidates", nil)
+	return object{"operationId": "discoverRepositories", "summary": "Discover readable sources within one authorized project and connection", "parameters": []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("sourceConnectionId"), object{"name": "page", "in": "query", "required": true, "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}}}, "responses": responses}
 }
 
 func projectBindingsOperation() object {
@@ -1548,6 +1559,11 @@ func deliverySchemas(s object) {
 
 func applySemanticOverlays(schemas object) {
 	deliverySchemas(schemas)
+	candidates := schemas["RepositoryCandidates"].(object)["properties"].(object)
+	candidates["items"].(object)["maxItems"] = devopsv1.RepositoryDiscoveryPageSize
+	candidates["page"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}
+	candidates["sourceConnectionVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	schemas["CreateRepositoryBindingRequest"].(object)["properties"].(object)["sourceConnectionVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger, "description": "Confirm this connection version and a fresh remote repository read before creating the binding. Omit only for a pending declarative configuration."}
 	bindings := schemas["RepositoryBindingPage"].(object)["properties"].(object)
 	bindings["items"].(object)["maxItems"] = devopsv1.RepositoryBindingPageSize
 	for owner, kind := range map[string]string{

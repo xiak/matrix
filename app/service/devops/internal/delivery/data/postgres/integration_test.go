@@ -4447,6 +4447,79 @@ func assertBuildWorkerAuthorityAndHeartbeat(
 	}
 }
 
+func assertRepositoryDiscoveryQueue(t *testing.T, ctx context.Context, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.SourceObservationRepository, connection devopsv1.SourceConnection) {
+	t.Helper()
+	request := domain.RepositoryLookup{Page: 1}
+	other := connection
+	other.Metadata.Scope.TenantID = "other-tenant"
+	stale := connection
+	stale.Metadata.ResourceVersion++
+	for _, c := range []devopsv1.SourceConnection{other, stale} {
+		reply, _, err := api.LookupRepositories(ctx, c, request)
+		if err != nil || reply.Status != domain.SourceChanged {
+			t.Fatalf("foreign or changed connection accepted: %v %v", reply.Status, err)
+		}
+	}
+	for _, abandon := range []bool{false, true} {
+		limit, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		type response struct {
+			value domain.RepositoryObservation
+			at    time.Time
+			err   error
+		}
+		done := make(chan response, 1)
+		go func() { v, at, err := api.LookupRepositories(limit, connection, request); done <- response{v, at, err} }()
+		var work sourceobservation.Lookup
+		for {
+			item, ok, err := worker.ClaimLookup(limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok {
+				work = item
+				break
+			}
+			select {
+			case early := <-done:
+				t.Fatalf("lookup finished before claim: %v", early.err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if work.Scope != connection.Metadata.Scope || work.Source.Metadata.ID != connection.Metadata.ID || work.Version != connection.Metadata.ResourceVersion || work.Request != request {
+			t.Fatal("wrong lookup identity")
+		}
+		if _, ok, err := worker.ClaimLookup(limit); err != nil || ok {
+			t.Fatal("duplicate claim", err)
+		}
+		answer := domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{bindingRequest("selection", "checkout", connection.Metadata.ID, "matrix/service").Spec}}
+		if abandon {
+			cancel()
+			if got := <-done; got.err == nil || len(got.value.Items) > 0 {
+				t.Fatal("returned an abandoned answer")
+			}
+		}
+		foreign := work
+		foreign.Scope.TenantID = "other-tenant"
+		denied := domain.RepositoryObservation{Status: domain.SourceDenied}
+		for _, x := range []struct {
+			job    sourceobservation.Lookup
+			answer domain.RepositoryObservation
+		}{{foreign, denied}, {work, answer}, {work, denied}} {
+			if err := worker.ReplyLookup(ctx, x.job, x.answer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !abandon {
+			got := <-done
+			if got.err != nil || got.at.IsZero() || got.value.Status != answer.Status || len(got.value.Items) != 1 || got.value.Items[0] != answer.Items[0] {
+				t.Fatalf("wrong reply: %s %v", got.value.Status, got.err)
+			}
+		}
+		cancel()
+	}
+}
+
 func assertSourceObservationPersistenceAndFencing(
 	t *testing.T,
 	ctx context.Context,
@@ -4472,6 +4545,28 @@ func assertSourceObservationPersistenceAndFencing(
 	repository, err := devopspostgres.NewSourceObservationRepository(sourcePool)
 	if err != nil {
 		t.Fatal(err)
+	}
+	connectionForLookup, err := configuration.GetSourceConnection(ctx, pipelineconfiguration.GetSourceConnectionQuery{
+		Authorization: auth(iamv1.ActionDevOpsSourceConnectionRead, iamv1.ResourceSourceConnection, connectionID), SourceConnectionID: connectionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apiRepository.WithinTransaction(ctx, connectionForLookup.Metadata.Scope.TenantID, func(ctx context.Context, tx pipelineconfiguration.Transaction) error {
+		revision, err := tx.SourceConfigurationVersion(ctx, connectionID)
+		if err == nil && revision != 2 {
+			t.Fatalf("wrong rotated connection version %d", revision)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertRepositoryDiscoveryQueue(t, ctx, apiRepository, repository, connectionForLookup)
+	for _, runtime := range []*pgxpool.Pool{apiPool, sourcePool} {
+		assertDenied(t, func() error {
+			_, denied := runtime.Exec(ctx, "SELECT * FROM delivery.repository_lookups")
+			return denied
+		})
 	}
 	sourceReadiness, err := repository.Readiness(ctx)
 	if err != nil || sourceReadiness.State != devopsv1.ReadinessNotReady {

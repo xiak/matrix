@@ -252,6 +252,97 @@ func (observer *Observer) ObserveRepositoryBinding(
 	}, nil
 }
 
+// ReadRepositories uses only the fetch credential of this exact source.
+// Registration's stronger owner, hook and push requirements do not apply.
+func (observer *Observer) ReadRepositories(ctx context.Context, c devopsv1.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
+	fail := func(status string) domain.RepositoryObservation { return domain.RepositoryObservation{Status: status} }
+	if observer == nil || observer.client == nil || devopsv1.ValidateSourceConnection(c) != nil || c.Spec.AdapterID != AdapterID || !q.Valid(c.Metadata.ID) {
+		return fail(domain.SourceUnsupported)
+	}
+	material, err := observer.fetch.Resolve(ctx, c.Metadata.Scope, c.Spec.FetchCredentialRef)
+	if err != nil {
+		return fail(domain.SourceUnavailable)
+	}
+	defer material.Clear()
+	client, closeClient, err := providerHTTPClient(ctx, observer.client, observer.trust, c.Metadata.Scope, c.Spec.EndpointOrigin)
+	if err != nil {
+		return fail(domain.SourceUnavailable)
+	}
+	defer closeClient()
+	read := func(path string, value any, next *bool) string {
+		token := material.Current
+		if _, managed := sourcetrust.PublicOrigin(c.Spec.EndpointOrigin); !managed && path == "/api/v1/version" {
+			token = nil
+		}
+		code, e := readProviderJSON(ctx, client, c.Spec.EndpointOrigin, path, token, value, next)
+		switch {
+		case e != nil:
+			return domain.SourceUnavailable
+		case code == http.StatusOK:
+			return domain.SourceReadable
+		case code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return domain.SourceDenied
+		case code == http.StatusTooManyRequests:
+			return domain.SourceThrottled
+		case code == http.StatusNotFound && q.Confirm != nil && strings.HasPrefix(path, "/api/v1/repos/"):
+			return domain.SourceChanged
+		default:
+			return domain.SourceUnavailable
+		}
+	}
+	var version versionResponse
+	if status := read("/api/v1/version", &version, nil); status != domain.SourceReadable {
+		return fail(status)
+	}
+	if version.Version != SupportedVersion {
+		return fail(domain.SourceUnsupported)
+	}
+	out := domain.RepositoryObservation{Status: domain.SourceReadable}
+	var rows []repositoryResponse
+	if q.Confirm == nil {
+		path := "/api/v1/user/repos?page=" + strconv.FormatUint(q.Page, 10) + "&limit=" + strconv.Itoa(devopsv1.RepositoryDiscoveryPageSize)
+		if status := read(path, &rows, &out.HasMore); status != domain.SourceReadable {
+			return fail(status)
+		}
+		if rows == nil || len(rows) > devopsv1.RepositoryDiscoveryPageSize || out.HasMore && len(rows) == 0 {
+			return fail(domain.SourceUnavailable)
+		}
+	} else {
+		parts := strings.Split(q.Confirm.RepositoryPath, "/")
+		if len(parts) != 2 {
+			return fail(domain.SourceUnsupported)
+		}
+		var row repositoryResponse
+		if status := read("/api/v1/repos/"+url.PathEscape(parts[0])+"/"+url.PathEscape(parts[1]), &row, nil); status != domain.SourceReadable {
+			return fail(status)
+		}
+		if !repositoryMatches(c, devopsv1.RepositoryBinding{Spec: *q.Confirm}, row) {
+			return fail(domain.SourceChanged)
+		}
+		if row.Permissions == nil || !row.Permissions.Pull || row.Empty {
+			return fail(domain.SourceDenied)
+		}
+		rows = []repositoryResponse{row}
+	}
+	for _, row := range rows {
+		if row.Permissions == nil {
+			return fail(domain.SourceUnavailable)
+		}
+		if !row.Permissions.Pull || row.Empty {
+			continue
+		}
+		spec := devopsv1.RepositoryBindingSpec{SourceConnectionID: c.Metadata.ID, ExternalRepositoryID: devopsv1.ResourceID(strconv.FormatInt(row.ID, 10)), RepositoryPath: row.FullName, TrustedDefaultBranch: row.DefaultBranch}
+		if devopsv1.ValidateRepositoryBindingSpec(spec) != nil || !repositoryMatches(c, devopsv1.RepositoryBinding{Spec: spec}, row) {
+			return fail(domain.SourceUnavailable)
+		}
+		out.Items = append(out.Items, spec)
+	}
+	if !out.Valid(c.Metadata.ID, q) {
+		return fail(domain.SourceUnavailable)
+	}
+	return out
+}
+
 type versionResponse struct {
 	Version string `json:"version"`
 }
@@ -262,6 +353,7 @@ type userResponse struct {
 }
 
 type repositoryResponse struct {
+	Empty            bool        `json:"empty"`
 	ID               int64       `json:"id"`
 	FullName         string      `json:"full_name"`
 	URL              string      `json:"url"`
@@ -286,6 +378,12 @@ func providerJSON(
 	token []byte,
 	target any,
 ) (int, error) {
+	return readProviderJSON(ctx, client, endpointOrigin, requestPath, token, target, nil)
+}
+
+// A page indicator never becomes a request URL. Existing single-object
+// operations continue to reject truncated collection responses.
+func readProviderJSON(ctx context.Context, client *http.Client, endpointOrigin, requestPath string, token []byte, target any, next *bool) (int, error) {
 	requestContext, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(
@@ -315,8 +413,11 @@ func providerJSON(
 	if response.StatusCode != http.StatusOK {
 		return response.StatusCode, nil
 	}
-	if !validJSONMediaType(response.Header.Get("Content-Type")) ||
-		strings.Contains(strings.Join(response.Header.Values("Link"), ","), `rel="next"`) {
+	hasNext := strings.Contains(strings.Join(response.Header.Values("Link"), ","), `rel="next"`)
+	if next != nil {
+		*next = hasNext
+	}
+	if !validJSONMediaType(response.Header.Get("Content-Type")) || next == nil && hasNext {
 		return response.StatusCode, errors.New("provider response media type is invalid")
 	}
 	if rejectAmbiguousJSON(content) != nil || json.Unmarshal(content, target) != nil {

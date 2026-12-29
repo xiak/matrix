@@ -112,7 +112,7 @@ func run(ctx context.Context) error {
 	}
 	closed := os.Getenv("MATRIX_PRODUCT_SALES_CLOSED") != ""
 	workflow, err := pipelineconfiguration.NewUsecase(
-		repository, pipelineconfiguration.Config{
+		repository, pipelineconfiguration.Config{Discoveries: repository,
 			SalesClosed: closed, MaxTransactionAttempts: 5, ProjectLimitPerTenant: config.projectLimitPerTenant,
 		},
 	)
