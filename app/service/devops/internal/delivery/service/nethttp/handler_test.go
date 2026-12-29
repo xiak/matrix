@@ -2455,6 +2455,10 @@ func TestReleaseTemplateAuthorityHistoryAndClosedCommands(t *testing.T) {
 	for _, flag := range []string{"null", "false", "1"} {
 		request("", strings.Replace(body, "true", flag, 1), 400)
 	}
+	for _, bad := range []string{"", `"x":null,`, `"x":0,"condition":"",`} {
+		request("", strings.Replace(body, `"x":0,`, bad, 1), 400)
+	}
+	request("", strings.Replace(body, `"from":"a"`, `"from":"a","on":null`, 1), 400)
 	errorEdit = port.ErrActionDenied
 	request("", body, 403)
 	errorEdit = nil

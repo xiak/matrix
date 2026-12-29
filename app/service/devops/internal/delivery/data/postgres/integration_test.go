@@ -1606,6 +1606,36 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if e = write("START", "WAITING_APPROVAL"); e != nil {
 					return e
 				}
+				if probe == "valid" {
+					// Even a template change in the same transaction must not
+					// rewrite the plan, graph or evidence awaiting approval.
+					before, _, err := tx.ReleaseFlow(ctx, projectID, "")
+					if err != nil || before.State != "WAITING_APPROVAL" {
+						t.Fatal("batch before template write", err)
+					}
+					rows, err := tx.ReleaseTemplates(ctx, "", 0)
+					if err != nil {
+						return err
+					}
+					version := uint64(0)
+					update := domain.SaveTemplate{Name: "滚动发布", Expected: &version, Graph: graph}
+					if len(rows) > 0 {
+						update.ID, update.Name, version = rows[0].ID, rows[0].Name, rows[0].Version
+					}
+					update.Graph.PlanRequired = !before.Graph.PlanRequired
+					revision, err := update.Revision(project.TenantID, projectID, now)
+					if err != nil {
+						return err
+					}
+					if _, err = tx.RecordTemplate(ctx, revision, domain.ContentDigest([]byte("batch-key")), domain.ContentDigest([]byte("batch-edit")),
+						[]string{project.DecisionID, "edit", "read-a", "read-b"}); err != nil {
+						return err
+					}
+					after, _, err := tx.ReleaseFlow(ctx, projectID, "")
+					if err != nil || !reflect.DeepEqual(before, after) {
+						t.Fatal("in-flight batch changed during template edit", err)
+					}
+				}
 				if probe == "shiftPolicy" {
 					f.PlanPolicy = nil
 				}

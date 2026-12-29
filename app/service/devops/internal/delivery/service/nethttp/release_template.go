@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -15,15 +16,16 @@ import (
 )
 
 func templateDocument(raw []byte, cmd *domain.SaveTemplate) bool {
-	var shape struct {
-		ID    json.RawMessage `json:"templateId"`
-		Graph struct {
-			Required json.RawMessage `json:"planRequired"`
-		} `json:"graph"`
+	if devops.Decode(bytes.NewReader(raw), cmd) != nil || !cmd.Valid() {
+		return false
 	}
-	return devops.Decode(bytes.NewReader(raw), cmd) == nil && cmd.Valid() &&
-		json.Unmarshal(raw, &shape) == nil && (shape.ID == nil) == (cmd.ID == "") &&
-		(shape.Graph.Required == nil || string(shape.Graph.Required) == "true")
+	// This bounded graph is later copied into a release command. Omitted
+	// coordinates, nulls and explicit empty optional fields must not quietly
+	// become a different graph. Object member order is immaterial.
+	encoded, err := json.Marshal(cmd)
+	var submitted, normalized any
+	return err == nil && json.Unmarshal(raw, &submitted) == nil &&
+		json.Unmarshal(encoded, &normalized) == nil && reflect.DeepEqual(submitted, normalized)
 }
 
 func (v *handler) releaseTemplates(w http.ResponseWriter, r *http.Request) {
