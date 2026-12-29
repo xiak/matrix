@@ -299,10 +299,10 @@ function Schedule({ plan }: { plan: Awaited<ReturnType<typeof previewGraph>> }) 
         name: index ? t("script.wave", { count: index }) : t("names.CHECKOUT"),
         jobs: wave.map(({ id, needs, entry }) => ({
           id, state: "", after: !needs ? [] : needs.length ? needs : ["CHECKOUT"],
-          content: <div className={styles.diagramNode} data-job={id}>
+          content: <>
             <strong>{id}</strong>
             {"nodeId" in entry && <small>{entry.parameters.fileSet} · {entry.parameters.maxFileKiB} KiB</small>}
-          </div>
+          </>
         }))
       }))} />}
     </>}
@@ -314,6 +314,9 @@ function Schedule({ plan }: { plan: Awaited<ReturnType<typeof previewGraph>> }) 
 function Dependencies({ columns }: Pick<ComponentProps<typeof JobGraph>, "columns">) {
   const t = useTranslations("TaskMarket.script");
   const host = useRef<HTMLDivElement>(null);
+  const [selected, select] = useState("");
+  const target = columns.flatMap(c => c.jobs).find(job => job.id === selected) ?? columns.at(-1)!.jobs[0]!;
+  const summary = useId();
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
@@ -324,14 +327,26 @@ function Dependencies({ columns }: Pick<ComponentProps<typeof JobGraph>, "column
     observer.observe(element);
     return () => observer.disconnect();
   }, [columns.length]);
-  return <div ref={host}>
+  return <div ref={host} className={styles.dependencies}>
     {wide ? <Suspense fallback={<p role="status">{t("loadingGraph")}</p>}>
-      <JobGraph dense={false} hidden={false} columns={columns} />
+      <JobGraph dense={false} hidden={false} directTo={target.id} columns={columns.map(column => ({
+        name: column.name,
+        jobs: column.jobs.map(job => ({
+          ...job,
+          content: job.after.length ? <Button variant="ghost" size="small" className={styles.diagramNode}
+            data-job={job.id} aria-controls={summary} aria-pressed={target.id === job.id}
+            onClick={() => select(job.id)}>{job.content}</Button> :
+            <div className={styles.diagramNode} data-job={job.id}>{job.content}</div>
+        }))
+      }))} />
+      <output id={summary} data-selected-needs={target.id}>
+        <strong>{target.id}</strong> · {t("needs")} · <code>{target.after.join(" + ")}</code>
+      </output>
     </Suspense> : <div className={styles.compactGraph} data-compact-graph="">
       {columns.map(column => <section key={column.name}>
         <strong>{column.name}</strong>
         {column.jobs.map(job => <div key={job.id}>
-          {job.content}
+          <div className={styles.diagramNode} data-job={job.id}>{job.content}</div>
           {job.after.length > 0 && <span className={styles.hint}>{t("needs")} · {job.after.join(" + ")}</span>}
         </div>)}
       </section>)}

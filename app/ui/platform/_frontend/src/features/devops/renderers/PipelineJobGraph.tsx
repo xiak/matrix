@@ -4,21 +4,24 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 import { createRoot, type Root } from "react-dom/client";
 import { Minus, Plus, Scan } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, WorkflowNodeRenderer, useClientContext, usePlaygroundTools,
-  type WorkflowJSON, type WorkflowNodeProps, type WorkflowNodeRegistry } from "@flowgram.ai/free-layout-editor";
+import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, Rectangle, WorkflowNodeRenderer, useClientContext,
+  usePlaygroundTools, type IPoint, type WorkflowLineEntity, type WorkflowLineRenderContribution,
+  type WorkflowNodeProps, type WorkflowNodeRegistry } from "@flowgram.ai/free-layout-editor";
+import { LINE_PADDING } from "@flowgram.ai/free-lines-plugin";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
+import { jobLayout, type JobDependency, type JobLane } from "./jobLayout";
 import styles from "./PipelineRun.module.css";
 
-type Job = { id: string; after: string[]; state: string; content: ReactNode };
+type Job = JobDependency & { state: string; content: ReactNode };
 type Column = { name: string; jobs: Job[] };
-type Diagram = { columns: Column[]; dense: boolean; hidden: boolean; detailed?: boolean };
+type Diagram = { columns: Column[]; dense: boolean; hidden: boolean; detailed?: boolean; directTo?: string };
 type GraphProps = Diagram & { labels: { graph: string; zoom: string; out: string; reset: string; in: string; fit: string } };
 type View = GraphProps & { byId: Map<string, Job> };
 const Graph = createContext<View | null>(null);
 
 // Include predecessors and descendants, without pulling in unrelated siblings.
-export function trace(jobs: Pick<Job, "id" | "after">[], focus: string) {
+export function trace(jobs: JobDependency[], focus: string) {
   const path = new Set([focus]);
   for (const job of jobs) if (job.after.some(id => path.has(id))) path.add(job.id);
   const upstream = new Set([focus]);
@@ -35,22 +38,44 @@ const registry: WorkflowNodeRegistry[] = [
   { type: "end", meta: { defaultPorts: [{ type: "input" }] } }
 ];
 
-function jobLayout({ columns, dense, detailed }: Diagram): WorkflowJSON {
-  const nodes: NonNullable<WorkflowJSON["nodes"]> = [];
-  const edges: NonNullable<WorkflowJSON["edges"]> = [];
-  const height = Math.max(...columns.map(c => c.jobs.length));
-  const spacing = detailed ? 132 : 50;
-  const parents = new Set(columns.flatMap(c => c.jobs.flatMap(j => j.after)));
-  for (const [i, col] of columns.entries()) {
-    const x = i * (dense ? 157 : 236);
-    nodes.push({ type: "label", id: "column-" + i, meta: { position: { x, y: 0 } } });
-    for (const [row, job] of col.jobs.entries()) {
-      const type = !job.after.length ? "start" : parents.has(job.id) ? "work" : "end";
-      nodes.push({ id: job.id, type, meta: { position: { x, y: 38 + (row + (height - col.jobs.length) / 2) * spacing } } });
-      for (const parent of job.after) edges.push({ sourceNodeID: parent, targetNodeID: job.id });
-    }
+// Stay in FlowGram coordinates so the path, hit area and arrow zoom together.
+class CrossColumnLine implements WorkflowLineRenderContribution {
+  static type = "cross-column";
+  path = "";
+  bounds = new Rectangle();
+  private points: IPoint[] = [];
+  constructor(readonly entity: WorkflowLineEntity) {}
+
+  update({ fromPos, toPos }: { fromPos: IPoint; toPos: IPoint }) {
+    const { lane, bend }: JobLane = this.entity.lineData;
+    const { shrink } = this.entity.uiState;
+    const x1 = fromPos.x + shrink, x2 = toPos.x - shrink;
+    const y1 = fromPos.y, y2 = toPos.y;
+    const top = Math.min(y1, y2, lane);
+    this.bounds = new Rectangle(x1, top, x2 - x1, Math.max(y1, y2, lane) - top);
+    this.points = [
+      { x: x1, y: y1 }, { x: x1 + bend, y: y1 }, { x: x1 + bend, y: lane },
+      { x: x2 - bend, y: lane }, { x: x2 - bend, y: y2 }, { x: x2, y: y2 }
+    ];
+    const left = LINE_PADDING, right = x2 - x1 + LINE_PADDING;
+    const a = y1 - top + LINE_PADDING, b = y2 - top + LINE_PADDING, rail = lane - top + LINE_PADDING;
+    const r = lane < y1 ? -6 : 6;
+    this.path = `M ${left} ${a} Q ${left + bend} ${a} ${left + bend} ${a + r} V ${rail - r}` +
+      ` Q ${left + bend} ${rail} ${left + bend + 6} ${rail} H ${right - bend - 6}` +
+      ` Q ${right - bend} ${rail} ${right - bend} ${rail - r} V ${b + r}` +
+      ` Q ${right - bend} ${b} ${right} ${b}`;
   }
-  return { nodes, edges };
+
+  calcDistance({ x, y }: IPoint) {
+    let distance = Infinity;
+    for (let i = 1; i < this.points.length; i++) {
+      const a = this.points[i - 1]!, b = this.points[i]!;
+      const dx = Math.max(0, Math.min(a.x, b.x) - x, x - Math.max(a.x, b.x));
+      const dy = Math.max(0, Math.min(a.y, b.y) - y, y - Math.max(a.y, b.y));
+      distance = Math.min(distance, Math.hypot(dx, dy));
+    }
+    return distance;
+  }
 }
 
 // Every dependency enters from the left. A short stem joins the tip to
@@ -77,7 +102,7 @@ function GraphNode({ node }: WorkflowNodeProps) {
 
 function JobCanvas({ fitted }: { fitted: boolean }) {
   const ctx = useClientContext();
-  const { byId, hidden, labels } = useContext(Graph)!;
+  const { byId, hidden, labels, directTo } = useContext(Graph)!;
   const { zoom, zoomin, zoomout } = usePlaygroundTools({ minZoom: .45, maxZoom: 1.6 });
   const [active, focus] = useState("");
   useLayoutEffect(() => {
@@ -85,7 +110,7 @@ function JobCanvas({ fitted }: { fitted: boolean }) {
     return () => resize.dispose();
   }, [ctx]);
   useLayoutEffect(() => {
-    const path = active ? trace([...byId.values()], active) : null;
+    const path = active && !directTo ? trace([...byId.values()], active) : null;
     function mark() {
       for (const line of ctx.document.linesManager.getAllLines()) {
         const { from, to } = line.info;
@@ -98,7 +123,7 @@ function JobCanvas({ fitted }: { fitted: boolean }) {
         line.updateUIState({
           hideArrow: (incoming ?? target.after[0]) !== from,
           className: target.state === "blocked" ? styles.inactive : undefined,
-          lockedColor: path?.has(from) && path.has(to) ? "var(--xiak-color-accent-text)" :
+          lockedColor: directTo === to || (path?.has(from) && path.has(to)) ? "var(--xiak-color-accent-text)" :
             target.state === "blocked" ? "var(--xiak-color-border-control)" : ""
         });
       }
@@ -106,8 +131,9 @@ function JobCanvas({ fitted }: { fitted: boolean }) {
     mark();
     const loaded = ctx.document.onLoaded(mark);
     return () => loaded.dispose();
-  }, [ctx, active, byId]);
+  }, [ctx, active, byId, directTo]);
   function point(target: EventTarget | null) {
+    if (directTo) return;
     focus(target instanceof Element ? target.closest<HTMLElement>("[data-job]")?.dataset.job ?? "" : "");
   }
   return <div className={styles.graph} role="region" aria-label={labels.graph} aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
@@ -134,7 +160,11 @@ function RunCanvas(props: GraphProps) {
       background={false} nodeEngine={{ enable: false }} scroll={{ disableScrollBar: true }}
       nodeRegistries={registry}
       materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
-      onInit={ctx => ctx.document.linesManager.setDefaultUIState({ shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 })}
+      setLineRenderType={(_, line) => line.lineData?.lane !== undefined ? CrossColumnLine.type : undefined}
+      onInit={ctx => {
+        ctx.document.linesManager.registerContribution(CrossColumnLine);
+        ctx.document.linesManager.setDefaultUIState({ shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 });
+      }}
       onAllLayersRendered={async ctx => {
         await ctx.tools.fitView(false);
         setFitted(true);

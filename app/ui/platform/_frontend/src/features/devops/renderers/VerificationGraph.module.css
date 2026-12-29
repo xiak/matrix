@@ -117,7 +117,17 @@
 .needs { border: 0; margin: 0; padding: 0; }
 .needs legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
 .needs .line { column-gap: var(--xiak-space-16); }
-.diagramNode {
+.dependencies {
+  --mute: var(--xiak-color-text-muted);
+  --paper: var(--xiak-color-bg-panel);
+  --busy: var(--xiak-color-accent-text);
+}
+.dependencies output {
+  display: block;
+  padding-block: var(--xiak-spacing-tight);
+  font-size: var(--xiak-font-size-small);
+}
+.dependencies .diagramNode {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -126,7 +136,14 @@
   border-radius: var(--xiak-radius-panel);
   background: var(--xiak-color-bg-panel);
   width: 100%;
+  height: 100%;
+  padding: 0;
   font-size: var(--xiak-font-size-small);
+}
+.dependencies button.diagramNode:is(:hover, :focus-visible, [aria-pressed=true]) {
+  border-color: var(--xiak-color-border-accent);
+  color: var(--xiak-color-accent-text);
+  background: var(--xiak-color-bg-item-selected);
 }
 .compactGraph, .compactGraph section {
   display: grid;
@@ -146,6 +163,7 @@
 }
 .compactGraph .diagramNode {
   width: fit-content;
+  height: auto;
   flex-wrap: wrap;
   padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight);
 }
