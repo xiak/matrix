@@ -148,7 +148,8 @@ function Overview(props: OverviewProps) {
         </div>
         <div className={styles.summary}>
           <span>{r(m.state)}</span>
-          {m.admission && <Badge status={m.admission === "APPROVED" ? "success" : "neutral"}>
+          {m.admission && <Badge status={m.admission === "APPROVED" ? "success" :
+            m.admission === "PROVENANCE_BLOCKED" ? "warning" : "neutral"}>
             {r(`integration.stage.${m.admission}`)}</Badge>}
           {!m.runIds.length && <span>{t("unlinked")}</span>}
         </div>

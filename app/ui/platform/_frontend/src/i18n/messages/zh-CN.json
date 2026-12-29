@@ -1589,9 +1589,10 @@
           "REVIEW_NEEDED": "需先通过需求评审",
           "WAITING_EXTERNAL": "待仓库评审",
           "PARTIAL": "部分已合入",
-          "MERGED": "全部已合入"
+          "MERGED": "全部已合入",
+          "WAITING_PROVENANCE": "待核对执行来源"
         },
-        "hint": "点击运行查看流水线。申请和批准分别核对全部仓库，条件满足后仍需独立审批。",
+        "hint": "点击运行查看流水线。新申请需核对所有仓库及执行来源，满足条件后仍需独立审批。",
         "record": "点击运行查看流水线。合入状态仅反映仓库记录，审批结论以准入决定为准。",
         "basis": "流程定义与核对依据",
         "definition": "流程定义摘要",
@@ -1618,7 +1619,8 @@
         "CHANGED": "合入依据已变化",
         "BLOCKED": "暂不满足条件",
         "PARTIAL": "部分合入",
-        "MERGED": "全部合入"
+        "MERGED": "全部合入",
+        "PROVENANCE_BLOCKED": "执行来源未通过"
       },
       "action": {
         "SUBMIT": "申请准入",
@@ -1633,7 +1635,7 @@
         "CANCEL": "已撤回"
       },
       "confirm": {
-        "SUBMIT": "本次申请固定所选变更、源提交和基线，24 小时内有效。仓库评审通过后，由另一人复核。",
+        "SUBMIT": "本次申请固定所选变更、源提交和基线，并生成执行来源报告，24 小时内有效。仓库评审和来源核对通过后，由另一人复核。",
         "APPROVE": "将重新核对所有关联仓库。批准仅对本次申请有效，不会执行合入。",
         "RETURN": "请说明需要修改的内容。修正后需要重新申请。",
         "CANCEL": "撤回本次准入申请，已有的合入记录会保留。"
@@ -1678,6 +1680,48 @@
         "REVIEW_REQUIRED": "需要评审",
         "UNVERIFIED": "暂时无法核实",
         "MERGE_UNCONFIRMED": "合入尚未确认"
+      },
+      "origin": {
+        "title": "执行来源核对",
+        "entry": "进入号 {number}",
+        "legacy": "旧版申请按原准入条件处理，未生成执行来源报告。",
+        "state": {
+          "NOT_STARTED": "申请后核对",
+          "EXPIRED": "已到期",
+          "INVALIDATED": "已失效",
+          "LEGACY": "旧版申请",
+          "HISTORICAL": "历史报告",
+          "MISSING": "缺少证据",
+          "MISMATCH": "来源不符",
+          "PASSED": "来源一致"
+        },
+        "blocked": "{count} 个仓库未通过",
+        "history": "仅供回看该次申请的原始证据，不能用于当前批准。",
+        "scope": "本次只核对各仓库的源码输入与执行签名回执，不包含漏洞扫描。",
+        "issued": "生成时间",
+        "expires": "到期时间",
+        "basisDigest": "申请依据摘要",
+        "reportDigest": "来源报告摘要",
+        "reason": {
+          "VERIFIED": "来源与签名一致",
+          "NO_SOURCE": "缺少源码快照",
+          "NO_BUILD": "缺少构建记录",
+          "NO_REPORT": "缺少核验报告",
+          "NO_SIGNATURE": "缺少执行签名。请通过签名执行池重新核验，并更新关联运行。",
+          "MISMATCH": "执行证据与申请来源不符"
+        },
+        "runId": "原运行",
+        "inputDigest": "输入摘要",
+        "mode": "核验方式",
+        "GRAPH": "按图执行",
+        "SEQUENTIAL": "顺序执行",
+        "attempt": "第 {attempt} 次",
+        "results": "已签名结果数",
+        "revisionDigest": "流水线修订摘要",
+        "archiveDigest": "源码归档摘要",
+        "buildDigest": "构建摘要",
+        "checkDigest": "核验摘要",
+        "evidenceDigest": "证据摘要"
       }
     },
     "noRelease": "当前条件下没有匹配该版本的需求",

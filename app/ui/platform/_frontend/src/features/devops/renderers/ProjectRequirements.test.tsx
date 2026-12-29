@@ -426,9 +426,15 @@ const checked = { ...change, status: "CHECKED", repositoryBindingId: "freight-so
 const merged = { ...second, status: "MERGED", repositoryBindingId: "tax-source", changeNumber: 9,
   checkState: "SUCCEEDED", headCommit: "1".repeat(40), baseCommit: "2".repeat(40), mergeCommit: "3".repeat(40) };
 const ready = { status: "READY", basisDigest: "sha256:" + "1".repeat(64), canSubmit: true };
-function withWorkflow<T extends { items: { status: string; checkState: string }[]; admission?: { status: string } }>(
+function withWorkflow<T extends { items: { status: string; checkState: string }[]; admission?: {
+  status: string; last?: { provenanceStatus?: string; definitionVersion: number }
+} }>(
   input: T, submit = "PASSED", approve = submit, review = "REVIEWED"
 ) {
+  const { last, status } = input.admission ?? {};
+  const origin = !last ? "NOT_STARTED" : status === "EXPIRED" ? "EXPIRED" :
+    status === "CANCELLED" || status === "RETURNED" ? "INVALIDATED" :
+      last.definitionVersion === 1 ? "LEGACY" : last.provenanceStatus!;
   const needs = ["review", ...input.items.map((_, i) => "source-" + (i + 1))];
   const nodes = [
     { id: "review", kind: "REQUIREMENT_REVIEW", needs: [], state: review },
@@ -437,10 +443,12 @@ function withWorkflow<T extends { items: { status: string; checkState: string }[
       { id: "source-" + (i + 1), kind: "SOURCE_CHECK", needs: ["run-" + (i + 1)], state: status, itemOrdinal: i + 1 }
     ]),
     { id: "submit", kind: "SUBMISSION_GATE", needs, state: submit },
-    { id: "approve", kind: "APPROVAL_GATE", needs, state: approve },
+    { id: "origin", kind: "EXECUTION_ORIGIN", needs: ["submit"], state: origin },
+    { id: "approve", kind: "APPROVAL_GATE", needs: [...needs, "origin"],
+      state: submit === "PASSED" && ["NOT_STARTED", "EXPIRED", "INVALIDATED"].includes(origin) ? "WAITING_PROVENANCE" : approve },
     { id: "admission", kind: "HUMAN_ADMISSION", needs: ["submit", "approve"], state: input.admission?.status ?? "NOT_STARTED" }
   ];
-  return { ...input, workflow: { definitionId: "requirement-integration", definitionVersion: 1,
+  return { ...input, workflow: { definitionId: "requirement-integration", definitionVersion: 2,
     definitionDigest: "sha256:" + (input.items.length === 1 ? "a" : "b").repeat(64),
     nodes: nodes.map(node => ({ ...node, kindVersion: 1 })) } };
 }
@@ -722,6 +730,19 @@ const requested = { ...base, requirementId: row.id, requirementVersion: 2, relea
 const waiting = withWorkflow({ ...matched, admission: { ...ready, status: "WAITING_REVIEW", canSubmit: false, last: requested } });
 const approval = { ...requested, version: 2, action: "APPROVE", actor: "reviewer" };
 const approved = withWorkflow({ ...matched, admission: { ...waiting.admission, last: approval, status: "APPROVED" } });
+const signed = { ...requested, definitionVersion: 2, provenanceStatus: "PASSED", provenanceDigest: "sha256:" + "9".repeat(64) };
+const verified = { ...change, itemOrdinal: 1, status: "PASSED", reason: "VERIFIED", mode: "GRAPH",
+  revisionDigest: changeRow.revisionDigest, archiveDigest: trial.archiveDigest, buildDigest: "sha256:" + "4".repeat(64),
+  checkDigest: "sha256:" + "5".repeat(64), evidenceDigest: "sha256:" + "6".repeat(64), verificationAttempt: 2, signedResults: 6 };
+const proof = { checker: "MATRIX_EXECUTION_ORIGIN", checkerVersion: 1, policy: "SIGNED_SOURCE", policyVersion: 1,
+  entry: signed.entry, basisDigest: signed.basisDigest, issuedAt: signed.submittedAt, expiresAt: signed.expiresAt,
+  status: signed.provenanceStatus, reportDigest: signed.provenanceDigest, items: [verified] };
+const signedWaiting = withWorkflow({ ...matched, admission: { ...waiting.admission, last: signed }, provenance: proof });
+const unsigned = { ...signed, provenanceStatus: "MISSING" };
+const noSignature = { ...change, itemOrdinal: 1, status: "MISSING", reason: "NO_SIGNATURE" };
+const missing = withWorkflow({ ...matched, status: "BLOCKED", items: [{ ...checked, status: "REVIEW_REQUIRED" }],
+  admission: { ...waiting.admission, status: "PROVENANCE_BLOCKED", last: unsigned },
+  provenance: { ...proof, status: "MISSING", items: [noSignature] } }, "PASSED", "BLOCKED");
 const admission = (status: string) => waitFor(() => expect(document.querySelector("[data-integration-admission]")
   ?.getAttribute("data-integration-admission")).toBe(status));
 const point = (id: string) => document.querySelector<HTMLElement>(`[data-admission-node="${id}"]`)!;
@@ -742,25 +763,30 @@ function confirmAdmission(action: string) {
 }
 
 it("submits only the exact reviewed selection and reads the live stage after each receipt", async () => {
-  const cancelled = { ...requested, version: 2, action: "CANCEL" };
+  const cancelled = { ...signed, version: 2, action: "CANCEL" };
   const external = withWorkflow({ ...matched, status: "BLOCKED", items: [{ ...checked, status: "REVIEW_REQUIRED" }] },
     "PASSED", "WAITING_EXTERNAL");
-  const f = service(list, reviewed, external, requested,
-    withWorkflow({ ...external, admission: { ...waiting.admission, status: "WAITING_EXTERNAL" } }, "PASSED", "WAITING_EXTERNAL"),
-    waiting, cancelled, withWorkflow({ ...matched, admission: { ...ready, status: "CANCELLED", last: cancelled } }));
+  const f = service(list, reviewed, external, signed,
+    withWorkflow({ ...external, provenance: proof, admission: { ...signedWaiting.admission, status: "WAITING_EXTERNAL" } },
+      "PASSED", "WAITING_EXTERNAL"),
+    signedWaiting, cancelled, withWorkflow({ ...matched, provenance: proof, admission: { ...ready, status: "CANCELLED", last: cancelled } }));
   await openAdmission("READY", "operator");
   expect(point("review")).toBeNull();
   click("admission-workflow");
   expect(point("review").dataset.state).toBe("REVIEWED");
   expect(point("source-1").dataset.state).toBe("REVIEW_REQUIRED");
   expect(point("submit").dataset.state).toBe("PASSED");
-  expect(point("approve").dataset.state).toBe("WAITING_EXTERNAL");
+  expect(point("origin").dataset.state).toBe("NOT_STARTED");
+  expect(point("approve").dataset.state).toBe("WAITING_PROVENANCE");
   expect(point("admission").dataset.state).toBe("READY");
   expect(f).toHaveBeenCalledTimes(3);
   expect(option("APPROVE")).toBeNull();
   confirmAdmission("SUBMIT");
   await admission("WAITING_EXTERNAL");
   expect(point("admission")).toBeNull();
+  click("admission-workflow");
+  expect(point("origin").dataset.state).toBe("PASSED");
+  expect(point("approve").dataset.state).toBe("WAITING_EXTERNAL");
   expect(option("APPROVE")).toBeNull();
   click("refresh-integration");
   await admission("WAITING_REVIEW");
@@ -768,6 +794,9 @@ it("submits only the exact reviewed selection and reads the live stage after eac
   expect(option("RETURN")).toBeNull();
   confirmAdmission("CANCEL");
   await admission("CANCELLED");
+  click("admission-workflow");
+  expect(point("origin").dataset.state).toBe("INVALIDATED");
+  expect(point("approve").dataset.state).toBe("WAITING_PROVENANCE");
   expect(option("SUBMIT")).not.toBeNull();
   expect(f).toHaveBeenCalledTimes(8);
   const url = installedRoutes.devops + root + "/freight/integration";
@@ -788,8 +817,12 @@ it("requires an independent approval and distinguishes it from a confirmed merge
   await openAdmission("WAITING_REVIEW");
   expect(option("CANCEL")).toBeNull();
   expect(option("RETURN")).not.toBeNull();
+  click("admission-workflow");
+  expect(point("origin").dataset.state).toBe("LEGACY");
+  expect(document.querySelector("[data-provenance-report]")).toBeNull();
   confirmAdmission("APPROVE");
   await admission("APPROVED");
+  expect(JSON.parse(f.mock.calls[3]![1].body)).not.toHaveProperty("provenanceDigest");
   await report("CHECKED");
   expect(document.querySelector("[data-admission-action]")).toBeNull();
   expect(f).toHaveBeenCalledTimes(5);
@@ -799,6 +832,151 @@ it("requires an independent approval and distinguishes it from a confirmed merge
   click("admission-workflow");
   expect(point("approve").dataset.state).toBe("MERGED");
   expect(option("APPROVE")).toBeNull();
+});
+
+it("opens the current origin report without another read and binds v2 approval to its digest", async () => {
+  const last = { ...signed, version: 2, action: "APPROVE", actor: "reviewer" };
+  const next = withWorkflow({ ...signedWaiting, admission: { ...signedWaiting.admission, status: "APPROVED", last } });
+  const f = service(list, reviewed, signedWaiting, last, next);
+  await openAdmission("WAITING_REVIEW");
+  click("admission-workflow");
+  expect(point("approve").dataset.state).toBe("PASSED");
+  fireEvent.click(point("origin"));
+  const details = document.querySelector<HTMLDetailsElement>("[data-provenance-report]")!;
+  expect(details.open).toBe(true);
+  expect(document.activeElement).toBe(details.querySelector("summary"));
+  expect(details.textContent).toContain("不包含漏洞扫描");
+  expect(document.querySelector("[data-provenance-status=PASSED]")?.getAttribute("data-provenance-entry")).toBe("1");
+  const repo = details.querySelector("[data-provenance-item='1'][data-provenance-reason=VERIFIED]")!;
+  fireEvent.click(repo.querySelector("summary")!);
+  expect(repo.textContent).toContain("第 2 次");
+  expect(repo.querySelector("[data-provenance-digest=evidenceDigest] summary")?.getAttribute("aria-label")).toBe(verified.evidenceDigest);
+  expect(f).toHaveBeenCalledTimes(3);
+  confirmAdmission("APPROVE");
+  await admission("APPROVED");
+  expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual({ action: "APPROVE", requirementVersion: 2,
+    expectedVersion: 1, basisDigest: ready.basisDigest, reason: requested.reason, provenanceDigest: signed.provenanceDigest });
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("blocks unsigned evidence before external review, keeps return available and isolates a new entry", async () => {
+  const last = { ...unsigned, version: 2, action: "RETURN", actor: "reviewer" };
+  const returned = withWorkflow({ ...missing, admission: { ...ready, status: "RETURNED", last } });
+  const resubmitted = { ...signed, version: 3, entry: 3, provenanceDigest: "sha256:" + "8".repeat(64) };
+  const again = withWorkflow({ ...signedWaiting, admission: { ...waiting.admission, last: resubmitted },
+    provenance: { ...proof, entry: 3, reportDigest: resubmitted.provenanceDigest } });
+  const f = service(list, reviewed, missing, last, returned, again, 403);
+  await openAdmission("PROVENANCE_BLOCKED");
+  click("admission-workflow");
+  expect(point("origin").dataset.state).toBe("MISSING");
+  expect(point("approve").dataset.state).toBe("BLOCKED");
+  expect(option("APPROVE")).toBeNull();
+  fireEvent.click(point("origin"));
+  const unsignedRow = document.querySelector("[data-provenance-reason=NO_SIGNATURE]")!;
+  expect(unsignedRow.textContent).toContain("签名执行池重新核验，并更新关联运行");
+  expect(unsignedRow.querySelector("[data-provenance-digest]")).toBeNull();
+  confirmAdmission("RETURN");
+  await admission("RETURNED");
+  expect(JSON.parse(f.mock.calls[3]![1].body)).not.toHaveProperty("provenanceDigest");
+  click("admission-workflow");
+  expect(point("origin").dataset.state).toBe("INVALIDATED");
+  expect(option("APPROVE")).toBeNull();
+  click("refresh-integration");
+  await admission("WAITING_REVIEW");
+  expect(document.querySelector("[data-provenance-entry='3'] [data-provenance-digest=reportDigest] summary")
+    ?.getAttribute("aria-label")).toBe(resubmitted.provenanceDigest);
+  expect(document.querySelector("[data-provenance-entry='1']")).toBeNull();
+  expect(option("APPROVE")).toBeTruthy();
+  click("refresh-integration");
+  await waitFor(() => expect(document.querySelector("[data-requirement-state], dialog[open]")).toBeNull());
+  expect(document.querySelector("[data-provenance-entry]")).toBeNull();
+});
+
+it("accepts signed sequential evidence and marks it historical at the exact server deadline", async () => {
+  const sequential = { ...signedWaiting, provenance: { ...proof, items: [{ ...verified, mode: "SEQUENTIAL", signedResults: 1 }] } };
+  service(list, reviewed, sequential, withWorkflow({ ...sequential, observedAt: signed.expiresAt,
+    admission: { ...signedWaiting.admission, status: "EXPIRED", canSubmit: true } }));
+  await openAdmission("WAITING_REVIEW");
+  expect(document.querySelector("[data-provenance-item]")?.textContent).toContain("顺序执行");
+  click("refresh-integration");
+  await admission("EXPIRED");
+  click("admission-workflow");
+  expect(point("origin").dataset.state).toBe("EXPIRED");
+  expect(point("approve").dataset.state).toBe("WAITING_PROVENANCE");
+  expect(option("APPROVE")).toBeNull();
+  expect(document.querySelector("[data-provenance-report]")?.textContent).toContain("仅供回看");
+});
+
+it("does not downgrade new submissions or accept a different origin digest on approval or readback", async () => {
+  const mismatch = { ...signed, version: 2, action: "APPROVE", actor: "reviewer", provenanceDigest: change.inputDigest };
+  const confirmed = { ...mismatch, provenanceDigest: signed.provenanceDigest };
+  const altered = withWorkflow({ ...signedWaiting, admission: { ...approved.admission, last: mismatch },
+    provenance: { ...proof, reportDigest: mismatch.provenanceDigest } });
+  const f = service(list, reviewed, matched, { ...requested, actor: "reviewer", requestedBy: "reviewer" }, signedWaiting, mismatch, signedWaiting, confirmed, altered);
+  await openAdmission("READY", "reviewer");
+  confirmAdmission("SUBMIT");
+  await screen.findByText(/无法确认是否已记录/);
+  expect(f).toHaveBeenCalledTimes(4);
+  click("refresh-integration");
+  await admission("WAITING_REVIEW");
+  confirmAdmission("APPROVE");
+  await screen.findByText(/无法确认是否已记录/);
+  expect(f).toHaveBeenCalledTimes(6);
+  click("refresh-integration");
+  await admission("WAITING_REVIEW");
+  confirmAdmission("APPROVE");
+  await screen.findByText(/决定已记录/);
+  expect(document.querySelector("[data-integration-admission], [data-provenance-status]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(9);
+});
+
+it("rejects crossed entries, fabricated evidence, invalid result counts and unexpected v1 reports", async () => {
+  const changes = [{ checker: "other" }, { checkerVersion: 2 }, { policy: "other" }, { policyVersion: 2 },
+    { entry: 2 }, { reportDigest: change.inputDigest }, { basisDigest: change.inputDigest }, { status: "MISSING" },
+    { issuedAt: signed.expiresAt }, { expiresAt: signed.submittedAt }, { items: [] }, { items: [verified, verified] },
+    ...[{ itemOrdinal: 2 }, { pipelineId: "tax" }, { runId: second.runId }, { inputDigest: ready.basisDigest },
+      { reason: "NO_SIGNATURE" }, { mode: "SEQUENTIAL" }, { mode: "unknown" }, { verificationAttempt: 0 },
+      { verificationAttempt: 101 }, { signedResults: 1 }, { signedResults: 7 }, { signedResults: 2.5 },
+      { revisionDigest: "bad" }, { archiveDigest: "" }, { buildDigest: "invalid" }, { checkDigest: "" },
+      { evidenceDigest: "sha256:" + "A".repeat(64) }].map(patch => ({ items: [{ ...verified, ...patch }] }))];
+  const invalid = [{ ...signedWaiting, provenance: undefined }, { ...waiting, provenance: proof },
+    { ...matched, provenance: proof }, { ...waiting, admission: { ...waiting.admission, last: { ...requested, provenanceStatus: "PASSED" } } },
+    { ...signedWaiting, provenance: { ...proof, items: [noSignature] } },
+    { ...missing, provenance: { ...missing.provenance, items: [{ ...noSignature, evidenceDigest: verified.evidenceDigest }] } },
+    { ...missing, admission: { ...missing.admission, status: "WAITING_EXTERNAL" } },
+    ...changes.map(patch => ({ ...signedWaiting, provenance: { ...proof, ...patch } }))];
+  service(reviewed, ...invalid);
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  const item = await client.get(row.id, undefined, signal);
+  for (const i of invalid.keys()) await expect(client.integration(item, signal), String(i)).rejects.toThrow();
+});
+
+it("checks each repository in order and prioritizes a mismatch over missing evidence", async () => {
+  const mismatch = { ...second, itemOrdinal: 2, status: "MISMATCH", reason: "MISMATCH" };
+  const two = withWorkflow({ ...missing, status: "CHECKED", items: releaseReview.items,
+    admission: { ...missing.admission, last: { ...unsigned, provenanceStatus: "MISMATCH" } },
+    provenance: { ...proof, status: "MISMATCH", items: [noSignature, mismatch] } }, "PASSED", "BLOCKED");
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  service(pair, two, { ...two, provenance: { ...two.provenance, items: [mismatch, noSignature] } },
+    { ...two, admission: missing.admission, provenance: { ...two.provenance, status: "MISSING" } });
+  const item = await client.get(row.id, undefined, signal);
+  expect((await client.integration(item, signal)).provenance?.status).toBe("MISMATCH");
+  await expect(client.integration(item, signal)).rejects.toThrow();
+  await expect(client.integration(item, signal)).rejects.toThrow();
+});
+
+it("accepts an origin block in a release only for a recorded and otherwise eligible request", async () => {
+  const blocked = { ...shared, admission: "PROVENANCE_BLOCKED", decisionVersion: 1 };
+  const view = { ...releaseReview, status: "BLOCKED", members: [member, blocked] };
+  service(view, { ...view, members: [member, { ...blocked, decisionVersion: undefined }] },
+    { ...view, items: [checked, { ...moved, ...second }] });
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const read = () => client.releaseIntegration(row.release, new AbortController().signal);
+  expect((await read()).members[1]?.admission).toBe("PROVENANCE_BLOCKED");
+  await expect(read()).rejects.toThrow();
+  await expect(read()).rejects.toThrow();
 });
 
 it("keeps the graph, current inputs and last admission distinct after an evidence change", async () => {
@@ -1085,7 +1263,7 @@ it("rejects an unknown definition, altered dependencies, task identity, scope or
   const { nodes } = workflow;
   const mutate = (index: number, patch: object) =>
     ({ ...workflow, nodes: nodes.map((node, i) => i === index ? { ...node, ...patch } : node) });
-  const variants = [null, undefined, { ...workflow, definitionId: "unknown" }, { ...workflow, definitionVersion: 2 },
+  const variants = [null, undefined, { ...workflow, definitionId: "unknown" }, { ...workflow, definitionVersion: 1 },
     { ...workflow, definitionDigest: "bad" }, { ...workflow, nodes: nodes.slice(1) },
     { ...workflow, nodes: [nodes[1], nodes[0], ...nodes.slice(2)] },
     mutate(0, { state: "DRAFT" }), mutate(0, { itemOrdinal: 1 }), mutate(1, { itemOrdinal: 2 }),
@@ -1093,7 +1271,8 @@ it("rejects an unknown definition, altered dependencies, task identity, scope or
     mutate(2, { needs: ["run-2"] }), mutate(2, { id: "run-1" }), mutate(3, { parameter: "extra" }),
     mutate(4, { itemOrdinal: undefined }), mutate(5, { needs: ["review", "source-2", "source-1"] }),
     mutate(5, { needs: ["review", "source-1"] }), mutate(6, { state: "PASSED" }),
-    mutate(7, { state: "APPROVED" }), mutate(7, { needs: ["submit"] })];
+    mutate(6, { kindVersion: 2 }), mutate(6, { itemOrdinal: 1 }), mutate(6, { needs: [] }),
+    mutate(7, { needs: ["review", "source-1", "source-2"] }), mutate(7, { state: "APPROVED" }), mutate(8, { needs: ["submit"] })];
   service(pair, ...variants.map(workflow => ({ ...partial, workflow })));
   const client = requirementsClient("store", project.id, "session", installedRoutes);
   const signal = new AbortController().signal;

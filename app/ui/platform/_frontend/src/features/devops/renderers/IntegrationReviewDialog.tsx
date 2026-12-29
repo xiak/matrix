@@ -1,7 +1,7 @@
-import { Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, ChevronDown, ChevronRight, GitMerge, GitPullRequest, Network, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, DelayedSpinner, Dialog, FormField, Input, Skeleton, UserReference } from "@ui/xiak";
+import { Alert, Badge, Button, DelayedSpinner, Dialog, FormField, Input, Skeleton, Table, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validText } from "../domain/requirement";
 import { admissionActions, type AdmissionAction, type IntegrationNode, type IntegrationReview, type Requirement, type requirementsClient } from "../repositories/requirements";
@@ -17,6 +17,7 @@ type Props = {
 export function IntegrationReviewDialog({ item, client, run, subjectId, salesClosed, onExpired, onDenied, onClose, onReload }: Props) {
   const t = useTranslations("Requirements.integration");
   const labels = useTranslations("Requirements");
+  const panel = useRef<HTMLDetailsElement>(null);
   const [revision, refresh] = useState(0);
   const [action, choose] = useState<AdmissionAction>();
   const [problem, fail] = useState<"changed" | "unknown">();
@@ -30,6 +31,8 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
     if (saved) {
       const last = view.admission?.last;
       if (!last || last.version !== saved.version || last.entry !== saved.entry || last.basisDigest !== saved.basisDigest ||
+          last.definitionVersion !== saved.definitionVersion || last.provenanceDigest !== saved.provenanceDigest ||
+          last.provenanceStatus !== saved.provenanceStatus || last.submittedAt !== saved.submittedAt || last.expiresAt !== saved.expiresAt ||
           last.action !== saved.action || last.actor !== saved.actor || last.recordedAt !== saved.recordedAt ||
           last.requestedBy !== saved.requestedBy || last.reason !== saved.reason) throw new Error("ADMISSION_CHANGED");
     }
@@ -40,16 +43,17 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
   }, 0, revision);
   const stale = result?.error === "changed" || problem === "changed";
   const report = !problem ? result?.data : undefined;
+  const origin = report?.workflow.nodes.find(n => n.kind === "EXECUTION_ORIGIN");
   const stage = report?.admission;
   const last = stage?.last;
-  const active = stage && ["WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED"].includes(stage.status);
+  const active = stage && ["WAITING_EXTERNAL", "WAITING_REVIEW", "PROVENANCE_BLOCKED", "APPROVED"].includes(stage.status);
   const shownTime = active ? last?.expiresAt : last?.recordedAt;
   const awaitingReview = report?.status === "BLOCKED" && item.state === "REVIEWED" &&
     report.items.every(row => row.status === "CHECKED" || row.status === "REVIEW_REQUIRED");
   const available = !salesClosed && subjectId && stage ? admissionActions(item, stage, subjectId) : [];
   async function submit(reason: string) {
     if (!stage || !subjectId || !action || !available.includes(action) || request.current) return;
-    const intent = JSON.stringify([item.version, stage.last?.version, stage.basisDigest, action, reason]);
+    const intent = JSON.stringify([item.version, stage.last?.version, stage.basisDigest, stage.last?.provenanceDigest, action, reason]);
     if (key.current?.intent !== intent) key.current = { intent, token: requestToken("console-") };
     const controller = new AbortController();
     request.current = controller;
@@ -121,21 +125,27 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
           {report.status === "BLOCKED" && item.state !== "REVIEWED" &&
             <span>{t("reviewNeeded", { state: labels(item.state) })}</span>}
         </div>
-        <AdmissionWorkflow report={report} run={run} />
+        <AdmissionWorkflow report={report} run={run} showOrigin={report.provenance ? () => {
+          if (!panel.current) return;
+          panel.current.open = true;
+          panel.current.querySelector("summary")?.focus();
+        } : undefined} />
         {stage && <section className={styles.admission} data-integration-admission={stage.status}>
           <div className={styles.header}>
             <div className={styles.summary} role="status">
               <strong>{t("admission")}</strong>
               <Badge status={stage.status === "APPROVED" || stage.status === "MERGED" ? "success" :
-                ["BLOCKED", "CHANGED", "EXPIRED"].includes(stage.status) ? "warning" : "info"}>
+                ["BLOCKED", "CHANGED", "EXPIRED", "PROVENANCE_BLOCKED"].includes(stage.status) ? "warning" : "info"}>
                 {t(`stage.${stage.status}`)}
               </Badge>
               <span>{item.release}</span>
+              {last && <strong>{t("origin.entry", { number: last.entry })}</strong>}
             </div>
             {!!available.length && <div className={styles.row}>{available.map(a =>
               <Button key={a} size="small" variant={a === "SUBMIT" || a === "APPROVE" ? "primary" : "secondary"}
                 data-admission-action={a} aria-haspopup="dialog" onClick={() => choose(a)}>{t(`action.${a}`)}</Button>)}</div>}
           </div>
+          {origin && <OriginReport key={last?.entry} report={report} node={origin} panel={panel} />}
           {last && shownTime && <div className={styles.summary} data-admission-entry={last.entry}>
             <div className={styles.person}>
               <span>{t("requestedBy")}</span>
@@ -152,7 +162,7 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
               {!active && <span>{t("history")} · </span>}{t(`receipt.${last.action}`)} · {last.reason}
             </div>
           </div>}
-          {action && <AdmissionPrompt item={item} action={action} busy={busy} close={() => choose(undefined)}
+          {action && <AdmissionPrompt item={item} report={report} action={action} busy={busy} close={() => choose(undefined)}
             confirm={reason => void submit(reason)} />}
         </section>}
         <div>{report.items.map((row) => <IntegrationRow key={row.pipelineId} row={row} />)}</div>
@@ -166,7 +176,63 @@ function point(node: IntegrationNode) {
   return { "data-admission-node": node.id, "data-kind": node.kind, "data-state": node.state };
 }
 
-function AdmissionWorkflow({ report, run }: { report: IntegrationReview; run: Props["run"] }) {
+function OriginReport({ report, node, panel }: {
+  report: IntegrationReview;
+  node: Extract<IntegrationNode, { kind: "EXECUTION_ORIGIN" }>;
+  panel: RefObject<HTMLDetailsElement | null>;
+}) {
+  const t = useTranslations("Requirements.integration.origin");
+  const proof = report.provenance;
+  const last = report.admission?.last;
+  if (!proof) return last?.definitionVersion === 1
+    ? <p className={styles.summary} data-provenance-entry={last.entry}>{t("legacy")}</p> : null;
+  const historical = node.state === "EXPIRED" || node.state === "INVALIDATED" ||
+    proof.basisDigest !== report.admission?.basisDigest || report.admission.status === "CHANGED";
+  const blocked = proof.items.filter(row => row.status !== "PASSED").length;
+  return <div className={styles.provenance} data-provenance-status={proof.status} data-provenance-entry={proof.entry}>
+    <details ref={panel} data-provenance-report="">
+      <summary className={styles.summary}>
+        <ChevronRight aria-hidden /><strong>{t("title")}</strong>
+        <Badge status={historical ? "neutral" : blocked ? "warning" : "success"}>
+          {t(`state.${historical && node.state === "PASSED" ? "HISTORICAL" : node.state}`)}
+        </Badge>
+        {blocked > 0 && <span>{t("blocked", { count: blocked })}</span>}
+      </summary>
+      <p>{historical ? t("history") : t("scope")}</p>
+      <div className={styles.summary}>
+        <code>{proof.checker} v{proof.checkerVersion} · {proof.policy} v{proof.policyVersion}</code>
+        <time dateTime={proof.issuedAt} title={proof.issuedAt}>{t("issued")} {proof.issuedAt.slice(0, 19).replace("T", " ")} UTC</time>
+        <time dateTime={proof.expiresAt} title={proof.expiresAt}>{t("expires")} {proof.expiresAt.slice(0, 19).replace("T", " ")} UTC</time>
+      </div>
+      <div className={styles.summary}>{t("basisDigest")}<Table.Identifier value={proof.basisDigest} /></div>
+      {proof.items.map((row, i) => <details key={row.runId} data-provenance-item={row.itemOrdinal}
+        data-provenance-reason={row.reason} className={styles.proofRow}>
+        <summary className={styles.summary}>
+          <ChevronRight aria-hidden />
+          <strong><bdi>{row.pipelineId}</bdi> · MR #{report.items[i]!.changeNumber}</strong>
+          <span data-outcome={row.status}>{t(`reason.${row.reason}`)}</span>
+        </summary>
+        <dl className={styles.proofFields}>
+          <dt>{t("runId")}</dt><dd><Table.Identifier value={row.runId} /></dd>
+          <dt>{t("inputDigest")}</dt><dd><Table.Identifier value={row.inputDigest} /></dd>
+          {row.status === "PASSED" && <>
+            <dt>{t("mode")}</dt><dd>{t(row.mode)} · {t("attempt", { attempt: row.verificationAttempt })}</dd>
+            <dt>{t("results")}</dt><dd>{row.signedResults}</dd>
+            {(["revisionDigest", "archiveDigest", "buildDigest", "checkDigest", "evidenceDigest"] as const).map(key =>
+              <Fragment key={key}><dt>{t(key)}</dt><dd data-provenance-digest={key}><Table.Identifier value={row[key]} /></dd></Fragment>)}
+          </>}
+        </dl>
+      </details>)}
+    </details>
+    <div className={styles.summary} data-provenance-digest="reportDigest">
+      {t("reportDigest")}<Table.Identifier value={proof.reportDigest} />
+    </div>
+  </div>;
+}
+
+type WorkflowProps = { report: IntegrationReview; run: Props["run"]; showOrigin?: () => void };
+
+function AdmissionWorkflow({ report, run, showOrigin }: WorkflowProps) {
   const t = useTranslations("Requirements.integration.workflow");
   const [open, toggle] = useState(false);
   const id = useId();
@@ -175,11 +241,11 @@ function AdmissionWorkflow({ report, run }: { report: IntegrationReview; run: Pr
       aria-expanded={open} onClick={() => toggle(!open)}>
       <Network aria-hidden />{t("title")}{open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
     </Button>
-    <div id={id}>{open && <AdmissionDiagram report={report} run={run} />}</div>
+    <div id={id}>{open && <AdmissionDiagram report={report} run={run} showOrigin={showOrigin} />}</div>
   </div>;
 }
 
-function AdmissionDiagram({ report, run }: { report: IntegrationReview; run: Props["run"] }) {
+function AdmissionDiagram({ report, run, showOrigin }: WorkflowProps) {
   const { workflow, admission, items } = report;
   const { nodes } = workflow;
   const t = useTranslations("Requirements.integration.workflow");
@@ -195,6 +261,7 @@ function AdmissionDiagram({ report, run }: { report: IntegrationReview; run: Pro
       case "REQUIREMENT_REVIEW": return labels(node.state);
       case "RUN_RESULT": return pipeline(node.state);
       case "SOURCE_CHECK": return node.state === "CHECK_INCOMPLETE" ? t("pending") : review(`item.${node.state}`);
+      case "EXECUTION_ORIGIN": return review(`origin.state.${node.state}`);
       case "HUMAN_ADMISSION": return node.state === "NOT_STARTED" ? t("unstarted") : review(`stage.${node.state}`);
       case "SUBMISSION_GATE": case "APPROVAL_GATE": return t(`condition.${node.state}`);
     }
@@ -229,10 +296,18 @@ function AdmissionDiagram({ report, run }: { report: IntegrationReview; run: Pro
       })}
       <span className={styles.join} aria-hidden><ArrowRight /></span>
       <div className={styles.gates}>
-        {nodes.slice(-3, -1).map(node => <div key={node.id} {...point(node)} className={styles.node}>
-          <strong>{t(node.kind === "SUBMISSION_GATE" ? "submit" : "approve")}</strong>
-          <span>{status(node)}</span>
-        </div>)}
+        {nodes.slice(-4, -1).map(node => {
+          if (node.kind === "EXECUTION_ORIGIN" && showOrigin) return <button key={node.id} type="button"
+            {...point(node)} className={styles.node} onClick={showOrigin}>
+            <strong>{review("origin.title")}</strong>
+            <span>{status(node)}<ChevronRight aria-hidden /></span>
+          </button>;
+          return <div key={node.id} {...point(node)} className={styles.node}>
+            <strong>{node.kind === "EXECUTION_ORIGIN" ? review("origin.title") :
+              t(node.kind === "SUBMISSION_GATE" ? "submit" : "approve")}</strong>
+            <span>{status(node)}</span>
+          </div>;
+        })}
       </div>
       <span className={styles.join} aria-hidden><ArrowRight /></span>
       <div {...point(decision)} className={styles.node}>
@@ -250,8 +325,8 @@ function AdmissionDiagram({ report, run }: { report: IntegrationReview; run: Pro
   </section>;
 }
 
-function AdmissionPrompt({ item, action, busy, close, confirm }: {
-  item: Requirement; action: AdmissionAction; busy: boolean; close(): void; confirm(reason: string): void;
+function AdmissionPrompt({ item, report, action, busy, close, confirm }: {
+  item: Requirement; report: IntegrationReview; action: AdmissionAction; busy: boolean; close(): void; confirm(reason: string): void;
 }) {
   const labels = useTranslations("Requirements");
   const t = useTranslations("Requirements.integration");
@@ -263,6 +338,11 @@ function AdmissionPrompt({ item, action, busy, close, confirm }: {
         onClick={() => confirm(reason)}>{t(`action.${action}`)}</Button></>}>
     <div className={styles.picker}>
       <strong>{item.release} · {item.title} · v{item.version}</strong>
+      {action !== "SUBMIT" && report.admission?.last && <div className={styles.summary}>
+        <strong>{t("origin.entry", { number: report.admission.last.entry })}</strong>
+        {report.provenance ? <>{t("origin.reportDigest")}<Table.Identifier value={report.provenance.reportDigest} /></> :
+          t("origin.legacy")}
+      </div>}
       <p>{t(`confirm.${action}`)}</p>
       <FormField label={labels("reason")} id="admission-reason" hint={labels("reasonHint")}>
         <Input id="admission-reason" name="admission-reason" autoComplete="off" required disabled={busy} value={reason}
