@@ -168,11 +168,22 @@ func TestIntegrationObservationRejectsAChangeDuringReviewAndUnavailableEvidence(
 	q := domain.MergeProbe{Scope: devops.ResourceScope{TenantID: "tenant"}, ConnectionDigest: domain.SourceSpecDigest(source), Number: 1, Binding: devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "42", RepositoryPath: "team/service", TrustedDefaultBranch: "main"}}
 	v := domain.IntegrationInput{Probe: q, Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Check: devops.PipelineRunSucceeded, Current: true, Ready: true}
 	token := bytes.Repeat([]byte("r"), 32)
+	for _, invalid := range []string{"refs/heads/main", strings.Repeat("0", 40), strings.Repeat("a", 64)} {
+		probe := q
+		probe.VerifyCommit = invalid
+		if probe.Matches(q.Scope, q.Binding.SourceConnectionID, source) {
+			t.Fatal("accepted non-commit as target evidence")
+		}
+	}
 	for _, tc := range []struct{ attempt, want string }{
-		{"stable", "CHECKED"}, {"advance", "BASE_CHANGED"}, {"amend", "HEAD_CHANGED"}, {"withdraw", "REVIEW_REQUIRED"}, {"unreadable", "UNVERIFIED"}, {"conflict", "NOT_MERGEABLE"}, {"wrong-repo", "UNVERIFIED"},
+		{"stable", "CHECKED"}, {"advance", "BASE_CHANGED"}, {"amend", "HEAD_CHANGED"}, {"withdraw", "REVIEW_REQUIRED"}, {"unreadable", "UNVERIFIED"}, {"conflict", "NOT_MERGEABLE"}, {"wrong-repo", "UNVERIFIED"}, {"merged", "MOVED"}, {"new-tip", "MOVED"},
 	} {
 		t.Run(tc.attempt, func(t *testing.T) {
 			head, base := v.Head, v.Base
+			probe := q
+			if tc.want == "MOVED" {
+				probe.VerifyCommit = strings.Repeat("c", 40)
+			}
 			c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				if r.Method != "GET" || r.URL.Scheme+"://"+r.URL.Host != origin || r.Header.Get("Authorization") != "token "+string(token) {
 					t.Fatal("unexpected action or authority")
@@ -188,6 +199,13 @@ func TestIntegrationObservationRejectsAChangeDuringReviewAndUnavailableEvidence(
 						id = 99
 					}
 					value = map[string]any{"number": 1, "state": "open", "mergeable": tc.attempt != "conflict", "user": userResponse{ID: 1}, "head": hookBranch{RepoID: id, SHA: head}, "base": hookBranch{RepoID: 42, Ref: "main", SHA: base}}
+					if tc.want == "MOVED" {
+						pr := value.(map[string]any)
+						pr["merged"], pr["state"], pr["merge_commit_sha"] = true, "closed", probe.VerifyCommit
+						if tc.attempt == "merged" {
+							pr["merge_commit_sha"] = base
+						}
+					}
 				case api + "/branches/main":
 					value = map[string]any{"name": "main", "commit": map[string]string{"id": base}}
 				case api + "/branch_protections/main":
@@ -212,7 +230,14 @@ func TestIntegrationObservationRejectsAChangeDuringReviewAndUnavailableEvidence(
 				}
 				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 			})}
-			obs, err := NewAdapter().ObserveMerge(t.Context(), c, token, source, q)
+			obs, err := NewAdapter().ObserveMerge(t.Context(), c, token, source, probe)
+			if tc.want == "MOVED" {
+				if err != nil || obs.State != "MERGED" || obs.Tip != base || obs.Archive != "" ||
+					(obs.Commit != probe.VerifyCommit) != (tc.attempt == "merged") {
+					t.Fatal("unexpected evidence for changed target")
+				}
+				return
+			}
 			if item := v.Assess(obs); item.Status != tc.want || (err != nil) != (tc.want == "UNVERIFIED") {
 				t.Fatalf("got %+v, %v; expected %s", item, err, tc.want)
 			}

@@ -2640,6 +2640,43 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal("a hosting rollback changed a published edition", e)
 			}
 		})
+		t.Run("a later push invalidates comparison without erasing the original merge", func(t *testing.T) {
+			read := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+			lookup := func() domain.IntegrationInput {
+				t.Helper()
+				var v domain.IntegrationInput
+				err := repository.WithinMainline(ctx, read, func(tx mainline.Transaction, _ time.Time) error {
+					rows, e := tx.IntegrationInputs(ctx, []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}})
+					if e != nil {
+						return e
+					}
+					if len(rows) != 1 {
+						return errors.New("missing historical merge")
+					}
+					v = rows[0]
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			before := lookup()
+			if before.Commit != candidate.Commit || before.FirstMergeEvent.IsZero() || before.Diverged {
+				t.Fatal("did not identify the original merge")
+			}
+			if _, err := admin.Exec(ctx, `INSERT INTO delivery.mainline_events
+				(tenant_id,connection_id,repository_id,branch,commit_id,is_push,prior_commit,change_number,delivery_id,payload_digest)
+				VALUES ($1,$2,$3,$4,$5,true,$6,0,'823e4567-e89b-42d3-a456-426614174000',$7)`,
+				r.Scope.TenantID, connectionID, push.RepositoryID, push.Signal.Branch, strings.Repeat("e", 40), candidate.Commit,
+				domain.ContentDigest([]byte("later push"))); err != nil {
+				t.Fatal(err)
+			}
+			after := lookup()
+			if !after.Diverged || after.Commit != before.Commit || !after.FirstMergeEvent.Equal(before.FirstMergeEvent) {
+				t.Fatal("a push obscured the target's history")
+			}
+		})
 		if _, err = admin.Exec(ctx, `UPDATE delivery.mainline_events SET change_number=change_number+1 WHERE tenant_id=$1 AND delivery_id=$2`, r.Scope.TenantID, candidate.MergeID); err != nil {
 			t.Fatal(err)
 		}

@@ -1063,6 +1063,28 @@
       }
     },
     "releaseIntegration": {
+      "compare": {
+        "action": "Compare merged code",
+        "scope": "Compare each target branch with its trial merge.",
+        "loading": "Checking target commits, code, approvals and earlier test results…",
+        "MATCHED": "Merged code matches the trials",
+        "REMAINING": "Merged code matches so far. Some changes remain open.",
+        "BLOCKED": "Release comparison blocked",
+        "SOURCE": "A source has changed or evidence is missing. Check each repository.",
+        "ADMISSION": "Could not confirm that all approvals preceded the first merge and are still valid.",
+        "JOINT": "No valid passing joint check for this batch before the first merge.",
+        "row": {
+          "MATCHED": "Target matches the trial merge",
+          "REMAINING": "Awaiting merge",
+          "UNVERIFIED": "Merge commit or reviews unverified",
+          "MOVED": "Target branch or merge commit changed",
+          "DIFFERENT": "Target differs from the trial merge",
+          "BLOCKED": "Review repository status, checks and trial evidence"
+        },
+        "archive": "Target source digest",
+        "prior": "Joint check passed before the merge",
+        "basis": "Pre-merge release digest"
+      },
       "joint": {
         "title": "Cross-repository test",
         "QUEUED": "Queued",

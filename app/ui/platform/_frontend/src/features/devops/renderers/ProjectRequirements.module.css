@@ -225,6 +225,20 @@
 }
 .member button { text-align: start; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .member .summary { gap: .25rem .75rem; }
+.comparison {
+  display: grid;
+  grid-template-columns: minmax(0, 32%) minmax(0, 1fr) minmax(0, 26%);
+  align-items: baseline;
+  gap: .25rem .75rem;
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+  padding-block: .375rem;
+  border-bottom: var(--xiak-border-subtle);
+}
+.comparison .receipt[open] { grid-column: 1 / -1; }
+@container (max-width: 40rem) {
+  .comparison { grid-template-columns: minmax(0, 1fr); }
+}
 .receipt { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .receipt summary { cursor: pointer; padding-block: .5rem; }
 .receipt code { display: block; user-select: all; font-family: var(--xiak-font-mono); margin-bottom: .5rem; }

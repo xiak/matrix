@@ -36,17 +36,18 @@ type CompetingChanges struct {
 }
 
 type ReleaseIntegration struct {
-	Joint      *JointCheck          `json:"joint,omitempty"`
-	Scope      devops.ResourceScope `json:"scope"`
-	Project    devops.ResourceID    `json:"projectId"`
-	Release    string               `json:"release"`
-	Policy     PlanPolicy           `json:"policy"`
-	Status     string               `json:"status"`
-	ObservedAt time.Time            `json:"observedAt"`
-	Members    []IntegrationMember  `json:"members"`
-	Items      []IntegrationItem    `json:"items"`
-	Conflicts  []CompetingChanges   `json:"conflicts"`
-	Digest     string               `json:"digest,omitempty"`
+	Reconciliation *ReleaseReconciliation `json:"reconciliation,omitempty"`
+	Joint          *JointCheck            `json:"joint,omitempty"`
+	Scope          devops.ResourceScope   `json:"scope"`
+	Project        devops.ResourceID      `json:"projectId"`
+	Release        string                 `json:"release"`
+	Policy         PlanPolicy             `json:"policy"`
+	Status         string                 `json:"status"`
+	ObservedAt     time.Time              `json:"observedAt"`
+	Members        []IntegrationMember    `json:"members"`
+	Items          []IntegrationItem      `json:"items"`
+	Conflicts      []CompetingChanges     `json:"conflicts"`
+	Digest         string                 `json:"digest,omitempty"`
 }
 
 // A bounded read must never turn an oversized version into a favorable prefix.
@@ -188,4 +189,139 @@ func (s IntegrationSet) Assess(items []IntegrationItem, at time.Time) (ReleaseIn
 	report.Digest = ContentDigest(data)
 	report.ObservedAt = at.UTC()
 	return report, nil
+}
+
+// ReleaseReconciliation compares the actual contents of confirmed merges
+// to their trials. It never replaces the event history or grants a merge.
+type ReleaseReconciliation struct {
+	Status string            `json:"status"`
+	Reason string            `json:"reason,omitempty"`
+	Items  []MergeComparison `json:"items"`
+	Prior  *JointCheck       `json:"prior,omitempty"`
+
+	// Lookup only. A reconstructed digest cannot initiate an execution.
+	basis                string
+	approved, firstEvent time.Time
+}
+
+type MergeComparison struct {
+	Run     devops.ResourceID `json:"runId"`
+	Status  string            `json:"status"`
+	Archive string            `json:"archiveDigest,omitempty"`
+}
+
+func (v IntegrationInput) compare(row IntegrationItem, observed MergeObservation) MergeComparison {
+	m := MergeComparison{Run: row.Run, Status: "BLOCKED"}
+	if !v.Current || v.Replay || row.Check != devops.PipelineRunSucceeded || row.Trial == nil || row.Trial.Status != "PREPARED" {
+		return m
+	}
+	if row.Status == "CHECKED" && v.Ready {
+		m.Status = "REMAINING"
+		return m
+	}
+	if row.Status != "MERGED" {
+		return m
+	}
+	switch {
+	case v.Diverged:
+		m.Status = "MOVED"
+	case !v.Ready || v.FirstMergeEvent.IsZero() || observed.State != "MERGED" || observed.Commit == "" || observed.Tip == "":
+		m.Status = "UNVERIFIED"
+	case observed.Tip != row.Commit || observed.Commit != row.Commit:
+		m.Status = "MOVED"
+	case !observed.ReviewsSatisfied || observed.Head != row.Head || observed.Base != row.Base || devops.ValidateDigest("archive", observed.Archive) != nil:
+		m.Status = "UNVERIFIED"
+	default:
+		m.Archive = observed.Archive
+		m.Status = "MATCHED"
+		if observed.Archive != row.Trial.ArchiveDigest {
+			m.Status = "DIFFERENT"
+		}
+	}
+	return m
+}
+
+// Reconstruct only the lookup key of the pre-merge candidate. Neither the
+// original report nor an existing admission is rewritten. Assess recomputes
+// all approval bases, expirations and conflicts, including merged targets.
+func (s IntegrationSet) Reconcile(report ReleaseIntegration, observed []MergeObservation) (*ReleaseReconciliation, error) {
+	if (report.Status != "PARTIAL" && report.Status != "MERGED") || report.Scope != s.Scope || report.Project != s.Project ||
+		report.Release != s.Release || report.Policy != s.Policy || len(report.Items) == 0 ||
+		len(report.Items) != len(s.Inputs) || len(observed) != len(s.Inputs) || len(s.Members) != len(s.Decisions) {
+		return nil, ErrRequirementConflict
+	}
+	out := &ReleaseReconciliation{Status: "BLOCKED", Items: make([]MergeComparison, len(s.Inputs))}
+	rows := slices.Clone(report.Items)
+	for i, v := range s.Inputs {
+		item := &rows[i]
+		if item.RequirementChange != v.Change || item.Binding != v.Binding || item.Commit != v.Commit || !item.Trial.Equal(v.Item().Trial) {
+			return nil, ErrRequirementConflict
+		}
+		m := v.compare(*item, observed[i])
+		out.Items[i] = m
+		switch m.Status {
+		case "MATCHED":
+			if out.firstEvent.IsZero() || v.FirstMergeEvent.Before(out.firstEvent) {
+				out.firstEvent = v.FirstMergeEvent
+			}
+			item.Commit, item.Status = "", "CHECKED"
+			item.CurrentHead, item.CurrentBase, item.Mergeable = item.Head, item.Base, new(true)
+		case "REMAINING":
+		default:
+			out.Reason = "SOURCE"
+		}
+	}
+	if out.Reason != "" {
+		return out, nil
+	}
+	if out.firstEvent.IsZero() || out.firstEvent.After(report.ObservedAt) {
+		return nil, ErrRequirementConflict
+	}
+	for _, d := range s.Decisions {
+		if d.RecordedAt.After(out.approved) {
+			out.approved = d.RecordedAt
+		}
+	}
+	basis, err := s.Assess(rows, report.ObservedAt)
+	if err != nil {
+		return nil, err
+	}
+	if basis.Status != "READY" || !out.approved.Before(out.firstEvent) {
+		out.Reason = "ADMISSION"
+		return out, nil
+	}
+	if len(rows) == 1 {
+		out.Status = "MATCHED"
+		return out, nil
+	}
+	out.basis = basis.Digest
+	out.Reason = "JOINT"
+	return out, nil
+}
+
+// JointDigest never accepts a lookup key from the browser. A historical
+// comparison can read the latest attempt but must not enqueue another.
+func (r ReleaseIntegration) JointDigest() string {
+	if r.Status == "READY" && r.Reconciliation == nil {
+		return r.Digest
+	}
+	if r.Reconciliation != nil && (r.Status == "PARTIAL" || r.Status == "MERGED") {
+		return r.Reconciliation.basis
+	}
+	return ""
+}
+
+func (r *ReleaseIntegration) CompareJoint(j *JointCheck) {
+	v := r.Reconciliation
+	if v == nil || v.basis == "" || v.Reason != "JOINT" || j == nil || j.Digest != v.basis || j.Attempt == 0 ||
+		j.Status != "PASSED" || j.Test != "PASSED" || j.Vet != "PASSED" || j.RequestedAt.Before(v.approved) ||
+		j.CompletedAt.Before(j.RequestedAt) || !j.CompletedAt.Before(v.firstEvent) ||
+		devops.ValidateDigest("workspace", j.Archive) != nil || devops.ValidateDigest("receipt", j.Receipt) != nil ||
+		!slices.ContainsFunc(r.Items, func(item IntegrationItem) bool { return item.Run == j.Host }) {
+		return
+	}
+	v.Prior, v.Reason, v.Status = j, "", "MATCHED"
+	if r.Status == "PARTIAL" {
+		v.Status = "REMAINING"
+	}
 }

@@ -3175,6 +3175,35 @@
         ],
         "type": "object"
       },
+      "MergeComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "archiveDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "BLOCKED",
+              "REMAINING",
+              "MATCHED",
+              "UNVERIFIED",
+              "DIFFERENT",
+              "MOVED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "status"
+        ],
+        "type": "object"
+      },
       "MergeTrial": {
         "additionalProperties": false,
         "else": {
@@ -6325,6 +6354,9 @@
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "reconciliation": {
+            "$ref": "#/components/schemas/ReleaseReconciliation"
+          },
           "release": {
             "maxLength": 64,
             "minLength": 1,
@@ -6516,6 +6548,43 @@
           "opensAt",
           "release",
           "requirements"
+        ],
+        "type": "object"
+      },
+      "ReleaseReconciliation": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MergeComparison"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "prior": {
+            "$ref": "#/components/schemas/JointCheck"
+          },
+          "reason": {
+            "enum": [
+              "SOURCE",
+              "ADMISSION",
+              "JOINT"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "BLOCKED",
+              "MATCHED",
+              "REMAINING"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "status"
         ],
         "type": "object"
       },
@@ -13706,6 +13775,15 @@
             "schema": {
               "maxLength": 64,
               "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Supply the current PARTIAL or MERGED report digest to re-read the merged source and compare it to the tested trials. No mutation. A changed selection returns 409.",
+            "in": "query",
+            "name": "reconcile",
+            "schema": {
+              "pattern": "^sha256:[a-f0-9]{64}$",
               "type": "string"
             }
           }

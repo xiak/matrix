@@ -2146,12 +2146,21 @@ func (s *releaseEvidence) IntegrationMembers(_ context.Context, release string, 
 }
 
 type jointEvidence struct {
+	proof func(domain.MergeProbe) (domain.MergeObservation, error)
+	prior *domain.JointCheck
 	*releaseEvidence
 	inputs   []domain.IntegrationInput
 	approval domain.IntegrationDecision
 	recorded domain.JointPlan
 	ids      []string
 	key      string
+}
+
+func (s *jointEvidence) ObserveMerge(_ context.Context, q domain.MergeProbe) (domain.MergeObservation, error) {
+	if q.VerifyCommit != "" && s.proof != nil {
+		return s.proof(q)
+	}
+	return s.probe()
 }
 
 func (s *jointEvidence) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
@@ -2163,8 +2172,11 @@ func (s *jointEvidence) IntegrationInputs(context.Context, []domain.RequirementC
 func (s *jointEvidence) IntegrationMembers(context.Context, string, int) ([]domain.Requirement, []domain.IntegrationDecision, error) {
 	return []domain.Requirement{s.member}, []domain.IntegrationDecision{s.approval}, nil
 }
-func (s *jointEvidence) JointCheck(_ context.Context, _ domain.ReleaseIntegration, plan *domain.JointPlan, key string, ids []string) (*domain.JointCheck, error) {
+func (s *jointEvidence) JointCheck(_ context.Context, report domain.ReleaseIntegration, plan *domain.JointPlan, key string, ids []string) (*domain.JointCheck, error) {
 	if plan == nil {
+		if s.prior != nil && s.prior.Digest == report.JointDigest() && key == "" {
+			return s.prior, nil
+		}
 		return nil, nil
 	}
 	s.recorded, s.ids, s.key = *plan, ids, key
@@ -2191,6 +2203,7 @@ func TestIntegrationJointRequiresEachReplayAndRechecksAfterReadingSources(t *tes
 		t.Fatal(err)
 	}
 	cmd := domain.JointCommand{Release: "spring", Digest: domain.ContentDigest(nil), Host: store.inputs[1].Change.Run, Expected: new(uint64)}
+	query := ""
 	call := func(body any, key string, status int) domain.ReleaseIntegration {
 		t.Helper()
 		verb, path := "GET", "/v1/projects/shop/release-integration"
@@ -2199,7 +2212,7 @@ func TestIntegrationJointRequiresEachReplayAndRechecksAfterReadingSources(t *tes
 			verb = "POST"
 			raw, _ = json.Marshal(body)
 		} else {
-			path += "?release=spring"
+			path += "?release=spring" + query
 		}
 		r := httptest.NewRequest(verb, path, strings.NewReader(string(raw)))
 		if key != "" {
@@ -2267,6 +2280,50 @@ func TestIntegrationJointRequiresEachReplayAndRechecksAfterReadingSources(t *tes
 		len(store.recorded.Sources) != 2 || store.recorded.Sources[0].Run != cmd.Host || store.recorded.Sources[1].Run != store.inputs[0].Change.Run {
 		t.Fatal("incomplete authority or selection")
 	}
+	query = "&reconcile=bad"
+	call(nil, "", 400)
+	query = "&reconcile=" + view.Digest
+	call(nil, "", 409)
+	store.approval.RecordedAt = at.Add(-time.Minute)
+	store.approval.SubmittedAt = store.approval.RecordedAt
+	store.approval.ExpiresAt = store.approval.SubmittedAt.Add(24 * time.Hour)
+	v := &store.inputs[0]
+	v.Commit, v.FirstMergeEvent = strings.Repeat("d", 40), at
+	v.MergeSeen, v.BaseMoved = true, true
+	store.prior = &domain.JointCheck{Digest: view.Digest, Attempt: 1, Host: cmd.Host, Status: "PASSED", Test: "PASSED", Vet: "PASSED",
+		Archive: domain.ContentDigest(nil), Receipt: domain.ContentDigest([]byte("receipt")), RequestedAt: at.Add(-20 * time.Second), CompletedAt: at.Add(-10 * time.Second)}
+	reads := 0
+	store.proof = func(probe domain.MergeProbe) (domain.MergeObservation, error) {
+		reads++
+		if probe.VerifyCommit != v.Commit || probe.Number != v.Probe.Number {
+			t.Error("incorrect commit selected")
+		}
+		return domain.MergeObservation{State: "MERGED", Commit: v.Commit, Tip: v.Commit, Head: v.Head, Base: v.Base, ReviewsSatisfied: true, Archive: v.Trial.ArchiveDigest}, nil
+	}
+	query = ""
+	partial := call(nil, "", 200)
+	if reads != 0 || partial.Reconciliation != nil || partial.Joint != nil || partial.Status != "PARTIAL" {
+		t.Fatal("implicit fetch or expired evidence")
+	}
+	query = "&reconcile=" + partial.Digest
+	denyAction = iamv1.ActionDevOpsRepositoryBindingRead
+	call(nil, "", 403)
+	if reads != 0 {
+		t.Fatal("merged source inspected before authorization")
+	}
+	denyAction = iamv1.ActionDevOpsRunReplay
+	result := call(nil, "", 200)
+	if result.Reconciliation == nil || result.Reconciliation.Status != "REMAINING" || result.Reconciliation.Prior == nil || reads != 1 || result.Joint != nil {
+		t.Fatalf("read-only comparison: %+v", result.Reconciliation)
+	}
+	query = "&reconcile=" + cmd.Digest
+	call(nil, "", 409)
+	query = "&reconcile=" + partial.Digest
+	store.proof = func(domain.MergeProbe) (domain.MergeObservation, error) {
+		denyAction = iamv1.ActionDevOpsSourceConnectionRead
+		return domain.MergeObservation{}, nil
+	}
+	call(nil, "", 403)
 }
 
 func TestIntegrationReleaseRechecksAllReadersAndExactMembership(t *testing.T) {

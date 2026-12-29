@@ -746,7 +746,8 @@ func releaseIntegrationOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
 	responses["200"] = response("Current complete version, or empty lists without a digest when empty or over limit. Read only, never a merge or release grant.", "ReleaseIntegration", nil)
 	return object{"operationId": "reviewReleaseIntegration", "summary": "Check the current requirements, distinct trial inputs and competing targets for one release",
-		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "release", "in": "query", "required": true, "schema": object{"type": "string", "minLength": 1, "maxLength": 64}}}, "responses": responses}
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "release", "in": "query", "required": true, "schema": object{"type": "string", "minLength": 1, "maxLength": 64}},
+			object{"name": "reconcile", "in": "query", "description": "Supply the current PARTIAL or MERGED report digest to re-read the merged source and compare it to the tested trials. No mutation. A changed selection returns 409.", "schema": object{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}}}, "responses": responses}
 }
 
 func integrationOperation() object {
@@ -1314,8 +1315,10 @@ func deliverySchemas(s object) {
 	closed("JointCheck", object{"hostRunId": run, "digest": digest, "attempt": ref("RequirementVersion"), "status": enum("QUEUED", "RUNNING", "PASSED", "FAILED", "UNAVAILABLE", "UNSUPPORTED"),
 		"requestedAt": stamp, "completedAt": stamp, "archiveDigest": digest, "receiptDigest": digest, "test": enum("PASSED", "FAILED"), "vet": enum("PASSED", "FAILED", "NOT_RUN")},
 		"completedAt", "archiveDigest", "receiptDigest", "test", "vet")
+	closed("MergeComparison", object{"runId": run, "status": enum("BLOCKED", "REMAINING", "MATCHED", "UNVERIFIED", "DIFFERENT", "MOVED"), "archiveDigest": digest}, "archiveDigest")
+	closed("ReleaseReconciliation", object{"status": enum("BLOCKED", "MATCHED", "REMAINING"), "reason": enum("SOURCE", "ADMISSION", "JOINT"), "items": list("MergeComparison", 1, 8), "prior": ref("JointCheck")}, "reason", "prior")
 	closed("ReleaseIntegration", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "policy": ref("PlanPolicy"), "observedAt": stamp,
-		"status": enum("EMPTY", "LIMIT", "READY", "BLOCKED", "PARTIAL", "MERGED"), "members": list("IntegrationMember", 0, 20), "items": list("IntegrationItem", 0, 8), "conflicts": list("CompetingChanges", 0, 28), "digest": digest, "joint": ref("JointCheck")}, "digest", "joint")
+		"status": enum("EMPTY", "LIMIT", "READY", "BLOCKED", "PARTIAL", "MERGED"), "members": list("IntegrationMember", 0, 20), "items": list("IntegrationItem", 0, 8), "conflicts": list("CompetingChanges", 0, 28), "digest": digest, "joint": ref("JointCheck"), "reconciliation": ref("ReleaseReconciliation")}, "digest", "joint", "reconciliation")
 	closed("RequirementSummary", summary)
 	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
 	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}

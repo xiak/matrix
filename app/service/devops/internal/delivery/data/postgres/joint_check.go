@@ -15,7 +15,9 @@ import (
 // Only the facts of this exact, freshly re-authorized release may be read.
 // An idempotent retry reads its own attempt, even if a later one exists.
 func (t mainlineTx) JointCheck(ctx context.Context, r domain.ReleaseIntegration, plan *domain.JointPlan, key string, ids []string) (*domain.JointCheck, error) {
-	if r.Scope.TenantID != t.auth.TenantID || string(r.Project) != t.auth.Resource.ID || r.Status != "READY" {
+	basis := r.JointDigest()
+	if r.Scope.TenantID != t.auth.TenantID || string(r.Project) != t.auth.Resource.ID || basis == "" ||
+		(r.Status != "READY" && (plan != nil || key != "")) {
 		return nil, domain.ErrPublicationDenied
 	}
 	if plan != nil {
@@ -41,7 +43,7 @@ func (t mainlineTx) JointCheck(ctx context.Context, r domain.ReleaseIntegration,
         coalesce(receipt#>>'{steps,0,conclusion}',''),coalesce(receipt#>>'{steps,1,conclusion}',''),input_digest
         FROM delivery.joint_checks WHERE tenant_id=$1 AND project_id=$2 AND release_name=$3 AND digest=$4
         AND ($5='' OR (actor_id=$6 AND key_digest=$5)) ORDER BY attempt DESC LIMIT 1`,
-		r.Scope.TenantID, r.Project, r.Release, r.Digest, key, t.auth.Subject.ID).Scan(&out.Host, &out.Digest, &out.Attempt, &out.Status, &out.RequestedAt, &ended, &out.Archive, &out.Receipt, &out.Test, &out.Vet, &input)
+		r.Scope.TenantID, r.Project, r.Release, basis, key, t.auth.Subject.ID).Scan(&out.Host, &out.Digest, &out.Attempt, &out.Status, &out.RequestedAt, &ended, &out.Archive, &out.Receipt, &out.Test, &out.Vet, &input)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if plan != nil {
 			return nil, mainline.ErrStale
