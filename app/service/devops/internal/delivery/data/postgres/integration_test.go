@@ -2594,6 +2594,29 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if err != nil || proof.ArtifactID != stage.Artifact.ID || proof.InventoryStatus != "VERIFIED" || proof.Inventory == nil || len(proof.Inventory.Modules) != 1 || !proof.Inventory.Modules[0].Local || proof.Inventory.Modules[0].Path != "example.org/tax" {
 				t.Fatal("lost signed inventory", err)
 			}
+			t.Run("rebuild module usage with instance grants", func(t *testing.T) {
+				page, e := ledger.ModuleUsage(ctx, projectID, projectAuth, pipelineList, "", reader)
+				if e != nil || page.ProjectID != projectID || page.Scope != proof.Scope || page.ObservedAt.IsZero() || len(page.Items) != 1 || page.NextAfter != "" {
+					t.Fatal("signed publication page", e)
+				}
+				got := page.Items[0]
+				if got.ArtifactID != proof.ArtifactID || got.RunID != r.ID || got.Target == nil || *got.Target != target || got.InventoryStatus != "VERIFIED" || got.Inventory == nil || !got.Inventory.Modules[0].Local {
+					t.Fatal("lost target or local replacement")
+				}
+				tail, e := ledger.ModuleUsage(ctx, projectID, projectAuth, pipelineList, got.ArtifactID, reader)
+				if e != nil || tail.Items == nil || len(tail.Items) != 0 {
+					t.Fatal("end of publication history", e)
+				}
+				denied := func(iamv1.Action, iamv1.ResourceKind, devopsv1.ResourceID) (port.Authorization, error) {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				if got, e := ledger.ModuleUsage(ctx, projectID, projectAuth, pipelineList, "", denied); e != nil || len(got.Items) != 0 || got.NextAfter != "" {
+					t.Fatal("hidden pipeline disclosed", e)
+				}
+				if got, e := ledger.ModuleUsage(ctx, projectID, projectAuth, pipelineList, proof.ArtifactID, denied); !errors.Is(e, mainline.ErrStale) || got.Items != nil {
+					t.Fatal("accepted hidden anchor", e)
+				}
+			})
 			reviewer := editor
 			reviewer.Subject.ID = "reviewer"
 			draft := save(0)

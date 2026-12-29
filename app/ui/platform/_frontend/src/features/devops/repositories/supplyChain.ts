@@ -3,7 +3,7 @@ import { changeResource, type ChangeEvidence, type DeliveryRoutes } from "./deli
 import { isUTCInstant } from "./releaseImpact";
 
 type Module = { path: string; version: string };
-type Inventory = {
+export type Inventory = {
   binaryDigest: string; goVersion: string; module: string;
   modules: (Module & { replacement?: Module; local?: true })[];
 };
@@ -17,16 +17,18 @@ export type SupplyChain = {
 );
 
 const digest = (value: unknown) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
-const token = (value: unknown, limit: number) => typeof value === "string" && value.length <= limit &&
-  /^[!-~]+$/.test(value);
-const modulePath = (path: string) => token(path, 256) && !/[\\:]/.test(path) &&
-  path.split("/").every(part => part !== "" && part !== "." && part !== "..");
-const validModule = (m: Module) => !!m && modulePath(m.path) && token(m.version, 96);
-function validInventory(i: Inventory) {
-  return !!i && digest(i.binaryDigest) && typeof i.goVersion === "string" && /^go1\.26\.\d+$/.test(i.goVersion) &&
+const modulePath = (s: string) => typeof s === "string" && s.length <= 256 &&
+  /^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(\/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$/.test(s) &&
+  !s.includes("..") && !s.includes("./") && !s.endsWith(".");
+const validModule = (m: Module) => !!m && modulePath(m.path) && typeof m.version === "string" && m.version.length <= 96 &&
+  /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?(\+incompatible)?$/.test(m.version);
+
+export function validInventory(i: Inventory) {
+  return !!i && digest(i.binaryDigest) && typeof i.goVersion === "string" && /^go1\.26\.(0|[1-9]\d{0,3})$/.test(i.goVersion) &&
     modulePath(i.module) && Array.isArray(i.modules) && i.modules.length <= 256 &&
-    i.modules.every(m => validModule(m) && (m.local === undefined || m.local === true) &&
-      (m.replacement === undefined || (!m.local && validModule(m.replacement))));
+    i.modules.every((m, index, modules) => validModule(m) && m.path !== i.module && (!index || modules[index - 1]!.path < m.path) &&
+      (m.local === undefined || m.local === true) && (m.replacement === undefined || (!m.local && validModule(m.replacement) &&
+        (m.path !== m.replacement.path || m.version !== m.replacement.version))));
 }
 
 // Only a publication of this exact merge and immutable input can describe this run.

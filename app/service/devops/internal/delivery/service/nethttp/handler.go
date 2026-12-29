@@ -94,6 +94,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/release-duty", value.releaseDuty)
 	routes.HandleFunc("/v1/projects/{projectId}/release-integration", value.integration)
 	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", value.projectBindings)
+	routes.HandleFunc("/v1/projects/{projectId}/go-module-usage", value.moduleUsage)
 	routes.HandleFunc("/v1/projects/{projectId}/check-metrics", value.checkMetrics)
 	routes.HandleFunc("/v1/projects/{projectId}/changes", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}", value.changes)

@@ -57,6 +57,37 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 	return out, rows.Err()
 }
 
+// Only rank immutable ledger keys here. The signed body is read under
+// the exact pipeline grant, after authorizing the run.
+func (t mainlineTx) PublicationIndex(ctx context.Context, anchor string, after mainline.PublicationKey, limit int) ([]mainline.PublicationKey, error) {
+	sql := `SELECT v.id,v.pipeline_id,v.run_id,v.confirmed_at
+ FROM delivery.artifact_versions v JOIN delivery.pipeline_runs r
+ ON r.tenant_id=v.tenant_id AND r.pipeline_id=v.pipeline_id AND r.id=v.run_id
+ WHERE v.tenant_id=$1 AND r.project_id=$2`
+	args := []any{t.auth.TenantID, t.auth.Resource.ID, limit}
+	if anchor != "" {
+		sql += " AND v.id=$4"
+		args = append(args, anchor)
+	} else if after.ArtifactID != "" {
+		sql += " AND (v.confirmed_at,v.id)<($4,$5)"
+		args = append(args, after.ConfirmedAt, after.ArtifactID)
+	}
+	rows, err := t.tx.Query(ctx, sql+" ORDER BY v.confirmed_at DESC,v.id DESC LIMIT $3", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []mainline.PublicationKey
+	for rows.Next() {
+		var k mainline.PublicationKey
+		if err := rows.Scan(&k.ArtifactID, &k.PipelineID, &k.RunID, &k.ConfirmedAt); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
 func (t mainlineTx) CheckIndex(ctx context.Context, window domain.CheckWindow, after mainline.CheckKey, limit int) ([]mainline.CheckKey, error) {
 	sql := `SELECT pipeline_id,id,created_at FROM delivery.pipeline_runs
 		WHERE tenant_id=$1 AND project_id=$2 AND created_at >= $3 AND created_at < $4
