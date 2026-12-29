@@ -12,6 +12,7 @@ import type { ResourceChoice } from "../repositories/provisioning";
 import { planTaskIds, taskCatalog, type CatalogTask, type PlanTaskId } from "../repositories/taskCatalog";
 import { useProjectRead } from "./useProjectRead";
 import VerificationGraph from "./VerificationGraph";
+import { TaskDetail } from "./TaskDetail";
 import styles from "./TaskMarket.module.css";
 
 type Props = {
@@ -39,9 +40,8 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
     [routes, tenant, project.id, credential]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
   const detail = result?.data?.find(task => task.id === selected);
-  const source = result?.data?.find(task => task.input === "SOURCE_SNAPSHOT");
-  if (view === "graph" && source) return <VerificationGraph project={project} pipelines={pipelines} salesClosed={salesClosed}
-    toolchain={source.toolchainDigest} context={{ tenant, project: project.id, routes, credential }}
+  if (view === "graph" && result?.data) return <VerificationGraph project={project} pipelines={pipelines} salesClosed={salesClosed}
+    catalog={result.data} context={{ tenant, project: project.id, routes, credential }}
     onBack={() => { show(selected === "CHECKOUT" ? "checkout" : "returned"); select(undefined); }} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="task-market" focus={view === "market"}
@@ -195,41 +195,4 @@ function PlanReport({ data }: { data: PlanCheck }) {
     {data.inputDigest && <div><span className={styles.hint}>{t("digest")}</span><code>{data.inputDigest}</code></div>}
     <p className={styles.hint}>{t("scope")}</p>
   </section>;
-}
-
-function TaskDetail({ task }: { task: CatalogTask }) {
-  const t = useTranslations("TaskMarket");
-  return <div className={styles.detail} data-task-detail={task.id}>
-    <div className={styles.line}>
-      <Badge status="info">{t("official")}</Badge><code>{task.id}</code><Badge>v{task.version}</Badge>
-    </div>
-    <p>{t(`summary.${task.id}`)}</p>
-    <dl className={styles.facts}>
-      <div><dt>{t("input")}</dt><dd>{t(task.input)}</dd></div>
-      <div><dt>{t("output")}</dt><dd>{t(task.output)}</dd></div>
-      <div><dt>{t("execution")}</dt><dd>{t(task.execution)} · {t(task.network === "SOURCE_CONNECTION" ? "connection" : "offline")}</dd></div>
-      <div><dt>{t("permissions")}</dt><dd>{task.requiredActions.map(action => <code key={action}>{action}</code>)}</dd></div>
-    </dl>
-    {task.input === "CHANGE" ? <>
-      <p className={styles.hint}>{t("checkoutHint")}</p>
-      <dl className={styles.facts}>
-        {task.modes.map(mode => <div key={mode}><dt>{t(mode)}</dt><dd>{t(`modes.${mode}`)}</dd></div>)}
-        <div><dt>{t("timeout")}</dt><dd>{t("checkoutTimeout", { seconds: task.timeoutSeconds })}</dd></div>
-      </dl>
-    </> : task.input === "SOURCE_SNAPSHOT" ? <>
-      <p className={styles.hint}>{t("pipelineHint")}</p>
-      <dl className={styles.facts}>
-        <div><dt>{t("timeout")}</dt><dd>{t("timeouts", {
-          seconds: task.limits.stepTimeoutSeconds, total: task.limits.runTimeoutSeconds
-        })}</dd></div>
-        <div><dt>{t("resources")}</dt><dd>{t("compute", {
-          count: task.limits.cpuMillis / 1000, limit: task.limits.processLimit
-        })}</dd></div>
-        <div><dt>{t("memory")}</dt><dd>{task.limits.memoryBytes / 2 ** 30} GiB</dd></div>
-        <div><dt>{t("writable")}</dt><dd>{task.limits.writableBytes / 2 ** 30} GiB</dd></div>
-        <div><dt>{t("logs")}</dt><dd>{task.limits.maxLogBytes / 2 ** 20} MiB</dd></div>
-        <div><dt>{t("toolchain")}</dt><dd><code>{task.toolchainDigest}</code></dd></div>
-      </dl>
-    </> : <p className={styles.hint}>{t("planHint")}</p>}
-  </div>;
 }

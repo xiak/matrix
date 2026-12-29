@@ -1,6 +1,6 @@
 import { HttpProblem, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
-import { matchesSourceLimits, validCheckout, type CheckoutStep, type sourceLimits } from "./taskCatalog";
+import { matchesDefinition, matchesSourceLimits, validCheckout, type CatalogTask, type CheckoutStep, type sourceLimits } from "./taskCatalog";
 
 const fixed = "GO_1_26_OFFLINE_V1";
 const dag = "GO_1_26_OFFLINE_DAG_V1";
@@ -9,8 +9,11 @@ export type Order = typeof orders[number];
 export type SourceID = "GO_TEST" | "GO_VET";
 const tasks: ["GO_TEST", "GO_VET"] = ["GO_TEST", "GO_VET"];
 export type Graph = { mergeCandidate?: true; nodes: { task: { id: SourceID; version: 1 }; needs: SourceID[] }[] };
+export type ResolvedTask =
+  | { task: Extract<CatalogTask, { input: "CHANGE" }>; inputFrom: "RUN_CHANGE"; parameters: { mode: CheckoutStep["mode"] } }
+  | { task: Extract<CatalogTask, { input: "SOURCE_SNAPSHOT" }>; inputFrom: "CHECKOUT"; parameters: Record<string, never> };
 type Plan = {
-  checkout: CheckoutStep;
+  checkout: CheckoutStep; resolvedTasks: ResolvedTask[];
   scope: { tenantId: string }; projectId: string; graph: Graph; waves: SourceID[][];
   toolchainImageDigest: string; planDigest: string; limits: typeof sourceLimits;
 };
@@ -87,17 +90,32 @@ function headers(context: Context) {
   return { Authorization: "Bearer " + context.credential };
 }
 
-export async function previewGraph(context: Context, order: Order, toolchain: string, signal: AbortSignal, trial = false) {
+// Resolution order is fixed. Execution order comes from waves, and never
+// changes the fact that both Go tasks consume the same checkout.
+function matchesResolution(plan: Plan, catalog: readonly CatalogTask[]) {
+  return Array.isArray(plan.resolvedTasks) && plan.resolvedTasks.length === 3 &&
+    plan.resolvedTasks.every((entry, index) => {
+      if (!entry || Object.keys(entry).length !== 3 || !matchesDefinition(entry.task, index, catalog) ||
+          !entry.parameters || typeof entry.parameters !== "object" || Array.isArray(entry.parameters)) return false;
+      if (index === 0) return entry.inputFrom === "RUN_CHANGE" && entry.parameters.mode === plan.checkout.mode &&
+        Object.keys(entry.parameters).length === 1;
+      return entry.inputFrom === "CHECKOUT" && Object.keys(entry.parameters).length === 0 &&
+        entry.task.toolchainDigest === plan.toolchainImageDigest;
+    });
+}
+
+export async function previewGraph(context: Context, order: Order, catalog: readonly CatalogTask[], signal: AbortSignal, trial = false) {
   const path = context.routes.devops + "projects/" + encodeURIComponent(context.project) + "/verification-plan";
   const { body, status } = await requestJSONResponse<Plan>(path, {
     method: "POST", signal, headers: { ...headers(context), "Content-Type": "application/json" },
     body: JSON.stringify(graph(order, trial))
   });
-  if (status !== 200 || body?.scope?.tenantId !== context.tenant || body.projectId !== context.project ||
-      !validCheckout(body.checkout) || body.checkout.mode !== (trial ? "MERGE_CANDIDATE" : "HEAD") ||
-      !sameGraph(body.graph, order, trial) || !digest(body.planDigest) || !digest(toolchain) || body.toolchainImageDigest !== toolchain ||
-      JSON.stringify(body.waves) !== JSON.stringify(stages(order)) ||
-      !matchesSourceLimits(body.limits)) invalid();
+  if (status !== 200 || body?.scope?.tenantId !== context.tenant || body.projectId !== context.project || !digest(body.planDigest)) invalid();
+  if (!validCheckout(body.checkout) || body.checkout.mode !== (trial ? "MERGE_CANDIDATE" : "HEAD") ||
+      !sameGraph(body.graph, order, trial) || JSON.stringify(body.waves) !== JSON.stringify(stages(order)) ||
+      !matchesSourceLimits(body.limits) || !matchesResolution(body, catalog)) {
+    throw new HttpProblem(409, "TASK_DEFINITION_CHANGED");
+  }
   return body;
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2104,6 +2105,8 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request(preview, "", 405)
 	request(preview+"?other=1", graph, 400)
 	request(preview, graph, 400, "key")
+	request(preview, strings.Replace(graph, `"nodes"`, `"resolvedTasks":[],"nodes"`, 1), 400)
+	request(preview, strings.Replace(graph, `"version":1`, `"definitionDigest":"chosen","version":1`, 1), 400)
 	request(preview, strings.Replace(graph, "GO_TEST", "CHECKOUT", 1), 400)
 	request(preview, strings.Replace(graph, `"nodes"`, `"checkout":{"ref":"main"},"nodes"`, 1), 400)
 	request(preview, strings.Replace(graph, "GO_TEST", "GO_VET", 1), 400)
@@ -2173,6 +2176,53 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	if e := json.Unmarshal(request(preview, graph, 200), &compiled); e != nil || compiled.Project != catalog.Project || compiled.Scope != catalog.Scope ||
 		len(compiled.Waves) != 1 || !slices.Equal(compiled.Waves[0], []string{"GO_TEST", "GO_VET"}) || compiled.PlanDigest == "" || compiled.ToolchainImageDigest != catalog.Items[1].ToolchainDigest || compiled.Checkout != devopsv1.ResolveCheckout(false) || viewer.calls != 2 || workflow.getProjectCalls != 2 {
 		t.Fatalf("unexpected preview %v %#v", e, compiled)
+	}
+	digests := make(map[string]bool)
+	for _, definition := range catalog.Items {
+		digest := definition.DefinitionDigest
+		if devopsv1.ValidateDigest("definitionDigest", digest) != nil || digests[digest] {
+			t.Fatal("each registered definition needs its own digest", definition.ID, digest)
+		}
+		digests[digest] = true
+	}
+	// Ordering constraints never route one check's verdict into the other's source input.
+	plans := make(map[string]bool)
+	for _, candidate := range []bool{false, true} {
+		for _, first := range []string{"", "GO_TEST", "GO_VET"} {
+			var spec devopsv1.VerificationGraph
+			if err := json.Unmarshal([]byte(graph), &spec); err != nil {
+				t.Fatal(err)
+			}
+			spec.MergeCandidate = candidate
+			for i, node := range spec.Nodes {
+				if first != "" && node.Task.ID != first {
+					spec.Nodes[i].Needs = []string{first}
+				}
+			}
+			payload, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := devopsv1.CompileVerificationGraph(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got mainline.ProjectVerificationPlan
+			if err := json.Unmarshal(request(preview, string(payload), 200), &got); err != nil || len(got.ResolvedTasks) != 3 ||
+				!reflect.DeepEqual(got.VerificationPlan, want) || plans[got.PlanDigest] {
+				t.Fatalf("preview for candidate=%v first=%q: %v, %#v", candidate, first, err, got)
+			}
+			plans[got.PlanDigest] = true
+			for i, resolved := range got.ResolvedTasks {
+				from, mode := "CHECKOUT", ""
+				if i == 0 {
+					from, mode = "RUN_CHANGE", want.Checkout.Mode
+				}
+				if !reflect.DeepEqual(resolved.Task, catalog.Items[i]) || resolved.InputFrom != from || resolved.Parameters.Mode != mode {
+					t.Fatalf("task %d in plan %s: %#v", i, got.PlanDigest, resolved)
+				}
+			}
+		}
 	}
 	request(path, body, 403)
 	allowed = true

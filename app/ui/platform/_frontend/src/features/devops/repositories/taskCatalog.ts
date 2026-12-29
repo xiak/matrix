@@ -14,7 +14,7 @@ export const sourceLimits = {
   writableBytes: 2147483648, processLimit: 256, maxLogBytes: 8388608
 } as const;
 export type CatalogTask = {
-  version: 1; provider: "MATRIX"; requiredActions: string[];
+  version: 1; provider: "MATRIX"; requiredActions: string[]; definitionDigest: string;
 } & ({
   id: "CHECKOUT"; input: "CHANGE"; output: "SOURCE_SNAPSHOT"; execution: "FETCH"; network: "SOURCE_CONNECTION";
   modes: ["HEAD", "MERGE_CANDIDATE"]; timeoutSeconds: 120;
@@ -35,13 +35,14 @@ export function matchesSourceLimits(limits: typeof sourceLimits) {
 
 function registered(task: CatalogTask, index: number) {
   if (!task || task.id !== taskIds[index] || task.provider !== "MATRIX" || task.version !== 1 ||
+      typeof task.definitionDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(task.definitionDigest) ||
       !Array.isArray(task.requiredActions)) return false;
   const actions = task.requiredActions;
   if (task.id === "CHECKOUT") {
     return task.input === "CHANGE" && task.output === "SOURCE_SNAPSHOT" && task.execution === "FETCH" &&
       task.network === "SOURCE_CONNECTION" && task.timeoutSeconds === 120 &&
       Array.isArray(task.modes) && task.modes.length === 2 && task.modes[0] === "HEAD" && task.modes[1] === "MERGE_CANDIDATE" &&
-      actions.length === 1 && actions[0] === "devops.pipeline.activate" && Object.keys(task).length === 10;
+      actions.length === 1 && actions[0] === "devops.pipeline.activate" && Object.keys(task).length === 11;
   }
   if (task.network !== "NONE" || "modes" in task || "timeoutSeconds" in task) return false;
   if (task.id === "GO_TEST" || task.id === "GO_VET") {
@@ -49,11 +50,20 @@ function registered(task: CatalogTask, index: number) {
       task.output === (task.id === "GO_TEST" ? "TEST_RESULT" : "VET_RESULT") &&
       actions.length === 1 && actions[0] === "devops.pipeline.activate" &&
       typeof task.toolchainDigest === "string" && /^sha256:[a-f0-9]{64}$/.test(task.toolchainDigest) &&
-      matchesSourceLimits(task.limits);
+      matchesSourceLimits(task.limits) && Object.keys(task).length === 11;
   }
   return task.input === "RELEASE_PLAN" && task.execution === "READ_ONLY" && task.output === "REQUIREMENT_BLOCKERS" &&
     actions.length === 2 && actions[0] === "devops.project.read" && actions[1] === "devops.requirement.read" &&
-    !("limits" in task) && !("toolchainDigest" in task);
+    Object.keys(task).length === 9;
+}
+
+// The fixed catalog schema checks ports and capabilities. Compare the two
+// variable digests to the catalog the user actually opened, not a later read.
+export function matchesDefinition(task: CatalogTask, index: number, catalog: readonly CatalogTask[]) {
+  const current = catalog[index];
+  return registered(task, index) && task.id === current?.id && task.version === current.version &&
+    task.definitionDigest === current.definitionDigest && (task.input !== "SOURCE_SNAPSHOT" ||
+      (current.input === "SOURCE_SNAPSHOT" && task.toolchainDigest === current.toolchainDigest));
 }
 
 export async function taskCatalog(routes: DeliveryRoutes, tenant: string, project: string, credential: string, signal: AbortSignal) {

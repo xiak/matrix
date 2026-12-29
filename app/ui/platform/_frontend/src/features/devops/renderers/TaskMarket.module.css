@@ -55,7 +55,7 @@
   padding-block-start: var(--xiak-spacing-default);
   gap: var(--xiak-spacing-tight);
 }
-.facts > div { display: grid; grid-template-columns: 32% minmax(0, 1fr); gap: var(--xiak-spacing-tight); align-items: baseline; }
+.facts > div { display: grid; grid-template-columns: min(32%, 12rem) minmax(0, 1fr); gap: var(--xiak-spacing-tight); align-items: baseline; }
 .facts dd { margin: 0; }
 .detail code { display: block; font-size: var(--xiak-font-size-small); user-select: all; }
 .window, .selection, .outcome, .check {
