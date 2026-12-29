@@ -1426,6 +1426,53 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if rows, err := read(project, first.ID, 1, allow); err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], first) {
 				t.Fatal("history", err)
 			}
+			// Exercise the database guard directly, without the domain's revision check.
+			rollback := errors.New("discard template adoption probe")
+			for _, probe := range []string{"exact", "name", "digest", "graph", "drop", "replace", "overwrite"} {
+				err := ledger.Store.WithinMainline(ctx, project, func(tx mainline.Transaction, _ time.Time) error {
+					g := graph
+					origin := &domain.ReleaseTemplateOrigin{ReleaseTemplateRef: first.Reference(), Name: first.Name}
+					f := domain.ReleaseFlow{Project: projectID, State: "DRAFT", Version: 1, Graph: &g, Template: origin}
+					write := func(action string) error {
+						return tx.SaveRelease(ctx, f, action, domain.ContentDigest([]byte(action)), domain.ContentDigest([]byte(probe)), []string{project.DecisionID, "activate"})
+					}
+					switch probe {
+					case "name":
+						origin.Name = "forged"
+					case "digest":
+						origin.Digest = domain.ContentDigest([]byte("wrong"))
+					case "graph":
+						g.PlanRequired = false
+					}
+					if err := write("SAVE"); err != nil {
+						return err
+					}
+					f.Version, f.State = 2, "ARMED"
+					switch probe {
+					case "drop":
+						f.Template = nil
+					case "replace":
+						origin.Version++
+					}
+					if err := write("ACTIVATE"); err != nil {
+						return err
+					}
+					if probe == "overwrite" {
+						f.Version, f.State, f.Template = 3, "DRAFT", nil
+						if err := tx.SaveRelease(ctx, f, "SAVE", domain.ContentDigest([]byte("overwrite")), domain.ContentDigest([]byte(probe)), []string{project.DecisionID, "edit"}); err != nil {
+							return err
+						}
+					}
+					return rollback
+				})
+				want := mainline.ErrStale
+				if probe == "exact" {
+					want = rollback
+				}
+				if !errors.Is(err, want) {
+					t.Fatal("template storage boundary", probe, err)
+				}
+			}
 			if rows, err := read(project, "", 0, allow); err != nil || len(rows) != 1 || rows[0].Version != 2 || rows[0].Graph.PlanRequired || rows[0].Digest == first.Digest {
 				t.Fatal("head", err)
 			}

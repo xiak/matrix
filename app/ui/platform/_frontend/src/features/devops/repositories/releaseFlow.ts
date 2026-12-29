@@ -1,5 +1,8 @@
 import { requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
-import { activationIssue, coordinate, kinds, type Graph } from "../domain/releaseGraph";
+import {
+  activationIssue, coordinate, kinds, sameGraph, templateName, validTemplateId,
+  type Graph, type TemplateOrigin, type TemplateRef
+} from "../domain/releaseGraph";
 import { planStatuses, validPlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
 import { checkHandoff, phases, pipelineID, type ApplicationDelivery, type DeliveryRoutes } from "./delivery";
 
@@ -15,6 +18,7 @@ export type Candidate = {
 export const participantRoles = ["author", "activatedBy", "startedBy", "approvedBy"] as const;
 export type ReleaseFlow = {
   projectId: string; version: number; state: typeof states[number]; graph?: Graph;
+  template?: TemplateOrigin;
   author?: string; activatedBy?: string; startedBy?: string; approvedBy?: string;
   actors?: { id: string; username: string }[];
   reason?: string; digest?: string; expiresAt?: string;
@@ -22,7 +26,7 @@ export type ReleaseFlow = {
   candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
 };
 export type Command =
-  | { action: "SAVE"; graph: Graph }
+  | { action: "SAVE"; graph: Graph; template?: TemplateRef }
   | { action: "ACTIVATE" | "DEACTIVATE" | "RESET" }
   | { action: "START"; inputs: { pipelineId: string; runId: string }[]; plan?: ReleasePlan }
   | { action: "RELEASE"; digest: string }
@@ -32,7 +36,7 @@ function reject(): never { throw new Error("INVALID_RELEASE_FLOW"); }
 const id = (value: unknown) => typeof value === "string" && pipelineID.test(value);
 const digest = (value: unknown) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 const line = (value: unknown) => typeof value === "string" && !!value.trim() && !/\p{Cc}/u.test(value);
-export function checkGraph({ nodes, edges, planRequired }: Graph) {
+function checkGraph({ nodes, edges, planRequired }: Graph) {
   if (planRequired !== undefined && planRequired !== true) reject();
   if (!Array.isArray(nodes) || !nodes.length || nodes.length > 16 || !Array.isArray(edges) || edges.length > 32) reject();
   const ids = new Set<string>();
@@ -51,6 +55,23 @@ export function checkGraph({ nodes, edges, planRequired }: Graph) {
       (nodes.find((n) => n.id === from)?.kind === "CONDITION" ? on !== "TRUE" && on !== "FALSE" : on !== undefined)) reject();
     ports.add(port);
   }
+}
+
+// Both template saves and release drafts cross this boundary. Do not carry
+// unrecognised node configuration from a reader into a command.
+export function checkTemplateGraph(graph: Graph) {
+  checkGraph(graph);
+  const extra = (item: object, fields: string[]) => Object.keys(item).some(key => !fields.includes(key));
+  if (activationIssue(graph) || extra(graph, ["nodes", "edges", "planRequired"]) ||
+    graph.nodes.some(n => extra(n, ["id", "kind", "x", "y", "pipelineId", "condition"])) ||
+    graph.edges.some(e => extra(e, ["from", "to", "on"]))) reject();
+}
+
+function checkSelection(ref: TemplateRef, graph: Graph, saved: boolean) {
+  if (!ref || !validTemplateId(ref.templateId) || !Number.isSafeInteger(ref.version) || ref.version < 1 ||
+      !digest(ref.contentDigest) || Object.keys(ref).length !== (saved ? 4 : 3) ||
+      (saved && !("name" in ref && typeof ref.name === "string" && templateName(ref.name)))) reject();
+  checkTemplateGraph(graph);
 }
 
 function memberPipelines(graph?: Graph) {
@@ -77,15 +98,17 @@ function validate(flow: ReleaseFlow, project: string) {
     if (!flow.plan || !validPlan(flow.plan) || !flow.planStatus || !planStatuses.includes(flow.planStatus)) reject();
   } else if (flow.plan !== undefined || flow.planStatus !== undefined) reject();
   if (state === "EMPTY") {
-    if (graph !== undefined || candidates.length || steps.length || flow.digest || participantRoles.some((role) => flow[role])) reject();
+    if (graph !== undefined || flow.template !== undefined || candidates.length || steps.length || flow.digest ||
+        participantRoles.some((role) => flow[role])) reject();
     return flow;
   }
   if (!graph) reject();
-  checkGraph(graph);
+  if (flow.template !== undefined) checkSelection(flow.template, graph, true);
+  else checkGraph(graph);
   const active = state !== "DRAFT";
   const frozen = active && state !== "ARMED";
   const sources = memberPipelines(graph);
-  if (active && activationIssue(graph) || frozen !== !!flow.digest ||
+  if (active && !flow.template && activationIssue(graph) || frozen !== !!flow.digest ||
       new Set(steps.map((s) => s.nodeId)).size !== steps.length ||
       steps.some((s) => !progress.includes(s.state) || !graph.nodes.some((n) => n.id === s.nodeId)) ||
       new Set(candidates.map((c) => c.pipelineId)).size !== candidates.length ||
@@ -111,6 +134,7 @@ function validate(flow: ReleaseFlow, project: string) {
 export async function releaseFlow(routes: DeliveryRoutes, project: string, credential: string, signal: AbortSignal,
   change?: { expectedVersion: number } & Command) {
   if (!id(project) || !credential) reject();
+  if (change?.action === "SAVE" && change.template !== undefined) checkSelection(change.template, change.graph, false);
   if (change?.action === "START" && change.plan !== undefined && !validPlan(change.plan)) reject();
   const result = await requestJSON<ReleaseFlow>(routes.devops + "projects/" + project + "/release-flow", {
     signal, method: change ? "POST" : "GET",
@@ -120,7 +144,13 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
     body: change ? JSON.stringify(change) : undefined
   });
   const flow = validate(result, project);
-  if (change?.action === "SAVE" && flow.graph?.planRequired !== change.graph.planRequired) reject();
+  if (change?.action === "SAVE") {
+    const selected = change.template;
+    if (flow.graph?.planRequired !== change.graph.planRequired || flow.template?.templateId !== selected?.templateId ||
+        flow.template?.version !== selected?.version || flow.template?.contentDigest !== selected?.contentDigest ||
+        (selected && (flow.version !== change.expectedVersion + 1 || flow.state !== "DRAFT" ||
+          !flow.graph || !sameGraph(flow.graph, change.graph)))) reject();
+  }
   if (change?.action === "START") {
     const saved = flow.plan;
     const plan = change.plan;

@@ -43,6 +43,8 @@ type ReleaseActor struct {
 }
 
 type ReleaseView struct {
+	Template *domain.ReleaseTemplateOrigin `json:"template,omitempty"`
+
 	PlanPolicy  *domain.PlanPolicy   `json:"planPolicy,omitempty"`
 	Plan        *domain.ReleasePlan  `json:"plan,omitempty"`
 	PlanStatus  string               `json:"planStatus,omitempty"`
@@ -65,6 +67,7 @@ type ReleaseView struct {
 func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, sources []ReleaseSource, now time.Time) ReleaseView {
 	state := f.Current(now, current)
 	v := ReleaseView{PlanPolicy: f.PlanPolicy, Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
+	v.Template = f.Template
 	members := current
 	if f.Digest != "" {
 		members = f.Members
@@ -670,7 +673,20 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 					return err
 				}
 			}
-			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members, heads)
+			var revision *domain.ReleaseTemplate
+			if ref := cmd.Template; ref != nil {
+				// Resolve only after checking every pipeline on the submitted graph.
+				// Missing and mismatched revisions disclose no other graph.
+				rows, e := tx.ReleaseTemplates(ctx, ref.ID, ref.Version)
+				if e != nil {
+					return e
+				}
+				if len(rows) != 1 {
+					return ErrStale
+				}
+				revision = &rows[0]
+			}
+			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members, heads, revision)
 			if err != nil {
 				return err
 			}

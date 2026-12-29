@@ -7549,7 +7549,12 @@
       },
       "ReleaseCommand": {
         "additionalProperties": false,
-        "description": "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
+        "description": "SAVE requires a graph and may identify its exact, unchanged project template revision. Omitting template saves a custom draft. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
+        "if": {
+          "required": [
+            "template"
+          ]
+        },
         "properties": {
           "action": {
             "enum": [
@@ -7592,12 +7597,28 @@
             "maxLength": 240,
             "minLength": 1,
             "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/ReleaseTemplateRef"
           }
         },
         "required": [
           "action",
           "expectedVersion"
         ],
+        "then": {
+          "properties": {
+            "action": {
+              "enum": [
+                "SAVE"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "graph"
+          ]
+        },
         "type": "object"
       },
       "ReleaseEdge": {
@@ -8105,6 +8126,36 @@
         ],
         "type": "object"
       },
+      "ReleaseTemplateOrigin": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "templateId": {
+            "pattern": "^tpl-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "name",
+          "templateId",
+          "version"
+        ],
+        "type": "object"
+      },
       "ReleaseTemplateRead": {
         "oneOf": [
           {
@@ -8114,6 +8165,30 @@
             "$ref": "#/components/schemas/ReleaseTemplate"
           }
         ]
+      },
+      "ReleaseTemplateRef": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "templateId": {
+            "pattern": "^tpl-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "templateId",
+          "version"
+        ],
+        "type": "object"
       },
       "ReleaseTemplateSummary": {
         "additionalProperties": false,
@@ -8151,6 +8226,11 @@
       },
       "ReleaseView": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "template": [
+            "graph"
+          ]
+        },
         "properties": {
           "activatedBy": {
             "$ref": "#/components/schemas/ResourceID"
@@ -8238,6 +8318,9 @@
             "maxItems": 16,
             "minItems": 0,
             "type": "array"
+          },
+          "template": {
+            "$ref": "#/components/schemas/ReleaseTemplateOrigin"
           },
           "version": {
             "maximum": 9007199254740991,

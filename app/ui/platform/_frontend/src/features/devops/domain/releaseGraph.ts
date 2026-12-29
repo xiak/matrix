@@ -6,6 +6,28 @@ export type ReleaseNode = {
 };
 export type Edge = { from: string; to: string; on?: Branch };
 export type Graph = { nodes: ReleaseNode[]; edges: Edge[]; planRequired?: true };
+export type TemplateRef = { templateId: string; version: number; contentDigest: string };
+export type TemplateOrigin = TemplateRef & { name: string };
+export const validTemplateId = (id: string) => typeof id === "string" && /^tpl-[a-f0-9]{32}$/.test(id);
+
+export function templateName(name: string) {
+  return typeof name === "string" && !!name && name === name.trim() && Array.from(name).length <= 64 &&
+    !/[\p{Cc}\p{Bidi_Control}\p{Cs}]/u.test(name);
+}
+
+// A selected revision includes the layout, the plan requirement and both ordered arrays.
+export function sameGraph(a: Graph, b: Graph) {
+  return a.planRequired === b.planRequired && a.nodes.length === b.nodes.length && a.edges.length === b.edges.length &&
+    a.nodes.every((n, i) => {
+      const m = b.nodes[i]!;
+      return n.id === m.id && n.kind === m.kind && n.x === m.x && n.y === m.y &&
+        n.pipelineId === m.pipelineId && n.condition === m.condition;
+    }) && a.edges.every((e, i) => {
+      const f = b.edges[i]!;
+      return e.from === f.from && e.to === f.to && e.on === f.on;
+    });
+}
+
 export const coordinate = (value: number) => Math.max(0, Math.min(4096, Math.round(value)));
 
 export function outputs(node: ReleaseNode): (Branch | undefined)[] {

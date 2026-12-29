@@ -25,6 +25,37 @@ type ReleaseTemplate struct {
 	Graph ReleaseGraph `json:"graph"`
 }
 
+// The caller selects a revision. Its name and graph come from that immutable
+// project revision, never from a label or a search for a similar graph.
+type ReleaseTemplateRef struct {
+	ID      devops.ResourceID `json:"templateId"`
+	Version uint64            `json:"version"`
+	Digest  string            `json:"contentDigest"`
+}
+
+type ReleaseTemplateOrigin struct {
+	ReleaseTemplateRef
+	Name string `json:"name"`
+}
+
+func (r ReleaseTemplateRef) valid() bool {
+	return ValidTemplateID(r.ID) && r.Version > 0 && r.Version <= devops.MaximumContractInteger &&
+		devops.ValidateDigest("contentDigest", r.Digest) == nil
+}
+
+func (r ReleaseTemplateOrigin) ValidFor(tenant devops.TenantID, project devops.ResourceID) bool {
+	return r.valid() && validProjectText(r.Name, 64, false) && r.ID == templateID(tenant, project, r.Name)
+}
+
+func (r ReleaseTemplate) Reference() ReleaseTemplateRef {
+	return ReleaseTemplateRef{ID: r.ID, Version: r.Version, Digest: r.Digest}
+}
+
+func (r ReleaseTemplate) matches(ref ReleaseTemplateRef, graph ReleaseGraph) bool {
+	return r.Reference() == ref && r.Graph.PlanRequired == graph.PlanRequired &&
+		slices.Equal(r.Graph.Nodes, graph.Nodes) && slices.Equal(r.Graph.Edges, graph.Edges)
+}
+
 type SaveTemplate struct {
 	ID       devops.ResourceID `json:"templateId,omitempty"`
 	Name     string            `json:"name"`

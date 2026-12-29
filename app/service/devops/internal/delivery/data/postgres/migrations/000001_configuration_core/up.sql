@@ -2423,6 +2423,28 @@ BEGIN
         SELECT document INTO prior FROM delivery.release_flow_versions
           WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
           ORDER BY version DESC LIMIT 1;
+        -- Only an explicit draft save can change provenance. Resolve the exact
+        -- immutable project revision, including layout, edge order and guards.
+        IF NEW.action='SAVE' AND (NEW.document ? 'template' OR prior ? 'template') THEN
+            IF NEW.document->>'state' IS DISTINCT FROM 'DRAFT'
+                OR (prior IS NOT NULL AND prior->>'state' IS DISTINCT FROM 'DRAFT') THEN
+                RAISE EXCEPTION 'release template outside draft' USING ERRCODE='40001';
+            END IF;
+            IF NEW.document ? 'template' AND NOT EXISTS (
+                SELECT FROM delivery.release_template_revisions r
+                 WHERE r.tenant_id=NEW.tenant_id AND r.project_id=NEW.project_id
+                   AND r.template_id=NEW.document#>>'{template,templateId}'
+                   AND r.version=(NEW.document#>>'{template,version}')::bigint
+                   AND r.document->'graph'=NEW.document->'graph'
+                   AND NEW.document->'template'=jsonb_build_object('templateId',r.template_id,
+                       'version',r.version,'contentDigest',r.document->>'digest','name',r.name)
+            ) THEN
+                RAISE EXCEPTION 'release template revision mismatch' USING ERRCODE='40001';
+            END IF;
+        ELSIF NEW.action<>'SAVE' AND (NEW.document->'template' IS DISTINCT FROM prior->'template'
+            OR (prior ? 'template' AND NEW.document->'graph' IS DISTINCT FROM prior->'graph')) THEN
+            RAISE EXCEPTION 'release template changed' USING ERRCODE='40001';
+        END IF;
         IF NEW.action='START' AND NEW.document ? 'plan' THEN
             SELECT document INTO active_limits FROM delivery.plan_policy_revisions
               WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id ORDER BY version DESC LIMIT 1;

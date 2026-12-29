@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { activationIssue, connect } from "../domain/releaseGraph";
+import { activationIssue, connect, templateName } from "../domain/releaseGraph";
 import { preparePlan, planStatusAt, validPlan } from "../domain/releasePlan";
 import { installedRoutes } from "../repositories/delivery";
 import { releaseFlow, releasePermissions, releaseReview } from "../repositories/releaseFlow";
-import { releaseTemplates, templateName } from "../repositories/releaseTemplates";
+import { releaseTemplates } from "../repositories/releaseTemplates";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import { canvasLayout, template } from "./ReleaseCanvas";
 import ReleaseComposer, { ProjectReview } from "./ReleaseComposer";
@@ -971,6 +971,8 @@ const templateRoot = installedRoutes.devops + "projects/shop/release-templates";
 const snapshot = { templateId: "tpl-" + "a".repeat(32), name: "Hotfix", version: 2, digest, savedAt: "2026-09-04T00:10:01.123456Z" };
 const templates = { ...templateScope, items: [snapshot] };
 const revision = { ...templateScope, ...snapshot, graph };
+const ref = { templateId: snapshot.templateId, version: 1, contentDigest: "sha256:" + "b".repeat(64) };
+const origin = { ...ref, name: snapshot.name };
 const templatePath = templateRoot + "?templateId=" + snapshot.templateId + "&version=";
 const pickTemplate = async (actionName: string) => {
   await waitFor(() => expect(action(actionName)).toBeTruthy());
@@ -1015,8 +1017,9 @@ it("copies a running graph into an independently versioned team template without
 });
 
 it("loads an exact historical revision only on confirmation and retains the independent project SAVE boundary", async () => {
-  const f = service(draft, templates, revision, { ...revision, version: 1, graph: plannedGraph },
-    { ...draft, graph: plannedGraph, version: 2 });
+  const saved = { ...draft, graph: plannedGraph, version: 2, template: origin };
+  const f = service(draft, templates, revision, { ...revision, version: 1, digest: ref.contentDigest, graph: plannedGraph },
+    saved, saved, 403);
   render(view());
   await stage("DRAFT");
   fireEvent.click(action("workflow-templates"));
@@ -1032,8 +1035,58 @@ it("loads an exact historical revision only on confirmation and retains the inde
   expect(document.activeElement).toBe(action("workflow-templates"));
   fireEvent.click(action("SAVE"));
   await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
-  expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ action: "SAVE", graph: plannedGraph, expectedVersion: 1 });
+  expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ action: "SAVE", graph: plannedGraph, expectedVersion: 1, template: ref });
   await waitFor(() => expect(document.querySelector("[data-loaded-template]")).toBeNull());
+  const proof = () => document.querySelector("[data-template-origin='1']");
+  expect(proof()?.textContent).toContain("Hotfix v1");
+  fireEvent.click(action("refresh"));
+  await waitFor(() => expect(action("refresh").disabled).toBe(false));
+  expect(proof()?.textContent).toContain(ref.contentDigest);
+  expect(proof()?.textContent).toContain(ref.templateId);
+  fireEvent.click(action("ACTIVATE"));
+  expect(screen.getByRole("dialog").textContent).toContain("Hotfix v1");
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(action("refresh"));
+  await waitFor(() => expect(proof()).toBeNull());
+  expect(document.body.textContent).not.toContain("Hotfix");
+  expect(f).toHaveBeenCalledTimes(7);
+});
+
+it("clears the origin on edits and does not infer a revision by undoing the change", async () => {
+  const f = service({ ...draft, template: origin }, { ...draft, version: 2 });
+  render(view());
+  await stage("DRAFT");
+  expect(document.querySelector("[data-template-origin]")).toBeTruthy();
+  for (let i = 0; i < 2; i++) fireEvent.click(document.querySelector("[name=plan-required]")!);
+  expect(document.querySelector("[data-template-origin]")).toBeNull();
+  expect(document.querySelector("[data-custom-draft]")).toBeTruthy();
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(document.querySelector("[data-custom-draft]")).toBeNull());
+  expect(JSON.parse(f.mock.calls[1]![1].body)).toEqual({ action: "SAVE", graph, expectedVersion: 1 });
+  expect(document.querySelector("[data-template-origin]")).toBeNull();
+});
+
+it("shows the frozen template in my approval and its confirmation without reloading the template library", async () => {
+  const f = service({ ...task, flow: { ...batch, template: origin } });
+  render(review());
+  await reviewStatus("READY");
+  expect(document.querySelector("[data-template-origin]")?.textContent).toContain(ref.contentDigest);
+  fireEvent.click(action("APPROVE"));
+  expect(screen.getByRole("dialog").textContent).toContain("Hotfix v1");
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
+it("rejects malformed origins and refuses to acknowledge a save against a different graph or template", async () => {
+  const load = (save = false) => releaseFlow(installedRoutes, project.id, "subject", new AbortController().signal,
+    save ? { action: "SAVE", expectedVersion: 0, graph, template: ref } : undefined);
+  const bad = [null, ref, { ...origin, version: 0 }, { ...origin, templateId: "not-a-template" },
+    { ...origin, contentDigest: "wrong" }, { ...origin, name: "\u202edanger" }, { ...origin, unknown: true }];
+  service(...bad.map(template => ({ ...draft, template })), { ...empty, template: origin }, draft,
+    { ...draft, template: { ...origin, version: 2 } }, { ...draft, template: origin, graph: plannedGraph },
+    { ...draft, template: origin, graph: { ...graph, edges: [...graph.edges].reverse() } });
+  for (let i = 0; i <= bad.length; i++) await expect(load()).rejects.toThrow();
+  for (let i = 0; i < 4; i++) await expect(load(true)).rejects.toThrow();
 });
 
 it("keeps the original template intent on a lost response and drops it after a conflict without silent resubmission", async () => {

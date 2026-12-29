@@ -278,7 +278,7 @@ func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 		case "RELEASE":
 			cmd.Digest = f.Digest
 		}
-		next, err := f.Apply(scope.TenantID, devops.SubjectRef{Kind: devops.SubjectUser, ID: user}, cmd, now, members, heads)
+		next, err := f.Apply(scope.TenantID, devops.SubjectRef{Kind: devops.SubjectUser, ID: user}, cmd, now, members, heads, nil)
 		if !errors.Is(err, want) {
 			t.Fatalf("%s at %s: %v want %v", action, now, err, want)
 		}
@@ -395,17 +395,69 @@ func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 	}
 }
 
+func TestReleaseDraftTracksOnlyExplicitUnchangedTemplateRevision(t *testing.T) {
+	now := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	f := ReleaseFlow{Project: "shop", State: "EMPTY"}
+	author := devops.SubjectRef{Kind: devops.SubjectUser, ID: "author"}
+	save := SaveTemplate{Name: "Hotfix", Expected: &f.Version, Graph: releaseGraph()}
+	r, err := save.Revision("one", f.Project, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := r.Reference()
+	cmd := ReleaseCommand{Action: "SAVE", Expected: &f.Version, Graph: &save.Graph, Template: &ref}
+	draft, err := f.Apply("one", author, cmd, now, nil, nil, &r)
+	if err != nil || draft.Template == nil || draft.Template.ReleaseTemplateRef != ref || draft.Template.Name != r.Name {
+		t.Fatal("exact revision", err)
+	}
+	for _, mutate := range []func(*ReleaseGraph, *ReleaseTemplateRef){
+		func(g *ReleaseGraph, _ *ReleaseTemplateRef) { g.PlanRequired = true },
+		func(g *ReleaseGraph, _ *ReleaseTemplateRef) { g.Nodes[0].X++ },
+		func(g *ReleaseGraph, _ *ReleaseTemplateRef) { g.Nodes[1].Pipeline = "different" },
+		func(g *ReleaseGraph, _ *ReleaseTemplateRef) { g.Edges[0], g.Edges[1] = g.Edges[1], g.Edges[0] },
+		func(_ *ReleaseGraph, v *ReleaseTemplateRef) { v.Version++ },
+		func(_ *ReleaseGraph, v *ReleaseTemplateRef) { v.Digest = ContentDigest([]byte("other")) },
+	} {
+		g, v := releaseGraph(), ref
+		mutate(&g, &v)
+		changed := cmd
+		changed.Graph, changed.Template = &g, &v
+		if _, err := f.Apply("one", author, changed, now, nil, nil, &r); !errors.Is(err, ErrFlowConflict) {
+			t.Fatal("accepted a changed graph or reference", err)
+		}
+	}
+	if _, err = f.Apply("another", author, cmd, now, nil, nil, &r); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("cross-tenant template", err)
+	}
+	if _, err = f.Apply("one", author, cmd, now, nil, nil, nil); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("unresolved template", err)
+	}
+	cmd.Expected, cmd.Template = &draft.Version, nil
+	custom, err := draft.Apply("one", author, cmd, now, nil, nil, nil)
+	if err != nil || custom.Template != nil || draft.Template == nil {
+		t.Fatal("attributed a custom copy by graph equality or mutated history", err)
+	}
+}
+
 func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing.T) {
 	f := ReleaseFlow{Project: "shop", State: "EMPTY"}
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	graph := releaseGraph()
+	zero := uint64(0)
+	original, err := (SaveTemplate{Name: "Official", Expected: &zero, Graph: graph}).Revision("tenant", f.Project, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := original.Reference()
 	members, inputs := releaseWave(graph)
 	step := func(user, action string, want error) {
 		t.Helper()
 		cmd := ReleaseCommand{Action: action, Expected: &f.Version}
+		var template *ReleaseTemplate
 		switch action {
 		case "SAVE":
 			cmd.Graph = &graph
+			cmd.Template, template = &ref, &original
 		case "START":
 			cmd.Inputs = inputs
 		case "RELEASE":
@@ -413,12 +465,15 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 		case "APPROVE", "REJECT", "CANCEL":
 			cmd.Digest, cmd.Reason = f.Digest, "reviewed"
 		}
-		next, err := f.Apply("tenant", devops.SubjectRef{ID: user, Kind: devops.SubjectUser}, cmd, now, members, nil)
+		next, err := f.Apply("tenant", devops.SubjectRef{ID: user, Kind: devops.SubjectUser}, cmd, now, members, nil, template)
 		if !errors.Is(err, want) {
 			t.Fatalf("%s as %s: %v, want %v", action, user, err, want)
 		}
 		if err == nil {
 			f = next
+			if f.Template == nil || f.Template.ReleaseTemplateRef != ref || f.Template.Name != original.Name {
+				t.Fatalf("%s dropped the chosen revision", action)
+			}
 		}
 	}
 	step("editor", "SAVE", nil)
@@ -462,6 +517,8 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 	}
 	for _, mutate := range []func(*ReleaseFlow){
 		func(g *ReleaseFlow) { g.StartedBy = "substitute" },
+		func(g *ReleaseFlow) { g.Template = nil },
+		func(g *ReleaseFlow) { copy := *g.Template; copy.Version++; g.Template = &copy },
 		func(g *ReleaseFlow) { g.ApprovedBy = g.Author },
 		func(g *ReleaseFlow) { g.Expires = g.Expires.Add(time.Hour) },
 		func(g *ReleaseFlow) { g.Version++ },
@@ -469,7 +526,7 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 	} {
 		changed := f
 		mutate(&changed)
-		if _, err := changed.Apply("tenant", devops.SubjectRef{Kind: devops.SubjectUser, ID: "publisher"}, ReleaseCommand{Action: "RELEASE", Expected: &changed.Version, Digest: changed.Digest}, now, members, nil); !errors.Is(err, ErrFlowConflict) {
+		if _, err := changed.Apply("tenant", devops.SubjectRef{Kind: devops.SubjectUser, ID: "publisher"}, ReleaseCommand{Action: "RELEASE", Expected: &changed.Version, Digest: changed.Digest}, now, members, nil, nil); !errors.Is(err, ErrFlowConflict) {
 			t.Fatal("changed frozen facts reached release", err)
 		}
 	}

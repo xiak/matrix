@@ -2517,6 +2517,23 @@ func TestReleaseTemplateAuthorityHistoryAndClosedCommands(t *testing.T) {
 	pipelineFailure = nil
 	request("", body, 200)
 	query := "?templateId=" + string(store.saved.ID) + "&version=1"
+	ref, err := json.Marshal(store.saved.Reference())
+	draft := strings.Replace(body, `"name":"security-team"`, `"action":"SAVE","template":`+string(ref), 1)
+	if err != nil || !releaseDocument([]byte(draft), &domain.ReleaseCommand{}) {
+		t.Fatal("could not select an exact template revision", err)
+	}
+	for _, bad := range []string{
+		strings.Replace(draft, string(ref), "null", 1),
+		strings.Replace(draft, `"x":0,`, "", 1),
+		strings.Replace(draft, `"templateId"`, `"name":"other","templateId"`, 1),
+		strings.Replace(draft, `"version":1`, `"version":0`, 1),
+		strings.Replace(draft, store.saved.Digest, "wrong", 1),
+		`{"action":"ACTIVATE","expectedVersion":1,"template":` + string(ref) + `}`,
+	} {
+		if releaseDocument([]byte(bad), &domain.ReleaseCommand{}) {
+			t.Fatal("accepted ambiguous template selection", bad)
+		}
+	}
 	if !strings.Contains(request(query, "", 200), `"pipelineId":"tax"`) {
 		t.Fatal("missing exact graph")
 	}
