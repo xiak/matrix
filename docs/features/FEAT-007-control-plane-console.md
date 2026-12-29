@@ -222,8 +222,9 @@ In an authenticated console, the persistent layout renders the registered
 workspace. Use [Next's native history integration](https://nextjs.org/docs/app/getting-started/linking-and-navigating#native-history-api)
 for these client-owned routes. An accepted selection updates the address
 without waiting for a server component request. Preserve browser gestures
-and guard unsaved edits before changing history. Keep pending feedback
-outside the document flow and independent of data subscriptions.
+and guard unsaved edits before changing history. Use the selected menu item
+for immediate feedback, independently of data subscriptions. Keep the top
+edge of the content viewport stationary without a loading stripe or fade.
 Following the [Ant Design](https://ant.design/components/skeleton/) and
 [Semi Design](https://semi.design/zh-CN/feedback/skeleton) skeleton patterns,
 show the destination's stable structure on first load. Reserve the space
