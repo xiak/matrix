@@ -3,7 +3,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { CircleCheck, CircleDashed, CircleMinus, CircleX, LoaderCircle, Minus, Plus, Scan } from "lucide-react";
-import { EditorRenderer, FreeLayoutEditorProvider, WorkflowNodeRenderer, useClientContext, usePlaygroundTools,
+import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, WorkflowNodeRenderer, useClientContext, usePlaygroundTools,
   type WorkflowJSON, type WorkflowNodeProps, type WorkflowNodeRegistry } from "@flowgram.ai/free-layout-editor";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
@@ -52,6 +52,14 @@ function jobLayout(columns: Column[], dense: boolean): WorkflowJSON {
   return { nodes, edges };
 }
 
+// Every dependency enters from the left. A short stem joins the tip to
+// the curve even when the last dash ends before the input.
+function JobArrow({ id, pos, hide }: { id: string; pos: { x: number; y: number }; hide?: boolean }) {
+  if (hide) return null;
+  return <path transform={`translate(${pos.x} ${pos.y})`} fill={`url(#${id})`}
+    d="M-2 -.7 H0 V-3 L5.5 0 0 3 V.7 H-2 Z" />;
+}
+
 function GraphNode({ node }: WorkflowNodeProps) {
   const { columns, byId, open } = useContext(Graph)!;
   const job = byId.get(node.id);
@@ -68,7 +76,7 @@ function GraphNode({ node }: WorkflowNodeProps) {
 
 function JobCanvas() {
   const ctx = useClientContext();
-  const { columns } = useContext(Graph)!;
+  const { byId } = useContext(Graph)!;
   const { zoom, zoomin, zoomout } = usePlaygroundTools({ minZoom: .45, maxZoom: 1.6 });
   const [active, focus] = useState("");
   useLayoutEffect(() => {
@@ -76,21 +84,27 @@ function JobCanvas() {
     return () => resize.dispose();
   }, [ctx]);
   useLayoutEffect(() => {
-    const tasks = columns.flatMap(c => c.jobs);
-    const path = active ? trace(tasks, active) : null;
-    const blocked = new Set(tasks.filter(j => j.state === "blocked").map(j => j.id));
+    const path = active ? trace([...byId.values()], active) : null;
     function mark() {
       for (const line of ctx.document.linesManager.getAllLines()) {
         const { from, to } = line.info;
         if (!from || !to) continue;
-        line.highlightColor = path?.has(from) && path.has(to) ? "var(--xiak-color-accent-text)" :
-          blocked.has(to) ? "var(--xiak-color-border-control)" : "";
+        const target = byId.get(to);
+        if (!target) continue;
+        // Give each input one arrowhead. A later, idle edge must not cover
+        // the highlighted path at a merge.
+        const incoming = path?.has(to) ? target.after.find(id => path.has(id)) : undefined;
+        line.updateUIState({
+          hideArrow: (incoming ?? target.after[0]) !== from,
+          lockedColor: path?.has(from) && path.has(to) ? "var(--xiak-color-accent-text)" :
+            target.state === "blocked" ? "var(--xiak-color-border-control)" : ""
+        });
       }
     }
     mark();
     const loaded = ctx.document.onLoaded(mark);
     return () => loaded.dispose();
-  }, [ctx, active, columns]);
+  }, [ctx, active, byId]);
   function point(target: EventTarget | null) {
     focus(target instanceof Element ? target.closest<HTMLElement>("[data-job]")?.dataset.job ?? "" : "");
   }
@@ -115,7 +129,9 @@ function RunCanvas(props: GraphProps) {
   return <Graph.Provider value={{ ...props, byId }}>
     <FreeLayoutEditorProvider initialData={initialData} readonly playground={{ autoFocus: false }}
       background={false} nodeEngine={{ enable: false }} scroll={{ disableScrollBar: true }}
-      nodeRegistries={registry} materials={{ renderDefaultNode: GraphNode }}
+      nodeRegistries={registry}
+      materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
+      onInit={ctx => ctx.document.linesManager.setDefaultUIState({ shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 })}
       setLineClassName={(_, line) => line.info.to && byId.get(line.info.to)?.state === "blocked" ? styles.inactive : undefined}
       onAllLayersRendered={ctx => void ctx.tools.fitView(false)}>
       <JobCanvas />
