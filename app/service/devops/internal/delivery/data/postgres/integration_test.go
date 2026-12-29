@@ -99,6 +99,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT UPDATE (verification_nodes) ON delivery.pipeline_run_tasks TO matrix_devops_worker",
 		"GRANT SELECT (proof) ON delivery.hosting_observations TO matrix_devops_worker",
 		"GRANT UPDATE (document) ON delivery.plan_policy_revisions TO matrix_devops_api",
+		"GRANT UPDATE (document) ON delivery.team_task_revisions TO matrix_devops_api",
+		"GRANT SELECT (document) ON delivery.team_task_revisions TO matrix_devops_worker",
 		"GRANT UPDATE (document) ON delivery.release_template_revisions TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.release_template_revisions TO matrix_devops_worker",
 		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
@@ -1037,6 +1039,81 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
+	t.Run("team task approval serializes per project and never revives withdrawn definitions", func(t *testing.T) {
+		a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		b := a
+		b.Subject.ID = "user-task-reviewer"
+		foreign := authForTenant("other-tenant", a.Action, a.Resource.Kind, projectID)
+		zero := uint64(0)
+		c := domain.TeamTaskCommand{Action: "SUBMIT", Name: "cross-team", MinimumPipelines: 2, Expected: &zero, Reason: "paired builds"}
+		commit := func(x port.Authorization, cmd domain.TeamTaskCommand, key string) (domain.TeamTask, error) {
+			return ledger.DecideTeamTask(ctx, projectID, x, cmd, key, permit(x))
+		}
+		first, e := commit(a, c, "first")
+		if e != nil || first.Latest.Version != 1 {
+			t.Fatal("initial", e)
+		}
+		if _, e := commit(a, c, "duplicate"); !errors.Is(e, mainline.ErrStale) {
+			t.Fatal("name", e)
+		}
+		c.MinimumPipelines++
+		if _, e := commit(a, c, "first"); !errors.Is(e, domain.ErrTeamTaskConflict) {
+			t.Fatal("reused key", e)
+		}
+		c.MinimumPipelines--
+		if _, e := ledger.TeamTasks(ctx, projectID, foreign, first.ID, 1); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("other tenant", e)
+		}
+		d := domain.TeamTaskCommand{Action: "APPROVE", ID: first.ID, Expected: &first.Revision, Digest: first.Latest.DefinitionDigest, Reason: "reviewed"}
+		if _, e := commit(a, d, "self"); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("self", e)
+		}
+		replies := make(chan error, 2)
+		for _, key := range []string{"approval-a", "approval-b"} {
+			go func() { _, e := commit(b, d, key); replies <- e }()
+		}
+		e, f := <-replies, <-replies
+		if e != nil {
+			e, f = f, e
+		}
+		if e != nil || !errors.Is(f, mainline.ErrStale) && !errors.Is(f, domain.ErrTeamTaskConflict) {
+			t.Fatal("concurrent decisions", e, f)
+		}
+		rows, e := ledger.TeamTasks(ctx, projectID, a, "", 0)
+		if e != nil || len(rows) != 1 || rows[0].Active == nil || rows[0].Revision != 2 {
+			t.Fatal("active", e)
+		}
+		rev := rows[0].Revision
+		pending, e := commit(a, domain.TeamTaskCommand{Action: "SUBMIT", Expected: &rev, ID: first.ID, MinimumPipelines: 3, Reason: "third service"}, "next")
+		if e != nil || pending.Active == nil || pending.Latest.Version != 2 {
+			t.Fatal("propose", e)
+		}
+		d.Action, d.Expected = "REVOKE", &pending.Revision
+		closed := ledger
+		closed.SalesClosed = true
+		stopped, e := closed.DecideTeamTask(ctx, projectID, b, d, "stop", permit(b))
+		if e != nil || stopped.Active != nil || stopped.Latest.State != "PENDING" {
+			t.Fatal("closed retirement", e)
+		}
+		if _, e := closed.DecideTeamTask(ctx, projectID, a, c, "first", permit(a)); !errors.Is(e, domain.ErrPublicationDenied) {
+			t.Fatal("sales closed", e)
+		}
+		d.Action, d.Expected, d.Digest = "REJECT", &stopped.Revision, stopped.Latest.DefinitionDigest
+		last, e := commit(b, d, "reject")
+		if e != nil || last.Active != nil || last.Latest.State != "REJECTED" {
+			t.Fatal("reject", e)
+		}
+		if again, e := commit(a, c, "first"); e != nil || !reflect.DeepEqual(again, first) {
+			t.Fatal("idempotent proposal", e)
+		}
+		for i := 1; i <= domain.MaximumTeamTasks; i++ {
+			c.Name = fmt.Sprintf("team-task-%d", i)
+			_, e = commit(a, c, c.Name)
+			if i < domain.MaximumTeamTasks && e != nil || i == domain.MaximumTeamTasks && !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("catalog bound", e)
+			}
+		}
+	})
 	t.Run("planned release limits isolate revisions and require a second decision", func(t *testing.T) {
 		project := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
 		foreign := authForTenant("other-tenant", project.Action, project.Resource.Kind, projectID)

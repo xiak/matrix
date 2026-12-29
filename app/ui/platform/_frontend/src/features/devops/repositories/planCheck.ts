@@ -4,8 +4,9 @@ import { wholeSecond } from "../domain/releasePlan";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
 import { validLimits, type PlanPolicy } from "./planPolicy";
 import { planTaskIds, type PlanTaskId } from "./taskCatalog";
+import { validPin, type TeamPin } from "./teamTasks";
 
-type Task = { id: PlanTaskId; version: 1 };
+type Task = { id: PlanTaskId; version: 1; definitionDigest?: never } | TeamPin;
 type PlanWindow = { release: string; opensAt: string; closesAt: string };
 export type PlanCheck = PlanWindow & {
   scope: { tenantId: string }; projectId: string;
@@ -38,7 +39,8 @@ function verified(result: PlanCheck, tasks: Task[]) {
   }
   let blocked = false;
   for (const [index, check] of checks.entries()) {
-    if (!check || check.id !== tasks[index]?.id || check.version !== 1 || !Array.isArray(check.failedIds) ||
+    if (!check || check.id !== tasks[index]?.id || check.version !== tasks[index]?.version ||
+        check.definitionDigest !== tasks[index]?.definitionDigest || !Array.isArray(check.failedIds) ||
         check.status !== (check.failedIds.length ? "BLOCKED" : "PASSED")) return false;
     last = "";
     for (const id of check.failedIds) {
@@ -52,19 +54,22 @@ function verified(result: PlanCheck, tasks: Task[]) {
 
 // Only a real launch enforces the current time and maximum window. A read may return LIMIT.
 export async function checkPlan(routes: DeliveryRoutes, tenant: string, project: string, credential: string,
-  input: PlanWindow, selection: PlanTaskId[], signal: AbortSignal) {
+  input: PlanWindow, selection: PlanTaskId[], signal: AbortSignal, team: TeamPin[] = []) {
   const { release, opensAt, closesAt } = input;
   if (!tenant || !credential || !pipelineID.test(project) || !validText("release", release) ||
       !wholeSecond(opensAt) || !wholeSecond(closesAt) || opensAt >= closesAt ||
-      !selection.length || selection.length > planTaskIds.length || new Set(selection).size !== selection.length ||
+      !selection.length && !team.length || team.length > 4 || !team.every(validPin) ||
+      new Set(team.map(t => t.id)).size !== team.length || selection.length > planTaskIds.length || new Set(selection).size !== selection.length ||
       !selection.every(id => planTaskIds.includes(id))) invalid();
   const tasks: Task[] = selection.map(id => ({ id, version: 1 }));
   const path = routes.devops + "projects/" + encodeURIComponent(project) + "/plan-check";
   const { body, status } = await requestJSONResponse<PlanCheck>(path, {
     method: "POST", signal, headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
-    body: JSON.stringify({ release, opensAt, closesAt, tasks })
+    body: JSON.stringify({ release, opensAt, closesAt, tasks, ...(team.length ? {
+      teamTasks: team.map(({ id, version, definitionDigest }) => ({ id, version, definitionDigest }))
+    } : {}) })
   });
   if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
-      body.release !== release || body.opensAt !== opensAt || body.closesAt !== closesAt || !verified(body, tasks)) invalid();
+      body.release !== release || body.opensAt !== opensAt || body.closesAt !== closesAt || !verified(body, [...tasks, ...team])) invalid();
   return body;
 }

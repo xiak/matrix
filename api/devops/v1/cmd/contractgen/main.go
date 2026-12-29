@@ -225,7 +225,11 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/release-review":    object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
 		"/v1/projects/{projectId}/verification-plan": object{"post": deliveryOperation("previewVerificationGraph", "Compile official checks and their dependencies without starting any tasks", "VerificationGraph", "ProjectVerificationPlan")},
 		"/v1/projects/{projectId}/task-catalog":      object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
-		"/v1/projects/{projectId}/plan-check":        object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
+		"/v1/projects/{projectId}/team-tasks": object{
+			"get":  deliveryOperation("getTeamTasks", "List current team tasks or inspect an immutable project decision", "", "TeamTaskRead"),
+			"post": deliveryOperation("decideTeamTask", "Submit a plan predicate, review an exact version or retire the active version", "TeamTaskCommand", "TeamTask"),
+		},
+		"/v1/projects/{projectId}/plan-check": object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
 		"/v1/projects/{projectId}/release-baseline": object{
 			"get":  deliveryOperation("readSourceBaseline", "Read the latest sealed source snapshot or a specific revision, with fresh authorization on all original sources", "", "BaselineView"),
 			"post": deliveryOperation("sealSourceBaseline", "Recheck and seal exact merged source commits without merging, publishing or deploying", "SealCommand", "SourceBaseline"),
@@ -1008,6 +1012,12 @@ func deliveryOperation(name, summary, input, output string) object {
 			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
 		}
 	}
+	if output == "TeamTaskRead" || output == "TeamTask" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+		if input == "" {
+			params = append(params, object{"name": "id", "in": "query", "schema": object{"type": "string", "pattern": "^team-[0-9a-f]{32}$"}}, object{"name": "revision", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}})
+		}
+	}
 	if output == "ReleaseTemplateRead" || output == "ReleaseTemplate" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 		if input == "" {
@@ -1024,7 +1034,7 @@ func deliveryOperation(name, summary, input, output string) object {
 		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving and activating a graph are separate pipeline operations. Graph tasks require node-capable pool runners."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
 	} else if input == "PlanCheckRequest" {
-		op["description"] = "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Only selected checks run, in request order. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release."
+		op["description"] = "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Select at least one check. Official checks run first, then up to four distinct team tasks in request order. Stale, withdrawn or unapproved pins fail the whole request. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
 	} else if input != "" {
 		params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
@@ -1063,6 +1073,12 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PlanPolicyCommand" {
 		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
+	}
+	if output == "TeamTaskRead" {
+		op["description"] = "Project read. Omit both query parameters for an ID-ordered directory, or supply both for a historical decision. A historical active version is not permission to use it."
+	}
+	if input == "TeamTaskCommand" {
+		op["description"] = "Project read and exact project USER devops.team-task.submit, .review or .revoke. A reviewer cannot decide their own proposal. REVOKE targets the active version. Idempotency-Key is scoped to tenant, project and actor. A retry returns the original snapshot, not current eligibility. Reload before taking another action."
 	}
 	if output == "ReleaseTemplateRead" {
 		op["description"] = "Omit both parameters for latest visible summaries in templateId order. Provide both templateId and version for one graph. Requires project read and read access to every referenced pipeline."
@@ -1461,23 +1477,44 @@ func deliverySchemas(s object) {
 	closed("ProjectVerificationPlan", object{"resolvedTasks": resolved, "checkout": ref("CheckoutStep"), "scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": 2, "items": wave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
 	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 6, 6)})
 	s["TaskCatalog"].(object)["description"] = "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles acquire a pinned source snapshot with CHECKOUT before the two required offline checks. Graph dependencies determine which checks are ready."
+	teamID := pattern("^team-[0-9a-f]{32}$")
+	teamRevision := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	teamExpected := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger - 1}
+	minimum := object{"type": "integer", "minimum": 1, "maximum": 8}
+	teamName := object{"type": "string", "minLength": 1, "maxLength": 64}
+	closed("TeamTaskRef", object{"id": teamID, "version": teamRevision, "definitionDigest": digest})
+	for name, states := range map[string]object{"TeamTaskVersion": enum("PENDING", "ACTIVE", "REJECTED", "REVOKED"), "ActiveTeamTask": enum("ACTIVE")} {
+		closed(name, object{"id": teamID, "version": teamRevision, "definitionDigest": digest, "minimumPipelines": minimum, "author": id, "state": states})
+	}
+	closed("TeamTask", object{"scope": ref("ResourceScope"), "projectId": id, "id": teamID, "name": teamName, "revision": teamRevision,
+		"latest": ref("TeamTaskVersion"), "active": ref("ActiveTeamTask"), "action": enum("SUBMIT", "APPROVE", "REJECT", "REVOKE"), "actor": id, "reason": reason, "recordedAt": stamp}, "active")
+	s["TeamTask"].(object)["description"] = "Read-only RELEASE_PLAN to REQUIREMENT_BLOCKERS. Each requirement must reference at least minimumPipelines distinct pipelines. No external code, inputs or network. A pending or rejected latest version does not replace active."
+	closed("TeamTaskList", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("TeamTask", 0, 16)})
+	s["TeamTaskRead"] = object{"oneOf": []any{ref("TeamTaskList"), ref("TeamTask")}}
+	closed("CreateTeamTask", object{"action": enum("SUBMIT"), "expectedRevision": object{"type": "integer", "const": 0}, "name": teamName, "minimumPipelines": minimum, "reason": reason})
+	closed("ReviseTeamTask", object{"action": enum("SUBMIT"), "expectedRevision": teamExpected, "id": teamID, "minimumPipelines": minimum, "reason": reason})
+	closed("DecideTeamTask", object{"action": enum("APPROVE", "REJECT", "REVOKE"), "expectedRevision": teamExpected, "id": teamID, "definitionDigest": digest, "reason": reason})
+	s["TeamTaskCommand"] = object{"oneOf": []any{ref("CreateTeamTask"), ref("ReviseTeamTask"), ref("DecideTeamTask")}}
 	closed("PlanTaskVersion", object{"id": planIDs, "version": v1})
-	selected := list("PlanTaskVersion", 1, 3)
+	selected := list("PlanTaskVersion", 0, 3)
 	selected["uniqueItems"] = true
 	utc := object{"type": "string", "format": "date-time", "pattern": "^[2-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
-	closed("PlanCheckRequest", object{"release": release, "opensAt": utc, "closesAt": utc, "tasks": selected})
+	closed("PlanCheckRequest", object{"release": release, "opensAt": utc, "closesAt": utc, "tasks": selected, "teamTasks": list("TeamTaskRef", 1, 4)}, "teamTasks")
+	s["PlanCheckRequest"].(object)["anyOf"] = []any{object{"properties": object{"tasks": list("PlanTaskVersion", 1, 3)}}, object{"required": []string{"teamTasks"}}}
 	failed := list("RequirementID", 0, 20)
 	failed["uniqueItems"] = true
-	closed("PlanTaskResult", object{"id": planIDs, "version": v1, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
+	closed("OfficialPlanResult", object{"id": planIDs, "version": v1, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
+	closed("TeamPlanResult", object{"id": teamID, "version": teamRevision, "definitionDigest": digest, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
+	s["PlanTaskResult"] = object{"oneOf": []any{ref("OfficialPlanResult"), ref("TeamPlanResult")}}
 	closed("PlanCheckResult", object{
 		"scope": ref("ResourceScope"), "projectId": id, "release": release, "opensAt": utc, "closesAt": utc,
 		"policy": ref("PlanPolicy"), "status": enum("PASSED", "BLOCKED", "EMPTY", "LIMIT"),
-		"requirements": list("PlannedRequirement", 0, 20), "checks": list("PlanTaskResult", 0, 3), "inputDigest": digest,
+		"requirements": list("PlannedRequirement", 0, 20), "checks": list("PlanTaskResult", 0, 7), "inputDigest": digest,
 	}, "inputDigest")
 	result := s["PlanCheckResult"].(object)
 	result["if"] = object{"properties": object{"status": enum("EMPTY", "LIMIT")}}
 	result["then"] = object{"properties": object{"inputDigest": false, "requirements": list("PlannedRequirement", 0, 0), "checks": list("PlanTaskResult", 0, 0)}}
-	result["else"] = object{"required": []string{"inputDigest"}, "properties": object{"requirements": list("PlannedRequirement", 1, 20), "checks": list("PlanTaskResult", 1, 3)}}
+	result["else"] = object{"required": []string{"inputDigest"}, "properties": object{"requirements": list("PlannedRequirement", 1, 20), "checks": list("PlanTaskResult", 1, 7)}}
 	result["description"] = "The digest covers the active tenant-scoped project policy, exact release and UTC window, all current requirement IDs and immutable revisions ordered by ID, and selected task IDs and versions in order. A failed ID identifies one of those revisions."
 	closed("ReleasePlan", object{"release": release, "opensAt": second, "closesAt": second, "requirements": list("PlannedRequirement", 1, 20)})
 	s["ReleasePlan"].(object)["description"] = "Every current requirement for this project release, ordered by ID. All must be reviewed, scheduled in the half-open UTC window of at most 24 hours and cover exactly the verified inputs."

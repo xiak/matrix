@@ -159,11 +159,15 @@ func (l Ledger) CheckPlan(ctx context.Context, project devops.ResourceID, a port
 		if policy.Scope.TenantID != a.TenantID || policy.Project != project || !policy.ValidFor(a.TenantID, project) {
 			return domain.ErrPublicationDenied
 		}
+		resolved, err := resolveTeamTasks(ctx, tx, q.TeamTasks)
+		if err != nil {
+			return err
+		}
 		heads, err := tx.ReleaseRequirements(ctx, project, q.Release)
 		if err != nil {
 			return err
 		}
-		out, err = q.Check(a.TenantID, project, policy.PlanPolicy, heads)
+		out, err = q.Check(a.TenantID, project, policy.PlanPolicy, heads, resolved...)
 		return err
 	})
 	if err != nil {

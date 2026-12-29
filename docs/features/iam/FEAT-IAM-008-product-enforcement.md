@@ -223,6 +223,8 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 [第 16 版授权声明](../../../api/iam/v1/enums.go)新增 `devops.integration.test`。仅用户主体可在具体的 `DEVOPS_PROJECT` 上发起联测。项目值守、分派、需求评审和服务角色均不代授。发起者还必须能读取整版涉及的需求、流水线、仓库绑定、连接及运行，并逐一取得每次原运行的 `devops.run.replay`。读取远端状态前后各授权一次，有一项不可核实就不能提交。该操作没有合入、封版或部署权限。
 
+[第 19 版授权声明](../../../api/iam/v1/enums.go)把 `devops.team-task.submit`、`devops.team-task.review`、`devops.team-task.revoke` 分开授予具体项目上的用户。三个动作互不包含，工作负载不取得任何审核或停用权。已有委托仍按原模板核对，重新授权使用当前版本。[提交与异人审核规则](../devops/FEAT-015-design.md#31-从任务版本到运行计划)归 DevOps 所有。
+
 [第 18 版授权声明](../../../api/iam/v1/enums.go)增加仅限用户、限定到代码源连接实例的 `devops.source-connection.discover`。它允许列举该连接取源身份可读的远端仓库，不能从连接详情、已绑仓库目录或执行器池读取权推断。授权人须按可共享范围隔离取源账号。项目目录、连接读取和写绑定仍由 DevOps 逐项核对。既有角色保持原授权版本，新增发现权不进入任何工作负载模板。
 
 [第 17 版授权声明](../../../api/iam/v1/enums.go)新增仅限用户的项目实例动作 `devops.integration.seal`。源码封版由 DevOps 核对当前通道值守和逐项读取权。联测、分派、值守或发布权限均不包含封版，既有角色模板的同意范围保持不变。

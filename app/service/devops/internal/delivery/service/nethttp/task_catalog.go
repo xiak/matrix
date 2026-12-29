@@ -1,6 +1,7 @@
 package nethttp
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -71,18 +72,24 @@ func (v *handler) planCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input, ok := decodeJSON[struct {
-		Release  string               `json:"release"`
-		OpensAt  string               `json:"opensAt"`
-		ClosesAt string               `json:"closesAt"`
-		Tasks    []devops.TaskVersion `json:"tasks"`
-	}](w, r)
+	raw, ok := decodeJSON[json.RawMessage](w, r)
 	if !ok {
+		return
+	}
+	var input struct {
+		Release   string               `json:"release"`
+		OpensAt   string               `json:"opensAt"`
+		ClosesAt  string               `json:"closesAt"`
+		Tasks     []devops.TaskVersion `json:"tasks"`
+		TeamTasks []domain.TeamTaskRef `json:"teamTasks,omitempty"`
+	}
+	if !exactProjectDocument(raw, &input) {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid plan check", "provide a release, window and selected task versions", false)
 		return
 	}
 	opens, e1 := time.Parse(time.RFC3339, input.OpensAt)
 	closes, e2 := time.Parse(time.RFC3339, input.ClosesAt)
-	q := domain.PlanCheckRequest{Release: input.Release, OpensAt: opens, ClosesAt: closes, Tasks: input.Tasks}
+	q := domain.PlanCheckRequest{Release: input.Release, OpensAt: opens, ClosesAt: closes, Tasks: input.Tasks, TeamTasks: input.TeamTasks}
 	if e1 != nil || e2 != nil || opens.Format(time.RFC3339) != input.OpensAt || closes.Format(time.RFC3339) != input.ClosesAt ||
 		len(r.Header.Values("Idempotency-Key")) != 0 || !q.Valid() {
 		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid plan check", "provide a release, whole UTC seconds and distinct supported plan task versions without a command key", false)

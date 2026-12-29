@@ -30032,7 +30032,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 16 || renewal.Version != 15 || claim.Version != 14 || receipt.Version != 14 || route.Version != 12 || readiness.Version != 11 || buildClaim.Version != 10 || buildReceipt.Version != 10 || publicationRead.Version != 9 || publicationWrite.Version != 9 || hosting.Version != 8 || hostingRelease.Version != 7 || hostingRollback.Version != 7 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 17 || renewal.Version != 16 || claim.Version != 15 || receipt.Version != 15 || route.Version != 13 || readiness.Version != 12 || buildClaim.Version != 11 || buildReceipt.Version != 11 || publicationRead.Version != 10 || publicationWrite.Version != 10 || hosting.Version != 9 || hostingRelease.Version != 8 || hostingRollback.Version != 8 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -30407,7 +30407,7 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 	// Directory and duty grants confer neither individual link access nor authority to assign a candidate.
 	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Checkout repository directory", RequestID: "policy-checkout-repos", Document: iamv1.PolicyDocument{
 		LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
-		Statements: []iamv1.PolicyStatement{{SID: "directory", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ActionDevOpsIntegrationDuty, iamv1.ActionDevOpsIntegrationTest, iamv1.ActionDevOpsIntegrationSeal},
+		Statements: []iamv1.PolicyStatement{{SID: "directory", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ActionDevOpsIntegrationDuty, iamv1.ActionDevOpsIntegrationTest, iamv1.ActionDevOpsIntegrationSeal, iamv1.ActionDevOpsTeamTaskSubmit},
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: "checkout"}}},
 			{SID: "discover", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsSourceConnectionDiscover}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceSourceConnection, Match: iamv1.PolicyResourceExact, ID: "checkout-source"}}}}}}, &policy, http.StatusCreated)
 	post("/v1/policy-attachments", iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)}, PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: "attach-checkout-repos"}, nil, http.StatusOK)
@@ -30421,6 +30421,10 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 		{iamv1.ActionDevOpsIntegrationDuty, iamv1.ResourceDevOpsProject, "other", false},
 		{iamv1.ActionDevOpsIntegrationAssign, iamv1.ResourceDevOpsProject, "checkout", false},
 		{iamv1.ActionDevOpsIntegrationTest, iamv1.ResourceDevOpsProject, "checkout", true},
+		{iamv1.ActionDevOpsTeamTaskSubmit, iamv1.ResourceDevOpsProject, "checkout", true},
+		{iamv1.ActionDevOpsTeamTaskSubmit, iamv1.ResourceDevOpsProject, "other", false},
+		{iamv1.ActionDevOpsTeamTaskReview, iamv1.ResourceDevOpsProject, "checkout", false},
+		{iamv1.ActionDevOpsTeamTaskRevoke, iamv1.ResourceDevOpsProject, "checkout", false},
 		{iamv1.ActionDevOpsIntegrationSeal, iamv1.ResourceDevOpsProject, "checkout", true},
 		{iamv1.ActionDevOpsIntegrationTest, iamv1.ResourceDevOpsProject, "other", false},
 		{iamv1.ActionDevOpsIntegrationSeal, iamv1.ResourceDevOpsProject, "other", false},

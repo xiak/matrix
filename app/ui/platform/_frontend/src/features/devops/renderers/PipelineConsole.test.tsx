@@ -1620,7 +1620,7 @@ it("rejects foreign, incomplete or inconsistent delivery routes and refuses unve
   vi.stubGlobal("fetch", f);
   const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
   for (const patch of [
-    { template: unbound.template }, { template: { ...routeGrant.template, version: 13 } }, { permission: unbound.permission },
+    { template: unbound.template }, { template: { ...routeGrant.template, version: 14 } }, { permission: unbound.permission },
     { workloadId }, { sessionSeconds: 61 }, { bindingId }, { status: "ACTIVE" }, { assignmentVersion: 2 }, { repositoryBindingId: "../" },
     { sourceConnectionId: [] }, { pipelineId: "other" }, { executorId: "other" }, { projectId: "other" }, { revisionDigest: routePin },
     { registryPin: digest }, { profileDigest: routePin }, { package: undefined }, { repository: "team/other" },
@@ -1806,7 +1806,7 @@ it("fails closed on mixed purposes, invalid signed states, timestamps, assignmen
     routeGrant, { ...waitingRoute, state: "INACTIVE" }, { ...routeHeartbeat, state: "WAITING_POOL" },
     { ...routeHeartbeat, state: "BLOCKED" }, { ...routeHeartbeat, state: undefined }, { ...waitingRoute, state: "ONLINE" },
     { ...routeHeartbeat, permission: routeGrant.permission }, { ...routeHeartbeat, template: routeGrant.template },
-    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 12 } }, { ...waitingRoute, observedAt },
+    { ...routeHeartbeat, template: { ...routeHeartbeat.template, version: 13 } }, { ...waitingRoute, observedAt },
     { ...signedRoute, observedAt: undefined }, { ...signedRoute, state: "STALE", observedAt: "2026-02-30T12:34:56Z" },
     { ...signedRoute, observedAt: "2026-12-19T22:01:02-03:00" }, { ...signedRoute, state: "STALE", observedAt: null },
     { ...signedRoute, assignmentVersion: 2 }, { ...signedRoute, target: undefined }, { ...signedRoute, registryPin: digest }
@@ -2443,9 +2443,9 @@ it("requires an assigned target and strictly separates paired route fields and a
 });
 
 it.each([
-  ["observer", routeGrant, 12], ["heartbeat", routeHeartbeat, 11], ["build-claim", buildClaim, 10], ["build-receipt", buildReceipt, 10],
-  ["publication-read", publicationRead, 9], ["publication-write", publicationWrite, 9], ["hosting-observer", routeHosting, 8],
-  ["hosting-release", routeRelease, 7], ["hosting-rollback", routeRollback, 7]
+  ["observer", routeGrant, 13], ["heartbeat", routeHeartbeat, 12], ["build-claim", buildClaim, 11], ["build-receipt", buildReceipt, 11],
+  ["publication-read", publicationRead, 10], ["publication-write", publicationWrite, 10], ["hosting-observer", routeHosting, 9],
+  ["hosting-release", routeRelease, 8], ["hosting-rollback", routeRollback, 8]
 ] as const)("only accepts supported versions of the %s route template", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -2718,7 +2718,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
 it("rejects a different purpose, template, workload or binding and discards authorization after conflicts or denial", async () => {
   render(view());
   const invalid = [receiptPlan, { ...claimPlan, template: receiptPlan.template }, { ...activeClaim, state: "CURRENT" },
-    { ...claimPlan, template: { ...claimPlan.template, version: 15 } }, { ...claimPlan, sessionSeconds: 90 },
+    { ...claimPlan, template: { ...claimPlan.template, version: 16 } }, { ...claimPlan, sessionSeconds: 90 },
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
@@ -2770,7 +2770,7 @@ it("requires the same workload and separate MR bindings, including after a refre
 
 it("never treats an observer receipt or an unsupported receipt template as a verified MR grant", async () => {
   render(view());
-  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 15 } },
+  const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 16 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
   openVerification();
   await within(mrRow("receipt")).findByRole("alert");
@@ -2815,7 +2815,7 @@ const recent = { ...pending, state: "CURRENT", observedAt };
 const heartbeatRevoked = { ...heartbeatGrant, status: "REVOKED" };
 
 it.each([
-  ["observer", unbound, 16], ["heartbeat", inactive, 15], ["claim", claimPlan, 14], ["receipt", receiptPlan, 14]
+  ["observer", unbound, 17], ["heartbeat", inactive, 16], ["claim", claimPlan, 15], ["receipt", receiptPlan, 15]
 ] as const)("accepts installed and current %s templates within that purpose's version range", async (purpose, plan, latest) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -2968,7 +2968,7 @@ it("does not attribute a concurrent replacement grant's fresh report to the conf
 it("rejects cross-purpose grants, invalid renewal state combinations, timestamps and mismatched receipts", async () => {
   render(view());
   const invalid = [bound, { ...pending, template: bound.template }, { ...inactive, permission: bound.permission },
-    { ...inactive, template: { ...inactive.template, version: 16 } },
+    { ...inactive, template: { ...inactive.template, version: 17 } },
     { ...inactive, state: "BLOCKED" }, { ...inactive, bindingId }, { ...pending, bindingId: undefined },
     { ...pending, state: "INACTIVE" }, { ...recent, state: "PAUSED" }, { ...pending, state: "OTHER" },
     { ...recent, observedAt: undefined }, { ...recent, observedAt: "2026-02-30T00:00:00Z" },
@@ -3140,7 +3140,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
 it("rejects unexpected templates, binding identities and observations, and prevents new consent while sales are closed", async () => {
   render(view("tenant", true));
   const invalid = [{ ...bound, poolId: "wrong" }, { ...bound, permission: "devops.release.execute" },
-    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 17 } },
+    { ...bound, sessionSeconds: 61 }, { ...bound, template: { ...bound.template, version: 18 } },
     { ...bound, template: { ...bound.template, version: "2" } },
     { ...bound, template: { ...bound.template, version: 2, contentDigest: "invalid" } },
     { ...bound, bindingId: undefined }, { ...unbound, bindingId }, { ...bound, token: "sensitive" }];
@@ -4366,6 +4366,134 @@ async function visitCheck(replies: (Response | Promise<Response>)[]) {
   expect(f).toHaveBeenCalledTimes(3);
   return f;
 }
+
+const teamId = "team-" + "1".repeat(32);
+const proposal = { id: teamId, version: 1, definitionDigest: digest, state: "PENDING", author: "editor", minimumPipelines: 2 };
+const submittedTask = { scope: { tenantId: "tenant" }, projectId: "sales", name: "联调", id: teamId, revision: 1, action: "SUBMIT",
+  actor: "editor", recordedAt: "2027-01-01T11:30:20.672Z", reason: "运费与包装", latest: proposal };
+const activeVersion = { ...proposal, state: "ACTIVE" };
+const approvedTask = { ...submittedTask, actor: "checker", revision: 2, latest: activeVersion, active: activeVersion,
+  action: "APPROVE", reason: "核实范围" };
+const teamPage = (...tasks: unknown[]) => page(tasks, { projectId: "sales" });
+const teamCard = () => document.querySelector<HTMLButtonElement>("[data-team-task]")!;
+const teamAction = (decision: string, confirm = false) =>
+  document.querySelector<HTMLButtonElement>(`button[data-team-${confirm ? "confirm" : "action"}="${decision}"]`)!;
+const teamInput = (name: string, value: string) =>
+  fireEvent.change(document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!, { target: { value } });
+
+it("submits only project parameters, retries one unknown result with the same key and reads current membership", async () => {
+  const f = await visitMarket([teamPage(), Response.json({}, { status: 503 }), Response.json(submittedTask), teamPage(submittedTask)]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(projectAction("create-team-task")).toBeTruthy());
+  fireEvent.click(projectAction("create-team-task"));
+  expect(teamAction("SUBMIT", true).disabled).toBe(true);
+  teamInput("task-name", "联调");
+  teamInput("task-reason", "运费与包装");
+  teamInput("minimum-pipelines", "9");
+  expect(teamAction("SUBMIT", true).disabled).toBe(true);
+  teamInput("minimum-pipelines", "2");
+  fireEvent.click(teamAction("SUBMIT", true));
+  await screen.findByRole("alert");
+  fireEvent.click(teamAction("SUBMIT", true));
+  await waitFor(() => expect(teamCard()?.dataset.taskState).toBe("PENDING"));
+  expect(projectAction("check-team-tasks")).toBeNull();
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/sales/team-tasks");
+  expect(f.mock.calls).toHaveLength(7);
+  const command = f.mock.calls[4]![1]!;
+  expect(JSON.parse(String(command.body))).toEqual({ action: "SUBMIT", expectedRevision: 0, minimumPipelines: 2, name: "联调", reason: "运费与包装" });
+  expect(new Headers(command.headers).get("Idempotency-Key")).toBeTruthy();
+  expect(f.mock.calls[5]![1]).toMatchObject({ headers: command.headers, body: command.body, method: "POST" });
+  expect(f.mock.calls[6]![1]!.method).toBe("GET");
+});
+
+it("confirms the exact proposal, opens history read-only and clears the directory after a denied withdrawal", async () => {
+  const f = await visitMarket([teamPage(submittedTask), Response.json(approvedTask), teamPage(approvedTask),
+    Response.json(submittedTask), Response.json({}, { status: 403 })]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(teamCard()).toBeTruthy());
+  fireEvent.click(teamCard());
+  fireEvent.click(teamAction("APPROVE"));
+  teamInput("task-reason", "核实范围");
+  expect(f.mock.calls).toHaveLength(4);
+  fireEvent.click(teamAction("APPROVE", true));
+  await waitFor(() => expect(teamCard()?.dataset.taskState).toBe("ACTIVE"));
+  expect(JSON.parse(String(f.mock.calls[4]![1]!.body))).toEqual({ expectedRevision: 1, id: teamId, action: "APPROVE",
+    definitionDigest: digest, reason: "核实范围" });
+  fireEvent.click(teamCard());
+  fireEvent.click(projectAction("older-team-task"));
+  await waitFor(() => expect(projectAction("current-team-task")).toBeTruthy());
+  expect(f.mock.calls[6]![0]).toBe(installedRoutes.devops + "projects/sales/team-tasks?id=" + teamId + "&revision=1");
+  expect(teamAction("APPROVE") || teamAction("REVOKE")).toBeNull();
+  fireEvent.click(projectAction("current-team-task"));
+  fireEvent.click(teamAction("REVOKE"));
+  teamInput("task-reason", "停用");
+  fireEvent.click(teamAction("REVOKE", true));
+  await waitFor(() => expect(teamCard()).toBeNull());
+  expect(document.querySelector("[data-team-revision]")).toBeNull();
+  expect(f.mock.calls).toHaveLength(8);
+});
+
+it("pins the active version alongside official checks, rejects a different digest and invalidates a stale plan", async () => {
+  const pin = { id: teamId, version: 1, definitionDigest: digest };
+  const report = { ...precheck, checks: [taskResult("PLAN_WINDOW"), { ...taskResult(teamId), ...pin }] };
+  const pending = { ...approvedTask, actor: "editor", revision: 3, action: "SUBMIT", latest: {
+    ...proposal, version: 2, minimumPipelines: 4, definitionDigest: "sha256:" + "3".repeat(64) } };
+  const f = await visitMarket([teamPage(pending), Response.json(report),
+    Response.json({ ...report, checks: [report.checks[0], { ...report.checks[1], definitionDigest: pending.latest.definitionDigest }] }),
+    Response.json({}, { status: 409 }), teamPage()]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(projectAction("check-team-tasks")).toBeTruthy());
+  fireEvent.click(projectAction("check-team-tasks"));
+  fillCheck();
+  fireEvent.click(tickTask("PLAN_WINDOW"));
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("PASSED"));
+  expect(planResult()?.textContent).toContain("联调");
+  expect(JSON.parse(String(f.mock.calls[4]![1]!.body))).toEqual({ ...checkWindow, tasks: [{ id: "PLAN_WINDOW", version: 1 }], teamTasks: [pin] });
+  runCheck();
+  await screen.findByRole("alert");
+  expect(planResult()).toBeNull();
+  runCheck();
+  await waitFor(() => expect(document.querySelector('[name="check-team-task"]')).toBeNull());
+  expect(projectAction("run-plan-check")).toBeNull();
+  expect(teamCard()).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("任务已变化");
+  expect(f.mock.calls).toHaveLength(7);
+  fireEvent.click(projectAction("refresh-team-tasks"));
+  await waitFor(() => expect(projectAction("create-team-task")).toBeTruthy());
+  expect(projectAction("check-team-tasks")).toBeNull();
+  expect(f.mock.calls).toHaveLength(8);
+});
+
+it("allows team-only prechecks and removes both the selection and the project list on lost access", async () => {
+  const f = await visitMarket([teamPage(approvedTask), Response.json({}, { status: 403 })]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(projectAction("check-team-tasks")).toBeTruthy());
+  fireEvent.click(projectAction("check-team-tasks"));
+  fillCheck();
+  const checkbox = document.querySelector<HTMLInputElement>('[name="check-team-task"]')!;
+  fireEvent.click(checkbox);
+  expect(projectAction("run-plan-check").disabled).toBe(true);
+  fireEvent.click(checkbox);
+  runCheck();
+  await screen.findByRole("alert");
+  expect(teamCard()).toBeNull();
+  expect(projectAction("run-plan-check")).toBeNull();
+  expect(f.mock.calls).toHaveLength(5);
+  expect(JSON.parse(String(f.mock.calls[4]![1]!.body))).toEqual({ ...checkWindow, tasks: [],
+    teamTasks: [{ id: teamId, version: 1, definitionDigest: digest }] });
+});
+
+it("never offers a foreign team task or an unapproved version for execution", async () => {
+  const f = await visitMarket([teamPage({ ...approvedTask, projectId: "another" }), teamPage({ ...approvedTask, active: proposal })]);
+  fireEvent.click(projectAction("team-tasks"));
+  await screen.findByRole("alert");
+  expect(teamCard()).toBeNull();
+  fireEvent.click(projectAction("refresh-team-tasks"));
+  await screen.findByRole("alert");
+  expect(projectAction("check-team-tasks")).toBeNull();
+  expect(f.mock.calls).toHaveLength(5);
+});
 
 it("runs only the selected plan checks, returning verified blockers and versions without Git or release commands", async () => {
   const blocked = { ...precheck, status: "BLOCKED",

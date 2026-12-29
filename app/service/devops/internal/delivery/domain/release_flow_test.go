@@ -164,6 +164,92 @@ func TestPlanPolicyRevisionsAreScopedAndBounded(t *testing.T) {
 	}
 }
 
+func TestProjectTaskPinsLatestProposalAndActiveDefinitionIndependently(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	author := devops.SubjectRef{Kind: devops.SubjectUser, ID: "author"}
+	reviewer := devops.SubjectRef{Kind: devops.SubjectUser, ID: "reviewer"}
+	var task TeamTask
+	apply := func(actor devops.SubjectRef, c TeamTaskCommand, want error) {
+		t.Helper()
+		next, err := task.Apply("tenant", "shop", actor, c, now)
+		if !errors.Is(err, want) {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		if err == nil {
+			if !next.ValidFor("tenant", "shop") || next.ValidFor("other", "shop") || next.ValidFor("tenant", "other") || next.Revision != task.Revision+1 {
+				t.Fatalf("bad revision: %#v", next)
+			}
+			task = next
+		}
+	}
+	submit := func(n int) TeamTaskCommand {
+		v := task.Revision
+		c := TeamTaskCommand{Action: "SUBMIT", ID: task.ID, Expected: &v, MinimumPipelines: n, Reason: "联调"}
+		if v == 0 {
+			c.Name = "税率核对"
+		}
+		return c
+	}
+	decide := func(action, digest string) TeamTaskCommand {
+		v := task.Revision
+		return TeamTaskCommand{ID: task.ID, Expected: &v, Action: action, Digest: digest, Reason: "逐项核实"}
+	}
+	for _, n := range []int{-1, 0, 9} {
+		apply(author, submit(n), ErrInvalidTeamTask)
+	}
+	apply(author, submit(2), nil)
+	apply(author, submit(3), ErrTeamTaskConflict)
+	approve := decide("APPROVE", task.Latest.DefinitionDigest)
+	apply(author, approve, ErrPublicationDenied)
+	apply(author, decide("REJECT", task.Latest.DefinitionDigest), ErrPublicationDenied)
+	apply(reviewer, decide("APPROVE", ContentDigest([]byte("different"))), ErrTeamTaskConflict)
+	apply(reviewer, approve, nil)
+	apply(reviewer, approve, ErrTeamTaskConflict)
+	active := task
+	q := PlanCheckRequest{Release: "spring", OpensAt: now, ClosesAt: now.Add(time.Hour), Tasks: []devops.TaskVersion{}, TeamTasks: []TeamTaskRef{task.Active.TeamTaskRef}}
+	p := NewPlanPolicy("tenant", "shop", 0, PlatformPlanLimits())
+	head := Requirement{Scope: task.Scope, Project: "shop", RequirementSummary: RequirementSummary{ID: "invoice", Version: 1, Release: q.Release, PlannedAt: now}, Changes: []RequirementChange{{Pipeline: "tax", Run: "one"}, {Pipeline: "tax", Run: "two"}}}
+	run := func(want string) {
+		t.Helper()
+		result, err := q.Check("tenant", "shop", p, []Requirement{head}, task)
+		if err != nil || result.Status != want || len(result.Checks) != 1 || result.Checks[0].DefinitionDigest != active.Latest.DefinitionDigest {
+			t.Fatalf("run %s: %#v, %v", want, result, err)
+		}
+	}
+	run("BLOCKED")
+	head.Changes[1].Pipeline = "freight"
+	run("PASSED")
+	apply(author, submit(3), nil)
+	run("PASSED")
+	apply(reviewer, decide("REJECT", task.Latest.DefinitionDigest), nil)
+	run("PASSED")
+	apply(author, submit(4), nil)
+	apply(reviewer, decide("REVOKE", task.Latest.DefinitionDigest), ErrTeamTaskConflict)
+	apply(reviewer, decide("REVOKE", task.Active.DefinitionDigest), nil)
+	if task.Active != nil || task.Latest.State != "PENDING" || active.Latest.State != "ACTIVE" || active.Active.State != "ACTIVE" {
+		t.Fatal("revocation mutated a proposal or historical decision")
+	}
+	if _, err := q.Check("tenant", "shop", p, nil, task); !errors.Is(err, ErrTeamTaskConflict) {
+		t.Fatal("empty preview reused a retired task")
+	}
+	apply(reviewer, decide("APPROVE", task.Latest.DefinitionDigest), nil)
+	if _, err := q.Check("tenant", "shop", p, []Requirement{head}, task); !errors.Is(err, ErrTeamTaskConflict) {
+		t.Fatal("newer version used without selection")
+	}
+	q.TeamTasks = []TeamTaskRef{task.Active.TeamTaskRef}
+	corrupted := *task.Active
+	corrupted.MinimumPipelines = 1
+	changed := task
+	changed.Active = &corrupted
+	if _, err := q.Check("tenant", "shop", p, nil, changed); !errors.Is(err, ErrPublicationDenied) {
+		t.Fatal("accepted mutated parameters")
+	}
+	q.TeamTasks = append(q.TeamTasks, active.Active.TeamTaskRef)
+	if q.Valid() {
+		t.Fatal("two versions of one task")
+	}
+}
+
 func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
 	opens := time.Date(2027, 2, 14, 12, 0, 0, 0, time.UTC)
 	q := PlanCheckRequest{Release: "spring", OpensAt: opens, ClosesAt: opens.Add(time.Hour), Tasks: PlanTaskVersions()}
