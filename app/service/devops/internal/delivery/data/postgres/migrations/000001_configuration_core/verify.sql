@@ -70,7 +70,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks'),
             ('source_fetcher_heartbeat'), ('source_observer_heartbeat'),
@@ -105,7 +105,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks')
      ) AS required(table_name)
@@ -585,6 +585,8 @@ BEGIN
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, requested_lease_seconds integer'),
             ('append_build_logs',
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, submitted_batch jsonb'),
+            ('project_check_history', ''),
+            ('read_check_history', 'requested_runs text[]'),
             ('read_check_windows',
              'requested_project_id text, requested_pipeline_id text, requested_run_id text'),
             ('read_pipeline_run_logs',
@@ -635,6 +637,20 @@ BEGIN
      );
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'delivery protected functions are missing or unsafe: %', missing;
+    END IF;
+
+    IF to_regclass('delivery.terminal_check_events_idx') IS NULL OR NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname='delivery'
+         AND tablename='check_history' AND policyname='owner_check_history'
+         AND roles=ARRAY['matrix_devops_owner']::name[] AND qual='true' AND with_check='true'
+    ) OR EXISTS (
+        SELECT 1 FROM unnest(ARRAY['matrix_devops_api','matrix_devops_worker',
+            'matrix_devops_source_fetcher','matrix_devops_source_observer','matrix_devops_check_reporter']) AS runtime(role_name)
+         WHERE has_any_column_privilege(role_name,'delivery.check_history','SELECT,INSERT,UPDATE,REFERENCES')
+            OR has_function_privilege(role_name,'delivery.read_check_history(text[])','EXECUTE') <> (role_name='matrix_devops_api')
+            OR has_function_privilege(role_name,'delivery.project_check_history()','EXECUTE') <> (role_name='matrix_devops_worker')
+    ) THEN
+        RAISE EXCEPTION 'invalid DevOps check history boundary';
     END IF;
 
     IF NOT has_function_privilege('matrix_devops_api', 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
@@ -1159,7 +1175,7 @@ BEGIN
         'repository_binding_revisions', 'pipelines', 'pipeline_revisions',
         'source_events', 'pipeline_runs', 'pipeline_run_tasks',
         'source_archives', 'build_receipts', 'check_receipts',
-        'pipeline_run_logs', 'mutations',
+        'pipeline_run_logs', 'check_history', 'mutations',
         'audit_operations', 'audit_outbox', 'source_observation_tasks',
         'source_fetcher_heartbeat', 'source_observer_heartbeat',
         'build_worker_heartbeat', 'check_reporter_heartbeat'
@@ -1186,7 +1202,7 @@ BEGIN
         IF table_name NOT IN (
             'pipeline_run_tasks', 'audit_outbox', 'audit_operations',
             'source_archives', 'build_receipts', 'check_receipts',
-            'pipeline_run_logs',
+            'pipeline_run_logs', 'check_history',
             'source_observation_tasks',
             'source_fetcher_heartbeat', 'source_observer_heartbeat',
             'build_worker_heartbeat', 'check_reporter_heartbeat'

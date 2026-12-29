@@ -1106,7 +1106,7 @@ func (d *checkDirectory) WithinMainline(_ context.Context, _ port.Authorization,
 	defer func() { d.inSnapshot = false }()
 	return fn(d, time.Now().UTC())
 }
-func (d *checkDirectory) CheckIndex(_ context.Context, _ domain.CheckWindow, after mainline.CheckKey, n int) ([]mainline.CheckKey, error) {
+func (d *checkDirectory) CheckIndex(_ context.Context, _ mainline.CheckSelection, after mainline.CheckKey, n int) ([]mainline.CheckKey, error) {
 	d.reads++
 	if d.changed && d.reads > 1 {
 		return nil, nil
@@ -1300,6 +1300,68 @@ func TestGoModuleUsageOnlyDisclosesReadablePublications(t *testing.T) {
 	get("", 503)
 	a.runError = port.ErrUnauthenticated
 	get("", 401)
+}
+
+func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
+	d := &checkDirectory{}
+	a := &personalReader{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: d},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dates = "?from=2026-01-01T00:00:00Z&until=2026-02-01T00:00:00Z"
+	const query = dates + "&projectId=shop&projectId=cart"
+	get := func(q string, status int) mainline.CheckHistory {
+		t.Helper()
+		d.reads = 0
+		a.first = ""
+		req := httptest.NewRequest("GET", "/v1/check-history"+q, nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var r mainline.CheckHistory
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "hidden") ||
+			status != 200 && strings.Contains(w.Body.String(), "projectIds") || status == 200 && json.Unmarshal(w.Body.Bytes(), &r) != nil {
+			t.Fatalf("history HTTP %d: %s", w.Code, w.Body)
+		}
+		return r
+	}
+	for _, q := range []string{dates, query + "&projectId=shop", query + "&projectId=", query + "&", query + "&tenantId=x", query + "&pipelineId=x", query + "&until=x", query + "&projectId=a&projectId=b&projectId=c&projectId=d&projectId=e&projectId=f&projectId=g", strings.Replace(query, "02-01", "02-02", 1)} {
+		get(q, 400)
+	}
+	get(query+"&projectId=hidden", 403)
+	a.denyList = true
+	get(query, 403)
+	a.denyList = false
+	empty := get(query, 200)
+	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.Items == nil || empty.Digest == "" {
+		t.Fatal("empty history", empty)
+	}
+	for i := 66; i > 0; i-- {
+		hex := strconv.FormatInt(int64(i), 16)
+		d.keys = append(d.keys, mainline.CheckKey{ProjectID: "shop", PipelineID: "visible", RunID: devopsv1.ResourceID("pipeline-run-" + strings.Repeat("0", 48-len(hex)) + hex), StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	}
+	d.keys[0].PipelineID = "hidden"
+	report := get(query, 200)
+	if report.Status != "LIMIT" || report.Progress != nil || len(report.Items) != 0 || report.Digest != "" || report.Summary != nil {
+		t.Fatal("partial limit response")
+	}
+	a.revoked = true
+	get(query, 403)
+	a.revoked = false
+	a.runErr = port.ErrAuthorizationUnavailable
+	get(query, 503)
+	a.runErr = port.ErrUnauthenticated
+	get(query, 401)
+	a.runErr = port.ErrPermissionDenied
+	if masked := get(dates+"&projectId=cart&projectId=shop", 200); masked.Digest != empty.Digest || masked.Progress.Expected != 0 {
+		t.Fatal("hidden runs disclosed")
+	}
+	d.changed = true
+	get(query, 409)
 }
 
 func TestCheckMetricsHTTPFiltersBeforeTheLimitAndDiscardsStaleReads(t *testing.T) {

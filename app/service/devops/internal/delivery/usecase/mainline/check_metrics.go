@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -14,15 +15,23 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
+type CheckSelection struct {
+	Window domain.CheckWindow
+	// Nonempty only with project collection access and explicit project grants.
+	TerminalProjects []devops.ResourceID
+}
+
 type CheckKey struct {
+	ProjectID  devops.ResourceID
 	PipelineID devops.ResourceID
 	RunID      devops.ResourceID
 	StartedAt  time.Time
 }
 
 type CheckRecord struct {
-	Run   devops.PipelineRun
-	Tasks []domain.CheckTaskWindow
+	Run     devops.PipelineRun
+	Tasks   []domain.CheckTaskWindow
+	Receipt *HistoryReceipt
 }
 
 // Only immutable admission keys are paged before per-instance authorization.
@@ -73,6 +82,25 @@ func (l Ledger) CheckMetrics(ctx context.Context, project devops.ResourceID, a, 
 		return empty, domain.ErrPublicationDenied
 	}
 	scope := devops.ResourceScope{TenantID: a.TenantID}
+	records, observed, err := l.visibleChecks(ctx, a, CheckSelection{Window: window}, authorize)
+	if errors.Is(err, errTooManyChecks) {
+		return domain.CheckMetrics{Scope: scope, ProjectID: project, Window: window, ObservedAt: observed, Status: "LIMIT", Items: []domain.CheckSample{}}, nil
+	}
+	if err != nil {
+		return empty, err
+	}
+	rows := make([]domain.CheckSample, len(records))
+	for i, record := range records {
+		rows[i], err = domain.SampleCheck(record.Run, record.Tasks)
+		if err != nil {
+			return empty, err
+		}
+	}
+	return domain.SummarizeChecks(scope, project, window, observed, rows)
+}
+
+func (l Ledger) visibleChecks(ctx context.Context, a port.Authorization, selection CheckSelection, authorize ProjectAuthorization) ([]CheckRecord, time.Time, error) {
+	window := selection.Window
 	allowed := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (bool, error) {
 		auth, err := authorize(action, kind, id)
 		if errors.Is(err, port.ErrPermissionDenied) {
@@ -94,11 +122,14 @@ func (l Ledger) CheckMetrics(ctx context.Context, project devops.ResourceID, a, 
 		err = l.Store.WithinMainline(ctx, a, func(tx Transaction, at time.Time) error {
 			observed = at
 			var e error
-			keys, e = tx.CheckIndex(ctx, window, after, limit)
+			keys, e = tx.CheckIndex(ctx, selection, after, limit)
 			return e
 		})
 		return
 	}, func(k CheckKey) error {
+		if len(selection.TerminalProjects) > 0 && !slices.Contains(selection.TerminalProjects, k.ProjectID) {
+			return errEvidence
+		}
 		if _, seen := pipelines[k.PipelineID]; !seen {
 			ok, err := allowed(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, k.PipelineID)
 			if err != nil {
@@ -120,11 +151,8 @@ func (l Ledger) CheckMetrics(ctx context.Context, project devops.ResourceID, a, 
 		ids = append(ids, k.RunID)
 		return nil
 	})
-	if errors.Is(err, errTooManyChecks) {
-		return domain.CheckMetrics{Scope: scope, ProjectID: project, Window: window, ObservedAt: observed, Status: "LIMIT", Items: []domain.CheckSample{}}, nil
-	}
 	if err != nil {
-		return empty, err
+		return nil, observed, err
 	}
 
 	// No network calls while holding this snapshot. A concurrent admission
@@ -133,7 +161,7 @@ func (l Ledger) CheckMetrics(ctx context.Context, project devops.ResourceID, a, 
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, at time.Time) error {
 		observed = at
 		current, e := scanChecks(ctx, window, func(after CheckKey, limit int) ([]CheckKey, error) {
-			return tx.CheckIndex(ctx, window, after, limit)
+			return tx.CheckIndex(ctx, selection, after, limit)
 		}, nil)
 		if e != nil {
 			return e
@@ -142,26 +170,26 @@ func (l Ledger) CheckMetrics(ctx context.Context, project devops.ResourceID, a, 
 			return ErrStale
 		}
 		if len(ids) > 0 {
-			records, e = tx.CheckEvidence(ctx, ids)
+			if len(selection.TerminalProjects) > 0 {
+				records, e = tx.CheckHistory(ctx, ids)
+			} else {
+				records, e = tx.CheckEvidence(ctx, ids)
+			}
 		}
 		return e
 	})
 	if err != nil {
-		return empty, err
+		return nil, observed, err
 	}
 	if len(records) != len(selected) {
-		return empty, ErrStale
+		return nil, observed, ErrStale
 	}
-	rows := make([]domain.CheckSample, len(records))
 	for i, record := range records {
 		run, key := record.Run, selected[i]
-		if run.Scope != scope || run.ProjectID != project || run.PipelineID != key.PipelineID || run.ID != key.RunID || !run.CreatedAt.Equal(key.StartedAt) {
-			return empty, errEvidence
-		}
-		rows[i], err = domain.SampleCheck(run, record.Tasks)
-		if err != nil {
-			return empty, err
+		if run.Scope.TenantID != a.TenantID || run.ProjectID != key.ProjectID || run.PipelineID != key.PipelineID || run.ID != key.RunID || !run.CreatedAt.Equal(key.StartedAt) ||
+			(len(selection.TerminalProjects) == 0 && string(key.ProjectID) != a.Resource.ID) {
+			return nil, observed, errEvidence
 		}
 	}
-	return domain.SummarizeChecks(scope, project, window, observed, rows)
+	return records, observed, nil
 }

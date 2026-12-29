@@ -1882,6 +1882,62 @@ describe("live console authority and navigation", () => {
     expect(queryPlatformAudit).not.toHaveBeenCalled();
   });
 
+  it("selects projects on demand and withdraws history evidence on a gap, changed selection or revoked access", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    const requests: string[][] = [];
+    const runId = "pipeline-run-" + "d".repeat(48);
+    const digest = "sha256:" + "a".repeat(64);
+    const read = vi.fn(async (path: string) => {
+      const scope = { tenantId: "company" };
+      if (path.endsWith("/projects")) return Response.json({ scope, items: [{ id: "orders", name: "Orders" }, { id: "sales", name: "Sales" }] });
+      if (path.endsWith("/my-work")) return Response.json({ scope, subjectId: route.user, observedAt: "2026-01-01T00:00:00Z", items: [] });
+      if (!path.includes("/check-history?")) throw new Error(path);
+      const q = new URL(path, "https://example.test").searchParams;
+      const window = { from: q.get("from")!, until: q.get("until")! };
+      const projectIds = q.getAll("projectId");
+      requests.push(projectIds);
+      const at = window.from;
+      const base = { scope, projectIds, window, observedAt: at };
+      if (requests.length === 2) return Response.json({ ...base, status: "GAP", items: [], progress: { expected: 1, indexed: 0, conflicts: 0 } });
+      if (requests.length === 4) return new Response(null, { status: 403 });
+      const check = { runId, pipelineId: "freight", repositoryBindingId: "freight-repo", inputDigest: digest,
+        revisionDigest: digest, changeNumber: 42, replay: false, checkState: "CANCELLED", reason: "CANCELLED", startedAt: at,
+        completedAt: at, elapsedUs: 0, coverage: "MISSING", attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0 };
+      return Response.json({ ...base, status: "READY", evidenceDigest: digest,
+        progress: { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: at, runId }, lastProcessedAt: at },
+        items: [{ projectId: "orders", check, eventId: "audit-" + "3".repeat(64), version: 2, receivedAt: at, processedAt: at }],
+        summary: { succeeded: 0, failed: 0, cancelled: 1, manual: 0, open: 0, replays: 0, complete: 0, partial: 0, missing: 1,
+          attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0, elapsed: { samples: 1, p50Us: 0, p95Us: 0, p99Us: 0 },
+          firstClaim: { samples: 0 }, tasks: { samples: 0 } } });
+    });
+    vi.stubGlobal("fetch", read);
+    window.history.replaceState(null, "", "/console/?service=devops");
+    render(app());
+    const wait = async (selector: string) => waitFor(() => expect(document.querySelector(selector)).toBeTruthy());
+    await wait("[data-inbox=ready]");
+    fireEvent.click(document.querySelector("[data-action=check-history]")!);
+    await wait("[data-check-history=editing]");
+    expect(requests).toHaveLength(0);
+    const run = () => fireEvent.click(document.querySelector("[data-action=run-history]")!);
+    run();
+    await wait("[data-history-project=orders]");
+    expect(requests).toEqual([["orders", "sales"]]);
+    fireEvent.click(document.querySelector("[name=history-project][value=sales]")!);
+    expect(document.querySelector("[data-check-sample]")).toBeNull();
+    run();
+    await wait("[data-check-history=GAP]");
+    expect(document.querySelector("[data-check-duration]")).toBeNull();
+    run();
+    await wait("[data-check-history=READY]");
+    fireEvent.click(document.querySelector("[data-check-sample] summary")!);
+    expect(document.querySelector("[data-check-sample]")?.textContent).toContain(runId);
+    run();
+    await wait("[data-check-history=denied]");
+    expect(document.querySelector("[data-check-sample],[data-history-progress]")).toBeNull();
+    expect(requests.slice(1)).toEqual([["orders"], ["orders"], ["orders"]]);
+  });
+
   it("opens personal work without a project picker or per-project reads, and scopes every task to the signed-in user", async () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);

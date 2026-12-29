@@ -4,7 +4,7 @@ import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
 import { moduleUsage } from "../repositories/moduleUsage";
-import { checkMetrics } from "../repositories/checkMetrics";
+import { checkHistory, checkMetrics } from "../repositories/checkMetrics";
 import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
@@ -4730,6 +4730,32 @@ it.each([401, 403, 404, 409, 503])("removes old metrics after HTTP %s without re
   await waitFor(() => expect(reportState("loading")).toBeNull());
   expect(document.querySelector("[data-check-sample]")).toBeNull();
   expect(reads.mock.calls.filter(([url]) => url.includes("/check-metrics"))).toHaveLength(2);
+});
+
+it("checks project membership, receipt identity, continuous progress and raw ranks for terminal history", async () => {
+  const item = { projectId: "sales", eventId: "audit-" + "1".repeat(64), version: 5, processedAt: finished, receivedAt: finished, check: checkSample };
+  const progress = { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: observedAt, runId }, lastProcessedAt: finished };
+  const full = { scope: archive.scope, window: week, observedAt: finished, evidenceDigest: digest, status: "READY",
+    projectIds: ["cart", "sales"], items: [item], summary, progress };
+  const read = (data: unknown, routes = installedRoutes) => {
+    const fetcher = vi.fn<(url: string) => Promise<Response>>(async () => Response.json(data));
+    vi.stubGlobal("fetch", fetcher);
+    const result = checkHistory(routes, "browser", "tenant", ["sales", "cart"], week, new AbortController().signal);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(routes.devops + "check-history?" + new URLSearchParams(week) + "&projectId=cart&projectId=sales");
+    return result;
+  };
+  await expect(read(full)).resolves.toMatchObject({ items: [checkSample], status: "READY" });
+  const gap = { ...full, status: "GAP", items: [], progress: { ...progress, expected: 3, conflicts: 1 }, summary: undefined, evidenceDigest: undefined };
+  await expect(read(gap, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" })).resolves.toMatchObject({ status: "GAP" });
+  const limit = { ...gap, status: "LIMIT", progress: undefined };
+  await expect(read(limit)).resolves.toMatchObject({ status: "LIMIT" });
+  for (const invalid of [{ projectIds: ["sales"] }, { items: [{ ...item, projectId: "other" }] }, { scope: { tenantId: "other" } },
+    { summary: { ...summary, elapsed: band(42) } }, { progress: { ...progress, through: undefined } }, { progress: { ...progress, expected: 2 } },
+    { progress: { ...progress, lastProcessedAt: observedAt } }, { items: [{ ...item, processedAt: observedAt }] },
+    { items: [{ ...item, receivedAt: "2026-12-20T01:02:05Z" }] }, { items: [{ ...item, eventId: "other" }] },
+    { ...limit, progress }, { ...gap, items: [item] }, { ...gap, summary }, { ...gap, progress }]) {
+    await expect(read({ ...full, ...invalid })).rejects.toThrow();
+  }
 });
 
 it("binds both metrics routes to the exact scope, checks nearest ranks, and never accepts a truncated report", async () => {
