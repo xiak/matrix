@@ -426,7 +426,26 @@ const checked = { ...change, status: "CHECKED", repositoryBindingId: "freight-so
 const merged = { ...second, status: "MERGED", repositoryBindingId: "tax-source", changeNumber: 9,
   checkState: "SUCCEEDED", headCommit: "1".repeat(40), baseCommit: "2".repeat(40), mergeCommit: "3".repeat(40) };
 const ready = { status: "READY", basisDigest: "sha256:" + "1".repeat(64), canSubmit: true };
-const matched = { ...base, requirementId: row.id, version: 2, observedAt: row.updatedAt, status: "CHECKED", items: [checked], admission: ready };
+function withWorkflow<T extends { items: { status: string; checkState: string }[]; admission?: { status: string } }>(
+  input: T, submit = "PASSED", approve = submit, review = "REVIEWED"
+) {
+  const needs = ["review", ...input.items.map((_, i) => "source-" + (i + 1))];
+  const nodes = [
+    { id: "review", kind: "REQUIREMENT_REVIEW", needs: [], state: review },
+    ...input.items.flatMap(({ checkState, status }, i) => [
+      { id: "run-" + (i + 1), kind: "RUN_RESULT", needs: [], state: checkState, itemOrdinal: i + 1 },
+      { id: "source-" + (i + 1), kind: "SOURCE_CHECK", needs: ["run-" + (i + 1)], state: status, itemOrdinal: i + 1 }
+    ]),
+    { id: "submit", kind: "SUBMISSION_GATE", needs, state: submit },
+    { id: "approve", kind: "APPROVAL_GATE", needs, state: approve },
+    { id: "admission", kind: "HUMAN_ADMISSION", needs: ["submit", "approve"], state: input.admission?.status ?? "NOT_STARTED" }
+  ];
+  return { ...input, workflow: { definitionId: "requirement-integration", definitionVersion: 1,
+    definitionDigest: "sha256:" + (input.items.length === 1 ? "a" : "b").repeat(64),
+    nodes: nodes.map(node => ({ ...node, kindVersion: 1 })) } };
+}
+const matched = withWorkflow({ ...base, requirementId: row.id, version: 2, observedAt: row.updatedAt,
+  status: "CHECKED", items: [checked], admission: ready });
 const moved = { ...checked, status: "BASE_CHANGED", currentBase: "e".repeat(40), mergeable: false };
 const pair = { ...reviewed, changes: [change, second] };
 const trial = { status: "PREPARED", mergeBase: "8".repeat(40), archiveDigest: "sha256:" + "7".repeat(64) };
@@ -655,14 +674,15 @@ it("rejects an inconsistent release even with a favorable summary or a plausible
   }
 });
 
-const partial = { ...matched, status: "PARTIAL", items: [{ ...moved, mergeTrial: trial }, merged],
-  admission: { ...ready, canSubmit: false, status: "PARTIAL" } };
+const partial = withWorkflow({ ...matched, status: "PARTIAL", items: [{ ...moved, mergeTrial: trial }, merged],
+  admission: { ...ready, canSubmit: false, status: "PARTIAL" } }, "PARTIAL");
 const report = (status: string) => waitFor(() =>
   expect(document.querySelector("[data-integration-status]")?.getAttribute("data-integration-status")).toBe(status));
 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "checks only the current linked revision on demand via $devops and separates a base change from mergeability", async (routes) => {
-    const f = service(list, pair, partial, { ...partial, status: "MERGED", admission: { ...partial.admission, status: "MERGED" }, items: [{ ...merged, ...change }, merged] });
+    const f = service(list, pair, partial, withWorkflow({ ...partial, status: "MERGED",
+      admission: { ...partial.admission, status: "MERGED" }, items: [{ ...merged, ...change }, merged] }, "MERGED"));
     render(<LocaleProvider><ProjectRequirements project={project} tenant="store" routes={routes}
       credential="session" salesClosed onBack={() => {}} onExpired={expire} /></LocaleProvider>);
     await select();
@@ -699,11 +719,12 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
 const requested = { ...base, requirementId: row.id, requirementVersion: 2, release: row.release,
   version: 1, entry: 1, definitionVersion: 1, basisDigest: ready.basisDigest, requestedBy: "operator", actor: "operator",
   action: "SUBMIT", reason: "Scope verified", submittedAt: row.updatedAt, recordedAt: row.updatedAt, expiresAt: "2026-12-28T11:15:23.976545Z" };
-const waiting = { ...matched, admission: { ...ready, status: "WAITING_REVIEW", canSubmit: false, last: requested } };
+const waiting = withWorkflow({ ...matched, admission: { ...ready, status: "WAITING_REVIEW", canSubmit: false, last: requested } });
 const approval = { ...requested, version: 2, action: "APPROVE", actor: "reviewer" };
-const approved = { ...matched, admission: { ...waiting.admission, last: approval, status: "APPROVED" } };
+const approved = withWorkflow({ ...matched, admission: { ...waiting.admission, last: approval, status: "APPROVED" } });
 const admission = (status: string) => waitFor(() => expect(document.querySelector("[data-integration-admission]")
   ?.getAttribute("data-integration-admission")).toBe(status));
+const point = (id: string) => document.querySelector<HTMLElement>(`[data-admission-node="${id}"]`)!;
 const option = (action: string) => document.querySelector<HTMLButtonElement>(`[data-admission-action="${action}"]`);
 async function openAdmission(report: string, subject = "reviewer", closed = false) {
   render(entry(subject, closed));
@@ -722,12 +743,24 @@ function confirmAdmission(action: string) {
 
 it("submits only the exact reviewed selection and reads the live stage after each receipt", async () => {
   const cancelled = { ...requested, version: 2, action: "CANCEL" };
-  const external = { ...matched, status: "BLOCKED", items: [{ ...checked, status: "REVIEW_REQUIRED" }] };
-  const f = service(list, reviewed, external, requested, { ...external, admission: { ...waiting.admission, status: "WAITING_EXTERNAL" } },
-    waiting, cancelled, { ...matched, admission: { ...ready, status: "CANCELLED", last: cancelled } });
+  const external = withWorkflow({ ...matched, status: "BLOCKED", items: [{ ...checked, status: "REVIEW_REQUIRED" }] },
+    "PASSED", "WAITING_EXTERNAL");
+  const f = service(list, reviewed, external, requested,
+    withWorkflow({ ...external, admission: { ...waiting.admission, status: "WAITING_EXTERNAL" } }, "PASSED", "WAITING_EXTERNAL"),
+    waiting, cancelled, withWorkflow({ ...matched, admission: { ...ready, status: "CANCELLED", last: cancelled } }));
   await openAdmission("READY", "operator");
+  expect(point("review")).toBeNull();
+  click("admission-workflow");
+  expect(point("review").dataset.state).toBe("REVIEWED");
+  expect(point("source-1").dataset.state).toBe("REVIEW_REQUIRED");
+  expect(point("submit").dataset.state).toBe("PASSED");
+  expect(point("approve").dataset.state).toBe("WAITING_EXTERNAL");
+  expect(point("admission").dataset.state).toBe("READY");
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(option("APPROVE")).toBeNull();
   confirmAdmission("SUBMIT");
   await admission("WAITING_EXTERNAL");
+  expect(point("admission")).toBeNull();
   expect(option("APPROVE")).toBeNull();
   click("refresh-integration");
   await admission("WAITING_REVIEW");
@@ -750,8 +783,8 @@ it("submits only the exact reviewed selection and reads the live stage after eac
 });
 
 it("requires an independent approval and distinguishes it from a confirmed merge", async () => {
-  const f = service(list, reviewed, waiting, approval, approved, { ...approved, status: "MERGED",
-    admission: { ...approved.admission, status: "MERGED" }, items: [{ ...merged, ...change }] });
+  const f = service(list, reviewed, waiting, approval, approved, withWorkflow({ ...approved, status: "MERGED",
+    admission: { ...approved.admission, status: "MERGED" }, items: [{ ...merged, ...change }] }, "MERGED"));
   await openAdmission("WAITING_REVIEW");
   expect(option("CANCEL")).toBeNull();
   expect(option("RETURN")).not.toBeNull();
@@ -763,11 +796,123 @@ it("requires an independent approval and distinguishes it from a confirmed merge
   click("refresh-integration");
   await admission("MERGED");
   await report("MERGED");
+  click("admission-workflow");
+  expect(point("approve").dataset.state).toBe("MERGED");
+  expect(option("APPROVE")).toBeNull();
+});
+
+it("keeps the graph, current inputs and last admission distinct after an evidence change", async () => {
+  const next = "sha256:" + "d".repeat(64);
+  const f = service(list, reviewed, withWorkflow({ ...waiting, admission: {
+    ...waiting.admission, status: "CHANGED", basisDigest: next
+  } }));
+  await openAdmission("CHANGED");
+  click("admission-workflow");
+  const graph = document.querySelector("[data-admission-workflow]")!;
+  expect(Array.from(graph.querySelectorAll("code"), e => e.textContent)).toEqual([
+    waiting.workflow.definitionDigest, next, requested.basisDigest
+  ]);
+  expect(point("approve").dataset.state).toBe("PASSED");
+  expect(point("admission").dataset.state).toBe("CHANGED");
+  expect(option("APPROVE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("loads only the selected run, drops late evidence and cancels on collapse", async () => {
+  const f = service(list, pair, partial);
+  let late!: (value: Response) => void;
+  f.mockImplementationOnce(() => new Promise<Response>(resolve => { late = resolve; }));
+  f.mockResolvedValueOnce(Response.json({ ...evidence, ...second, repositoryBindingId: merged.repositoryBindingId,
+    flow: { ...evidence.flow, runId: second.runId, changeNumber: merged.changeNumber,
+      headCommit: merged.headCommit, completedAt: row.updatedAt } }));
+  f.mockResolvedValueOnce(Response.json({ ...base, ...second, startedAt: row.updatedAt, completedAt: row.updatedAt,
+    elapsedUs: 0, checkState: "SUCCEEDED", coverage: "MISSING", tasks: [] }));
+  f.mockImplementationOnce(() => new Promise(() => {}));
+  await openAdmission("PARTIAL");
+  click("admission-workflow");
+  expect(point("submit").dataset.state).toBe("PARTIAL");
+  expect(point("approve").dataset.state).toBe("PARTIAL");
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(point("run-1"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  fireEvent.click(point("run-2"));
+  expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
+  late(Response.json(evidence));
+  await waitFor(() => expect(document.querySelector("[data-workflow-pipeline=tax] [data-change-timing=ready]")).toBeTruthy());
+  const path = installedRoutes.devops + "projects/sales/changes/";
+  expect(f.mock.calls.slice(3).map(([url]) => url)).toEqual([path + change.runId + "?pipelineId=shipping",
+    path + second.runId + "?pipelineId=tax", path + second.runId + "/timing?pipelineId=tax"]);
+  fireEvent.click(point("run-1"));
+  expect(document.querySelector("[data-workflow-pipeline=tax]")).toBeNull();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(7));
+  click("admission-workflow");
+  expect(f.mock.calls[6]![1].signal.aborted).toBe(true);
+  expect(document.querySelector("[data-workflow-pipeline]")).toBeNull();
+});
+
+it.each([{ checkState: "VERIFYING" }, { headCommit: "b".repeat(40) }, { changeNumber: 44 }])(
+  "does not update the admission snapshot or read timing for a changed run %j", async patch => {
+    const f = service(list, reviewed, matched, { ...evidence, repositoryBindingId: checked.repositoryBindingId,
+      flow: { ...evidence.flow, ...patch } });
+    await openAdmission("READY");
+    click("admission-workflow");
+    fireEvent.click(point("run-1"));
+    await screen.findByText(/请刷新合入情况/);
+    expect(point("run-1").dataset.state).toBe("SUCCEEDED");
+    expect(btn("refresh-workflow-pipeline")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(4);
+  });
+
+it("compares the captured base only, never the current remote or merge base, and clears revoked evidence", async () => {
+  const current = withWorkflow({ ...matched, status: "BLOCKED", items: [{ ...moved, mergeTrial: trial }],
+    admission: { ...ready, status: "BLOCKED", canSubmit: false } }, "BLOCKED");
+  const record = { ...evidence, repositoryBindingId: checked.repositoryBindingId,
+    flow: { ...evidence.flow, completedAt: row.updatedAt } };
+  const timing = (trustedBaseCommit: string) => ({ ...base, ...change, startedAt: row.updatedAt, completedAt: row.updatedAt,
+    elapsedUs: 0, firstClaimUs: 0, checkState: "SUCCEEDED", coverage: "PARTIAL", tasks: [
+      { stage: "FETCH", attempt: 1, startedAt: row.updatedAt, completedAt: row.updatedAt, elapsedUs: 0, reclaimed: false,
+        checkout: { id: "CHECKOUT", version: 1, mode: "MERGE_CANDIDATE" },
+        snapshot: { trustedBaseCommit, headCommit: checked.headCommit, mergeBase: trial.mergeBase,
+          pathCount: 1, expandedBytes: 512, archiveBytes: 318, archiveDigest: trial.archiveDigest } }
+    ] });
+  const f = service(list, reviewed, current, record, timing(moved.baseCommit), record, timing(moved.currentBase), 403);
+  await openAdmission("BLOCKED");
+  click("admission-workflow");
+  fireEvent.click(point("run-1"));
+  await waitFor(() => expect(document.querySelector("[data-change-timing=ready]")).toBeTruthy());
+  click("refresh-workflow-pipeline");
+  await screen.findByText(/请刷新合入情况/);
+  expect(document.querySelector("[data-change-timing=ready]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(7);
+  click("refresh-integration");
+  await screen.findByText(/无法访问此项目/);
+  expect(document.querySelector("[data-admission-workflow], [data-workflow-pipeline], [data-integration-status]")).toBeNull();
+});
+
+it("rejects an unknown definition, altered dependencies, task identity, scope or gate outcome", async () => {
+  const { workflow } = partial;
+  const { nodes } = workflow;
+  const mutate = (index: number, patch: object) =>
+    ({ ...workflow, nodes: nodes.map((node, i) => i === index ? { ...node, ...patch } : node) });
+  const variants = [null, undefined, { ...workflow, definitionId: "unknown" }, { ...workflow, definitionVersion: 2 },
+    { ...workflow, definitionDigest: "bad" }, { ...workflow, nodes: nodes.slice(1) },
+    { ...workflow, nodes: [nodes[1], nodes[0], ...nodes.slice(2)] },
+    mutate(0, { state: "DRAFT" }), mutate(0, { itemOrdinal: 1 }), mutate(1, { itemOrdinal: 2 }),
+    mutate(1, { kindVersion: 2 }), mutate(1, { kind: "OTHER" }), mutate(1, { state: "FAILED" }),
+    mutate(2, { needs: ["run-2"] }), mutate(2, { id: "run-1" }), mutate(3, { parameter: "extra" }),
+    mutate(4, { itemOrdinal: undefined }), mutate(5, { needs: ["review", "source-2", "source-1"] }),
+    mutate(5, { needs: ["review", "source-1"] }), mutate(6, { state: "PASSED" }),
+    mutate(7, { state: "APPROVED" }), mutate(7, { needs: ["submit"] })];
+  service(pair, ...variants.map(workflow => ({ ...partial, workflow })));
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  const item = await client.get(row.id, undefined, signal);
+  for (let i = 0; i < variants.length; i++) await expect(client.integration(item, signal)).rejects.toThrow();
 });
 
 it("allows returning an unavailable check but never self-approval, automatic resubmission or stale confirmation", async () => {
-  const f = service(list, reviewed, { ...waiting, status: "BLOCKED", items: [moved],
-    admission: { ...waiting.admission, status: "CHANGED" } }, 409, reviewed);
+  const f = service(list, reviewed, withWorkflow({ ...waiting, status: "BLOCKED", items: [moved],
+    admission: { ...waiting.admission, status: "CHANGED" } }, "BLOCKED"), 409, reviewed);
   await openAdmission("CHANGED");
   expect(option("APPROVE")).toBeNull();
   confirmAdmission("RETURN");
@@ -823,9 +968,9 @@ it("rejects inconsistent actors, scope, versions, approval, lifetime and entry e
 
 it("uses the precise server deadline and labels earlier approval as history when the head moves", async () => {
   service(list, reviewed, { ...approved, observedAt: "2026-12-28T11:15:23.976544Z" },
-    { ...approved, observedAt: requested.expiresAt, admission: { ...approved.admission, status: "EXPIRED", canSubmit: true } },
-    { ...approved, status: "BLOCKED", admission: { ...approved.admission, status: "CHANGED" },
-      items: [{ ...checked, status: "HEAD_CHANGED", currentHead: "f".repeat(40) }] });
+    withWorkflow({ ...approved, observedAt: requested.expiresAt, admission: { ...approved.admission, status: "EXPIRED", canSubmit: true } }),
+    withWorkflow({ ...approved, status: "BLOCKED", admission: { ...approved.admission, status: "CHANGED" },
+      items: [{ ...checked, status: "HEAD_CHANGED", currentHead: "f".repeat(40) }] }, "BLOCKED"));
   await openAdmission("APPROVED");
   expect(screen.getByRole("dialog").textContent).toContain("有效期至");
   click("refresh-integration");
@@ -842,8 +987,8 @@ it("shows the actual check state and keeps a conflicting or pending trial out of
   const blocked = { ...matched, status: "BLOCKED", admission: { ...ready, canSubmit: false, status: "BLOCKED" } };
   const item = { ...checked, status: "CHECK_INCOMPLETE", currentHead: undefined, currentBase: undefined, mergeable: undefined };
   service(list, reviewed,
-    { ...blocked, items: [{ ...item, checkState: "VERIFYING", mergeTrial: trial }] },
-    { ...blocked, items: [{ ...item, checkState: "FAILED", mergeTrial: { status: "CONFLICT" } }] });
+    withWorkflow({ ...blocked, items: [{ ...item, checkState: "VERIFYING", mergeTrial: trial }] }, "BLOCKED"),
+    withWorkflow({ ...blocked, items: [{ ...item, checkState: "FAILED", mergeTrial: { status: "CONFLICT" } }] }, "BLOCKED"));
   render(entry());
   await select();
   await state("REVIEWED");
@@ -930,7 +1075,8 @@ it("rejects mixed scope, reordered inputs, invalid commit pairs, fabricated evid
 });
 
 it("keeps a draft blocked despite matching checks, and drops aborted evidence on close", async () => {
-  const f = service(list, draft, { ...matched, version: 1 }, { ...matched, version: 1, admission: undefined, status: "BLOCKED" });
+  const f = service(list, draft, { ...matched, version: 1 },
+    withWorkflow({ ...matched, version: 1, admission: undefined, status: "BLOCKED" }, "REVIEW_NEEDED", "REVIEW_NEEDED", "DRAFT"));
   f.mockImplementationOnce(() => new Promise(() => {}));
   render(entry());
   await select();
@@ -941,6 +1087,10 @@ it("keeps a draft blocked despite matching checks, and drops aborted evidence on
   click("refresh-integration");
   await report("BLOCKED");
   expect(screen.getByRole("dialog").textContent).toContain("核对一致");
+  click("admission-workflow");
+  expect(point("submit").dataset.state).toBe("REVIEW_NEEDED");
+  expect(point("approve").dataset.state).toBe("REVIEW_NEEDED");
+  expect(point("admission").dataset.state).toBe("NOT_STARTED");
   click("refresh-integration");
   await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
   fireEvent.click(screen.getByLabelText("关闭合入核对"));

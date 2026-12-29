@@ -94,6 +94,230 @@
         ],
         "type": "object"
       },
+      "AdmissionNode": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "itemOrdinal": false,
+              "kind": {
+                "const": "REQUIREMENT_REVIEW"
+              },
+              "needs": {
+                "maxItems": 0,
+                "minItems": 0
+              },
+              "state": {
+                "enum": [
+                  "DRAFT",
+                  "REVIEWED",
+                  "RETURNED",
+                  "DEFERRED",
+                  "ACCEPTED",
+                  "DEFECT"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "RUN_RESULT"
+              },
+              "needs": {
+                "maxItems": 0,
+                "minItems": 0
+              },
+              "state": {
+                "$ref": "#/components/schemas/PipelineRunState"
+              }
+            },
+            "required": [
+              "itemOrdinal"
+            ]
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "SOURCE_CHECK"
+              },
+              "needs": {
+                "maxItems": 1,
+                "minItems": 1
+              },
+              "state": {
+                "enum": [
+                  "MERGED",
+                  "MERGE_UNCONFIRMED",
+                  "CHECKED",
+                  "CHECK_INCOMPLETE",
+                  "REPLAY",
+                  "CONFIG_CHANGED",
+                  "HEAD_CHANGED",
+                  "BASE_CHANGED",
+                  "NOT_MERGEABLE",
+                  "CLOSED",
+                  "REVIEW_REQUIRED",
+                  "UNVERIFIED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "itemOrdinal"
+            ]
+          },
+          {
+            "properties": {
+              "itemOrdinal": false,
+              "kind": {
+                "const": "SUBMISSION_GATE"
+              },
+              "needs": {
+                "maxItems": 9,
+                "minItems": 2
+              },
+              "state": {
+                "enum": [
+                  "PASSED",
+                  "BLOCKED",
+                  "REVIEW_NEEDED",
+                  "PARTIAL",
+                  "MERGED"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "itemOrdinal": false,
+              "kind": {
+                "const": "APPROVAL_GATE"
+              },
+              "needs": {
+                "maxItems": 9,
+                "minItems": 2
+              },
+              "state": {
+                "enum": [
+                  "PASSED",
+                  "BLOCKED",
+                  "REVIEW_NEEDED",
+                  "PARTIAL",
+                  "MERGED",
+                  "WAITING_EXTERNAL"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "itemOrdinal": false,
+              "kind": {
+                "const": "HUMAN_ADMISSION"
+              },
+              "needs": {
+                "maxItems": 2,
+                "minItems": 2
+              },
+              "state": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "BLOCKED",
+                      "READY",
+                      "CANCELLED",
+                      "RETURNED",
+                      "MERGED",
+                      "PARTIAL",
+                      "EXPIRED",
+                      "CHANGED",
+                      "WAITING_EXTERNAL",
+                      "WAITING_REVIEW",
+                      "APPROVED"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "NOT_STARTED"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "itemOrdinal": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 9,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "needs",
+          "state"
+        ],
+        "type": "object"
+      },
+      "AdmissionWorkflow": {
+        "additionalProperties": false,
+        "description": "Dependency graph of this assessment. Item ordinals start at one in items. The digest binds topology, not approval evidence. Passing a gate never grants an action.",
+        "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "definitionId": {
+            "const": "requirement-integration"
+          },
+          "definitionVersion": {
+            "const": 1
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/AdmissionNode"
+            },
+            "maxItems": 20,
+            "minItems": 6,
+            "type": "array"
+          }
+        },
+        "required": [
+          "definitionDigest",
+          "definitionId",
+          "definitionVersion",
+          "nodes"
+        ],
+        "type": "object"
+      },
       "ApplicationHandoff": {
         "additionalProperties": false,
         "properties": {
@@ -3610,6 +3834,9 @@
           },
           "version": {
             "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/AdmissionWorkflow"
           }
         },
         "required": [
@@ -3619,7 +3846,8 @@
           "requirementId",
           "scope",
           "status",
-          "version"
+          "version",
+          "workflow"
         ],
         "type": "object"
       },

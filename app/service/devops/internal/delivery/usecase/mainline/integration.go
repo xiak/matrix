@@ -155,6 +155,7 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 			return e
 		}
 		if c == nil {
+			view.Workflow = view.AdmissionWorkflow(r.State)
 			return nil
 		}
 		receipt, e = view.Decide(r, a.Subject, *c)

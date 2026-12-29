@@ -1,19 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronRight, GitMerge, GitPullRequest, RefreshCw } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, GitMerge, GitPullRequest, Network, RefreshCw } from "lucide-react";
 import { Alert, Badge, Button, DelayedSpinner, Dialog, FormField, Input, Skeleton, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validText } from "../domain/requirement";
-import { admissionActions, type AdmissionAction, type IntegrationReview, type Requirement, type requirementsClient } from "../repositories/requirements";
+import { admissionActions, type AdmissionAction, type IntegrationNode, type IntegrationReview, type Requirement, type requirementsClient } from "../repositories/requirements";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
 type Props = {
   item: Requirement; client: ReturnType<typeof requirementsClient>; subjectId?: string; salesClosed: boolean;
+  run(row: IntegrationReview["items"][number]): ReactNode;
   onExpired(): void; onDenied(): void; onClose(stale: boolean): void; onReload(): void;
 };
 
-export function IntegrationReviewDialog({ item, client, subjectId, salesClosed, onExpired, onDenied, onClose, onReload }: Props) {
+export function IntegrationReviewDialog({ item, client, run, subjectId, salesClosed, onExpired, onDenied, onClose, onReload }: Props) {
   const t = useTranslations("Requirements.integration");
   const labels = useTranslations("Requirements");
   const [revision, refresh] = useState(0);
@@ -120,6 +121,7 @@ export function IntegrationReviewDialog({ item, client, subjectId, salesClosed, 
           {report.status === "BLOCKED" && item.state !== "REVIEWED" &&
             <span>{t("reviewNeeded", { state: labels(item.state) })}</span>}
         </div>
+        <AdmissionWorkflow report={report} run={run} />
         {stage && <section className={styles.admission} data-integration-admission={stage.status}>
           <div className={styles.header}>
             <div className={styles.summary} role="status">
@@ -158,6 +160,94 @@ export function IntegrationReviewDialog({ item, client, subjectId, salesClosed, 
         saved && result.error === "unavailable" ? t("readBack") : labels(result.error!)}</Alert>}
     </div>
   </Dialog>;
+}
+
+function point(node: IntegrationNode) {
+  return { "data-admission-node": node.id, "data-kind": node.kind, "data-state": node.state };
+}
+
+function AdmissionWorkflow({ report, run }: { report: IntegrationReview; run: Props["run"] }) {
+  const t = useTranslations("Requirements.integration.workflow");
+  const [open, toggle] = useState(false);
+  const id = useId();
+  return <div>
+    <Button variant="ghost" size="small" data-action="admission-workflow" aria-controls={id}
+      aria-expanded={open} onClick={() => toggle(!open)}>
+      <Network aria-hidden />{t("title")}{open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+    </Button>
+    <div id={id}>{open && <AdmissionDiagram report={report} run={run} />}</div>
+  </div>;
+}
+
+function AdmissionDiagram({ report, run }: { report: IntegrationReview; run: Props["run"] }) {
+  const { workflow, admission, items } = report;
+  const { nodes } = workflow;
+  const t = useTranslations("Requirements.integration.workflow");
+  const labels = useTranslations("Requirements");
+  const review = useTranslations("Requirements.integration");
+  const pipeline = useTranslations("PipelineConsole");
+  const [selection, select] = useState<number>();
+  const pane = useId();
+  const reviewStep = nodes[0]!;
+  const decision = nodes[nodes.length - 1]!;
+  function status(node: IntegrationNode) {
+    switch (node.kind) {
+      case "REQUIREMENT_REVIEW": return labels(node.state);
+      case "RUN_RESULT": return pipeline(node.state);
+      case "SOURCE_CHECK": return node.state === "CHECK_INCOMPLETE" ? t("pending") : review(`item.${node.state}`);
+      case "HUMAN_ADMISSION": return node.state === "NOT_STARTED" ? t("unstarted") : review(`stage.${node.state}`);
+      case "SUBMISSION_GATE": case "APPROVAL_GATE": return t(`condition.${node.state}`);
+    }
+  }
+  return <section className={styles.workflow} data-admission-workflow={workflow.definitionId}
+    data-definition-version={workflow.definitionVersion} aria-label={t("title")}>
+    <div className={styles.diagram}>
+      <div {...point(reviewStep)} className={styles.node}>
+        <strong>{t("review")} · v{report.version}</strong><span>{status(reviewStep)}</span>
+      </div>
+      {items.map((row, i) => {
+        const result = nodes[2 * i + 1]!;
+        const source = nodes[2 * i + 2]!;
+        const { pipelineId, changeNumber } = row;
+        const label = pipelineId.length > 24 ? pipelineId.slice(0, 10) + "…" + pipelineId.slice(-7) : pipelineId;
+        return <Fragment key={row.runId}>
+          <div className={styles.route}>
+            <button type="button" {...point(result)} className={styles.node} aria-expanded={i === selection}
+              aria-label={`${pipelineId} · MR #${changeNumber} · ${status(result)}`} title={pipelineId}
+              aria-controls={pane + i} onClick={() => select(i === selection ? undefined : i)}>
+              <strong><bdi>{label}</bdi> <span>MR #{changeNumber}</span></strong>
+              <span>{status(result)} <ChevronDown aria-hidden /></span>
+            </button>
+            <ArrowRight aria-hidden />
+            <div {...point(source)} className={styles.node}>
+              <strong>{t("source")}</strong>
+              <span>{status(source)}</span>
+            </div>
+          </div>
+          <div id={pane + i} className={styles.runPanel} hidden={selection !== i}>{selection === i && run(row)}</div>
+        </Fragment>;
+      })}
+      <span className={styles.join} aria-hidden><ArrowRight /></span>
+      <div className={styles.gates}>
+        {nodes.slice(-3, -1).map(node => <div key={node.id} {...point(node)} className={styles.node}>
+          <strong>{t(node.kind === "SUBMISSION_GATE" ? "submit" : "approve")}</strong>
+          <span>{status(node)}</span>
+        </div>)}
+      </div>
+      <span className={styles.join} aria-hidden><ArrowRight /></span>
+      <div {...point(decision)} className={styles.node}>
+        <strong>{t("decision")}</strong>
+        <span>{status(decision)}</span>
+      </div>
+    </div>
+    <p>{t(report.status === "MERGED" || report.status === "PARTIAL" ? "record" : "hint")}</p>
+    <details className={styles.receipt}>
+      <summary>{t("basis")} · v{workflow.definitionVersion}</summary>
+      {t("definition")}<code>{workflow.definitionDigest}</code>
+      {admission && <>{t("current")}<code>{admission.basisDigest}</code></>}
+      {admission?.last && <>{t("previous")}<code>{admission.last.basisDigest}</code></>}
+    </details>
+  </section>;
 }
 
 function AdmissionPrompt({ item, action, busy, close, confirm }: {

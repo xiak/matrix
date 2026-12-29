@@ -1395,6 +1395,31 @@
     },
     "integration": {
       "admission": "Project approval",
+      "workflow": {
+        "title": "Admission workflow",
+        "review": "Requirement review",
+        "source": "Repository",
+        "pending": "Not ready",
+        "submit": "Request criteria",
+        "approve": "Approval criteria",
+        "decision": "Human decision",
+        "unstarted": "Not started",
+        "condition": {
+          "PASSED": "Criteria met",
+          "BLOCKED": "Blocked",
+          "REVIEW_NEEDED": "Requirement review needed",
+          "WAITING_EXTERNAL": "Awaiting repository review",
+          "PARTIAL": "Partially merged",
+          "MERGED": "All merged"
+        },
+        "hint": "Select a run to inspect its pipeline. Both sets of criteria cover all repositories. An independent decision is still required.",
+        "record": "Select a run to inspect its pipeline. Merge status reflects repository activity. Check the admission record for the decision.",
+        "basis": "Workflow definition and evidence",
+        "definition": "Definition digest",
+        "current": "Current evidence digest",
+        "previous": "Latest request evidence digest",
+        "changed": "The run has changed. Refresh the integration review to check it again."
+      },
       "pendingReview": "Review pending",
       "recorded": "Recorded",
       "history": "Previous decision",

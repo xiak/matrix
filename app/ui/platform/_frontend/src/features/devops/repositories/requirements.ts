@@ -36,9 +36,18 @@ type Admission = {
   status: typeof admissions[number];
   basisDigest: string; canSubmit: boolean; last?: AdmissionReceipt;
 };
+type GateState = "MERGED" | "PARTIAL" | "REVIEW_NEEDED" | "BLOCKED" | "PASSED" | "WAITING_EXTERNAL";
+export type IntegrationNode = { id: string; kindVersion: 1; needs: string[] } & (
+  { kind: "REQUIREMENT_REVIEW"; state: RequirementState } |
+  { kind: "RUN_RESULT"; state: IntegrationItem["checkState"]; itemOrdinal: number } |
+  { kind: "SOURCE_CHECK"; state: IntegrationItem["status"]; itemOrdinal: number } |
+  { kind: "SUBMISSION_GATE" | "APPROVAL_GATE"; state: GateState } |
+  { kind: "HUMAN_ADMISSION"; state: Admission["status"] | "NOT_STARTED" }
+);
 export type IntegrationReview = ProjectScope & {
   requirementId: string; version: number; observedAt: string;
   status: "BLOCKED" | "CHECKED" | "PARTIAL" | "MERGED"; items: IntegrationItem[]; admission?: Admission;
+  workflow: { definitionId: "requirement-integration"; definitionVersion: 1; definitionDigest: string; nodes: IntegrationNode[] };
 };
 type ReleaseMember = Pick<RequirementSummary, "id" | "title" | "version" | "state"> & {
   runIds: string[]; admission?: Admission["status"]; basisDigest?: string; decisionVersion?: number;
@@ -142,8 +151,37 @@ function checkReceipt(item: Requirement, d: AdmissionReceipt) {
   }
 }
 
+// The two gates describe the same material at this observation. Neither is a grant.
+function checkWorkflow(item: Requirement, report: IntegrationReview, eligible: boolean) {
+  const { workflow, items, status, admission } = report;
+  if (!workflow || workflow.definitionId !== "requirement-integration" || workflow.definitionVersion !== 1 ||
+      !digest(workflow.definitionDigest) || Object.keys(workflow).length !== 4 || !Array.isArray(workflow.nodes) ||
+      workflow.nodes.length !== 4 + 2 * items.length) reject();
+  let index = 0;
+  function check(id: string, kind: IntegrationNode["kind"], state: IntegrationNode["state"], needs: string[], ordinal?: number) {
+    const node = workflow.nodes[index++];
+    if (!node || node.id !== id || node.kind !== kind || node.kindVersion !== 1 || node.state !== state ||
+        !Array.isArray(node.needs) || node.needs.length !== needs.length || node.needs.some((v, i) => v !== needs[i]) ||
+        (ordinal === undefined ? "itemOrdinal" in node : !("itemOrdinal" in node) || node.itemOrdinal !== ordinal) ||
+        Object.keys(node).length !== (ordinal === undefined ? 5 : 6)) reject();
+  }
+  check("review", "REQUIREMENT_REVIEW", item.state, []);
+  const inputs = ["review"];
+  items.forEach((row, i) => {
+    const n = i + 1;
+    check("run-" + n, "RUN_RESULT", row.checkState, [], n);
+    check("source-" + n, "SOURCE_CHECK", row.status, ["run-" + n], n);
+    inputs.push("source-" + n);
+  });
+  const common = status === "MERGED" || status === "PARTIAL" ? status :
+    item.state !== "REVIEWED" ? "REVIEW_NEEDED" : !eligible ? "BLOCKED" : undefined;
+  check("submit", "SUBMISSION_GATE", common ?? "PASSED", inputs);
+  check("approve", "APPROVAL_GATE", common ?? (status === "CHECKED" ? "PASSED" : "WAITING_EXTERNAL"), inputs);
+  check("admission", "HUMAN_ADMISSION", admission?.status ?? "NOT_STARTED", ["submit", "approve"]);
+}
+
 // Check the admission against the same observation, never the browser clock.
-function checkAdmission(item: Requirement, report: IntegrationReview) {
+function checkAdmission(item: Requirement, report: IntegrationReview, eligible: boolean) {
   const stage = report.admission;
   if (item.state !== "REVIEWED") {
     if (stage !== undefined) reject();
@@ -155,7 +193,6 @@ function checkAdmission(item: Requirement, report: IntegrationReview) {
     checkReceipt(item, last);
     if (instant(last.recordedAt) > instant(report.observedAt)) reject();
   }
-  const eligible = report.items.every(row => row.status === "CHECKED" || row.status === "REVIEW_REQUIRED");
   let expected: Admission["status"];
   if (report.status === "MERGED" || report.status === "PARTIAL") expected = report.status;
   else if (!last) expected = eligible ? "READY" : "BLOCKED";
@@ -661,7 +698,9 @@ export function requirementsClient(tenant: string, project: string, credential: 
       const expected = merged === body.items.length ? "MERGED" : merged ? "PARTIAL" :
         item.state === "REVIEWED" && body.items.every((row) => row.status === "CHECKED") ? "CHECKED" : "BLOCKED";
       if (body.status !== expected) reject();
-      checkAdmission(item, body);
+      const eligible = body.items.every(row => row.status === "CHECKED" || row.status === "REVIEW_REQUIRED");
+      checkAdmission(item, body, eligible);
+      checkWorkflow(item, body, eligible);
       return body;
     },
     async decideIntegration(item: Requirement, stage: Admission, actor: string, action: AdmissionAction,
