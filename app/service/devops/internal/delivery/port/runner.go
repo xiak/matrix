@@ -106,6 +106,7 @@ type RunnerWorkspaceStore interface {
 }
 
 type RunnerStepReference struct {
+	Script     devopsv1.FileSizeParameters
 	EffectID   string
 	Step       devopsv1.VerificationStep
 	SourceRoot string

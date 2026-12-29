@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
 )
@@ -134,6 +135,16 @@ func (sandbox *Sandbox) plan(
 ) (ContainerPlan, error) {
 	if sandbox == nil || sandbox.client == nil {
 		return ContainerPlan{}, ErrInvalid
+	}
+	if reference.Script != (devopsv1.FileSizeParameters{}) {
+		if reference.Step != (devopsv1.VerificationStep{Ordinal: 4, Kind: devopsv1.SourceFileSize}) || !validEffectID(reference.EffectID) || !validSourceRoot(reference.SourceRoot) {
+			return ContainerPlan{}, ErrInvalid
+		}
+		cmd := fileSizeCommand(reference.Script)
+		if cmd == nil {
+			return ContainerPlan{}, ErrInvalid
+		}
+		return stepPlan(reference.EffectID, "4", reference.SourceRoot, cmd)
 	}
 	return NewStepPlan(reference.EffectID, reference.Step, reference.SourceRoot)
 }

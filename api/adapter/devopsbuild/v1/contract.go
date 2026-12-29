@@ -54,8 +54,10 @@ const (
 // Node pins a single task to the compiled verification plan. An absent
 // node keeps the original ordered, two-step command and its wire digest.
 type Node struct {
-	Task       devopsv1.TaskVersion `json:"task"`
-	PlanDigest string               `json:"planDigest"`
+	NodeID     string                      `json:"nodeId,omitempty"`
+	Script     devopsv1.FileSizeParameters `json:"script,omitzero"`
+	Task       devopsv1.TaskVersion        `json:"task"`
+	PlanDigest string                      `json:"planDigest"`
 }
 
 // Steps is bounded and comparable because requests and receipts are replay
@@ -152,7 +154,10 @@ func NodeRequests(base Request, graph devopsv1.VerificationGraph) (devopsv1.Veri
 	commands := make(map[string]Request, len(plan.Graph.Nodes))
 	for _, node := range plan.Graph.Nodes {
 		command := base
-		command.Node = Node{Task: node.Task, PlanDigest: plan.PlanDigest}
+		command.Node = Node{NodeID: node.NodeID, Task: node.Task, PlanDigest: plan.PlanDigest}
+		if node.Script != nil {
+			command.Node.Script = *node.Script
+		}
 		command.CommandID += command.Node.suffix()
 		steps, ok := command.Node.steps()
 		if !ok {
@@ -162,16 +167,29 @@ func NodeRequests(base Request, graph devopsv1.VerificationGraph) (devopsv1.Veri
 		if err := ValidateRequest(command); err != nil {
 			return devopsv1.VerificationPlan{}, nil, err
 		}
-		commands[node.Task.ID] = command
+		commands[node.Key()] = command
 	}
 	return plan, commands, nil
+}
+
+// Key locates the instance within one frozen plan. A task version may
+// occur in more than one independently signed command.
+func (n Node) Key() string {
+	if n.NodeID != "" {
+		return n.NodeID
+	}
+	return n.Task.ID
 }
 
 func (n Node) suffix() string {
 	if n == (Node{}) {
 		return ""
 	}
-	return ":" + n.Task.ID + ":" + strconv.FormatUint(n.Task.Version, 10)
+	suffix := ":" + n.Task.ID + ":" + strconv.FormatUint(n.Task.Version, 10)
+	if n.NodeID != "" {
+		suffix += ":" + n.NodeID
+	}
+	return suffix
 }
 
 func (n Node) steps() (Steps[devopsv1.VerificationStep], bool) {
@@ -179,6 +197,14 @@ func (n Node) steps() (Steps[devopsv1.VerificationStep], bool) {
 		return fixedSteps(), true
 	}
 	if devopsv1.ValidateDigest("node.planDigest", n.PlanDigest) == nil {
+		if n.Task == devopsv1.FileSizeTask() && devopsv1.ValidScriptNodeID(n.NodeID) && n.Script.Valid() {
+			// Ordinal 3 belongs to the mainline compiler. Ordinals describe
+			// closed execution profiles, never instance IDs or execution order.
+			return Steps[devopsv1.VerificationStep]{{Ordinal: 4, Kind: devopsv1.SourceFileSize}}, true
+		}
+		if n.NodeID != "" || n.Script != (devopsv1.FileSizeParameters{}) {
+			return Steps[devopsv1.VerificationStep]{}, false
+		}
 		for i, task := range devopsv1.SourceTaskVersions() {
 			if n.Task == task {
 				return Steps[devopsv1.VerificationStep]{fixedSteps()[i]}, true
@@ -367,6 +393,12 @@ func DigestReceipt(value Receipt) string {
 		writeString(digest, value.Node.PlanDigest)
 		writeString(digest, value.Node.Task.ID)
 		writeUint64(digest, value.Node.Task.Version)
+		if value.Node.NodeID != "" {
+			writeString(digest, value.Node.NodeID)
+			writeString(digest, value.Node.Script.ScriptDigest)
+			writeString(digest, value.Node.Script.FileSet)
+			writeUint64(digest, uint64(value.Node.Script.MaxFileKiB))
+		}
 	}
 	for _, step := range value.Steps[:value.Steps.Len()] {
 		writeUint64(digest, uint64(step.Ordinal))
@@ -388,12 +420,19 @@ func ExecutionID(value Request) (string, error) {
 	if err := ValidateRequest(value); err != nil {
 		return "", err
 	}
-	return executionIdentity(value.CommandID, value.InputDigest, value.PipelineRevisionDigest, value.SourceArchiveDigest), nil
+	return executionIdentity(value.TenantID, value.Node, value.CommandID, value.InputDigest, value.PipelineRevisionDigest, value.SourceArchiveDigest), nil
 }
 
-func executionIdentity(command, input, revision, archive string) string {
+func executionIdentity(tenant devopsv1.TenantID, node Node, command, input, revision, archive string) string {
 	digest := sha256.New()
-	writeString(digest, "matrix-devops-build-execution-v1")
+	if node.NodeID != "" {
+		// An instance is unique only within a tenant and a run. Keep its command
+		// key across retries so changing parameters conflicts at the spool.
+		writeString(digest, "matrix-devops-build-instance-v1")
+		writeString(digest, string(tenant))
+	} else {
+		writeString(digest, "matrix-devops-build-execution-v1")
+	}
 	for _, field := range []string{command, input, revision, archive} {
 		writeString(digest, field)
 	}

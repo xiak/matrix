@@ -110,7 +110,7 @@ func (service *Service) cleanupConcluded(
 		}
 		reference := port.RunnerStepReference{
 			EffectID: entry.EffectID,
-			Step:     entry.Assignment.Request.Steps[index], SourceRoot: workspace.SourceRoot,
+			Step:     entry.Assignment.Request.Steps[index], Script: entry.Assignment.Request.Node.Script, SourceRoot: workspace.SourceRoot,
 		}
 		cleanupContext, cancel := context.WithTimeout(
 			context.Background(), service.cleanupTimeout,
@@ -154,7 +154,7 @@ func (service *Service) runStep(
 		return ErrInvalid
 	}
 	reference := port.RunnerStepReference{
-		EffectID: entry.EffectID, Step: step, SourceRoot: workspace.SourceRoot,
+		EffectID: entry.EffectID, Step: step, Script: entry.Assignment.Request.Node.Script, SourceRoot: workspace.SourceRoot,
 	}
 	state, err := service.sandbox.Observe(session.ctx, reference)
 	if err != nil {
@@ -241,7 +241,10 @@ func (service *Service) followStep(
 	outcomes := make(chan followOutcome, 1)
 	go func(progress runnerlog.Progress) {
 		var tail *runnerlog.Tail
-		if entry.Assignment.Request.Node != (devopsbuildv1.Node{}) && entry.Assignment.Request.RunnerSet != "" {
+		// The current live preview identifies Go checks by kind. A script's
+		// output stays on its own execution log until the public ledger can
+		// attribute a preview to an exact instance.
+		if entry.Assignment.Request.Node != (devopsbuildv1.Node{}) && entry.Assignment.Request.Node.NodeID == "" && entry.Assignment.Request.RunnerSet != "" {
 			tail = &runnerlog.Tail{}
 			active, stop := context.WithCancel(session.ctx)
 			defer stop()

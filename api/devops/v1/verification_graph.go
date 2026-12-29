@@ -36,11 +36,45 @@ func (s PipelineRevisionSpec) Checkout() CheckoutStep {
 	return ResolveCheckout(s.VerificationGraph != nil && s.VerificationGraph.MergeCandidate)
 }
 
-// Each required source check occurs once. Needs names direct predecessors,
-// never shell fragments or references to a different source snapshot.
+// The reviewed program is shipped with the runner. The public definition
+// pins its exact bytes, including the trailing newline, not executable text.
+const (
+	SourceFileSize       VerificationStepKind = "SOURCE_FILE_SIZE"
+	FileSizeScriptDigest                      = "sha256:563d335264e7d02fb8146fb3553ac46154405daddce3b611db0f3d86a7ceffea"
+	MaxFileKiB                                = MaximumSourceExpandedBytes / 1024
+	MaxScriptNodes                            = 4
+)
+
+type FileSizeParameters struct {
+	ScriptDigest string `json:"scriptDigest"`
+	FileSet      string `json:"fileSet"`
+	MaxFileKiB   int64  `json:"maxFileKiB"`
+}
+
+func (p FileSizeParameters) Valid() bool {
+	return p.ScriptDigest == FileSizeScriptDigest && (p.FileSet == "ALL" || p.FileSet == "GO") && p.MaxFileKiB >= 1 && p.MaxFileKiB <= MaxFileKiB
+}
+
+func FileSizeTask() TaskVersion { return TaskVersion{ID: string(SourceFileSize), Version: 1} }
+
+// Script slots are stable when a sibling is removed. The original mandatory
+// checks each occur once and keep their published task IDs as node keys.
+func ValidScriptNodeID(id string) bool {
+	return len(id) == 8 && id[:7] == "script-" && id[7] >= '1' && id[7] <= '0'+MaxScriptNodes
+}
+
 type VerificationNode struct {
-	Task  TaskVersion `json:"task"`
-	Needs []string    `json:"needs"`
+	NodeID string              `json:"nodeId,omitempty"`
+	Task   TaskVersion         `json:"task"`
+	Script *FileSizeParameters `json:"script,omitempty"`
+	Needs  []string            `json:"needs"`
+}
+
+func (n VerificationNode) Key() string {
+	if n.NodeID != "" {
+		return n.NodeID
+	}
+	return n.Task.ID
 }
 
 type VerificationGraph struct {
@@ -91,32 +125,52 @@ func SourceTaskVersions() []TaskVersion {
 // pass. It neither reserves capacity nor authorizes execution.
 func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error) {
 	required := SourceTaskVersions()
-	if len(graph.Nodes) != len(required) {
-		return VerificationPlan{}, errors.New("all mandatory source tasks must occur exactly once")
+	if len(graph.Nodes) < len(required) || len(graph.Nodes) > len(required)+MaxScriptNodes {
+		return VerificationPlan{}, errors.New("two mandatory checks and at most four script instances required")
 	}
-	nodes := make(map[string]VerificationNode, len(required))
+	nodes := make(map[string]VerificationNode, len(graph.Nodes))
+	var keys []string
 	for _, n := range graph.Nodes {
-		if !slices.Contains(required, n.Task) {
+		switch {
+		case slices.Contains(required, n.Task):
+			if n.NodeID != "" || n.Script != nil {
+				return VerificationPlan{}, errors.New("mandatory check cannot be reconfigured")
+			}
+		case n.Task == FileSizeTask():
+			if !ValidScriptNodeID(n.NodeID) || n.Script == nil || !n.Script.Valid() {
+				return VerificationPlan{}, errors.New("invalid file size instance or script version")
+			}
+			params := *n.Script
+			n.Script = &params
+		default:
 			return VerificationPlan{}, errors.New("unknown source task or version")
 		}
-		if _, duplicate := nodes[n.Task.ID]; duplicate {
-			return VerificationPlan{}, errors.New("duplicate source task")
+		key := n.Key()
+		if _, duplicate := nodes[key]; duplicate {
+			return VerificationPlan{}, errors.New("duplicate check instance")
 		}
-		if n.Needs == nil || len(n.Needs) >= len(required) {
+		if n.Needs == nil || len(n.Needs) >= len(graph.Nodes) {
 			return VerificationPlan{}, errors.New("expected a bounded list of dependencies")
 		}
-		nodes[n.Task.ID] = n
+		keys = append(keys, key)
+		nodes[key] = n
 	}
+	for _, task := range required {
+		if _, ok := nodes[task.ID]; !ok {
+			return VerificationPlan{}, errors.New("missing mandatory check")
+		}
+	}
+	slices.Sort(keys)
 	plan := VerificationPlan{ToolchainImageDigest: Go126OfflineToolchainImageDigest, Limits: FixedVerificationLimits()}
 	plan.Graph.MergeCandidate = graph.MergeCandidate
 	plan.Checkout = ResolveCheckout(graph.MergeCandidate)
-	for _, task := range required {
-		node := nodes[task.ID]
+	for _, key := range keys {
+		node := nodes[key]
 		node.Needs = slices.Clone(node.Needs)
 		slices.Sort(node.Needs)
 		for i, id := range node.Needs {
-			if _, ok := nodes[id]; !ok || id == task.ID || (i > 0 && node.Needs[i-1] == id) {
-				return VerificationPlan{}, errors.New("dependency must name a different task once")
+			if _, ok := nodes[id]; !ok || id == key || i > 0 && node.Needs[i-1] == id {
+				return VerificationPlan{}, errors.New("dependency must name a different instance once")
 			}
 		}
 		plan.Graph.Nodes = append(plan.Graph.Nodes, node)
@@ -124,12 +178,12 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 	for len(nodes) != 0 {
 		var wave []string
 		for _, n := range plan.Graph.Nodes {
-			if _, waiting := nodes[n.Task.ID]; !waiting {
+			if _, waiting := nodes[n.Key()]; !waiting {
 				continue
 			}
 			blocked := slices.ContainsFunc(n.Needs, func(id string) bool { _, pending := nodes[id]; return pending })
 			if !blocked {
-				wave = append(wave, n.Task.ID)
+				wave = append(wave, n.Key())
 			}
 		}
 		if len(wave) == 0 {
@@ -153,7 +207,7 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 // reservation made before checkout was explicit. The original profile pinned
 // CHECKOUT@1 and encoded its mode through the graph's merge-candidate flag.
 func (plan VerificationPlan) ReservationDigestV1() string {
-	if plan.Checkout.TaskVersion != (TaskVersion{ID: "CHECKOUT", Version: 1}) ||
+	if len(plan.Graph.Nodes) != len(SourceTaskVersions()) || plan.Checkout.TaskVersion != (TaskVersion{ID: "CHECKOUT", Version: 1}) ||
 		plan.Checkout != ResolveCheckout(plan.Graph.MergeCandidate) {
 		return ""
 	}
@@ -176,6 +230,12 @@ func writeVerificationGraph(digest *contractDigest, graph VerificationGraph) {
 	for _, n := range graph.Nodes {
 		writeString(digest, n.Task.ID)
 		writeUint64(digest, n.Task.Version)
+		if n.Script != nil {
+			writeString(digest, n.NodeID)
+			writeString(digest, n.Script.ScriptDigest)
+			writeString(digest, n.Script.FileSet)
+			writeUint64(digest, uint64(n.Script.MaxFileKiB))
+		}
 		writeUint64(digest, uint64(len(n.Needs)))
 		for _, id := range n.Needs {
 			writeString(digest, id)

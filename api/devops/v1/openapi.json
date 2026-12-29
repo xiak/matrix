@@ -3521,6 +3521,79 @@
         ],
         "type": "object"
       },
+      "FileSizeParameters": {
+        "additionalProperties": false,
+        "properties": {
+          "fileSet": {
+            "enum": [
+              "ALL",
+              "GO"
+            ],
+            "type": "string"
+          },
+          "maxFileKiB": {
+            "maximum": 524288,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "scriptDigest": {
+            "enum": [
+              "sha256:563d335264e7d02fb8146fb3553ac46154405daddce3b611db0f3d86a7ceffea"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "fileSet",
+          "maxFileKiB",
+          "scriptDigest"
+        ],
+        "type": "object"
+      },
+      "FileSizeScript": {
+        "additionalProperties": false,
+        "properties": {
+          "availability": {
+            "enum": [
+              "PREVIEW_ONLY"
+            ],
+            "type": "string"
+          },
+          "fileSets": {
+            "const": [
+              "ALL",
+              "GO"
+            ]
+          },
+          "interpreter": {
+            "enum": [
+              "/bin/sh"
+            ],
+            "type": "string"
+          },
+          "maxKiB": {
+            "const": 524288
+          },
+          "minKiB": {
+            "const": 1
+          },
+          "scriptDigest": {
+            "enum": [
+              "sha256:563d335264e7d02fb8146fb3553ac46154405daddce3b611db0f3d86a7ceffea"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "availability",
+          "fileSets",
+          "interpreter",
+          "maxKiB",
+          "minKiB",
+          "scriptDigest"
+        ],
+        "type": "object"
+      },
       "GoInventory": {
         "additionalProperties": false,
         "description": "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB.",
@@ -6792,6 +6865,89 @@
         ],
         "type": "object"
       },
+      "PreviewCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "needs": {
+            "items": {
+              "oneOf": [
+                {
+                  "pattern": "^script-[1-4]$",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/VerificationStepKind"
+                }
+              ]
+            },
+            "maxItems": 5,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskVersion"
+          }
+        },
+        "required": [
+          "needs",
+          "task"
+        ],
+        "type": "object"
+      },
+      "PreviewScript": {
+        "additionalProperties": false,
+        "properties": {
+          "needs": {
+            "items": {
+              "oneOf": [
+                {
+                  "pattern": "^script-[1-4]$",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/VerificationStepKind"
+                }
+              ]
+            },
+            "maxItems": 5,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "nodeId": {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
+          },
+          "script": {
+            "$ref": "#/components/schemas/FileSizeParameters"
+          },
+          "task": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "enum": [
+                  "SOURCE_FILE_SIZE"
+                ],
+                "type": "string"
+              },
+              "version": {
+                "const": 1
+              }
+            },
+            "required": [
+              "id",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "needs",
+          "nodeId",
+          "script",
+          "task"
+        ],
+        "type": "object"
+      },
       "Problem": {
         "additionalProperties": false,
         "allOf": [
@@ -7374,12 +7530,31 @@
       },
       "ProjectVerificationPlan": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "previewOnly": false,
+            "resolvedTasks": {
+              "maxItems": 3
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "graph": {
+              "properties": {
+                "nodes": {
+                  "minItems": 3
+                }
+              }
+            }
+          }
+        },
         "properties": {
           "checkout": {
             "$ref": "#/components/schemas/CheckoutStep"
           },
           "graph": {
-            "$ref": "#/components/schemas/VerificationGraph"
+            "$ref": "#/components/schemas/VerificationPreviewGraph"
           },
           "limits": {
             "$ref": "#/components/schemas/VerificationLimits"
@@ -7388,11 +7563,17 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
           },
+          "previewOnly": {
+            "const": true
+          },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
           },
           "resolvedTasks": {
-            "maxItems": 3,
+            "items": {
+              "$ref": "#/components/schemas/ResolvedScript"
+            },
+            "maxItems": 7,
             "minItems": 3,
             "prefixItems": [
               {
@@ -7464,14 +7645,22 @@
           "waves": {
             "items": {
               "items": {
-                "$ref": "#/components/schemas/VerificationStepKind"
+                "oneOf": [
+                  {
+                    "pattern": "^script-[1-4]$",
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/components/schemas/VerificationStepKind"
+                  }
+                ]
               },
-              "maxItems": 2,
+              "maxItems": 6,
               "minItems": 1,
               "type": "array",
               "uniqueItems": true
             },
-            "maxItems": 2,
+            "maxItems": 6,
             "minItems": 1,
             "type": "array"
           }
@@ -7487,6 +7676,16 @@
           "toolchainImageDigest",
           "waves"
         ],
+        "then": {
+          "properties": {
+            "resolvedTasks": {
+              "minItems": 4
+            }
+          },
+          "required": [
+            "previewOnly"
+          ]
+        },
         "type": "object"
       },
       "ProjectWork": {
@@ -9354,6 +9553,53 @@
         ],
         "type": "object"
       },
+      "ResolvedScript": {
+        "additionalProperties": false,
+        "properties": {
+          "inputFrom": {
+            "enum": [
+              "CHECKOUT"
+            ],
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "fileSet": {
+                "enum": [
+                  "ALL",
+                  "GO"
+                ],
+                "type": "string"
+              },
+              "maxFileKiB": {
+                "maximum": 524288,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "fileSet",
+              "maxFileKiB"
+            ],
+            "type": "object"
+          },
+          "task": {
+            "$ref": "#/components/schemas/ReviewedScriptTask"
+          }
+        },
+        "required": [
+          "inputFrom",
+          "nodeId",
+          "parameters",
+          "task"
+        ],
+        "type": "object"
+      },
       "ResourceID": {
         "maxLength": 128,
         "minLength": 1,
@@ -9444,6 +9690,86 @@
           "expectedVersion",
           "reason",
           "restoreVersion"
+        ],
+        "type": "object"
+      },
+      "ReviewedScriptTask": {
+        "additionalProperties": false,
+        "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "execution": {
+            "enum": [
+              "REVIEWED_SCRIPT"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "SOURCE_FILE_SIZE"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "enum": [
+              "SOURCE_SNAPSHOT"
+            ],
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/VerificationLimits"
+          },
+          "network": {
+            "enum": [
+              "NONE"
+            ],
+            "type": "string"
+          },
+          "output": {
+            "enum": [
+              "FILE_SIZE_RESULT"
+            ],
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "MATRIX"
+            ],
+            "type": "string"
+          },
+          "requiredActions": {
+            "const": [
+              "devops.pipeline.activate"
+            ]
+          },
+          "script": {
+            "$ref": "#/components/schemas/FileSizeScript"
+          },
+          "toolchainDigest": {
+            "enum": [
+              "sha256:07558d5472e9acb5fc5656b485e963602e925e00111b8ad676a804306e711ba3"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "definitionDigest",
+          "execution",
+          "id",
+          "input",
+          "limits",
+          "network",
+          "output",
+          "provider",
+          "requiredActions",
+          "script",
+          "toolchainDigest",
+          "version"
         ],
         "type": "object"
       },
@@ -12583,7 +12909,7 @@
       },
       "TaskCatalog": {
         "additionalProperties": false,
-        "description": "Active official definitions only. Actions are prerequisites, not a grant to execute. The fixed and graph profiles acquire a pinned source snapshot with CHECKOUT before the two required offline checks. Graph dependencies determine which checks are ready.",
+        "description": "Available official checks and reviewed scripts for planning. Only the original two source checks can be activated in a pipeline. Actions are prerequisites, not a grant to execute.",
         "properties": {
           "items": {
             "items": {
@@ -12598,12 +12924,21 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ResourceScope"
+          },
+          "scriptTasks": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewedScriptTask"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
           "items",
           "projectId",
-          "scope"
+          "scope",
+          "scriptTasks"
         ],
         "type": "object"
       },
@@ -13157,6 +13492,148 @@
         "maximum": 8,
         "minimum": 1,
         "type": "integer"
+      },
+      "VerificationPreviewGraph": {
+        "additionalProperties": false,
+        "properties": {
+          "mergeCandidate": {
+            "type": "boolean"
+          },
+          "nodes": {
+            "allOf": [
+              {
+                "contains": {
+                  "properties": {
+                    "needs": {
+                      "maxItems": 0
+                    }
+                  }
+                }
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "task": {
+                      "properties": {
+                        "id": {
+                          "enum": [
+                            "GO_TEST"
+                          ],
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "maxContains": 1,
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "task": {
+                      "properties": {
+                        "id": {
+                          "enum": [
+                            "GO_VET"
+                          ],
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "maxContains": 1,
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "nodeId": {
+                      "enum": [
+                        "script-1"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "nodeId"
+                  ]
+                },
+                "maxContains": 1,
+                "minContains": 0
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "nodeId": {
+                      "enum": [
+                        "script-2"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "nodeId"
+                  ]
+                },
+                "maxContains": 1,
+                "minContains": 0
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "nodeId": {
+                      "enum": [
+                        "script-3"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "nodeId"
+                  ]
+                },
+                "maxContains": 1,
+                "minContains": 0
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "nodeId": {
+                      "enum": [
+                        "script-4"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "nodeId"
+                  ]
+                },
+                "maxContains": 1,
+                "minContains": 0
+              }
+            ],
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PreviewCheck"
+                },
+                {
+                  "$ref": "#/components/schemas/PreviewScript"
+                }
+              ]
+            },
+            "maxItems": 6,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes"
+        ],
+        "type": "object"
       },
       "VerificationProfile": {
         "enum": [
@@ -18457,7 +18934,7 @@
     },
     "/v1/projects/{projectId}/verification-plan": {
       "post": {
-        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. Saving and activating a graph are separate pipeline operations. Graph tasks require node-capable pool runners.",
+        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. The two mandatory checks are required. Optional reviewed script nodes consume the same snapshot and are preview-only. Dependencies must point to another node in this plan and be acyclic. A preview grants no permission to run or save.",
         "operationId": "previewVerificationGraph",
         "parameters": [
           {
@@ -18476,7 +18953,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VerificationGraph"
+                "$ref": "#/components/schemas/VerificationPreviewGraph"
               }
             }
           },
@@ -18524,7 +19001,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Compile official checks and their dependencies without starting any tasks"
+        "summary": "Compile versioned checks and their dependencies without starting any tasks"
       }
     },
     "/v1/repository-bindings": {

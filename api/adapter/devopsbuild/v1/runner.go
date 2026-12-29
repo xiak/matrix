@@ -235,7 +235,7 @@ func (proof RunnerProof) verifies(receipt Receipt) bool {
 	}
 	receipt.RunnerProof = RunnerProof{}
 	receipt.ContentDigest = DigestReceipt(receipt)
-	id := executionIdentity(receipt.CommandID, receipt.InputDigest, receipt.PipelineRevisionDigest, receipt.SourceArchiveDigest)
+	id := executionIdentity(receipt.TenantID, receipt.Node, receipt.CommandID, receipt.InputDigest, receipt.PipelineRevisionDigest, receipt.SourceArchiveDigest)
 	msg, e := completionBytes(proof.RequestDigest, Completion{APIVersion: APIVersion, Kind: CompletionKind, ExecutionID: id, FencingToken: proof.FencingToken, Receipt: receipt})
 	if e != nil {
 		return false

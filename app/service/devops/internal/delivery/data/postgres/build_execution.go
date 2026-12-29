@@ -163,11 +163,11 @@ func (repository *BuildExecutionRepository) ReconcileNodes(ctx context.Context, 
 	var settled any
 	if completed != nil {
 		q, result := completed.Request, completed.Observation
-		if result == nil || q.Node.Task.ID == "" || devopsbuildv1.ValidateObservation(q, *result) != nil ||
+		if result == nil || q.Node.Key() == "" || devopsbuildv1.ValidateObservation(q, *result) != nil ||
 			(result.State != devopsbuildv1.ExecutionTerminal && result.State != devopsbuildv1.ExecutionCancelled) {
 			return empty, buildexecution.ErrInvalidReceipt
 		}
-		settled = map[string]any{"id": q.Node.Task.ID, "observation": result}
+		settled = map[string]any{"id": q.Node.Key(), "observation": result}
 	}
 	tx, err := repository.pool.Begin(ctx)
 	if err != nil {
@@ -184,7 +184,7 @@ func (repository *BuildExecutionRepository) ReconcileNodes(ctx context.Context, 
 	}
 	if completed != nil {
 		q := completed.Request
-		item := reservations[q.Node.Task.ID]
+		item := reservations[q.Node.Key()]
 		digest, e := devopsbuildv1.DigestRequest(q)
 		if e != nil || item.RequestDigest != digest || item.Observation == nil || !sameObservation(*completed.Observation, *item.Observation) {
 			return empty, buildexecution.ErrInvalidReceipt
@@ -211,7 +211,7 @@ func (repository *BuildExecutionRepository) ReconcileNodes(ctx context.Context, 
 			if e != nil {
 				return empty, e
 			}
-			candidates = append(candidates, map[string]string{"id": q.Node.Task.ID, "requestDigest": digest})
+			candidates = append(candidates, map[string]string{"id": q.Node.Key(), "requestDigest": digest})
 		}
 		if err = tx.QueryRow(ctx, turn, guard, nil, candidates, conclusion).Scan(nil, &verdict, &joinedAt, &added); err != nil {
 			return empty, mapRunLifecycleError("reserve verification nodes", err)
@@ -220,7 +220,7 @@ func (repository *BuildExecutionRepository) ReconcileNodes(ctx context.Context, 
 			return empty, buildexecution.ErrInvalidCommand
 		}
 		for i, id := range added {
-			if id != decision.Ready[i].Node.Task.ID {
+			if id != decision.Ready[i].Node.Key() {
 				return empty, buildexecution.ErrInvalidCommand
 			}
 		}

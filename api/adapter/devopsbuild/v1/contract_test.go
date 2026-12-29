@@ -106,6 +106,85 @@ func TestNodeCommandBindsCompiledPlanAndSingleResult(t *testing.T) {
 	}
 }
 
+func TestReviewedScriptCommandsBindTheirOwnInstanceAndParameters(t *testing.T) {
+	base := requestFixture([]byte("shared snapshot"))
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.Steps = Steps[devopsv1.VerificationStep]{}
+	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("1", 64)
+	tasks := devopsv1.SourceTaskVersions()
+	params := devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 1}
+	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}},
+		{NodeID: "script-1", Task: devopsv1.FileSizeTask(), Script: &params, Needs: []string{}},
+		{NodeID: "script-4", Task: devopsv1.FileSizeTask(), Script: &params, Needs: []string{}},
+	}}
+	plan, commands, err := NodeRequests(base, graph)
+	if err != nil || len(commands) != 4 {
+		t.Fatal("incomplete commands", err)
+	}
+	a, b := commands["script-1"], commands["script-4"]
+	left, err := ExecutionID(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := ExecutionID(b)
+	if err != nil || left == right || a.Node.PlanDigest != plan.PlanDigest || b.Node.PlanDigest != plan.PlanDigest ||
+		a.Node.Script != params || b.Node.Script != params || a.Steps != b.Steps || a.Steps.Len() != 1 {
+		t.Fatal("repeated script instances collided", err)
+	}
+	other := a
+	other.TenantID = "tenant-two"
+	other.RunnerSet = devopsv1.PoolRunnerPrefix(other.TenantID) + strings.Repeat("1", 64)
+	if id, err := ExecutionID(other); err != nil || id == left {
+		t.Fatal("same run and archive must be scoped to the tenant", err)
+	}
+	doc, err := EncodeSubmission(a)
+	if err != nil || bytes.Contains(doc, []byte("script-4")) {
+		t.Fatal("sibling escaped into command", err)
+	}
+	if decoded, err := DecodeSubmission(doc); err != nil || decoded != a {
+		t.Fatal("submission identity lost", err)
+	}
+	for _, edit := range []func(*Request){
+		func(r *Request) { r.Node.NodeID = b.Node.NodeID },
+		func(r *Request) { r.Node.Script.ScriptDigest = digestOf('a') },
+		func(r *Request) { r.Node.Script.FileSet = "*.go" },
+		func(r *Request) { r.Node.Script.MaxFileKiB = 0 },
+		func(r *Request) { r.Node.Task.Version++ },
+		func(r *Request) { r.Node.NodeID = ""; r.CommandID = base.CommandID + r.Node.suffix() },
+		func(r *Request) { r.Steps = commands[tasks[0].ID].Steps },
+	} {
+		bad := a
+		edit(&bad)
+		if ValidateRequest(bad) == nil {
+			t.Error("invalid script request admitted")
+		}
+	}
+	retry := a
+	retry.Node.Script.MaxFileKiB++
+	oldDigest, err := DigestRequest(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newDigest, err := DigestRequest(retry)
+	if id, idErr := ExecutionID(retry); err != nil || idErr != nil || id != left || newDigest == oldDigest {
+		t.Fatal("a changed retry must conflict on the same execution key")
+	}
+	receipt := receiptFixture(a, ConclusionPassed, StepConclusionPassed, "")
+	receipt.ExecutorID, receipt.Node = base.RunnerSet, a.Node
+	receipt.ContentDigest = DigestReceipt(receipt)
+	if err := ValidateReceipt(a, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if ValidateReceipt(b, receipt) == nil || ValidateReceipt(retry, receipt) == nil || ValidateReceiptShape(receipt) == nil {
+		t.Fatal("instance receipt escaped to a sibling, changed parameter or whole run")
+	}
+	receipt.Node = retry.Node
+	if DigestReceipt(receipt) == receipt.ContentDigest {
+		t.Fatal("parameter change escaped receipt digest")
+	}
+}
+
 func TestRequestClosesExecutorAuthority(t *testing.T) {
 	valid := requestFixture([]byte("canonical source archive"))
 	if err := ValidateRequest(valid); err != nil {

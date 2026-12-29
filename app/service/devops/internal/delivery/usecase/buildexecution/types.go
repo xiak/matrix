@@ -230,7 +230,7 @@ func ReconcileNodes(base devopsbuildv1.Request, graph devopsv1.VerificationGraph
 func reconcilePlan(plan devopsv1.VerificationPlan, commands map[string]devopsbuildv1.Request, reserved []NodeExecution, cancelling bool) (NodeDecision, error) {
 	results := make(map[string]devopsbuildv1.Conclusion, len(reserved))
 	for _, item := range reserved {
-		id := item.Request.Node.Task.ID
+		id := item.Request.Node.Key()
 		expected, ok := commands[id]
 		if _, duplicate := results[id]; duplicate || !ok || item.Request != expected {
 			return NodeDecision{}, ErrInvalidCommand
@@ -257,7 +257,7 @@ func reconcilePlan(plan devopsv1.VerificationPlan, commands map[string]devopsbui
 	var decision NodeDecision
 	pending, failed := false, false
 	for _, node := range plan.Graph.Nodes {
-		id := node.Task.ID
+		id := node.Key()
 		result, started := results[id]
 		ready := true
 		for _, need := range node.Needs {

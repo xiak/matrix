@@ -53,7 +53,7 @@ func (v *handler) verificationPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := devops.CompileVerificationGraph(graph)
 	if len(r.Header.Values("Idempotency-Key")) != 0 || err != nil {
-		writeProblem(w, requestID(r), http.StatusBadRequest, devops.ErrorInvalidArgument, "Invalid verification plan", "provide each approved source task once and acyclic dependencies without a command key", false)
+		writeProblem(w, requestID(r), http.StatusBadRequest, devops.ErrorInvalidArgument, "Invalid verification plan", "provide both mandatory checks, valid script instances and acyclic dependencies without a command key", false)
 		return
 	}
 	project, a, ok := v.taskProject(w, r)

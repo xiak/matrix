@@ -256,6 +256,11 @@ func validateVerificationProfile(profile VerificationProfile, graph *Verificatio
 		if graph == nil {
 			return errors.New("verification graph is required")
 		}
+		// The persisted v1 scheduler and log ledger only admit the two original
+		// checks. A successful script preview is not an activation grant.
+		if len(graph.Nodes) != len(SourceTaskVersions()) {
+			return errors.New("this graph profile only schedules the mandatory checks")
+		}
 		_, err := CompileVerificationGraph(*graph)
 		return err
 	default:
