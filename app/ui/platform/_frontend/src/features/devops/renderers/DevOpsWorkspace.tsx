@@ -2,16 +2,17 @@
 
 import { lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
-import { ArrowLeftRight, Boxes, ClipboardCheck, GitBranch, Plus, RefreshCw, Server, X } from "lucide-react";
+import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, RefreshCw, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Sider,
   SearchInput, Table, TablePagination, defaultTablePageSize, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { namePattern, setupClient, type Directory } from "../repositories/provisioning";
+import { setupClient, type Directory } from "../repositories/provisioning";
 import { type ChangeReference, type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import type { ReleaseSource } from "../repositories/softwareReleases";
 import PipelineConsole from "./PipelineConsole";
+import ProjectCreation from "./ProjectCreation";
 import { devOpsMenu, type DevOpsView } from "./devOpsMenu";
 import { MyWork, type VisitRecord, type WorkView } from "./MyWork";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
@@ -132,9 +133,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (!verified || direct) return;
     visits.remember(recent.filter(entry => verified.projects.some(p => p.id === entry.project)));
   }, [direct, recent, verified, visits]);
-  const [name, setName] = useState("");
   const [opening, setOpening] = useState(false);
-  const action = useRef<AbortController | null>(null);
   const pending = useRef(new Map<Collection, AbortController>());
 
   function clearSelection() {
@@ -149,12 +148,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     showPolicy(undefined);
     setReleasePage(undefined);
     setAdding(false);
-    setName("");
     focusAfterBack.current = undefined;
   }
   function invalidate(error?: Failure) {
     stop(pending.current);
-    action.current?.abort();
     clearSelection();
     visits.forget();
     setRecent([]);
@@ -234,7 +231,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   useEffect(() => {
     const requests = pending.current;
     start();
-    return () => { stop(requests); action.current?.abort(); };
+    return () => stop(requests);
   }, []);
 
   function retry(kind: OptionalDirectory) {
@@ -259,41 +256,19 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setDirect("loading");
     read("projects", id);
   }
-  function refresh(nextProject?: string) {
+  function refresh() {
     setDirect(undefined);
     setLookup("");
     setSwitching(false);
     stop(pending.current);
     clearSelection();
     setRefreshing(!!verified);
-    setPreview(verified && !nextProject ? labels(verified) : undefined);
-    if (nextProject) { history.forget(); setProject(nextProject); }
+    setPreview(verified ? labels(verified) : undefined);
     setDirectory(undefined);
     setStatus(loading);
     setProblem(undefined);
     read("projects");
   }
-  const open = async () => {
-    if (direct || salesClosed || refreshing || action.current || !name) return;
-    const controller = new AbortController();
-    action.current = controller;
-    setOpening(true);
-    setProblem(undefined);
-    const timer = setTimeout(() => { controller.abort(); setProblem("unavailable"); }, 30000);
-    controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-    try {
-      await setupClient(tenant, credential, controller.signal, routes).openProject(name);
-      if (controller.signal.aborted) return;
-      if (location) visit(undefined);
-      refresh(name);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      if (err instanceof HttpProblem && [401, 403].includes(err.status)) {
-        invalidate("denied");
-        if (err.status === 401) expire(credential);
-      } else setProblem(failure(err));
-    } finally { clearTimeout(timer); action.current = null; setOpening(false); }
-  };
   const pipelinesReady = status.pipelines === "ready";
   const canLoadPipelines = pipelinesReady || !direct && status.pipelines === "idle";
   const connectionsReady = status["source-connections"] === "ready";
@@ -572,8 +547,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const projectAction = direct ? <Button variant="ghost" data-action="switch-project-id" aria-expanded={switching}
     aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
     <ArrowLeftRight aria-hidden />{managing && t("switchProject")}
-  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} disabled={locked} aria-expanded={adding} aria-label={t("addProject")}
-    title={t("addProject")} onClick={() => setAdding(!adding)}>
+  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} disabled={locked} aria-haspopup="dialog" aria-label={t("addProject")}
+    title={t("addProject")} onClick={() => setAdding(true)}>
     <Plus aria-hidden /><span>{t("addProject")}</span></Button>;
   return <div className={styles.workspace} data-project-directory={projectState} data-project-home={projectHome || undefined}>
     {RunExample && sampleAvailable &&
@@ -639,15 +614,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
     {directory && <>
-      {verified && !direct && (!active || (adding && (managing || projectHome || view !== "environments"))) && !salesClosed && <form className={styles.activation} onSubmit={(e) => { e.preventDefault(); void open(); }}>
-        <Typography.Title as="h3" level={3}>{t(active ? "addProject" : "activateProduct")}</Typography.Title>
-        <Typography.Text tone="muted">{t(active ? "nameHint" : "activateHint")}</Typography.Text>
-        <div className={styles.lookup}>
-          <FormField label={t("projectName")}><Input name="project-name" pattern={namePattern} maxLength={63} autoComplete="off"
-            value={name} placeholder="commerce" required disabled={locked} onChange={(e) => setName(e.currentTarget.value)} /></FormField>
-          <Button type="submit" disabled={!name || refreshing} loading={opening}>{t(active ? "createProject" : "openProduct")}</Button>
-        </div>
-      </form>}
+      {verified && !direct && !salesClosed && (!active || adding) &&
+        <ProjectCreation tenant={tenant} credential={credential} routes={routes} projects={verified.projects}
+          busy={opening} setBusy={setOpening} onClose={() => setAdding(false)}
+          onExpired={() => { invalidate("denied"); expire(credential); }}
+          onCreated={item => {
+            selectProject(item.id);
+            setDirectory(current => current && { ...current, projects: [item, ...current.projects] });
+            if (managing) { setManaging(false); setProjectHome(true); }
+          }} />}
       {recheck && optional.some(kind => status[kind] === "idle") && <div className={styles.line}>
         {optional.map(kind => status[kind] === "idle" && <Button key={kind} variant="ghost" size="small"
           data-directory={kind} data-state="idle" data-retry-directory={kind} onClick={() => retry(kind)}>
@@ -698,7 +673,7 @@ function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter 
   const matches = directory.projects.filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
-  const labels = [t("project"), t("views.pipelines"), t("projectActions")];
+  const labels = [t("projectName"), t("projectId"), t("views.pipelines")];
   const search = (value: string) => { setQuery(value); setIndex(1); };
   const counts = new Map<string, number>();
   if (pipelinesReady) for (const pipeline of directory.pipelines) {
@@ -707,17 +682,23 @@ function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter 
   return <ContentPage.Directory search={<SearchInput name="project-search" aria-label={t("searchProjects")} placeholder={t("searchProjects")}
     value={query} onChange={event => search(event.target.value)}
     clearAction={query ? { label: collection("clearSearch"), onClear: () => search("") } : undefined} />}>
-    <Table data-project-list aria-label={t("manageProjects")} compact={["main", "summary", "action"]} mobileLayout="grid"
+    <Table data-project-list className={styles.projectTable} aria-label={t("manageProjects")} compact={["main", "summary", "value"]} mobileLayout="grid"
       empty={!matches.length && collection("noMatchingItems")}>
       <Table.Head labels={labels} />
       <tbody>{matches.slice((page - 1) * size, page * size).map(item =>
-        <Table.Row key={item.id} data-project-id={item.id}>
-          <td data-label={labels[0]}><div className={styles.directoryProject}><strong><bdi>{item.name}</bdi></strong>
-            {item.id === project && <Badge status="info">{t("currentProject")}</Badge>}</div>
-            {item.name !== item.id && <small>{item.id}</small>}</td>
-          <td data-label={labels[1]}>{pipelinesReady ? t("pipelineCount", { count: counts.get(item.id) ?? 0 }) : t("unconfirmed")}</td>
-          <td data-label={labels[2]}><Button variant="ghost" size="small" data-enter-project={item.id} disabled={disabled}
-            aria-label={t("enterNamedProject", { name: item.name })} onClick={() => enter(item.id)}>{t("enterProject")}</Button></td>
+        <Table.Row key={item.id} data-project-id={item.id} onClick={event => {
+          if (!disabled && !(event.target as Element).closest("button") && window.getSelection()?.isCollapsed !== false) enter(item.id);
+        }}>
+          <td data-label={labels[0]}><div className={styles.directoryProject}>
+            <Button variant="ghost" size="small" data-enter-project={item.id} disabled={disabled}
+              aria-label={t("enterNamedProject", { name: item.name })} aria-description={item.id}
+              onClick={() => enter(item.id)}><FolderKanban aria-hidden /><bdi>{item.name}</bdi></Button>
+            {item.id === project && <Badge status="info">{t("currentProject")}</Badge>}
+          </div></td>
+          <td data-label={labels[1]}><bdi>{item.id}</bdi></td>
+          <td data-label={labels[2]}>
+            {pipelinesReady ? t("pipelineCount", { count: counts.get(item.id) ?? 0 }) : t("unconfirmed")}
+          </td>
         </Table.Row>)}</tbody>
     </Table>
     <Table.Footer><TablePagination page={page} pages={pages} pageSize={size} onPageChange={setIndex}
