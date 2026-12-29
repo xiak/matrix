@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FlaskConical, Link2, ScanSearch } from "lucide-react";
+import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FileSearch, FlaskConical, Link2, ScanSearch } from "lucide-react";
 import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, Input, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, validText } from "../domain/requirement";
@@ -22,7 +22,10 @@ type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
   backLabel: string; onBack(): void; onExpired(): void;
 };
-const icons = { CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2 };
+const icons = {
+  CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, SOURCE_FILE_SIZE: FileSearch,
+  PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2
+};
 const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
 export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed, subjectId }: Props) {
@@ -30,12 +33,14 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
   const toolbar = useTableToolbarLabels();
   const [filter, setFilter] = useState("ALL");
   const checkout = useRef<HTMLButtonElement>(null);
-  const [view, show] = useState<"market" | "graph" | "returned" | "checkout" | "team" | "teamBack">("market");
+  const scriptButton = useRef<HTMLButtonElement>(null);
+  const [view, show] = useState<"market" | "graph" | "returned" | "checkout" | "script" | "team" | "teamBack">("market");
   const teamButton = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (view === "returned") trigger.current?.focus();
     if (view === "checkout") checkout.current?.focus();
+    if (view === "script") scriptButton.current?.focus();
     if (view === "teamBack") teamButton.current?.focus();
   }, [view]);
   const [revision, reload] = useState(0);
@@ -44,12 +49,16 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
     [routes, tenant, project.id, credential]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
   const detail = result?.data?.find(task => task.id === selected);
+  const hasScript = result?.data?.some(task => task.execution === "REVIEWED_SCRIPT");
   if (view === "team") return <TeamTasks {...{ routes, tenant, credential, project, subjectId, salesClosed, onExpired }}
     onBack={() => show("teamBack")}
     renderCheck={(team, onClose, onStale) => <TaskDialog {...{ routes, tenant, credential, project, onExpired, team, onClose, onStale }} />} />;
   if (view === "graph" && result?.data) return <VerificationGraph project={project} pipelines={pipelines} salesClosed={salesClosed}
-    catalog={result.data} context={{ tenant, project: project.id, routes, credential }}
-    onBack={() => { show(selected === "CHECKOUT" ? "checkout" : "returned"); select(undefined); }} onExpired={onExpired} />;
+    catalog={result.data} context={{ tenant, project: project.id, routes, credential }} withScript={selected === "SOURCE_FILE_SIZE"}
+    onBack={() => {
+      show(selected === "CHECKOUT" ? "checkout" : selected === "SOURCE_FILE_SIZE" ? "script" : "returned");
+      select(undefined);
+    }} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="task-market" focus={view === "market"}
       back={{ label: backLabel, onClick: onBack }}
@@ -65,7 +74,8 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
         <section key={input} className={styles.group} aria-label={t(input)}>
           <div className={styles.line}>
             <h3>{t(input)}</h3>
-            <span className={styles.hint}>{t(input === "CHANGE" ? "FETCH" : input === "SOURCE_SNAPSHOT" ? "FIXED_PIPELINE" : "READ_ONLY")}</span>
+            <span className={styles.hint}>{t(input === "CHANGE" ? "FETCH" : input === "RELEASE_PLAN" ? "READ_ONLY" :
+              hasScript ? "script.sourceChecks" : "FIXED_PIPELINE")}</span>
             {input === "RELEASE_PLAN" && <Button ref={teamButton} data-action="team-tasks"
               size="small" variant="secondary" onClick={() => show("team")}>{t("team.title")}</Button>}
             {input === "SOURCE_SNAPSHOT" && <Button ref={trigger} data-action="verification-graph"
@@ -75,10 +85,13 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
             {result.data.filter(task => task.input === input).map(task => {
               const Icon = icons[task.id];
               return <Button key={task.id} variant="secondary" className={styles.task} aria-haspopup="dialog"
-                ref={task.id === "CHECKOUT" ? checkout : undefined} data-task-id={task.id} data-task-version={task.version} onClick={() => select(task.id)}>
+                ref={task.id === "CHECKOUT" ? checkout : task.id === "SOURCE_FILE_SIZE" ? scriptButton : undefined}
+                data-task-id={task.id} data-task-version={task.version} onClick={() => select(task.id)}>
                 <span className={styles.icon}><Icon size={20} aria-hidden /></span>
                 <span className={styles.copy}>
-                  <span className={styles.line}><strong>{t(`names.${task.id}`)}</strong><Badge>v{task.version}</Badge></span>
+                  <span className={styles.line}><strong>{t(`names.${task.id}`)}</strong><Badge>v{task.version}</Badge>
+                    {task.execution === "REVIEWED_SCRIPT" && <Badge status="info">{t("script.only")}</Badge>}
+                  </span>
                   <span className={styles.hint}>{t(`summary.${task.id}`)}</span>
                 </span>
                 <ChevronRight aria-hidden />
@@ -132,6 +145,7 @@ function TaskDialog({ task, team, onClose, onArrange, onStale, ...context }: Con
   }, [result]);
   return <Dialog open title={checking || !task ? t("planCheck") : t(`names.${task.id}`)} closeLabel={t("close")} onClose={onClose}
     footer={task?.id === "CHECKOUT" ? <Button data-action="arrange-checkout" onClick={onArrange}>{t("arrange")}</Button> :
+      task?.id === "SOURCE_FILE_SIZE" ? <Button data-action="arrange-script" onClick={onArrange}>{t("script.arrange")}</Button> :
       (team || task?.input === "RELEASE_PLAN") && (checking ? <>
       {team ? <Button variant="secondary" onClick={onClose}>{t("close")}</Button> :
       <Button variant="secondary" data-action="task-details" onClick={() => { submit(undefined); setChecking(false); }}>

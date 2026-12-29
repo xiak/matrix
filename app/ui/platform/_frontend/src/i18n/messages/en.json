@@ -1042,6 +1042,36 @@
     "uncertain": "Result unknown. Reload the draft and check dependencies and the active revision."
   },
   "TaskMarket": {
+    "REVIEWED_SCRIPT": "Reviewed shell script",
+    "FILE_SIZE_RESULT": "Oversized file count",
+    "script": {
+      "sourceChecks": "Source checks",
+      "only": "Preview only",
+      "arrange": "Add to preview",
+      "boundary": "Preview checks the plan. You cannot run, save or activate it.",
+      "allRule": "Check all files in the snapshot. Files at the limit pass. Only the count is reported. File names stay private.",
+      "rules": "Go files include lowercase *.go files in all directories, including vendor. Files at the limit pass. Only the number of oversized files is reported. File names stay private.",
+      "declared": "Declared activation permission",
+      "fileSet": "Files to check",
+      "ALL": "All files",
+      "GO": "Go files only",
+      "limit": "Size limit per file",
+      "interpreter": "Interpreter",
+      "digest": "Script digest",
+      "addFirst": "Add file size check · Preview only",
+      "add": "Add file size check",
+      "remove": "Remove check",
+      "nodes": "Select a check",
+      "needs": "Prerequisites",
+      "shared": "All checks read the same snapshot. Checks with no prerequisites can start immediately after checkout.",
+      "invalid": "Enter a whole number from 1 to 524288 KiB.",
+      "cycle": "Circular dependency. Remove a prerequisite to break the cycle.",
+      "compiled": "Preview ready · No tasks run",
+      "showGraph": "Show dependency graph",
+      "hideGraph": "Hide dependency graph",
+      "loadingGraph": "Loading dependency graph",
+      "wave": "Group {count}"
+    },
     "team": {
       "title": "Team tasks",
       "intro": "Count distinct pipelines per requirement. Active versions can be used for plan checks and release workflows in this project.",
@@ -1122,6 +1152,7 @@
     "names": {
       "GO_TEST": "Go unit tests",
       "GO_VET": "Go static analysis",
+      "SOURCE_FILE_SIZE": "Source file size check",
       "PLAN_REVIEW": "Requirement review",
       "PLAN_WINDOW": "Release window",
       "PLAN_CHANGES": "Linked changes",
@@ -1130,6 +1161,7 @@
     "summary": {
       "GO_TEST": "Run go test on the snapshot’s Go code.",
       "GO_VET": "Use go vet to identify suspicious code.",
+      "SOURCE_FILE_SIZE": "Count files in a source snapshot that exceed the size limit.",
       "PLAN_REVIEW": "Check that every requirement is in the reviewed state.",
       "PLAN_WINDOW": "Check each planned time, including the start and excluding the end.",
       "PLAN_CHANGES": "Check that each requirement links to at least one change.",

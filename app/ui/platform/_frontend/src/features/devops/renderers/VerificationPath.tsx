@@ -1,7 +1,8 @@
 import { Fragment, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight } from "lucide-react";
-import { stages, type Order, type SourceID } from "../repositories/verificationGraph";
+import type { SourceID } from "../domain/verificationPreview";
+import { stages, type Order } from "../repositories/verificationGraph";
 import styles from "./VerificationGraph.module.css";
 
 // The editor and the admitted run use the same dependency layout. Only the

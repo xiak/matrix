@@ -1,22 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, CheckCheck, ChevronRight, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
+import { ArrowRight, CheckCheck, ChevronRight, FileCode2, FlaskConical, Plus, ScanSearch } from "lucide-react";
 import { Alert, Badge, Button, Card, Checkbox, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
 import { TaskDetail } from "./TaskDetail";
+import { ScriptChecks } from "./ScriptChecks";
+import { addScript, fileLimit, previewWaves, type PreviewNode } from "../domain/verificationPreview";
 import { VerificationPath } from "./VerificationPath";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
 import type { CatalogTask } from "../repositories/taskCatalog";
 import {
-  activateGraph, graphText, orders, parseGraph, previewGraph, readGraph, saveGraph, stages,
+  activateGraph, goNodes, graphText, orders, parseGraph, previewGraph, readGraph, saveGraph, stages,
   type Context, type GraphTarget, type Order, type ResolvedTask
 } from "../repositories/verificationGraph";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./VerificationGraph.module.css";
 
+const JobGraph = lazy(() => import("./PipelineJobGraph").then(m => ({ default: m.PipelineJobGraph })));
+
 type Props = {
+  withScript?: boolean;
   context: Context; project: ResourceChoice; pipelines: ResourceChoice[]; catalog: CatalogTask[]; salesClosed: boolean;
   onBack(): void; onExpired(): void;
 };
@@ -68,7 +73,7 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
       id && !result ? <Card.Loading label={t("loading")} /> :
         result?.error ? <Alert status="warning"><span role="alert">{t(result.error)}</span></Alert> :
           <Editor key={JSON.stringify([id, reload])} {...props} initial={result?.data} saving={saving} busy={busy}
-            changed={changed} />}
+            withScript={props.withScript && reload === 0} changed={changed} />}
     {leave && <Dialog open title={t("discard")} closeLabel={t("cancel")} onClose={() => ask(undefined)}
       footer={<>
         <Button variant="secondary" onClick={() => ask(undefined)}>{t("cancel")}</Button>
@@ -80,8 +85,13 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
 type EditorProps = Omit<Props, "project" | "pipelines" | "onBack"> & {
   initial?: GraphTarget; changed(value: boolean): void; saving: boolean; busy(pending: boolean): void;
 };
-function Editor({ context, initial, onExpired, catalog, salesClosed, changed, saving, busy }: EditorProps) {
+function Editor({ context, initial, onExpired, catalog, salesClosed, changed, saving, busy, withScript }: EditorProps) {
   const t = useTranslations("VerificationGraph");
+  const scriptText = useTranslations("TaskMarket.script");
+  const script = catalog.find(task => task.id === "SOURCE_FILE_SIZE");
+  const add = useRef<HTMLButtonElement>(null);
+  const [instances, setInstances] = useState<PreviewNode[] | undefined>(() =>
+    withScript && script ? addScript(goNodes("parallel"), "script-1") : undefined);
   const toolchain = catalog.find(task => task.input === "SOURCE_SNAPSHOT")!.toolchainDigest;
   const [target, update] = useState(initial);
   const savedTrial = !!target?.draft.spec.verificationGraph?.mergeCandidate;
@@ -100,13 +110,14 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
   });
   const pending = !!request && !plan;
   const locked = pending || saving;
-  const schedule = plan?.data ? ["CHECKOUT", ...plan.data.waves.flat()].map(id =>
-    plan.data.resolvedTasks.find(entry => entry.task.id === id)!) : [];
+  const canPreview = !!order && !locked && (!instances || (script && previewWaves(instances) &&
+    instances.every(node => !node.parameters || fileLimit(node.parameters.maxFileKiB, script.script))));
   const write = useRef<AbortController | null>(null);
   const field = useId();
-  const canSave = !!(order && plan?.data && target && (target.order !== order || savedTrial !== trial) && !salesClosed);
-  const canRestore = !!(target?.order && !salesClosed);
-  const canActivate = !!target && !salesClosed && !activated && savedTrial === trial &&
+  const readOnly = !!instances || !!plan?.data?.previewOnly || salesClosed;
+  const canSave = !!(order && plan?.data && target && (target.order !== order || savedTrial !== trial) && !readOnly);
+  const canRestore = !!(target?.order && !readOnly);
+  const canActivate = !!target && !readOnly && !activated && savedTrial === trial &&
     (target.order ? order === target.order : text === graphText("parallel") && !request);
   const allowed = { "save-graph": canSave, "restore-fixed": canRestore, "activate-graph": canActivate };
   useEffect(() => () => {
@@ -114,11 +125,21 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
     changed(false);
     busy(false);
   }, [busy, changed]);
-  function change(next: string, candidate = trial) {
+  function change(next: string, candidate = trial, hasScript = !!instances) {
     setTrial(candidate);
     setText(next);
     submit(undefined);
-    changed(candidate !== savedTrial || next !== graphText(target?.order ?? "parallel"));
+    changed(hasScript || candidate !== savedTrial || next !== graphText(target?.order ?? "parallel"));
+  }
+  function editNodes(nodes: PreviewNode[]) {
+    const hasScript = nodes.some(node => node.parameters);
+    setInstances(hasScript ? nodes : undefined);
+    if (hasScript) {
+      change(text, trial, true);
+      return;
+    }
+    change(graphText(nodes), trial, false);
+    requestAnimationFrame(() => add.current?.focus());
   }
   async function save() {
     if (!target || !action || write.current || locked || !allowed[action]) return;
@@ -164,35 +185,42 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
       <span className={styles.hint}>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")}</span>
       {activated ? <span className={styles.hint} role="status" data-graph-activated={target.activeRevision?.revision}>{t("activated")}</span> :
         target !== initial && <span className={styles.hint} role="status" data-graph-saved={target.metadata.resourceVersion}>{t("saved")}</span>}
-      {!salesClosed && !activated && <Button data-action="activate-graph" size="small" variant="secondary"
+      {!readOnly && !activated && <Button data-action="activate-graph" size="small" variant="secondary"
         disabled={!canActivate || locked} aria-haspopup="dialog" onClick={() => confirm("activate-graph")}>
         {t("activate")}
       </Button>}
-    </div> : <p className={styles.hint}>{t("try")}</p>}
-    {target && !target.order && <p className={styles.hint}>{t("fixedHint")}</p>}
+    </div> : !instances && <p className={styles.hint}>{t("try")}</p>}
+    {target && !target.order && !instances && <p className={styles.hint}>{t("fixedHint")}</p>}
     <div>
       <Checkbox name="merge-candidate" checked={trial} disabled={locked}
         onChange={event => change(text, event.currentTarget.checked)}>{t("verifyTrial")}</Checkbox>
       <p className={styles.hint}>{t(trial ? "trialHint" : "headHint")}</p>
     </div>
-    <div className={styles.line} role="group" aria-label={t("dependency")}>
-      {orders.map(item => <Button key={item} variant="secondary" size="small" aria-pressed={order === item}
-        data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
-    </div>
-    {order ? <Drawing order={order} trial={trial} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
-    <details className={styles.text}>
-      <summary>{t("edit")}</summary>
-      <FormField label={t("dependency")} id={field} hint={t("syntax")}>
-        <TextArea name="graph-text" id={field} disabled={locked} rows={2} maxLength={160} spellCheck={false}
-          value={text} aria-invalid={!order} onChange={e => change(e.currentTarget.value)} />
-      </FormField>
-    </details>
+    {instances && script ? <ScriptChecks nodes={instances} task={script} locked={locked} onChange={editNodes} /> : <>
+      <div className={styles.line} role="group" aria-label={t("dependency")}>
+        {orders.map(item => <Button key={item} variant="secondary" size="small" aria-pressed={order === item}
+          data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
+        {script && <Button ref={add} data-action="add-script" variant="secondary" size="small" disabled={locked || !order}
+          onClick={() => order && editNodes(addScript(goNodes(order), "script-1"))}>
+          <Plus size={16} aria-hidden />{scriptText("addFirst")}
+        </Button>}
+      </div>
+      {order ? <Drawing order={order} trial={trial} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
+      <details className={styles.text}>
+        <summary>{t("edit")}</summary>
+        <FormField label={t("dependency")} id={field} hint={t("syntax")}>
+          <TextArea name="graph-text" id={field} disabled={locked} rows={2} maxLength={160} spellCheck={false}
+            value={text} aria-invalid={!order} onChange={e => change(e.currentTarget.value)} />
+        </FormField>
+      </details>
+    </>}
     <div className={styles.line}>
-      <Button variant={plan?.data ? "secondary" : "primary"} data-action="preview-graph" disabled={!order || locked}
-        loading={pending} onClick={() => order && submit(() => (signal: AbortSignal) => previewGraph(context, order, catalog, signal, trial))}>
+      <Button variant={plan?.data ? "secondary" : "primary"} data-action="preview-graph" disabled={!canPreview}
+        loading={pending} onClick={() => canPreview && order && submit(() => (signal: AbortSignal) =>
+          previewGraph(context, instances ?? order, catalog, signal, trial))}>
         {t("preview")}
       </Button>
-      {target && !salesClosed && <Button data-action="save-graph" disabled={!canSave || locked} aria-haspopup="dialog"
+      {target && !readOnly && <Button data-action="save-graph" disabled={!canSave || locked} aria-haspopup="dialog"
         onClick={() => confirm("save-graph")}>{t("save")}</Button>}
       {canRestore && <Button data-action="restore-fixed" variant="secondary" disabled={locked} aria-haspopup="dialog"
         onClick={() => confirm("restore-fixed")}>{t("restore")}</Button>}
@@ -201,16 +229,16 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
     {plan?.error && <Alert status="warning"><span role="alert" data-graph-error={plan.error === "changed" ? "definition" : plan.error}>
       {t(plan.error === "changed" ? "definition" : plan.error)}
     </span></Alert>}
-    {plan?.data && <div className={styles.report} data-graph-plan="ready">
+    {plan?.data && <div className={styles.report} data-graph-plan="ready" data-preview-only={plan.data.previewOnly}>
       <div className={styles.line} role="status">
-        <Badge status="success">{t("compiled")}</Badge>
+        <Badge status={plan.data.previewOnly ? "info" : "success"}>{plan.data.previewOnly ? scriptText("compiled") : t("compiled")}</Badge>
         <span className={styles.hint} data-graph-source={trial ? "TRIAL" : "HEAD"} data-checkout-mode={plan.data.checkout.mode}>
           {plan.data.checkout.id}@{plan.data.checkout.version} · {t(trial ? "trial" : "head")}
         </span>
-        <span className={styles.hint}>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>
+        {!plan.data.previewOnly && <span className={styles.hint}>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>}
       </div>
-      <p className={styles.hint}>{t("sharedSource")}</p>
-      <div>{schedule.map(entry => <ResolvedDefinition key={entry.task.id} entry={entry} />)}</div>
+      {!plan.data.previewOnly && <p className={styles.hint}>{t("sharedSource")}</p>}
+      <Schedule plan={plan.data} />
       <details className={styles.proof}>
         <summary>{t("proof")}</summary>
         <dl>
@@ -219,7 +247,7 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
         </dl>
       </details>
     </div>}
-    <p className={styles.hint}>{t("boundary")}</p>
+    {!instances && <p className={styles.hint}>{t("boundary")}</p>}
     {action && target && <Dialog open title={t(actions[action].title)}
       closeLabel={t("cancel")} onClose={() => confirm(undefined)}
       footer={<>
@@ -252,17 +280,79 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
   </div>;
 }
 
-function ResolvedDefinition({ entry }: { entry: ResolvedTask }) {
+function Schedule({ plan }: { plan: Awaited<ReturnType<typeof previewGraph>> }) {
+  const t = useTranslations("TaskMarket");
+  const [diagram, show] = useState(false);
+  const rows = plan.resolvedTasks.map((entry, index) => ({
+    entry, id: "nodeId" in entry ? entry.nodeId : entry.task.id,
+    needs: plan.graph.nodes[index - 1]?.needs
+  }));
+  const waves = [["CHECKOUT"], ...plan.waves].map(group => group.map(id => rows.find(row => row.id === id)!));
+  return <>
+    {plan.previewOnly && <>
+      <div className={styles.line}>
+        <code data-plan-waves="">{plan.waves.map(group => group.join(" + ")).join(" → ")}</code>
+        <Button size="small" variant="secondary" data-action="show-preview-graph" aria-expanded={diagram}
+          onClick={() => show(!diagram)}>{t(diagram ? "script.hideGraph" : "script.showGraph")}</Button>
+      </div>
+      {diagram && <Dependencies columns={waves.map((wave, index) => ({
+        name: index ? t("script.wave", { count: index }) : t("names.CHECKOUT"),
+        jobs: wave.map(({ id, needs, entry }) => ({
+          id, state: "", after: !needs ? [] : needs.length ? needs : ["CHECKOUT"],
+          content: <div className={styles.diagramNode} data-job={id}>
+            <strong>{id}</strong>
+            {"nodeId" in entry && <small>{entry.parameters.fileSet} · {entry.parameters.maxFileKiB} KiB</small>}
+          </div>
+        }))
+      }))} />}
+    </>}
+    <div>{waves.flat().map(({ id, entry, needs }) =>
+      <ResolvedDefinition key={id} entry={entry} needs={plan.previewOnly ? needs : undefined} />)}</div>
+  </>;
+}
+
+function Dependencies({ columns }: Pick<ComponentProps<typeof JobGraph>, "columns">) {
+  const t = useTranslations("TaskMarket.script");
+  const host = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const element = host.current!;
+    const measure = () => setWide(element.clientWidth >= Math.max(680, columns.length * 140));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [columns.length]);
+  return <div ref={host}>
+    {wide ? <Suspense fallback={<p role="status">{t("loadingGraph")}</p>}>
+      <JobGraph dense={false} hidden={false} columns={columns} />
+    </Suspense> : <div className={styles.compactGraph} data-compact-graph="">
+      {columns.map(column => <section key={column.name}>
+        <strong>{column.name}</strong>
+        {column.jobs.map(job => <div key={job.id}>
+          {job.content}
+          {job.after.length > 0 && <span className={styles.hint}>{t("needs")} · {job.after.join(" + ")}</span>}
+        </div>)}
+      </section>)}
+    </div>}
+  </div>;
+}
+
+function ResolvedDefinition({ entry, needs }: { entry: ResolvedTask; needs?: string[] }) {
   const t = useTranslations("TaskMarket");
   const { task } = entry;
   return <details className={styles.resolved} data-resolved-task={task.id} data-task-version={task.version}
-    data-input-from={entry.inputFrom}>
+    data-input-from={entry.inputFrom} data-resolved-node={"nodeId" in entry ? entry.nodeId : task.id}>
     <summary>
       <ChevronRight size={16} aria-hidden />
-      <strong>{t(`names.${task.id}`)}</strong>
+      <strong>{"nodeId" in entry ? entry.nodeId + " · " : ""}{t(`names.${task.id}`)}</strong>
       <code>{task.id}@{task.version}</code>
       <span>{t(task.input)} <ArrowRight size={14} aria-label={t("output")} /> {t(task.output)}</span>
     </summary>
+    {needs && <p className={styles.predecessors}>{t("script.needs")} · <code data-resolved-needs="">
+      {needs.length ? needs.join(" + ") : "CHECKOUT"}
+    </code></p>}
     <TaskDetail resolved={entry} />
   </details>;
 }

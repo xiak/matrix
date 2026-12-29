@@ -90,9 +90,75 @@
 }
 .resolved > summary span { display: flex; gap: var(--xiak-spacing-tight); align-items: center; }
 .resolved > summary span svg { flex-shrink: 0; }
+.config {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-spacing-default);
+  padding: var(--xiak-spacing-comfortable);
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-panel);
+}
+.instance {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--xiak-spacing-tight);
+}
+.instance > strong { min-width: 0; text-wrap: balance; }
+.instance > button { flex: none; }
+.params {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 42rem;
+  gap: var(--xiak-spacing-default);
+}
+.params > *, .needs { min-width: 0; }
+.params :is(input, select) { max-width: 100%; }
+.needs { border: 0; margin: 0; padding: 0; }
+.needs legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
+.needs .line { column-gap: var(--xiak-space-16); }
+.diagramNode {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--xiak-spacing-tight);
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-panel);
+  background: var(--xiak-color-bg-panel);
+  width: 100%;
+  font-size: var(--xiak-font-size-small);
+}
+.compactGraph, .compactGraph section {
+  display: grid;
+  gap: var(--xiak-spacing-tight);
+  min-width: 0;
+}
+.compactGraph section {
+  padding: var(--xiak-spacing-tight);
+  background: var(--xiak-color-bg-control);
+  border-radius: var(--xiak-radius-panel);
+}
+.compactGraph section > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--xiak-spacing-tight);
+}
+.compactGraph .diagramNode {
+  width: fit-content;
+  flex-wrap: wrap;
+  padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight);
+}
+.predecessors { padding-block-end: var(--xiak-spacing-default); }
 @container (max-width: 40rem) {
   .resolved > summary { grid-template-columns: auto 1fr auto; }
   .resolved > summary span { grid-column: 2 / -1; }
+}
+@container (max-width: 32rem) {
+  .params { grid-template-columns: minmax(0, 1fr); }
+  .resolved > summary { grid-template-columns: auto minmax(0, 1fr); }
+  .resolved > summary code { grid-column: 2; }
+  .resolved > summary span { flex-wrap: wrap; }
 }
 @container (max-width: 44rem) {
   .drawing { flex-direction: column; gap: var(--xiak-spacing-tight); padding: var(--xiak-spacing-default); }

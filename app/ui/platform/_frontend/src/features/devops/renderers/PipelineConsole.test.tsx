@@ -3940,17 +3940,24 @@ const catalogItems = [
   ...["PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES"].map(id => ({ ...registeredTask, id, input: "RELEASE_PLAN",
     execution: "READ_ONLY", output: "REQUIREMENT_BLOCKERS", requiredActions: ["devops.project.read", "devops.requirement.read"] }))
 ].map((task, i) => ({ ...task, definitionDigest: "sha256:" + String(i + 1).repeat(64) }));
-const catalogPage = (projectId = "sales") => page(catalogItems, { projectId });
+const sizeTask = {
+  ...sourceTask, id: "SOURCE_FILE_SIZE", output: "FILE_SIZE_RESULT", execution: "REVIEWED_SCRIPT",
+  definitionDigest: "sha256:" + "7".repeat(64), script: {
+    interpreter: "/bin/sh", scriptDigest: "sha256:cc629217e922ddb9566a00ec5b752ebed7953fa1c4beaa78ae793963b93605cf",
+    fileSets: ["ALL", "GO"], minKiB: 1, maxKiB: 524288, availability: "PREVIEW_ONLY"
+  }
+};
+const catalogPage = (projectId = "sales", scriptTasks?: unknown[]) => page(catalogItems, { projectId, scriptTasks });
 const marketTask = (id: string) => document.querySelector<HTMLButtonElement>('button[data-task-id="' + id + '"][data-task-version="1"]')!;
 const taskCount = () => document.querySelectorAll("button[data-task-id]").length;
-async function visitMarket(replies: (Response | Promise<Response>)[] = []) {
-  const f = await openByIdPrompt([Response.json(projectRecord()), catalogPage(), ...replies]);
+async function visitMarket(replies: (Response | Promise<Response>)[] = [], scripts?: unknown[]) {
+  const f = await openByIdPrompt([Response.json(projectRecord()), catalogPage("sales", scripts), ...replies]);
   enterProject("sales");
   await screen.findByRole("option", { name: "sales-service · sales" });
   expect(f).toHaveBeenCalledTimes(2);
   projectAction("task-market").focus();
   fireEvent.click(projectAction("task-market"));
-  await waitFor(() => expect(taskCount()).toBe(6));
+  await waitFor(() => expect(taskCount()).toBe(6 + (scripts?.length ?? 0)));
   expect(f.mock.calls[2]![0]).toBe(installedRoutes.devops + "projects/sales/task-catalog");
   expect(f.mock.calls[2]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
   return f;
@@ -4052,21 +4059,179 @@ it("rejects previews whose project, ordering, tasks or toolchain differ from the
 });
 
 async function openSourceGraph(initial: ReturnType<typeof sourcePipeline>, plan: ReturnType<typeof sourcePlan>, ...replies: Response[]) {
+  return openGraphTarget(initial, catalogPage(), Response.json(plan), ...replies);
+}
+
+async function openGraphTarget(initial: ReturnType<typeof sourcePipeline>, catalog: Response, ...replies: Response[]) {
   const f = await openByIdPrompt([Response.json(projectRecord()),
-    page([{ id: "dispatch", name: "Dispatch", projectId: "sales" }]), catalogPage(),
-    Response.json(initial), Response.json(plan), ...replies]);
+    page([{ id: "dispatch", name: "Dispatch", projectId: "sales" }]), catalog,
+    Response.json(initial), ...replies]);
   enterProject("sales");
   await screen.findByRole("option", { name: "sales-service · sales" });
   fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!);
   await waitFor(() => expect(document.querySelector('[data-directory="pipelines"][data-state="ready"]')).toBeTruthy());
   fireEvent.click(projectAction("task-market"));
-  await waitFor(() => expect(taskCount()).toBe(6));
+  await waitFor(() => expect(projectAction("verification-graph")).toBeTruthy());
   fireEvent.click(projectAction("verification-graph"));
   fireEvent.change(document.querySelector('[name="graph-pipeline"]')!, { target: { value: "dispatch" } });
   await waitFor(() => expect(document.querySelector('[data-graph-version="3"]')).toBeTruthy());
   expect(projectAction("save-graph").disabled).toBe(true);
   return f;
 }
+
+const selectCheck = (id: string) => fireEvent.click(document.querySelector(`[data-select-node="${id}"]`)!);
+const needCheck = (id: string) => fireEvent.click(document.querySelector(`[name="node-needs"][value="${id}"]`)!);
+const sizeLimit = () => document.querySelector<HTMLInputElement>('[name="max-file-kib"]')!;
+const sizeNode = (nodeId = "script-1", fileSet = "ALL", maxFileKiB = 1024, needs: string[] = []) => ({
+  nodeId, task: { id: "SOURCE_FILE_SIZE", version: 1 }, needs,
+  script: { scriptDigest: sizeTask.script.scriptDigest, fileSet, maxFileKiB }
+});
+const resolvedSize = ({ nodeId, script }: ReturnType<typeof sizeNode>) => ({
+  nodeId, task: sizeTask, inputFrom: "CHECKOUT", parameters: { fileSet: script.fileSet, maxFileKiB: script.maxFileKiB }
+});
+const sizePlan = () => ({
+  ...sourcePlan(), previewOnly: true, graph: { nodes: [...sourceGraph().nodes, sizeNode()] },
+  resolvedTasks: [...sourcePlan().resolvedTasks, resolvedSize(sizeNode())], waves: [["GO_TEST", "GO_VET", "script-1"]]
+});
+
+it("previews repeated reviewed checks by instance, keeping their parameters and exact prerequisite sets separate", async () => {
+  const first = sizeNode("script-1", "GO", 1, ["GO_VET", "script-2"]);
+  const second = sizeNode("script-2", "ALL", 524288);
+  const [test, vet] = sourceGraph().nodes;
+  const graph = { mergeCandidate: true, nodes: [{ ...test, needs: ["GO_VET", "script-1", "script-2"] }, vet, first, second] };
+  const plan = sourcePlan(false, trialCheckout);
+  const f = await visitMarket([Response.json({ ...plan, graph, previewOnly: true,
+    resolvedTasks: [...plan.resolvedTasks, resolvedSize(first), resolvedSize(second)],
+    waves: [["GO_VET", "script-2"], ["script-1"], ["GO_TEST"]] }), refused()], [sizeTask]);
+  fireEvent.click(marketTask(sizeTask.id));
+  expect(document.querySelector("[data-script-digest]")?.textContent).toBe(sizeTask.script.scriptDigest);
+  expect(document.querySelector("[data-task-detail]")?.textContent).toContain("/bin/sh");
+  fireEvent.click(projectAction("arrange-script"));
+  expect(document.querySelector("[data-script-node=script-1]")).toBeTruthy();
+  expect(document.querySelector("textarea")).toBeNull();
+  fireEvent.click(document.querySelector('input[name="merge-candidate"]')!);
+  fireEvent.change(document.querySelector('[name="script-scope"]')!, { target: { value: "GO" } });
+  fireEvent.change(sizeLimit(), { target: { value: "1" } });
+  fireEvent.click(projectAction("add-script"));
+  fireEvent.change(sizeLimit(), { target: { value: "524288" } });
+  selectCheck("script-1");
+  needCheck("script-2");
+  needCheck("GO_VET");
+  selectCheck("GO_TEST");
+  needCheck("script-2");
+  needCheck("GO_VET");
+  needCheck("script-1");
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(document.querySelector('[data-graph-plan=ready][data-preview-only=true]')).toBeTruthy());
+  const [path, request] = f.mock.calls[3]!;
+  expect(path).toBe(installedRoutes.devops + "projects/sales/verification-plan");
+  expect(request.method).toBe("POST");
+  expect(request.headers).not.toHaveProperty("Idempotency-Key");
+  expect(JSON.parse(request.body)).toEqual(graph);
+  const details = [...document.querySelectorAll<HTMLElement>("[data-resolved-node]")];
+  expect(details.map(row => row.dataset.resolvedNode)).toEqual(["CHECKOUT", "GO_VET", "script-2", "script-1", "GO_TEST"]);
+  expect(details[4]?.querySelector("[data-resolved-needs]")?.textContent).toBe("GO_VET + script-1 + script-2");
+  fireEvent.click(projectAction("show-preview-graph"));
+  const compact = document.querySelector("[data-compact-graph]")!;
+  expect(compact.querySelectorAll("section")).toHaveLength(4);
+  expect(compact.querySelector('[data-job="script-2"]')?.textContent).toContain("524288 KiB");
+  expect(compact.querySelector('[data-job="GO_TEST"]')?.parentElement?.textContent).toContain("GO_VET + script-1 + script-2");
+  fireEvent.click(projectAction("show-preview-graph"));
+  for (const [index, value] of ["524288 KiB", "1 KiB"].entries()) {
+    const row = details[2 + index]!;
+    fireEvent.click(row.querySelector("summary")!);
+    expect(row.dataset.inputFrom).toBe("CHECKOUT");
+    expect(row.querySelector("[data-parameter=maxFileKiB]")?.textContent).toBe(value);
+    expect(row.querySelector("[data-script-digest]")?.textContent).toBe(sizeTask.script.scriptDigest);
+    expect(row.querySelector("[data-definition-digest]")?.textContent).toBe(sizeTask.definitionDigest);
+  }
+  selectCheck("script-2");
+  expect(document.querySelector("[data-graph-plan]")).toBeTruthy();
+  fireEvent.click(projectAction("remove-script"));
+  expect(document.querySelector("[data-graph-plan]")).toBeNull();
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(document.querySelector("[data-graph-error=denied]")).toBeTruthy());
+  expect(document.querySelector("[data-graph-layout], [data-resolved-node]")).toBeNull();
+  fireEvent.click(projectAction("back"));
+  expect(document.activeElement).toBe(marketTask(sizeTask.id));
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it("limits the editor to four stable script IDs and rejects invalid values and cycles before sending", async () => {
+  const f = await visitMarket([], [sizeTask]);
+  fireEvent.click(projectAction("verification-graph"));
+  for (let i = 1; i <= 4; i++) fireEvent.click(projectAction("add-script"));
+  expect(projectAction("add-script").disabled).toBe(true);
+  expect(document.querySelectorAll('[name="node-needs"]')).toHaveLength(5);
+  expect(document.querySelector('[name="node-needs"][value="script-4"]')).toBeNull();
+  for (const value of ["", "0", "-1", "1.1", "1e3", "524289", " 2", "2;"]) {
+    fireEvent.change(sizeLimit(), { target: { value } });
+    expect(projectAction("preview-graph").disabled).toBe(true);
+  }
+  fireEvent.change(sizeLimit(), { target: { value: "20" } });
+  needCheck("script-1");
+  selectCheck("script-1");
+  needCheck("GO_TEST");
+  selectCheck("GO_TEST");
+  needCheck("script-4");
+  expect(document.querySelector("[data-graph-error=cycle]")).toBeTruthy();
+  expect(projectAction("preview-graph").disabled).toBe(true);
+  selectCheck("script-1");
+  fireEvent.click(projectAction("remove-script"));
+  expect(document.querySelector("[data-graph-error=cycle]")).toBeNull();
+  expect(document.querySelector('[data-select-node="script-1"]')).toBeNull();
+  expect(sizeLimit().value).toBe("20");
+  expect(projectAction("preview-graph").disabled).toBe(false);
+  fireEvent.click(projectAction("add-script"));
+  expect(document.querySelector("[data-script-node=script-1]")).toBeTruthy();
+  selectCheck("script-4");
+  expect(document.querySelector<HTMLInputElement>('[value="script-1"]')?.checked).toBe(false);
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("isolates reviewed previews from draft, restore and activation, rejecting altered definitions, instance data or schedules", async () => {
+  const plan = sizePlan();
+  const item = resolvedSize(sizeNode());
+  const changed = (partial: object) => ({ resolvedTasks: [...sourcePlan().resolvedTasks, { ...item, ...partial }] });
+  const invalid = [
+    { previewOnly: undefined }, { previewOnly: false }, { waves: [["script-1", "GO_TEST", "GO_VET"]] },
+    ...[sizeNode("script-3"), sizeNode("script-1", "GO"), sizeNode("script-1", "ALL", 1), { ...sizeNode(), command: "text" },
+      { ...sizeNode(), needs: ["GO_VET"] }].map(node => ({ graph: { nodes: [...sourceGraph().nodes, node] } })),
+    changed({ nodeId: "script-2" }), changed({ task: { ...sizeTask, definitionDigest: digest } }),
+    changed({ task: { ...sizeTask, script: { ...sizeTask.script, scriptDigest: digest } } }),
+    changed({ inputFrom: "GO_TEST" }), changed({ parameters: { ...item.parameters, fileSet: "GO" } }),
+    changed({ parameters: { ...item.parameters, maxFileKiB: 2 } }), changed({ parameters: { ...item.parameters, extra: true } })
+  ];
+  const f = await openGraphTarget(sourcePipeline(3, true), catalogPage("sales", [sizeTask]), Response.json(plan),
+    ...invalid.map(change => Response.json({ ...plan, ...change })));
+  expect(projectAction("activate-graph").disabled).toBe(false);
+  fireEvent.click(projectAction("add-script"));
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(document.querySelector("[data-graph-plan=ready]")).toBeTruthy());
+  expect(document.querySelector('[data-action="activate-graph"],[data-action="save-graph"],[data-action="restore-fixed"]')).toBeNull();
+  for (let i = 0; i < invalid.length; i++) {
+    fireEvent.click(projectAction("preview-graph"));
+    await waitFor(() => expect(document.querySelector("[data-graph-error=definition]")).toBeTruthy());
+    expect(document.querySelector("[data-graph-plan], [data-resolved-task]")).toBeNull();
+  }
+  needCheck("GO_TEST");
+  selectCheck("GO_VET");
+  needCheck("GO_TEST");
+  selectCheck("script-1");
+  fireEvent.click(projectAction("remove-script"));
+  expect(document.querySelector("[data-graph-layout=testFirst]")).toBeTruthy();
+  expect(projectAction("save-graph").disabled).toBe(true);
+  expect(projectAction("activate-graph").disabled).toBe(true);
+  expect(f.mock.calls.slice(5).every(([path]) => path.endsWith("/verification-plan"))).toBe(true);
+});
+
+it("keeps the six existing tasks when no reviewed scripts are offered", async () => {
+  await visitMarket([], []);
+  expect(marketTask(sizeTask.id)).toBeNull();
+  fireEvent.click(projectAction("verification-graph"));
+  expect(projectAction("add-script")).toBeNull();
+});
 
 it("invalidates a previously saveable preview when task definitions, sources or parameters no longer match the catalog", async () => {
   const plan = sourcePlan();
@@ -4325,6 +4490,10 @@ it("rejects unverified scopes, task substitutions, expanded permissions and unsu
   const f = vi.fn();
   vi.stubGlobal("fetch", f);
   for (const invalid of [page(catalogItems, { projectId: "sales", scope: { tenantId: "other" } }), catalogPage("tools"),
+    catalogPage("sales", [sizeTask, sizeTask]), catalogPage("sales", [{ ...sizeTask, toolchainDigest: "sha256:" + "e".repeat(64) }]),
+    ...[{ fileSets: ["ALL"] }, { interpreter: "/bin/bash" }, { command: "text" }, { minKiB: 0 }, { maxKiB: 524289 },
+      { availability: "ENABLED" }, { scriptDigest: undefined }].map(change =>
+        catalogPage("sales", [{ ...sizeTask, script: { ...sizeTask.script, ...change } }])),
     page(catalogItems.slice(1), { projectId: "sales" }), page([...catalogItems].reverse(), { projectId: "sales" }),
     ...[{ definitionDigest: undefined }, { network: "ANY" }, { modes: ["HEAD"] }, { timeoutSeconds: 300 }, { ref: "main" }, { limits: sourceTask.limits },
       { output: "VET_RESULT" }, { requiredActions: [] }].map(overrides =>
