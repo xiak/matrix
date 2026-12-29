@@ -1,21 +1,25 @@
 import { accountAccessViews } from "@/features/auth/domain/accounts";
 import type { ManagedServiceProductId } from "./managedServiceProduct";
 
-export type ConsoleSection =
-  | "overview"
-  | "messages"
-  | "resources"
-  | "applications"
-  | "operations"
-  | "catalog"
-  | "quotas"
-  | "installations"
-  | "regions"
-  | "devops"
-  | "observability"
-  | "logs"
-  | "audit"
-  | "access";
+// Register each top-level area once, with the renderer that owns it. Child
+// views, actions and filters inherit that owner without any menu exceptions.
+export const consoleSections = {
+  overview: "portal",
+  messages: "portal",
+  audit: "portal",
+  access: "portal",
+  resources: "product",
+  applications: "product",
+  operations: "product",
+  catalog: "directory",
+  quotas: "directory",
+  installations: "directory",
+  regions: "directory",
+  devops: "product",
+  observability: "product",
+  logs: "product"
+} as const;
+export type ConsoleSection = keyof typeof consoleSections;
 
 export type ControlPlaneRouteSelection = {
   section: ConsoleSection;

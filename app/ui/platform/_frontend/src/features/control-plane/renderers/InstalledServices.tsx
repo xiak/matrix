@@ -46,7 +46,9 @@ export function useInstalledServices(active: boolean, source: "services" | "prod
         timer = setTimeout(read, 3000);
       }
     };
-    void read();
+    // A replayed mount or an immediately superseded identity can be cleaned
+    // up in this same turn. Only the still-owned read should reach the API.
+    queueMicrotask(() => { if (!controller.signal.aborted) void read(); });
     return () => { clearTimeout(timer); controller.abort(); };
   }, [attempt, expire, scope]);
   const current = scope && result?.scope === scope && (result.attempt === attempt || refresh === "retain") ? result.state : undefined;

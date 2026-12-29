@@ -14,8 +14,7 @@ import {
 } from "react";
 import { ConsoleLink as Link, DirectoryQueryProvider, replaceDirectoryQuery } from "../routes/ConsoleNavigation";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useMessages, useTranslations } from "next-intl";
-import { devOpsMenu } from "@/features/devops/renderers/devOpsMenu";
+import { useTranslations } from "next-intl";
 import {
   Activity,
   Bell,
@@ -78,7 +77,7 @@ import { ConsoleContentRenderer } from "./ConsoleContentRenderer";
 import { ManagedProductActivation } from "./ManagedProductActivation";
 import { ConsoleWorkspaceRenderer } from "./ConsoleWorkspaceRenderer";
 import { ManagedServiceCommandNotice, ManagedServicePageActions } from "./ManagedServiceCommandNotice";
-import { ConsoleFrame, PendingConsoleFrame, type FrameHeader, type FrameLink } from "./ConsoleFrame";
+import { ConsoleFrame, PendingConsoleFrame, type FrameLink, type PortalNavigation } from "./ConsoleFrame";
 import styles from "./ConsoleShellRenderer.module.css";
 import { managedProductIcons } from "./ProductMenu";
 import { useServiceDirectory } from "./ServiceDirectory";
@@ -392,13 +391,10 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     ...item, icon: navigationIcons[item.icon], group: item.group && iamWorkspaceText(item.group),
     label: navigationText(`items.${item.messageKey}.label`), hint: navigationText(`items.${item.messageKey}.hint`)
   }));
-  const productMenu = Boolean(scoped && (selection.product || frame.section === "devops" || frame.section === "applications"));
-  const messages = useMessages();
-  const preparingMenu = productMenu && frame.section === "devops" && !roleBlocked && !controlPlane.error
-    ? devOpsMenu(messages, selection.view ?? "overview", false) : undefined;
-  const links = scoped && !productMenu ? [...items, ...scoped.rail.filter(link => !items.some(item => item.href === link.href))] : items;
+  const preparingMenu = !roleBlocked && !controlPlane.error ? scoped?.preparingMenu : undefined;
+  const links = scoped && !scoped.productId ? scoped.items : items;
   return <ConsoleFrame home={scoped?.home ?? "/console/"} atHome={frame.section === "overview"} preview={frame.preview}
-    productMenu={productMenu} preparingMenu={preparingMenu} rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={links} pageTitle={pageTitle}
+    productId={scoped?.productId} preparingMenu={preparingMenu} rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={links} pageTitle={pageTitle}
     utility={recheckPermissions} actions={headerCommands} transitionKey={contentTransitionKey}
     workspaceVisible={workspaceVisible} onDismissWorkspace={closeWorkspaceAndRestoreFocus}
     header={scoped?.header ?? <Header
@@ -464,7 +460,7 @@ type ConsoleShellProps = {
   experience?: ExperienceSnapshot;
   auditWorkspace: ComponentProps<typeof ConsoleContentRenderer>["auditWorkspace"];
   header: ComponentType<ConsoleHeaderProps>;
-  scoped?: { home: string; header: FrameHeader; rail: FrameLink[] };
+  scoped?: PortalNavigation;
   repository?: ControlPlaneRepository;
   selection: ControlPlaneRouteSelection;
 };

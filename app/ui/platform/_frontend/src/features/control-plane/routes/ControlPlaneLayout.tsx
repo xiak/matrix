@@ -33,10 +33,10 @@ import { useConsoleAccess, useConsoleRead } from "../application/useConsoleAcces
 import { PersonalNotificationsProvider } from "../application/PersonalNotifications";
 import type { ConsoleAccess } from "../domain/consoleAccess";
 import { managedServiceProducts } from "../domain/managedServiceProduct";
-import type { ControlPlaneRouteSelection } from "../domain/selection";
+import { consoleSections, type ControlPlaneRouteSelection } from "../domain/selection";
 import type { ControlPlaneRepository } from "../repositories/controlPlaneRepository";
 import { AccessContent } from "../renderers/AccessContent";
-import { ConsoleFrame, PendingConsoleFrame, PersistentConsoleFrame, type FrameHeader, type FrameLink } from "../renderers/ConsoleFrame";
+import { ConsoleFrame, PendingConsoleFrame, PersistentConsoleFrame, type FrameHeader, type FrameLink, type PortalNavigation } from "../renderers/ConsoleFrame";
 import { ConsoleOverview, type ConsoleProduct } from "../renderers/ConsoleOverview";
 import { InstalledServices, useInstalledServices } from "../renderers/InstalledServices";
 import { PersonalInbox } from "../renderers/PersonalInbox";
@@ -47,9 +47,10 @@ import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 
 // Only the combined entry point supplies product routes and their API clients.
 export type CombinedProducts = {
+  installedWorkspaces: readonly { installedId: string; href: string; sections: readonly ControlPlaneRouteSelection["section"][] }[];
   repository: ControlPlaneRepository;
   href(selection: ControlPlaneRouteSelection): string;
-  render(selection: ControlPlaneRouteSelection, frame: { header: FrameHeader; rail: FrameLink[]; home: string }): ReactNode;
+  render(selection: ControlPlaneRouteSelection, frame: PortalNavigation): ReactNode;
 };
 
 const home = "/console/";
@@ -59,12 +60,17 @@ const creationView: Partial<Record<AccountAccessView, AccountAccessView>> = {
   users: "create-user", groups: "create-group", roles: "create-role", policies: "create-policy"
 };
 const accessHref = (view: AccountAccessView) => view === "overview" ? "/console/access/" : "/console/access/" + view + "/";
-const menuIcons = {
-  users: UserRound, groups: UsersRound, roles: IdCard, policies: FileText, "service-authorizations": Workflow,
-  providers: Building2, "user-sso": KeyRound,
-  keys: KeyRound, "access-analysis": Activity, "security-reports": FileCheck2, sessions: Monitor,
-  settings: Settings2, "role-access": ArrowLeftRight
-} satisfies Partial<Record<AccountAccessView, LucideIcon>>;
+// These are capabilities in the account workspace. Membership and ordering
+// are independent of which page, dialog or child view is currently open.
+type AccountMenuGroup = "management" | "security" | "personal";
+const accountMenu = [
+  ["users", UserRound, "management"], ["groups", UsersRound, "management"],
+  ["roles", IdCard, "management"], ["policies", FileText, "management"],
+  ["service-authorizations", Workflow, "management"], ["providers", Building2, "management"],
+  ["user-sso", KeyRound, "management"], ["keys", KeyRound, "security"],
+  ["access-analysis", Activity, "security"], ["security-reports", FileCheck2, "security"],
+  ["sessions", Monitor, "personal"], ["settings", Settings2, "personal"], ["role-access", ArrowLeftRight, "personal"]
+] as const satisfies readonly [AccountAccessView, LucideIcon, AccountMenuGroup][];
 
 async function readiness() {
   const value = await requestJSON<Record<string, unknown>>("/api/platform/ready");
@@ -107,12 +113,14 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const atHome = section === "overview" && !requestedService && !requested;
   // A direct IAM or application visit needs only the installed product rail.
   // Resolve additional navigation when its page or menu is actually opened.
-  const catalogPage = atHome || requested === "products" || Boolean(product) ||
-    section === "catalog" || section === "quotas" || section === "installations";
-  const [browsed, setBrowsed] = useState(catalogPage);
+  const catalogPage = atHome || requested === "products" || Boolean(product) || consoleSections[section] === "directory";
+  // Opening the directory after a direct account visit may add authorized
+  // products but must never put an already interactive menu back into loading.
+  const [catalogVisit, setCatalogVisit] = useState<"initial" | "idle" | "opened">(catalogPage ? "initial" : "idle");
+  if (catalogPage && catalogVisit === "idle") setCatalogVisit("opened");
   const [accountOpened, setAccountOpened] = useState(false);
   const [organizationUnavailable, setOrganizationUnavailable] = useState(false);
-  const showCatalog = catalogPage || browsed;
+  const showCatalog = catalogPage || catalogVisit !== "idle";
   const inAudit = section === "audit";
   const showAudit = platform || showCatalog || accountOpened || inAudit;
   const detailId = requested === "products" ? query.get("item") : null;
@@ -136,8 +144,8 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   // A return to the catalog revalidates both sources of the same menu.
   // Keep the last observation of this identity on read-only portal pages.
   // Product entry, detail and activation must wait for the current read.
-  const productPage = !["overview", "access", "audit", "messages"].includes(section);
-  const catalogRefresh = productPage || requestedService || detailId ? "clear" : "retain";
+  const combinedPage = consoleSections[section] !== "portal";
+  const catalogRefresh = combinedPage || requestedService || detailId ? "clear" : "retain";
   const inventory = useInstalledServices(role.mode !== "BLOCKED", combined ? "products" : "services", catalogRefresh);
   const services = Array.isArray(inventory.state) ? inventory.state : [];
   const readDefinitions = useCallback(async (credential: string) => {
@@ -164,12 +172,12 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
     const registration = managedServiceProducts.find((entry) => entry.id === id);
     const label = known ? p(`products.${id}`) : registration ? directory(`services.${registration.id}.name`) : id;
     const details = listHref + "&item=" + encodeURIComponent(id);
-    const destination = id === "devops" ? combined?.href({ section: "devops" }) ?? "/console/?service=devops"
-      : id === "application-paas" && combined ? combined.href({ section: "applications" }) : details;
+    const workspace = combined?.installedWorkspaces.find(entry => entry.installedId === id);
+    const destination = workspace?.href ?? (id === "devops" ? "/console/?service=devops" : details);
     return { id, label, icon: id === "devops" ? GitBranch : id === "application-paas" ? AppWindow : Boxes, hint: service.version, version: service.version,
       status: paused ? "CHANGING" : service.health === "UNAVAILABLE" || service.health === "DEGRADED" ? service.health : service.salesClosed ? "CLOSED" : undefined,
       href: platform || paused || service.health === "UNAVAILABLE" ? details : destination,
-      selected: requestedService === id || detailId === id || section === id || section === "applications" && id === "application-paas" };
+      selected: requestedService === id || detailId === id || workspace?.sections.includes(section) };
   });
   if (combined) for (const service of managed) {
     const entry = managedServiceProducts.find(({ id }) => id === service.id);
@@ -195,25 +203,24 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const tenants: FrameLink = { id: "tenants", label: t("tenants"), icon: Layers3, href: accessHref("tenants"), selected: section === "access" && iamView === "tenants" };
   const status: FrameLink = { id: "status", label: t("statusPage"), icon: Activity, href: "/console/?view=status", selected: page === "status" };
   const grants: FrameLink = { id: "grants", label: t("grants"), icon: BadgeCheck, href: "/console/?view=grants", selected: page === "grants" };
-  const accessItem: FrameLink = { id: "access", label: t("access"), icon: ShieldCheck, href: accessHref("overview"), selected: section === "access" };
-  const userLinks: FrameLink[] = [];
-  for (const [id, icon] of Object.entries(menuIcons)) {
-    const key = id as AccountAccessView;
-    if (platform || !access?.views.has(key) || (id === "role-access" && !role.supported)) continue;
-    userLinks.push({ id, icon, href: accessHref(key),
+  const accessItem: FrameLink = { id: "access", label: t("access"), icon: ShieldCheck, href: accessHref("overview"), selected: section === "access" && iamView === "overview" };
+  const groups: Record<AccountMenuGroup, FrameLink[]> = { management: [], security: [], personal: [] };
+  for (const [id, icon, group] of accountMenu) {
+    if (platform || roleMode || !access?.views.has(id) || (id === "role-access" && !role.supported)) continue;
+    groups[group].push({ id, icon, href: accessHref(id),
       settings: id === "settings" ? ["personal-security", ...(access.signIn ? ["sign-in" as const] : []),
         ...(access.accountSettings ? ["account-security" as const] : [])] : undefined,
-      selected: section === "access" && (view === id || view !== undefined && view === creationView[key]),
-      label: id === "settings" ? owner ? p("settings") : t("personal") : p(id as keyof typeof menuIcons) });
+      selected: section === "access" && (view === id || view !== undefined && view === creationView[id]),
+      label: id === "settings" ? owner ? p("settings") : t("personal") : p(id) });
   }
-  const manageAccount = owner || userLinks.some(({ id }) => !["sessions", "settings", "role-access", "keys"].includes(id));
-  const team = userLinks.filter(({ id }) => ["users", "groups", "roles", "policies"].includes(id));
-  const self = userLinks.filter(({ id }) => id === "sessions" || id === "settings");
+  const manageAccount = owner || groups.management.length > 0 || groups.security.some(({ id }) => id !== "keys");
+  const team = groups.management.filter(({ id }) => ["users", "groups", "roles", "policies"].includes(id));
+  const self = groups.personal.filter(({ id }) => id !== "role-access");
   const business: FrameLink[] = [];
   const hasManaged = productNavigation.some(item => item.offeringId);
   if (combined && hasManaged) {
     for (const [key, icon] of [["catalog", Boxes], ["quotas", Gauge], ["installations", Database]] as const) {
-      business.push({ id: key, label: navigationText(`items.${key}.label`), href: combined.href({ section: key }), icon });
+      business.push({ id: key, label: navigationText(`items.${key}.label`), href: combined.href({ section: key }), icon, selected: !product && key === section });
     }
   } else if (products.length) business.push(productList);
   const adminLinks = [companies, tenants, productList, status];
@@ -221,13 +228,11 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const basics = platform ? adminLinks : roleMode ? [] : director ? [organization, ...team.filter(item => item.id === "groups" || item.id === "users"), accessItem, grants] : owner ? [accessItem] : [grants, ...self, ...(manageAccount ? [accessItem] : [])];
   const actions = platform ? [...adminLinks] : owner ? [...team, ...(!team.length ? self : []), ...(!products.length ? [accessItem] : [])] : [...basics];
   if (auditHref) { basics.push(auditItem); actions.push(auditItem); }
-  if (director) userLinks.unshift(organization);
-  const iam = !platform && section === "access" && !roleMode && manageAccount;
   // The authorized product group precedes the personal links. Publish that
   // part of the menu as a unit so an unresolved group cannot displace already
   // clickable rows. The home link, banner and page do not wait for this read.
-  const preparingGroups = !platform && !iam && role.mode !== "BLOCKED" && !requestedService &&
-    (!inventory.state || definitions.initial);
+  const preparingGroups = !platform && role.mode !== "BLOCKED" && !requestedService &&
+    (!inventory.state || catalogVisit === "initial" && definitions.initial);
   const rail = platform ? basics.filter(item => item.id !== "status") : [...productNavigation, ...basics.filter(item => item.id !== "sessions")];
   // Group only authorized links. Empty sections never produce a label.
   const items: FrameLink[] = [start];
@@ -237,29 +242,28 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   if (platform) {
     group(t("enterprisesAndTenants"), [companies, tenants]);
     group(t("operations"), basics.filter(link => link !== companies && link !== tenants));
-  } else if (!iam) {
+  } else {
     group(t("products"), [...business, ...productNavigation]);
-    group(t(director ? "organizationAccess" : owner ? "identityAccess" : "self"), basics);
-  }
-  if (iam) {
-    const security = ["keys", "access-analysis", "security-reports"];
-    const personal = ["sessions", "settings", "role-access"];
-    group(t(director ? "organizationAccess" : "identityAccess"), [
-      { ...accessItem, label: t("accessHome"), selected: !view },
-      ...userLinks.filter(link => !security.includes(link.id) && !personal.includes(link.id))
-    ]);
-    group(t("accountSecurity"), userLinks.filter(link => security.includes(link.id)));
-    group(t("self"), [...basics.filter(link => link.id === "grants"), ...userLinks.filter(link => personal.includes(link.id))]);
-    // Keep the same authorized shortcuts when moving from the portal into IAM.
-    const shortcuts = rail.filter(link => !items.some(item => item.href === link.href));
-    group(t("shortcuts"), shortcuts);
+    if (!roleMode) {
+      if (!manageAccount) {
+        groups.personal = [...self];
+        groups.security = [];
+      }
+      if (!owner) groups.personal.unshift(grants);
+      if (manageAccount || director) groups.management.unshift(accessItem);
+      if (director) groups.management.unshift(organization);
+    }
+    if (auditHref) groups.security.push(auditItem);
+    const labels = { management: t(director ? "organizationAccess" : "identityAccess"), security: t("accountSecurity"), personal: t("self") };
+    const order: AccountMenuGroup[] = director || owner ? ["management", "security", "personal"] : ["personal", "management", "security"];
+    for (const key of order) group(labels[key], groups[key]);
   }
   const accountName = account?.displayName ?? tenant ?? "";
   const inbox: FrameLink = { id: "messages", label: messages.Notifications.title, icon: Mail, href: "/console/messages/" };
   const directoryLinks = roleMode ? basics : [...basics, inbox];
   const roleLabel = roleMode ? t("role") : t(platform ? "admin" : director ? "director" : owner ? "owner" : "member");
   const header: FrameHeader = (current, menu, toolsRef) => <ScopeHeader current={current} menu={menu} toolsRef={toolsRef} platform={platform}
-    onBrowse={(menu) => menu === "products" ? setBrowsed(true) : setAccountOpened(true)}
+    onBrowse={(menu) => menu === "products" ? setCatalogVisit(current => current === "idle" ? "opened" : current) : setAccountOpened(true)}
     home={home} manageAccount={manageAccount} auditHref={auditHref} links={directoryLinks} products={productNavigation} empty={inventoryMessage}
     identity={{ loginName: role.identity?.role.name ?? session.current?.loginName ?? "", accountType: roleLabel,
       federation: roleMode ? undefined : identity?.federation,
@@ -304,14 +308,16 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
     detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
     (inAudit ? auditItem.label : section === "access" ? accessItem.label : page === "products" ? productList.label : title);
   const retry = () => { inventory.reload(); if (combined && !platform) definitions.retry(); };
+  // A product takes the shared menu slot only after matching its registered
+  // workspace to the current identity's verified inventory or offering.
+  const productId = product ?? combined?.installedWorkspaces.find(entry => entry.sections.includes(section))?.installedId;
   const admitted = platform ? section === "regions" && Boolean(regions.value?.length)
-    : product ? productNavigation.some(item => item.id === product && item.offeringId)
-    : section === "applications" ? productNavigation.some(item => item.id === "application-paas")
-    : section === "devops" ? productNavigation.some(item => item.id === "devops")
-    : business.some((link) => link.id === section);
-  if (combined && productPage && admitted && role.mode !== "BLOCKED")
-    return combined.render(navigation.selection, { header, rail, home });
-  if (combined && productPage && loading && role.mode !== "BLOCKED")
+    : productId ? productNavigation.some(item => item.id === productId && (!product || item.offeringId))
+    : business.some(link => link.id === section);
+  if (combined && combinedPage && admitted && role.mode !== "BLOCKED")
+    return combined.render(navigation.selection, { header, rail, home, items, productId,
+      preparingMenu: productId === "devops" ? devOpsMenu(messages, view ?? "overview", false) : undefined });
+  if (combined && combinedPage && loading && role.mode !== "BLOCKED")
     return <PendingConsoleFrame header={header()} selection={navigation.selection} query={query} label={t("loading")} />;
 
   const blocked = <EmptyState title={t("restricted")} description={t("restrictedHint")} action={<Button asChild variant="secondary"><ConsoleLink href={home}>{t("back")}</ConsoleLink></Button>} />;
@@ -322,9 +328,10 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   // shortcut is absent. This must never add a link to the navigation.
   const routeModule = section === "messages" && !roleMode ? inbox
     : inAudit ? auditItem
+    : selected?.id === "access" ? { ...accessItem, label: pageTitle }
     : page === "products" && !requestedService && !detailId ? productList
     : section === "access" && !selected ? hasAccountCommandHeading(iamView) ? accessItem : { ...accessItem, label: pageTitle }
-    : productPage && !selected ? start
+    : combinedPage && !selected ? start
     : !platform && requestedService === "devops" && !currentProduct ? { id: "devops", icon: GitBranch, label: pageTitle, href: navigation.currentHref }
     : undefined;
   const refreshAction = section === "access" && !roleMode && !platform ? {
@@ -334,12 +341,12 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const frame = (content: ReactNode, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
     railOnly={railOnly} continuous={Boolean(railOnly || inAudit ||
       !requestedService && (platform && requested === "enterprises" || page === "status" || page === "products" && !detail || page === "grants"))}
-    productMenu={standaloneDevOps} items={standaloneDevOps ? [currentProduct] : items} preparingGroups={preparingGroups}
+    productId={standaloneDevOps ? currentProduct.id : undefined} items={standaloneDevOps ? [currentProduct] : items} preparingGroups={preparingGroups}
     preparingMenu={standaloneDevOps && currentProduct.status !== "CHANGING"
       ? devOpsMenu(messages, view ?? requested ?? "overview", true) : undefined}
     module={routeModule} pageTitle={pageTitle} rechecking={rechecking}
-    productName={standaloneDevOps ? currentProduct.label : t(platform ? "platform" : iam ? "access" : "console")}
-    productIcon={standaloneDevOps ? currentProduct.icon : iam ? ShieldCheck : LayoutDashboard}
+    productName={standaloneDevOps ? currentProduct.label : t(platform ? "platform" : "console")}
+    productIcon={standaloneDevOps ? currentProduct.icon : LayoutDashboard}
     transitionKey={navigation.currentHref}
     utility={refreshAction}>
     {session.error === "logoutUnavailable" && <Alert status="danger">{p("logoutFailed")}</Alert>}
@@ -351,7 +358,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
       views={access.views} onUnavailableChange={setOrganizationUnavailable} />, !organizationUnavailable);
   return frame(role.mode === "BLOCKED" ? <LiveRoleSelfService /> :
       section === "messages" ? roleMode ? blocked : <PersonalInbox subscriptions={query.get("tab") === "subscriptions"} /> :
-      productPage ? loading ? waiting : blocked :
+      combinedPage ? loading ? waiting : blocked :
       inAudit ? audit.loading || audit.value || audit.error === "unavailable" ?
         <AuditWorkspace visit={auditVisit} resuming={audit.initial} onDenied={audit.deny} waitingForPage={audit.loading} platform={platform} tenantId={tenant} initialPage={audit.value}
           retryInitial={audit.error === "unavailable" ? audit.retry : undefined} /> : blocked :

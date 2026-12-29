@@ -1,17 +1,23 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useContext, useEffect, useLayoutEffect, useState } from "react";
+import { Boxes } from "lucide-react";
+import { Sider, type SiderMenu } from "@ui/xiak";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import type { NotificationSubscription, SubscriptionCenter } from "@/features/auth/domain/notifications";
 import type { AccountIdentity, ActionCapability, IamAction } from "@/features/auth/domain/accounts";
-import { httpAccountRepository, httpFederationRepository, personalNotifications } from "@/features/auth/repositories/httpIamRepository";
+import { OwnSessionsProvider } from "@/features/auth/application/OwnSessionsProvider";
+import { httpAccountRepository, httpFederationRepository, httpIamRepository, personalNotifications } from "@/features/auth/repositories/httpIamRepository";
 import * as enterprises from "@/features/enterprise/repositories/httpEnterprise";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { httpAuditRepository, queryPlatformAudit } from "@/features/audit/repositories/httpAuditRepository";
 import { AUDIT_API_VERSION } from "@/features/audit/domain/audit";
 import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepository";
 import { controlPlaneInventory } from "../repositories/installedProducts";
-import ControlPlaneLayout from "./ControlPlaneLayout";
+import { ConsoleFrame } from "../renderers/ConsoleFrame";
+import { consoleRouteHref } from "../domain/selection";
+import { installedWorkspaces } from "../scenes/serviceDirectory";
+import ControlPlaneLayout, { type CombinedProducts } from "./ControlPlaneLayout";
 
 const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn(), take: vi.fn(), push: vi.fn() }));
 vi.mock("next/navigation", () => ({
@@ -35,6 +41,7 @@ vi.mock("@/features/auth/application/SessionProvider", () => ({
   useSession: () => ({
     current: { session: { id: route.id, organizationId: "company", principalId: route.user }, loginName: route.user },
     phase: "authenticated", sessionRevision: route.id, logout: route.exit, takeRestoredIdentity: route.take,
+    passwordChange: { identity: route.id, state: "idle" },
     expire: route.expire, isCurrentSession: (id: string, revision: string) => route.id === id && route.id === revision
   })
 }));
@@ -897,7 +904,7 @@ describe("live console authority and navigation", () => {
       identity("ROOT_IDENTITY", [ability("iam.user.list")]));
     const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions")
       .mockRejectedValue(new HttpProblem(403, "denied"));
-    const combined = { repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
+    const combined = { installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
     const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
     window.history.replaceState(null, "", "/console/access/users/");
     const page = render(shell());
@@ -913,6 +920,39 @@ describe("live console authority and navigation", () => {
     window.history.replaceState(null, "", "/console/access/users/");
     page.rerender(shell());
     await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
+  });
+
+  it("requests only the live product inventory when React replays a portal mount", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    render(app(), { reactStrictMode: true });
+    await waitFor(() => expect(menu().getByRole("link", { name: "DevOps" })).toBeTruthy());
+    expect(controlPlaneInventory).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(controlPlaneInventory).mock.calls[0]![1].aborted).toBe(false);
+  });
+
+  it("keeps a direct account entry interactive through first catalog discovery and subsequent visits", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", [ability("iam.user.list")]));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    let deny!: () => void;
+    const read = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions")
+      .mockImplementation(() => new Promise((_, reject) => { deny = () => reject(new HttpProblem(403, "denied")); }));
+    const combined = { installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
+    const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
+    window.history.replaceState(null, "", "/console/access/users/");
+    const page = render(shell());
+    const product = await waitFor(() => menu().getByRole("link", { name: "DevOps" }));
+    const personal = menu().getByRole("link", { name: "我的会话" });
+    expect(read).not.toHaveBeenCalled();
+    for (const href of ["/console/", "/console/access/users/", "/console/?view=products"]) {
+      window.history.replaceState(null, "", href);
+      await act(async () => { page.rerender(shell()); });
+      expect(menu().getByRole("link", { name: "DevOps" })).toBe(product);
+      expect(menu().getByRole("link", { name: "我的会话" })).toBe(personal);
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { deny(); });
+    expect(menu().getByRole("link", { name: "我的会话" })).toBe(personal);
   });
 
   it("uses the initial identity once, then rechecks after a new session and rejects a different principal", async () => {
@@ -967,11 +1007,68 @@ describe("live console authority and navigation", () => {
     expect(screen.queryByText(/产品切换中/)).toBeNull();
   });
 
+  it("shares a single navigation slot and rejects late contributions after product and identity changes", async () => {
+    const who = vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const hosting = { id: "application-paas", version: "v1.0.0", salesClosed: false };
+    vi.mocked(controlPlaneInventory).mockResolvedValueOnce([hosting, { ...hosting, id: "devops" }])
+      .mockResolvedValue([hosting]);
+    const publishers: ((menu: SiderMenu | null) => void)[] = [];
+    const contribution = (label: string): SiderMenu => ({ label, items: [
+      { id: "work", label, icon: Boxes, selected: true, onSelect: vi.fn() }
+    ] });
+    function Product({ id }: { id: string }) {
+      const publish = useContext(Sider.MenuContext);
+      useLayoutEffect(() => {
+        if (!publish) return;
+        publishers.push(publish);
+        publish(contribution(id));
+        return () => publish(null);
+      }, [id, publish]);
+      return <p>{id}</p>;
+    }
+    const combined: CombinedProducts = {
+      installedWorkspaces, repository: httpControlPlaneRepository, href: consoleRouteHref,
+      render: (_, frame) => <ConsoleFrame {...frame} productIcon={Boxes} productName="Product" items={[]}
+        atHome={false} pageTitle="Product" transitionKey={frame.productId!}>
+        <Product id={frame.productId!} />
+      </ConsoleFrame>
+    };
+    const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
+    window.history.replaceState(null, "", "/console/devops/");
+    const page = render(shell());
+    const first = await screen.findByRole("navigation", { name: "devops" });
+    const firstPublisher = publishers[0]!;
+    const visit = async (href: string, name: string) => {
+      window.history.replaceState(null, "", href);
+      await act(async () => { page.rerender(shell()); });
+      expect(menu().getByRole("navigation", { name })).toBe(first);
+      expect(menu().getByRole("link", { name: "返回控制台" })).toBeTruthy();
+      expect(menu().getByRole("button", { name }).getAttribute("aria-current")).toBe("page");
+    };
+    await visit("/console/devops/pipelines/", "devops");
+    expect(publishers).toHaveLength(1);
+    await visit("/console/applications/", "application-paas");
+    act(() => firstPublisher(null));
+    expect(menu().getByRole("button", { name: "application-paas" })).toBeTruthy();
+    await visit("/console/devops/", "devops");
+    act(() => firstPublisher(contribution("stale")));
+    expect(menu().queryByText("stale")).toBeNull();
+    expect(menu().getByRole("button", { name: "devops" })).toBeTruthy();
+    expect(who).toHaveBeenCalledTimes(1);
+    expect(controlPlaneInventory).toHaveBeenCalledTimes(1);
+    route.id = "two";
+    page.rerender(shell());
+    await screen.findByText("当前身份无法访问此页面");
+    act(() => publishers.at(-1)!(contribution("stale")));
+    expect(menu().queryByText("stale")).toBeNull();
+    expect(menu().queryByRole("button", { name: "devops" })).toBeNull();
+  });
+
   it("checks PaaS installation on direct entry without probing audit or managed services", async () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
     const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions");
     const enter = vi.fn(() => <p>Application list</p>);
-    const combined = { repository: httpControlPlaneRepository, href: () => "/console/applications/", render: enter };
+    const combined = { installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/applications/", render: enter };
     const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
     const app = { id: "application-paas", version: "v0.1.0", salesClosed: false };
     vi.mocked(controlPlaneInventory).mockResolvedValueOnce([{ ...app, health: "UNAVAILABLE" }])
@@ -1244,12 +1341,21 @@ describe("live console authority and navigation", () => {
     const view = render(app());
     const banner = screen.getByLabelText("全局导航");
     await within(banner).findByText("登录与账号");
-    expect(menu().getByRole("link", { name: "登录与账号" }).getAttribute("aria-current")).toBe("page");
+    expect((await menu().findByRole("link", { name: "登录与账号" })).getAttribute("aria-current")).toBe("page");
     window.history.replaceState(null, "", "/console/access/settings/?section=personal-security");
     view.rerender(app());
     expect(within(banner).getByText("本人安全")).toBeTruthy();
     expect(within(banner).queryByText("登录与账号")).toBeNull();
     expect(menu().getByRole("link", { name: "本人安全" }).getAttribute("aria-current")).toBe("page");
+    const child = menu().getByRole("link", { name: "本人安全" });
+    const branch = menu().getByRole("button", { name: "用户设置", expanded: true });
+    window.history.replaceState(null, "", "/console/");
+    await act(async () => { view.rerender(app()); });
+    expect(menu().getByRole("button", { name: "用户设置", expanded: true })).toBe(branch);
+    expect(menu().getByRole("link", { name: "本人安全" })).toBe(child);
+    expect(child.hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(branch);
+    expect(menu().queryByRole("link", { name: "本人安全" })).toBeNull();
   });
 
   it("keeps the verified audit menu link across list windows and drops it on denial", async () => {
@@ -1471,6 +1577,70 @@ describe("live console authority and navigation", () => {
     finish();
     expect((await screen.findByText("v2.0.0")).closest("tr")).toBe(row);
     expect(inventory).toHaveBeenCalledTimes(2);
+  });
+
+  it("highlights one accepted row immediately while the committed page retains aria-current", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", [ability("iam.user.list")]));
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    function Router() {
+      const [next, setNext] = useState<string>();
+      useEffect(() => { route.push.mockImplementationOnce((url: string) => setNext(url)); }, []);
+      if (next && window.location.pathname !== next) throw waiting;
+      return <ControlPlaneLayout>{null}</ControlPlaneLayout>;
+    }
+    render(<LocaleProvider><Suspense><Router /></Suspense></LocaleProvider>);
+    const users = await screen.findByRole("link", { name: "用户" });
+    const home = menu().getByRole("link", { name: "我的工作台" });
+    fireEvent.click(users);
+    await waitFor(() => expect(users.getAttribute("aria-busy")).toBe("true"));
+    expect(menu().getByRole("link", { current: "page" })).toBe(home);
+    const highlights = () => Array.from(menu().getByRole("navigation").querySelectorAll('[data-selected="true"]'));
+    expect(highlights()).toEqual([users]);
+    await act(async () => { window.history.replaceState(null, "", "/console/access/users/"); release(); });
+    expect(menu().getByRole("link", { current: "page" })).toBe(users);
+    expect(highlights()).toEqual([users]);
+    expect(users.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("keeps every authorized portal row mounted when visiting its target, a nested page and home", async () => {
+    const member = identity("USER", [ability("iam.user.list"), ability("iam.user.create")]);
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(member);
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    const current = { loginName: route.user, session: { id: route.id, principalId: route.user, organizationId: "company",
+      status: "ACTIVE" as const, issuedAt: "2026-01-01T00:01:00Z", expiresAt: "2099-01-01T00:01:00Z" } };
+    const portal = () => <OwnSessionsProvider repository={httpIamRepository} restoring={false} credential={route.id}
+      current={current} expire={route.expire}>{app()}</OwnSessionsProvider>;
+    const view = render(portal());
+    const home = await waitFor(() => menu().getByRole("link", { name: "我的工作台" }));
+    const product = await menu().findByRole("link", { name: "DevOps" });
+    const navigation = menu().getByRole("navigation");
+    const nodes = () => Array.from(navigation.querySelectorAll("p,a,button,svg"));
+    const original = nodes();
+    const content = original.map(node => [node.textContent, node.getAttribute("href")]);
+    const links = Array.from(navigation.querySelectorAll("a"));
+    const account = links.filter(link => link !== home && link !== product);
+    expect(account.map(link => link.pathname + link.search)).toEqual(expect.arrayContaining([
+      "/console/?view=grants", "/console/access/settings/", "/console/access/sessions/", "/console/access/", "/console/access/users/"
+    ]));
+    const visit = async (href: string, selected: Element) => {
+      window.history.replaceState(null, "", href);
+      await act(async () => { view.rerender(portal()); });
+      expect(menu().getByRole("navigation")).toBe(navigation);
+      const current = nodes();
+      expect(current.map(node => [node.textContent, node.getAttribute("href")])).toEqual(content);
+      expect(current.every((node, index) => node === original[index])).toBe(true);
+      const active = navigation.querySelectorAll('[aria-current="page"]');
+      expect(active).toHaveLength(1);
+      expect(active[0]).toBe(selected);
+    };
+    for (const link of account) {
+      await visit(link.pathname + link.search, link);
+      await visit("/console/", home);
+    }
+    const users = navigation.querySelector('a[href="/console/access/users/"]')!;
+    await visit("/console/access/create-user/", users);
+    await visit("/console/", home);
   });
 
   it("keeps the same sidebar rows while revisiting products and removes shortcuts on a denied read", async () => {
@@ -1935,7 +2105,7 @@ describe("live console authority and navigation", () => {
     const enter = vi.fn(() => null);
     window.history.replaceState(null, "", "/console/devops/");
     render(<LocaleProvider><ControlPlaneLayout combined={{
-      repository: httpControlPlaneRepository, href: () => "/console/devops/", render: enter
+      installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/devops/", render: enter
     }}>{null}</ControlPlaneLayout></LocaleProvider>);
     await screen.findByText("当前身份无法访问此页面");
     expect(enter).not.toHaveBeenCalled();
@@ -2319,8 +2489,8 @@ describe("live console authority and navigation", () => {
     vi.mocked(controlPlaneInventory).mockResolvedValueOnce([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const page = render(app());
     await screen.findByRole("heading", { name: "我的账号", level: 2 });
-    expect(menu().getByText("我的账号")).toBeTruthy();
     expect(await menu().findByText("DevOps")).toBeTruthy();
+    expect(menu().getByText("我的账号")).toBeTruthy();
     expect(menu().getByText("产品与服务")).toBeTruthy();
     expect(menu().getByText("我的权限")).toBeTruthy();
     expect(menu().getByText("个人安全")).toBeTruthy();
