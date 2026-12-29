@@ -215,6 +215,10 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 [安装与独立验证](../../../app/service/iam/internal/data/postgres/migrations/source.go)对内置授权声明中重复的原文片段只传入一份，按各版本的原始顺序还原。当前版本仍由发行清单指定。内置注册数据保持 1 MiB 上限。[PostgreSQL 验收](../../../app/service/iam/internal/integration/http_postgres_test.go)逐版比对当前与历史声明的规范文本和摘要，并覆盖仅有目录权限时对单项操作的拒绝。
 
+### DevOps 版本集成值守
+
+[第 15 版授权声明](../../../api/iam/v1/enums.go)把 `devops.integration.duty` 和 `devops.integration.assign` 限定在租户内的具体 `DEVOPS_PROJECT`，仅接受用户主体。前者用于本人申请、接手和撤回，后者用于分派、取消或结束值守。二者不互授，也不包含需求审批、发布或代码仓库权限。全部读取与决定还要求当前项目、需求读权。原服务角色同意只对原模板和安装有效。业务分工与证据由[版本集成值守](../devops/FEAT-015-design.md#版本集成负责人和可复现的基线)定义。
+
 ### DevOps 执行器池的服务角色
 
 [授权声明](../../../api/iam/v1/enums.go)为托管发布和回滚分别设置独立的用户授权动作和后台执行动作。每个交付路径角色只能访问对应租户的单个 `DEVOPS_DELIVERY_ROUTE`。四种执行器池委托各限本账号单个 `DEVOPS_EXECUTOR_POOL`。九种交付路径委托各限本账号单个 `DEVOPS_DELIVERY_ROUTE`。所有者按工作负载实例授权，服务主体固定为本安装的 DevOps 服务，角色会话有效期 60 秒。人员不能直接执行角色动作。每个角色只具备表中一项动作，均不能重新绑定、启用流水线或操作应用托管。

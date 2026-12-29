@@ -1259,6 +1259,43 @@
         ],
         "type": "object"
       },
+      "CloseDuty": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "WITHDRAW",
+              "CANCEL",
+              "END"
+            ],
+            "type": "string"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "expectedVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "channel",
+          "expectedVersion",
+          "reason",
+          "release"
+        ],
+        "type": "object"
+      },
       "CompetingChanges": {
         "additionalProperties": false,
         "properties": {
@@ -1274,6 +1311,47 @@
         "required": [
           "firstRunId",
           "secondRunId"
+        ],
+        "type": "object"
+      },
+      "ConfirmDuty": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ASSIGN",
+              "ACCEPT"
+            ],
+            "type": "string"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "expectedVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "basisDigest",
+          "channel",
+          "expectedVersion",
+          "reason",
+          "release"
         ],
         "type": "object"
       },
@@ -2063,6 +2141,242 @@
           "apiVersion",
           "kind",
           "metadata"
+        ],
+        "type": "object"
+      },
+      "DutyChannel": {
+        "enum": [
+          "NORMAL",
+          "HOTFIX"
+        ],
+        "type": "string"
+      },
+      "DutyCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RequestDuty"
+          },
+          {
+            "$ref": "#/components/schemas/ConfirmDuty"
+          },
+          {
+            "$ref": "#/components/schemas/CloseDuty"
+          }
+        ]
+      },
+      "DutyDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "REQUEST",
+              "ASSIGN",
+              "ACCEPT",
+              "WITHDRAW",
+              "CANCEL",
+              "END"
+            ],
+            "type": "string"
+          },
+          "active": {
+            "$ref": "#/components/schemas/DutyTerm"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "pending": {
+            "$ref": "#/components/schemas/DutyTerm"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "action",
+          "actor",
+          "channel",
+          "projectId",
+          "reason",
+          "recordedAt",
+          "release",
+          "scope",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DutyMember": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "REVIEWED",
+              "RETURNED",
+              "DEFERRED",
+              "ACCEPTED",
+              "DEFECT"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "title",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DutyTerm": {
+        "additionalProperties": false,
+        "properties": {
+          "assignedBy": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "requestVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "user": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "basisDigest",
+          "expiresAt",
+          "requestVersion",
+          "user"
+        ],
+        "type": "object"
+      },
+      "DutyView": {
+        "additionalProperties": false,
+        "properties": {
+          "activeStatus": {
+            "enum": [
+              "VACANT",
+              "ACTIVE",
+              "CHANGED",
+              "EXPIRED"
+            ],
+            "type": "string"
+          },
+          "actors": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseActor"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "coverage": {
+            "enum": [
+              "CURRENT",
+              "EMPTY",
+              "LIMIT"
+            ],
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DutyDecision"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/DutyMember"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "pendingStatus": {
+            "enum": [
+              "NONE",
+              "REQUESTED",
+              "ASSIGNED",
+              "CHANGED",
+              "EXPIRED"
+            ],
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activeStatus",
+          "channel",
+          "coverage",
+          "members",
+          "observedAt",
+          "pendingStatus",
+          "projectId",
+          "release",
+          "scope",
+          "version"
         ],
         "type": "object"
       },
@@ -6456,6 +6770,54 @@
           "health",
           "observedAt",
           "reason"
+        ],
+        "type": "object"
+      },
+      "RequestDuty": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "REQUEST"
+            ],
+            "type": "string"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/DutyChannel"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "basisDigest",
+          "channel",
+          "expectedVersion",
+          "expiresAt",
+          "reason",
+          "release"
         ],
         "type": "object"
       },
@@ -12937,6 +13299,163 @@
           }
         },
         "summary": "Activate or restore the project's release plan limits"
+      }
+    },
+    "/v1/projects/{projectId}/release-duty": {
+      "get": {
+        "operationId": "getReleaseDuty",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DutyChannel"
+            }
+          },
+          {
+            "description": "Omit for current membership and time. A positive revision returns the snapshot at the decision.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "$ref": "#/components/schemas/RequirementVersion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyView"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect integration duty for an exact release and channel, optionally at a past revision"
+      },
+      "post": {
+        "description": "Requires project and requirement read plus integration duty for REQUEST, ACCEPT or WITHDRAW, or integration assign for ASSIGN, CANCEL or END. Separate the candidate from the dispatcher. One Idempotency-Key per intent. No repository, review or release rights are conferred.",
+        "operationId": "decideReleaseDuty",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DutyCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyDecision"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Request, assign, accept or close integration duty"
       }
     },
     "/v1/projects/{projectId}/release-flow": {

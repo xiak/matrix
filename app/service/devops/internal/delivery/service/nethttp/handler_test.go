@@ -2359,3 +2359,120 @@ func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	}
 
 }
+
+type dutyStore struct {
+	planPolicies
+	entry mainline.DutyRecord
+}
+
+func (s *dutyStore) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(s, time.Date(2027, 1, 10, 1, 0, 0, 0, time.UTC))
+}
+func (s *dutyStore) DutyRecord(_ context.Context, k domain.DutyKey, v uint64, hash string) (mainline.DutyRecord, error) {
+	entry := s.entry
+	if entry.Decision.DutyKey != k || v != 0 && entry.Decision.Version != v {
+		return mainline.DutyRecord{Decision: domain.DutyDecision{DutyKey: k}}, nil
+	}
+	if entry.KeyDigest != hash {
+		entry.KeyDigest = ""
+	}
+	return entry, nil
+}
+func (s *dutyStore) SaveDutyRecord(_ context.Context, r mainline.DutyRecord) error {
+	s.entry = r
+	return nil
+}
+func (s *dutyStore) Requirements(_ context.Context, _ string, q mainline.RequirementFilter, _ int) ([]domain.RequirementSummary, error) {
+	return []domain.RequirementSummary{{ID: "r1", Title: "freight", Release: q.Release, Version: 1, State: "DRAFT"}}, nil
+}
+func TestDutyChecksEachGrantAndNeverAcceptsAnActorFromHTTP(t *testing.T) {
+	viewer := &permissionViewer{}
+	store := &dutyStore{}
+	ledger := &mainline.Ledger{Store: store}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := "first"
+	var deny iamv1.Action
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "duty-" + strconv.Itoa(viewer.calls)
+		d.Subject.ID = user
+		if q.Action == deny {
+			return port.ErrActionDenied
+		}
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsIntegrationDuty, iamv1.ActionDevOpsIntegrationAssign:
+		default:
+			t.Fatalf("unexpected grant %s", q.Action)
+		}
+		return nil
+	}
+	request := func(query, body, key string, want int) string {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, "/v1/projects/shop/release-duty"+query, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		data := w.Body.String()
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || want != 200 && (strings.Contains(data, "freight") || strings.Contains(data, "rotation")) || strings.Contains(data, "decisionIds") {
+			t.Fatalf("%s wanted %d got %d %s", query, want, w.Code, data)
+		}
+		return data
+	}
+	const q = "?release=spring&channel=NORMAL"
+	for _, bad := range []string{"", "?release=spring", "?channel=HOTFIX", "?channel=other&release=spring", q + "&tenantId=x", q + "&release=spring", q + "&version=0", q + "&version=03", q + "&version=1&version=1"} {
+		request(bad, "", "", 400)
+	}
+	request(q, "", "duty-test", 400)
+	if viewer.calls != 0 {
+		t.Fatal("invalid scope reached IAM")
+	}
+	deny = iamv1.ActionDevOpsRequirementRead
+	request(q, "", "", 403)
+	deny = ""
+	var v mainline.DutyView
+	if json.Unmarshal([]byte(request(q, "", "", 200)), &v) != nil || v.Version != 0 || v.ActiveStatus != "VACANT" || v.Digest == "" {
+		t.Fatal(v)
+	}
+	request(q+"&version=1", "", "", 404)
+	cmd := `{"release":"spring","channel":"NORMAL","reason":"rotation","action":"REQUEST","expectedVersion":0,"basisDigest":"` + v.Digest + `","expiresAt":"2027-01-11T00:00:00Z"}`
+	for _, invalid := range []string{strings.Replace(cmd, "Z", " +00:00", 1), strings.Replace(cmd, "00Z", "00.000Z", 1), cmd[:len(cmd)-1] + `,"user":"foreign"}`, cmd[:len(cmd)-1] + `,"expectedVersion":1}`, strings.Replace(cmd, `"expectedVersion":0`, `"expectedVersion":null`, 1)} {
+		request("", invalid, "duty-test", 400)
+	}
+	request(q, cmd, "duty-test", 400)
+	deny = iamv1.ActionDevOpsIntegrationDuty
+	request("", cmd, "duty-test", 403)
+	deny = ""
+	saved := request("", cmd, "duty-test", 200)
+	if d := store.entry; d.Decision.Actor != user || !strings.Contains(saved, `"user":"first"`) || len(d.Decisions) != 3 {
+		t.Fatal("incomplete duty evidence")
+	}
+	deny = iamv1.ActionDevOpsIntegrationDuty
+	request("", cmd, "duty-test", 403)
+	deny = ""
+	if request("", cmd, "duty-test", 200) != saved {
+		t.Fatal("lost duty receipt")
+	}
+	request("", cmd, "duty-next", 409)
+	assign := `{"release":"spring","channel":"NORMAL","reason":"rotation","action":"ASSIGN","expectedVersion":1,"basisDigest":"` + v.Digest + `"}`
+	request("", assign, "duty-assignment", 403)
+	user = "other"
+	deny = iamv1.ActionDevOpsIntegrationAssign
+	request("", assign, "duty-assignment", 403)
+	deny = ""
+	request("", assign, "duty-assignment", 200)
+	if got := request(q, "", "", 200); !strings.Contains(got, `"pendingStatus":"ASSIGNED"`) || !strings.Contains(got, `"assignedBy":"other"`) {
+		t.Fatal(got)
+	}
+}

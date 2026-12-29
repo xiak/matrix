@@ -187,7 +187,7 @@
 .integrationTools button { min-height: 2.25rem; flex: none; }
 @container (max-width: 20rem) {
   .integrationTools .refreshLabel { display: none; }
-  .integrationTools :is([data-action=refresh-integration], [data-action=refresh-release-integration]) { padding-inline: 0; width: 2.25rem; }
+  .integrationTools :is([data-action=refresh-integration], [data-action=refresh-release-integration], [data-action=refresh-duty]) { padding-inline: 0; width: 2.25rem; }
 }
 .summary { min-height: var(--xiak-badge-height); }
 .admission {

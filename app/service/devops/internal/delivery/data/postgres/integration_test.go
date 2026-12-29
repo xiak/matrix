@@ -2993,6 +2993,62 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}); e != nil {
 				t.Fatal(e)
 			}
+			lane := domain.DutyKey{Scope: approved.Scope, Project: projectID, Release: draft.Release, Channel: "NORMAL"}
+			view, e := initial.ReleaseDuty(ctx, "", lane, editor, 0, fresh(editor))
+			if e != nil || view.Coverage != "CURRENT" || view.Version != 0 || len(view.Members) != 1 {
+				t.Fatal("initial duty", view, e)
+			}
+			req := domain.DutyCommand{Release: lane.Release, Channel: lane.Channel, Action: "REQUEST", Reason: "morning", Expected: new(uint64), Digest: view.Digest, ExpiresAt: view.ObservedAt.Add(time.Hour).Truncate(time.Second)}
+			request, e := initial.DecideDuty(ctx, projectID, editor, req, "morning", fresh(editor))
+			if e != nil || request.Version != 1 || request.Pending.User != editor.Subject.ID {
+				t.Fatal("requested", request, e)
+			}
+			assign := domain.DutyCommand{Release: lane.Release, Channel: lane.Channel, Action: "ASSIGN", Reason: "handover", Expected: &request.Version, Digest: view.Digest}
+			if _, e := restored.DecideDuty(ctx, projectID, editor, assign, "self", fresh(editor)); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("self assignment", e)
+			}
+			assigned, e := restored.DecideDuty(ctx, projectID, reviewer, assign, "handover", fresh(reviewer))
+			if e != nil || assigned.Version != 2 || assigned.Pending.AssignedBy != reviewer.Subject.ID {
+				t.Fatal("assigned", assigned, e)
+			}
+			accept := assign
+			accept.Action, accept.Expected = "ACCEPT", &assigned.Version
+			if _, e := restored.DecideDuty(ctx, projectID, editor, accept, "morning", fresh(editor)); !errors.Is(e, domain.ErrRequirementConflict) {
+				t.Fatal("reused key", e)
+			}
+			accepted, e := restored.DecideDuty(ctx, projectID, editor, accept, "accept", fresh(editor))
+			if e != nil || accepted.Version != 3 || accepted.Active.User != editor.Subject.ID || accepted.Pending != nil {
+				t.Fatal("accepted", accepted, e)
+			}
+			replay, e := restored.DecideDuty(ctx, projectID, editor, req, "morning", fresh(editor))
+			if e != nil || replay.Version != 1 || replay.Pending.AssignedBy != "" {
+				t.Fatal("lost receipt", replay, e)
+			}
+			hotfix := lane
+			hotfix.Channel = "HOTFIX"
+			alternate, e := restored.ReleaseDuty(ctx, "", hotfix, reviewer, 0, fresh(reviewer))
+			if e != nil || alternate.Version != 0 || alternate.Digest == view.Digest {
+				t.Fatal("crossed lanes", e)
+			}
+			otherLane := lane
+			otherLane.Scope.TenantID = foreign.TenantID
+			if e := reopened.WithinMainline(ctx, foreign, func(tx mainline.Transaction, _ time.Time) error {
+				hidden, err := tx.DutyRecord(ctx, otherLane, 0, "")
+				if hidden.Decision.Version != 0 || len(hidden.Evidence) != 0 {
+					return errors.New("foreign duty")
+				}
+				return err
+			}); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := restored.ReleaseDuty(ctx, "", lane, foreign, 0, fresh(foreign)); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("wrong tenant", e)
+			}
+			req.Expected = &accepted.Version
+			pendingDuty, e := restored.DecideDuty(ctx, projectID, reviewer, req, "next", fresh(reviewer))
+			if e != nil || pendingDuty.Active.User != editor.Subject.ID || pendingDuty.Pending.User != reviewer.Subject.ID {
+				t.Fatal("lost duty", e)
+			}
 			moved := save(approved.Version)
 			moved.Release = "next-window"
 			moved.Changes = draft.Changes
@@ -3008,7 +3064,42 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				currentPlan.Members[0].Admission != "" || currentPlan.Members[0].DecisionVersion != 0 || currentPlan.Digest == report.Digest {
 				t.Fatal("new release inherited an old approval", currentPlan, e)
 			}
-			for _, stmt := range []string{`DELETE FROM delivery.integration_decisions`, `UPDATE delivery.integration_decisions SET actor_id='nobody'`} {
+			live, e := restored.ReleaseDuty(ctx, "", lane, editor, 0, fresh(editor))
+			if e != nil || live.Coverage != "EMPTY" || live.ActiveStatus != "CHANGED" || live.PendingStatus != "CHANGED" || live.Version != 4 {
+				t.Fatal("stale coverage", live, e)
+			}
+			old, e := restored.ReleaseDuty(ctx, "", lane, editor, 2, fresh(editor))
+			if e != nil || old.Digest != view.Digest || old.PendingStatus != "ASSIGNED" || old.ActiveStatus != "VACANT" || old.Members[0].Version != approved.Version {
+				t.Fatal("history rewritten", old, e)
+			}
+			assign.Expected = &pendingDuty.Version
+			if _, e := restored.DecideDuty(ctx, projectID, editor, assign, "stale", fresh(editor)); !errors.Is(e, domain.ErrRequirementConflict) {
+				t.Fatal("stale assignment", e)
+			}
+			restricted := restored
+			restricted.SalesClosed = true
+			if _, e := restricted.DecideDuty(ctx, projectID, editor, assign, "stale", fresh(editor)); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("new assignment while closed", e)
+			}
+			cleanup := func(who port.Authorization, action string) error {
+				c := domain.DutyCommand{Release: lane.Release, Channel: lane.Channel, Action: action, Reason: "moved work", Expected: &pendingDuty.Version}
+				_, e := restricted.DecideDuty(ctx, projectID, who, c, action, fresh(who))
+				return e
+			}
+			go func() { results <- cleanup(editor, "CANCEL") }()
+			go func() { results <- cleanup(reviewer, "WITHDRAW") }()
+			one, two := <-results, <-results
+			if one == nil {
+				one, two = two, one
+			}
+			if two != nil || !errors.Is(one, mainline.ErrStale) && !errors.Is(one, domain.ErrRequirementConflict) {
+				t.Fatalf("duty conflict %v / %v", one, two)
+			}
+			stop := domain.DutyCommand{Release: lane.Release, Channel: lane.Channel, Action: "END", Reason: "closed", Expected: new(uint64(5))}
+			if ended, e := restricted.DecideDuty(ctx, projectID, reviewer, stop, "finish", fresh(reviewer)); e != nil || ended.Version != 6 || ended.Active != nil || ended.Pending != nil {
+				t.Fatal("cleanup", ended, e)
+			}
+			for _, stmt := range []string{`DELETE FROM delivery.release_duty_decisions`, `UPDATE delivery.release_duty_decisions SET actor_id='nobody'`, `DELETE FROM delivery.integration_decisions`, `UPDATE delivery.integration_decisions SET actor_id='nobody'`} {
 				assertDenied(t, func() error { _, e := pool.Exec(ctx, stmt); return e })
 			}
 		})

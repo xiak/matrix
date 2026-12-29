@@ -789,3 +789,115 @@ it("validates UTC, Unicode, IDs, unique pipelines, evidence scope and response s
   await expect(client.list(undefined, undefined, signal)).rejects.toThrow();
   expect(f).toHaveBeenCalledTimes(bad.length + 2);
 });
+
+const dutyLane = { ...base, channel: "NORMAL", release: row.release };
+const dutyTerm = { user: "reviewer", requestVersion: 1, basisDigest: change.inputDigest, expiresAt: "2027-01-04T08:00:00Z" };
+const dutyDecision = { ...dutyLane, version: 1, actor: "reviewer", action: "REQUEST", reason: "Coordination",
+  recordedAt: row.updatedAt, pending: dutyTerm };
+const noDuty = { ...dutyLane, version: 0, coverage: "CURRENT", basisDigest: change.inputDigest, observedAt: row.updatedAt,
+  members: [row], activeStatus: "VACANT", pendingStatus: "NONE" };
+const requestedDuty = { ...noDuty, version: 1, decision: dutyDecision, pendingStatus: "REQUESTED" };
+const dispatched = { ...dutyTerm, assignedBy: "owner" };
+const assignment = { ...dutyDecision, version: 2, action: "ASSIGN", actor: "owner", pending: dispatched };
+const assignedDuty = { ...requestedDuty, version: 2, pendingStatus: "ASSIGNED", decision: assignment };
+const taken = { ...dutyDecision, version: 3, action: "ACCEPT", active: dispatched, pending: undefined };
+const liveDuty = { ...noDuty, version: 3, activeStatus: "ACTIVE", decision: taken,
+  actors: [{ id: "owner", username: "dispatcher" }, { id: "reviewer", username: "candidate" }] };
+const dutyShown = (v: number) => waitFor(() => expect(document.querySelector(`[data-duty-version="${v}"]`)).toBeTruthy());
+const dutyAction = (a: string) => document.querySelector<HTMLButtonElement>(`button[data-duty-action=${a}]`);
+const dutyConfirm = (a: string) => document.querySelector<HTMLButtonElement>(`button[data-duty-confirm=${a}]`)!;
+it("requests duty only for the exact applied release, with a UTC deadline, no actor field and a verified read-back", async () => {
+  const f = service(list, list, noDuty, dutyDecision, requestedDuty, { ...noDuty, channel: "HOTFIX", coverage: "EMPTY",
+    basisDigest: undefined, members: [] });
+  await selectVersion();
+  fill("requirement-release", "different");
+  expect(btn("release-duty")).toBeNull();
+  fill("requirement-release", row.release);
+  expect(f).toHaveBeenCalledTimes(2);
+  click("release-duty");
+  await dutyShown(0);
+  expect(f.mock.calls[2]?.[0]).toBe(installedRoutes.devops + "projects/sales/release-duty?release=2027.2&channel=NORMAL");
+  fireEvent.click(dutyAction("REQUEST")!);
+  fill("duty-reason", dutyDecision.reason);
+  fill("duty-until", "2026-01-01T00:00");
+  expect(dutyConfirm("REQUEST").disabled).toBe(true);
+  fill("duty-until", "2027-01-04T08:00");
+  fireEvent.click(dutyConfirm("REQUEST"));
+  await dutyShown(1);
+  expect(dutyAction("ASSIGN")).toBeNull();
+  expect(dutyAction("WITHDRAW")).toBeTruthy();
+  const post = f.mock.calls[3]![1];
+  expect(post.method).toBe("POST");
+  expect(JSON.parse(post.body)).toEqual({ action: "REQUEST", expectedVersion: 0, release: row.release,
+    channel: "NORMAL", reason: dutyDecision.reason, expiresAt: dutyTerm.expiresAt, basisDigest: dutyTerm.basisDigest });
+  expect(f.mock.calls[4]?.[0]).toBe(f.mock.calls[2]?.[0]);
+  fireEvent.click(document.querySelector("[data-duty-channel-action=HOTFIX]")!);
+  await waitFor(() => expect(document.querySelector("[data-release-duty=EMPTY]")).toBeTruthy());
+  expect(dutyAction("REQUEST")).toBeNull();
+  expect(f.mock.calls[5]?.[0]).toContain("channel=HOTFIX");
+});
+
+it("only confirms the assigned user and disables decisions on an immutable earlier duty", async () => {
+  const f = service(list, list, assignedDuty, taken, liveDuty, assignedDuty, liveDuty);
+  await selectVersion();
+  click("release-duty");
+  await dutyShown(2);
+  fireEvent.click(dutyAction("ACCEPT")!);
+  fill("duty-reason", taken.reason);
+  fireEvent.click(dutyConfirm("ACCEPT"));
+  await dutyShown(3);
+  expect(document.querySelector("[data-duty-active=ACTIVE]")).toBeTruthy();
+  click("previous-duty");
+  await dutyShown(2);
+  expect(document.querySelector("[data-duty-action]")).toBeNull();
+  expect(f.mock.calls[5]?.[0]).toContain("&version=2");
+  click("refresh-duty");
+  await dutyShown(3);
+  expect(dutyAction("END")).toBeTruthy();
+});
+
+it("clears a conflicting duty, permits cleanup with changed scope and drops revoked reads without retry", async () => {
+  const f = service(list, list, assignedDuty, 409, { ...assignedDuty, pendingStatus: "CHANGED", basisDigest: undefined,
+    coverage: "LIMIT", members: [] }, 403);
+  await selectVersion();
+  click("release-duty");
+  await dutyShown(2);
+  fireEvent.click(dutyAction("ACCEPT")!);
+  fill("duty-reason", taken.reason);
+  fireEvent.click(dutyConfirm("ACCEPT"));
+  await waitFor(() => expect(document.querySelector("[data-release-duty=changed]")).toBeTruthy());
+  expect(document.querySelector("[data-duty-version]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  click("refresh-duty");
+  await dutyShown(2);
+  expect(dutyAction("ACCEPT")).toBeNull();
+  expect(dutyAction("WITHDRAW")).toBeTruthy();
+  click("refresh-duty");
+  await waitFor(() => expect(document.querySelector("dialog[open]")).toBeNull());
+  expect(document.body.textContent).not.toContain(row.title);
+});
+
+it("will not treat another assignment or an unverified post-response as a successful handover", async () => {
+  service(list, list, assignedDuty, taken, { ...liveDuty, decision: { ...taken, reason: "another decision" } });
+  await selectVersion();
+  click("release-duty");
+  await dutyShown(2);
+  fireEvent.click(dutyAction("ACCEPT")!);
+  fill("duty-reason", taken.reason);
+  fireEvent.click(dutyConfirm("ACCEPT"));
+  await waitFor(() => expect(document.querySelector("[data-release-duty=changed]")).toBeTruthy());
+  expect(document.querySelector("[data-duty-active]")).toBeNull();
+});
+
+it("rejects mixed lanes, self-assignment, stale or malformed membership, mismatched decision and expired duty marked active", async () => {
+  const bad = [{ ...liveDuty, channel: "HOTFIX" }, { ...liveDuty, scope: { tenantId: "elsewhere" } },
+    { ...liveDuty, version: 4 }, { ...assignedDuty, decision: { ...assignment, pending: { ...dispatched, user: "owner" } } },
+    { ...assignedDuty, members: [row, row] }, { ...liveDuty, actors: [{ id: "wrong", username: "candidate" }] },
+    { ...requestedDuty, decision: { ...dutyDecision, actor: "owner" } }, { ...liveDuty, observedAt: dutyTerm.expiresAt },
+    { ...liveDuty, basisDigest: "sha256:" + "e".repeat(64) }, { ...noDuty, coverage: "LIMIT" }];
+  service(...bad, { ...liveDuty, observedAt: dutyTerm.expiresAt, activeStatus: "EXPIRED" });
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const read = () => client.duty(row.release, "NORMAL", undefined, new AbortController().signal);
+  for (let i = 0; i < bad.length; i++) await expect(read()).rejects.toThrow();
+  await expect(read()).resolves.toMatchObject({ activeStatus: "EXPIRED" });
+});

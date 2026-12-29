@@ -1006,6 +1006,62 @@
     "unconfirmed": "已收到保存回执，暂时无法核实当前版本，请刷新。"
   },
   "Requirements": {
+    "duty": {
+      "title": "集成值守",
+      "close": "关闭集成值守",
+      "loading": "正在读取值守安排…",
+      "boundary": "分派仅确定协调人。合入、审批和发布各自授权。",
+      "channel": "交付通道",
+      "NORMAL": "常规发布",
+      "HOTFIX": "紧急修复",
+      "recorded": "已记录并核实本次交接操作。",
+      "active": "负责人",
+      "pending": "候班人",
+      "dispatcher": "分派人",
+      "until": "截止",
+      "current": "回到当前",
+      "revision": "记录",
+      "scope": "值守范围 · {count} 条需求",
+      "deadline": "值守截止时间（UTC）",
+      "future": "填写晚于当前时间的 UTC 时刻。到期自动失效。",
+      "ACTIVE": "在岗",
+      "VACANT": "空缺",
+      "NONE": "暂无申请",
+      "ASSIGNED": "待接手",
+      "REQUESTED": "待分派",
+      "CHANGED": "范围已变",
+      "EXPIRED": "已到期",
+      "EMPTY": "当前版本没有需求，暂不能安排新值守。",
+      "LIMIT": "需求超过项目计划上限，暂不能安排新值守。",
+      "changed": "值守安排或需求范围有变化。请刷新后重新核对。",
+      "readBack": "已收到操作回执，暂时无法读取当前安排。请刷新核实。",
+      "verifyScope": "在岗人员继续负责，请重新核对最新需求。",
+      "reviewAgain": "候班申请对应的需求已改变。请撤回或取消后，按新范围重新申请。",
+      "action": {
+        "REQUEST": "申请值守",
+        "ASSIGN": "确认分派",
+        "ACCEPT": "接手值守",
+        "WITHDRAW": "撤回申请",
+        "CANCEL": "取消安排",
+        "END": "结束值守"
+      },
+      "event": {
+        "REQUEST": "申请值守",
+        "ASSIGN": "已分派",
+        "ACCEPT": "已接手",
+        "WITHDRAW": "已撤回申请",
+        "CANCEL": "已取消安排",
+        "END": "已结束值守"
+      },
+      "confirm": {
+        "REQUEST": "以本人身份申请协调以上需求。另一人分派后，还需你确认接手。",
+        "ASSIGN": "将这批需求交给候班人协调。对方确认接手前，原值守安排保持有效。",
+        "ACCEPT": "确认由你接手当前范围内的全部需求。接手后，原负责人交班。",
+        "WITHDRAW": "撤回你本人的候班申请，现有负责人不变。",
+        "CANCEL": "取消这次候班安排，现有负责人不变。",
+        "END": "结束当前负责人的值守。候班人仍须单独确认接手。"
+      }
+    },
     "releaseIntegration": {
       "title": "整版核对",
       "close": "关闭整版核对",

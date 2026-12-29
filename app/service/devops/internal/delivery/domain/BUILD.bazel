@@ -15,6 +15,7 @@ matrix_go_library(
         "plan_policy.go",
         "publication.go",
         "registration.go",
+        "release_duty.go",
         "release_flow.go",
         "release_integration.go",
         "requirement.go",
