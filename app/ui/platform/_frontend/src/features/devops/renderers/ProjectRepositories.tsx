@@ -3,11 +3,12 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { BookMarked, Plus } from "lucide-react";
-import { Alert, Badge, Button, ContentPage, EmptyState, PageHeader, Table, TablePagination } from "@ui/xiak";
+import { Alert, Badge, Button, ContentPage, PageHeader, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
+import { DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
 import { RepositoryPicker } from "./RepositoryPicker";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
@@ -21,34 +22,47 @@ const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as 
 
 export default function ProjectRepositories({ routes, tenant, credential, project, backLabel, onBack, onExpired, salesClosed }: Props) {
   const t = useTranslations("ProjectRepositories");
-  const pager = useTranslations("ProjectChanges");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [cursors, browse] = useState<string[]>([]);
   const [revision, reload] = useState(0);
   const [adding, setAdding] = useState(false);
   const [blocked, block] = useState<Block>();
+  const [accepted, markAccepted] = useState<Set<string>>(() => new Set());
   const attempts = useRef(new Map<string, string>());
   const top = useRef<HTMLElement>(null);
   const after = cursors.at(-1);
   const read = useCallback((signal: AbortSignal) => client.list(after, signal), [client, after]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
+    markAccepted(new Set());
     if (error && error !== "unavailable") attempts.current.clear();
   }, 0, revision);
   const problem = blocked ?? result?.error;
   const reset = problem === "denied" || problem === "missing" || problem === "changed";
   const page = blocked ? undefined : result?.data;
-  const next = page?.nextAfter;
-  const labels = [t("repository"), t("identity"), t("branch"), t("health"), t("observedAt"), t("actions")];
+  const pagination = useDirectoryPagination({
+    cursors, browse, next: page?.nextAfter, onChange() {
+      top.current?.focus();
+      top.current?.scrollIntoView?.({ block: "start" });
+    }
+  });
+  const visible = pagination.paginate(page?.items ?? []);
+  const columns = Table.columns({
+    path: { label: t("repository"), shape: "identity", compact: "main" },
+    binding: { label: t("identity"), shape: "identity" },
+    branch: { label: t("branch"), shape: "text" },
+    health: { label: t("health"), shape: "status", compact: "summary" },
+    observed: { label: t("observedAt"), shape: "date" },
+    actions: { label: t("actions"), shape: "action", compact: "action" }
+  });
 
+  function restart() {
+    browse([]);
+    pagination.reset();
+  }
   function refresh() {
-    if (reset) browse([]);
+    if (reset) restart();
     block(undefined);
     reload(value => value + 1);
-  }
-  function turn(pages: string[]) {
-    browse(pages);
-    top.current?.focus();
-    top.current?.scrollIntoView?.({ block: "start" });
   }
   function stop(reason: Block) {
     attempts.current.clear();
@@ -61,16 +75,20 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     const key = attempts.current.get(identity) ?? requestToken("console-");
     attempts.current.set(identity, key);
     await client.recheck(item, key, signal);
-    if (!signal.aborted) attempts.current.delete(identity);
+    if (!signal.aborted) {
+      attempts.current.delete(identity);
+      markAccepted(current => new Set(current).add(item.metadata.id));
+    }
   }
 
+  const error = problem && <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert>;
   if (adding && page && !salesClosed) return <section className={styles.workspace} data-project-repositories={project.id}>
     <ContentPage.Heading title={t("title")} scrollKey="add-repository" />
     <RepositoryPicker client={client} project={project}
       onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
       onClose={submitted => {
         setAdding(false);
-        if (submitted) { browse([]); refresh(); }
+        if (submitted) { restart(); refresh(); }
       }} />
   </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
@@ -81,59 +99,46 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
         <Plus aria-hidden />{t("add")}
       </Button>} />
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
-    <ContentPage.Directory>
-      {problem ? <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert> :
-        <Table compact={["main", "detail", "detail", "summary", "detail", "action"]} mobileLayout="grid"
-          aria-label={t("title")} aria-busy={!result} className={styles.table} data-directory
-          empty={page && !page.items.length && <EmptyState compact icon={<BookMarked />} title={t("empty")} description={t("emptyHint")} />}>
-          <Table.Head labels={labels} />
-          <tbody>{!result ? <Table.LoadingRows rows={5} labels={labels} columns={["identity", "identity", "text", "status", "date", "action"]} /> :
-            page?.items.map(item => {
-              const { metadata, spec, status } = item;
-              const label = spec.sourceConnectionId + " · " + spec.repositoryPath;
-              const nameStart = spec.repositoryPath.lastIndexOf("/") + 1;
-              return <Table.Row key={metadata.id} data-repository-binding={metadata.id} data-health={status.health}
-                detailLabel={t("details") + " · " + label}>
-                <td data-label={labels[0]}>
-                  <strong>{spec.repositoryPath.slice(0, nameStart)}<wbr />{spec.repositoryPath.slice(nameStart)}</strong>
-                  <small>{t("connection")} · {spec.sourceConnectionId}</small>
-                </td>
-                <td data-label={labels[1]}>
-                  <div>{metadata.name}</div>
-                  <small>{t("binding")} · {metadata.id}</small>
-                  <small>{t("external")} · {spec.externalRepositoryId}</small>
-                </td>
-                <td data-label={labels[2]}><bdi>{spec.trustedDefaultBranch}</bdi></td>
-                <td data-label={labels[3]}>
-                  <Badge status={colors[status.health]}>{t(status.health)}</Badge>
-                  {status.reason !== "OBSERVED" && <small>{t(status.reason)}</small>}
-                </td>
-                <td data-label={labels[4]}>
-                  <time dateTime={status.observedAt} title={status.observedAt}>
-                    {status.observedAt.slice(0, 10)} <span>{status.observedAt.slice(11, 19)} UTC</span>
-                  </time>
-                </td>
-                <td data-label={labels[5]}>{salesClosed ? t("readOnly") :
-                  <Recheck label={label} submit={signal => recheck(item, signal)} stop={stop} onExpired={onExpired} />}
-                </td>
-              </Table.Row>;
-            })}</tbody>
-        </Table>}
-      {!reset && (after || next) && <Table.Footer>
-        <TablePagination mode="cursor" labels={{ summary: pager("page", { page: cursors.length + 1 }),
-          previous: pager("previous"), next: pager("next") }} loading={!result}
-          previous={after ? () => turn(cursors.slice(0, -1)) : undefined}
-          next={next ? () => turn([...cursors, next]) : undefined} />
-      </Table.Footer>}
-    </ContentPage.Directory>
+    {reset ? error :
+      <DirectoryTable aria-label={t("title")} columns={columns} className={styles.table} page={visible} loading={!result}
+        error={error}
+        empty={{ icon: <BookMarked />, title: t("empty"), description: t("emptyHint") }}>
+        {item => {
+          const { metadata, spec, status } = item;
+          const label = spec.sourceConnectionId + " · " + spec.repositoryPath;
+          const nameStart = spec.repositoryPath.lastIndexOf("/") + 1;
+          return <Table.Row key={metadata.id} data-repository-binding={metadata.id} data-health={status.health}
+            detailLabel={t("details") + " · " + label}>
+            <td {...columns.cell("path")}>
+              <strong>{spec.repositoryPath.slice(0, nameStart)}<wbr />{spec.repositoryPath.slice(nameStart)}</strong>
+              <small>{t("connection")} · {spec.sourceConnectionId}</small>
+            </td>
+            <td {...columns.cell("binding")}>
+              {metadata.name !== metadata.id && <div>{metadata.name}</div>}
+              <div>{t("binding")} · <bdi>{metadata.id}</bdi></div>
+              <small>{t("external")} · <bdi>{spec.externalRepositoryId}</bdi></small>
+            </td>
+            <td {...columns.cell("branch")}><bdi>{spec.trustedDefaultBranch}</bdi></td>
+            <td {...columns.cell("health")}>
+              <Badge status={colors[status.health]}>{t(status.health)}</Badge>
+              {status.reason !== "OBSERVED" && <small>{t(status.reason)}</small>}
+            </td>
+            <td {...columns.cell("observed")}><UtcTimestamp value={status.observedAt} /></td>
+            <td {...columns.cell("actions")}>{salesClosed ? t("readOnly") :
+              <Recheck label={label} accepted={accepted.has(metadata.id)} submit={signal => recheck(item, signal)} stop={stop} onExpired={onExpired} />}
+            </td>
+          </Table.Row>;
+        }}
+      </DirectoryTable>}
   </section>;
 }
 
-function Recheck({ label, submit, stop, onExpired }: {
-  label: string; submit(signal: AbortSignal): Promise<void>; stop(reason: Block): void; onExpired(): void;
+function Recheck({ label, accepted, submit, stop, onExpired }: {
+  label: string; accepted: boolean; submit(signal: AbortSignal): Promise<void>; stop(reason: Block): void; onExpired(): void;
 }) {
   const t = useTranslations("ProjectRepositories");
-  const [state, update] = useState<"sending" | "accepted" | "uncertain">();
+  const [pending, update] = useState<"sending" | "uncertain">();
+  const state = accepted ? "accepted" : pending;
   const request = useRef<AbortController>(undefined);
   useLayoutEffect(() => () => request.current?.abort(), []);
   async function send() {
@@ -149,7 +154,7 @@ function Recheck({ label, submit, stop, onExpired }: {
     controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     try {
       await submit(controller.signal);
-      if (!controller.signal.aborted) update("accepted");
+      if (!controller.signal.aborted) update(undefined);
     } catch (error) {
       if (controller.signal.aborted) return;
       const code = error instanceof HttpProblem ? error.status : 0;

@@ -15,6 +15,15 @@
 .empty { position: sticky; inset-inline-start: 0; min-width: 0; }
 .viewport:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
 .table { width: 100%; min-width: var(--xiak-table-min-width); border-collapse: separate; border-spacing: 0; text-align: start; font-size: var(--xiak-font-size-small); }
+.table:is(.directory, .comparison) {
+  --xiak-table-min-width: 0;
+  --xiak-table-cell-min-width: 0;
+  table-layout: fixed;
+}
+.table.comparison { --xiak-table-cell-padding-inline: var(--xiak-spacing-tight); }
+.table.directory time { font-variant-numeric: tabular-nums; }
+.table.directory time > span { display: inline-block; max-width: 100%; }
+.table.comparison td code { white-space: normal; overflow-wrap: anywhere; }
 .table th, .table td {
   height: var(--xiak-table-row-height);
   min-width: var(--xiak-table-cell-min-width);
@@ -29,6 +38,10 @@
 .table:where([data-mobile-layout="stack"], [data-mobile-layout="grid"]),
 .table:where([data-mobile-layout="stack"], [data-mobile-layout="grid"]) :is(th, td) { min-width: 0; }
 .table th { height: var(--xiak-table-header-height); background: var(--xiak-color-table-header); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); font-weight: var(--xiak-font-weight-medium); white-space: normal; }
+/* Match a two-line identity to its loading row. Longer values still grow. */
+.table.directory td[data-shape="identity"] { --xiak-table-row-height: 3.2rem; }
+.table.directory [data-track="action"] { text-align: center; }
+.table.directory [data-track="action"] .loadingAction { margin-inline: auto; }
 .table thead th { position: sticky; top: 0; z-index: 1; }
 @media (hover: hover) {
   .table tbody tr:hover { background: var(--xiak-color-bg-panel-hover); }
@@ -270,6 +283,7 @@
   .adaptiveRow[data-side="status"]:lang(en) { --side: clamp(5.55rem, 30cqi, 7rem); }
   .adaptiveRow[data-side="value"] { --side: clamp(4.5rem, 33cqi, 10rem); }
   .adaptiveRow[data-side="action"] { --side: clamp(4.5rem, 31cqi, 8rem); }
+  .directory .adaptiveRow[data-side="action"]:lang(en) { --side: clamp(5.25rem, 31cqi, 8rem); }
   .adaptive .adaptiveRow {
     display: grid;
     grid-template-columns: var(--check) minmax(0, 1fr) var(--side) var(--toggle);
@@ -362,6 +376,7 @@
     cursor: pointer;
   }
   .adaptiveRow:has(> td [data-row-extra]) .disclosure { inset-block: var(--xiak-space-8) auto; }
+  .directory .adaptiveRow:not([data-expanded]) .disclosure { inset-block: 0; }
   .disclosure svg {
     box-sizing: border-box;
     width: var(--xiak-space-24);

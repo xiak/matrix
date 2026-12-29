@@ -117,6 +117,34 @@ it("asks for linked requirements only on demand and returns to the same project 
   expect(f.mock.calls.filter(([url]) => url.includes("/requirements"))).toHaveLength(1);
 });
 
+it("keeps the same page across the calendar and detail and starts a new release query on page one", async () => {
+  const items = Array.from({ length: 12 }, (_, i) => ({
+    ...row, id: "feature-" + (10 + i), title: "Feature " + (10 + i)
+  }));
+  const results = { ...list, items };
+  const f = service(results, { ...draft, ...items[10] }, results, results);
+  render(entry());
+  await screen.findByText("Feature 10");
+  expect(screen.queryByText("Feature 20")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  expect(screen.getByText("Feature 20")).toBeTruthy();
+  expect(screen.queryByText("Feature 10")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(1);
+  click("version-calendar");
+  click("open-requirement");
+  await state("DRAFT");
+  expect(f.mock.calls[1]?.[0]).toBe(installedRoutes.devops + root + "/feature-20");
+  click("back");
+  await screen.findByText("Feature 20");
+  click("requirements-list");
+  expect(screen.getByText("Feature 20")).toBeTruthy();
+  fill("requirement-release", row.release);
+  click("filter-release");
+  await screen.findByText("Feature 10");
+  expect(screen.queryByText("Feature 20")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
 it("clears a release draft locally and removes an applied filter even after erasing the field", async () => {
   const f = service(list, { ...list, items: [] }, list);
   render(entry());
@@ -130,7 +158,9 @@ it("clears a release draft locally and removes an applied filter even after eras
 
   fill("requirement-release", row.release);
   click("filter-release");
-  await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: /下一页|Next page/ })).toBeNull());
+  expect(screen.queryByText(row.title)).toBeNull();
+  expect(screen.queryByLabelText(/每页条数|Page size/)).toBeNull();
   fill("requirement-release", "");
   click("clear-release");
   await screen.findByText(row.title);

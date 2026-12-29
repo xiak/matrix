@@ -11,33 +11,21 @@
   color: var(--xiak-color-text-strong);
   font-weight: var(--xiak-font-weight-semibold);
 }
-.table small {
-  color: var(--xiak-color-text-muted);
-  display: block;
-  margin-block-start: var(--xiak-spacing-micro);
-  font-size: var(--xiak-font-size-caption);
-  line-height: var(--xiak-line-height-caption);
-  text-wrap: pretty;
-}
-.table time { font-variant-numeric: tabular-nums; }
-.table time span { white-space: nowrap; }
 .table [data-recheck-state="accepted"] small { color: var(--xiak-color-accent-text); }
 @container xiak-table (width > 35rem) {
-  .table { table-layout: fixed; }
-  .table :is(th, td):first-child { width: 22%; }
-  .table :is(th, td):nth-child(2) { width: 19%; }
-  .table :is(th, td):nth-child(3) { width: 13%; }
-  .table :is(th, td):nth-child(5) { width: 16%; }
-  .table :is(th, td):last-child { width: clamp(6.25rem, 12%, 10rem); }
+  .table th:first-child { width: 21%; }
+  .table th:nth-child(2) { width: 20%; }
+  .table th:nth-child(3) { width: 15%; }
+  .table th:nth-child(5) { width: 18%; }
+  .table th[data-track="action"] { width: 6rem; }
+  .table:lang(en) th:nth-child(3) { width: 17%; }
 }
-@container xiak-table (35rem < width <= 52rem) {
-  .table :is(th, td):first-child { width: 20%; }
-  .table :is(th, td):nth-child(2) { width: 18%; }
-  .table :is(th, td):nth-child(4) { padding-inline: var(--xiak-space-8); }
-  .table :is(th, td):last-child { width: 5.5rem; }
-  .table time span { white-space: normal; }
+@container xiak-table (35rem < width <= 50rem) {
+  .table th:first-child { width: 19%; }
+  .table th:nth-child(2) { width: 18%; }
+  .table th[data-track="action"] { width: 5.25rem; }
 }
-@container xiak-table (max-width: 52rem) {
+@container xiak-table (max-width: 50rem) {
   .table [data-action="recheck-repository"] { padding-inline: var(--xiak-space-8); }
 }
 

@@ -41,12 +41,11 @@
 }
 .workspace time { font-variant-numeric: tabular-nums; }
 .split, .picker button { border-top: var(--xiak-border-subtle); }
-.releases :is(th, td):first-child { width: 48%; }
+@container xiak-table (width > 35rem) {
+  .releases th:first-child { width: 48%; }
+}
 .releases td:first-child > button { text-wrap: balance; }
 .releases time { white-space: normal; }
-@container (max-width: 36rem) {
-  .releases :is(th, td):first-child { width: auto; }
-}
 .stack, .record, .asset, .picker {
   display: grid;
   min-width: 0;

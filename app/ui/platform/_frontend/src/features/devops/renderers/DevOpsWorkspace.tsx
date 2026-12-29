@@ -4,7 +4,8 @@ import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useEffect
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider, LoadingNotice,
-  PageHeader, Table, TableToolbar, TablePagination, defaultTablePageSize, Typography } from "@ui/xiak";
+  PageHeader, Table, TableToolbar, defaultTablePageSize, Typography } from "@ui/xiak";
+import { DirectoryTable } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
@@ -706,53 +707,57 @@ function ProjectDirectory({ list, update, directory, project, pipelinesReady, di
   const matches = [...examples, ...directory.projects].filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
-  const labels = [t("projectName"), t("projectId"), t("views.pipelines")];
+  const searchRef = useRef<HTMLInputElement>(null);
+  const columns = Table.columns({
+    name: { label: t("projectName"), shape: "text", compact: "main" },
+    id: { label: t("projectId"), shape: "text", compact: "summary" },
+    pipelines: { label: t("views.pipelines"), shape: "number", compact: "value" }
+  });
   const search = (query: string) => update({ ...list, query, index: 1 });
   const counts = new Map<string, number>();
   if (pipelinesReady) for (const pipeline of directory.pipelines) {
     if (pipeline.projectId) counts.set(pipeline.projectId, (counts.get(pipeline.projectId) ?? 0) + 1);
   }
   return <>
-    <TableToolbar variant="plain" labels={toolbar}
+    <TableToolbar variant="plain" labels={toolbar} searchRef={searchRef}
       search={{ name: "project-search", label: t("searchProjects"), value: query, onChange: search }} />
-    <ContentPage.Directory>
-      <Table data-project-list className={styles.projectTable} aria-label={t("manageProjects")} compact={["main", "summary", "value"]} mobileLayout="grid"
-        empty={!matches.length && collection("noMatchingItems")}>
-        <Table.Head labels={labels} />
-        <tbody>{matches.slice((page - 1) * size, page * size).map(item => {
-          const local = examples.includes(item);
-          const open = () => local ? inspect(item) : enter(item.id);
-          return <Table.Row key={item.id} data-project-id={item.id} onClick={event => {
-            if (!disabled && !(event.target as Element).closest("button") && window.getSelection()?.isCollapsed !== false) open();
-          }}>
-            <td data-label={labels[0]}><div className={styles.directoryProject}>
-              <Button variant="ghost" size="small" data-enter-project={local ? undefined : item.id} disabled={disabled}
-                aria-haspopup={local ? "dialog" : undefined} aria-description={item.id}
-                aria-label={local ? t("localExample") + " · " + item.name : t("enterNamedProject", { name: item.name })}
-                onClick={open}><FolderKanban aria-hidden /><bdi>{item.name}</bdi></Button>
-              {local && <Badge status="neutral">{t("localExample")}</Badge>}
-              {item.id === project && <Badge status="info">{t("currentProject")}</Badge>}
-            </div></td>
-            <td data-label={labels[1]}><bdi>{item.id}</bdi></td>
-            <td data-label={labels[2]}>
-              {local || pipelinesReady ? t("pipelineCount", { count: local ? 0 : counts.get(item.id) ?? 0 }) : t("unconfirmed")}
-            </td>
-          </Table.Row>;
-        })}</tbody>
-      </Table>
-      {interactivePreview && example && <Dialog open title={t("localExample")} closeLabel={t("closeProjectForm")} onClose={() => inspect(undefined)}>
-        <div className={styles.projectForm}>
-          <Card.Facts>
-            <div><dt>{t("projectName")}</dt><dd><bdi>{example.name}</bdi></dd></div>
-            <div><dt>{t("projectId")}</dt><dd><bdi>{example.id}</bdi></dd></div>
-          </Card.Facts>
-          <Typography.Text tone="muted">{t("localExampleHint")}</Typography.Text>
-        </div>
-      </Dialog>}
-      <Table.Footer><TablePagination page={page} pages={pages} pageSize={size} onPageChange={index => update({ ...list, index })}
-        onPageSizeChange={size => update({ ...list, size, index: 1 })}
-        labels={{ summary: t("projectTotal", { count: matches.length }), pageSize: collection("pageSize"),
-          previous: collection("previous"), next: collection("next") }} /></Table.Footer>
-    </ContentPage.Directory>
+    <DirectoryTable data-project-list className={styles.projectTable} aria-label={t("manageProjects")} columns={columns}
+      empty={{ icon: <FolderKanban />, title: collection("noMatchingItems"), action: term && <Button size="small" variant="secondary"
+        onClick={() => { search(""); searchRef.current?.focus(); }}>{collection("resetQuery")}</Button> }}
+      page={{
+        rows: matches.slice((page - 1) * size, page * size), summary: t("projectTotal", { count: matches.length }),
+        controls: { page, pages, pageSize: size, onPageChange: index => update({ ...list, index }),
+          onPageSizeChange: size => update({ ...list, size, index: 1 }) }
+      }}>
+      {item => {
+        const local = examples.includes(item);
+        const open = () => local ? inspect(item) : enter(item.id);
+        return <Table.Row key={item.id} data-project-id={item.id} onClick={event => {
+          if (!disabled && !(event.target as Element).closest("button") && window.getSelection()?.isCollapsed !== false) open();
+        }}>
+          <td {...columns.cell("name")}><div className={styles.directoryProject}>
+            <Table.PrimaryAction data-enter-project={local ? undefined : item.id} disabled={disabled}
+              aria-haspopup={local ? "dialog" : undefined} aria-description={item.id}
+              aria-label={local ? t("localExample") + " · " + item.name : t("enterNamedProject", { name: item.name })}
+              onClick={open}><FolderKanban aria-hidden /><bdi>{item.name}</bdi></Table.PrimaryAction>
+            {local && <Badge status="neutral">{t("localExample")}</Badge>}
+            {item.id === project && <Badge status="info">{t("currentProject")}</Badge>}
+          </div></td>
+          <td {...columns.cell("id")}><bdi>{item.id}</bdi></td>
+          <td {...columns.cell("pipelines")}>
+            {local || pipelinesReady ? t("pipelineCount", { count: local ? 0 : counts.get(item.id) ?? 0 }) : t("unconfirmed")}
+          </td>
+        </Table.Row>;
+      }}
+    </DirectoryTable>
+    {interactivePreview && example && <Dialog open title={t("localExample")} closeLabel={t("closeProjectForm")} onClose={() => inspect(undefined)}>
+      <div className={styles.projectForm}>
+        <Card.Facts>
+          <div><dt>{t("projectName")}</dt><dd><bdi>{example.name}</bdi></dd></div>
+          <div><dt>{t("projectId")}</dt><dd><bdi>{example.id}</bdi></dd></div>
+        </Card.Facts>
+        <Typography.Text tone="muted">{t("localExampleHint")}</Typography.Text>
+      </div>
+    </Dialog>}
   </>;
 }

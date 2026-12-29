@@ -13,9 +13,9 @@ type CompactTrack = "main" | "summary" | "status" | "value" | "action" | "detail
 export type CompactTracks = readonly CompactTrack[];
 const Tracks = createContext<CompactTracks | undefined>(undefined);
 
-function TableRoot({ children, className, empty, mobileLayout = "scroll", compact, viewportRef, placeholder = false, ...props }: TableHTMLAttributes<HTMLTableElement> & { "aria-label": string; empty?: ReactNode; placeholder?: boolean; mobileLayout?: "scroll" | "stack" | "grid"; compact?: CompactTracks; viewportRef?: Ref<HTMLDivElement> }) {
+function TableRoot({ children, className, empty, variant, mobileLayout = "scroll", compact, viewportRef, placeholder = false, ...props }: TableHTMLAttributes<HTMLTableElement> & { "aria-label": string; empty?: ReactNode; variant?: "directory" | "comparison"; placeholder?: boolean; mobileLayout?: "scroll" | "stack" | "grid"; compact?: CompactTracks; viewportRef?: Ref<HTMLDivElement> }) {
   return <div aria-label={props["aria-label"]} className={styles.viewport} ref={viewportRef} role={placeholder ? undefined : "region"} tabIndex={placeholder ? undefined : 0}>
-    <table {...props} className={classNames(styles.table, className, compact && styles.adaptive)} data-mobile-layout={mobileLayout}>
+    <table {...props} className={classNames(styles.table, variant && styles[variant], className, compact && styles.adaptive)} data-mobile-layout={mobileLayout}>
       <Tracks.Provider value={compact}>{children}</Tracks.Provider>
     </table>
     <div className={styles.empty} aria-live="polite">{typeof empty === "string" && empty ? <EmptyState title={empty} /> : empty}</div>
@@ -127,7 +127,7 @@ function Identifier({ value }: { value: string }) {
 
 export type TableCellShape = "text" | "identity" | "date" | "status" | "number" | "action" | "selection" | "avatar";
 type FoldAt = "compact" | "narrow";
-type Column = { label: string; shape: TableCellShape; foldAt?: FoldAt; extraLineAt?: FoldAt };
+type Column = { label: string; shape: TableCellShape; compact?: CompactTrack; foldAt?: FoldAt; extraLineAt?: FoldAt };
 
 function sameValues<T>(left?: readonly T[], right?: readonly T[]) {
   return left === right || (left?.length === right?.length && !!left && left.every((value, i) => value === right?.[i]));
@@ -166,7 +166,7 @@ type LoadingRowsProps = {
 const LoadingRows = memo(function LoadingRows({ columns, rows = 4, labels, folds, extraLines }: LoadingRowsProps) {
   return <>{Array.from({ length: rows }, (_, row) => <Row aria-hidden="true" className={styles.loadingRow} key={row}>
     {columns.map((shape, column) => <td key={column} className={shape === "selection" ? styles.selectionCell : undefined}
-      data-label={labels?.[column] || undefined} data-fold-at={folds?.[column]}>
+      data-shape={shape} data-label={labels?.[column] || undefined} data-fold-at={folds?.[column]}>
       <LoadingCell shape={shape} extraLineAt={extraLines?.[column]} />
     </td>)}
   </Row>)}</>;
@@ -183,10 +183,12 @@ function columns<Key extends string>(definition: Record<Key, Column>) {
   const shapes = keys.map(key => definition[key].shape);
   const extraLines = keys.map(key => definition[key].extraLineAt);
   return {
+    compact: keys.some(key => definition[key].compact)
+      ? keys.map(key => definition[key].compact ?? "detail") : undefined,
     head: <Head labels={labels} folds={folds} />,
     cell(key: Key) {
-      const { label, foldAt } = definition[key];
-      return { "data-label": label, "data-fold-at": foldAt };
+      const { label, shape, foldAt } = definition[key];
+      return { "data-label": label, "data-shape": shape, "data-fold-at": foldAt };
     },
     loadingRows: (rows: number) => <LoadingRows columns={shapes} labels={labels} folds={folds} extraLines={extraLines} rows={rows} />,
     count: keys.length

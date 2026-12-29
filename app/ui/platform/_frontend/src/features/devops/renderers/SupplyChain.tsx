@@ -75,7 +75,7 @@ function Modules({ inventory }: { inventory: NonNullable<SupplyChain["inventory"
     {inventory.modules.length === 0 ? <p>{t("noExternal")}</p> :
       <details className={styles.modules}>
         <summary>{t("external", { count: inventory.modules.length })}</summary>
-        <Table className={styles.table} aria-label={t("inventory")}>
+        <Table variant="comparison" className={styles.table} aria-label={t("inventory")}>
           <Table.Head labels={[t("module"), t("version")]} />
           <tbody>{inventory.modules.map((m, i) =>
             <tr key={i}>

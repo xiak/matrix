@@ -344,14 +344,8 @@
 }
 .projectTable tr:has([data-enter-project]:enabled) { cursor: pointer; }
 .projectTable td:nth-child(2) { color: var(--xiak-color-text-muted); }
-.directoryProject button {
-  max-width: 100%;
-  padding-inline: 0;
-  gap: var(--xiak-space-8);
-  text-align: start;
-  color: var(--xiak-color-accent-text);
-  font-size: inherit;
-}
+.directoryProject button { gap: var(--xiak-space-8); }
+.directoryProject button svg { flex: none; width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
 .directoryProject button bdi { min-width: 0; overflow-wrap: anywhere; }
 .projectTable tr:is(:hover, :focus-within) button:enabled {
   color: var(--xiak-color-accent-text-hover);

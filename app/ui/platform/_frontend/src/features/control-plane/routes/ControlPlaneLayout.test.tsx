@@ -2488,7 +2488,13 @@ describe("live console authority and navigation", () => {
     expect(window.location.search).toBe("?service=devops&tab=projects");
     page.rerender(app());
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(2);
-    fireEvent.change(document.querySelector("[name=project-search]")!, { target: { value: "sale" } });
+    const projectSearch = screen.getByRole("searchbox");
+    fireEvent.change(projectSearch, { target: { value: "no-match" } });
+    expect(screen.queryByLabelText("每页条数")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重置查询" }));
+    expect(document.activeElement).toBe(projectSearch);
+    expect(screen.getByLabelText("每页条数")).toBeTruthy();
+    fireEvent.change(projectSearch, { target: { value: "sale" } });
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(1);
     await waitFor(() => expect(document.querySelector('[data-directory="pipelines"][data-state="ready"]')).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "进入项目 Sales" }));
