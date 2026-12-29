@@ -22,7 +22,7 @@ import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { ReleaseBaseline } from "./ReleaseBaseline";
-import { WorkflowTrace } from "./WorkflowRun";
+import { PipelineEvidence, WorkflowTrace } from "./WorkflowRun";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
@@ -278,6 +278,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
           check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
         {reviewing && <IntegrationReviewDialog client={client} item={item} onExpired={source.onExpired}
           subjectId={subjectId} salesClosed={salesClosed}
+          run={row => <PipelineEvidence key={row.runId} {...source} observation={row} name={row.pipelineId} />}
           onDenied={source.onDenied} onClose={(stale) => { review(false); if (stale) fail("changed"); }}
           onReload={() => { review(false); refresh(); }} />}
         {!history && !salesClosed && <div className={styles.footer}>

@@ -1395,6 +1395,31 @@
     },
     "integration": {
       "admission": "项目准入",
+      "workflow": {
+        "title": "准入流程",
+        "review": "需求评审",
+        "source": "仓库条件",
+        "pending": "核验未就绪",
+        "submit": "申请条件",
+        "approve": "批准条件",
+        "decision": "人工准入",
+        "unstarted": "未发起",
+        "condition": {
+          "PASSED": "材料齐备",
+          "BLOCKED": "存在阻断项",
+          "REVIEW_NEEDED": "需先通过需求评审",
+          "WAITING_EXTERNAL": "待仓库评审",
+          "PARTIAL": "部分已合入",
+          "MERGED": "全部已合入"
+        },
+        "hint": "点击运行查看流水线。申请和批准分别核对全部仓库，条件满足后仍需独立审批。",
+        "record": "点击运行查看流水线。合入状态仅反映仓库记录，审批结论以准入决定为准。",
+        "basis": "流程定义与核对依据",
+        "definition": "流程定义摘要",
+        "current": "当前核对依据",
+        "previous": "最近一次申请的依据",
+        "changed": "运行记录已有变化，请刷新合入情况后重新查看。"
+      },
       "pendingReview": "仓库评审未完成",
       "recorded": "记录时间",
       "history": "历史决定",

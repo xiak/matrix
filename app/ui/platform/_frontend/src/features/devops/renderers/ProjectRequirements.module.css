@@ -193,6 +193,76 @@
   .integrationTools :is([data-action=refresh-integration], [data-action=refresh-release-integration], [data-action=refresh-duty]) { padding-inline: 0; width: 2.25rem; }
 }
 .summary { min-height: var(--xiak-badge-height); }
+.workflow {
+  padding-top: .5rem;
+  font-size: var(--xiak-font-size-small);
+  color: var(--xiak-color-text-muted);
+}
+.diagram, .route { display: grid; gap: .5rem; align-items: center; min-width: 0; }
+.diagram {
+  margin-bottom: .5rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.gates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.join { display: flex; justify-content: center; align-items: center; }
+.route { grid-template-columns: minmax(0, 1.2fr) auto minmax(0, 1fr); align-items: stretch; }
+.diagram svg { width: 1rem; height: 1rem; align-self: center; flex: none; }
+.node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  padding: .5rem .75rem;
+  gap: .125rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+  border: var(--xiak-border-subtle);
+  border-radius: 8px;
+  background: var(--xiak-color-bg-control);
+}
+.node > span { display: flex; align-items: center; justify-content: space-between; gap: .25rem; }
+.node:is([data-state=PASSED], [data-state=SUCCEEDED], [data-state=CHECKED], [data-state=REVIEWED], [data-state=APPROVED]) > span {
+  color: var(--xiak-color-status-success);
+}
+.node:is([data-state=FAILED], [data-state=BLOCKED], [data-state=CHANGED]) > span { color: var(--xiak-color-status-danger); }
+button.node { cursor: pointer; font: inherit; color: inherit; background: var(--xiak-color-bg-popover); }
+button.node strong span { display: inline-block; }
+button.node :is(svg, strong) { color: var(--xiak-color-accent-text); }
+button.node:hover, button.node[aria-expanded=true] { border-color: var(--xiak-color-accent-text); }
+button.node[aria-expanded=true] svg { transform: rotate(180deg); }
+button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); outline-offset: 2px; }
+@container (width > 48rem) {
+  /* One review and up to eight changes. Unused tracks collapse. The selected
+     run spans the board here and follows its own trigger on narrow screens. */
+  .diagram {
+    grid-template-columns: minmax(0, 2.4fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-rows: repeat(9, auto);
+    row-gap: 0;
+  }
+  .diagram > :is([data-kind=REQUIREMENT_REVIEW], .route) { grid-column: 1; margin-block: .25rem; }
+  .join, .gates, .diagram > [data-kind=HUMAN_ADMISSION] { grid-row: 1 / -1; }
+  .join { grid-column: 2; align-self: stretch; }
+  .join::before {
+    content: "";
+    height: calc(100% - 4rem);
+    width: .5rem;
+    border: var(--xiak-border-subtle);
+    border-inline-start: 0;
+    border-radius: 0 6px 6px 0;
+  }
+  .gates { grid-column: 3; grid-template-columns: minmax(0, 1fr); }
+  .gates + .join { grid-column: 4; align-self: center; }
+  .gates + .join::before { height: 3.75rem; }
+  .diagram > [data-kind=HUMAN_ADMISSION] { grid-column: 5; }
+  .runPanel { grid-column: 1 / -1; grid-row: -1; margin-top: .5rem; }
+}
+@container (width <= 48rem) {
+  .join svg { transform: rotate(90deg); }
+}
+@container (max-width: 28rem) {
+  .integration button[data-action=admission-workflow], .workflow .receipt summary { min-height: var(--xiak-touch-target); }
+  .route { grid-template-columns: minmax(0, 1.1fr) auto minmax(0, 1fr); gap: .25rem; }
+  .node { padding: .5rem; }
+}
 .jointHost {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

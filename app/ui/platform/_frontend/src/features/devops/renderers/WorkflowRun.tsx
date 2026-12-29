@@ -7,7 +7,7 @@ import { Button, NativeSelect, Spinner } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Edge } from "../domain/releaseGraph";
 import type { Candidate, ReleaseFlow } from "../repositories/releaseFlow";
-import { requirementsClient, type ReleaseIntegration } from "../repositories/requirements";
+import { requirementsClient, type IntegrationReview, type ReleaseIntegration } from "../repositories/requirements";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { deliveryClient, stages, type ChangeEvidence, type ChangeReference, type DeliveryRoutes } from "../repositories/delivery";
 import { changeTiming } from "../repositories/changeTiming";
@@ -95,41 +95,61 @@ function Board({ rows, columns, edges, selected, choose, children }: {
   </div>;
 }
 
-// A release points back to an already admitted MR run. The stage and its
-// evidence are different records and may require different permissions.
-function PipelineEvidence({ project, source, name, ...access }: Access & {
-  project: string; source: Candidate | ChangeEvidence; name: string;
-}) {
+type CheckedItem = IntegrationReview["items"][number];
+async function observedChange(client: ReturnType<typeof deliveryClient>, project: string, member: ChangeReference | CheckedItem,
+  signal: AbortSignal, scope: "delivery" | "admission") {
+  const { pipelineId, runId, inputDigest } = member;
+  const detail = await client.change(project, { pipelineId, runId, inputDigest }, signal);
+  if ("repositoryBindingId" in member && (detail.repositoryBindingId !== member.repositoryBindingId ||
+      detail.flow.changeNumber !== member.changeNumber || detail.flow.headCommit !== member.headCommit ||
+      (scope === "admission" ? detail.flow.checkState !== member.checkState :
+        member.mergeCommit && member.mergeCommit !== detail.delivery?.candidate.mergeCommit))) {
+    throw new HttpProblem(409, "WORKFLOW_SOURCE_CHANGED");
+  }
+  return detail;
+}
+
+// Evidence for an existing MR is always read under the caller's own permissions.
+export function PipelineEvidence({ project, source, observation, name, ...access }: Access & { project: string; name: string } & (
+  { source: Candidate | ChangeEvidence; observation?: never } | { source?: never; observation: CheckedItem }
+)) {
   const { routes, credential, tenant, onExpired } = access;
   const t = useTranslations("ChangeTiming");
   const runs = useTranslations("PipelineRuns");
+  const workflow = useTranslations("Requirements.integration.workflow");
   const [revision, refresh] = useState(0);
   const read = useCallback(async (signal: AbortSignal) => {
-    const detail = "flow" in source ? source :
-      await deliveryClient(tenant, credential, routes).releaseEvidence(project, source, signal);
+    const client = deliveryClient(tenant, credential, routes);
+    const detail = observation ? await observedChange(client, project, observation, signal, "admission") :
+      "flow" in source ? source : await client.releaseEvidence(project, source, signal);
     signal.throwIfAborted();
-    return { detail, timing: await changeTiming(routes, credential, detail, signal) };
-  }, [tenant, project, source, routes, credential]);
+    const timing = await changeTiming(routes, credential, detail, signal);
+    if (observation && timing.tasks.some(task => task.stage === "FETCH" && task.snapshot &&
+        task.snapshot.trustedBaseCommit !== observation.baseCommit)) throw new HttpProblem(409, "WORKFLOW_SOURCE_CHANGED");
+    return { detail, timing };
+  }, [tenant, project, source, observation, routes, credential]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
   const data = result?.data;
-  return <div data-workflow-pipeline={source.pipelineId} aria-busy={!result}>
+  const moved = observation && result?.error === "changed";
+  const evidence = <div data-workflow-pipeline={(observation ?? source).pipelineId} aria-busy={!result}>
     <div className={styles.bar}>
       <div className={styles.caption}><Network aria-hidden /><strong>{name} · {runs("ci")}</strong>
         {data && <><span>MR #{data.detail.flow.changeNumber}</span>
           <code title={data.detail.flow.headCommit}>{data.detail.flow.headCommit.slice(0, 10)}</code></>}
       </div>
-      <Button variant="ghost" iconOnly size="small" title={t("refresh")} aria-label={t("refresh")}
+      {!moved && <Button variant="ghost" iconOnly size="small" title={t("refresh")} aria-label={t("refresh")}
         data-action="refresh-workflow-pipeline" aria-disabled={!result} onClick={() => result && refresh(r => r + 1)}>
         {result ? <RefreshCw aria-hidden /> : <Spinner />}
-      </Button>
+      </Button>}
     </div>
     <div className={styles.flowPanel} data-change-timing={result?.error ?? (data ? "ready" : "loading")}>
       {data ? <Suspense fallback={<p role="status">{t("loading")}</p>}>
         {!data.timing.execution && <p>{runs("noTopology")}</p>}
         <Summary timing={data.timing} embedded routes={routes} credential={credential} onExpired={onExpired} />
-      </Suspense> : result?.error ? <p role="alert">{t(result.error)}</p> : <p role="status">{t("loading")}</p>}
+      </Suspense> : result?.error ? <p role="alert">{moved ? workflow("changed") : t(result.error)}</p> : <p role="status">{t("loading")}</p>}
     </div>
   </div>;
+  return observation ? <div className={styles.root}><div className={styles.detail}>{evidence}</div></div> : evidence;
 }
 
 export function ReleaseRun({ flow, pipelines, ...access }: Runtime) {
@@ -284,19 +304,8 @@ function DevelopmentRun({ project, members, pipelines, ...access }: Access & Sco
     for (let i = 0; i < members.length; i += 2) {
       signal.throwIfAborted();
       const pair = members.slice(i, i + 2);
-      changes.push(...await Promise.all(pair.map(async member => {
-        if ("inputDigest" in member) {
-          const { pipelineId, runId, inputDigest } = member;
-          const detail = await client.change(project, { pipelineId, runId, inputDigest }, signal);
-          if ("repositoryBindingId" in member && (detail.repositoryBindingId !== member.repositoryBindingId ||
-              detail.flow.changeNumber !== member.changeNumber || detail.flow.headCommit !== member.headCommit ||
-              (member.mergeCommit && member.mergeCommit !== detail.delivery?.candidate.mergeCommit))) {
-            throw new HttpProblem(409, "WORKFLOW_SOURCE_CHANGED");
-          }
-          return detail;
-        }
-        return client.releaseEvidence(project, member, signal);
-      })));
+      changes.push(...await Promise.all(pair.map(member => "inputDigest" in member ?
+        observedChange(client, project, member, signal, "delivery") : client.releaseEvidence(project, member, signal))));
     }
     return changes;
   }, [project, members, tenant, routes, credential]);
