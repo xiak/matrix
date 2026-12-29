@@ -3540,17 +3540,18 @@ it("holds directory rows in place on refresh, then clears them on project denial
 
 it("opens a tenant from the signed product workspace and continues in the created project", async () => {
   const f = vi.fn();
-  for (const reply of [page([]), page([]), page([]), missing(), Response.json(body("sales")),
-    page([{ id: "sales", name: "Sales" }]), page([{ id: "source", name: "commerce" }]), page([])]) f.mockResolvedValueOnce(reply);
+  const record = projectRecord("sales", "Sales");
+  for (const reply of [page([]), page([]), page([]), Response.json(record, { status: 201 }), Response.json(record)]) f.mockResolvedValueOnce(reply);
   vi.stubGlobal("fetch", f);
   render(product());
-  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "sales" } });
+  fireEvent.change(await screen.findByRole("textbox", { name: /项目名称|Project name/ }), { target: { value: "Sales" } });
+  expect(byIdField().value).toBe("sales");
   fireEvent.click(screen.getByRole("button", { name: /开通并创建项目|Enable and create project/ }));
   await screen.findByRole("option", { name: /Sales/ });
   const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
   expect(writes).toHaveLength(1);
   expect(writes[0]?.[0]).toBe("/api/platform/devops/v1/projects");
-  expect(JSON.parse(writes[0]?.[1].body)).toEqual({ id: "sales", name: "sales" });
+  expect(JSON.parse(writes[0]?.[1].body)).toEqual({ id: "sales", name: "Sales" });
   expect(document.querySelector('input[name="pipeline"]')).toBeNull();
 });
 
@@ -3561,6 +3562,97 @@ const projectRecord = (id = "sales", name = "sales-service") => ({
     createdAt: "2027-01-26T01:02:03Z", updatedAt: "2027-01-26T02:03:04Z" }
 });
 const refused = (status = 403) => Response.json({ code: status === 404 ? "NOT_FOUND" : "FORBIDDEN" }, { status });
+
+async function newProject(...responses: (Response | Promise<Response>)[]) {
+  const fetch = vi.fn();
+  for (const reply of [visibleProjects(), page([]), page([]), ...responses]) fetch.mockResolvedValueOnce(reply);
+  vi.stubGlobal("fetch", fetch);
+  render(product());
+  const trigger = await screen.findByRole("button", { name: /新建项目|New project/ });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = within(screen.getByRole("dialog", { name: /新建项目|New project/ }));
+  const name = dialog.getByRole("textbox", { name: /项目名称|Project name/ });
+  const id = dialog.getByRole("textbox", { name: /项目 ID|Project ID/ });
+  const create = dialog.getByRole("button", { name: /创建项目|Create project/ });
+  return { fetch, trigger, name, id, create, dialog };
+}
+
+it("validates project fields independently, rejects visible duplicate IDs and discards the cancelled draft", async () => {
+  const { fetch, trigger, name, id, create, dialog } = await newProject();
+  expect(document.activeElement).toBe(name);
+  fireEvent.change(name, { target: { value: "Sales" } });
+  expect(id).toHaveProperty("value", "sales");
+  expect(create).toHaveProperty("disabled", true);
+  expect(dialog.getByRole("alert").textContent).toMatch(/已被使用|already in use/);
+  fireEvent.change(id, { target: { value: "orders/api" } });
+  expect(create).toHaveProperty("disabled", true);
+  fireEvent.change(id, { target: { value: "orders-v2" } });
+  for (const value of ["   ", "项".repeat(64), "名\u202e称"]) {
+    fireEvent.change(name, { target: { value } });
+    expect(create).toHaveProperty("disabled", true);
+  }
+  fireEvent.change(name, { target: { value: "订单服务" } });
+  expect(id).toHaveProperty("value", "orders-v2");
+  expect(create).toHaveProperty("disabled", false);
+  fireEvent.click(dialog.getByRole("button", { name: /取消|Cancel/ }));
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  expect(byIdField().value).toBe("");
+  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
+});
+
+it("creates by ID once, admits a duplicate display name and retries only the authorized read after creation", async () => {
+  const order = projectRecord("sales-old", "Sales");
+  const receipt = delayedDirectory();
+  const { fetch, name, id, create, dialog } = await newProject(receipt.promise, refused(), Response.json(order));
+  fireEvent.change(name, { target: { value: "Sales" } });
+  fireEvent.change(id, { target: { value: "sales-old" } });
+  fireEvent.click(create);
+  fireEvent.submit(create.closest("dialog")!.querySelector("form")!);
+  expect(create).toHaveProperty("disabled", true);
+  await act(async () => receipt.resolve(Response.json(order, { status: 201 })));
+  expect((await dialog.findByRole("alert")).textContent).toMatch(/项目已创建|Project created/);
+  expect(screen.queryByRole("option", { name: /sales-old/ })).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: /重新核对项目|Recheck this project/ }));
+  await screen.findByRole("option", { name: "Sales · sales-old" });
+  expect(document.querySelector("select[name=project]")).toHaveProperty("value", "sales-old");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const writes = fetch.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0]![1].body)).toEqual({ id: "sales-old", name: "Sales" });
+  expect(writes[0]![1].headers["Idempotency-Key"]).toBeTruthy();
+});
+
+it.each([[403, "FORBIDDEN", /无权|permission/], [409, "CONFLICT", /占用|taken/],
+  [429, "RESOURCE_EXHAUSTED", /名额|limit/]] as const)("keeps the project draft and current selection after HTTP %s", async (status, code, message) => {
+  const { fetch, name, id, create, dialog } = await newProject(Response.json({ code }, { status }));
+  fireEvent.change(name, { target: { value: "商城结算" } });
+  fireEvent.change(id, { target: { value: "checkout" } });
+  fireEvent.click(create);
+  expect((await dialog.findByRole("alert")).textContent).toMatch(message);
+  expect(name).toHaveProperty("value", "商城结算");
+  expect(id).toHaveProperty("value", "checkout");
+  expect(document.querySelector("select[name=project]")).toHaveProperty("value", "sales");
+  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("reuses the same create intent after an uncertain outcome and rejects a different tenant's receipt", async () => {
+  const record = projectRecord("checkout", "商城结算");
+  const { fetch, name, id, create, dialog } = await newProject(
+    Response.json({ ...record, metadata: { ...record.metadata, scope: { tenantId: "other" } } }, { status: 201 }),
+    Response.json(record, { status: 201 }), Response.json(record));
+  fireEvent.change(name, { target: { value: "商城结算" } });
+  fireEvent.change(id, { target: { value: "checkout" } });
+  fireEvent.click(create);
+  expect((await dialog.findByRole("alert")).textContent).toMatch(/无法确认|could not be confirmed/);
+  expect(screen.queryByRole("option", { name: /checkout/ })).toBeNull();
+  fireEvent.click(create);
+  await screen.findByRole("option", { name: "商城结算 · checkout" });
+  const writes = fetch.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(2);
+  expect(writes[1]![1].headers["Idempotency-Key"]).toBe(writes[0]![1].headers["Idempotency-Key"]);
+});
 function enterProject(id: string) {
   fireEvent.change(byIdField(), { target: { value: id } });
   fireEvent.click(projectAction("open-project-by-id"));

@@ -846,6 +846,9 @@ async function openDeliveryProduct(target) {
 }
 async function enterDeliveryProject(target) {
   await target.locator('button[data-enter-project="phase1-project"]').click();
+  await waitForDeliveryProject(target);
+}
+async function waitForDeliveryProject(target) {
   await target.locator('[data-project-home] [data-directory="pipelines"][data-state="ready"]').waitFor({ state: "attached" });
   await target.locator('[data-project-home] [data-directory="source-connections"][data-state="ready"]').waitFor({ state: "attached" });
 }
@@ -1487,9 +1490,10 @@ try {
         phase("open");
         if (process.env.MATRIX_CONSOLE_ACTION === "create") {
           phase("enable-product");
-          await page.locator('input[name="project-name"]').fill("phase1-project");
+          await page.locator('input[name="project-name"]').fill("交付验收");
+          await page.locator('input[name="project-id"]').fill("phase1-project");
           await page.getByRole("button", {name:/开通并创建项目|Enable and create project/}).click();
-          await enterDeliveryProject(page);
+          await waitForDeliveryProject(page);
         }
         await page.locator('select[name="project"]').selectOption("phase1-project");
         assert.equal(await page.locator('input[name="project-name"]').count(), 0);

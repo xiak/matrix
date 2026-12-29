@@ -10,6 +10,35 @@ import (
 	"github.com/xiak/matrix/api/contractjson"
 )
 
+func TestProjectDisplayNameIsSeparateFromItsIDAndOtherResourceLabels(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range []string{"商城结算", "Checkout API 2.0", "订单_v2-发布", "a", strings.Repeat("项", 63)} {
+		request := CreateDevOpsProjectRequest{ID: "checkout", Name: name}
+		project := DevOpsProject{APIVersion: APIVersion, Kind: "DevOpsProject", Metadata: ResourceMetadata{
+			ID: request.ID, Name: name, Scope: ResourceScope{TenantID: "tenant"}, ResourceVersion: 1,
+			CreatedAt: created, UpdatedAt: created,
+		}}
+		if ValidateCreateDevOpsProjectRequest(request) != nil || ValidateDevOpsProject(project) != nil {
+			t.Fatalf("project display name rejected: %q", name)
+		}
+		if name == "商城结算" && ValidateResourceMetadata(project.Metadata) == nil {
+			t.Fatal("project display names must not relax DNS labels for other resources")
+		}
+		project.Metadata.ResourceVersion = 0
+		if ValidateDevOpsProject(project) == nil {
+			t.Fatal("project without a resource version")
+		}
+	}
+	for _, name := range []string{"", " name", "name ", "-name", "a/b", "a\nb", "a\u202eb", strings.Repeat("项", 64)} {
+		if ValidateCreateDevOpsProjectRequest(CreateDevOpsProjectRequest{ID: "checkout", Name: name}) == nil {
+			t.Fatalf("invalid project display name accepted: %q", name)
+		}
+	}
+	if ValidateCreateDevOpsProjectRequest(CreateDevOpsProjectRequest{ID: "商城结算", Name: "checkout"}) == nil {
+		t.Fatal("display name accepted as a project ID")
+	}
+}
+
 func TestDevOpsContractsAcceptTrustedActivation(t *testing.T) {
 	activation := validPipelineActivation(t)
 	if err := ValidatePipelineActivation(activation); err != nil {

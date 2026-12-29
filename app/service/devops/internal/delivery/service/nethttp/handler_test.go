@@ -59,9 +59,10 @@ func TestHandlerReadinessIsAnonymousExactAndSanitized(t *testing.T) {
 func TestHandlerCreatesProjectWithExactIAMAuthorityAndNoCallerTenant(t *testing.T) {
 	authorizer := &fakeAuthorizer{}
 	workflow := newFakeWorkflow(t)
+	workflow.project.Metadata.Name = "订单服务"
 	handler := mustHandler(t, authorizer, workflow)
 	request := jsonRequest(t, http.MethodPost, "/v1/projects", devopsv1.CreateDevOpsProjectRequest{
-		ID: "project-one", Name: "project-one",
+		ID: "project-one", Name: "订单服务",
 	})
 	request.Header.Set("Authorization", "Bearer caller-credential")
 	request.Header.Set("Idempotency-Key", "create-project-one")
@@ -77,6 +78,7 @@ func TestHandlerCreatesProjectWithExactIAMAuthorityAndNoCallerTenant(t *testing.
 		authorizer.request.Action != iamv1.ActionDevOpsProjectCreate ||
 		authorizer.request.Credential != "Bearer caller-credential" ||
 		authorizer.request.CorrelationID != "correlation-one" ||
+		workflow.createProject.Request.Name != "订单服务" ||
 		workflow.createProject.Authorization.TenantID != "tenant-authorized" ||
 		workflow.createProject.Authorization.Subject.ID != "user-authorized" {
 		t.Fatalf("authorization=%#v command=%#v", authorizer.request, workflow.createProject)
