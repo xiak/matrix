@@ -170,6 +170,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
 		"/v1/projects/{projectId}/requirements":                                         object{"get": requirementOperation(false, false)},
 		"/v1/projects/{projectId}/release-integration":                                  object{"get": releaseIntegrationOperation(), "post": jointOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":           workflowVerifications(),
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration":             object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":                         object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/source-connections":                                   object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
@@ -779,6 +780,22 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	return base
 }
 
+func workflowVerifications() object {
+	project := openapi31.PathIDParameter("projectId")
+	requirement := object{"name": "requirementId", "in": "path", "required": true, "schema": openapi31.Ref("RequirementID")}
+	get := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
+	get["200"] = response("Latest invocation or entry zero before the first call. An explicit entry is read only. Eligibility does not confer permission.", "WorkflowVerification", nil)
+	post := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "429", "500", "503")
+	post["200"] = response("Immutable receipt. Read this exact entry with separate child read permission to inspect its progress.", "WorkflowReceipt", nil)
+	return object{
+		"get": object{"operationId": "getWorkflowVerification", "summary": "Inspect one reviewed item and its independent pipeline call", "parameters": []any{project, requirement,
+			object{"name": "version", "in": "query", "required": true, "schema": openapi31.Ref("RequirementVersion")},
+			object{"name": "item", "in": "query", "required": true, "schema": openapi31.Ref("VerificationOrdinal")},
+			object{"name": "entry", "in": "query", "schema": openapi31.Ref("RequirementVersion")}}, "responses": get},
+		"post": object{"operationId": "startWorkflowVerification", "summary": "Verify the pinned input for a reviewed requirement and return results only to its workflow", "parameters": []any{project, requirement, openapi31.ComponentRef("#/components/parameters/IdempotencyKey")}, "requestBody": openapi31.JSONRequestBody("WorkflowVerificationCommand"), "responses": post},
+	}
+}
+
 func integrationDecisionOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Immutable project decision. Re-read integration for the current stage and repository observations.", "IntegrationDecision", nil)
@@ -1329,6 +1346,22 @@ func deliverySchemas(s object) {
 	s["RequirementCursor"] = pattern("^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$")
 	s["RequirementVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
 	objectID := pattern("^([a-f0-9]{40}|[a-f0-9]{64})$")
+	s["VerificationOrdinal"] = object{"type": "integer", "minimum": 1, "maximum": 8}
+	closed("WorkflowVerificationCommand", object{"requirementVersion": ref("RequirementVersion"), "itemOrdinal": ref("VerificationOrdinal"), "expectedEntry": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}, "basisDigest": digest})
+	closed("VerificationChild", object{"runId": run, "inputDigest": digest, "revisionDigest": digest, "changeNumber": ref("RequirementVersion"), "headCommit": objectID, "checkState": ref("PipelineRunState"), "startedAt": stamp, "completedAt": stamp}, "completedAt")
+	receiptFields := object{"scope": ref("ResourceScope"), "projectId": id, "requirementId": ref("RequirementID"), "requirementVersion": ref("RequirementVersion"), "itemOrdinal": ref("VerificationOrdinal"), "entry": ref("RequirementVersion"), "basisDigest": digest, "operationId": pattern("^operation-[0-9a-f]{64}$")}
+	closed("WorkflowReceipt", receiptFields)
+	workflowFields := object{"definitionId": object{"const": "requirement-verification"}, "definitionVersion": object{"const": 1}, "instanceId": digest, "nodeId": pattern("^verify-[1-8]$"), "pipelineId": id, "revisionId": pattern("^pipeline-revision-[0-9a-f]{48}$"), "revisionDigest": digest, "runId": run, "inputDigest": digest, "repositoryBindingId": id, "changeNumber": ref("RequirementVersion"), "headCommit": objectID, "baseCommit": objectID, "reportTo": object{"const": "WORKFLOW"}, "eligible": object{"type": "boolean"}, "child": ref("VerificationChild")}
+	for name, field := range receiptFields {
+		workflowFields[name] = field
+	}
+	workflowFields["entry"] = object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}
+	closed("WorkflowVerification", workflowFields, "operationId", "child")
+	call := s["WorkflowVerification"].(object)
+	call["if"] = object{"properties": object{"entry": object{"const": 0}}}
+	call["then"] = object{"properties": object{"operationId": false, "child": false}}
+	call["else"] = object{"required": []string{"operationId", "child"}}
+
 	closed("MergeTrial", object{"status": enum("PREPARED", "CONFLICT", "UNAVAILABLE"), "mergeBase": objectID, "archiveDigest": digest}, "mergeBase", "archiveDigest")
 	trial := s["MergeTrial"].(object)
 	trial["if"] = object{"properties": object{"status": object{"const": "PREPARED"}}}

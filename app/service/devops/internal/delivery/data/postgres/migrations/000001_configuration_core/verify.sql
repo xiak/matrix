@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -198,6 +198,15 @@ BEGIN
       OR NOT has_table_privilege('matrix_devops_api','delivery.integration_decisions','INSERT')
       OR has_table_privilege('matrix_devops_api','delivery.integration_decisions','UPDATE,DELETE,TRUNCATE')
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.integration_decisions'::regclass AND tgname='integration_decision' AND tgenabled='O')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid='delivery.repository_checks'::regclass
+          AND relkind='v' AND 'security_invoker=true'=ANY(reloptions))
+      OR NOT has_table_privilege('matrix_devops_api','delivery.repository_checks','SELECT')
+      OR has_table_privilege('matrix_devops_worker','delivery.repository_checks','SELECT')
+      OR has_table_privilege('matrix_devops_worker','delivery.workflow_verifications','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.workflow_verifications','SELECT')
+      OR has_table_privilege('matrix_devops_api','delivery.workflow_verifications','INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_function_privilege('matrix_devops_api','delivery.commit_workflow_verification(bigint,jsonb,jsonb,jsonb,jsonb,jsonb,text[])','EXECUTE')
+      OR has_function_privilege('matrix_devops_worker','delivery.commit_workflow_verification(bigint,jsonb,jsonb,jsonb,jsonb,jsonb,text[])','EXECUTE')
       OR has_table_privilege('matrix_devops_worker','delivery.requirement_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','SELECT')
       OR NOT has_table_privilege('matrix_devops_api','delivery.requirement_revisions','INSERT')
@@ -415,7 +424,7 @@ BEGIN
         VALUES
             ('source_connections'), ('repository_binding_revisions'),
             ('pipeline_revisions'), ('pipeline_runs'),
-            ('pipeline_run_tasks'), ('build_receipts'), ('check_receipts'),
+            ('pipeline_run_tasks'), ('build_receipts'), ('check_receipts'), ('workflow_verifications'),
             ('check_reporter_heartbeat'), ('audit_operations'), ('audit_outbox')
       ) AS required(table_name)
      WHERE NOT EXISTS (
@@ -566,6 +575,8 @@ BEGIN
              'expected_resource_version bigint, submitted_run_document jsonb, submitted_operation jsonb, submitted_cancellation_event jsonb, submitted_terminal_event jsonb'),
             ('lock_pipeline_run_for_replay',
              'requested_source_run_id text, expected_resource_version bigint'),
+            ('commit_workflow_verification',
+             'expected_resource_version bigint, submitted_run jsonb, submitted_operation jsonb, submitted_audit jsonb, submitted_call jsonb, submitted_basis jsonb, decisions text[]'),
             ('commit_pipeline_run_replay',
              'expected_resource_version bigint, submitted_run_document jsonb, submitted_operation jsonb, submitted_audit_event jsonb'),
             ('claim_pipeline_run_task_internal',

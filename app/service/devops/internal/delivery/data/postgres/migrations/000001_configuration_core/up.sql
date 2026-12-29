@@ -1910,7 +1910,8 @@ BEGIN
     FOR link IN SELECT value FROM jsonb_array_elements(NEW.document->'changes') LOOP
         IF NOT EXISTS (SELECT FROM delivery.pipeline_runs r WHERE r.tenant_id=NEW.tenant_id
             AND r.project_id=NEW.project_id AND r.id=link->>'runId' AND r.pipeline_id=link->>'pipelineId'
-            AND r.input_digest=link->>'inputDigest') THEN
+            AND r.input_digest=link->>'inputDigest' AND NOT EXISTS (
+                SELECT FROM delivery.workflow_verifications v WHERE v.tenant_id=r.tenant_id AND v.run_id=r.id)) THEN
             RAISE EXCEPTION 'invalid requirement input' USING ERRCODE='42501';
         END IF;
         IF NEW.action='ACCEPT' THEN
@@ -2265,6 +2266,43 @@ END $$;
 REVOKE ALL ON FUNCTION delivery.check_integration_decision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER integration_decision BEFORE INSERT ON delivery.integration_decisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_integration_decision();
+
+-- The return address is committed with the new replay. A worker must never
+-- observe the run before it can distinguish a local result from a Git check.
+CREATE TABLE IF NOT EXISTS delivery.workflow_verifications (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    requirement_id text COLLATE "C" NOT NULL,
+    requirement_version bigint NOT NULL,
+    item_ordinal bigint NOT NULL CHECK (item_ordinal BETWEEN 1 AND 8),
+    entry bigint NOT NULL CHECK (entry BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL,
+    key_digest text COLLATE "C" NOT NULL,
+    request_digest text NOT NULL,
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids)=8 AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    operation_id text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    basis_digest text NOT NULL CHECK (basis_digest ~ '^sha256:[0-9a-f]{64}$'),
+    basis jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,requirement_id,requirement_version,item_ordinal,entry),
+    UNIQUE (tenant_id,project_id,requirement_id,actor_id,key_digest),
+    UNIQUE (tenant_id,operation_id),
+    UNIQUE (tenant_id,run_id),
+    FOREIGN KEY (tenant_id,project_id,requirement_id,requirement_version)
+        REFERENCES delivery.requirement_revisions(tenant_id,project_id,requirement_id,version),
+    FOREIGN KEY (tenant_id,run_id) REFERENCES delivery.pipeline_runs(tenant_id,id),
+    FOREIGN KEY (tenant_id,operation_id) REFERENCES delivery.pipeline_runs(tenant_id,replay_command_id)
+);
+ALTER TABLE delivery.workflow_verifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.workflow_verifications FORCE ROW LEVEL SECURITY;
+
+-- Only MR checks and ordinary user replays belong to the change list,
+-- personal inbox and MR metrics. Exact execution evidence uses pipeline_runs.
+CREATE OR REPLACE VIEW delivery.repository_checks WITH (security_invoker=true) AS
+    SELECT r.* FROM delivery.pipeline_runs r
+    WHERE NOT EXISTS (SELECT FROM delivery.workflow_verifications v
+                      WHERE v.tenant_id=r.tenant_id AND v.run_id=r.id);
 
 -- Template revisions are independent of release_flow_versions. Slot counts
 -- are checked in the same serializable transaction as the append.
@@ -2716,7 +2754,7 @@ BEGIN
         'repository_lookups',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -2864,7 +2902,7 @@ BEGIN
     FOREACH table_name IN ARRAY ARRAY[
         'source_connections', 'repository_binding_revisions',
         'pipeline_revisions', 'pipeline_runs', 'pipeline_run_tasks',
-        'build_receipts', 'check_receipts', 'check_reporter_heartbeat',
+        'build_receipts', 'check_receipts', 'workflow_verifications', 'check_reporter_heartbeat',
         'audit_operations', 'audit_outbox'
     ]
     LOOP
@@ -4063,7 +4101,9 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'MX409',
             MESSAGE = 'PipelineRun version conflict';
     END IF;
-    IF locked_state NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'MANUAL_INTERVENTION')
+    IF EXISTS (SELECT FROM delivery.workflow_verifications w
+                WHERE w.tenant_id=effective_tenant_id AND w.run_id=requested_source_run_id)
+       OR locked_state NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'MANUAL_INTERVENTION')
        OR locked_completed_at IS NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'MX412',
             MESSAGE = 'nonterminal PipelineRun cannot be replayed';
@@ -4164,7 +4204,9 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'MX409',
             MESSAGE = 'PipelineRun version conflict';
     END IF;
-    IF source_state NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'MANUAL_INTERVENTION')
+    IF EXISTS (SELECT FROM delivery.workflow_verifications w
+                WHERE w.tenant_id=effective_tenant_id AND w.run_id=source_run_id)
+       OR source_state NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'MANUAL_INTERVENTION')
        OR source_completed_at IS NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'MX412',
             MESSAGE = 'nonterminal PipelineRun cannot be replayed';
@@ -4444,6 +4486,91 @@ REVOKE ALL ON FUNCTION delivery.commit_pipeline_run_replay(
 GRANT EXECUTE ON FUNCTION delivery.commit_pipeline_run_replay(
     bigint, jsonb, jsonb, jsonb
 ) TO matrix_devops_api;
+
+CREATE OR REPLACE FUNCTION delivery.commit_workflow_verification(
+    expected_resource_version bigint, submitted_run jsonb, submitted_operation jsonb,
+    submitted_audit jsonb, submitted_call jsonb, submitted_basis jsonb, decisions text[]
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+DECLARE
+    tenant text := delivery.current_tenant_id();
+    project text := submitted_call->>'projectId';
+    requirement text := submitted_call->>'requirementId';
+    revision bigint := (submitted_call->>'requirementVersion')::bigint;
+    item bigint := (submitted_call->>'itemOrdinal')::bigint;
+    next_entry bigint := (submitted_call->>'entry')::bigint;
+    prior_entry bigint;
+    finished timestamptz;
+    source delivery.pipeline_runs%ROWTYPE;
+    selected jsonb;
+BEGIN
+    IF tenant IS NULL OR tenant IS DISTINCT FROM submitted_call#>>'{scope,tenantId}'
+       OR project IS DISTINCT FROM submitted_run->>'projectId'
+       OR submitted_operation#>>'{requestedBy,kind}' IS DISTINCT FROM 'USER'
+       OR submitted_call->>'operationId' IS DISTINCT FROM submitted_operation->>'id'
+       OR decisions[8] IS DISTINCT FROM submitted_operation->>'iamDecisionId'
+       OR (SELECT count(DISTINCT d) FROM unnest(decisions) AS d) <> 8
+       OR item IS NULL OR item NOT BETWEEN 1 AND 8 OR next_entry IS NULL
+       OR coalesce(submitted_basis->>'instanceId','') !~ '^sha256:[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'invalid verification authority' USING ERRCODE='22023';
+    END IF;
+
+    SELECT req.document->'changes'->(item::int-1) INTO selected
+    FROM delivery.requirement_revisions req
+    WHERE req.tenant_id=tenant AND req.project_id=project AND req.requirement_id=requirement
+      AND req.version=revision AND req.document->>'state'='REVIEWED'
+      AND NOT EXISTS (SELECT FROM delivery.requirement_revisions newer
+          WHERE newer.tenant_id=tenant AND newer.project_id=project
+            AND newer.requirement_id=requirement AND newer.version>revision);
+    SELECT r.* INTO source FROM delivery.pipeline_runs r
+    JOIN delivery.pipelines p ON p.tenant_id=r.tenant_id AND p.project_id=r.project_id AND p.id=r.pipeline_id
+      AND p.active_revision_id=r.pipeline_revision_id AND p.active_revision_digest=r.pipeline_revision_digest
+      AND p.repository_binding_id=r.repository_binding_id
+    JOIN delivery.repository_bindings b ON b.tenant_id=r.tenant_id AND b.project_id=r.project_id
+      AND b.id=r.repository_binding_id AND b.content_digest=r.repository_binding_digest
+    JOIN delivery.source_connections c ON c.tenant_id=b.tenant_id AND c.id=b.source_connection_id
+    WHERE r.tenant_id=tenant AND r.project_id=project AND r.id=selected->>'runId'
+      AND r.pipeline_id=selected->>'pipelineId' AND r.input_digest=selected->>'inputDigest'
+      AND b.document#>>'{status,health}'='READY' AND c.document#>>'{status,health}'='READY'
+      AND r.replay_of_run_id IS NULL AND r.state IN ('SUCCEEDED','FAILED')
+      AND r.id=submitted_operation->>'sourceRunId' AND r.resource_version=expected_resource_version
+    FOR UPDATE OF r;
+    IF NOT FOUND OR submitted_basis IS DISTINCT FROM (selected || jsonb_build_object(
+          'definitionId','requirement-verification','definitionVersion',1,
+          'instanceId',submitted_basis->>'instanceId','nodeId','verify-'||item,
+          'revisionId',source.pipeline_revision_id,'revisionDigest',source.pipeline_revision_digest,
+          'repositoryBindingId',source.repository_binding_id,'changeNumber',source.document#>'{input,change,number}',
+          'headCommit',source.document#>>'{input,change,headCommit}',
+          'baseCommit',source.document#>>'{input,change,trustedBaseCommit}','reportTo','WORKFLOW')) THEN
+        RAISE EXCEPTION 'verification selection changed' USING ERRCODE='40001';
+    END IF;
+
+    SELECT v.entry,child.completed_at INTO prior_entry,finished
+      FROM delivery.workflow_verifications v
+      JOIN delivery.pipeline_runs child ON child.tenant_id=v.tenant_id AND child.id=v.run_id
+     WHERE v.tenant_id=tenant AND v.project_id=project AND v.requirement_id=requirement
+       AND v.requirement_version=revision AND v.item_ordinal=item ORDER BY v.entry DESC LIMIT 1;
+    IF next_entry<>coalesce(prior_entry,0)+1 OR (prior_entry IS NOT NULL AND finished IS NULL) THEN
+        RAISE EXCEPTION 'verification entry changed' USING ERRCODE='40001';
+    END IF;
+
+    PERFORM delivery.commit_pipeline_run_replay(expected_resource_version,submitted_run,submitted_operation,submitted_audit);
+    INSERT INTO delivery.workflow_verifications (
+        tenant_id,project_id,requirement_id,requirement_version,item_ordinal,entry,
+        actor_id,key_digest,request_digest,decision_ids,operation_id,run_id,basis_digest,basis
+    ) VALUES (
+        tenant,project,requirement,revision,item,next_entry,submitted_operation#>>'{requestedBy,id}',
+        submitted_operation->>'idempotencyFingerprint',submitted_operation->>'requestDigest',
+        decisions,submitted_operation->>'id',submitted_run->>'id',submitted_call->>'basisDigest',submitted_basis
+    );
+END
+$function$;
+REVOKE ALL ON FUNCTION delivery.commit_workflow_verification(bigint,jsonb,jsonb,jsonb,jsonb,jsonb,text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.commit_workflow_verification(bigint,jsonb,jsonb,jsonb,jsonb,jsonb,text[]) TO matrix_devops_api;
 
 CREATE OR REPLACE FUNCTION delivery.commit_run_admission(
     submitted_event jsonb,
@@ -5903,6 +6030,7 @@ $turn$;
 REVOKE ALL ON FUNCTION delivery.verification_turn(jsonb,jsonb,jsonb,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION delivery.verification_turn(jsonb,jsonb,jsonb,text) TO matrix_devops_worker;
 
+DROP FUNCTION IF EXISTS delivery.claim_check_report_task(text, integer);
 CREATE OR REPLACE FUNCTION delivery.claim_check_report_task(
     requested_worker_id text,
     requested_lease_seconds integer
@@ -5922,7 +6050,8 @@ RETURNS TABLE (
     connection_document jsonb,
     binding_revision_document jsonb,
     pipeline_revision_document jsonb,
-    build_receipt_document jsonb
+    build_receipt_document jsonb,
+    workflow_operation_id text
 )
 LANGUAGE plpgsql
 VOLATILE
@@ -5931,6 +6060,7 @@ SET search_path = pg_catalog, pg_temp
 AS $function$
 DECLARE
     claimed record;
+    workflow_call text;
     claimed_connection_document jsonb;
     claimed_binding_document jsonb;
     claimed_revision_document jsonb;
@@ -5947,11 +6077,13 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT source.document,
+    SELECT CASE WHEN w.operation_id IS NULL THEN source.document END,
+           w.operation_id,
            binding_revision.document,
            revision.document,
            receipt.document
       INTO claimed_connection_document,
+           workflow_call,
            claimed_binding_document,
            claimed_revision_document,
            claimed_build_receipt_document
@@ -5979,6 +6111,7 @@ BEGIN
        AND receipt.pipeline_revision_id = run.pipeline_revision_id
        AND receipt.pipeline_revision_digest = run.pipeline_revision_digest
        AND receipt.conclusion IN ('PASSED', 'FAILED')
+      LEFT JOIN delivery.workflow_verifications w ON w.tenant_id=run.tenant_id AND w.run_id=run.id
      WHERE task.tenant_id = claimed.tenant_id
        AND task.run_id = claimed.run_id
        AND task.command_id = claimed.command_id
@@ -6008,7 +6141,8 @@ BEGIN
         claimed_connection_document,
         claimed_binding_document,
         claimed_revision_document,
-        claimed_build_receipt_document;
+        claimed_build_receipt_document,
+        workflow_call;
 END
 $function$;
 
@@ -7425,6 +7559,17 @@ BEGIN
                     AND requested_reason = 'VERIFICATION_FAILED')
             )
             AND NOT EXISTS (
+                SELECT FROM delivery.workflow_verifications v
+                JOIN delivery.build_receipts b ON b.tenant_id=v.tenant_id AND b.run_id=v.run_id
+                 WHERE v.tenant_id=requested_tenant_id AND v.run_id=requested_run_id
+                   AND v.operation_id=current_run_document#>>'{replay,commandId}'
+                   AND b.input_digest=current_run_document->>'inputDigest'
+                   AND b.pipeline_revision_id=current_run_document#>>'{input,pipelineRevisionId}'
+                   AND b.pipeline_revision_digest=current_run_document#>>'{input,pipelineRevisionDigest}'
+                   AND ((requested_state='SUCCEEDED' AND b.conclusion='PASSED')
+                     OR (requested_state='FAILED' AND b.conclusion='FAILED'))
+            )
+            AND NOT EXISTS (
                 SELECT 1
                   FROM delivery.check_receipts AS check_receipt
                   JOIN delivery.build_receipts AS build_receipt
@@ -8136,6 +8281,14 @@ BEGIN
         OR (requested_state = 'FAILED'
             AND requested_reason = 'VERIFICATION_FAILED'
             AND current_build_conclusion = 'FAILED');
+    IF EXISTS (SELECT FROM delivery.workflow_verifications w
+                WHERE w.tenant_id=requested_tenant_id AND w.run_id=requested_run_id) THEN
+        IF submitted_receipt IS NOT NULL OR NOT (receipt_required OR
+            (requested_state='CANCELLED' AND requested_reason='CANCELLED')) THEN
+            RAISE EXCEPTION 'invalid workflow result' USING ERRCODE='22023';
+        END IF;
+        receipt_required := false;
+    END IF;
     IF (requested_state = 'SUCCEEDED' AND current_build_conclusion <> 'PASSED')
        OR (requested_state = 'FAILED'
             AND requested_reason = 'VERIFICATION_FAILED'
@@ -10244,6 +10397,7 @@ AS $function$
                 OR run.state NOT IN ('SUCCEEDED', 'FAILED')
                 OR receipt.head_commit <>
                     run.document#>>'{input,change,headCommit}'
+                OR EXISTS (SELECT FROM delivery.workflow_verifications v WHERE v.tenant_id=run.tenant_id AND v.run_id=run.id)
                 OR receipt.adapter_id <> source.adapter_id
                 OR binding_revision.source_connection_id <>
                     receipt.source_connection_id
@@ -10265,6 +10419,17 @@ AS $function$
                     run.state = 'SUCCEEDED'
                     OR (run.state = 'FAILED'
                         AND run.reason = 'VERIFICATION_FAILED')
+               )
+               AND NOT EXISTS (
+                    SELECT FROM delivery.workflow_verifications v
+                    JOIN delivery.build_receipts b ON b.tenant_id=v.tenant_id AND b.run_id=v.run_id
+                    JOIN delivery.pipeline_run_tasks t ON t.tenant_id=v.tenant_id AND t.run_id=v.run_id
+                        AND t.stage='REPORT' AND t.status='COMPLETED'
+                     WHERE v.tenant_id=run.tenant_id AND v.run_id=run.id AND v.operation_id=run.replay_command_id
+                       AND b.input_digest=run.input_digest AND b.pipeline_revision_id=run.pipeline_revision_id
+                       AND b.pipeline_revision_digest=run.pipeline_revision_digest
+                       AND ((run.state='SUCCEEDED' AND b.conclusion='PASSED')
+                         OR (run.state='FAILED' AND b.conclusion='FAILED'))
                )
                AND NOT EXISTS (
                     SELECT 1
@@ -10651,6 +10816,8 @@ GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
+GRANT SELECT ON delivery.workflow_verifications TO matrix_devops_api;
+GRANT SELECT ON delivery.repository_checks TO matrix_devops_api;
 GRANT SELECT, INSERT (tenant_id,project_id,release_name,digest,attempt,actor_id,request_id,decision_ids,key_digest,input_digest,execution_id,plan)
     ON delivery.joint_checks TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_duty_decisions TO matrix_devops_api;

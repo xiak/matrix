@@ -14,6 +14,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 )
 
 func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
@@ -38,9 +39,7 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 	if !ok {
 		return
 	}
-	invalid := func() {
-		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid requirement", "check the requirement identifier, revision, references and decision", false)
-	}
+	invalid := func() { invalidRequirement(w, r) }
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || r.URL.ForceQuery || (r.URL.RawQuery != "" && strings.Count(r.URL.RawQuery, "&")+1 != len(q)) || id != "" && !domain.ValidRequirementID(id) {
 		invalid()
@@ -145,9 +144,17 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 	} else {
 		result, err = v.config.Mainline.Requirement(r.Context(), r.Header.Get("Authorization"), project, id, version, a, command, key, check)
 	}
+	writeRequirement(w, r, result, err)
+}
+
+func invalidRequirement(w http.ResponseWriter, r *http.Request) {
+	writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid requirement", "check the requirement identifier, revision, references and decision", false)
+}
+
+func writeRequirement(w http.ResponseWriter, r *http.Request, result any, err error) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidRequirement):
-		invalid()
+		invalidRequirement(w, r)
 	case errors.Is(err, domain.ErrRequirementMissing):
 		writeProblem(w, requestID(r), 404, devops.ErrorNotFound, "Requirement not found", "the requested requirement revision was not found", false)
 	case errors.Is(err, domain.ErrRequirementConflict) || errors.Is(err, mainline.ErrStale):
@@ -157,4 +164,90 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 	default:
 		writeDelivery(w, r, result, err)
 	}
+}
+
+func (v *handler) workflowVerification(w http.ResponseWriter, r *http.Request) {
+	write := r.Method == http.MethodPost
+	if write {
+		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
+			return
+		}
+	} else if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	q := mainline.VerificationQuery{Requirement: r.PathValue("requirementId")}
+	if !domain.ValidRequirementID(q.Requirement) || r.URL.ForceQuery {
+		invalidRequirement(w, r)
+		return
+	}
+	var c domain.WorkflowVerificationCommand
+	var key string
+	if write {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		c, ok = decodeJSON[domain.WorkflowVerificationCommand](w, r)
+		if !ok {
+			return
+		}
+		if !c.Valid() {
+			invalidRequirement(w, r)
+			return
+		}
+	} else {
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(r.Header.Values("Idempotency-Key")) > 0 || len(values) != 1+strings.Count(r.URL.RawQuery, "&") {
+			invalidRequirement(w, r)
+			return
+		}
+		for name, fields := range values {
+			n, err := strconv.ParseUint(fields[0], 10, 64)
+			if err != nil || n == 0 || n > devops.MaximumContractInteger || strconv.FormatUint(n, 10) != fields[0] {
+				invalidRequirement(w, r)
+				return
+			}
+			switch name {
+			case "version":
+				q.Version = n
+			case "item":
+				q.Item = n
+			case "entry":
+				q.Entry = n
+			default:
+				invalidRequirement(w, r)
+				return
+			}
+		}
+		if q.Version == 0 || q.Item == 0 || q.Item > 8 {
+			invalidRequirement(w, r)
+			return
+		}
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	check := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, target)
+	}
+	if write {
+		result, err := v.config.Mainline.StartWorkflowVerification(r.Context(), project, q.Requirement, a, check, c, key)
+		if errors.Is(err, runcontrol.ErrQueueCapacityExceeded) {
+			writeWorkflowError(w, requestID(r), err)
+			return
+		}
+		writeRequirement(w, r, result, err)
+		return
+	}
+	result, err := v.config.Mainline.WorkflowVerification(r.Context(), project, q, a, check)
+	writeRequirement(w, r, result, err)
 }

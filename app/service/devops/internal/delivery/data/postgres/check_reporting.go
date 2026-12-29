@@ -85,7 +85,7 @@ func (repository *CheckReportingRepository) Claim(
 		        claim_mode, fencing_token, lease_expires_at,
 		        reconciliation_attempts, run_document, connection_document,
 		        binding_revision_document, pipeline_revision_document,
-		        build_receipt_document
+		        build_receipt_document,coalesce(workflow_operation_id,'')
 		   FROM delivery.claim_check_report_task($1, $2)`,
 		workerID,
 		int(leaseDuration/time.Second),
@@ -104,7 +104,7 @@ func (repository *CheckReportingRepository) Claim(
 		&connection,
 		&bindingRevision,
 		&pipelineRevision,
-		&buildReceipt,
+		&buildReceipt, &command.WorkflowOperationID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return checkreporting.Command{}, false, nil
@@ -124,8 +124,12 @@ func (repository *CheckReportingRepository) Claim(
 	if err := decodeDocument("PipelineRun", runDocument, &command.Lease.Run); err != nil {
 		return checkreporting.Command{}, false, err
 	}
-	if err := decodeDocument("SourceConnection", connection, &command.Connection); err != nil {
-		return checkreporting.Command{}, false, err
+	if command.WorkflowOperationID == "" {
+		if err := decodeDocument("SourceConnection", connection, &command.Connection); err != nil {
+			return checkreporting.Command{}, false, err
+		}
+	} else if connection != nil {
+		return checkreporting.Command{}, false, checkreporting.ErrInvalidCommand
 	}
 	if err := decodeDocument(
 		"RepositoryBinding", bindingRevision, &command.BindingRevision,

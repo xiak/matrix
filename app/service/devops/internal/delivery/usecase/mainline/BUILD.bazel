@@ -37,6 +37,7 @@ matrix_go_library(
         "task_catalog.go",
         "verification_previews.go",
         "workbench.go",
+        "workflow_verification.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline",
     visibility = ["//app/service/devops:__subpackages__"],

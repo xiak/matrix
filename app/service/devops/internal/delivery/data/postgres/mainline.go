@@ -126,7 +126,7 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 	}
 	if !candidatesOnly && focus == "" {
 		rows, err := t.tx.Query(ctx, `SELECT id,(document#>>'{input,change,number}')::bigint,document#>>'{input,change,headCommit}',state,updated_at
-   FROM delivery.pipeline_runs WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY created_at DESC,id LIMIT 24`, tenant, id)
+   FROM delivery.repository_checks WHERE tenant_id=$1 AND pipeline_id=$2 ORDER BY created_at DESC,id LIMIT 24`, tenant, id)
 		if err != nil {
 			return state, err
 		}
@@ -272,7 +272,7 @@ func (t mainlineTx) FlowEvidence(ctx context.Context, checks, deliveries []devop
                  WHERE h.tenant_id=r.tenant_id AND h.pipeline_id=r.pipeline_id AND h.run_id=r.id
                    AND r.id=ANY($4::text[]) ORDER BY h.version LIMIT $5) step),
         a.document
- FROM delivery.pipeline_runs r
+ FROM delivery.repository_checks r
  LEFT JOIN delivery.artifact_versions a ON a.tenant_id=r.tenant_id AND a.pipeline_id=r.pipeline_id
       AND a.run_id=r.id AND r.id=ANY($4::text[])
  WHERE r.tenant_id=$1 AND r.pipeline_id=$2 AND (r.id=ANY($3::text[]) OR r.id=ANY($4::text[]))`,

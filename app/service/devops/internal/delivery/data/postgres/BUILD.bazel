@@ -38,6 +38,7 @@ matrix_go_library(
         "software_release.go",
         "source_acquisition.go",
         "source_observation.go",
+        "workflow_verification.go",
         "write.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres",
