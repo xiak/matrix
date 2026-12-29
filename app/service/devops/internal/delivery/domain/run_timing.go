@@ -66,19 +66,30 @@ type CheckNodeTiming struct {
 	ElapsedUs  *int64     `json:"elapsedUs,omitempty"`
 }
 
+// CheckNodeReceipt is the public identity of an accepted node result. It
+// never contains worker location, lease details or the attestation itself.
+type CheckNodeReceipt struct {
+	Task                 devops.TaskVersion `json:"task"`
+	PlanDigest           string             `json:"planDigest"`
+	ToolchainImageDigest string             `json:"toolchainImageDigest"`
+	SourceArchiveDigest  string             `json:"sourceArchiveDigest"`
+	ContentDigest        string             `json:"contentDigest"`
+}
+
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
-	Stage           devops.PipelineRunStage                         `json:"stage"`
-	Attempt         int                                             `json:"attempt"`
-	StartedAt       time.Time                                       `json:"startedAt"`
-	CompletedAt     *time.Time                                      `json:"completedAt,omitempty"`
-	Reclaimed       bool                                            `json:"reclaimed"`
-	Snapshot        *CheckSourceSnapshot                            `json:"snapshot,omitempty"`
-	Verification    *CheckVerification                              `json:"verification,omitempty"`
-	NodeStates      map[devops.VerificationStepKind]string          `json:"nodeStates,omitempty"`
-	ReportConfirmed bool                                            `json:"reportConfirmed,omitempty"`
-	NodeTimings     map[devops.VerificationStepKind]CheckNodeTiming `json:"nodeTimings,omitempty"`
+	Stage           devops.PipelineRunStage                          `json:"stage"`
+	Attempt         int                                              `json:"attempt"`
+	StartedAt       time.Time                                        `json:"startedAt"`
+	CompletedAt     *time.Time                                       `json:"completedAt,omitempty"`
+	Reclaimed       bool                                             `json:"reclaimed"`
+	Snapshot        *CheckSourceSnapshot                             `json:"snapshot,omitempty"`
+	Verification    *CheckVerification                               `json:"verification,omitempty"`
+	NodeReceipts    map[devops.VerificationStepKind]CheckNodeReceipt `json:"nodeReceipts,omitempty"`
+	NodeStates      map[devops.VerificationStepKind]string           `json:"nodeStates,omitempty"`
+	ReportConfirmed bool                                             `json:"reportConfirmed,omitempty"`
+	NodeTimings     map[devops.VerificationStepKind]CheckNodeTiming  `json:"nodeTimings,omitempty"`
 }
 
 type CheckTaskTiming struct {
@@ -131,27 +142,53 @@ func ObserveCheck(run devops.PipelineRun, revision devops.PipelineRevision, wind
 	if err != nil {
 		return CheckTiming{}, err
 	}
-	var waves [][]string
+	var plan devops.VerificationPlan
 	if g := revision.Spec.VerificationGraph; g != nil {
-		plan, err := devops.CompileVerificationGraph(*g)
+		plan, err = devops.CompileVerificationGraph(*g)
 		if err != nil || run.MergeTrial != nil && !g.MergeCandidate {
 			return CheckTiming{}, errCheckClock
 		}
 		out.Execution = &CheckExecution{Revision: revision.Revision, RevisionDigest: revision.ContentDigest, Checkout: plan.Checkout, Graph: plan.Graph}
-		waves = plan.Waves
 	}
+	var archive string
+	seen := make(map[string]bool)
 	for i, t := range out.Tasks {
+		if t.Snapshot != nil {
+			archive = t.Snapshot.ArchiveDigest
+		}
 		if t.ReportConfirmed && (t.Stage != devops.PipelineRunStageReport || t.CompletedAt == nil || i != len(out.Tasks)-1) {
 			return CheckTiming{}, errCheckClock
 		}
 		if out.Execution != nil && t.Checkout != nil && *t.Checkout != out.Execution.Checkout {
 			return CheckTiming{}, errCheckClock
 		}
-		if !t.matchesWaves(waves) {
+		if !t.matchesWaves(plan.Waves) {
 			return CheckTiming{}, errCheckClock
+		}
+		if t.NodeReceipts != nil && (t.Stage != devops.PipelineRunStageVerify || len(t.NodeReceipts) == 0) {
+			return CheckTiming{}, errCheckClock
+		}
+		// Different attempts may span a plan encoding upgrade. Sibling
+		// nodes, however, always belong to one and the same plan.
+		var digest string
+		for id, r := range t.NodeReceipts {
+			state := t.NodeStates[id]
+			if (state != "PASSED" && state != "FAILED") || !r.matchesNode(id, plan) ||
+				(digest != "" && digest != r.PlanDigest) || (archive != "" && archive != r.SourceArchiveDigest) || seen[r.ContentDigest] {
+				return CheckTiming{}, errCheckClock
+			}
+			digest, archive = r.PlanDigest, r.SourceArchiveDigest
+			seen[r.ContentDigest] = true
 		}
 	}
 	return out, nil
+}
+
+func (r CheckNodeReceipt) matchesNode(id devops.VerificationStepKind, plan devops.VerificationPlan) bool {
+	return r.Task.ID == string(id) && slices.ContainsFunc(plan.Graph.Nodes, func(n devops.VerificationNode) bool { return n.Task == r.Task }) &&
+		r.ToolchainImageDigest == plan.ToolchainImageDigest && r.PlanDigest != "" &&
+		(r.PlanDigest == plan.PlanDigest || r.PlanDigest == plan.ReservationDigestV1()) &&
+		devops.ValidateDigest("sourceArchiveDigest", r.SourceArchiveDigest) == nil && devops.ValidateDigest("contentDigest", r.ContentDigest) == nil
 }
 
 func (t CheckTaskTiming) matchesWaves(waves [][]string) bool {

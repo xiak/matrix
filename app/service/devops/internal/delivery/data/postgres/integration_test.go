@@ -2260,7 +2260,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	})
 	for _, other := range []*pgxpool.Pool{workerPool, checkReporterPool} {
 		assertDenied(t, func() error {
-			_, err := other.Exec(ctx, `SELECT * FROM delivery.read_check_windows($1,$2,$3)`, queuedRun.ProjectID, queuedRun.PipelineID, queuedRun.ID)
+			_, err := other.Exec(ctx, `SELECT * FROM delivery.read_check_windows($1,$2,$3,true)`, queuedRun.ProjectID, queuedRun.PipelineID, queuedRun.ID)
 			return err
 		})
 	}
@@ -3693,6 +3693,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					t.Fatal("nonterminating projection")
 				}
 			}
+			var containsReceipts bool
+			if err := admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM delivery.check_history h, jsonb_array_elements(h.task_windows) w WHERE w ? 'nodeReceipts')`).Scan(&containsReceipts); err != nil || containsReceipts {
+				t.Fatal("history copied individual receipt data", err)
+			}
 			full := read(tenant, "")
 			if total < 3 || project() != 0 || full.Status != "READY" || full.Progress.Indexed != 3 || full.Progress.Through == nil || full.Progress.Through.RunID != failed.ID ||
 				full.Summary == nil || full.Summary.Failed == 0 || full.Digest == "" || len(full.Items) != 3 || full.Items[0].Check.State != devopsv1.PipelineRunFailed ||
@@ -4020,16 +4024,25 @@ func assertDurableVerification(
 		}
 		return a.d, b.d
 	}
-	nodeTimes := func(c buildexecution.Command) map[devopsv1.VerificationStepKind]domain.CheckNodeTiming {
+	nodeAttempt := func(c buildexecution.Command) domain.CheckTaskTiming {
 		t.Helper()
 		m := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, c.Lease.Run)
 		for _, w := range m.Tasks {
 			if w.Stage == "VERIFY" && w.Attempt == int(c.Lease.Intent.Attempt) {
-				return w.NodeTimings
+				return w
 			}
 		}
 		t.Fatal("missing verification attempt")
-		return nil
+		return domain.CheckTaskTiming{}
+	}
+	assertReceipt := func(w domain.CheckTaskTiming, node buildexecution.NodeExecution) {
+		t.Helper()
+		r := node.Observation.Receipt
+		want := domain.CheckNodeReceipt{Task: r.Node.Task, PlanDigest: r.Node.PlanDigest, ToolchainImageDigest: r.ToolchainImageDigest,
+			SourceArchiveDigest: r.SourceArchiveDigest, ContentDigest: r.ContentDigest}
+		if got := w.NodeReceipts[devopsv1.VerificationStepKind(r.Node.Task.ID)]; got != want {
+			t.Fatalf("node receipt does not match the accepted observation for %s", r.Node.Task.ID)
+		}
 	}
 	report := func(c buildexecution.Command, expected devopsbuildv1.Conclusion, test, vet string) {
 		t.Helper()
@@ -4097,7 +4110,11 @@ func assertDurableVerification(
 	if len(a.Ready) != 2 || len(b.Ready) != 0 || !reflect.DeepEqual(b.Observe, a.Ready) {
 		t.Fatal("reservation lost or dispatched twice")
 	}
-	pendingTimes := nodeTimes(c)
+	pending := nodeAttempt(c)
+	if pending.NodeReceipts != nil {
+		t.Fatal("unconfirmed reservations have no receipts")
+	}
+	pendingTimes := pending.NodeTimings
 	if len(pendingTimes) != 2 {
 		t.Fatal("missing node reservations", pendingTimes)
 	}
@@ -4258,7 +4275,10 @@ func assertDurableVerification(
 	if !a.Joined || a.Conclusion != devopsbuildv1.ConclusionPassed || a.JoinedAt.IsZero() || b.Joined || b.Conclusion != "" || len(b.Observe) != 1 {
 		t.Fatal("expected exactly one join")
 	}
-	settledTimes := nodeTimes(recovered)
+	settled := nodeAttempt(recovered)
+	assertReceipt(settled, first)
+	assertReceipt(settled, second)
+	settledTimes := settled.NodeTimings
 	for id, n := range pendingTimes {
 		s := settledTimes[id]
 		if !s.ReservedAt.Equal(n.ReservedAt) || s.SettledAt == nil || s.ElapsedUs == nil || *s.ElapsedUs != s.SettledAt.Sub(n.ReservedAt).Microseconds() {
@@ -4271,8 +4291,8 @@ func assertDurableVerification(
 	}
 	report(recovered, devopsbuildv1.ConclusionPassed, "PASSED", "PASSED")
 	parallelRun := recovered.Lease.Run
-	if !reflect.DeepEqual(settledTimes, nodeTimes(recovered)) {
-		t.Fatal("replay or join reset node clocks")
+	if replayed := nodeAttempt(recovered); !reflect.DeepEqual(settledTimes, replayed.NodeTimings) || !reflect.DeepEqual(settled.NodeReceipts, replayed.NodeReceipts) {
+		t.Fatal("replay or join reset node clocks or receipts")
 	}
 	deny(one)
 	deny(two)
@@ -4292,6 +4312,10 @@ func assertDurableVerification(
 	last := progress.Tasks[len(progress.Tasks)-1]
 	if last.NodeStates["GO_TEST"] != "FAILED" || last.NodeStates["GO_VET"] != "RESERVED" || last.Verification != nil || last.ReportConfirmed {
 		t.Fatal("did not distinguish individual results from join")
+	}
+	assertReceipt(last, first)
+	if len(last.NodeReceipts) != 1 {
+		t.Fatal("reserved sibling must not have a receipt")
 	}
 	second, two = sign(c, b.Ready[0], devopsbuildv1.ConclusionPassed, 1)
 	approve(two)
@@ -4323,7 +4347,12 @@ func assertDurableVerification(
 		len(previous.Execution.Graph.Nodes[0].Needs) != 0 || previous.Execution.RevisionDigest != parallelRun.Input.PipelineRevisionDigest {
 		t.Fatal("later activation rewired a completed graph")
 	}
-	if times := nodeTimes(c); len(times) != 1 || times["GO_VET"].ElapsedUs == nil {
+	blocked := nodeAttempt(c)
+	assertReceipt(blocked, first)
+	if len(blocked.NodeReceipts) != 1 {
+		t.Fatal("blocked successor has a receipt")
+	}
+	if times := blocked.NodeTimings; len(times) != 1 || times["GO_VET"].ElapsedUs == nil {
 		t.Fatal("clock for blocked successor", times)
 	}
 	c = start(true)
@@ -4353,7 +4382,12 @@ func assertDurableVerification(
 	if d := turn(c, &second); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionCancelled {
 		t.Fatal("cancelled run joined as success")
 	}
-	if times := nodeTimes(c); len(times) != 2 || times["GO_VET"].SettledAt == nil || times["GO_TEST"].SettledAt == nil || times["GO_TEST"].ReservedAt.Before(*times["GO_VET"].SettledAt) {
+	cancelling := nodeAttempt(c)
+	assertReceipt(cancelling, first)
+	if len(cancelling.NodeReceipts) != 1 {
+		t.Fatal("cancelled node has a verification result")
+	}
+	if times := cancelling.NodeTimings; len(times) != 2 || times["GO_VET"].SettledAt == nil || times["GO_TEST"].SettledAt == nil || times["GO_TEST"].ReservedAt.Before(*times["GO_VET"].SettledAt) {
 		t.Fatal("bad serial cancellation clocks", times)
 	}
 

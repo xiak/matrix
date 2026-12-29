@@ -573,6 +573,17 @@
           ]
         },
         "description": "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration.",
+        "if": {
+          "properties": {
+            "tasks": {
+              "contains": {
+                "required": [
+                  "nodeReceipts"
+                ]
+              }
+            }
+          }
+        },
         "oneOf": [
           {
             "properties": {
@@ -721,6 +732,11 @@
           "startedAt",
           "tasks"
         ],
+        "then": {
+          "required": [
+            "execution"
+          ]
+        },
         "type": "object"
       },
       "CheckExecution": {
@@ -944,6 +960,38 @@
           "scope",
           "status",
           "window"
+        ],
+        "type": "object"
+      },
+      "CheckNodeReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "contentDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "planDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "sourceArchiveDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskVersion"
+          },
+          "toolchainImageDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "contentDigest",
+          "planDigest",
+          "sourceArchiveDigest",
+          "task",
+          "toolchainImageDigest"
         ],
         "type": "object"
       },
@@ -1447,6 +1495,76 @@
                 }
               }
             }
+          },
+          {
+            "if": {
+              "properties": {
+                "nodeReceipts": {
+                  "required": [
+                    "GO_TEST"
+                  ]
+                }
+              },
+              "required": [
+                "nodeReceipts"
+              ]
+            },
+            "then": {
+              "properties": {
+                "nodeStates": {
+                  "properties": {
+                    "GO_TEST": {
+                      "enum": [
+                        "PASSED",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "GO_TEST"
+                  ]
+                }
+              },
+              "required": [
+                "nodeStates"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "nodeReceipts": {
+                  "required": [
+                    "GO_VET"
+                  ]
+                }
+              },
+              "required": [
+                "nodeReceipts"
+              ]
+            },
+            "then": {
+              "properties": {
+                "nodeStates": {
+                  "properties": {
+                    "GO_VET": {
+                      "enum": [
+                        "PASSED",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "GO_VET"
+                  ]
+                }
+              },
+              "required": [
+                "nodeStates"
+              ]
+            }
           }
         ],
         "dependentRequired": {
@@ -1479,6 +1597,50 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "nodeReceipts": {
+            "additionalProperties": false,
+            "description": "Accepted node receipts for this attempt, by task. Only passed or failed verification nodes with independent receipts. No runner, lease or signature material.",
+            "minProperties": 1,
+            "properties": {
+              "GO_TEST": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CheckNodeReceipt"
+                  },
+                  {
+                    "properties": {
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "const": "GO_TEST"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "GO_VET": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CheckNodeReceipt"
+                  },
+                  {
+                    "properties": {
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "const": "GO_VET"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "type": "object"
           },
           "nodeStates": {
             "additionalProperties": false,

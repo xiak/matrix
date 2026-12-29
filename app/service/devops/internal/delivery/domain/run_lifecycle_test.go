@@ -119,6 +119,77 @@ func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
 	if err != nil || observed.Tasks[0].Verification != nil || observed.Tasks[0].NodeStates["GO_TEST"] != "RESERVED" {
 		t.Fatal("premature settlement", err)
 	}
+	t.Run("receipts follow the frozen task, plan, and archive", func(t *testing.T) {
+		plan, err := devopsv1.CompileVerificationGraph(*a.Revision.Spec.VerificationGraph)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vet := CheckNodeReceipt{Task: tasks[1], PlanDigest: plan.PlanDigest, ToolchainImageDigest: plan.ToolchainImageDigest,
+			SourceArchiveDigest: ContentDigest([]byte("source")), ContentDigest: ContentDigest([]byte("vet"))}
+		test := vet
+		test.Task = tasks[0]
+		test.ContentDigest = ContentDigest([]byte("test"))
+		progress := window
+		progress.NodeReceipts = map[devopsv1.VerificationStepKind]CheckNodeReceipt{"GO_VET": vet}
+		got, e := ObserveCheck(run, a.Revision, []CheckTaskWindow{progress})
+		if e != nil || len(got.Tasks[0].NodeReceipts) != 1 || got.Tasks[0].NodeReceipts["GO_VET"] != vet {
+			t.Fatal("lost receipt before join", e)
+		}
+		progress.NodeReceipts["GO_TEST"] = test
+		if _, e := ObserveCheck(run, a.Revision, []CheckTaskWindow{progress}); e == nil {
+			t.Error("reserved sibling had a receipt")
+		}
+		settled := progress
+		settled.NodeTimings = nil
+		settled.NodeStates = map[devopsv1.VerificationStepKind]string{"GO_TEST": "FAILED", "GO_VET": "PASSED"}
+		read := func(items ...CheckTaskWindow) error { _, e := ObserveCheck(run, a.Revision, items); return e }
+		if e := read(settled); e != nil {
+			t.Fatal("receipt without node clock", e)
+		}
+		for name, mutate := range map[string]func(*CheckNodeReceipt){
+			"sibling":              func(r *CheckNodeReceipt) { r.Task = vet.Task },
+			"other version":        func(r *CheckNodeReceipt) { r.Task.Version++ },
+			"other plan":           func(r *CheckNodeReceipt) { r.PlanDigest = vet.ContentDigest },
+			"mixed plan encodings": func(r *CheckNodeReceipt) { r.PlanDigest = plan.ReservationDigestV1() },
+			"other tool":           func(r *CheckNodeReceipt) { r.ToolchainImageDigest = vet.ContentDigest },
+			"other archive":        func(r *CheckNodeReceipt) { r.SourceArchiveDigest = vet.ContentDigest },
+			"reused receipt":       func(r *CheckNodeReceipt) { r.ContentDigest = vet.ContentDigest },
+			"missing digest":       func(r *CheckNodeReceipt) { r.ContentDigest = "" },
+		} {
+			bad := settled
+			bad.NodeReceipts = maps.Clone(settled.NodeReceipts)
+			n := test
+			mutate(&n)
+			bad.NodeReceipts["GO_TEST"] = n
+			if read(bad) == nil {
+				t.Error(name)
+			}
+		}
+		old := settled
+		old.CompletedAt = &t0
+		prior := vet
+		prior.PlanDigest = plan.ReservationDigestV1()
+		prior.ContentDigest = ContentDigest([]byte("prior"))
+		old.NodeReceipts = map[devopsv1.VerificationStepKind]CheckNodeReceipt{"GO_VET": prior}
+		old.NodeStates = map[devopsv1.VerificationStepKind]string{"GO_VET": "PASSED"}
+		settled.Attempt = 2
+		if e := read(old, settled); e != nil {
+			t.Fatal("historical plan from a previous attempt", e)
+		}
+		old.NodeReceipts["GO_VET"] = vet
+		if read(old, settled) == nil {
+			t.Error("same receipt used in two attempts")
+		}
+		checkout := CheckTaskWindow{Stage: "FETCH", Attempt: 1, StartedAt: run.CreatedAt, CompletedAt: &t0,
+			Snapshot: &CheckSourceSnapshot{HeadCommit: run.Input.Change.HeadCommit, TrustedBaseCommit: run.Input.Change.TrustedBaseCommit, ArchiveDigest: vet.SourceArchiveDigest, ArchiveBytes: 1}}
+		if e := read(checkout, settled); e != nil {
+			t.Fatal("matched checkout", e)
+		}
+		checkout.Snapshot.ArchiveDigest = vet.ContentDigest
+		if read(checkout, settled) == nil {
+			t.Error("wrong checkout")
+		}
+	})
 	for name, mutate := range map[string]func(*CheckTaskWindow){
 		"failed predecessor":    func(w *CheckTaskWindow) { w.NodeStates["GO_VET"] = "FAILED" },
 		"unsettled predecessor": func(w *CheckTaskWindow) { w.NodeStates["GO_VET"] = "RESERVED"; w.NodeTimings = nil },

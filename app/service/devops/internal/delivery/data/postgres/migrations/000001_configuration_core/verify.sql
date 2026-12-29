@@ -612,7 +612,7 @@ BEGIN
             ('project_check_history', ''),
             ('read_check_history', 'requested_runs text[]'),
             ('read_check_windows',
-             'requested_project_id text, requested_pipeline_id text, requested_run_id text'),
+             'requested_project_id text, requested_pipeline_id text, requested_run_id text, include_node_receipts boolean'),
             ('read_pipeline_run_logs',
              'requested_run_id text, requested_after_sequence bigint, submitted_operation jsonb, submitted_audit_event jsonb'),
             ('complete_build_task',
@@ -692,11 +692,11 @@ BEGIN
         RAISE EXCEPTION 'invalid DevOps check history boundary';
     END IF;
 
-    IF NOT has_function_privilege('matrix_devops_api', 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
+    IF NOT has_function_privilege('matrix_devops_api', 'delivery.read_check_windows(text,text,text,boolean)', 'EXECUTE')
        OR EXISTS (
            SELECT 1 FROM unnest(ARRAY['matrix_devops_worker', 'matrix_devops_source_fetcher',
                     'matrix_devops_source_observer', 'matrix_devops_check_reporter']) AS runtime(role_name)
-            WHERE has_function_privilege(runtime.role_name, 'delivery.read_check_windows(text,text,text)', 'EXECUTE')
+            WHERE has_function_privilege(runtime.role_name, 'delivery.read_check_windows(text,text,text,boolean)', 'EXECUTE')
        ) THEN
         RAISE EXCEPTION 'invalid DevOps check timing privileges';
     END IF;

@@ -6753,8 +6753,9 @@ GRANT EXECUTE ON FUNCTION delivery.append_build_logs(
 
 -- One statement snapshot for a single authorized run. No lease identity,
 -- fencing token, logs or runner placement may leave the task boundary.
+DROP FUNCTION IF EXISTS delivery.read_check_windows(text, text, text);
 CREATE OR REPLACE FUNCTION delivery.read_check_windows(
-    requested_project_id text, requested_pipeline_id text, requested_run_id text
+    requested_project_id text, requested_pipeline_id text, requested_run_id text, include_node_receipts boolean
 )
 RETURNS TABLE (run_document jsonb, task_windows jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -6802,7 +6803,25 @@ AS $function$
                   FROM jsonb_array_elements(b.document->'steps') WITH ORDINALITY step(value, pos))
             ) || CASE WHEN b.executor_id IS NULL THEN jsonb_build_object('waves',b.document->'waves')
                       ELSE '{}'::jsonb END END
-        ) ORDER BY t.created_at, t.stage, t.attempt)
+        ) || CASE WHEN include_node_receipts AND t.stage = 'VERIFY' THEN jsonb_build_object(
+            -- Return only the public identifiers of a command's accepted
+            -- terminal node. Never expose the raw observation or approval.
+            'nodeReceipts', (
+                SELECT jsonb_object_agg(n.key, CASE WHEN
+                    v->>'tenantId'=t.tenant_id AND v->>'runId'=t.run_id AND v->>'inputDigest'=t.input_digest
+                    AND v->>'commandId'=n.value->>'commandId'
+                    AND v->>'pipelineRevisionId'=r.pipeline_revision_id
+                    AND v->>'pipelineRevisionDigest'=r.pipeline_revision_digest
+                    THEN jsonb_build_object(
+                        'task',jsonb_build_object('id',v#>'{node,task,id}','version',v#>'{node,task,version}'),
+                        'planDigest',v#>'{node,planDigest}', 'toolchainImageDigest',v->'toolchainImageDigest',
+                        'sourceArchiveDigest',v->'sourceArchiveDigest', 'contentDigest',v->'contentDigest')
+                    END)
+                  FROM jsonb_each(t.verification_nodes) n
+                  CROSS JOIN LATERAL (SELECT n.value#>'{observation,receipt}' AS v) accepted
+                 WHERE n.value#>>'{observation,state}'='TERMINAL' AND v->>'conclusion' IN ('PASSED','FAILED')
+            )
+        ) ELSE '{}'::jsonb END ORDER BY t.created_at, t.stage, t.attempt)
           FROM delivery.pipeline_run_tasks t
           LEFT JOIN delivery.source_archives a
             ON t.stage = 'FETCH' AND t.status = 'COMPLETED'
@@ -6821,10 +6840,10 @@ AS $function$
        AND r.project_id = requested_project_id AND r.pipeline_id = requested_pipeline_id
        AND r.id = requested_run_id
 $function$;
-REVOKE ALL ON FUNCTION delivery.read_check_windows(text, text, text)
+REVOKE ALL ON FUNCTION delivery.read_check_windows(text, text, text, boolean)
     FROM PUBLIC, matrix_devops_worker, matrix_devops_check_reporter,
          matrix_devops_source_fetcher, matrix_devops_source_observer;
-GRANT EXECUTE ON FUNCTION delivery.read_check_windows(text, text, text) TO matrix_devops_api;
+GRANT EXECUTE ON FUNCTION delivery.read_check_windows(text, text, text, boolean) TO matrix_devops_api;
 
 -- Terminal events and run/task state commit atomically. Match receipts
 -- rather than a high timestamp: an earlier transaction may commit late.
@@ -6876,7 +6895,7 @@ BEGIN
         SELECT entry.tenant_id,entry.event_id,entry.id,
                sha256(convert_to(jsonb_build_array(entry.document,w.run_document,w.task_windows)::text,'UTF8')),
                entry.created_at,clock_timestamp(),w.task_windows
-          FROM delivery.read_check_windows(entry.project_id,entry.pipeline_id,entry.id) w
+          FROM delivery.read_check_windows(entry.project_id,entry.pipeline_id,entry.id,false) w
         ON CONFLICT DO NOTHING;
         IF FOUND THEN
             inserted := inserted + 1;
