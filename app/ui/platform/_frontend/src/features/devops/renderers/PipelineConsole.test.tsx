@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { moduleUsage } from "../repositories/moduleUsage";
 import { checkMetrics } from "../repositories/checkMetrics";
 import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
@@ -4463,6 +4464,134 @@ const changePath = "projects/sales/changes/" + runId;
 const supplyPath = changePath + "/supply-chain?pipelineId=orders";
 const sbomPath = changePath + "/sbom?pipelineId=orders";
 const chainButton = (name: string) => document.querySelector<HTMLButtonElement>('button[data-action="' + name + '"]');
+
+const modulePage = (items: unknown[], projectId = "sales", nextAfter?: string) =>
+  page(items, { projectId, observedAt, nextAfter });
+const moduleTarget = (id: string) => ({ ...archive.target, deploymentId: id });
+const moduleArtifact = (n: number, version: string, id: string) => ({
+  ...publication, runId: "pipeline-run-" + String(n).repeat(48), artifactId: "artifact-" + String(n).repeat(64),
+  manifestDigest: "sha256:" + String(n).repeat(64), target: moduleTarget(id),
+  inventory: { ...publication.inventory, modules: [{ path: "example.test/tax", version }] }
+});
+const hostingView = (id: string, n: number, runtimeVerified?: boolean) => Response.json({
+  ...moduleTarget(id), tenantId: "tenant", revisionId: "revision-2", generation: 2, resourceVersion: 5, phase: "READY",
+  desiredState: "RUNNING", observedAt, health: "HEALTHY", observedRevisionId: "revision-2", observedGeneration: 2,
+  placementPolicyId: "local", digest, runtimeVerified,
+  components: [{ name: archive.target.component, replicas: 1, configurationRevisionIds: [], artifactDigest: "sha256:" + String(n).repeat(64) }]
+});
+const usagePath = "projects/sales/go-module-usage";
+const usageStatus = () => document.querySelector("[data-usage-results]")?.getAttribute("data-usage-results");
+const filterUsage = (name: string, value: string) => fireEvent.change(document.querySelector('select[name="' + name + '"]')!, { target: { value } });
+const builds = () => document.querySelector("[data-build-projects]")?.getAttribute("data-build-projects");
+const currentUsage = () => document.querySelector("[data-running-projects]")?.getAttribute("data-running-projects");
+
+it("counts linked versions per visible project and follows an older digest after rollback, independently per deployment", async () => {
+  let current = 2, authorized = true, contacts = 0;
+  const first = moduleArtifact(1, "v1.0.0", "prod");
+  const second = moduleArtifact(2, "v1.2.0", "prod");
+  const third = moduleArtifact(3, "v1.0.0", "test");
+  const read = vi.fn(async (url: string, req: RequestInit) => {
+    expect(req.method ?? "GET").toBe("GET");
+    switch (url.replace("/api/platform/devops/v1/", "")) {
+      case "projects": return page([{ id: "sales", name: "Shop" }, { id: "shipping", name: "Shop" }]);
+      case "source-connections": case "pipelines": return page([]);
+      case usagePath: return modulePage([second, first, third]);
+      case "projects/shipping/go-module-usage": return authorized ? modulePage([moduleArtifact(4, "v1.0.0", "carrier")], "shipping") :
+        Response.json({}, { status: 403 });
+      case "/api/platform/paas/v1/deployments/prod/release-impact": contacts++; return hostingView("prod", current, true);
+      case "/api/platform/paas/v1/deployments/test/release-impact": return hostingView("test", 3);
+      case "/api/platform/paas/v1/deployments/carrier/release-impact": return hostingView("carrier", 4, true);
+      default: throw new Error("unexpected request");
+    }
+  });
+  vi.stubGlobal("fetch", read);
+  render(changes());
+  await waitFor(() => expect(projectAction("module-usage")).toBeTruthy());
+  expect(read.mock.calls.some(([url]) => url.includes("go-module-usage"))).toBe(false);
+  fireEvent.click(projectAction("module-usage"));
+  await waitFor(() => expect(builds()).toBe("1"));
+  filterUsage("compare-project", "shipping");
+  await waitFor(() => expect(builds()).toBe("2"));
+  expect(contacts).toBe(0);
+  expect(currentUsage()).toBeUndefined();
+  fireEvent.click(projectAction("verify-module-usage"));
+  await waitFor(() => expect(currentUsage()).toBe("2"));
+  expect(contacts).toBe(1);
+  expect(document.querySelectorAll('[data-module-target="unknown"]')).toHaveLength(1);
+  filterUsage("module-version", "v1.0.0");
+  expect(builds()).toBe("2");
+  expect(currentUsage()).toBe("1");
+  current = 1;
+  fireEvent.click(projectAction("verify-module-usage"));
+  expect(currentUsage()).toBeUndefined();
+  await waitFor(() => expect(currentUsage()).toBe("2"));
+  expect(contacts).toBe(2);
+  filterUsage("module-version", "v1.2.0");
+  expect(builds()).toBe("1");
+  expect(currentUsage()).toBe("0");
+  authorized = false;
+  fireEvent.click(projectAction("refresh-usage"));
+  await waitFor(() => expect(document.querySelector("[data-module-usage] [role=alert]")).toBeTruthy());
+  expect(builds()).toBeUndefined();
+  expect(currentUsage()).toBeUndefined();
+  expect(document.querySelector("[data-module-artifact]")).toBeNull();
+  fireEvent.click(projectAction("back"));
+  await waitFor(() => expect(document.activeElement).toBe(projectAction("module-usage")));
+});
+
+it("attributes a replacement to its effective coordinates without inferring local versions or old inventories", async () => {
+  const legacy = { ...moduleArtifact(1, "v1.0.0", "test"), inventory: undefined, inventoryStatus: "MISSING" };
+  const calls = changesAPI(path => path === usagePath ? modulePage([publication, legacy]) : Response.json({}, { status: 403 }));
+  render(changes());
+  await changesButton();
+  fireEvent.click(projectAction("module-usage"));
+  await waitFor(() => expect(builds()).toBe("1"));
+  const version = () => document.querySelector<HTMLSelectElement>('[name="module-version"]')!;
+  expect(version().options[1]?.value).toBe("v2.1.0");
+  filterUsage("go-module", "example.test/pack");
+  expect(builds()).toBe("0");
+  filterUsage("go-module", "example.test/money");
+  expect(builds()).toBe("0");
+  expect(version().disabled).toBe(true);
+  expect(calls.mock.calls.filter(([url]) => url.includes("go-module-usage"))).toHaveLength(1);
+  fireEvent.click(projectAction("verify-module-usage"));
+  await waitFor(() => expect(usageStatus()).toBe("checked"));
+  expect(document.querySelector('[data-module-target="denied"]')).toBeTruthy();
+  expect(document.querySelector('[data-module-target="unbound"]')).toBeTruthy();
+});
+
+it("replaces an authorized page and discards a changed scope after a hosting read", async () => {
+  const rows = Array.from({ length: 8 }, (_, n) => moduleArtifact(n + 1, "v1.0.0", "prod"));
+  const last = rows.at(-1)!.artifactId;
+  let authorized = true;
+  changesAPI(path => {
+    if (path === usagePath) return modulePage(rows, "sales", last);
+    if (path === usagePath + "?after=" + last) return modulePage(authorized ? [publication, moduleArtifact(9, "v2.0.0", "prod")] : []);
+    if (path.endsWith("/release-impact")) { authorized = false; return hostingView("prod", 9, true); }
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  await changesButton();
+  fireEvent.click(projectAction("module-usage"));
+  await waitFor(() => expect(document.querySelectorAll("[data-module-artifact]")).toHaveLength(8));
+  fireEvent.click(projectAction("older-usage"));
+  await waitFor(() => expect(document.querySelectorAll("[data-module-artifact]")).toHaveLength(2));
+  fireEvent.click(projectAction("verify-module-usage"));
+  await waitFor(() => expect(document.querySelector("[data-module-usage] [role=alert]")).toBeTruthy());
+  expect(builds()).toBeUndefined();
+  expect(currentUsage()).toBeUndefined();
+});
+
+it("rejects mixed tenants, duplicated receipts, contradictory inventories and invalid coordinates", async () => {
+  for (const invalid of [() => page([publication], { observedAt, projectId: "sales", scope: { tenantId: "other" } }),
+    () => modulePage([publication], "other"), () => modulePage([publication, publication]),
+    () => modulePage([{ ...publication, inventoryStatus: "MISSING" }]),
+    () => modulePage([{ ...publication, inventory: { ...publication.inventory, modules: [{ path: "example.test/tax", version: "latest" }] } }]),
+    () => modulePage([{ ...moduleArtifact(1, "v2.1.0", "prod"), manifestDigest: digest }, publication])]) {
+    changesAPI(invalid);
+    await expect(moduleUsage(installedRoutes, "tenant", "browser", [{ project: "sales" }], false, new AbortController().signal)).rejects.toThrow();
+  }
+});
 
 const timingPath = changePath + "/timing?pipelineId=orders";
 const finished = "2026-12-20T01:02:05.000001Z";

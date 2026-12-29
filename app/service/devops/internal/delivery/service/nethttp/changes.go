@@ -92,6 +92,53 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 	writeDelivery(w, r, page, e)
 }
 
+func (v *handler) moduleUsage(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || r.URL.ForceQuery || r.URL.RawQuery != "" && (strings.Contains(r.URL.RawQuery, "&") || !mainline.ValidPublicationID(q.Get("after"))) {
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid publication cursor", "use only the previous page's nextAfter", false)
+		return
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	collection, ok := v.authorizeResource(w, r, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	page, err := v.config.Mainline.ModuleUsage(r.Context(), project, a, collection, q.Get("after"), func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, id)
+	})
+	if errors.Is(err, port.ErrUnauthenticated) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	if err == nil {
+		for _, previous := range []port.Authorization{a, collection} {
+			current, ok := v.authorizeResource(w, r, previous.Action, previous.Resource.Kind, devops.ResourceID(previous.Resource.ID), previous.List)
+			if !ok {
+				return
+			}
+			if current.Subject != previous.Subject || current.TenantID != previous.TenantID {
+				writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+				return
+			}
+		}
+	}
+	writeDelivery(w, r, page, err)
+}
+
 func (v *handler) checkMetrics(w http.ResponseWriter, r *http.Request) {
 	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
 		return

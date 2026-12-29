@@ -138,7 +138,7 @@ function checkFlow(flow: ChangeFlow, item?: Delivery, target?: Target) {
   }
 }
 
-function checkTarget(target?: Target) {
+export function checkTarget(target?: Target) {
   if (target !== undefined && (!target || !positive(target.generation) || !positive(target.resourceVersion) ||
       ![target.applicationId, target.deploymentId, target.component].every((id) => valid(pipelineID, id)))) reject();
 }

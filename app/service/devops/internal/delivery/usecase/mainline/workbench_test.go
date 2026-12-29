@@ -341,6 +341,31 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 				decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, r.PipelineID),
 				decision(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, r.ID))
 		}
+		projectRead := decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID)
+		collection := decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection")
+		collection.List = true
+		loadUsage := func(anchor string, revoke bool) (ModuleUsagePage, error) {
+			checked := false
+			return ledger.ModuleUsage(t.Context(), r.ProjectID, projectRead, collection, anchor, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+				if kind == iam.ResourcePipelineRun {
+					if checked && revoke {
+						return port.Authorization{}, port.ErrPermissionDenied
+					}
+					checked = true
+				}
+				return decision(action, kind, id), nil
+			})
+		}
+		legacy, err := loadUsage("", false)
+		if err != nil || len(legacy.Items) != 1 || legacy.Items[0].InventoryStatus != "MISSING" || legacy.Items[0].Inventory != nil || legacy.Items[0].Target == nil || *legacy.Items[0].Target != enrollment.Target {
+			t.Fatal("legacy rollback lost its original target", err)
+		}
+		if revoked, err := loadUsage("", true); !errors.Is(err, domain.ErrPublicationDenied) || revoked.Items != nil {
+			t.Fatal("lost grant returned a publication", err)
+		}
+		if end, err := loadUsage(v.ID, false); err != nil || end.Items == nil || len(end.Items) != 0 || end.NextAfter != "" {
+			t.Fatal("repeated a page anchor", err)
+		}
 		historical, err := loadProof()
 		if err != nil || historical.Inventory != nil || historical.InventoryStatus != "MISSING" || historical.ManifestDigest != v.ManifestDigest {
 			t.Fatal("invented legacy evidence", err)
@@ -352,11 +377,18 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		if got, err := loadProof(); !errors.Is(err, errEvidence) || got.ArtifactID != "" {
 			t.Fatal("unsigned inventory disclosed", err)
 		}
+		if got, err := loadUsage("", false); !errors.Is(err, errEvidence) || got.Items != nil {
+			t.Fatal("unsigned inventory reached usage", err)
+		}
 		row.Receipt.Signature = hex.EncodeToString(ed25519.Sign(key, row.Receipt.Change.SigningBytes(enrollment)))
 		proof, err := loadProof()
 		if err != nil || proof.InventoryStatus != "VERIFIED" || proof.Inventory == nil || !proof.RecordedAt.Equal(row.Delivery.ObservedAt) ||
 			proof.SignerDigest != domain.ContentDigest(key.Public().(ed25519.PublicKey)) || proof.MergeCommit != candidate.Commit || proof.SourceDigest != v.SourceDigest || proof.RevisionDigest != candidate.Revision {
 			t.Fatal("unverified proof", err)
+		}
+		usage, err := loadUsage("", false)
+		if err != nil || len(usage.Items) != 1 || usage.Items[0].InventoryStatus != "VERIFIED" || usage.Items[0].Inventory.BinaryDigest != proof.Inventory.BinaryDigest || usage.Items[0].RecordedAt != proof.RecordedAt || usage.Items[0].ManifestDigest != proof.ManifestDigest {
+			t.Fatal("repeated or lost publication after rollback", err)
 		}
 		repo.evidence.Records = evidence.Records
 		repo.enrollment.Target.Generation++
@@ -458,11 +490,110 @@ func (r *changeArchive) Snapshot(context.Context) (Timeline, error) { return r.n
 func (r *changeArchive) ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error) {
 	return r.now, nil
 }
+func (r *changeArchive) PublicationIndex(_ context.Context, anchor string, after PublicationKey, _ int) ([]PublicationKey, error) {
+	k := PublicationKey{ArtifactID: r.evidence.Artifact.ID, PipelineID: r.evidence.Run.PipelineID, RunID: r.evidence.Run.ID, ConfirmedAt: r.evidence.Run.UpdatedAt}
+	if anchor != "" && anchor != k.ArtifactID || after.ArtifactID != "" {
+		return nil, nil
+	}
+	return []PublicationKey{k}, nil
+}
 func (r *changeArchive) FlowEvidence(context.Context, []devops.ResourceID, []devops.ResourceID) ([]RunEvidence, error) {
 	return []RunEvidence{r.evidence}, nil
 }
 func (r *changeArchive) HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error) {
 	return r.enrollment, nil
+}
+
+type publicationHistory struct {
+	Transaction
+	keys     []PublicationKey
+	archives map[string]*changeArchive
+}
+
+func (h *publicationHistory) WithinMainline(ctx context.Context, a port.Authorization, fn func(Transaction, time.Time) error) error {
+	if a.Resource.Kind == iam.ResourceDevOpsProject {
+		return fn(h, time.Now().UTC())
+	}
+	return h.archives[a.Resource.ID].WithinMainline(ctx, a, fn)
+}
+func (h *publicationHistory) PublicationIndex(_ context.Context, anchor string, after PublicationKey, n int) ([]PublicationKey, error) {
+	var result []PublicationKey
+	for _, k := range h.keys {
+		if (anchor == "" || k.ArtifactID == anchor) && (after.ArtifactID == "" || k.ArtifactID < after.ArtifactID) {
+			result = append(result, k)
+			if len(result) == n {
+				break
+			}
+		}
+	}
+	return result, nil
+}
+
+func TestModulePagesApplyRunGrantsBeforeCountingAndSeeking(t *testing.T) {
+	store := &publicationHistory{archives: map[string]*changeArchive{}}
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	confirmed := time.Now().UTC()
+	for i := range 10 {
+		suffix := string(rune('0' + i))
+		a, src := approvedRepository(t, "component-"+suffix, "42"+suffix, "team/lib"+suffix)
+		r := src.Run
+		enrollment := domain.Enrollment{PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Destination: a.Destination}
+		head := r.Input.Change
+		c := domain.Candidate{RunID: r.ID, Head: head.HeadCommit, Base: head.TrustedBaseCommit, Number: head.Number, Revision: r.Input.PipelineRevisionDigest,
+			Input: r.InputDigest, Binding: r.Input.RepositoryBindingDigest, MergeID: "merge", PushID: "push", Commit: a.MergeCommit}
+		v := domain.ArtifactVersion{MainlineInput: domain.MainlineInput{Destination: a.Destination, RunID: r.ID, InputDigest: c.Input, BindingDigest: c.Binding,
+			MergeCommit: c.Commit, SourceDigest: domain.ContentDigest([]byte("src")), Toolchain: devops.Go126OfflineToolchainImageDigest}, ManifestDigest: domain.ContentDigest([]byte(suffix))}
+		id, err := v.CommandID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.ID = id
+		d := domain.Delivery{Candidate: c, ObservedAt: r.UpdatedAt.Add(time.Second), Phase: domain.Pending}
+		evidence := RunEvidence{Run: r, Artifact: &v}
+		for _, change := range []domain.Transition{{Phase: domain.Building}, {Phase: domain.Publishing}, {Phase: domain.Published, Artifact: &v}} {
+			change.RunID, change.Commit, change.Expected = r.ID, c.Commit, d.Version
+			d, err = d.Advance(enrollment, change, d.ObservedAt.Add(time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed := domain.SignedTransition{Change: change, Signature: hex.EncodeToString(ed25519.Sign(key, change.SigningBytes(enrollment)))}
+			evidence.Records = append(evidence.Records, RecordedTransition{Delivery: d, Receipt: signed})
+		}
+		store.keys = append(store.keys, PublicationKey{PipelineID: r.PipelineID, RunID: r.ID, ArtifactID: id, ConfirmedAt: confirmed})
+		store.archives[string(r.PipelineID)] = &changeArchive{now: Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: c.Revision, Enrollment: &enrollment, Deliveries: []domain.Delivery{d}}, evidence: evidence}
+	}
+	slices.SortFunc(store.keys, func(a, b PublicationKey) int { return strings.Compare(b.ArtifactID, a.ArtifactID) })
+	first := store.archives[string(store.keys[0].PipelineID)].evidence.Run
+	denied := map[devops.ResourceID]bool{store.keys[1].RunID: true}
+	auth := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		if denied[id] {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		return port.Authorization{TenantID: first.Scope.TenantID, Subject: devops.SubjectRef{Kind: devops.SubjectUser, ID: "reader"}, DecisionID: "read", Action: action,
+			Resource: iam.ResourceReference{Kind: kind, ID: string(id)}, RequestID: "request", CorrelationID: "correlation"}, nil
+	}
+	p, _ := auth(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, first.ProjectID)
+	list, _ := auth(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection")
+	list.List = true
+	read := func(anchor string) (ModuleUsagePage, error) {
+		return (Ledger{Store: store}).ModuleUsage(t.Context(), first.ProjectID, p, list, anchor, auth)
+	}
+	page, e := read("")
+	if e != nil || len(page.Items) != 8 || page.NextAfter != store.keys[8].ArtifactID || page.Items[1].RunID != store.keys[2].RunID {
+		t.Fatal("wrong visible page", e)
+	}
+	tail, e := read(page.NextAfter)
+	if e != nil || len(tail.Items) != 1 || tail.Items[0].RunID != store.keys[9].RunID || tail.NextAfter != "" {
+		t.Fatal("wrong continuation", e)
+	}
+	denied[store.keys[9].PipelineID] = true
+	if hidden, e := read(""); e != nil || len(hidden.Items) != 8 || hidden.NextAfter != "" {
+		t.Fatal("denied lookahead disclosed", e)
+	}
+	denied[store.keys[8].RunID] = true
+	if stale, e := read(page.NextAfter); !errors.Is(e, ErrStale) || stale.Items != nil {
+		t.Fatal("continued after lost anchor grant", e)
+	}
 }
 
 type releaseFence struct {

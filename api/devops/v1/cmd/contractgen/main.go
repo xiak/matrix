@@ -169,6 +169,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration": object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":             object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/repository-bindings":                      object{"get": projectBindingsOperation()},
+		"/v1/projects/{projectId}/go-module-usage":                          object{"get": moduleUsageOperation()},
 		"/v1/projects/{projectId}/check-metrics":                            object{"get": checkMetricsOperation()},
 		"/v1/projects/{projectId}/changes":                                  object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/supply-chain":             object{"get": supplyOperation(false)},
@@ -847,6 +848,13 @@ func checkSecond() object {
 	return object{"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
 }
 
+func moduleUsageOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
+	responses["200"] = response("Up to eight readable signed publications by ledger time and artifact ID descending. Target is the enrolled destination, not a runtime observation.", "GoModuleUsagePage", nil)
+	return object{"operationId": "getProjectGoModuleUsage", "summary": "Inspect linked Go modules in authorized project artifacts",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": object{"type": "string", "pattern": "^artifact-[a-f0-9]{64}$"}, "description": "Exclusive last visible artifact ID from this project. Access is rechecked."}}, "responses": responses}
+}
+
 func checkMetricsOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
 	responses["200"] = response("One authorized snapshot ordered by admission and run ID descending. Above 64 visible runs LIMIT returns no samples or estimates. Narrow the window and read again.", "CheckMetrics", nil)
@@ -1459,6 +1467,12 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "summary": false, "evidenceDigest": false}},
 		object{"properties": object{"status": object{"const": "READY"}}, "required": []string{"summary", "evidenceDigest"}},
 	}
+	closed("GoModulePublication", object{"pipelineId": id, "runId": run, "artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "recordedAt": stamp,
+		"inventoryStatus": enum("MISSING", "VERIFIED"), "inventory": ref("GoInventory"), "target": ref("DeliveryTarget")}, "inventory", "target")
+	s["GoModulePublication"].(object)["if"] = object{"properties": object{"inventoryStatus": object{"const": "VERIFIED"}}}
+	s["GoModulePublication"].(object)["then"] = object{"required": []string{"inventory"}}
+	s["GoModulePublication"].(object)["else"] = object{"properties": object{"inventory": false}}
+	closed("GoModuleUsagePage", object{"scope": ref("ResourceScope"), "projectId": id, "observedAt": stamp, "items": object{"type": "array", "items": ref("GoModulePublication"), "maxItems": 8}, "nextAfter": pattern("^artifact-[a-f0-9]{64}$")}, "nextAfter")
 	closed("ChangeSupplyChain", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "runId": run, "inputDigest": digest,
 		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "sourceDigest": digest, "toolchain": digest, "revisionDigest": digest,
 		"signerDigest": digest, "recordedAt": stamp, "checkState": object{"const": "SUCCEEDED"}, "inventoryStatus": enum("MISSING", "VERIFIED"),

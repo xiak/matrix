@@ -1139,6 +1139,61 @@ func (a *checkReader) Authorize(ctx context.Context, r port.AuthorizationRequest
 	return a.workspaceIAM.Authorize(ctx, r)
 }
 
+func (d *checkDirectory) PublicationIndex(_ context.Context, anchor string, after mainline.PublicationKey, n int) ([]mainline.PublicationKey, error) {
+	var keys []mainline.PublicationKey
+	for _, k := range d.keys {
+		id := "artifact-" + strings.Repeat("1", 16) + strings.TrimPrefix(string(k.RunID), "pipeline-run-")
+		if anchor != "" && anchor != id || after.ArtifactID != "" && id >= after.ArtifactID {
+			continue
+		}
+		keys = append(keys, mainline.PublicationKey{ArtifactID: id, RunID: k.RunID, PipelineID: k.PipelineID, ConfirmedAt: k.StartedAt})
+		if len(keys) == n {
+			break
+		}
+	}
+	return keys, nil
+}
+func TestGoModuleUsageOnlyDisclosesReadablePublications(t *testing.T) {
+	d := &checkDirectory{}
+	a := &checkReader{d: d}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: d},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(q string, status int) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/v1/projects/shop/go-module-usage"+q, nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var page mainline.ModuleUsagePage
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "artifact-") || strings.Contains(w.Body.String(), "pipeline-run-") || status == 200 && (json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Items == nil || len(page.Items) != 0 || page.ProjectID != "shop" || page.NextAfter != "" || page.ObservedAt.IsZero()) {
+			t.Fatalf("module usage %d: %s", w.Code, w.Body)
+		}
+	}
+	anchor := "?after=artifact-" + strings.Repeat("1", 64)
+	for _, q := range []string{"?after=", "?tenantId=x", anchor + "&after=x", anchor + "&", "?after=ARTIFACT-bad"} {
+		get(q, 400)
+	}
+	get("", 200)
+	get(anchor, 409)
+	key := mainline.CheckKey{PipelineID: "hidden", RunID: devopsv1.ResourceID("pipeline-run-" + strings.Repeat("1", 48)), StartedAt: time.Now()}
+	d.keys = []mainline.CheckKey{key}
+	get("", 200)
+	get(anchor, 409)
+	d.keys[0].PipelineID = "visible"
+	a.runError = port.ErrPermissionDenied
+	get("", 200)
+	get(anchor, 409)
+	a.runError = port.ErrAuthorizationUnavailable
+	get("", 503)
+	a.runError = port.ErrUnauthenticated
+	get("", 401)
+}
+
 func TestCheckMetricsHTTPFiltersBeforeTheLimitAndDiscardsStaleReads(t *testing.T) {
 	d := &checkDirectory{}
 	a := &checkReader{d: d}

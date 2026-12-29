@@ -19,6 +19,7 @@ const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
 const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
 const ProjectRepositories = lazy(() => import("./ProjectRepositories"));
+const ModuleUsage = lazy(() => import("./ModuleUsage"));
 const TaskMarket = lazy(() => import("./TaskMarket"));
 const PlanPolicyDialog = lazy(() => import("./PlanPolicy"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
@@ -67,6 +68,8 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const requirements = useTranslations("Requirements");
   const repositories = useTranslations("ProjectRepositories");
   const [repositoryProject, showRepositories] = useState<string>();
+  const usage = useTranslations("ModuleUsage");
+  const [usageProject, showUsage] = useState<string>();
   const tasks = useTranslations("TaskMarket");
   const [marketProject, showMarket] = useState<string>();
   const policy = useTranslations("PlanPolicy");
@@ -81,15 +84,16 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
   const reviewTrigger = useRef<HTMLButtonElement>(null);
   const requirementsTrigger = useRef<HTMLButtonElement>(null);
   const repositoriesTrigger = useRef<HTMLButtonElement>(null);
+  const usageTrigger = useRef<HTMLButtonElement>(null);
   const marketTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterBack = useRef<"review" | "requirements" | "repositories" | "market" | undefined>(undefined);
+  const focusAfterBack = useRef<"review" | "requirements" | "repositories" | "market" | "usage" | undefined>(undefined);
   useEffect(() => {
-    if (!releasePage && !planning && !repositoryProject && !marketProject && focusAfterBack.current) {
-      const triggers = { review: reviewTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger, market: marketTrigger };
+    if (!releasePage && !planning && !repositoryProject && !marketProject && !usageProject && focusAfterBack.current) {
+      const triggers = { review: reviewTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger, market: marketTrigger, usage: usageTrigger };
       triggers[focusAfterBack.current].current?.focus();
       focusAfterBack.current = undefined;
     }
-  }, [releasePage, planning, repositoryProject, marketProject]);
+  }, [releasePage, planning, repositoryProject, marketProject, usageProject]);
   const expire = useExpireEffectiveCredential();
   const history = useTableHistory<string, Labels>(
     pipelinesSlot, true, JSON.stringify([tenant, sessionId, subjectId, routes.devops, version]));
@@ -120,6 +124,7 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
     setDistribution(undefined);
     setPlanning(undefined);
     showRepositories(undefined);
+    showUsage(undefined);
     showMarket(undefined);
     showPolicy(undefined);
     setReleasePage(undefined);
@@ -284,6 +289,13 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         onPipeline={(pipelineId) => remember({ project, pipelineId })} onBack={() => setDistribution(undefined)} />
     </Suspense>;
   }
+  if (usageProject === project && verified && selected && view !== "environments") {
+    return <Suspense fallback={<Card.Loading label={usage("loading")} />}>
+      <ModuleUsage key={project} project={selected} projects={verified.projects} routes={routes} tenant={tenant} credential={credential}
+        onExpired={() => { invalidate("denied"); expire(credential); }}
+        onBack={() => { focusAfterBack.current = "usage"; showUsage(undefined); }} />
+    </Suspense>;
+  }
   if (marketProject === project && selected && view !== "environments") {
     return <Suspense fallback={<Card.Loading label={tasks("loading")} />}>
       <TaskMarket key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
@@ -403,6 +415,9 @@ function Workspace({ view = "overview", changeView, back, routes = installedRout
         <Button ref={repositoriesTrigger} data-action="project-repositories" size="small" variant="secondary"
           disabled={locked} onClick={() => showRepositories(project)}>
           <BookMarked aria-hidden />{repositories("title")}</Button>
+        <Button ref={usageTrigger} data-action="module-usage" size="small" variant="secondary"
+          disabled={locked || !selected} onClick={() => showUsage(project)}>
+          <Boxes aria-hidden />{usage("title")}</Button>
         <Button ref={marketTrigger} data-action="task-market" size="small" variant="secondary"
           disabled={locked || !selected} onClick={() => showMarket(project)}>
           <LayoutGrid aria-hidden />{tasks("title")}</Button>
