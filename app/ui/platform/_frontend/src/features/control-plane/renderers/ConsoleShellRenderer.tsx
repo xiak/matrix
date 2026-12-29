@@ -14,7 +14,8 @@ import {
 } from "react";
 import { ConsoleLink as Link, DirectoryQueryProvider, replaceDirectoryQuery } from "../routes/ConsoleNavigation";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useMessages, useTranslations } from "next-intl";
+import { devOpsMenu } from "@/features/devops/renderers/devOpsMenu";
 import {
   Activity,
   Bell,
@@ -391,9 +392,13 @@ function ConsoleShell({ activation, activationAccountId, auditWorkspace, experie
     ...item, icon: navigationIcons[item.icon], group: item.group && iamWorkspaceText(item.group),
     label: navigationText(`items.${item.messageKey}.label`), hint: navigationText(`items.${item.messageKey}.hint`)
   }));
-  const links = scoped ? [...items, ...scoped.rail.filter(link => !items.some(item => item.href === link.href))] : items;
+  const productMenu = Boolean(scoped && (selection.product || frame.section === "devops" || frame.section === "applications"));
+  const messages = useMessages();
+  const preparingMenu = productMenu && frame.section === "devops" && !roleBlocked && !controlPlane.error
+    ? devOpsMenu(messages, selection.view ?? "overview", false) : undefined;
+  const links = scoped && !productMenu ? [...items, ...scoped.rail.filter(link => !items.some(item => item.href === link.href))] : items;
   return <ConsoleFrame home={scoped?.home ?? "/console/"} atHome={frame.section === "overview"} preview={frame.preview}
-    rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={links} pageTitle={pageTitle}
+    productMenu={productMenu} preparingMenu={preparingMenu} rail={scoped?.rail ?? rail} productIcon={ProductContextIcon} productName={productName} items={links} pageTitle={pageTitle}
     utility={recheckPermissions} actions={headerCommands} transitionKey={contentTransitionKey}
     workspaceVisible={workspaceVisible} onDismissWorkspace={closeWorkspaceAndRestoreFocus}
     header={scoped?.header ?? <Header

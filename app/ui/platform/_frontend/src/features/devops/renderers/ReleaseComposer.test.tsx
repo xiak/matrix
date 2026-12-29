@@ -59,6 +59,16 @@ function service(...replies: (object | number)[]) {
   return f;
 }
 
+it("does not substitute a replacement approval for the batch linked from my work", async () => {
+  const read = service(task);
+  render(<LocaleProvider><ProjectReview project={project} routes={installedRoutes} credential="subject"
+    onBack={() => {}} salesClosed={false} onExpired={expire}
+    expected={{ projectId: project.id, version: batch.version, digest: "sha256:" + "9".repeat(64), expiresAt: batch.expiresAt }} /></LocaleProvider>);
+  await reviewStatus("changed");
+  expect(document.querySelector("[data-action=APPROVE],[data-action=REJECT]")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "loads only my selected project's batch via $devops, opens the same workflow and restores focus on return", async (routes) => {
     const page = (items: unknown[]) => ({ scope: { tenantId: "tenant" }, items });
@@ -517,7 +527,7 @@ it.each([
   const f = service(saved, access);
   render(view(reason === "sales closed"));
   await stage(saved.state);
-  if (reason === "dirty draft") fireEvent.click(document.querySelector("[data-add=VERIFY]")!);
+  if (reason === "dirty draft") addVerification();
   const command = saved === armed ? "START" : "ACTIVATE";
   const disabled = action(command).disabled;
   await openPermissions();
@@ -645,6 +655,36 @@ it.each([{ mode: "PREVIEW" }, { version: 2 }, { projectId: "other" }, { extra: t
     expect(f).toHaveBeenCalledTimes(3);
   });
 
+function addVerification() {
+  const button = document.querySelector<HTMLButtonElement>("[data-add=VERIFY]")!;
+  if (button.closest("[hidden]")) fireEvent.click(screen.getByRole("button", { name: /添加节点|Add node/ }));
+  fireEvent.click(button);
+}
+
+it("lets compact cards reconnect a check without bypassing review or changing saved positions", async () => {
+  const f = service(draft, { ...draft, version: 2 });
+  render(view());
+  await stage("DRAFT");
+  const port = document.querySelector("button[data-port=verify1]")!;
+  fireEvent.click(port);
+  expect(document.querySelector("[data-node-id=retry]")?.getAttribute("data-eligible")).toBe("true");
+  const release = document.querySelector("button[data-node-id=release]")!;
+  expect(release.getAttribute("data-eligible")).toBe("false");
+  fireEvent.click(release);
+  expect(action("SAVE").disabled).toBe(true);
+  fireEvent.click(port);
+  fireEvent.click(document.querySelector("button[data-node-id=review]")!);
+  expect(document.querySelector("[data-from=verify1][data-to=review]")).toBeTruthy();
+  choose("selected-node", "verify1");
+  choose("next-node", "retry");
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+  const saved = JSON.parse(f.mock.calls[1]?.[1].body).graph;
+  expect(saved.nodes).toEqual(graph.nodes);
+  expect(saved.edges).toHaveLength(graph.edges.length);
+  expect(saved.edges).toEqual(expect.arrayContaining(graph.edges));
+});
+
 it("edits a conditional graph without a mouse and keeps disconnected drafts unarmed", async () => {
   const f = service(empty, draft);
   render(view());
@@ -652,7 +692,7 @@ it("edits a conditional graph without a mouse and keeps disconnected drafts unar
   fireEvent.click(document.querySelector("[data-template=conditional]")!);
   choose("selected-node", "retry");
   choose("node-condition", "ALL_FIRST_PASS");
-  fireEvent.click(document.querySelector("[data-add=VERIFY]")!);
+  addVerification();
   choose("node-pipeline", "warehouse");
   const third = document.querySelector("[data-node-id=verify3]")!;
   fireEvent.keyDown(third, { key: "ArrowRight" });
@@ -665,7 +705,7 @@ it("edits a conditional graph without a mouse and keeps disconnected drafts unar
   const command = JSON.parse(f.mock.calls[1]?.[1].body);
   expect(command).toMatchObject({ action: "SAVE", expectedVersion: 0 });
   expect(command.graph.nodes).toContainEqual(expect.objectContaining({ id: "retry", condition: "ALL_FIRST_PASS" }));
-  expect(command.graph.nodes).toContainEqual(expect.objectContaining({ id: "verify3", pipelineId: "warehouse" }));
+  expect(command.graph.nodes).toContainEqual(expect.objectContaining({ id: "verify3", pipelineId: "warehouse", x: 24, y: 297 }));
   expect(command.graph.edges.some((edge: { from: string }) => edge.from === "verify3")).toBe(false);
   fireEvent.click(action("remove-node"));
   expect(action("ACTIVATE").disabled).toBe(true);
@@ -702,7 +742,7 @@ it("keeps the release gate across template and node edits and omits it when clea
   toggle();
   fireEvent.click(document.querySelector("[data-template=conditional]")!);
   fireEvent.click(document.querySelector("[data-confirm=conditional]")!);
-  fireEvent.click(document.querySelector("[data-add=VERIFY]")!);
+  addVerification();
   fireEvent.click(action("remove-node"));
   fireEvent.click(action("SAVE"));
   await stage("DRAFT");

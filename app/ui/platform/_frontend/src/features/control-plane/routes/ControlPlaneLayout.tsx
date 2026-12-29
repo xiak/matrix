@@ -26,6 +26,7 @@ import { LiveRoleSelfService } from "@/features/auth/renderers/LiveRoleSelfServi
 import { TenantFederation } from "@/features/auth/renderers/AccessIdentity";
 import { LoginRenderer, SessionRestoreRetry } from "@/features/auth/renderers/LoginRenderer";
 import { companiesHref, Enterprises } from "@/features/enterprise/renderers/Enterprises";
+import { devOpsMenu } from "@/features/devops/renderers/devOpsMenu";
 import { OrganizationWorkspace } from "@/features/enterprise/renderers/OrganizationWorkspace";
 import { requestJSON, subscribePlatformInvalidation } from "@/infrastructure/http/jsonRequest";
 import { useConsoleAccess, useConsoleRead } from "../application/useConsoleAccess";
@@ -309,6 +310,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const blocked = <EmptyState title={t("restricted")} description={t("restrictedHint")} action={<Button asChild variant="secondary"><ConsoleLink href={home}>{t("back")}</ConsoleLink></Button>} />;
   const waiting = <RegionSpinner label={t("loading")} />;
   const currentProduct = productNavigation.find(item => item.id === requestedService);
+  const standaloneDevOps = !platform && !combined && role.mode !== "BLOCKED" && currentProduct?.id === "devops";
   const refreshAction = section === "access" && !roleMode && !platform ? {
     id: "refresh-iam-permissions", icon: <RefreshCw aria-hidden="true" />, label: t("refresh"), onSelect: () => leave(refresh)
   } : undefined;
@@ -316,9 +318,12 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const frame = (content: ReactNode, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
     railOnly={railOnly} continuous={Boolean(railOnly || inAudit ||
       !requestedService && (platform && requested === "enterprises" || page === "status" || page === "products" && !detail || page === "grants"))}
-    items={items} module={section === "messages" && !roleMode ? inbox : undefined} pageTitle={pageTitle} rechecking={rechecking}
-    productName={t(platform ? "platform" : iam ? "access" : "console")}
-    productIcon={iam ? ShieldCheck : LayoutDashboard}
+    productMenu={standaloneDevOps} items={standaloneDevOps ? [currentProduct] : items}
+    preparingMenu={standaloneDevOps && currentProduct.status !== "CHANGING"
+      ? devOpsMenu(messages, view ?? requested ?? "overview", true) : undefined}
+    module={section === "messages" && !roleMode ? inbox : undefined} pageTitle={pageTitle} rechecking={rechecking}
+    productName={standaloneDevOps ? currentProduct.label : t(platform ? "platform" : iam ? "access" : "console")}
+    productIcon={standaloneDevOps ? currentProduct.icon : iam ? ShieldCheck : LayoutDashboard}
     transitionKey={navigation.currentHref}
     utility={refreshAction}>
     {session.error === "logoutUnavailable" && <Alert status="danger">{p("logoutFailed")}</Alert>}
@@ -351,7 +356,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
       </AccountAccessProvider> : blocked :
       requestedService ? loading ? waiting : currentProduct?.status === "CHANGING" ?
         <Alert status="warning">{p("changing")} <Button onClick={inventory.reload}>{t("refresh")}</Button></Alert> :
-        !platform && currentProduct?.id === "devops" && !combined ?
+        standaloneDevOps ?
         <InstalledServices tenant={tenant} view={view ?? requested ?? undefined} /> : blocked :
       requested === "enterprises" && platform ? <Enterprises id={query.get("id")} action={query.get("action")}
         canCreate={!!access?.provision} /> :

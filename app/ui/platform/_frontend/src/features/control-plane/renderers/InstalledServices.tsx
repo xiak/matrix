@@ -1,8 +1,8 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, ContentPage, Card } from "@ui/xiak";
+import { Alert, Button, Card, Sider } from "@ui/xiak";
 import { useEffectiveCredential, useExpireEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { useSession } from "@/features/auth/application/SessionProvider";
 import type { DeliveryRoutes } from "@/features/devops/repositories/delivery";
@@ -61,17 +61,22 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
   const services = Array.isArray(state) ? state : [];
   const product = services.find((s) => s.id === "devops");
   const hosting = services.find((s) => s.id === "application-paas" && s.health !== "UNAVAILABLE");
-  const back = combined ? undefined : { label: t("backProducts"), onClick: () => navigate("/console/") };
-  const heading = back && <ContentPage.Heading title={t("products.devops")} back={back} />;
   const ready = product && product.health !== "UNAVAILABLE" && tenant && credential;
+  const changing = paused?.some(entry => entry.id === "devops");
+  const publishMenu = useContext(Sider.MenuContext);
+  const unavailable = Boolean(state && (changing || !ready));
+  useLayoutEffect(() => {
+    if (!publishMenu || !unavailable) return;
+    publishMenu({ label: t("products.devops"), items: [] });
+    return () => publishMenu(null);
+  }, [publishMenu, unavailable, t]);
   return <section className={styles.inventory}>
-    {!ready && heading}
     {product?.health === "DEGRADED" && <Alert status="warning">{t("degraded")}</Alert>}
-    {paused?.some(entry => entry.id === "devops") ? <Alert status="warning">{t("changing")}</Alert> :
+    {changing ? <Alert status="warning">{t("changing")}</Alert> :
       product?.health === "UNAVAILABLE" ? <Alert status="warning">{t("unavailable")}</Alert> :
       ready ?
-      <Suspense fallback={<>{heading}<Card.Loading label={t("loading")} /></>}>
-        <DevOpsWorkspace sessionId={sessionId} routes={combined} back={back} view={view === "environments" || view === "pipelines" ? view : "overview"}
+      <Suspense fallback={<Card.Loading label={t("loading")} />}>
+        <DevOpsWorkspace sessionId={sessionId} routes={combined} view={view === "environments" || view === "pipelines" ? view : "overview"}
           changeView={combined ? undefined : (tab) => navigate("/console/?service=devops" + (tab === "overview" ? "" : "&view=" + tab))}
           tenant={tenant} credential={credential} version={product.version} salesClosed={product.salesClosed}
           subjectId={role.mode === "ROLE" ? role.identity?.role.id : session.current?.session.principalId}
@@ -81,7 +86,7 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
       !state ? <Card.Loading label={t("loading")} /> :
       <p role="status">{t(state === "denied" ? "denied" : state === "unavailable" ? "unavailable" :
         "notInstalled")}</p>}
-    {(state === "unavailable" || product?.health === "UNAVAILABLE" || paused?.some(entry => entry.id === "devops")) &&
+    {(state === "unavailable" || product?.health === "UNAVAILABLE" || changing) &&
       <Button onClick={reload}>{t("retry")}</Button>}
   </section>;
 }

@@ -82,6 +82,8 @@ async function inspectProjectReceipt(target, timeline) {
   const source = timeline.flows.find((flow) => flow.runId === runId);
   const path = "/api/platform/devops/v1/projects/" + timeline.projectId + "/changes";
   await target.locator('select[name="project"]').selectOption(timeline.projectId);
+  // The receipt check runs at 360px, where product actions live in the drawer.
+  await target.getByRole("button", { name: /打开产品导航|Open product navigation/ }).click();
   await target.locator('[data-action="project-changes"]').click();
   const project = target.locator(`[data-project-changes="${timeline.projectId}"]`);
   const [page] = await Promise.all([
@@ -534,6 +536,14 @@ async function jointRelease(action, phase) {
     return accept(response, state);
   };
   phase("open-" + action);
+  if (action === "compose-arm") {
+    await page.evaluate(() => {
+      window.blockedCanvasStyles = 0;
+      document.addEventListener("securitypolicyviolation", (event) => {
+        if (event.effectiveDirective.startsWith("style-src")) window.blockedCanvasStyles++;
+      });
+    });
+  }
   let task;
   if (action === "compose-approve") {
     phase("review-frozen-batch");
@@ -595,6 +605,7 @@ async function jointRelease(action, phase) {
     await page.locator('[name="plan-required"]').check();
     const draft = await command("SAVE", "DRAFT");
     const active = await command("ACTIVATE", "ARMED");
+    assert.equal(await page.evaluate(() => window.blockedCanvasStyles), 0);
     assert.deepEqual(active.graph, draft.graph);
     assert.equal(active.graph.planRequired, true);
     assert.deepEqual(active.candidates.map((r) => r.pipelineId).sort(), ids);
@@ -749,6 +760,14 @@ async function openDeliveryProduct(target) {
   await target.waitForURL(origin + "/console/?view=products");
   await target.locator('main a[href="/console/?service=devops"]:visible').first().click();
   await target.waitForURL((url) => url.searchParams.get("service") === "devops");
+  await target.locator("[data-my-work], [data-project-directory=ready]").first().waitFor();
+  await target.locator('button[data-action="projects"]').click();
+  if (!["enroll", "create"].includes(process.env.MATRIX_CONSOLE_ACTION)) await enterDeliveryProject(target);
+}
+async function enterDeliveryProject(target) {
+  await target.locator('button[data-enter-project="phase1-project"]').click();
+  await target.locator('[data-project-home] [data-directory="pipelines"][data-state="ready"]').waitFor({ state: "attached" });
+  await target.locator('[data-project-home] [data-directory="source-connections"][data-state="ready"]').waitFor({ state: "attached" });
 }
 async function openInstalledProducts() {
   await page.locator('a[href="/console/?view=products"]:visible').first().click();
@@ -1390,6 +1409,7 @@ try {
           phase("enable-product");
           await page.locator('input[name="project-name"]').fill("phase1-project");
           await page.getByRole("button", {name:/开通并创建项目|Enable and create project/}).click();
+          await enterDeliveryProject(page);
         }
         await page.locator('select[name="project"]').selectOption("phase1-project");
         assert.equal(await page.locator('input[name="project-name"]').count(), 0);
@@ -1523,8 +1543,7 @@ try {
           await tabs.getByRole("button", { name: /^发布环境$|^Environments$/ }).click();
           await page.getByText("phase1-deployment / web", { exact:true }).waitFor();
           await tabs.getByRole("button", { name: /^流水线$|^Pipelines$/ }).click();
-          await workspace.getByText("phase1-pipeline", { exact:true }).first().waitFor();
-          await button(/^查看$|^View$/).click();
+          await workspace.locator('button[data-pipeline-row="phase1-pipeline"]').getByText("phase1-pipeline", { exact: true }).click();
           await button(/恢复执行器|Resume executor/).waitFor();
           report.execution.workspaceViews = true;
           phase("paused");

@@ -57,6 +57,55 @@ function load(id = "orders") {
   fireEvent.click(screen.getByRole("button", { name: /查看|刷新|View|Refresh/ }));
 }
 
+it("opens a pipeline shortcut from the current project without prefetching runs or showing other projects", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state));
+  vi.stubGlobal("fetch", fetcher);
+  render(<LocaleProvider><PipelineConsole tenant="tenant" project="sales" credential="browser" routes={installedRoutes}
+    directory={{ projects: [{ id: "sales", name: "Sales" }], connections: [], pipelines: [
+      { id: "other", projectId: "other", name: "Foreign" },
+      { id: "orders", projectId: "sales", name: "Checkout" }
+    ] }} canCreate={false} hosting={false} canProvision={false} salesClosed={false} onCreated={() => {}} /></LocaleProvider>);
+  expect(document.querySelector("[data-pipeline-shortcut=other]")).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Checkout/ }));
+  await screen.findByRole("region", { name: /运行详情|Run details/ });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0]?.[0]).toBe("/api/platform/devops/v1/pipelines/orders/delivery?view=workbench");
+  expect(document.querySelector("[data-pipeline-shortcut]")).toBeNull();
+});
+
+it("opens the whole pipeline row, keeps focus and refreshes only the selected pipeline", async () => {
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(Response.json(state));
+  vi.stubGlobal("fetch", fetcher);
+  render(<LocaleProvider><PipelineConsole view="pipelines" routes={installedRoutes} tenant="tenant"
+    credential="browser" project="sales" directory={{ projects: [], connections: [], pipelines: [
+      { name: "Checkout", id: "orders", projectId: "sales" },
+      { name: "Checkout", id: "dispatch", projectId: "sales" },
+      { name: "Private", id: "internal", projectId: "other" }
+    ] }} canCreate={false} hosting={false} canProvision={false} salesClosed={false} onCreated={() => {}} /></LocaleProvider>);
+  const list = within(screen.getByRole("group", { name: /流水线|Pipelines/ }));
+  expect(list.getAllByRole("button")).toHaveLength(2);
+  const orders = list.getByRole("button", { name: "Checkout orders" });
+  const dispatch = list.getByRole("button", { name: "Checkout dispatch" });
+  expect(fetcher).not.toHaveBeenCalled();
+  orders.focus();
+  fireEvent.click(within(orders).getByText("Checkout"));
+  expect(orders.getAttribute("aria-busy")).toBe("true");
+  fireEvent.click(orders);
+  fireEvent.click(dispatch);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await act(async () => finish(Response.json(state)));
+  expect(document.activeElement).toBe(orders);
+  expect(orders.getAttribute("aria-current")).toBe("true");
+  expect(orders.getAttribute("aria-description")).toMatch(/刷新|Refresh/);
+  expect(dispatch.hasAttribute("aria-current")).toBe(false);
+  fireEvent.click(orders);
+  await waitFor(() => expect(orders.getAttribute("aria-busy")).not.toBe("true"));
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("/api/platform/devops/v1/pipelines/orders/delivery?view=workbench"));
+});
+
 it("correlates the MR with the immutable artifact and renders log output as text", async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(Response.json({
     ...chunks(0, 1).page, chunks: [{ ...chunks(0, 1).page.chunks[0]!, content: "<b>private output</b>" }]
@@ -3454,13 +3503,13 @@ it("restores only pipeline labels for the last project, then replaces or drops t
   await screen.findByText("Dispatch");
   ui.rerender(visit(false));
   ui.rerender(visit(true));
-  const row = screen.getByText("Dispatch").parentElement!.parentElement!;
-  expect(row.querySelector("button")?.disabled).toBe(true);
+  const row = screen.getByRole<HTMLButtonElement>("button", { name: "Dispatch dispatch" });
+  expect(row.disabled).toBe(true);
   expect(screen.queryByText("Orders")).toBeNull();
   finish(projects());
   await screen.findByText("Dispatch V2");
   expect(row.isConnected).toBe(true);
-  expect(row.querySelector("button")?.disabled).toBe(false);
+  expect(row.disabled).toBe(false);
   ui.rerender(visit(false));
   ui.rerender(visit(true));
   await waitFor(() => expect(screen.queryByText("Dispatch V2")).toBeNull());
@@ -3482,7 +3531,7 @@ it("holds directory rows in place on refresh, then clears them on project denial
   fireEvent.click(refresh);
   expect(refresh.getAttribute("aria-busy")).toBe("true");
   expect(screen.getByText("Orders")).toBe(item);
-  expect(screen.getByRole("button", { name: /^查看$|^View$/ })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Orders orders" })).toHaveProperty("disabled", true);
   finish(Response.json({ code: "FORBIDDEN" }, { status: 403 }));
   await waitFor(() => expect(item.isConnected).toBe(false));
   expect(screen.queryByText("Sales")).toBeNull();
@@ -4380,7 +4429,7 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
     directory={{ connections: [], pipelines: [{ name: "Order delivery", id: "orders", projectId: "sales" }], projects: [] }}
   /></LocaleProvider>;
   const screenView = render(section("pipelines"));
-  fireEvent.click(screen.getByRole("button", { name: /^查看$|^View$/ }));
+  fireEvent.click(screen.getByText("Order delivery"));
   await screen.findByText("team/orders", { selector: "strong" });
   screenView.rerender(section("environments"));
   await screen.findByText("live / web");

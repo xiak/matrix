@@ -1,11 +1,31 @@
 "use client";
 
-import { Children, forwardRef, memo, useRef, useState, type ComponentPropsWithoutRef, type ReactElement, type ReactNode } from "react";
+import { Children, createContext, forwardRef, memo, useRef, useState, type ComponentPropsWithoutRef, type ReactElement, type ReactNode, type Ref } from "react";
+import type { LucideIcon } from "lucide-react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { menuPlacement, popoverSurface } from "../popover/Popover";
 import { classNames } from "../utils";
 import { Skeleton } from "../skeleton/Skeleton";
 import styles from "./Sider.module.css";
+
+// A product can contribute actions scoped to its mounted workspace. The
+// surrounding shell owns the sidebar, disclosure, focus and route links.
+export type SiderAction = {
+  id: string;
+  routeId?: string;
+  label: string;
+  icon: LucideIcon;
+  group?: string;
+  selected?: boolean;
+  nested?: boolean;
+  disabled?: boolean;
+  pending?: boolean;
+  dialog?: boolean;
+  ref?: Ref<HTMLButtonElement>;
+  onSelect(): void;
+};
+export type SiderMenu = { label: string; items: SiderAction[] };
+const MenuContext = createContext<((menu: SiderMenu | null) => void) | null>(null);
 
 function SiderRoot({ className, ...props }: ComponentPropsWithoutRef<"aside">) {
   return <aside className={classNames(styles.sider, className)} {...props} />;
@@ -73,6 +93,7 @@ const LoadingMenu = memo(function LoadingMenu({ className }: { className?: strin
 });
 
 export const Sider = Object.assign(SiderRoot, {
+  MenuContext,
   RailMenu,
   Toggle,
   Flyout,

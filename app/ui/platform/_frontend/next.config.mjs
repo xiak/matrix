@@ -50,8 +50,17 @@ function staticBuildId() {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   agentRules: false,
-  ...(process.env.MATRIX_CONTROL_PLANE_BUILD === "1"
-    ? { turbopack: { root: join(project, "../..") } } : {}),
+  ...(process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_MATRIX_DEVOPS_RUN_PREVIEW === "1"
+    ? { devIndicators: false } : {}),
+  turbopack: {
+    ...(process.env.MATRIX_CONTROL_PLANE_BUILD === "1" ? { root: join(project, "../..") } : {}),
+    rules: {
+      "index.js": {
+        condition: { path: /@flowgram\.ai\/(core|editor|utils|free-lines-plugin)\/dist\/esm\/index\.js$/ },
+        loaders: ["./scripts/flowgram-styles.cjs"],
+      },
+    },
+  },
   allowedDevOrigins: ["127.0.0.1"],
   env: { NEXT_PUBLIC_MATRIX_UX_PREVIEW: uxPreviewMode },
   generateBuildId: async () => staticBuildId(),

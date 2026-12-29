@@ -22,14 +22,16 @@ type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
   location: ChangeLocation; visit: Visit; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
   onCreateRelease?(source: ReleaseSource): void;
+  fromWork?: boolean;
 };
 type Client = ReturnType<typeof deliveryClient>;
-export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired, onRelated, onCreateRelease }: Props) {
+export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
   const t = useTranslations("ProjectChanges");
   const labels = useTranslations("PipelineConsole");
   const locale = useLocale();
   const { project, cursors, selection, filters } = location;
   const { q, pipelineId, status } = filters;
+  const focused = fromWork && !!q && !!pipelineId && (!selection || q === selection.runId && pipelineId === selection.pipelineId);
   const after = cursors.at(-1);
   const [revision, reload] = useState(0);
   const [metrics, setMetrics] = useState(false);
@@ -49,7 +51,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
       const first = data.items[0];
       visit({ ...location, selection: first ? { pipelineId: first.pipelineId, runId: first.runId } : null });
     }
-  }, q ? 200 : 0, revision);
+  }, q && !focused ? 200 : 0, revision);
   useEffect(() => {
     const refresh = () => reload((value) => value + 1);
     const visible = () => { if (!document.hidden) refresh(); };
@@ -90,22 +92,24 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const invalid = !validSearch(q);
   const filtered = Boolean(q || pipelineId || status);
   return <section className={styles.project} data-project-changes={project} aria-label={t("title")}>
-    <div className={styles.projectHeading}>
-      <ContentPage.ReturnLink action="back" label={t("back")} onClick={onBack} />
-      <h2>{t("title")}</h2>
-      <NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
+    <div className={styles.projectHeading} data-focused={focused || undefined}>
+      <ContentPage.ReturnLink action="back" label={focused ? labels("backToWork") : t("back")} onClick={onBack} />
+      <h2>{focused ? <>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</> : t("title")}</h2>
+      {!focused && <NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
         onChange={(e) => visit(projectChanges(e.currentTarget.value), true)}>
         {directory.projects.map((p) => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
-      </NativeSelect>
+      </NativeSelect>}
       <div className={styles.projectActions}>
-        <Button variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
-          title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>
+        {focused ? <Button variant="ghost" data-action="all-changes"
+          onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
+          : <Button variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
+            title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>}
         <Button iconOnly data-action="refresh-changes" variant="ghost" onClick={refresh} disabled={!result || invalid}
           aria-label={labels("refresh")} title={labels("refresh")}><RefreshCw aria-hidden /></Button>
       </div>
     </div>
     <div className={styles.board}>
-      <div className={styles.filters}>
+      {!focused && <div className={styles.filters}>
         <SearchInput name="flow-search" aria-label={t("search")} title={t("search")} placeholder={t("placeholder")} value={q}
           autoComplete="off" maxLength={96} aria-invalid={invalid}
           onChange={(event) => change({ q: event.currentTarget.value })}
@@ -125,15 +129,15 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
           aria-label={labels("resetFilters")} title={labels("resetFilters")}>
           <ListRestart aria-hidden /><span>{labels("resetFilters")}</span>
         </Button>
-      </div>
+      </div>}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
       {invalid ? <p role="alert" className={styles.reason}>{t("invalidSearch")}</p> :
         result?.error ? <Alert status="warning">{result.error === "changed" ? t("changed") : labels(result.error)}</Alert> :
         !page ? <div role="status" className={styles.wait}><Spinner />{t("read")}</div> :
         !rows.length && !after ? <EmptyState compact title={filtered ? labels("noMatches") : labels("noRuns")}
           icon={<GitPullRequest />} description={filtered ? t("noMatches") : t("noRuns")} /> :
-        <div className={styles.split}>
-          <div className={styles.selector}>
+        <div className={focused ? undefined : styles.split} data-work-evidence={focused && selected ? selected.runId : undefined}>
+          {!focused && <div className={styles.selector}>
             <ol ref={list} className={styles.runs} aria-label={labels("changes")}
               onKeyDown={(event) => moveSelection(event, (index) => { if (rows[index]) select(rows[index], false); })}>
               {rows.map((row, i) => <li key={row.runId}>
@@ -153,7 +157,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
             <TablePagination mode="cursor" labels={{ summary: t("page", { page: cursors.length + 1 }), previous: t("previous"), next: t("next") }}
               previous={after ? () => browse(cursors.slice(0, -1)) : undefined}
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
-          </div>
+          </div>}
           {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :

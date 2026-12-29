@@ -15,7 +15,7 @@ export { Input, type InputProps } from "./input/Input";
 export { TextArea } from "./input/TextArea";
 export { Layout } from "./layout/Layout";
 export { NativeSelect, Select, type SelectProps, type SelectOption } from "./select/Select";
-export { Sider } from "./sider/Sider";
+export { Sider, type SiderAction, type SiderMenu } from "./sider/Sider";
 export { Skeleton } from "./skeleton/Skeleton";
 export { ChartSkeleton, TreeSkeleton, VideoRegion, CardGridSkeleton, ContentLoader, FullPageLoader, FullPageLoadingBoundary, LoadingFeedback, LoadingNotice, PageSkeleton, TableSkeleton, type PageSkeletonLayout } from "./skeleton/PageSkeleton";
 export { Typography } from "./typography/Typography";

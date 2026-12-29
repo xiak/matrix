@@ -189,7 +189,7 @@ button.module:focus-visible { outline: .1rem solid var(--xiak-color-border-focus
   background: var(--xiak-color-scope-fill);
   border-radius: var(--xiak-radius-pill);
 }
-.module strong, .scopeName {
+.module strong, .scopeName, .productName {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -198,6 +198,17 @@ button.module:focus-visible { outline: .1rem solid var(--xiak-color-border-focus
 .module strong {
   max-width: min(36vw, 24rem);
   font-size: var(--xiak-font-size-control);
+}
+.productName {
+  max-width: min(18vw, 12rem);
+  color: var(--xiak-color-header-muted);
+  font-size: var(--xiak-font-size-control);
+}
+.productName + strong::before {
+  margin-inline-end: var(--xiak-spacing-tight);
+  color: var(--xiak-color-header-muted);
+  font-weight: var(--xiak-font-weight-regular);
+  content: "/";
 }
 .scopeName {
   max-width: min(19vw, 14rem);
@@ -228,7 +239,7 @@ button.module:focus-visible { outline: .1rem solid var(--xiak-color-border-focus
 .entry svg { color: var(--xiak-color-header-accent); }
 .entry small { display: block; font-size: var(--xiak-font-size-caption); color: var(--xiak-color-text-subtle); }
 @container matrix-control-shell (max-width: 45rem) {
-  .scopeName { display: none; }
+  .scopeName, .productName, .productName + strong::before { display: none; }
   .module strong {
     max-width: none;
     display: -webkit-box;
