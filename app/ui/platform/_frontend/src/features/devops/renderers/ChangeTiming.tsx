@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw, SquareTerminal } from "lucide-react";
 import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
-import { readNodeLog, type TimingReference, type DeliveryRoutes } from "../repositories/delivery";
+import { deliveryClient, readNodeLog, type TimingReference, type WorkbenchRun, type DeliveryRoutes } from "../repositories/delivery";
 import type { LogNode, LogPosition } from "../repositories/runLogStream";
 import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
 import { graphOrder, type SourceID } from "../repositories/verificationGraph";
@@ -12,6 +12,8 @@ import { VerificationPath } from "./VerificationPath";
 import { moveSelection } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ChangeTiming.module.css";
+
+const NodeLogPanel = lazy(() => import("./RunLogDialog").then(m => ({ default: m.NodeLogPanel })));
 
 export const duration = (us: number) => {
   if (us < 1000) return us + " µs";
@@ -55,6 +57,12 @@ function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
 
 type Attempt = ChangeTiming["tasks"][number];
 type Access = { routes: DeliveryRoutes; credential: string; onExpired(): void };
+type Selection = { node: LogNode; mode: "graph" | "page" | "record" };
+function hasOutput(task: Attempt, id: SourceID) {
+  const state = task.nodeStates?.[id];
+  return state === "PASSED" || state === "FAILED" || state === "RESERVED";
+}
+
 function NodeOutput({ routes, credential, onExpired, runId, node }: Access & { runId: string; node: LogNode }) {
   const t = useTranslations("ChangeTiming.output");
   const region = useRef<HTMLDivElement>(null);
@@ -84,7 +92,7 @@ function NodeOutput({ routes, credential, onExpired, runId, node }: Access & { r
 }
 
 function VerificationResults({ task, vetFirst, output }: {
-  task: Attempt; vetFirst: boolean; output(node: LogNode): ReactNode;
+  task: Attempt; vetFirst: boolean; output(node: LogNode, reserved: boolean): ReactNode;
 }) {
   const t = useTranslations("ChangeTiming");
   const name = useTranslations("TaskMarket.names");
@@ -110,17 +118,17 @@ function VerificationResults({ task, vetFirst, output }: {
               <>{t("nodeSpan")} <strong>{duration(node.elapsedUs)}</strong></>}</span>
             <TimeRange startedAt={node.reservedAt} completedAt={node.settledAt} />
           </dd> : (dependency || state) && state !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
-          {(task.nodeStates?.[kind] === "PASSED" || task.nodeStates?.[kind] === "FAILED") &&
-            output({ task: kind, attempt: task.attempt })}
+          {hasOutput(task, kind) && output({ task: kind, attempt: task.attempt }, state === "RESERVED")}
         </div>;
       })}
     </dl>}
   </>;
 }
 
-function RunGraph({ execution, tasks, show }: {
+function RunGraph({ execution, tasks, show, selected, follow }: {
   execution: NonNullable<ChangeTiming["execution"]>; tasks: Attempt[];
   show(task: Attempt, id?: SourceID): void;
+  selected?: LogNode; follow(node: LogNode, button: HTMLButtonElement): void;
 }) {
   const t = useTranslations("ChangeTiming");
   const market = useTranslations("TaskMarket");
@@ -139,8 +147,11 @@ function RunGraph({ execution, tasks, show }: {
       {item && <span className={styles.measure}>{t("attempt", { attempt: item.attempt })}
         {us !== undefined && <> <span>{duration(us)}</span></>}</span>}
     </>;
+    const check = id === "CHECKOUT" || id === "REPORT" ? undefined : id;
+    const node = item && check && hasOutput(item, check) ? { task: check, attempt: item.attempt } : undefined;
     return item ? <button type="button" className={styles.job} data-run-node={id} data-node-state={state}
-      onClick={() => show(item, id === "CHECKOUT" || id === "REPORT" ? undefined : id)}>{content}</button> :
+      aria-expanded={node && selected?.task === id && selected.attempt === node.attempt}
+      onClick={event => node ? follow(node, event.currentTarget) : show(item, check)}>{content}</button> :
       <div className={styles.job} data-run-node={id} data-node-state={state}>{content}</div>;
   }
   return <section className={styles.graph} data-run-graph={order} data-graph-revision={execution.revision}>
@@ -166,24 +177,39 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
   const t = useTranslations("ChangeTiming");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
   const records = useRef<HTMLOListElement>(null);
-  const [selected, select] = useState<LogNode>();
+  const [selected, select] = useState<Selection>();
+  const trigger = useRef<HTMLButtonElement>(null);
   const name = useTranslations("TaskMarket.names");
-  function output(node: LogNode) {
-    const active = selected?.attempt === node.attempt && selected.task === node.task;
+  function toggle(node: LogNode, mode: Selection["mode"], button: HTMLButtonElement) {
+    trigger.current = button;
+    select(current => current?.mode === mode && current.node.task === node.task &&
+      current.node.attempt === node.attempt ? undefined : { node, mode });
+  }
+  function follow(node: LogNode) {
+    return <Suspense fallback={<p role="status"><Spinner /> {t("output.loading")}</p>}>
+      <NodeLogPanel reader={deliveryClient(timing.scope.tenantId, access.credential, access.routes).log.follow}
+        runId={timing.runId} node={node} onExpired={access.onExpired}
+        close={() => { select(undefined); trigger.current?.focus({ preventScroll: true }); }} />
+    </Suspense>;
+  }
+  function output(node: LogNode, reserved: boolean) {
+    const mode = reserved ? "record" : "page";
+    const active = selected?.mode === mode && selected.node.attempt === node.attempt && selected.node.task === node.task;
+    const label = t(active ? "output.hide" : reserved ? "output.follow" : "output.show");
     return <dd className={styles.logs}>
-      <Button variant="ghost" size="small" data-action="read-node-log" aria-expanded={active}
-        aria-label={[t(active ? "output.hide" : "output.show"), name(node.task), t("attempt", { attempt: node.attempt })].join(" · ")}
-        onClick={() => select(active ? undefined : node)}>
-        <SquareTerminal aria-hidden />{t(active ? "output.hide" : "output.show")}
+      <Button variant="ghost" size="small" data-action={reserved ? "follow-node-log" : "read-node-log"} aria-expanded={active}
+        aria-label={[label, name(node.task), t("attempt", { attempt: node.attempt })].join(" · ")}
+        onClick={event => toggle(node, mode, event.currentTarget)}>
+        <SquareTerminal aria-hidden />{label}
       </Button>
-      {active && <NodeOutput {...access} runId={timing.runId} node={selected} />}
+      {active && (reserved ? follow(selected.node) : <NodeOutput {...access} runId={timing.runId} node={selected.node} />)}
     </dd>;
   }
   function show(task: Attempt, id?: SourceID) {
     const entry = records.current?.querySelector<HTMLDetailsElement>(
       `[data-timing-stage="${task.stage}"][data-attempt="${task.attempt}"] > details`);
     if (!entry) return;
-    if (task.attempt !== selected?.attempt || id !== selected?.task) select(undefined);
+    select(undefined);
     entry.open = true;
     const node = id && entry.querySelector<HTMLElement>(`[data-node-record="${id}"]`);
     const target = node || entry.querySelector("summary");
@@ -206,7 +232,10 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
       </dl>}
       <p>{t(`note.${coverage}`)}</p>
     </section>
-    {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show} />}
+    {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show}
+      selected={selected?.mode === "graph" ? selected.node : undefined}
+      follow={(node, button) => toggle(node, "graph", button)} />}
+    {selected?.mode === "graph" && follow(selected.node)}
     {tasks.length > 0 && <section>
       <h3>{t("attempts", { count: tasks.length })}</h3>
       <p>{t("scope")}</p>
@@ -214,7 +243,7 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
         key={task.stage + task.attempt}>
         <details onToggle={event => {
           if (!event.currentTarget.open && task.stage === "VERIFY") {
-            select(current => current?.attempt === task.attempt ? undefined : current);
+            select(current => current && current.mode !== "graph" && current.node.attempt === task.attempt ? undefined : current);
           }
         }}>
           <summary>
@@ -237,13 +266,17 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
 }
 
 export function ChangeTimingDialog({ routes, credential, evidence, expected, onExpired, close, invalidate }: {
-  routes: DeliveryRoutes; credential: string; evidence: TimingReference; expected?: CheckSnapshot; onExpired(): void; close(): void;
+  routes: DeliveryRoutes; credential: string; evidence: TimingReference | WorkbenchRun; expected?: CheckSnapshot; onExpired(): void; close(): void;
   invalidate(error: "denied" | "changed" | "missing"): void;
 }) {
   const t = useTranslations("ChangeTiming");
   const [revision, refresh] = useState(0);
-  const read = useCallback((signal: AbortSignal) => changeTiming(routes, credential, evidence, signal, expected),
-    [routes, credential, evidence, expected]);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const detail = "inputDigest" in evidence ? evidence :
+      await deliveryClient(evidence.scope.tenantId, credential, routes).runEvidence(evidence, signal);
+    signal.throwIfAborted();
+    return changeTiming(routes, credential, detail, signal, expected);
+  }, [routes, credential, evidence, expected]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     if (error && error !== "unavailable") invalidate(error);
   }, 0, revision);

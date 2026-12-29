@@ -70,13 +70,16 @@ func (s *VerificationPreviews) record(v domain.VerificationAccess, g Verificatio
 // LogPreviews is called only after the stream's exact, audited run and log
 // read. Recheck each lease without holding the cache lock. A stale decision,
 // takeover, stop, terminal approval or a lost dependency drops the sample.
-func (l *Ledger) LogPreviews(ctx context.Context, tenant devops.TenantID, run devops.ResourceID, at time.Time) []devops.VerificationLogPreview {
+func (l *Ledger) LogPreviews(ctx context.Context, tenant devops.TenantID, run devops.ResourceID, at time.Time, node *devops.VerificationLogNode) []devops.VerificationLogPreview {
 	if l == nil || l.Previews == nil || l.Verifications == nil {
 		return nil
 	}
 	s := l.Previews
 	var result []devops.VerificationLogPreview
 	for _, step := range devops.FixedVerificationSteps() {
+		if node != nil && step.Kind != node.Task {
+			continue
+		}
 		key := previewKey{tenant, run, step.Kind}
 		s.mu.Lock()
 		slot := s.slots[key]
@@ -86,7 +89,7 @@ func (l *Ledger) LogPreviews(ctx context.Context, tenant devops.TenantID, run de
 		}
 		v := slot.access
 		p := v.Preview
-		if at.Before(p.ObservedAt) || !at.Before(p.ExpiresAt) {
+		if node != nil && p.Node != *node || at.Before(p.ObservedAt) || !at.Before(p.ExpiresAt) {
 			continue
 		}
 		check, cancel := context.WithTimeout(ctx, 500*time.Millisecond)

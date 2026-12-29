@@ -561,39 +561,103 @@ func TestLogStreamSeparatesUntrustedTextFromVerifiedMarkdown(t *testing.T) {
 	}
 }
 
-func TestLogStreamReauthorizesBeforeEachPair(t *testing.T) {
-	for _, denyAt := range []int{1, 2, 3, 4} {
-		c := newFakeRunControl(t)
-		for i := 2; i <= devopsv1.FixedLogPageChunkCount; i++ {
-			chunk := c.logPage.Chunks[0]
-			chunk.Sequence = uint64(i)
-			c.logPage.Chunks = append(c.logPage.Chunks, chunk)
-		}
-		c.logPage.NextSequence = devopsv1.FixedLogPageChunkCount
-		c.logPage.HasMore = true
-		a := &fakeAuthorizer{denyAt: denyAt}
-		req := httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?afterSequence=0&lang=en", nil)
+func TestLogStreamDrainsOnlySelectedAttempt(t *testing.T) {
+	c := newFakeRunControl(t)
+	c.run.Status = devopsv1.PipelineRunStatus{State: devopsv1.PipelineRunVerifying, Stage: devopsv1.PipelineRunStageVerify, ObservedAt: c.run.UpdatedAt, ResourceVersion: 3}
+	node := devopsv1.VerificationLogNode{Task: "GO_TEST", Attempt: 2}
+	c.nodeClosed = true
+	c.logPage.Node = &node
+	first := uint64(1)
+	c.logPage.Chunks[0].NodeSequence = &first
+	c.logPage.Chunks[0].Sequence = 2
+	c.logPage.NextSequence = 2
+	h := mustHandlerWithControl(t, &fakeAuthorizer{}, newFakeWorkflow(t), c)
+	for _, cursor := range []string{"0", "2"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?afterSequence="+cursor+"&lang=en&node=GO_TEST&attempt=2", nil)
 		req.Header.Set("Authorization", "Bearer test")
 		w := httptest.NewRecorder()
-		mustHandlerWithControl(t, a, newFakeWorkflow(t), c).ServeHTTP(w, req)
-		if denyAt <= 2 {
-			assertProblem(t, w, 403, devopsv1.ErrorForbidden)
-			if c.logCalls != 0 {
-				t.Fatal("unauthorized read")
-			}
-		} else if !w.Flushed || w.Code != 200 || c.logCalls != 1 || strings.Count(w.Body.String(), "{\"type\":\"PAGE\"") != 1 || !strings.Contains(w.Body.String(), "\"reason\":\"DENIED\"") {
-			t.Fatalf("revocation response %d %s", w.Code, w.Body.String())
+		h.ServeHTTP(w, req)
+		lines := strings.Split(strings.TrimSuffix(w.Body.String(), "\n"), "\n")
+		var note insightFrame
+		var end struct {
+			Type, Reason string
+			Node         devopsv1.VerificationLogNode
+			NextSequence uint64
 		}
-		if a.calls != denyAt {
-			t.Fatalf("decisions %d", a.calls)
+		if w.Code != 200 || len(lines) != 3 || c.logs.Node == nil || *c.logs.Node != node ||
+			strings.Contains(lines[0], "test ok") != (cursor == "0") ||
+			json.Unmarshal([]byte(lines[1]), &note) != nil || note.Node == nil || *note.Node != node || note.State != devopsv1.PipelineRunVerifying ||
+			note.ThroughSequence != 2 || !strings.Contains(note.Markdown, "GO_TEST") || strings.Contains(note.Markdown, "test ok") ||
+			json.Unmarshal([]byte(lines[2]), &end) != nil || end.Type != "END" || end.Node != node || end.NextSequence != 2 || end.Reason != "COMPLETE" {
+			t.Fatalf("node stream at cursor %s: %q", cursor, lines)
 		}
 	}
+	s := runcontrol.LogSnapshot{Page: c.logPage, Status: c.run.Status}
+	s.Page.Chunks = []devopsv1.PipelineRunLogChunk{}
+	s.Page.NextSequence = 0
+	for _, other := range []devopsv1.VerificationLogNode{{Task: "GO_TEST", Attempt: 1}, {Task: "GO_VET", Attempt: 2}} {
+		var b bytes.Buffer
+		if encodeObservation(&b, s, c.run.ID, 0, "en", &other, nil) == nil || b.Len() != 0 {
+			t.Fatal("wrote page from another selection")
+		}
+		if encodeObservation(&b, s, c.run.ID, 0, "en", &node, []devopsv1.VerificationLogPreview{{Node: other}}) == nil || b.Len() != 0 {
+			t.Fatal("wrote sample from another selection")
+		}
+	}
+}
+
+func TestLogStreamReauthorizesBeforeEachPair(t *testing.T) {
+	for _, selected := range []bool{false, true} {
+		for _, denyAt := range []int{1, 2, 3, 4} {
+			c := newFakeRunControl(t)
+			for i := 2; i <= devopsv1.FixedLogPageChunkCount; i++ {
+				chunk := c.logPage.Chunks[0]
+				chunk.Sequence = uint64(i)
+				c.logPage.Chunks = append(c.logPage.Chunks, chunk)
+			}
+			c.logPage.NextSequence = devopsv1.FixedLogPageChunkCount
+			c.logPage.HasMore = true
+			scope := ""
+			if selected {
+				scope = "&node=GO_TEST&attempt=1"
+				c.logPage.Node = &devopsv1.VerificationLogNode{Task: "GO_TEST", Attempt: 1}
+				c.nodeClosed = true
+				for i := range c.logPage.Chunks {
+					n := uint64(i + 1)
+					c.logPage.Chunks[i].NodeSequence = &n
+				}
+			}
+			a := &fakeAuthorizer{denyAt: denyAt}
+			req := httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?afterSequence=0&lang=en"+scope, nil)
+			req.Header.Set("Authorization", "Bearer test")
+			w := httptest.NewRecorder()
+			mustHandlerWithControl(t, a, newFakeWorkflow(t), c).ServeHTTP(w, req)
+			if denyAt <= 2 {
+				assertProblem(t, w, 403, devopsv1.ErrorForbidden)
+				if c.logCalls != 0 {
+					t.Fatal("unauthorized read")
+				}
+			} else if !w.Flushed || w.Code != 200 || c.logCalls != 1 || strings.Count(w.Body.String(), "{\"type\":\"PAGE\"") != 1 || !strings.Contains(w.Body.String(), "\"reason\":\"DENIED\"") {
+				t.Fatalf("revocation response %d %s", w.Code, w.Body.String())
+			}
+			if a.calls != denyAt {
+				t.Fatalf("decisions %d", a.calls)
+			}
+		}
+	}
+
 }
 
 func TestLogStreamRejectsAmbiguousQueriesBeforeIAM(t *testing.T) {
 	c, a := newFakeRunControl(t), &fakeAuthorizer{}
 	h := mustHandlerWithControl(t, a, newFakeWorkflow(t), c)
-	for _, q := range []string{"", "afterSequence=0", "lang=en", "lang=en&afterSequence=0", "afterSequence=0&lang=EN", "afterSequence=01&lang=en", "afterSequence=8388609&lang=en", "afterSequence=0&lang=en&lang=en", "afterSequence=0&lang=en&source=AI", "afterSequence=0&lang=en&tenant=foreign"} {
+	for _, q := range []string{"", "afterSequence=0", "lang=en", "lang=en&afterSequence=0", "afterSequence=0&lang=EN", "afterSequence=01&lang=en", "afterSequence=8388609&lang=en", "afterSequence=0&lang=en&lang=en", "afterSequence=0&lang=en&source=AI", "afterSequence=0&lang=en&tenant=foreign",
+		"afterSequence=0&lang=en&node=GO_TEST", "afterSequence=0&lang=en&attempt=1",
+		"afterSequence=0&lang=en&node=GO_TEST&attempt=0", "afterSequence=0&lang=en&node=GO_TEST&attempt=01",
+		"afterSequence=0&lang=en&node=GO_TEST&attempt=101", "afterSequence=0&lang=en&node=GO_TEST&attempt=1&node=GO_VET",
+		"afterSequence=0&lang=en&node=GO%5FVET&attempt=1", "afterSequence=0&lang=en&node=FETCH&attempt=1",
+		"afterSequence=0&lang=en&attempt=1&node=GO_TEST", "afterSequence=0&node=GO_TEST&attempt=1&lang=en",
+	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/runs/"+string(c.run.ID)+"/log-stream?"+q, nil))
 		assertProblem(t, w, 400, devopsv1.ErrorInvalidArgument)
@@ -793,6 +857,7 @@ func mustHandlerWithControl(
 }
 
 type fakeRunControl struct {
+	nodeClosed  bool
 	run         devopsv1.PipelineRun
 	logPage     devopsv1.PipelineRunLogPage
 	get         runcontrol.GetQuery
@@ -888,7 +953,7 @@ func (control *fakeRunControl) ObserveLogs(ctx context.Context, q runcontrol.Log
 		return runcontrol.LogSnapshot{}, errors.New("unexpected stream authority")
 	}
 	page, err := control.Logs(ctx, q)
-	return runcontrol.LogSnapshot{Page: page, Status: control.run.Status}, err
+	return runcontrol.LogSnapshot{Page: page, Status: control.run.Status, NodeClosed: control.nodeClosed}, err
 }
 
 func (control *fakeRunControl) Cancel(

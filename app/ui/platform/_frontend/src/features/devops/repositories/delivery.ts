@@ -240,6 +240,7 @@ export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v
 export type TimingReference = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> & {
   flow: Pick<ChangeFlow, "runId" | "changeNumber" | "checkState" | "startedAt" | "completedAt" | "revisionDigest"> & Partial<Pick<ChangeFlow, "headCommit">>;
 };
+export type WorkbenchRun = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "flow">;
 export function changeResource(routes: DeliveryRoutes, e: TimingReference, resource: "timing"): string;
 export function changeResource(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom"): string;
 export function changeResource(routes: DeliveryRoutes, e: TimingReference | ChangeEvidence, resource: "supply-chain" | "sbom" | "timing") {
@@ -275,6 +276,30 @@ export async function readNodeLog(routes: DeliveryRoutes, credential: string, ru
 export function deliveryClient(tenant: string, credential: string, routes: DeliveryRoutes) {
   const read = <T,>(resource: string, signal: AbortSignal) =>
     requestJSON<T>(routes.devops + resource, { signal, headers: { Authorization: "Bearer " + credential } });
+  async function readChange(project: string, pipelineId: string, runId: string, signal: AbortSignal) {
+    if (!tenant || !valid(pipelineID, project) || !valid(pipelineID, pipelineId) || !valid(run, runId)) reject();
+    const detail = await read<ChangeEvidence>("projects/" + project + "/changes/" + runId +
+      "?pipelineId=" + encodeURIComponent(pipelineId), signal);
+    const { flow, delivery, target, inputDigest } = detail;
+    if (detail.scope.tenantId !== tenant || detail.projectId !== project || detail.pipelineId !== pipelineId ||
+        flow.runId !== runId) reject();
+    checkChange({ ...flow, pipelineId, repositoryBindingId: detail.repositoryBindingId, inputDigest });
+    checkTarget(target);
+    if (delivery !== undefined) {
+      checkDelivery(delivery, tenant, project, pipelineId, flow.revisionDigest, target);
+      if (delivery.candidate.runId !== runId || delivery.candidate.inputDigest !== inputDigest ||
+          (delivery.artifact && delivery.artifact.input.inputDigest !== inputDigest)) reject();
+    }
+    checkFlow(flow, delivery, target);
+    return detail;
+  }
+  // Workbench summaries omit the input digest. Resolve it against the same
+  // immutable source before requesting the admitted graph, even for a live run.
+  function matchesRun(flow: ChangeFlow, row: ProjectChange | ChangeFlow) {
+    return flow.headCommit === row.headCommit && flow.changeNumber === row.changeNumber &&
+      flow.revisionDigest === row.revisionDigest && flow.replayOfRunId === row.replayOfRunId &&
+      instant(row.startedAt) === instant(flow.startedAt);
+  }
   return {
     async timeline(id: string, project: string, signal: AbortSignal) {
       if (!tenant || !pipelineID.test(id) || !pipelineID.test(project)) reject();
@@ -326,26 +351,17 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       return page;
     },
     async change(project: string, row: ProjectChange | ChangeReference, signal: AbortSignal) {
-      if (!tenant || !valid(pipelineID, project) || !validReference(row)) reject();
+      if (!validReference(row)) reject();
       if ("repositoryBindingId" in row) checkChange(row);
-      const detail = await read<ChangeEvidence>("projects/" + project + "/changes/" + row.runId +
-        "?pipelineId=" + encodeURIComponent(row.pipelineId), signal);
-      const { flow, delivery, target } = detail;
-      // A check can progress after the list was read. Only immutable source evidence joins the two reads.
-      if (detail.scope.tenantId !== tenant || detail.projectId !== project || detail.pipelineId !== row.pipelineId ||
-          detail.inputDigest !== row.inputDigest || flow.runId !== row.runId) reject();
-      checkChange({ ...flow, pipelineId: detail.pipelineId, repositoryBindingId: detail.repositoryBindingId, inputDigest: detail.inputDigest });
-      if ("repositoryBindingId" in row && (detail.repositoryBindingId !== row.repositoryBindingId ||
-          flow.headCommit !== row.headCommit || flow.changeNumber !== row.changeNumber ||
-          flow.revisionDigest !== row.revisionDigest || flow.replayOfRunId !== row.replayOfRunId ||
-          instant(row.startedAt) !== instant(flow.startedAt))) reject();
-      checkTarget(target);
-      if (delivery !== undefined) {
-        checkDelivery(delivery, tenant, project, row.pipelineId, flow.revisionDigest, target);
-        if (delivery.candidate.runId !== row.runId || delivery.candidate.inputDigest !== row.inputDigest ||
-            (delivery.artifact && delivery.artifact.input.inputDigest !== row.inputDigest)) reject();
-      }
-      checkFlow(flow, delivery, target);
+      const detail = await readChange(project, row.pipelineId, row.runId, signal);
+      if (detail.inputDigest !== row.inputDigest || ("repositoryBindingId" in row &&
+          (detail.repositoryBindingId !== row.repositoryBindingId || !matchesRun(detail.flow, row)))) reject();
+      return detail;
+    },
+    async runEvidence(row: WorkbenchRun, signal: AbortSignal) {
+      if (row.scope.tenantId !== tenant) reject();
+      const detail = await readChange(row.projectId, row.pipelineId, row.flow.runId, signal);
+      if (!matchesRun(detail.flow, row.flow)) reject();
       return detail;
     },
     log: {
@@ -356,9 +372,9 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
         checkLogPage(page, runId, cursor);
         return { content: page.chunks.map((chunk) => chunk.content).join(""), next: page.hasMore ? page.nextSequence : null, truncated: page.truncated };
       },
-      follow(runId: string, cursor: number, locale: string, signal: AbortSignal, receive: (pair: LogPair) => void) {
+      follow(runId: string, cursor: number, locale: string, signal: AbortSignal, receive: (pair: LogPair) => void, node?: LogNode) {
         if (!tenant || !valid(run, runId)) reject();
-        return followRunLog({ prefix: routes.devops, credential, runId, cursor, locale, signal, receive, states });
+        return followRunLog({ prefix: routes.devops, credential, runId, cursor, locale, signal, receive, states, node });
       }
     }
   };

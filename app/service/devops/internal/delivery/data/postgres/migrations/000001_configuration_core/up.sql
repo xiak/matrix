@@ -6749,6 +6749,8 @@ DECLARE
     expected_operation_id text;
     expected_event_id text;
     selected_node jsonb := submitted_operation->'node';
+    follow_node boolean := submitted_operation ? 'followNode';
+    node_closed boolean;
     selected_command_id text;
     selected_chunks jsonb;
     selected_next_sequence bigint;
@@ -6772,7 +6774,7 @@ BEGIN
             'correlationId', 'createdAt'
        ])
        OR (submitted_operation - ARRAY[
-            'schemaVersion', 'id', 'tenantId', 'kind', 'runId', 'node',
+            'schemaVersion', 'id', 'tenantId', 'kind', 'runId', 'node', 'followNode',
             'requestedBy', 'iamDecisionId', 'iamAction', 'iamResource',
             'afterSequence', 'requestDigest', 'target', 'requestId',
             'correlationId', 'traceparent', 'createdAt'
@@ -6832,6 +6834,11 @@ BEGIN
                 IS DISTINCT FROM 'string') THEN
         RAISE EXCEPTION USING ERRCODE = '22023',
             MESSAGE = 'PipelineRun log read Operation is invalid';
+    END IF;
+
+    IF follow_node AND (selected_node IS NULL OR submitted_operation->'followNode' IS DISTINCT FROM 'true'::jsonb) THEN
+        RAISE EXCEPTION USING ERRCODE = '22023',
+            MESSAGE = 'PipelineRun log follow requires one node';
     END IF;
 
     IF selected_node IS NOT NULL AND (
@@ -6900,6 +6907,7 @@ BEGIN
              int8send(octet_length(convert_to(selected_node->>'task','UTF8'))::bigint)
              || convert_to(selected_node->>'task','UTF8')
              || int8send((selected_node->>'attempt')::bigint)
+             || CASE WHEN follow_node THEN int8send(1::bigint) ELSE ''::bytea END
            END
     ), 'hex');
     IF submitted_operation->>'requestDigest'
@@ -7020,7 +7028,11 @@ BEGIN
     END IF;
 
     IF selected_node IS NOT NULL THEN
-        SELECT task.command_id INTO selected_command_id
+        -- A gateway approval alone still permits an archive append. Only a
+        -- settled observation or a closed task rules out further output.
+        SELECT task.command_id, task.status = 'COMPLETED' OR task.verification_verdict IS NOT NULL
+               OR (task.verification_nodes->(selected_node->>'task')) ? 'observation'
+          INTO selected_command_id, node_closed
           FROM delivery.pipeline_run_tasks AS task
          WHERE task.tenant_id = effective_tenant_id AND task.run_id = requested_run_id
            AND task.stage = 'VERIFY' AND task.attempt = (selected_node->>'attempt')::bigint;
@@ -7145,6 +7157,9 @@ BEGIN
     );
     IF selected_node IS NOT NULL THEN
         page_document := page_document || jsonb_build_object('node', selected_node);
+        IF follow_node THEN
+            page_document := page_document || jsonb_build_object('nodeClosed', COALESCE(node_closed, false));
+        END IF;
     END IF;
     RETURN NEXT;
 END

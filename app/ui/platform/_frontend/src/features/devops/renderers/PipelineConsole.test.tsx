@@ -5288,7 +5288,10 @@ const graphTiming = {
 };
 
 it("follows admitted graph nodes to the correct attempt without looking up the active pipeline", async () => {
+  const node = { task: "GO_VET", attempt: 2 };
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path.startsWith("runs/") ? output({ type: "PAGE", page: { ...chunks(0, 0).page, node } },
+      { ...insight(0), node }, { ...endLog(0), node }) :
     path === timingPath ? Response.json({ ...graphTiming, coverage: "PARTIAL", taskUs: undefined, gapUs: undefined,
       tasks: [graphTiming.tasks[0], { ...verify, elapsedUs: 0, completedAt: verify.startedAt },
         { ...graphTiming.tasks[1], attempt: 2, reclaimed: true }, graphTiming.tasks[2]] }) : Response.json(timed));
@@ -5305,10 +5308,14 @@ it("follows admitted graph nodes to the correct attempt without looking up the a
   fireEvent.keyDown(buttons[3]!, { key: "ArrowLeft" });
   expect(document.activeElement).toBe(buttons[2]!);
   expect(document.querySelector("[data-timing-stage] details[open]")).toBeNull();
+  expect(reads.mock.calls.some(([url]) => url.includes("log-stream"))).toBe(false);
   fireEvent.click(buttons[2]!);
-  expect(document.activeElement?.matches("[data-attempt='2'] details[open] [data-node-record=GO_VET]")).toBe(true);
+  await waitFor(() => expect(document.querySelector("[data-attempt='2'][data-node-stream=GO_VET][data-log-stream=complete]")).toBeTruthy());
+  expect(document.activeElement).toBe(buttons[2]);
+  expect(reads.mock.calls.at(-1)?.[0]).toContain("runs/" + runId + "/log-stream?afterSequence=0&lang=zh-CN&node=GO_VET&attempt=2");
   expect(document.querySelector("[data-attempt='1'] details[open]")).toBeNull();
   fireEvent.click(buttons[3]!);
+  expect(document.querySelector("[data-node-stream]")).toBeNull();
   expect(document.activeElement?.matches("[data-timing-stage=REPORT] details[open] summary")).toBe(true);
   expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
   expect(reads.mock.calls.some(([url]) => url.endsWith("pipelines/orders"))).toBe(false);
@@ -5321,6 +5328,136 @@ const nodeHead = {
 const nodeTail = { ...nodeFrame(7, [1, 5]).page, node: outputNode };
 const nodeLog = (task: string, attempt = 1) => document.querySelector<HTMLButtonElement>(
   `[data-timing-stage=VERIFY][data-attempt="${attempt}"] [data-node-record="${task}"] button[data-action=read-node-log]`)!;
+
+const nodeButton = (task: string) => document.querySelector<HTMLButtonElement>(`button[data-run-node="${task}"]`)!;
+const vetNode = { task: "GO_VET", attempt: 1 } as const;
+const pendingGraph = {
+  ...noTasks, execution, coverage: "OPEN", checkState: "VERIFYING", elapsedUs: undefined, completedAt: undefined,
+  firstClaimUs: timing.firstClaimUs,
+  tasks: [graphTiming.tasks[0], { ...verify, completedAt: undefined, elapsedUs: undefined,
+    nodeStates: { GO_TEST: "RESERVED", GO_VET: "RESERVED" } }]
+};
+const pendingFlow = { ...flow, stages: stages("RUNNING"), history: [], completedAt: undefined, checkState: "VERIFYING" };
+const pendingTimeline = { ...state, checks: [{ ...state.checks[0], state: "VERIFYING" }], flows: [pendingFlow],
+  deliveries: [], artifacts: [] };
+const pendingDetail = { ...archive, flow: pendingFlow, delivery: undefined };
+const nodeURL = (id: string, sequence = 0) =>
+  "runs/" + runId + "/log-stream?afterSequence=" + sequence + "&lang=zh-CN&node=" + id + "&attempt=1";
+
+it("opens a pipeline graph on demand and follows one reserved node at a time, even when the old request responds late", async () => {
+  let late!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { late = resolve; });
+  let vet = 0;
+  const reads = changesAPI(path => {
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json(pendingTimeline);
+    if (path === changePath + "?pipelineId=orders") return Response.json(pendingDetail);
+    if (path === timingPath) return Response.json(pendingGraph);
+    if (path === nodeURL("GO_TEST")) return delayed;
+    if (path !== nodeURL("GO_VET")) return missing();
+    if (vet++) return output({ type: "PAGE", page: { ...nodeFrame(2, [2, 1]).page, afterSequence: 0, node: vetNode } },
+      { ...insight(3), node: vetNode }, { ...endLog(3), node: vetNode });
+    const at = new Date().toISOString();
+    return stream(new ReadableStream({
+      start(ctrl) {
+        const page = { ...chunks(0, 0).page, readAt: at, node: vetNode };
+        ctrl.enqueue(new TextEncoder().encode(line({ type: "PAGE", page, previews: [sample("GO_VET", at)] }) +
+          line({ ...insight(0), node: vetNode, observedAt: at })));
+      }
+    }));
+  });
+  const ui = render(view());
+  load();
+  await waitFor(() => expect(chainButton("change-timing")).toBeTruthy());
+  expect(reads).toHaveBeenCalledTimes(1);
+  fireEvent.click(chainButton("change-timing")!);
+  await waitFor(() => expect(nodeButton("GO_TEST")).toBeTruthy());
+  expect(reads).toHaveBeenCalledTimes(3);
+  fireEvent.click(nodeButton("GO_TEST"));
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(4));
+  const first = reads.mock.calls[3]!;
+  expect(first[0]).toBe(installedRoutes.devops + nodeURL("GO_TEST"));
+  fireEvent.click(nodeButton("GO_VET"));
+  expect(first[1].signal?.aborted).toBe(true);
+  await waitFor(() => expect(document.querySelector("[data-log-preview=GO_VET] pre")?.textContent).toContain("GO_VET"));
+  await act(async () => late(output({ type: "PAGE", page: nodeHead }, { ...insight(7), node: outputNode })));
+  expect(document.querySelector("[data-log-sequence], [data-node-stream=GO_TEST]")).toBeNull();
+  expect(nodeButton("GO_VET").dataset.nodeState).toBe("RESERVED");
+  fireEvent.click(logAction("pause"));
+  expect(document.querySelector("[data-log-preview]")).toBeNull();
+  expect(reads.mock.calls[4]![1].signal?.aborted).toBe(true);
+  fireEvent.click(logAction("resume"));
+  await waitFor(() => expect(document.querySelector("[data-node-stream=GO_VET][data-log-stream=complete]")).toBeTruthy());
+  expect(reads.mock.calls.slice(4).map(([url]) => url)).toEqual(Array(2).fill(installedRoutes.devops + nodeURL("GO_VET")));
+  expect(document.querySelector("[data-log-step=GO_VET][data-log-sequence='3'][data-log-node-sequence='1']")).toBeTruthy();
+  expect(nodeButton("GO_VET").dataset.nodeState).toBe("RESERVED");
+  fireEvent.click(logAction("close"));
+  expect(document.activeElement).toBe(nodeButton("GO_VET"));
+  expect(document.querySelector("[data-node-stream]")).toBeNull();
+  fireEvent.click(nodeButton("GO_VET"));
+  await waitFor(() => expect(document.querySelector("[data-log-step=GO_VET]")).toBeTruthy());
+  ui.rerender(view("other"));
+  expect(document.querySelector("[data-node-stream], [data-log-step]")).toBeNull();
+});
+
+it("scopes archive, preview, insight, end and reconnection to the selected task and attempt", async () => {
+  const read = deliveryClient("tenant", "browser", installedRoutes).log.follow;
+  const at = new Date().toISOString();
+  const page = { type: "PAGE", page: { ...chunks(0, 0).page, node: outputNode, readAt: at } };
+  const note = { ...insight(0), observedAt: at, node: outputNode };
+  const other = { ...outputNode, attempt: 2 };
+  for (const wrong of [undefined, other, vetNode, { ...outputNode, attempt: "1" }]) {
+    for (const frames of [
+      [{ ...page, page: { ...page.page, node: wrong } }, note],
+      [page, { ...note, node: wrong }],
+      [{ ...page, previews: [{ ...sample("GO_TEST", at), node: wrong }] }, note]
+    ]) {
+      const receive = vi.fn();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(output(...frames, { ...endLog(0), node: outputNode })));
+      await expect(read(runId, 0, "en", new AbortController().signal, receive, outputNode)).rejects.toThrow();
+      expect(receive).not.toHaveBeenCalled();
+    }
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(output(page, note, { ...endLog(0), node: wrong })));
+    await expect(read(runId, 0, "en", new AbortController().signal, vi.fn(), outputNode)).rejects.toThrow();
+  }
+  const reads = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([archiveRow]);
+    if (path === timingPath) return Response.json(graphTiming);
+    if (path === nodeURL("GO_TEST")) return output({ type: "PAGE", page: nodeHead },
+      { ...insight(7), node: outputNode }, { ...endLog(7, "CONTINUE"), node: outputNode });
+    if (path === nodeURL("GO_TEST", 7)) return output({ type: "PAGE", page: nodeTail },
+      { ...insight(8), node: outputNode }, { ...endLog(8, "DENIED"), node: outputNode });
+    return Response.json(timed);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(nodeButton("GO_TEST")).toBeTruthy());
+  fireEvent.click(nodeButton("GO_TEST"));
+  await waitFor(() => expect(document.querySelector("[data-node-stream=GO_TEST][data-log-stream=denied]")).toBeTruthy());
+  expect(document.querySelector("[data-log-sequence], [data-log-preview], [data-log-insight]")).toBeNull();
+  expect(reads.mock.calls.at(-1)?.[0]).toBe(installedRoutes.devops + nodeURL("GO_TEST", 7));
+  expect(nodeButton("GO_TEST").dataset.nodeState).toBe("PASSED");
+});
+
+it("never opens a node stream for a changed source, a cancelled check or a step that did not run", async () => {
+  const client = deliveryClient("tenant", "browser", installedRoutes);
+  const reads = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([archiveRow]);
+    if (path === timingPath) return Response.json({ ...pendingGraph, tasks: [pendingGraph.tasks[0],
+      { ...pendingGraph.tasks[1], nodeStates: { GO_TEST: "CANCELLED" } }] });
+    return Response.json(pendingDetail);
+  });
+  await expect(client.runEvidence({ ...pendingDetail, flow: { ...flow, checkState: "VERIFYING" as const,
+    stages: [], history: [], headCommit: commit } }, new AbortController().signal)).rejects.toThrow();
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(nodeButton("GO_TEST")).toBeTruthy());
+  fireEvent.click(nodeButton("GO_TEST"));
+  expect(nodeButton("GO_VET")).toBeNull();
+  expect(document.querySelector("[data-node-stream], [data-action=follow-node-log]")).toBeNull();
+  expect(reads.mock.calls.some(([url]) => url.includes("log-stream"))).toBe(false);
+});
 
 it("loads only the selected attempt on demand, advances by the run cursor and clears on log refusal", async () => {
   const paths: string[] = [];

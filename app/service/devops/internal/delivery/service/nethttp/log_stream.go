@@ -19,15 +19,16 @@ import (
 const maxStreamPages = 4
 
 type insightFrame struct {
-	Type            string              `json:"type"`
-	RunID           v1.ResourceID       `json:"runId"`
-	Stage           string              `json:"stage"`
-	Source          string              `json:"source"`
-	Format          string              `json:"format"`
-	ThroughSequence uint64              `json:"throughSequence"`
-	State           v1.PipelineRunState `json:"state"`
-	ObservedAt      time.Time           `json:"observedAt"`
-	Markdown        string              `json:"markdown"`
+	Node            *v1.VerificationLogNode `json:"node,omitempty"`
+	Type            string                  `json:"type"`
+	RunID           v1.ResourceID           `json:"runId"`
+	Stage           string                  `json:"stage"`
+	Source          string                  `json:"source"`
+	Format          string                  `json:"format"`
+	ThroughSequence uint64                  `json:"throughSequence"`
+	State           v1.PipelineRunState     `json:"state"`
+	ObservedAt      time.Time               `json:"observedAt"`
+	Markdown        string                  `json:"markdown"`
 }
 
 // A repository controls every byte of a log, including text that looks like
@@ -41,9 +42,13 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 		return en
 	}
 	var md strings.Builder
-	fmt.Fprintf(&md, tr("### MR 检查 · %s\n\n", "### MR check · %s\n\n"), "`"+string(s.Status.State)+"`")
-	if s.Status.Reason != "" {
-		fmt.Fprintf(&md, tr("- **状态原因** `%s`\n", "- **Reason** `%s`\n"), s.Status.Reason)
+	if n := p.Node; n != nil {
+		fmt.Fprintf(&md, tr("### `%s` · 第 %d 次\n\n", "### `%s` · Attempt %d\n\n"), n.Task, n.Attempt)
+	} else {
+		fmt.Fprintf(&md, tr("### MR 检查 · %s\n\n", "### MR check · %s\n\n"), "`"+string(s.Status.State)+"`")
+		if s.Status.Reason != "" {
+			fmt.Fprintf(&md, tr("- **状态原因** `%s`\n", "- **Reason** `%s`\n"), s.Status.Reason)
+		}
 	}
 	switch {
 	case p.Truncated:
@@ -64,6 +69,14 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 			i = j
 		}
 	}
+	// A sibling can fail after the selected node passed. The run state
+	// remains explicit on the wire and is never a node verdict.
+	frame := insightFrame{Type: "INSIGHT", RunID: p.RunID, Node: p.Node, Stage: "VERIFY", Source: "MATRIX", Format: "MARKDOWN", ThroughSequence: p.NextSequence, State: s.Status.State, ObservedAt: p.ReadAt}
+	if p.Node != nil {
+		md.WriteString(tr("\n仅解读本节点本次尝试的归档输出。", "\nOnly archived output for this task and attempt is included."))
+		frame.Markdown = md.String()
+		return frame
+	}
 	switch s.Status.State {
 	case v1.PipelineRunQueued, v1.PipelineRunFetching:
 		md.WriteString(tr("\n核验尚未开始，可在检查耗时中核对排队和取源。", "\nVerification has not started. Check queue and source timings."))
@@ -80,7 +93,8 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 	case v1.PipelineRunManualIntervention, v1.PipelineRunReconciling:
 		md.WriteString(tr("\n外部结果待核对。请先查看原始回执，避免重复执行。", "\nVerify the original receipt before repeating this operation."))
 	}
-	return insightFrame{Type: "INSIGHT", RunID: p.RunID, Stage: "VERIFY", Source: "MATRIX", Format: "MARKDOWN", ThroughSequence: p.NextSequence, State: s.Status.State, ObservedAt: p.ReadAt, Markdown: md.String()}
+	frame.Markdown = md.String()
+	return frame
 }
 
 func (h *handler) pipelineRunLogStream(w http.ResponseWriter, r *http.Request) {
@@ -91,11 +105,17 @@ func (h *handler) pipelineRunLogStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raw, lang, split := strings.Cut(r.URL.RawQuery, "&lang=")
+	raw, language, split := strings.Cut(r.URL.RawQuery, "&lang=")
 	n, prefix := strings.CutPrefix(raw, "afterSequence=")
 	cursor, valid := parseLogSequence(n)
-	if !split || !prefix || !valid || (lang != "zh-CN" && lang != "en") {
-		writeProblem(w, requestID(r), 400, v1.ErrorInvalidArgument, "Invalid argument", "expected a canonical afterSequence and lang", false)
+	lang, selector, selected := strings.Cut(language, "&node=")
+	var node *v1.VerificationLogNode
+	if selected {
+		task, attempt, _ := strings.Cut(selector, "&attempt=")
+		node, ok = parseLogNode(task, attempt)
+	}
+	if !split || !prefix || !valid || !ok || (lang != "zh-CN" && lang != "en") {
+		writeProblem(w, requestID(r), 400, v1.ErrorInvalidArgument, "Invalid argument", "expected afterSequence, lang and optionally node then attempt", false)
 		return
 	}
 	req, ok := authorizationRequestFor(w, r, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, id, false)
@@ -111,11 +131,12 @@ func (h *handler) pipelineRunLogStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(struct {
-			Type         string        `json:"type"`
-			RunID        v1.ResourceID `json:"runId"`
-			NextSequence uint64        `json:"nextSequence"`
-			Reason       string        `json:"reason"`
-		}{"END", id, cursor, reason})
+			Type         string                  `json:"type"`
+			RunID        v1.ResourceID           `json:"runId"`
+			NextSequence uint64                  `json:"nextSequence"`
+			Reason       string                  `json:"reason"`
+			Node         *v1.VerificationLogNode `json:"node,omitempty"`
+		}{"END", id, cursor, reason, node})
 	}
 	var owner port.Authorization
 	var waited time.Duration
@@ -137,15 +158,15 @@ func (h *handler) pipelineRunLogStream(w http.ResponseWriter, r *http.Request) {
 		var snapshot runcontrol.LogSnapshot
 		authFailure := err != nil
 		if err == nil {
-			snapshot, err = h.runControl.ObserveLogs(ctx, runcontrol.LogQuery{Authorization: log, RunID: id, AfterSequence: cursor}, run)
+			snapshot, err = h.runControl.ObserveLogs(ctx, runcontrol.LogQuery{Authorization: log, RunID: id, AfterSequence: cursor, Node: node}, run)
 		}
 		var pair bytes.Buffer
 		if err == nil {
 			var previews []v1.VerificationLogPreview
-			if snapshot.Status.State == v1.PipelineRunVerifying {
-				previews = h.config.Mainline.LogPreviews(ctx, log.TenantID, id, snapshot.Page.ReadAt)
+			if snapshot.Status.State == v1.PipelineRunVerifying && !snapshot.NodeClosed {
+				previews = h.config.Mainline.LogPreviews(ctx, log.TenantID, id, snapshot.Page.ReadAt, node)
 			}
-			err = encodeObservation(&pair, snapshot, id, cursor, lang, previews)
+			err = encodeObservation(&pair, snapshot, id, cursor, lang, node, previews)
 		}
 		if err != nil {
 			switch {
@@ -173,7 +194,7 @@ func (h *handler) pipelineRunLogStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cursor = snapshot.Page.NextSequence
-		if !snapshot.Page.HasMore && snapshot.Status.CompletedAt != nil {
+		if !snapshot.Page.HasMore && (snapshot.Status.CompletedAt != nil || snapshot.NodeClosed) {
 			end("COMPLETE")
 			return
 		}
@@ -210,9 +231,16 @@ func (h *handler) streamDecision(ctx context.Context, req port.AuthorizationRequ
 	return a, nil
 }
 
-func encodeObservation(dst *bytes.Buffer, s runcontrol.LogSnapshot, id v1.ResourceID, after uint64, lang string, previews []v1.VerificationLogPreview) error {
+func encodeObservation(dst *bytes.Buffer, s runcontrol.LogSnapshot, id v1.ResourceID, after uint64, lang string, node *v1.VerificationLogNode, previews []v1.VerificationLogPreview) error {
 	if s.Page.RunID != id || s.Page.AfterSequence != after || v1.ValidatePipelineRunLogPage(s.Page) != nil || v1.ValidatePipelineRunStatus(s.Status) != nil {
 		return errors.New("invalid log observation")
+	}
+	if (node == nil) != (s.Page.Node == nil) || node != nil && *node != *s.Page.Node || node == nil && s.NodeClosed {
+		return errors.New("mismatched log selection")
+	}
+	if node != nil && len(previews) != 0 && (len(previews) != 1 || previews[0].Node != *node ||
+		len(s.Page.Chunks) > 0 || s.Page.Truncated || s.NodeClosed) {
+		return errors.New("mismatched node preview")
 	}
 	encoder := json.NewEncoder(dst)
 	encoder.SetEscapeHTML(false)

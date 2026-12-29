@@ -14,16 +14,17 @@ export type LogPage = {
   node?: LogNode; chunks: LogChunk[]; readAt: string; truncated: boolean; hasMore: boolean;
 };
 type Insight = {
+  node?: LogNode;
   type: "INSIGHT"; stage: "VERIFY"; source: "MATRIX"; format: "MARKDOWN"; runId: string; throughSequence: number;
   state: ChangeFlow["checkState"]; observedAt: string; markdown: string;
 };
 export type LogPreview = { node: LogNode; content: string; throughBytes: number; observedAt: string; expiresAt: string };
 export type LogPair = { page: LogPage; insight: Insight; bytes: number; previews: LogPreview[] };
 type Frame = { type: "PAGE"; page: LogPage; previews?: LogPreview[] } | Insight |
-  { type: "END"; runId: string; nextSequence: number; reason: "COMPLETE" | "CONTINUE" | "DENIED" | "UNAVAILABLE" };
+  { type: "END"; runId: string; node?: LogNode; nextSequence: number; reason: "COMPLETE" | "CONTINUE" | "DENIED" | "UNAVAILABLE" };
 type Request = {
   prefix: DeliveryRoutes["devops"]; credential: string; runId: string; cursor: number; locale: string;
-  signal: AbortSignal; receive(pair: LogPair): void; states: readonly Insight["state"][];
+  signal: AbortSignal; receive(pair: LogPair): void; states: readonly Insight["state"][]; node?: LogNode;
 };
 
 function invalid(): never { throw new Error("INVALID_RUN_LOG_STREAM"); }
@@ -46,13 +47,17 @@ export function followsLogPosition(previous: LogPosition, chunk: LogPosition) {
 // Preserve sub-millisecond precision for a chunk read just before its deadline.
 const timestamp = (s: string) => s.slice(0, 19) + s.slice(20, -1).padEnd(9, "0");
 
+function sameNode(actual?: LogNode, expected?: LogNode) {
+  return expected === undefined ? actual === undefined : !!actual && Object.keys(actual).length === 2 &&
+    actual.task === expected.task && actual.attempt === expected.attempt;
+}
+
 export function checkLogPage(p: LogPage, id: string, cursor: number, node?: LogNode) {
   if (p.apiVersion !== "devops.matrix.xiak.com/v1" || p.kind !== "PipelineRunLogPage" ||
       p.runId !== id || p.afterSequence !== cursor || !sequence(p.nextSequence) || !instant(p.readAt) ||
       typeof p.truncated !== "boolean" || typeof p.hasMore !== "boolean" || !Array.isArray(p.chunks) ||
       p.chunks.length > 4 || (p.hasMore && p.chunks.length !== 4)) invalid();
-  if (node ? !p.node || p.node.task !== node.task || p.node.attempt !== node.attempt ||
-      Object.keys(p.node).length !== 2 || (p.truncated && p.chunks.length !== 0) : p.node !== undefined) invalid();
+  if (!sameNode(p.node, node) || (node && p.truncated && p.chunks.length !== 0)) invalid();
   let bytes = 0;
   let previous: LogPosition | undefined;
   for (const chunk of p.chunks) {
@@ -63,7 +68,8 @@ export function checkLogPage(p: LogPage, id: string, cursor: number, node?: LogN
         (nodeSequence !== undefined && chunk.sequence !== previous.sequence + 1))) invalid();
     if (node && (step.kind !== node.task || nodeSequence === undefined)) invalid();
     // A sibling can own the first blocks of a run. The selected node still starts at local block one.
-    const first = node && !previous && nodeSequence === 1;
+    const first = node && !previous && cursor === 0;
+    if (node && (nodeSequence === 1) !== Boolean(first)) invalid();
     if (!sequence(chunk.sequence) || chunk.sequence <= cursor || (!p.truncated && !first && chunk.sequence !== cursor + 1) ||
         !((step.ordinal === 1 && step.kind === "GO_TEST") || (step.ordinal === 2 && step.kind === "GO_VET")) ||
         !instant(chunk.expiresAt) || timestamp(chunk.expiresAt) <= timestamp(p.readAt) ||
@@ -82,11 +88,11 @@ export function checkLogPage(p: LogPage, id: string, cursor: number, node?: LogN
 // never participate in archive ordering, window size or resume positions.
 function checkPreviews(items: LogPreview[] | undefined, page: LogPage, state: Insight["state"]) {
   if (items === undefined) return [];
-  if (state !== "VERIFYING" || !Array.isArray(items) || !items.length || items.length > 2) invalid();
+  if (state !== "VERIFYING" || !Array.isArray(items) || !items.length || items.length > (page.node ? 1 : 2)) invalid();
   const seen = new Set<string>();
   for (const sample of items) {
     const { node, content, throughBytes, observedAt, expiresAt } = sample;
-    if (!node || Object.keys(sample).length !== 5 || Object.keys(node).length !== 2 ||
+    if (!node || Object.keys(sample).length !== 5 || Object.keys(node).length !== 2 || (page.node && !sameNode(node, page.node)) ||
         (node.task !== "GO_TEST" && node.task !== "GO_VET") || seen.has(node.task) ||
         !Number.isSafeInteger(node.attempt) || node.attempt < 1 || node.attempt > 100 ||
         page.chunks.some(chunk => chunk.step.kind === node.task || chunk.nodeSequence === undefined) ||
@@ -135,9 +141,12 @@ async function* frames(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
   }
 }
 
-export async function followRunLog({ prefix, credential, runId, cursor, locale, signal, receive, states }: Request) {
+export async function followRunLog({ prefix, credential, runId, cursor, locale, signal, receive, states, node }: Request) {
   if (!sequence(cursor) || (locale !== "zh-CN" && locale !== "en")) invalid();
-  const response = await requestPlatform(prefix + "runs/" + runId + "/log-stream?afterSequence=" + cursor + "&lang=" + locale, {
+  if (node !== undefined && (!node || (node.task !== "GO_TEST" && node.task !== "GO_VET") ||
+      !Number.isInteger(node.attempt) || node.attempt < 1 || node.attempt > 100)) invalid();
+  const filter = node ? "&node=" + node.task + "&attempt=" + node.attempt : "";
+  const response = await requestPlatform(prefix + "runs/" + runId + "/log-stream?afterSequence=" + cursor + "&lang=" + locale + filter, {
     signal, cache: "no-store", headers: { Authorization: "Bearer " + credential, Accept: "application/x-ndjson" }
   });
   if (response.status !== 200 || !response.body ||
@@ -156,10 +165,10 @@ export async function followRunLog({ prefix, credential, runId, cursor, locale, 
     if (result) invalid();
     if (frame.type === "PAGE") {
       if (pair || ++count > 4) invalid();
-      pair = checkLogPage(frame.page, runId, cursor);
+      pair = checkLogPage(frame.page, runId, cursor, node);
       previews = frame.previews;
     } else if (frame.type === "INSIGHT") {
-      if (!pair || frame.runId !== runId || frame.stage !== "VERIFY" || frame.source !== "MATRIX" ||
+      if (!pair || !sameNode(frame.node, node) || frame.runId !== runId || frame.stage !== "VERIFY" || frame.source !== "MATRIX" ||
           frame.format !== "MARKDOWN" || frame.observedAt !== pair.page.readAt || frame.throughSequence !== pair.page.nextSequence ||
           !states.includes(frame.state) || typeof frame.markdown !== "string" || !frame.markdown.trim() ||
           encoder.encode(frame.markdown).length > 8192) invalid();
@@ -168,7 +177,8 @@ export async function followRunLog({ prefix, credential, runId, cursor, locale, 
       hasMore = pair.page.hasMore;
       pair = undefined;
       previews = undefined;
-    } else if (frame.type === "END" && !pair && count && frame.runId === runId && frame.nextSequence === cursor &&
+    } else if (frame.type === "END" && !pair && count && sameNode(frame.node, node) &&
+      frame.runId === runId && frame.nextSequence === cursor &&
       (frame.reason === "CONTINUE" || (frame.reason === "COMPLETE" && !hasMore))) {
       result = frame.reason;
     } else invalid();

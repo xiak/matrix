@@ -281,6 +281,8 @@
 .logDialog { display: grid; gap: 16px; padding-top: 3px; }
 .logDialog .meta { justify-content: flex-start; }
 .logDialog .meta > span { white-space: normal; }
+.replay { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--xiak-space-8); }
+.replay select { min-width: 0; width: 100%; }
 .clue { border-radius: 5px; padding: 10px 14px; font-size: 14px; }
 .output {
   font-family: ui-monospace, Consolas, monospace;

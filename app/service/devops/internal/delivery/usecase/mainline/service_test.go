@@ -28,11 +28,30 @@ func TestLiveSamplesIsolateTenantsTasksAndWorkerHandover(t *testing.T) {
 		Preview: &devops.VerificationLogPreview{Node: devops.VerificationLogNode{Attempt: 1, Task: devops.VerificationStepGoTest},
 			ObservedAt: now, ExpiresAt: now.Add(8 * time.Second), Content: "[stdout] running\n", ThroughBytes: 18}}
 	read := func(tenant devops.TenantID, at time.Time) []devops.VerificationLogPreview {
-		return l.LogPreviews(t.Context(), tenant, v.Run, at)
+		return l.LogPreviews(t.Context(), tenant, v.Run, at, nil)
 	}
 	if !l.Previews.record(v, store.grant) || l.Previews.record(v, store.grant) || len(read(v.Tenant, now)) != 1 ||
 		len(read("two", now)) != 0 || len(read(v.Tenant, now.Add(-time.Microsecond))) != 0 || len(read(v.Tenant, v.Preview.ExpiresAt)) != 0 {
 		t.Fatal("preview escaped scope or window")
+	}
+	sibling := v
+	vet := *v.Preview
+	vet.Node.Task = devops.VerificationStepGoVet
+	vet.Content = "[stdout] vet\n"
+	sibling.Preview = &vet
+	if !l.Previews.record(sibling, store.grant) || len(read(v.Tenant, now)) != 2 {
+		t.Fatal("parallel sample missing")
+	}
+	for _, sample := range []*devops.VerificationLogPreview{&vet, v.Preview} {
+		selected := sample.Node
+		got := l.LogPreviews(t.Context(), v.Tenant, v.Run, now, &selected)
+		if len(got) != 1 || got[0] != *sample {
+			t.Fatal("parallel sample crossed node boundary")
+		}
+		selected.Attempt++
+		if len(l.LogPreviews(t.Context(), v.Tenant, v.Run, now, &selected)) != 0 {
+			t.Fatal("sample crossed attempt boundary")
+		}
 	}
 	v.Preview.ThroughBytes++
 	if !l.Previews.record(v, store.grant) || read(v.Tenant, now)[0].ThroughBytes != 19 {

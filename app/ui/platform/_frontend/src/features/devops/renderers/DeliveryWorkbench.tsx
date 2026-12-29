@@ -21,6 +21,7 @@ type Props = {
   timeline: Timeline;
   pending: boolean;
   onRollback: (runId: string) => void;
+  inspectRun(flow: ChangeFlow): void;
   readLog: ReturnType<typeof deliveryClient>["log"];
   onExpired: () => void;
 };
@@ -156,7 +157,7 @@ type ProjectReview = {
   changeActions?: ReactNode;
 };
 type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
-  | (Pick<Props, "timeline" | "entry" | "onRollback"> & { flow: ChangeFlow; item?: Delivery; review?: never })
+  | (Pick<Props, "timeline" | "entry" | "onRollback" | "inspectRun"> & { flow: ChangeFlow; item?: Delivery; review?: never })
   | { review: ProjectReview; timeline?: never; entry?: never; onRollback?: never }
 );
 
@@ -177,6 +178,7 @@ export function RunDetails(props: DetailProps) {
   const { flow, item } = props.review ? { flow: props.review.evidence.flow, item: props.review.evidence.delivery } : props;
   const status = statusOf(flow, item);
   const changes = useTranslations("ProjectChanges");
+  const timing = useTranslations("ChangeTiming");
   const detail = useRef<HTMLElement>(null);
   const [drawer, setDrawer] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -281,6 +283,8 @@ export function RunDetails(props: DetailProps) {
         <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>
         <time dateTime={flow.updatedAt}>{t("updated")} {date(flow.updatedAt)}</time>
       </div>
+      {!props.review && <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
+        disabled={pending} onClick={() => props.inspectRun(flow)}>{timing("graph")}</Button>}
       {(review?.related || review?.changeActions) && <div className={styles.changeActions}>
         {review.related && <Button data-action="related-requirements" size="small" variant="secondary"
           onClick={review.related}>{changes("related")}</Button>}
