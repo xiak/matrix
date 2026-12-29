@@ -2,12 +2,8 @@ package sourceingress
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"unicode"
-	"unicode/utf8"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -69,6 +65,12 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (Receipt, 
 	if !found {
 		return Receipt{}, ErrPrecondition
 	}
+	// A compatibility header from a different provider cannot change the
+	// route or grant access to the selected connection's credentials.
+	fields := command.Headers[connection.Spec.AdapterID]
+	if len(fields) == 0 {
+		return Receipt{}, ErrInvalidHeaders
+	}
 	secrets, err := usecase.secrets.ResolveWebhookSecrets(
 		ctx, command.Scope, connection.Spec.WebhookSecretRef,
 	)
@@ -85,10 +87,9 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (Receipt, 
 
 	body := append([]byte(nil), command.Body...)
 	defer clear(body)
-	digest := sha256.Sum256(command.Body)
+	digest := domain.ContentDigest(command.Body)
 	providerChange, err := adapter.AuthenticateAndNormalize(ctx, ProviderRequest{
-		Connection: connection, Event: command.ProviderEvent, DeliveryID: command.DeliveryID,
-		Signature: command.Signature, Body: body, SecretSet: secrets,
+		Connection: connection, Headers: fields, Body: body, SecretSet: secrets,
 	})
 	if err != nil {
 		switch {
@@ -99,14 +100,21 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (Receipt, 
 			return Receipt{}, mapUnavailable(ctx, err)
 		}
 	}
+	// MR and mainline receipts must both use a canonical, scoped identity.
+	if _, err := devopsv1.SourceEventID(command.Scope, command.SourceConnectionID, providerChange.DeliveryID); err != nil {
+		return Receipt{}, ErrUnavailable
+	}
 	if signal := providerChange.Mainline; signal != nil {
+		if providerChange.Change != (devopsv1.ChangeIdentity{}) || providerChange.TrustedBaseBranch != "" {
+			return Receipt{}, ErrUnavailable
+		}
 		if usecase.SalesClosed || connection.Status.Health != devopsv1.SourceConnectionReady || signal.Validate() != nil ||
 			devopsv1.ValidateID("externalRepositoryId", string(providerChange.ExternalRepositoryID)) != nil {
 			return Receipt{}, ErrPrecondition
 		}
 		event := MainlineEvent{Scope: command.Scope, ConnectionID: command.SourceConnectionID,
 			Version: connection.Metadata.ResourceVersion, RepositoryID: providerChange.ExternalRepositoryID,
-			DeliveryID: command.DeliveryID, PayloadDigest: "sha256:" + hex.EncodeToString(digest[:]), Signal: *signal}
+			DeliveryID: providerChange.DeliveryID, PayloadDigest: digest, Signal: *signal}
 		if err := usecase.connections.RecordMainline(ctx, event); err != nil {
 			return Receipt{}, err
 		}
@@ -121,8 +129,8 @@ func (usecase *Usecase) Receive(ctx context.Context, command Command) (Receipt, 
 		VerifiedSourceConnectionVersion: connection.Metadata.ResourceVersion,
 		ExternalRepositoryID:            providerChange.ExternalRepositoryID,
 		TrustedBaseBranch:               providerChange.TrustedBaseBranch,
-		DeliveryID:                      command.DeliveryID,
-		CanonicalPayloadDigest:          "sha256:" + hex.EncodeToString(digest[:]),
+		DeliveryID:                      providerChange.DeliveryID,
+		CanonicalPayloadDigest:          digest,
 		Change:                          providerChange.Change,
 	}
 	result, err := usecase.admission.Admit(ctx, runadmission.Command{
@@ -145,26 +153,6 @@ func validateCommand(value Command) error {
 	)
 	if value.TraceParent != "" {
 		problems = append(problems, port.ValidateTraceParent(value.TraceParent))
-	}
-	for _, candidate := range []struct {
-		name  string
-		field string
-	}{
-		{name: "provider event", field: value.ProviderEvent},
-		{name: "delivery identity", field: value.DeliveryID},
-		{name: "signature", field: value.Signature},
-	} {
-		name, field := candidate.name, candidate.field
-		if len(field) == 0 || len(field) > 256 || !utf8.ValidString(field) {
-			problems = append(problems, fmt.Errorf("%s is invalid", name))
-			continue
-		}
-		for _, character := range field {
-			if unicode.IsControl(character) {
-				problems = append(problems, fmt.Errorf("%s is invalid", name))
-				break
-			}
-		}
 	}
 	if len(value.Body) == 0 || len(value.Body) > MaximumWebhookBodyBytes {
 		problems = append(problems, errors.New("webhook body is invalid"))

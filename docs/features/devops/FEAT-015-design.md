@@ -146,11 +146,15 @@
 
 **职责**　将入站事件、出站投递和运维控制分开。
 
-**已有能力**　[事件接入](../../../app/service/devops/internal/delivery/usecase/sourceingress/service.go)支持按连接选适配器。[HTTP 入口](../../../app/service/devops/internal/delivery/service/nethttp/source_ingress.go)读取 Gitea 专有头，通知的出站 Webhook 另有用途。
+**已有能力**　[事件接入](../../../app/service/devops/internal/delivery/usecase/sourceingress/service.go)支持按连接选适配器。[HTTP 入口](../../../app/service/devops/internal/delivery/service/nethttp/source_ingress.go)、[产品网关](../../../app/service/installation/internal/productdiscovery/service/nethttp/handler.go)与[内网转发](../../../app/service/devops/internal/delivery/service/nethttp/webhook_relay.go)共用[入站协议声明](../../../api/adapter/devopssource/v1/webhook.go)。生产仅准入 Gitea v1。
 
-**待补工作**　入站将厂商特有的请求头、签名和回执格式移至对应适配器。出站复用[已授权通知目的地](../../../app/service/notification/internal/data/delivery/routes.go)或按事件契约接入客户系统。区分订阅、投递和尝试。订阅固定用途、受众、目的地、签名引用和事件筛选。提交业务变化后异步发送，保留确认时间、分类结果和下次尝试。目的地变更重新授权。暂停、轮换、死信、按原事件重投各自鉴权审计。入站成功不代表出站送达。
+**待补工作**　新来源需逐项验证事件头、签名、可重放的稳定投递身份和应答约定。出站复用[已授权通知目的地](../../../app/service/notification/internal/data/delivery/routes.go)或按事件契约接入客户系统。区分订阅、投递和尝试。订阅固定用途、受众、目的地、签名引用和事件筛选。提交业务变化后异步发送，保留确认时间、分类结果和下次尝试。目的地变更重新授权。暂停、轮换、死信、按原事件重投各自鉴权审计。入站成功不代表出站送达。
 
-**详细设计**　入站按已登记连接选择协议。使用[来源适配器](../../../app/service/devops/internal/delivery/data/gitea/adapter.go)验证原载荷，规范化来源、事件、仓库身份、时间、提交和摘要。租户从受信连接取得。重复交付应复用原接收结果，同一交付标识换内容时拒绝处理并记录冲突。晚到事件不能让已失效的检查复活。出站按订阅和事件唯一建投递，每次重试另有尝试序号。接收方可能已处理但应答丢失，重投沿用同一投递标识供接收方去重。管理页可按接收状态、失败类型和时间核对，不展示原始敏感载荷。
+**入站设计**　网关只转送受信构建中声明的字段和内容类型，保留重复值供接收端拒绝。入口只接受未编码的 JSON 和不超过 1 MiB 的原始内容。每种协议的必需字段都要单值、有界且完整。字段只供匹配，不能指定适配器。已部署的 `/gitea` 私网地址固定转发到一个租户的一条连接，仅允许该协议的字段。
+
+[用例](../../../app/service/devops/internal/delivery/usecase/sourceingress/service.go)按路径核对所存连接的租户和标识，按其 `adapterId` 取唯一实现和对应字段。缺少实现或该协议字段不全时不访问签名密钥。仅该[来源适配器](../../../app/service/devops/internal/delivery/data/gitea/adapter.go)接触本连接的轮换密钥和原始内容，负责验签并解释事件和投递身份。当前 Gitea 验签覆盖正文，投递标识来自请求头。平台校验规范投递标识，以租户、连接、投递标识去重，独立计算原文摘要，同一标识换内容拒绝。即使 MR 编号和提交相同，打开和更新也可能是两次独立投递，各自保留来源记录。MR 交给运行准入，主干推送与合入信号单独入账，均携带连接修订。晚到事件不能让已失效的检查复活。只在接收事务完成后返回 `204`，它不表示检查通过或发布成功。
+
+**出站设计**　出站按订阅和事件唯一建投递，每次重试另有尝试序号。接收方可能已处理但应答丢失，重投沿用同一投递标识供接收方去重。管理页可按接收状态、失败类型和时间核对，不展示原始敏感载荷。
 
 [验收场景](FEAT-015-delivery.md#平台基础服务逐项核对) · [返回全图](#全图分解与阅读顺序)
 
@@ -1463,7 +1467,7 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 | 用途与现有边界 | 输入与应返回的事实 | 缺失或异常时 |
 | --- | --- | --- |
 | [连接和绑定核验](../../../app/service/devops/internal/delivery/usecase/sourceobservation/types.go) | 已验证的连接或连接与绑定，返回可用性、原因、观测时间。[仓库发现](../../../app/service/devops/internal/delivery/usecase/sourceobservation/discovery.go)是可选的只读能力，输入连接及页号或精确仓库，返回可读仓库身份与默认分支。任意分支枚举及细粒度权限探测尚待开放 | 区分未支持、凭据不可用、无权、限流和远端不可用。不能把失败映射为空仓库 |
-| [接收事件](../../../app/service/devops/internal/delivery/usecase/sourceingress/types.go) | 已选连接、原始载荷与投递标识。适配器完成验真与规范化，返回事件种类、仓库稳定 ID、变更编号和提交。业务用例决定是否触发 | 未知实现不读取密钥。同一来源投递幂等，重复标识不同内容、过期输入和跨绑定事件不得触发 |
+| [接收事件](../../../app/service/devops/internal/delivery/usecase/sourceingress/types.go) | 已选连接、该协议限定的字段与原始载荷。适配器完成验真与规范化，返回投递标识、事件种类、仓库稳定 ID、变更编号和提交。业务用例决定是否触发 | 未知实现不读取密钥。同一来源投递幂等，重复标识不同内容、过期输入和跨绑定事件不得触发 |
 | [读取快照](../../../app/service/devops/internal/delivery/usecase/sourceacquisition/types.go) | 已冻结的命令、仓库绑定修订与精确提交，输出有界源码和清单，由平台保存并核实归档回执 | 不能取得该提交则失败，禁止改取默认分支最新提交。恢复核对既有归档不重新拉取 |
 | [检查与回写](../../../app/service/devops/internal/delivery/usecase/checkreporting/types.go) | 同一运行与提交的检查结果，写入及查询分离，回执关联上游结果身份、绑定、修订、内容摘要和尝试 | 未知写入结果先核对，不重复发起。远端缺少可靠核对能力时转人工，不推断成功 |
 | [评审与合入](../../../app/service/devops/internal/delivery/data/gitea/mainline.go) | 提供头提交、基线、评审、保护规则、合并性及合并后的精确提交。条件写入须能证明前置条件和实际结果 | 无法可靠锁定头与基线时只读。变更后重新核验，缺失的评审信息不视作通过 |
@@ -1471,7 +1475,7 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 **后续厂商准入。** 新适配器先用相同契约验证多实例路由、未知能力与租户隔离，再接真实仓库验证分页发现、改名、同名重建、签名事件、精确快照、检查回写、撤权、限流、未决写入恢复和退出。未申请的能力不注册。研发流程只消费提交、检查与准入证据。任务输出、日志、发行版、制品、审批和部署归原责任域。外部 CI 数据单独标注来源。
 
-**现有约束与迁移顺序。** [入站 HTTP](../../../app/service/devops/internal/delivery/service/nethttp/source_ingress.go)仍识别 Gitea 事件头。[执行器描述](../../../app/service/devops/internal/delivery/domain/executor.go)、[容量登记](../../../app/service/devops/internal/delivery/domain/registration.go)、[检查回执约束](../../../app/service/devops/internal/delivery/data/postgres/migrations/000001_configuration_core/up.sql)与[控制台向导](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)仍限定 Gitea。新增厂商前，先按用途明确可接受的事件头、仓库层级、远端标识、提交格式与状态回执，再补齐对应验证与界面能力。不得删除原有保护或只替换厂商名。没有通过实测的能力不向用户开放。
+**现有约束与迁移顺序。** [入站协议](#07-webhook)按来源声明转发范围并按连接选择实现。[执行器描述](../../../app/service/devops/internal/delivery/domain/executor.go)、[容量登记](../../../app/service/devops/internal/delivery/domain/registration.go)、[检查回执约束](../../../app/service/devops/internal/delivery/data/postgres/migrations/000001_configuration_core/up.sql)与[控制台向导](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)仍限定 Gitea。新增厂商前，先按用途明确可接受的事件头、仓库层级、远端标识、提交格式与状态回执，再补齐对应验证与界面能力。不得删除原有保护或只替换厂商名。没有通过实测的能力不向用户开放。
 
 #### 从已绑定仓库创建流水线
 

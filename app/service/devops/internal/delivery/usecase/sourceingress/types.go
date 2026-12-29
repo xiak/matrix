@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
@@ -22,6 +23,7 @@ const (
 )
 
 var (
+	ErrInvalidHeaders   = errors.New("source ingress headers are invalid")
 	ErrInvalidArgument  = errors.New("source ingress input is invalid")
 	ErrUnauthenticated  = errors.New("source ingress authentication failed")
 	ErrUnsupportedEvent = errors.New("source ingress event is unsupported")
@@ -33,9 +35,7 @@ var (
 type Command struct {
 	Scope              devopsv1.ResourceScope
 	SourceConnectionID devopsv1.ResourceID
-	ProviderEvent      string
-	DeliveryID         string
-	Signature          string
+	Headers            sourcev1.WebhookHeaders
 	Body               []byte
 	RequestID          string
 	CorrelationID      string
@@ -44,17 +44,16 @@ type Command struct {
 
 type ProviderRequest struct {
 	Connection devopsv1.SourceConnection
-	Event      string
-	DeliveryID string
-	Signature  string
+	Headers    map[string]string
 	Body       []byte
 	SecretSet  WebhookSecretSet
 }
 
 // ProviderChange is the smallest authenticated provider projection. Endpoint
-// scope, connection identity/version, delivery identity, and payload digest
+// scope, connection identity/version, and the original payload digest
 // are supplied by the use case rather than trusted from an adapter result.
 type ProviderChange struct {
+	DeliveryID           string
 	Mainline             *domain.MainlineSignal
 	ExternalRepositoryID devopsv1.ResourceID
 	TrustedBaseBranch    string

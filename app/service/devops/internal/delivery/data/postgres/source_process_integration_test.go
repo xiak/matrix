@@ -278,7 +278,10 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	if delivery {
 		freight = checkoutProgram(freight)
 	}
-	change := provisionSourceProcessChange(t, upstream, repository, freight, rotation)
+	var change sourceProcessChange
+	if environment != nativeWebhookDSN {
+		change = provisionSourceProcessChange(t, upstream, repository, freight, rotation)
+	}
 	fetchCredential := provisionSourceProcessToken(
 		t, upstream, repository.owner, "source-process-fetch", []string{"read:repository", "read:user"},
 	)
@@ -517,6 +520,12 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
 
+	if environment == nativeWebhookDSN {
+		peer, webhook := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
+		verifyNativeWebhooks(t, ctx, admin, runController, firstFetcher, upstream, provider.URL, apiEndpoint, repository, peer, webhook)
+		return
+	}
+
 	users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
 	if graph {
 		active = activateSourceProcessGraph(t, users, iamEndpoint, apiEndpoint, active, rotation || powerLoss, rotation)
@@ -592,6 +601,16 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		t.Fatalf("source process completed run=%#v", completed)
 	}
 	secondFetcher.stop()
+	// In-flight runs have no reason. Their original delivery still has to
+	// be replayable, with the same conflict semantics as a queued run.
+	postSourceProcessWebhook(t, ctx, webhookEndpoint, sourceProcessDeliveryID, body,
+		sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusNoContent)
+	postSourceProcessWebhook(t, ctx, webhookEndpoint, sourceProcessDeliveryID, changedBody,
+		sourceProcessSignature(changedBody, sourceProcessWebhookSecret), http.StatusConflict)
+	if replayed := readSourceProcessRun(t, ctx, admin, sourceProcessTenantID); replayed.ID != run.ID || replayed.InputDigest != run.InputDigest ||
+		replayed.Status.ResourceVersion != completed.Status.ResourceVersion {
+		t.Fatal("redelivery changed the in-flight run")
+	}
 	// Further pushes require current observations of the connection and
 	// binding, including while no interactive session exists.
 	if !sandbox {
@@ -648,7 +667,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					current, head := completed, change
 					if !reject {
 						if delivery {
-							installFreightHook(t, upstream, repository, webhookEndpoint)
+							installFreightHook(t, upstream, repository, webhookEndpoint, sourceProcessWebhookSecret, "push", "pull_request")
 						}
 						head = correctFreightThreshold(t, upstream, repository, change, delivery)
 						if !delivery {
@@ -3720,11 +3739,11 @@ func moveFreightTag(t *testing.T, upstream *url.URL, repo sourceProcessRepositor
 
 // The delivery gate observes the correction, protected merge and push through
 // the same Gitea subscription and branch filter as a registered repository.
-func installFreightHook(t *testing.T, upstream *url.URL, repo sourceProcessRepository, hook string) {
+func installFreightHook(t *testing.T, upstream *url.URL, repo sourceProcessRepository, hook, secret string, events ...string) {
 	t.Helper()
-	sourceProcessFixtureRequest(t, upstream, http.MethodPost, "/api/v1/repos/"+repo.FullName+"/hooks", map[string]any{
-		"type": "gitea", "active": true, "branch_filter": "main", "events": []string{"push", "pull_request"},
-		"config": map[string]string{"url": hook, "content_type": "json", "secret": sourceProcessWebhookSecret},
+	sourceProcessFixtureRequestAs(t, upstream, repo.owner, http.MethodPost, "/api/v1/repos/"+repo.FullName+"/hooks", map[string]any{
+		"type": "gitea", "active": true, "branch_filter": "main", "events": events,
+		"config": map[string]string{"url": hook, "content_type": "json", "secret": secret},
 	}, http.StatusCreated, nil)
 }
 

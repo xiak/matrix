@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestAuthenticateAndNormalizeFixedGiteaPullRequest(t *testing.T) {
 			if err != nil {
 				t.Fatalf("normalize authenticated webhook: %v", err)
 			}
-			if change.ExternalRepositoryID != "42" || change.TrustedBaseBranch != "main" ||
+			if change.DeliveryID != "123e4567-e89b-42d3-a456-426614174000" || change.ExternalRepositoryID != "42" || change.TrustedBaseBranch != "main" ||
 				change.Change.Number != 17 || change.Change.Action != expected ||
 				change.Change.HeadCommit != strings.Repeat("1", 40) ||
 				change.Change.TrustedBaseCommit != strings.Repeat("2", 40) {
@@ -50,22 +51,23 @@ func TestNativeMainlineNeedsManagedRepositoryAndActualDefaultBranch(t *testing.T
 	push = strings.TrimSuffix(strings.TrimSpace(push), ",") + "}"
 	for _, event := range []struct{ name, body string }{{"pull_request", merged}, {"push", push}} {
 		r := providerRequest(t, []byte(event.body), currentSecret)
-		r.Event = event.name
+		r.Headers["X-Gitea-Event"] = event.name
 		r.Connection.Spec.EndpointOrigin = origin
 		got, err := NewAdapter().AuthenticateAndNormalize(context.Background(), r)
-		if err != nil || got.Mainline == nil || got.Mainline.Commit != commit || got.Mainline.Branch != "main" || got.ExternalRepositoryID != "42" ||
-			(r.Event == "push" && got.Mainline.Base != base) || (r.Event == "pull_request" && (got.Mainline.Number != 17 || got.Mainline.Head != strings.Repeat("1", 40))) {
+		if err != nil || got.DeliveryID != "123e4567-e89b-42d3-a456-426614174000" || got.Mainline == nil || got.Mainline.Commit != commit || got.Mainline.Branch != "main" || got.ExternalRepositoryID != "42" ||
+			(event.name == "push" && got.Mainline.Base != base) || (event.name == "pull_request" && (got.Mainline.Number != 17 || got.Mainline.Head != strings.Repeat("1", 40))) {
 			t.Fatalf("native %s: %v", event.name, err)
 		}
 		for _, body := range []string{strings.Replace(event.body, `"default_branch":"main"`, `"default_branch":"evil"`, 1), strings.Replace(event.body, commit, strings.Repeat("0", 40), 1), strings.ReplaceAll(event.body, "127.0.0.1", "other.invalid")} {
 			bad := r
+			bad.Headers = maps.Clone(r.Headers)
 			bad.Body = []byte(body)
 			resign(&bad, currentSecret)
 			if _, err := NewAdapter().AuthenticateAndNormalize(context.Background(), bad); err == nil {
 				t.Fatalf("invalid %s accepted", event.name)
 			}
 		}
-		r.Signature = strings.Repeat("a", 64)
+		r.Headers["X-Gitea-Signature"] = strings.Repeat("a", 64)
 		if _, err := NewAdapter().AuthenticateAndNormalize(context.Background(), r); err == nil {
 			t.Fatal("unsigned delivery")
 		}
@@ -86,9 +88,11 @@ func TestGiteaAuthenticationPrecedesPayloadInterpretation(t *testing.T) {
 
 func TestGiteaWebhookFailsClosed(t *testing.T) {
 	tests := map[string]func(*sourceingress.ProviderRequest){
-		"uppercase signature":   func(value *sourceingress.ProviderRequest) { value.Signature = strings.ToUpper(value.Signature) },
-		"wrong event":           func(value *sourceingress.ProviderRequest) { value.Event = "push" },
-		"noncanonical delivery": func(value *sourceingress.ProviderRequest) { value.DeliveryID = "delivery-1" },
+		"uppercase signature": func(value *sourceingress.ProviderRequest) {
+			value.Headers["X-Gitea-Signature"] = strings.ToUpper(value.Headers["X-Gitea-Signature"])
+		},
+		"wrong event":           func(value *sourceingress.ProviderRequest) { value.Headers["X-Gitea-Event"] = "push" },
+		"noncanonical delivery": func(value *sourceingress.ProviderRequest) { value.Headers["X-Gitea-Delivery"] = "delivery-1" },
 		"unsupported action": func(value *sourceingress.ProviderRequest) {
 			value.Body = []byte(strings.Replace(validPayload, `"ACTION"`, `"closed"`, 1))
 			resign(value, currentSecret)
@@ -141,9 +145,8 @@ func FuzzAuthenticatedGiteaPayload(f *testing.F) {
 		}
 		defer secretSet.Clear()
 		request := sourceingress.ProviderRequest{
-			Connection: validConnection(), Event: "pull_request",
-			DeliveryID: "123e4567-e89b-42d3-a456-426614174000",
-			Body:       append([]byte(nil), body...), SecretSet: secretSet,
+			Connection: validConnection(), Headers: map[string]string{"X-Gitea-Event": "pull_request", "X-Gitea-Delivery": "123e4567-e89b-42d3-a456-426614174000"},
+			Body: append([]byte(nil), body...), SecretSet: secretSet,
 		}
 		resign(&request, currentSecret)
 		change, err := NewAdapter().AuthenticateAndNormalize(context.Background(), request)
@@ -164,9 +167,8 @@ func providerRequest(t *testing.T, body []byte, signingSecret string) sourceingr
 		t.Fatal(err)
 	}
 	request := sourceingress.ProviderRequest{
-		Connection: validConnection(), Event: "pull_request",
-		DeliveryID: "123e4567-e89b-42d3-a456-426614174000",
-		Body:       body, SecretSet: secretSet,
+		Connection: validConnection(), Headers: map[string]string{"X-Gitea-Event": "pull_request", "X-Gitea-Delivery": "123e4567-e89b-42d3-a456-426614174000"},
+		Body: body, SecretSet: secretSet,
 	}
 	resign(&request, signingSecret)
 	return request
@@ -175,7 +177,7 @@ func providerRequest(t *testing.T, body []byte, signingSecret string) sourceingr
 func resign(request *sourceingress.ProviderRequest, secret string) {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(request.Body)
-	request.Signature = hex.EncodeToString(mac.Sum(nil))
+	request.Headers["X-Gitea-Signature"] = hex.EncodeToString(mac.Sum(nil))
 }
 
 func validConnection() devopsv1.SourceConnection {

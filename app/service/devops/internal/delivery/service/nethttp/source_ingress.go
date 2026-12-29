@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
@@ -56,16 +57,9 @@ func (value *handler) sourceWebhook(response http.ResponseWriter, request *http.
 	if !acceptSourceMediaType(response, request) {
 		return
 	}
-	providerEvent, ok := exactHeader(response, request, "X-Gitea-Event")
-	if !ok {
-		return
-	}
-	deliveryID, ok := exactHeader(response, request, "X-Gitea-Delivery")
-	if !ok {
-		return
-	}
-	signature, ok := exactHeader(response, request, "X-Gitea-Signature")
-	if !ok {
+	headers := sourcev1.ReadWebhookHeaders(request.Header)
+	if len(headers) == 0 {
+		writeSourceIngressError(response, requestID(request), sourceingress.ErrInvalidHeaders)
 		return
 	}
 	if request.ContentLength > sourceingress.MaximumWebhookBodyBytes {
@@ -93,8 +87,7 @@ func (value *handler) sourceWebhook(response http.ResponseWriter, request *http.
 		return
 	}
 	result, err := value.ingress.Receive(request.Context(), sourceingress.Command{
-		Scope: scope, SourceConnectionID: connectionID, ProviderEvent: providerEvent,
-		DeliveryID: deliveryID, Signature: signature, Body: body,
+		Scope: scope, SourceConnectionID: connectionID, Headers: headers, Body: body,
 		RequestID: requestID(request), CorrelationID: requestID(request),
 	})
 	if err != nil {
@@ -125,18 +118,11 @@ func acceptSourceMediaType(response http.ResponseWriter, request *http.Request) 
 	return true
 }
 
-func exactHeader(response http.ResponseWriter, request *http.Request, name string) (string, bool) {
-	values := request.Header.Values(name)
-	if len(values) != 1 || values[0] == "" || len(values[0]) > 256 {
-		writeProblem(response, requestID(request), http.StatusBadRequest,
-			devopsv1.ErrorInvalidArgument, "Invalid argument", "one bounded "+name+" header is required", false)
-		return "", false
-	}
-	return values[0], true
-}
-
 func writeSourceIngressError(response http.ResponseWriter, requestID string, err error) {
 	switch {
+	case errors.Is(err, sourceingress.ErrInvalidHeaders):
+		writeProblem(response, requestID, http.StatusBadRequest,
+			devopsv1.ErrorInvalidArgument, "Invalid argument", "source protocol headers are missing or invalid", false)
 	case errors.Is(err, sourceingress.ErrUnauthenticated):
 		writeProblem(response, requestID, http.StatusUnauthorized,
 			devopsv1.ErrorUnauthenticated, "Unauthenticated", "webhook authentication failed", false)
