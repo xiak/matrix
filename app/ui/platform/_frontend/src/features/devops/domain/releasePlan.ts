@@ -1,5 +1,11 @@
 import { planTime, validRequirementId, validText, type RequirementState } from "./requirement";
 
+export function validCheckResult(check: { status: string; failedIds: string[] }, included: Set<string>) {
+  const { status, failedIds } = check;
+  return Array.isArray(failedIds) && status === (failedIds.length ? "BLOCKED" : "PASSED") &&
+    failedIds.every((id, i) => included.has(id) && (!i || id > failedIds[i - 1]!));
+}
+
 export type ReleasePlan = {
   release: string; opensAt: string; closesAt: string;
   requirements: { id: string; version: number }[];

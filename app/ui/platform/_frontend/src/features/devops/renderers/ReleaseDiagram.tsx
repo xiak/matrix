@@ -11,7 +11,7 @@ import {
 } from "@flowgram.ai/free-layout-editor";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
-import { connect, coordinate, kinds, outputs, targets, type Branch, type Graph, type Kind } from "../domain/releaseGraph";
+import { connect, coordinate, isRoot, kinds, outputs, targets, type Branch, type Graph, type Kind } from "../domain/releaseGraph";
 import styles from "./ReleaseComposer.module.css";
 
 type Props = {
@@ -48,7 +48,7 @@ function documentData(graph: Graph): WorkflowJSON {
 }
 
 const registries: WorkflowNodeRegistry[] = kinds.map(kind => {
-  const ports: WorkflowPort[] = kind === "VERIFY" ? [] : [{ type: "input" }];
+  const ports: WorkflowPort[] = isRoot(kind) ? [] : [{ type: "input" }];
   for (const on of outputs({ id: kind, kind, x: 0, y: 0 })) {
     ports.push(on ? { type: "output", portID: on, location: "right",
       locationConfig: { right: 0, top: on === "TRUE" ? "27%" : "73%" } } : { type: "output" });

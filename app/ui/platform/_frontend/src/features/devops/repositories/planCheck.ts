@@ -1,10 +1,10 @@
 import { requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { validRequirementId, validText } from "../domain/requirement";
-import { wholeSecond } from "../domain/releasePlan";
+import { validCheckResult, wholeSecond } from "../domain/releasePlan";
+import { teamPin, validPin, type TeamPin } from "../domain/teamTask";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
 import { validLimits, type PlanPolicy } from "./planPolicy";
 import { planTaskIds, type PlanTaskId } from "./taskCatalog";
-import { validPin, type TeamPin } from "./teamTasks";
 
 type Task = { id: PlanTaskId; version: 1; definitionDigest?: never } | TeamPin;
 type PlanWindow = { release: string; opensAt: string; closesAt: string };
@@ -40,13 +40,7 @@ function verified(result: PlanCheck, tasks: Task[]) {
   let blocked = false;
   for (const [index, check] of checks.entries()) {
     if (!check || check.id !== tasks[index]?.id || check.version !== tasks[index]?.version ||
-        check.definitionDigest !== tasks[index]?.definitionDigest || !Array.isArray(check.failedIds) ||
-        check.status !== (check.failedIds.length ? "BLOCKED" : "PASSED")) return false;
-    last = "";
-    for (const id of check.failedIds) {
-      if (!included.has(id) || id <= last) return false;
-      last = id;
-    }
+        check.definitionDigest !== tasks[index]?.definitionDigest || !validCheckResult(check, included)) return false;
     blocked ||= check.status === "BLOCKED";
   }
   return status === (blocked ? "BLOCKED" : "PASSED");
@@ -66,7 +60,7 @@ export async function checkPlan(routes: DeliveryRoutes, tenant: string, project:
   const { body, status } = await requestJSONResponse<PlanCheck>(path, {
     method: "POST", signal, headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
     body: JSON.stringify({ release, opensAt, closesAt, tasks, ...(team.length ? {
-      teamTasks: team.map(({ id, version, definitionDigest }) => ({ id, version, definitionDigest }))
+      teamTasks: team.map(teamPin)
     } : {}) })
   });
   if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||

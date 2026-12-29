@@ -100,6 +100,10 @@
 .root .flowNode > span { min-width: 0; }
 .root .flowNode strong { font-size: 13px; font-weight: 500; }
 .root .flowNode small { color: var(--mute); font-size: 12px; font-weight: 400; }
+.root .flowNode[data-step-state=BLOCKED] :is([data-mark], small) {
+  color: var(--xiak-color-status-warning);
+  opacity: 1;
+}
 .root .flowNode .subflow { margin-inline-start: auto; width: 14px; height: 14px; color: var(--mute); }
 .root .flowNode:hover, .root .flowNode[aria-pressed=true] {
   border-color: var(--busy);

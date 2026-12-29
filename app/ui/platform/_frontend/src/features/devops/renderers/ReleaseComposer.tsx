@@ -18,6 +18,7 @@ import ReleaseTemplates from "./ReleaseTemplates";
 import { DevelopmentScope, ReleaseRun } from "./WorkflowRun";
 import { ReleaseImpact } from "./ReleaseImpact";
 import { FrozenPlan, PlanStart, usePlanStatus } from "./ReleasePlan";
+import { RepinTasks, TaskSelection, TaskWarning, usePlanTasks } from "./ReleasePlanTasks";
 import styles from "./ReleaseComposer.module.css";
 
 type Props = {
@@ -26,7 +27,7 @@ type Props = {
 };
 type EnforcementIntent = { version: number; key: string };
 type Failure = "expired" | "denied" | "changed" | "invalid" | "unavailable";
-type Decision = Exclude<Command["action"], "SAVE">;
+type Decision = Exclude<Command["action"], "SAVE" | "REPIN">;
 type Intent = Decision | "back" | "reload" | "parallel" | "conditional";
 
 function commands(flow: ReleaseFlow): Decision[] {
@@ -104,7 +105,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const [flow, setFlow] = useState<ReleaseFlow>();
   const planStatus = usePlanStatus(flow);
   const [draft, setDraft] = useState<Graph>();
-  const [intent, setIntent] = useState<Intent>();
+  const [intent, setIntent] = useState<Intent | "REPIN">();
   const [pending, setPending] = useState(true);
   const [problem, setProblem] = useState<Failure>();
   const [saved, setSaved] = useState(false);
@@ -130,7 +131,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     setProblem("denied");
     if (status === 401) onExpired(credential);
   }, [credential, onExpired]);
-  const sync = useCallback(async (change?: Command & { expectedVersion: number }, origin?: TemplateOrigin) => {
+  const sync = useCallback(async (change?: Command & { expectedVersion: number }, origin?: TemplateOrigin, current?: ReleaseFlow) => {
     if (request.current) return;
     setImpactPipeline(undefined);
     const controller = new AbortController();
@@ -145,7 +146,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     }, 30000);
     controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     try {
-      const result = await releaseFlow(routes, project.id, credential, controller.signal, change);
+      const result = await releaseFlow(routes, project.id, credential, controller.signal, change, current);
       if (controller.signal.aborted) return;
       if (change && (result.template?.name !== origin?.name || result.template?.templateId !== origin?.templateId ||
           result.template?.version !== origin?.version || result.template?.contentDigest !== origin?.contentDigest)) {
@@ -196,6 +197,10 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const development = view === "development";
   const canvas = !development && (view === "design" || !flow?.digest);
   const editable = editing && !salesClosed;
+  const pinned = graph.nodes.some(n => n.task);
+  const canRepin = flow?.state === "ARMED" && pinned && !salesClosed && !reviewLink;
+  const tasks = usePlanTasks(!browsing && !development && !locked && (editable || canRepin) ? graph : undefined,
+    { tenant, project: project.id, routes, credential, onExpired: () => deny(401) });
   const issue = activationIssue(graph) ?? (graph.nodes.some((n) => n.pipelineId && !pipelines.some((p) => p.id === n.pipelineId))
     ? "bindings" : undefined);
   const sources = graph.nodes.filter((n) => n.kind === "VERIFY");
@@ -207,8 +212,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         (problem === "expired" || subjectId && [flow.author, flow.activatedBy, flow.startedBy].includes(subjectId))) return false;
     if (flow.plan && action === "RELEASE") return status === "OPEN";
     if (flow.plan && (action === "APPROVE" || action === "REJECT")) return status === "OPEN" || status === "UPCOMING";
-    if (action === "ACTIVATE") return flow.state === "DRAFT" && !draft && !issue;
-    if (action === "START") return ready;
+    if (action === "ACTIVATE") return flow.state === "DRAFT" && !draft && !issue && !tasks.issue;
+    if (action === "START") return ready && !tasks.issue;
     if (action === "DEACTIVATE") return canPause;
     return true;
   };
@@ -231,6 +236,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       setSaved(false);
       void sync();
     } else if (flow && !locked) {
+      if (action === "SAVE" && (!editable || tasks.problem)) return;
       if (action !== "SAVE" && !allowed(action, planStatusAt(flow, Date.now()))) return;
       if (action === "START" && !!flow.graph?.planRequired !== !!plan) return;
       if ((action === "APPROVE" || action === "REJECT") && expired(flow)) return expireApproval();
@@ -239,7 +245,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       const body: Command = action === "SAVE" ? { action, graph, ...(selected && { template: {
         templateId: selected.templateId, version: selected.version, contentDigest: selected.contentDigest
       } }) } : command(flow, action, reason, plan);
-      void sync({ ...body, expectedVersion: flow.version }, action === "SAVE" ? selected : flow.template);
+      void sync({ ...body, expectedVersion: flow.version }, action === "SAVE" ? selected : flow.template, flow);
     }
   }
   const replace = (action: "back" | "reload" | "parallel" | "conditional") =>
@@ -283,7 +289,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
           retryKey={enforcement?.version === flow.version ? enforcement.key : undefined} onIntent={setEnforcement}
           header={header} onDenied={deny} onReload={() => replace("reload")} onClose={() => setPermissionsOpen(false)} />}
         {editable && <Button size="small" variant="secondary" data-action="SAVE"
-          disabled={locked || !graph.nodes.length || (!!flow?.graph && !draft)} onClick={() => run("SAVE")}>{t("SAVE")}</Button>}
+          disabled={locked || !!tasks.problem || !graph.nodes.length || (!!flow?.graph && !draft)} onClick={() => run("SAVE")}>{t("SAVE")}</Button>}
         {flow && commands(flow).map((action) => <Button key={action} size="small" data-action={action} disabled={!allowed(action)}
           variant={action === "REJECT" ? "danger" : ["CANCEL", "DEACTIVATE"].includes(action) ? "secondary" : "primary"}
           onClick={() => setIntent(action)}>{t(action)}</Button>)}
@@ -316,18 +322,24 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
             <Workflow aria-hidden />{t("parallel")}</Button>
           <Button size="small" variant="secondary" data-template="conditional" disabled={locked} onClick={() => replace("conditional")}>
             <GitBranch aria-hidden />{t("conditional")}</Button>
-          <Checkbox name="plan-required" checked={!!graph.planRequired} disabled={locked}
+          <Checkbox name="plan-required" checked={!!graph.planRequired} disabled={locked || pinned}
             onChange={(e) => edit(e.currentTarget.checked ? { ...graph, planRequired: true } :
               { nodes: graph.nodes, edges: graph.edges })}>{planText("title")}</Checkbox>
         </div>}
-        <span role="status">{t(issue ?? (flow.state === "EMPTY" || draft ? "saveFirst" : "ready"))}</span>
-      </div> : <p role="status">{flow.state === "ARMED" && ready && graph.planRequired ? planText("armed") :
-        t(flow.state === "ARMED" && ready ? "readyBatch" : `guidance.${flow.state}`)}</p>}
+        <span role="status">{issue ? t(issue) : pinned ? t("tasks.locked") : t(flow.state === "EMPTY" || draft ? "saveFirst" : "ready")}</span>
+      </div> : <p role="status">{flow.planChecks?.some(row => row.status === "BLOCKED") ? t("tasks.blocked") :
+        flow.state === "ARMED" && ready ? tasks.issue ? t("tasks.checking") : graph.planRequired ? planText("armed") : t("readyBatch") :
+          t(`guidance.${flow.state}`)}</p>}
+      {!locked && (canRepin || editable && tasks.issue) && <div className={styles.line}>
+        <TaskWarning tasks={tasks} armed={canRepin} />
+        {canRepin && <Button size="small" variant="secondary" data-action="REPIN" aria-haspopup="dialog"
+          onClick={() => { tasks.refresh(); setIntent("REPIN"); }}>{t("tasks.compare")}</Button>}
+      </div>}
       {graph.planRequired && (editing || (flow.state === "ARMED" && !ready)) && <p>{planText("required")}</p>}
-      {flow.plan && planStatus && <FrozenPlan plan={flow.plan} status={planStatus} />}
+      {flow.plan && planStatus && <FrozenPlan plan={flow.plan} status={planStatus} state={flow.state} />}
       </>}
       <div inert={locked || undefined}>
-        {canvas && <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable}
+        {canvas && <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} tasks={tasks} results={flow.planChecks}
           onChange={edit} pipelines={pipelines} steps={flow.steps} />}
         {!canvas && pending && <Spinner />}
         {!locked && development && <DevelopmentScope key={flow.version} flow={flow}
@@ -339,17 +351,24 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       {impact && !locked && <ReleaseImpact flow={flow} candidate={impact} tenant={tenant} routes={routes}
         credential={credential} onDenied={deny} close={() => setImpactPipeline(undefined)} />}
     </>}
-    {intent === "START" && flow?.graph?.planRequired ?
+    {intent === "REPIN" ? canRepin && !locked && <RepinTasks graph={graph} tasks={tasks} project={project.name}
+      header={header} close={dismissIntent} confirm={(teamTasks, reason) => {
+        if (!tasks.update || request.current) return;
+        dismissIntent();
+        setPending(true);
+        void sync({ action: "REPIN", expectedVersion: flow.version, teamTasks, reason }, undefined, flow);
+      }} /> : intent === "START" && flow?.graph?.planRequired ?
       allowed("START") && <PlanStart project={project.id} tenant={tenant} routes={routes} credential={credential}
         header={header} dismiss={dismissIntent} onExpired={() => { dismissIntent(); deny(401); }}
-        confirm={(plan) => run("START", "", plan)}><Impact flow={flow} /></PlanStart> :
+        confirm={(plan) => run("START", "", plan)}><Impact flow={flow} tasks={tasks} /></PlanStart> :
       intent && <ActionConfirmation intent={intent} flow={flow} header={header}
-      disabled={intent === "RELEASE" && !allowed("RELEASE")}
+      tasks={tasks} disabled={(intent === "RELEASE" || intent === "ACTIVATE") && !allowed(intent)}
       onClose={dismissIntent} onConfirm={(reason) => run(intent, reason)} />}
   </section>;
 }
 
-function ActionConfirmation({ intent, flow, header, disabled, onClose, onConfirm }: {
+function ActionConfirmation({ intent, flow, header, disabled, tasks, onClose, onConfirm }: {
+  tasks?: ReturnType<typeof usePlanTasks>;
   intent: Intent; flow?: ReleaseFlow; header: RefObject<HTMLElement | null>; disabled?: boolean;
   onClose(): void; onConfirm(reason: string): void;
 }) {
@@ -373,6 +392,7 @@ function ActionConfirmation({ intent, flow, header, disabled, onClose, onConfirm
       </FormField>}
       {flow && showImpact && <Impact flow={flow} />}
       {flow?.template && intent === "ACTIVATE" && <TemplateSource origin={flow.template} />}
+      {flow?.graph && intent === "ACTIVATE" && <TaskSelection graph={flow.graph} tasks={tasks} />}
     </Dialog>;
 }
 
@@ -469,7 +489,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
         onClick={() => expired(batch) ? expire() : onCompose({ projectId: batch.projectId, version: batch.version,
           digest: batch.digest, expiresAt: batch.expiresAt })}><Workflow aria-hidden />{t("review.compose")}</Button>} />
     {batch && task && <>
-      {batch.plan && planStatus && <FrozenPlan plan={batch.plan} status={planStatus} />}
+      {batch.plan && planStatus && <FrozenPlan plan={batch.plan} status={planStatus} state={batch.state} checks={batch.planChecks} />}
       <Batch flow={batch} reviewMode={task.mode} />
       <div className={styles.reviewActions}>
         <p>{t("review.hint")}</p>
@@ -674,12 +694,13 @@ function TemplateSource({ origin }: { origin: TemplateOrigin }) {
   </details>;
 }
 
-function Impact({ flow }: { flow: ReleaseFlow }) {
+function Impact({ flow, tasks }: { flow: ReleaseFlow; tasks?: ReturnType<typeof usePlanTasks> }) {
   const t = useTranslations("ReleaseFlow");
   const status = usePlanStatus(flow);
   return <section className={styles.impact} aria-label={t("scope")}>
     {flow.template && <TemplateSource origin={flow.template} />}
-    {flow.plan && status && <FrozenPlan plan={flow.plan} status={status} />}
+    {flow.plan && status && <FrozenPlan plan={flow.plan} status={status} state={flow.state} checks={flow.planChecks} />}
+    {tasks && flow.graph && <TaskSelection graph={flow.graph} tasks={tasks} />}
     <strong>{t("scope")} · {flow.candidates.length}</strong>
     {flow.candidates.map((item) => <div key={item.pipelineId} className={styles.impactRow}>
       <strong>{item.repository}</strong>

@@ -1,11 +1,9 @@
 package nethttp
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
@@ -96,28 +94,7 @@ func (v *handler) releasePermissions(w http.ResponseWriter, r *http.Request) {
 // digits. Verify the wire spelling before computing an idempotency digest.
 // A null policy flag must never silently turn a planned graph into a free one.
 func releaseDocument(raw []byte, cmd *domain.ReleaseCommand) bool {
-	if devops.Decode(bytes.NewReader(raw), cmd) != nil || cmd.Validate() != nil {
-		return false
-	}
-	var fields struct {
-		Graph struct {
-			Required json.RawMessage `json:"planRequired"`
-		} `json:"graph"`
-		Plan     json.RawMessage `json:"plan"`
-		Template json.RawMessage `json:"template"`
-	}
-	if json.Unmarshal(raw, &fields) != nil || fields.Graph.Required != nil && string(fields.Graph.Required) != "true" {
-		return false
-	}
-	if fields.Template != nil {
-		return cmd.Template != nil && matchesProjectDocument(raw, cmd)
-	}
-	if cmd.Plan == nil {
-		return fields.Plan == nil
-	}
-	var times struct{ OpensAt, ClosesAt string }
-	return json.Unmarshal(fields.Plan, &times) == nil && times.OpensAt == cmd.Plan.OpensAt.Format(time.RFC3339) &&
-		times.ClosesAt == cmd.Plan.ClosesAt.Format(time.RFC3339)
+	return exactProjectDocument(raw, cmd) && cmd.Validate() == nil
 }
 
 func (v *handler) releaseFlow(w http.ResponseWriter, r *http.Request) {

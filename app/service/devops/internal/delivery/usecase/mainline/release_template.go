@@ -117,7 +117,23 @@ func (l Ledger) SaveTemplate(ctx context.Context, project devops.ResourceID, a p
 		if err != nil {
 			return err
 		}
-		out, err = tx.RecordTemplate(ctx, next, domain.ContentDigest([]byte(key)), domain.ContentDigest(body), decisions)
+		keyDigest, request := domain.ContentDigest([]byte(key)), domain.ContentDigest(body)
+		prior, err := tx.PriorTemplate(ctx, keyDigest, request)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			out = *prior
+			return nil
+		}
+		tasks, err := resolveTeamTasks(ctx, tx, next.Graph.PlanTasks())
+		if err != nil {
+			return err
+		}
+		if err = next.Graph.ValidateTasks(a.TenantID, project, tasks, true); err != nil {
+			return err
+		}
+		out, err = tx.RecordTemplate(ctx, next, keyDigest, request, decisions)
 		return err
 	})
 	if err != nil {

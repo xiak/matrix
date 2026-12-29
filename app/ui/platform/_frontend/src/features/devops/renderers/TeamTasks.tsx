@@ -5,7 +5,8 @@ import { Alert, Badge, Button, Card, Dialog, FormField, Input, PageHeader, Table
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { teamClient, validName, validReason, type TeamTask, type TeamCommand } from "../repositories/teamTasks";
+import { validName, validReason } from "../domain/teamTask";
+import { teamClient, type TeamTask, type TeamCommand } from "../repositories/teamTasks";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./TaskMarket.module.css";
 

@@ -2438,7 +2438,7 @@ CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
     project_id text COLLATE "C" NOT NULL,
     version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
-    action text NOT NULL CHECK (action IN ('SAVE','ACTIVATE','DEACTIVATE','START','APPROVE','REJECT','CANCEL','RESET','RELEASE')),
+    action text NOT NULL,
     key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
     request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
     request_id text NOT NULL CHECK (request_id <> ''),
@@ -2452,6 +2452,9 @@ CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
         AND document->>'state' IN ('DRAFT','ARMED','WAITING_APPROVAL','APPROVED','BLOCKED','REJECTED','CANCELLED','RELEASING')
         AND jsonb_typeof(document->'graph')='object') IS TRUE)
 );
+ALTER TABLE delivery.release_flow_versions DROP CONSTRAINT IF EXISTS release_flow_versions_action_check;
+ALTER TABLE delivery.release_flow_versions ADD CONSTRAINT release_flow_versions_action_check
+    CHECK (action IN ('SAVE','ACTIVATE','DEACTIVATE','REPIN','START','APPROVE','REJECT','CANCEL','RESET','RELEASE'));
 ALTER TABLE delivery.release_flow_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.release_flow_versions FORCE ROW LEVEL SECURITY;
 
@@ -2486,6 +2489,13 @@ DECLARE
     required_action text;
     prior jsonb;
     active_limits jsonb;
+    n jsonb;
+    old_node jsonb;
+    receipt jsonb;
+    task_head jsonb;
+    position_idx integer := 0;
+    receipt_idx integer := 0;
+    blocked boolean := false;
     instant timestamptz;
 BEGIN
     IF TG_TABLE_NAME='release_flow_versions' THEN
@@ -2496,9 +2506,21 @@ BEGIN
         SELECT document INTO prior FROM delivery.release_flow_versions
           WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
           ORDER BY version DESC LIMIT 1;
-        -- Only an explicit draft save can change provenance. Resolve the exact
-        -- immutable project revision, including layout, edge order and guards.
-        IF NEW.action='SAVE' AND (NEW.document ? 'template' OR prior ? 'template') THEN
+        -- Replacing an invalidated task must never open a deployment gap.
+        -- Keep the graph intact, including node order, layout and all edges.
+        IF NEW.action='REPIN' THEN
+            IF (prior->>'state'='ARMED' AND NEW.document->>'state'='ARMED'
+                AND prior#>'{graph,planRequired}'='true'::jsonb
+                AND NEW.document->>'author'=prior->>'author' AND NEW.document->>'activatedBy'=NEW.actor_id
+                AND length(btrim(NEW.document->>'reason')) BETWEEN 1 AND 240
+                AND NOT NEW.document ? 'template' AND NEW.document->'graph'<>prior->'graph'
+                AND ((NEW.document->'graph') - 'nodes')=((prior->'graph') - 'nodes')
+                AND jsonb_array_length(NEW.document#>'{graph,nodes}')=jsonb_array_length(prior#>'{graph,nodes}')
+                AND cardinality(NEW.decision_ids)>=5 AND NEW.decision_ids[2]<>NEW.decision_ids[3]
+                AND NEW.decision_ids[3]<>NEW.decision_ids[1]) IS NOT TRUE THEN
+                RAISE EXCEPTION 'invalid active task update' USING ERRCODE='40001';
+            END IF;
+        ELSIF NEW.action='SAVE' AND (NEW.document ? 'template' OR prior ? 'template') THEN
             IF NEW.document->>'state' IS DISTINCT FROM 'DRAFT'
                 OR (prior IS NOT NULL AND prior->>'state' IS DISTINCT FROM 'DRAFT') THEN
                 RAISE EXCEPTION 'release template outside draft' USING ERRCODE='40001';
@@ -2517,6 +2539,52 @@ BEGIN
         ELSIF NEW.action<>'SAVE' AND (NEW.document->'template' IS DISTINCT FROM prior->'template'
             OR (prior ? 'template' AND NEW.document->'graph' IS DISTINCT FROM prior->'graph')) THEN
             RAISE EXCEPTION 'release template changed' USING ERRCODE='40001';
+        END IF;
+        -- A writer unaware of the gate cannot omit a result, substitute
+        -- another version or send a blocked batch to approval.
+        IF NEW.action IN ('SAVE','ACTIVATE','REPIN','START') THEN
+            FOR n IN SELECT value FROM jsonb_array_elements(NEW.document#>'{graph,nodes}') LOOP
+                IF NEW.action='REPIN' THEN
+                    old_node := (prior#>'{graph,nodes}')->position_idx;
+                    IF n IS DISTINCT FROM old_node AND (n->>'kind'='PLAN_CHECK'
+                        AND (n - 'task')=(old_node - 'task') AND n#>>'{task,id}'=old_node#>>'{task,id}'
+                        AND (n#>>'{task,version}')::bigint>(old_node#>>'{task,version}')::bigint) IS NOT TRUE THEN
+                        RAISE EXCEPTION 'active graph changed' USING ERRCODE='40001';
+                    END IF;
+                END IF;
+                position_idx := position_idx+1;
+                IF n->>'kind' IS DISTINCT FROM 'PLAN_CHECK' THEN CONTINUE; END IF;
+                SELECT document INTO task_head FROM delivery.team_task_revisions
+                    WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND task_id=n#>>'{task,id}'
+                    ORDER BY revision DESC LIMIT 1;
+                IF (NEW.document#>'{graph,planRequired}'='true'::jsonb
+                    AND n->'task'=((task_head->'active') - 'author' - 'state' - 'minimumPipelines')) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'inactive plan task' USING ERRCODE='40001';
+                END IF;
+                IF NEW.action='START' THEN
+                    receipt := (NEW.document->'planChecks')->receipt_idx;
+                    IF (receipt @> (n->'task') AND receipt->>'nodeId'=n->>'id'
+                        AND receipt->'name'=task_head->'name'
+                        AND receipt->'minimumPipelines'=task_head#>'{active,minimumPipelines}'
+                        AND receipt->>'inputDigest' ~ '^sha256:[0-9a-f]{64}$'
+                        AND receipt->>'status' IN ('BLOCKED','PASSED')
+                        AND (receipt->>'status'='BLOCKED')=(jsonb_array_length(receipt->'failedIds')>0)) IS NOT TRUE THEN
+                        RAISE EXCEPTION 'plan task proof mismatch' USING ERRCODE='40001';
+                    END IF;
+                    blocked := blocked OR receipt->>'status'='BLOCKED';
+                    receipt_idx := receipt_idx+1;
+                END IF;
+            END LOOP;
+        END IF;
+        IF NEW.action IN ('APPROVE','REJECT','CANCEL','RELEASE') THEN
+            IF NEW.document->'planChecks' IS DISTINCT FROM prior->'planChecks' OR
+                (prior ? 'planChecks' AND prior->>'state'='BLOCKED') THEN
+                RAISE EXCEPTION 'frozen plan checks changed' USING ERRCODE='40001';
+            END IF;
+        ELSIF (receipt_idx=0 AND NEW.document ? 'planChecks') OR
+            (receipt_idx>0 AND jsonb_array_length(NEW.document->'planChecks') IS DISTINCT FROM receipt_idx)
+            OR (blocked AND NEW.document->>'state' IS DISTINCT FROM 'BLOCKED') THEN
+            RAISE EXCEPTION 'invalid plan check result' USING ERRCODE='40001';
         END IF;
         IF NEW.action='START' AND NEW.document ? 'plan' THEN
             SELECT document INTO active_limits FROM delivery.plan_policy_revisions
@@ -2544,7 +2612,7 @@ BEGIN
            OR NEW.document ? 'plan' THEN
             IF NEW.version<>COALESCE((prior->>'version')::bigint,0)+1
                OR (NEW.action='SAVE' AND prior IS NOT NULL AND prior->>'state'<>'DRAFT')
-               OR (NEW.action<>'SAVE' AND prior->'graph' IS DISTINCT FROM NEW.document->'graph')
+               OR (NEW.action NOT IN ('SAVE','REPIN') AND prior->'graph' IS DISTINCT FROM NEW.document->'graph')
                OR (NEW.action IN ('START','APPROVE','REJECT','RELEASE','CANCEL')) <> (NEW.document ? 'plan')
                OR (NEW.document ? 'plan' AND (jsonb_typeof(NEW.document->'plan')<>'object'
                    OR NEW.document#>>'{graph,planRequired}' IS DISTINCT FROM 'true')) THEN
@@ -2571,6 +2639,7 @@ BEGIN
             WHEN 'SAVE' THEN 'devops.release.edit'
             WHEN 'ACTIVATE' THEN 'devops.release.activate'
             WHEN 'DEACTIVATE' THEN 'devops.release.activate'
+            WHEN 'REPIN' THEN 'devops.release.activate'
             WHEN 'START' THEN 'devops.release.start'
             WHEN 'APPROVE' THEN 'devops.release.review'
             WHEN 'REJECT' THEN 'devops.release.review'

@@ -54,22 +54,29 @@ type PlanCheckRequest struct {
 	TeamTasks []TeamTaskRef        `json:"teamTasks,omitempty"`
 }
 
-func (q PlanCheckRequest) Valid() bool {
-	tasks := PlanTaskVersions()
-	if !ValidRequirementRelease(q.Release) || !validPlanTime(q.OpensAt) || !validPlanTime(q.ClosesAt) ||
-		!q.OpensAt.Before(q.ClosesAt) || q.Tasks == nil || len(q.Tasks)+len(q.TeamTasks) == 0 || len(q.Tasks) > len(tasks) ||
-		len(q.TeamTasks) > 4 || q.TeamTasks != nil && len(q.TeamTasks) == 0 {
+func validTaskRefs(refs []TeamTaskRef) bool {
+	if len(refs) > 4 || refs != nil && len(refs) == 0 {
 		return false
 	}
-	for i, ref := range q.TeamTasks {
+	for i, ref := range refs {
 		if !ValidTeamTaskID(ref.ID) || ref.Version == 0 || ref.Version > devops.MaximumContractInteger || devops.ValidateDigest("definitionDigest", ref.DefinitionDigest) != nil {
 			return false
 		}
-		for _, prev := range q.TeamTasks[:i] {
+		for _, prev := range refs[:i] {
 			if prev.ID == ref.ID {
 				return false
 			}
 		}
+	}
+	return true
+}
+
+func (q PlanCheckRequest) Valid() bool {
+	tasks := PlanTaskVersions()
+	if !ValidRequirementRelease(q.Release) || !validPlanTime(q.OpensAt) || !validPlanTime(q.ClosesAt) ||
+		!q.OpensAt.Before(q.ClosesAt) || q.Tasks == nil || len(q.Tasks)+len(q.TeamTasks) == 0 || len(q.Tasks) > len(tasks) ||
+		!validTaskRefs(q.TeamTasks) {
+		return false
 	}
 	for i, choice := range q.Tasks {
 		if !slices.Contains(tasks, choice) || slices.Contains(q.Tasks[:i], choice) {
@@ -96,6 +103,34 @@ type PlanCheckResult struct {
 	InputDigest string           `json:"inputDigest,omitempty"`
 }
 
+func (p ReleasePlan) checkDigest(policy string, tasks []devops.TaskVersion, team []TeamTaskRef) string {
+	// Policy digest binds tenant, project, active revision and limits. The
+	// ordered requirement revisions are immutable within that same scope.
+	raw, _ := json.Marshal(struct {
+		Schema    string
+		Policy    string
+		Plan      ReleasePlan
+		Tasks     []devops.TaskVersion
+		TeamTasks []TeamTaskRef `json:",omitempty"`
+	}{"release-plan-check/v1", policy, p, tasks, team})
+	return ContentDigest(raw)
+}
+
+func checkActiveTasks(tenant devops.TenantID, project devops.ResourceID, refs []TeamTaskRef, resolved []TeamTask) error {
+	if len(resolved) != len(refs) {
+		return ErrTeamTaskConflict
+	}
+	for i, t := range resolved {
+		if !t.ValidFor(tenant, project) {
+			return ErrPublicationDenied
+		}
+		if t.Active == nil || t.Active.TeamTaskRef != refs[i] {
+			return ErrTeamTaskConflict
+		}
+	}
+	return nil
+}
+
 // Check evaluates one snapshot without granting release authority. An
 // incomplete list must never be hashed or evaluated as the complete input.
 func (q PlanCheckRequest) Check(tenant devops.TenantID, project devops.ResourceID, policy PlanPolicy, heads []Requirement, resolved ...TeamTask) (PlanCheckResult, error) {
@@ -107,16 +142,8 @@ func (q PlanCheckRequest) Check(tenant devops.TenantID, project devops.ResourceI
 	}
 	// Resolve every team version before revealing even EMPTY or LIMIT. An
 	// inactive pin invalidates the entire selection, never just its own row.
-	if len(resolved) != len(q.TeamTasks) {
-		return PlanCheckResult{}, ErrTeamTaskConflict
-	}
-	for i, t := range resolved {
-		if !t.ValidFor(tenant, project) {
-			return PlanCheckResult{}, ErrPublicationDenied
-		}
-		if t.Active == nil || t.Active.TeamTaskRef != q.TeamTasks[i] {
-			return PlanCheckResult{}, ErrTeamTaskConflict
-		}
+	if err := checkActiveTasks(tenant, project, q.TeamTasks, resolved); err != nil {
+		return PlanCheckResult{}, err
 	}
 	out := PlanCheckResult{
 		Scope: devops.ResourceScope{TenantID: tenant}, Project: project, Policy: policy,
@@ -140,16 +167,7 @@ func (q PlanCheckRequest) Check(tenant devops.TenantID, project devops.ResourceI
 	if !out.ReleasePlan.valid() {
 		return PlanCheckResult{}, ErrPublicationDenied
 	}
-	// Policy digest binds tenant, project, active revision and limits. The
-	// ordered requirement revisions are immutable within that same scope.
-	raw, _ := json.Marshal(struct {
-		Schema    string
-		Policy    string
-		Plan      ReleasePlan
-		Tasks     []devops.TaskVersion
-		TeamTasks []TeamTaskRef `json:",omitempty"`
-	}{"release-plan-check/v1", policy.Digest, out.ReleasePlan, q.Tasks, q.TeamTasks})
-	out.InputDigest = ContentDigest(raw)
+	out.InputDigest = out.ReleasePlan.checkDigest(policy.Digest, q.Tasks, q.TeamTasks)
 	out.Status = "PASSED"
 	evaluate := func(check PlanTaskResult, minimum int) {
 		check.Status = "PASSED"

@@ -1149,6 +1149,296 @@ it("rejects foreign, unordered, duplicate and malformed workflow assets and unve
   expect(templateName("a\nb")).toBe(false);
 });
 
+const taskPin = (id: string, version = 1) => ({
+  id: "team-" + id.repeat(32), version, definitionDigest: "sha256:" + String(version).repeat(64)
+});
+const pair = taskPin("a"), solo = taskPin("b");
+function team(pin: typeof pair, minimumPipelines: number, name: string) {
+  const active = { ...pin, state: "ACTIVE", minimumPipelines, author: "creator" };
+  return { ...templateScope, id: pin.id, revision: pin.version * 2, name, action: "APPROVE", actor: "reviewer",
+    reason: "reviewed", recordedAt: "2027-01-22T02:00:00Z", latest: active, active };
+}
+const twoPipelines = team(pair, 2, "Pair");
+const onePipeline = team(solo, 1, "Single");
+const withPending = { ...twoPipelines, revision: 3, action: "SUBMIT", actor: "creator",
+  latest: { ...twoPipelines.active, ...taskPin("a", 2), state: "PENDING", minimumPipelines: 3 } };
+const catalog = { ...templateScope, items: [withPending, onePipeline] };
+const upgraded = { ...templateScope, items: [team(taskPin("a", 2), 1, "Pair"), onePipeline] };
+const inactive = { ...templateScope, items: [{ ...twoPipelines, action: "REVOKE", revision: 3,
+  active: undefined, latest: { ...twoPipelines.latest, state: "REVOKED" } }, onePipeline] };
+function gating(...pins: typeof pair[]) {
+  const nodes = pins.map((task, i) => ({ id: "plan_check" + (i + 1), kind: "PLAN_CHECK" as const, x: 24, y: 297 + 124 * i, task }));
+  return { ...plannedGraph, nodes: [...graph.nodes, ...nodes],
+    edges: [...graph.edges, ...nodes.map(n => ({ from: n.id, to: "retry" }))] };
+}
+const withTasks = gating(pair, solo);
+const waiting = (input: typeof graph) => input.nodes.map(n => ({ nodeId: n.id, state: "WAITING" }));
+const taskFlow = { ...scheduled, graph: withTasks, steps: waiting(withTasks), template: origin };
+const freeze = (blocked: boolean) => ({
+  ...plannedBatch, graph: withTasks, state: blocked ? "BLOCKED" : "WAITING_APPROVAL",
+  steps: withTasks.nodes.map(n => ({ nodeId: n.id, state: n.kind === "PLAN_CHECK" ?
+    blocked && n.id === "plan_check1" ? "BLOCKED" : "SUCCEEDED" :
+    n.kind === "VERIFY" ? "SUCCEEDED" : blocked ? "SKIPPED" : "WAITING" })),
+  planChecks: [twoPipelines, onePipeline].map(({ name, active }, i) => ({
+    nodeId: "plan_check" + (i + 1), id: active.id, version: active.version, name, definitionDigest: active.definitionDigest,
+    minimumPipelines: active.minimumPipelines, status: blocked && !i ? "BLOCKED" : "PASSED",
+    failedIds: blocked && !i ? ["shipping"] : [], inputDigest: digest
+  }))
+});
+const afterTaskRead = async (state?: string) => waitFor(() =>
+  expect(document.querySelector("[data-task-issue]")?.getAttribute("data-task-issue")).toBe(state));
+const taskSelector = () => document.querySelector<HTMLSelectElement>("select[name=plan-check-task]");
+async function pickTask(id: string, replace = false) {
+  const add = document.querySelector<HTMLButtonElement>("[data-add=PLAN_CHECK]")!;
+  if (!replace && add.closest("[hidden]")) fireEvent.click(screen.getByRole("button", { name: /添加节点|Add node/ }));
+  fireEvent.click(replace ? action("replace-plan-task") : add);
+  await waitFor(() => expect(taskSelector()).toBeTruthy());
+  choose("plan-check-task", id);
+  fireEvent.click(document.querySelector("[data-confirm=add-plan-check]")!);
+}
+
+it("adds only the active task, wiring its own root to the same join and saving only the exact pin", async () => {
+  const repeat = gating(pair);
+  const f = service(draft, catalog, { ...draft, version: 2, graph: repeat, steps: waiting(repeat) }, catalog);
+  render(view());
+  await stage("DRAFT");
+  expect(document.querySelector<HTMLButtonElement>("[data-add=PLAN_CHECK]")!.disabled).toBe(true);
+  const checkbox = document.querySelector<HTMLInputElement>("[name=plan-required]")!;
+  fireEvent.click(checkbox);
+  expect(f).toHaveBeenCalledTimes(1);
+  await pickTask(pair.id);
+  expect(f.mock.calls[1]![0]).toBe(installedRoutes.devops + "projects/shop/team-tasks");
+  expect(document.querySelector<HTMLSelectElement>("[name=next-node]")!.value).toBe("retry");
+  expect(checkbox.disabled).toBe(true);
+  expect(document.querySelector("[data-node-id=plan_check1]")?.textContent).toContain("Pair · v1");
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(action("ACTIVATE").disabled).toBe(false));
+  expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual({ action: "SAVE", expectedVersion: 1, graph: repeat });
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
+it("aborts a dismissed picker, keeps the graph untouched and never carries its catalog into a plain plan", async () => {
+  const f = service(empty);
+  let finish!: (r: Response) => void;
+  f.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(view());
+  await stage("EMPTY");
+  const toggle = document.querySelector("[name=plan-required]")!;
+  fireEvent.click(toggle);
+  const add = document.querySelector<HTMLButtonElement>("[data-add=PLAN_CHECK]")!;
+  if (add.closest("[hidden]")) fireEvent.click(screen.getByRole("button", { name: /添加节点|Add node/ }));
+  fireEvent.click(add);
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole("dialog").querySelector("header button")!);
+  expect(f.mock.calls[1]![1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json(catalog)));
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(taskSelector()).toBeNull();
+  expect(document.querySelector("[data-node-id=plan_check1]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
+it("does not silently migrate a task in a saved template, and drops template origin after an explicit replacement", async () => {
+  const f = service({ ...taskFlow, state: "DRAFT" }, upgraded, upgraded);
+  render(view());
+  await stage("DRAFT");
+  await afterTaskRead("changed");
+  expect(action("ACTIVATE").disabled).toBe(true);
+  expect(document.querySelector("[data-template-origin]")).toBeTruthy();
+  choose("selected-node", "plan_check1");
+  await pickTask(pair.id, true);
+  expect(document.querySelector("[data-custom-draft]")).toBeTruthy();
+  expect(document.querySelector("[data-node-id=plan_check1]")?.textContent).toContain("Pair · v2");
+  expect(action("SAVE").disabled).toBe(false);
+  expect(f.mock.calls.every(([, request]) => !request.body)).toBe(true);
+});
+
+it("keeps too demanding tasks in drafts but refuses activation and template saves until more pipelines join", async () => {
+  const one = gating(pair);
+  const high = { ...templateScope, items: [team(pair, 3, "Pair")] };
+  const f = service({ ...draft, graph: one, steps: waiting(one) }, high, { ...templateScope, items: [] }, high);
+  render(view());
+  await stage("DRAFT");
+  await afterTaskRead("excessive");
+  expect(action("ACTIVATE").disabled).toBe(true);
+  fireEvent.click(action("workflow-templates"));
+  await pickTemplate("copy-workflow");
+  choose("template-name", "Custom");
+  await afterTaskRead("excessive");
+  expect(action("save-template").disabled).toBe(true);
+  expect(document.querySelector<HTMLInputElement>("[name=template-plan-required]")?.disabled).toBe(true);
+  addVerification();
+  choose("node-pipeline", "warehouse");
+  choose("next-node", "retry");
+  expect(action("save-template").disabled).toBe(false);
+  fireEvent.click(action("save-template"));
+  expect(screen.getByRole("dialog").textContent).toContain("Pair · v1");
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
+it("requires distinct pinned tasks, an enabled plan and a shared join without counting checks as pipelines", async () => {
+  const four = gating(pair, solo, taskPin("c"), taskPin("d"));
+  expect(activationIssue(four)).toBeUndefined();
+  expect(activationIssue(connect(four, "plan_check1", "review"))).toBe("join");
+  expect(connect(four, "plan_check1", "release")).toBe(four);
+  expect(connect(four, "verify1", "plan_check2")).toBe(four);
+  const malformed = [{ ...four, planRequired: undefined }, gating(pair, taskPin("a", 2)),
+    gating(pair, solo, taskPin("c"), taskPin("d"), taskPin("e")),
+    ...[null, undefined, { ...pair, id: "bad" }, { ...pair, version: 0 }, { ...pair, definitionDigest: "bad" },
+      { ...pair, name: "unsafe" }].map(task => ({ ...four, nodes: four.nodes.map(n => n.id === "plan_check1" ? { ...n, task } : n) })),
+    { ...graph, nodes: graph.nodes.map(n => ({ ...n, task: pair })) }];
+  const signal = new AbortController().signal;
+  const f = service(...malformed.map(graph => ({ ...draft, graph, steps: waiting(graph as typeof plannedGraph) })));
+  for (const input of malformed) {
+    await expect(releaseFlow(installedRoutes, project.id, "subject", signal)).rejects.toThrow();
+    await expect(releaseFlow(installedRoutes, project.id, "subject", signal, {
+      expectedVersion: 1, action: "SAVE", graph: input as typeof plannedGraph
+    })).rejects.toThrow();
+  }
+  expect(f).toHaveBeenCalledTimes(malformed.length);
+});
+
+const pinnedUpdate = {
+  ...taskFlow, graph: gating(taskPin("a", 2), solo), template: undefined,
+  activatedBy: "reviewer", reason: "Changed threshold", version: 3
+};
+const repin = { action: "REPIN" as const, expectedVersion: 2, teamTasks: [taskPin("a", 2), solo], reason: pinnedUpdate.reason };
+const updateButton = () => document.querySelector<HTMLButtonElement>("[data-confirm=REPIN]");
+
+it("rechecks all versions in node order and confirms a same-task update without deactivation or a new release", async () => {
+  const f = service(taskFlow, catalog, upgraded, pinnedUpdate, upgraded);
+  render(view());
+  await stage("ARMED");
+  await afterTaskRead();
+  expect(action("DEACTIVATE").disabled).toBe(true);
+  fireEvent.click(action("REPIN"));
+  await waitFor(() => expect(updateButton()).toBeTruthy());
+  expect(screen.getByRole("dialog").textContent).toContain("Pair · v1 → v2");
+  expect(screen.getByRole("dialog").textContent).toContain("Single · v1");
+  expect(action("START").disabled).toBe(true);
+  expect(updateButton()?.disabled).toBe(true);
+  choose("repin-reason", "x".repeat(241));
+  expect(updateButton()?.disabled).toBe(true);
+  choose("repin-reason", "  " + pinnedUpdate.reason + "  ");
+  fireEvent.click(updateButton()!);
+  await waitFor(() => expect(document.querySelector("[data-template-origin]")).toBeNull());
+  await waitFor(() => expect(action("START").disabled).toBe(false));
+  expect(document.body.textContent).toContain(pinnedUpdate.reason);
+  expect(f.mock.calls.map(([url]) => url.split("/").at(-1))).toEqual(
+    ["release-flow", "team-tasks", "team-tasks", "release-flow", "team-tasks"]);
+  expect(f.mock.calls[3]![1].headers["Idempotency-Key"]).toBeTruthy();
+  expect(f.mock.calls.filter(([, req]) => req.body).map(([, req]) => JSON.parse(req.body))).toEqual([repin]);
+});
+
+it.each([catalog, inactive, { ...templateScope, items: [team(taskPin("a", 2), 3, "Pair"), onePipeline] }, 403])(
+  "never confirms unchanged, missing, excessive or unauthorized replacement tasks %#", async response => {
+    const f = service(taskFlow, upgraded, response);
+    render(view());
+    await stage("ARMED");
+    await afterTaskRead("changed");
+    expect(action("START").disabled).toBe(true);
+    fireEvent.click(action("REPIN"));
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
+    expect(updateButton()).toBeNull();
+    expect(f.mock.calls.some(([, req]) => req.body)).toBe(false);
+  });
+
+it("locks stale commands after a repin conflict and offers no update while closed", async () => {
+  const f = service(taskFlow, upgraded, upgraded, 409, taskFlow, upgraded);
+  const { rerender } = render(view());
+  await stage("ARMED");
+  await afterTaskRead("changed");
+  fireEvent.click(action("REPIN"));
+  await waitFor(() => expect(updateButton()).toBeTruthy());
+  choose("repin-reason", pinnedUpdate.reason);
+  fireEvent.click(updateButton()!);
+  await waitFor(() => expect(action("refresh").disabled).toBe(false));
+  expect(action("REPIN")).toBeNull();
+  expect(action("START").disabled).toBe(true);
+  fireEvent.click(action("refresh"));
+  await afterTaskRead("changed");
+  rerender(view(true));
+  expect(action("REPIN")).toBeNull();
+  expect(action("START").disabled).toBe(true);
+  expect(f.mock.calls.filter(([, req]) => req.body)).toHaveLength(1);
+});
+
+it("rejects a reordered, partial or unchanged repin command and a receipt with altered scope, topology or origin", async () => {
+  const bad = [{ ...pinnedUpdate, template: origin }, { ...pinnedUpdate, author: "other" },
+    { ...pinnedUpdate, version: 4 }, { ...pinnedUpdate, reason: "Different reason" },
+    { ...pinnedUpdate, graph: gating(taskPin("a", 3), solo) }, { ...pinnedUpdate, graph: { ...pinnedUpdate.graph,
+      nodes: pinnedUpdate.graph.nodes.map(n => ({ ...n, x: 0 })) } }];
+  const f = service(...bad);
+  const read = (teamTasks: typeof pair[]) => releaseFlow(installedRoutes, project.id, "subject", new AbortController().signal,
+    { ...repin, teamTasks }, { ...taskFlow, state: "ARMED", candidates: [], steps: [] });
+  for (const pins of [[pair, solo], [solo, taskPin("a", 2)], [taskPin("a", 2)], [taskPin("c", 2), solo]]) {
+    await expect(read(pins)).rejects.toThrow();
+  }
+  expect(f).toHaveBeenCalledTimes(0);
+  for (let i = 0; i < bad.length; i++) await expect(read(repin.teamTasks)).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(bad.length);
+});
+
+it("uses only the frozen checks for a blocked batch, distinguishing them from repository runs", async () => {
+  const f = service({ ...taskFlow, template: undefined }, catalog, schedule, freeze(true));
+  render(view());
+  await stage("ARMED");
+  await afterTaskRead();
+  startPlan();
+  expect(screen.getByRole("dialog").textContent).toContain("Pair · v1");
+  fireEvent.click(action("load-plan"));
+  await planCheck("ready");
+  fireEvent.click(document.querySelector("[data-confirm=START]")!);
+  await stage("BLOCKED");
+  const failed = document.querySelector("[data-plan-node=plan_check1][data-plan-status=BLOCKED]")!;
+  expect(document.querySelector("[data-plan-status=UPCOMING] p")).toBeNull();
+  expect(failed.querySelector("[data-failed-id=shipping]")?.textContent).toContain("shipping · v3");
+  expect(failed.textContent).toContain(pair.definitionDigest);
+  expect(failed.textContent).toContain(digest);
+  expect(action("APPROVE")).toBeNull();
+  expect(action("REPIN")).toBeNull();
+  expect(document.querySelectorAll("[data-workflow] [data-pipeline]")).toHaveLength(2);
+  expect(document.querySelectorAll("[data-step-state=SKIPPED]")).toHaveLength(4);
+  fireEvent.click(document.querySelector("[data-node-id=plan_check2]")!);
+  expect(document.querySelector("[data-plan-node=plan_check2][data-plan-status=PASSED]")).toBeTruthy();
+  expect(document.querySelector("[data-failed-id]")).toBeNull();
+  fireEvent.click(action("workflow-design"));
+  expect(document.querySelector("[data-node-id=plan_check1]")?.textContent).toContain("Pair · v1");
+  expect(f).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual({ action: "START", expectedVersion: 2, plan,
+    inputs: armed.candidates.map(({ pipelineId, runId }) => ({ pipelineId, runId })) });
+});
+
+it("preserves frozen proof for the independent reviewer without loading any live team tasks", async () => {
+  const f = service({ ...task, flow: freeze(false) });
+  render(review());
+  await reviewStatus("READY");
+  expect(document.querySelectorAll("[data-plan-node][data-plan-status=PASSED]")).toHaveLength(2);
+  fireEvent.click(action("APPROVE"));
+  expect(screen.getByRole("dialog").textContent).toContain(pair.definitionDigest);
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
+it("fails closed on foreign or mismatched plan evidence, incoherent steps and early results", async () => {
+  const blocked = freeze(true);
+  const [a, b] = blocked.planChecks;
+  const malformed = [
+    { ...taskFlow, planChecks: blocked.planChecks }, { ...plannedBatch, planChecks: [] },
+    { ...blocked, planChecks: undefined }, { ...blocked, planChecks: [b, a] }, { ...blocked, state: "WAITING_APPROVAL" },
+    { ...blocked, steps: blocked.steps.slice(1) },
+    ...["plan_check1", "review", "verify1"].map(nodeId => ({ ...blocked, steps: blocked.steps.map(s =>
+      s.nodeId === nodeId ? { ...s, state: "WAITING" } : s) })),
+    ...[{ id: solo.id }, { version: 2 }, { nodeId: "wrong" }, { definitionDigest: digest }, { name: "" },
+      { failedIds: [] }, { failedIds: ["tax", "shipping"] }, { failedIds: ["tax", "tax"] }, { failedIds: ["foreign"] },
+      { minimumPipelines: 3 }, { inputDigest: solo.definitionDigest }].map(overrides =>
+      ({ ...blocked, planChecks: [{ ...a, ...overrides }, b] }))];
+  service(...malformed);
+  for (let i = 0; i < malformed.length; i++) {
+    await expect(releaseFlow(installedRoutes, project.id, "subject", new AbortController().signal)).rejects.toThrow();
+  }
+});
+
 it("keeps gate clicks local and reads only the selected frozen run, clearing it before the next selection", async () => {
   const f = service(batch, 403, 404);
   render(view());

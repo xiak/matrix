@@ -7,7 +7,8 @@ import { Alert, Badge, Button, Dialog, FormField, Input, Spinner } from "@ui/xia
 import { validText } from "../domain/requirement";
 import { planStatusAt, preparePlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
 import type { DeliveryRoutes } from "../repositories/delivery";
-import type { ReleaseFlow } from "../repositories/releaseFlow";
+import type { PlanNodeResult, ReleaseFlow } from "../repositories/releaseFlow";
+import { TaskProof } from "./ReleasePlanTasks";
 import { requirementsClient } from "../repositories/requirements";
 import { useProjectRead } from "./useProjectRead";
 import { useBoundaryClock } from "./useBoundaryClock";
@@ -23,7 +24,30 @@ function Stamp({ at }: { at: string }) {
   return <time dateTime={at} title={at}>{at.slice(0, 19).replace("T", " ")} UTC</time>;
 }
 
-export function FrozenPlan({ plan, status }: { plan: ReleasePlan; status: PlanStatus }) {
+export function PlanEvidence({ check, plan }: { check: PlanNodeResult; plan: ReleasePlan }) {
+  const t = useTranslations("ReleaseFlow.tasks");
+  return <section className={styles.pinnedTask} data-plan-node={check.nodeId} data-plan-status={check.status}>
+    <div className={styles.line}>
+      <strong><bdi>{check.name}</bdi> · v{check.version}</strong>
+      <Badge status={check.status === "BLOCKED" ? "warning" : "success"}>{t(check.status)}</Badge>
+    </div>
+    <span>{t("limit", { count: check.minimumPipelines })}</span>
+    {check.failedIds.length > 0 && <>
+      <strong>{t("failed", { count: check.failedIds.length })}</strong>
+      <ul>{check.failedIds.map(id => <li key={id} data-failed-id={id}>
+        <bdi>{id}</bdi> · v{plan.requirements.find(row => row.id === id)!.version}
+      </li>)}</ul>
+    </>}
+    <div className={styles.line}>
+      <TaskProof pin={check} />
+      <details className={styles.proof}><summary>{t("input")}</summary><code>{check.inputDigest}</code></details>
+    </div>
+  </section>;
+}
+
+export function FrozenPlan({ plan, status, state, checks }: {
+  plan: ReleasePlan; status: PlanStatus; state: ReleaseFlow["state"]; checks?: PlanNodeResult[];
+}) {
   const t = useTranslations("ReleasePlan");
   return <section className={styles.snapshot} data-plan-status={status} aria-label={t("title")}>
     <div className={styles.line}>
@@ -32,7 +56,8 @@ export function FrozenPlan({ plan, status }: { plan: ReleasePlan; status: PlanSt
         {t(status)}</Badge>
       <span><Stamp at={plan.opensAt} /> – <Stamp at={plan.closesAt} /></span>
     </div>
-    <p>{t(`hint.${status}`)}</p>
+    {(state === "WAITING_APPROVAL" || status !== "UPCOMING" && status !== "OPEN") && <p>{t(`hint.${status}`)}</p>}
+    {checks?.map(check => <PlanEvidence key={check.nodeId} plan={plan} check={check} />)}
     <details>
       <summary>{t("frozen", { count: plan.requirements.length })}</summary>
       <ul>{plan.requirements.map((entry) => <li key={entry.id}>{entry.id} · v{entry.version}</li>)}</ul>

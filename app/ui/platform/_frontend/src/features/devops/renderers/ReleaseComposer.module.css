@@ -148,6 +148,7 @@
 }
 .legend > svg { color: var(--xiak-color-product-devops); }
 .editor :is([data-add="VERIFY"], [data-kind="VERIFY"]) { --kind-tone: var(--xiak-color-accent-text); }
+.editor :is([data-add="PLAN_CHECK"], [data-kind="PLAN_CHECK"]) { --kind-tone: var(--xiak-color-product-devops); }
 .editor :is([data-add="CONDITION"], [data-kind="CONDITION"]) { --kind-tone: var(--xiak-color-product-devops); }
 .editor :is([data-add="STOP"], [data-kind="STOP"]) { --kind-tone: var(--xiak-color-status-danger); }
 .editor :is([data-add="APPROVAL"], [data-kind="APPROVAL"]) { --kind-tone: var(--xiak-color-status-warning); }
@@ -356,6 +357,23 @@
   line-height: 1.6;
 }
 .planForm { gap: .75rem; }
+.pinnedTask {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .375rem;
+  border-radius: var(--xiak-radius-control);
+  padding: .75rem;
+  background: var(--xiak-color-bg-control);
+  font-size: var(--xiak-font-size-small);
+  overflow-wrap: anywhere;
+}
+.pinnedTask > span { color: var(--xiak-color-text-muted); }
+.pinnedTask ul { list-style: none; margin: 0; padding: 0; }
+.pinnedTask details { min-width: 0; }
+.pinnedTask summary { padding-block: .25rem; }
+.pinnedTask details[open] { width: 100%; }
+.inspector .pinnedTask { padding: .5rem; }
 .planLayout { min-width: 0; }
 @media (min-width: 68rem) {
   .planLayout { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }

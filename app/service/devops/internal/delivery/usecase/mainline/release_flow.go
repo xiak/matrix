@@ -43,7 +43,8 @@ type ReleaseActor struct {
 }
 
 type ReleaseView struct {
-	Template *domain.ReleaseTemplateOrigin `json:"template,omitempty"`
+	PlanChecks []domain.ReleasePlanCheck     `json:"planChecks,omitempty"`
+	Template   *domain.ReleaseTemplateOrigin `json:"template,omitempty"`
 
 	PlanPolicy  *domain.PlanPolicy   `json:"planPolicy,omitempty"`
 	Plan        *domain.ReleasePlan  `json:"plan,omitempty"`
@@ -68,6 +69,7 @@ func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, sources [
 	state := f.Current(now, current)
 	v := ReleaseView{PlanPolicy: f.PlanPolicy, Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
 	v.Template = f.Template
+	v.PlanChecks = f.PlanChecks
 	members := current
 	if f.Digest != "" {
 		members = f.Members
@@ -214,7 +216,7 @@ func currentRelease(ctx context.Context, tx Transaction, tenant devops.TenantID,
 	if err != nil {
 		return domain.ReleaseFlow{}, "", err
 	}
-	flow.PlanVerified = flow.Plan.Current(tenant, project, heads)
+	flow.PlanVerified = flow.Plan.Current(tenant, project, heads, flow.PlanChecks...)
 	return flow, prior, nil
 }
 
@@ -472,7 +474,7 @@ func ReleasePermissionFor(command string) iam.Action {
 	switch command {
 	case "SAVE":
 		return iam.ActionDevOpsReleaseEdit
-	case "ACTIVATE", "DEACTIVATE":
+	case "ACTIVATE", "DEACTIVATE", "REPIN":
 		return iam.ActionDevOpsReleaseActivate
 	case "START":
 		return iam.ActionDevOpsReleaseStart
@@ -567,7 +569,8 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 	// project action in enforced mode. Pipeline membership still requires
 	// independent read permission on the old and proposed graphs.
 	legacy := cutover != nil || cmd != nil && !before.Enforced
-	if cutover != nil || cmd != nil && before.Enforced {
+	repin := cmd != nil && cmd.Action == "REPIN"
+	if cutover != nil || cmd != nil && before.Enforced || repin {
 		action := iam.ActionDevOpsReleaseActivate
 		if cmd != nil {
 			action = ReleasePermissionFor(cmd.Action)
@@ -579,6 +582,16 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 			return out, err
 		}
 		if decisions[1] == a.DecisionID {
+			return out, domain.ErrPublicationDenied
+		}
+	}
+	// Replacing an active predicate is both editing and activating, even
+	// before permission cutover. Keep the legacy per-pipeline checks too.
+	if repin {
+		if err := authorizeOne(iam.ActionDevOpsReleaseEdit, iam.ResourceDevOpsProject, project); err != nil {
+			return out, err
+		}
+		if decisions[2] == decisions[1] || decisions[2] == a.DecisionID {
 			return out, domain.ErrPublicationDenied
 		}
 	}
@@ -651,7 +664,7 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 		if err != nil {
 			return err
 		}
-		if cmd != nil && prior == "" && (cmd.Action == "RESET" || cmd.Action == "DEACTIVATE" || cmd.Action == "ACTIVATE" || cmd.Action == "START") {
+		if cmd != nil && prior == "" && (repin || cmd.Action == "RESET" || cmd.Action == "DEACTIVATE" || cmd.Action == "ACTIVATE" || cmd.Action == "START") {
 			for _, src := range sources {
 				for _, d := range src.Timeline.Deliveries {
 					if d.Phase == domain.Deploying || d.Phase == domain.RollingBack {
@@ -686,7 +699,20 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 				}
 				revision = &rows[0]
 			}
-			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members, heads, revision)
+			var refs []domain.TeamTaskRef
+			switch cmd.Action {
+			case "SAVE", "ACTIVATE", "START":
+				if graph != nil {
+					refs = graph.PlanTasks()
+				}
+			case "REPIN":
+				refs = cmd.TeamTasks
+			}
+			tasks, err := resolveTeamTasks(ctx, tx, refs)
+			if err != nil {
+				return err
+			}
+			f, err = f.Apply(a.TenantID, a.Subject, *cmd, now, members, heads, revision, tasks...)
 			if err != nil {
 				return err
 			}
