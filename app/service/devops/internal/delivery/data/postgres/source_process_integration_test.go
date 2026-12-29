@@ -1534,7 +1534,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRepositoryBinding, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessBindingID)}}},
 	)
 	operator := login(readerName, readerPassword, "proof-operator")
-	verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, user, repository, call, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
+	u.verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, repository, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
 	if installation != nil && installation.signed != nil {
 		if g := installation.signed; g.compete != nil {
 			verifyTenantViews(t, api, changeURL, root, other, g.competingChecks, call)
@@ -2306,9 +2306,10 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 	}
 }
 
-func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, user iamv1.User, repo *devopspostgres.ControlPlaneRepository,
-	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, installation *poolInstallation, loginAgain func() string) {
+func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, repo *devopspostgres.ControlPlaneRepository,
+	grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, installation *poolInstallation, loginAgain func() string) {
 	t.Helper()
+	user, call := u.user, u.call
 	path := api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 	delegation := path + "/pool-delegation"
 	var connection devopsv1.SourceConnection
@@ -2416,6 +2417,12 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			iamv1.PolicyStatement{SID: "cancel", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunCancel, iamv1.ActionDevOpsRunRead},
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(g.run.ID)}}},
 		)
+		// Setting up both IAM delegations can outlast a capacity observation.
+		// Report again under the same signer before admitting a new executor.
+		if live != nil {
+			t.Logf("capacity age after task grants %s", time.Since(observation.ObservedAt))
+			advertise()
+		}
 		registration := domain.Registration{PoolID: policy.ID, PoolVersion: policy.Version, CapacityDigest: observation.Capacity.Digest(), Executor: "freight-slot", RepositoryID: source.Spec.ExternalRepositoryID, Authorized: true, Repository: "team/freight"}
 		if live == nil {
 			// The assignment references a component. No hosting operation is granted.
@@ -2502,6 +2509,10 @@ func verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, ope
 			if g.compete != nil {
 				// Both workers start only after the signed pool and route
 				// have renewed without an interactive session.
+				// This is the API process that accepts signed runner observations.
+				g.readLiveGraph = func(id devopsv1.ResourceID) {
+					u.checkTenantPreview(t, ctx, api, foreign, id)
+				}
 				g.compete(live)
 			} else {
 				g.build(live, worker, false)
@@ -3540,6 +3551,19 @@ go 1.26.0
 		}, http.StatusCreated, nil,
 	)
 	if trial {
+		// Go flushes test results package by package. Complete freight while
+		// the same invocation is still waiting for the warehouse package.
+		sourceProcessFixtureRequestAs(t, upstream, repository.owner, http.MethodPost, prefix+"/contents/warehouse/reservation_test.go", map[string]any{
+			"branch": "main", "message": "Check warehouse reservation delay", "content": base64.StdEncoding.EncodeToString([]byte(`package warehouse
+
+import (
+    "testing"
+    "time"
+)
+
+func TestReservationWindow(t *testing.T) { time.Sleep(20*time.Second) }
+`)),
+		}, http.StatusCreated, nil)
 		sourceProcessFixtureRequestAs(t, upstream, repository.owner, http.MethodPost, prefix+"/contents/rate.go", map[string]any{
 			"branch": "main", "message": "Set the standard shipping rate", "content": base64.StdEncoding.EncodeToString([]byte("package processgate\nconst standardFreight = 650\n")),
 		}, http.StatusCreated, nil)

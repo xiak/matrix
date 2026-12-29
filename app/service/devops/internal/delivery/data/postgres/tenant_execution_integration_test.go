@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -154,6 +155,7 @@ func verifyTenantExecution(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 	defer peer.stop()
 	live.runner = live.startRunner(0)
 	defer live.runner.stop()
+	g.readLiveGraph(checks[0].run.ID)
 	for _, check := range checks {
 		r := waitExecutionProcessRunReporting(t, ctx, runs, check.run.Scope.TenantID, check.run.ID, worker, second, live.runner, peer, g.gateway, live.gateway, live.api)
 		if r.Input != check.run.Input || r.InputDigest != check.run.InputDigest {
@@ -180,6 +182,81 @@ func verifyTenantExecution(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 		t.Fatal("unexpected VERIFY claim order", claimed, rows.Err())
 	}
 	t.Log("VERIFY claims: first graph, peer sequential, second graph; capacity available throughout selection")
+}
+
+const freightFailure = "subtotal 5000: fee 650, want 0"
+
+func (u sourceProcessUsers) checkTenantPreview(t *testing.T, ctx context.Context, api, foreign string, id devops.ResourceID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	target := api + "/v1/runs/" + string(id)
+	stream := target + "/log-stream?afterSequence=0&lang=zh-CN"
+	start := time.Now()
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+u.root)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if readFreightPreview(t, id, res) {
+			break
+		}
+	}
+	u.call(http.MethodGet, stream, foreign, nil, http.StatusNotFound)
+	var page devops.PipelineRunLogPage
+	raw := u.call(http.MethodGet, target+"/logs?node=GO_TEST&attempt=1", u.root, nil, http.StatusOK)
+	if json.Unmarshal(raw, &page) != nil || page.RunID != id || page.NextSequence != 0 || len(page.Chunks) != 0 {
+		t.Fatal("preview was published as archived evidence")
+	}
+	t.Logf("live freight failure after %s, no archived test output, other tenant refused", time.Since(start))
+}
+
+func readFreightPreview(t *testing.T, id devops.ResourceID, res *http.Response) bool {
+	t.Helper()
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatal("follow signed check", res.StatusCode)
+	}
+	dec := json.NewDecoder(io.LimitReader(res.Body, 512<<10))
+	for {
+		var frame struct {
+			Type, Reason string
+			Page         devops.PipelineRunLogPage
+			Previews     []devops.VerificationLogPreview
+		}
+		if err := dec.Decode(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type == "END" && frame.Reason == "CONTINUE" {
+			return false
+		}
+		var insight struct {
+			Type, Markdown  string
+			RunID           devops.ResourceID
+			ThroughSequence uint64
+			State           devops.PipelineRunState
+		}
+		if frame.Type != "PAGE" || devops.ValidatePipelineRunLogPage(frame.Page) != nil || frame.Page.RunID != id ||
+			frame.Page.NextSequence != 0 || len(frame.Page.Chunks) != 0 || dec.Decode(&insight) != nil ||
+			insight.Type != "INSIGHT" || insight.State != devops.PipelineRunVerifying || insight.RunID != id ||
+			insight.ThroughSequence != 0 || strings.Contains(insight.Markdown, freightFailure) {
+			t.Fatal("expected live output before terminal evidence", frame.Type, frame.Reason, insight.State)
+		}
+		for _, p := range frame.Previews {
+			if devops.ValidateVerificationLogPreview(p) != nil || p.Node.Attempt != 1 ||
+				p.ObservedAt.After(frame.Page.ReadAt) || !frame.Page.ReadAt.Before(p.ExpiresAt) {
+				t.Fatal("invalid or expired runner observation")
+			}
+			if p.Node.Task == "GO_TEST" && strings.Contains(p.Content, freightFailure) {
+				return true
+			}
+		}
+	}
 }
 
 func verifyTenantReports(t *testing.T, ctx context.Context, admin *pgx.Conn, runs *runcontrol.Service, reporter *executionProcessChild, upstream *url.URL, winner string, checks []tenantCheck) {
@@ -230,7 +307,9 @@ func verifyTenantReports(t *testing.T, ctx context.Context, admin *pgx.Conn, run
 			t.Fatal("foreign logs exposed", err)
 		}
 		own, err := read(r.Scope.TenantID)
-		if err != nil || own == "" || strings.Contains(own, "subtotal 5000: fee 650, want 0") != rejected {
+		failures := strings.Count(own, freightFailure)
+		if err != nil || own == "" || failures > 1 || (failures == 1) != rejected ||
+			strings.Contains(own, "matrixprocessgate/warehouse") != (r.Scope.TenantID == sourceProcessTenantID) {
 			t.Fatal("logs not specific to this input", err)
 		}
 		t.Logf("tenant %s MR #%d head %.10s %s, status %d; foreign detail and logs inaccessible", r.Scope.TenantID, check.head.Number, check.head.HeadCommit, current.Status.State, status)
