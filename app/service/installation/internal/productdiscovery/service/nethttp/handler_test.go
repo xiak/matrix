@@ -116,22 +116,37 @@ func TestSourceIngressPassesOnlyProviderAuthenticationToInstalledDevOps(t *testi
 		return productdiscovery.Directory{Services: services, PausedServices: paused}, nil
 	}}}
 	calls := 0
+	const payload = "{\n \"action\" : \"opened\" }"
 	api := gate.serviceGateway(executionTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Host != "devops-api:8080" || r.URL.Path != "/v1/source-ingress/tenant/connection" || r.Header.Get("X-Gitea-Signature") != "signature" ||
+			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-Gitea-Delivery") != "delivery" ||
+			r.Header.Get("X-Gitea-Event") != "pull_request" || r.Header.Get("X-Gitea-Token") != "" ||
+			r.Header.Get("X-Hub-Signature-256") != "" || r.Header.Get("Authorization") != "" ||
 			r.Header.Get("Cookie") != "" || r.Header.Get("Matrix-Subject-Credential") != "" || r.Header.Get("X-Tenant-ID") != "" {
 			t.Fatal("invalid webhook authority")
 		}
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != payload {
+			t.Fatal("changed signed body")
+		}
 		return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
 	}))
-	send := func(auth string, want int) {
-		req := httptest.NewRequest("POST", "/devops/v1/source-ingress/tenant/connection", nil)
+	send := func(auth string, want int, encoding ...string) {
+		req := httptest.NewRequest("POST", "/devops/v1/source-ingress/tenant/connection", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Gitea-Event", "pull_request")
+		req.Header.Set("X-Gitea-Delivery", "delivery")
+		req.Header.Set("X-Gitea-Token", "skip")
+		req.Header.Set("X-Hub-Signature-256", "compat")
 		req.Header.Set("Cookie", "platform=private")
 		req.Header.Set("Matrix-Subject-Credential", "user")
 		req.Header.Set("X-Tenant-ID", "spoof")
 		req.Header.Set("X-Gitea-Signature", "signature")
 		if auth != "" {
 			req.Header.Set("Authorization", auth)
+		}
+		for _, e := range encoding {
+			req.Header.Add("Content-Encoding", e)
 		}
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, req)
@@ -146,6 +161,7 @@ func TestSourceIngressPassesOnlyProviderAuthenticationToInstalledDevOps(t *testi
 	paused = nil
 	services[0].ID = "devops"
 	send("Bearer user", 400)
+	send("", 400, "", "gzip")
 	send("", 204)
 	if calls != 1 {
 		t.Fatal("unadmitted source event forwarded")

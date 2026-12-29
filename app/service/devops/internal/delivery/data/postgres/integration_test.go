@@ -6771,9 +6771,13 @@ func signedGiteaIngressCommand(secret []byte, changed bool) sourceingress.Comman
 	_, _ = mac.Write(body)
 	return sourceingress.Command{
 		Scope:              devopsv1.ResourceScope{TenantID: "tenant-one"},
-		SourceConnectionID: "connection-integration", ProviderEvent: "pull_request",
-		DeliveryID: "123e4567-e89b-42d3-a456-426614174001",
-		Signature:  hex.EncodeToString(mac.Sum(nil)), Body: body,
+		SourceConnectionID: "connection-integration",
+		Headers: map[devopsv1.ResourceID]map[string]string{
+			"source-adapter-gitea-v1": {
+				"X-Gitea-Event": "pull_request", "X-Gitea-Delivery": "123e4567-e89b-42d3-a456-426614174001",
+				"X-Gitea-Signature": hex.EncodeToString(mac.Sum(nil)),
+			},
+		}, Body: body,
 		RequestID: "request-admission-integration", CorrelationID: "correlation-admission-integration",
 		TraceParent: "00-5bf92f3577b34da6a3ce929d0e0e4736-10f067aa0ba902b7-01",
 	}

@@ -10,12 +10,13 @@ import (
 	"strconv"
 	"strings"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
-const eventSink = "http://matrix-events:8181/gitea"
+const eventSink = "http://matrix-events:8181" + sourcev1.GiteaRelayPath
 
 type nativeHook struct {
 	ID     int64             `json:"id"`

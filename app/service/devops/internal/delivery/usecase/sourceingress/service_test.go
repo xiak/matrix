@@ -10,6 +10,7 @@ import (
 	"time"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
@@ -18,6 +19,7 @@ func TestReceiveBuildsServerOwnedNormalizedAdmission(t *testing.T) {
 	reader := &fakeConnectionReader{connection: connection, found: true}
 	resolver := &fakeSecretResolver{}
 	adapter := &fakeProviderAdapter{change: ProviderChange{
+		DeliveryID:           "123e4567-e89b-42d3-a456-426614174000",
 		ExternalRepositoryID: "42", TrustedBaseBranch: "main",
 		Change: devopsv1.ChangeIdentity{
 			Number: 17, Action: devopsv1.ChangeUpdated,
@@ -39,7 +41,7 @@ func TestReceiveBuildsServerOwnedNormalizedAdmission(t *testing.T) {
 	if change.Scope != command.Scope || change.SourceConnectionID != command.SourceConnectionID ||
 		change.VerifiedSourceConnectionVersion != connection.Metadata.ResourceVersion ||
 		change.ExternalRepositoryID != "42" || change.TrustedBaseBranch != "main" ||
-		change.DeliveryID != command.DeliveryID ||
+		change.DeliveryID != adapter.change.DeliveryID ||
 		change.CanonicalPayloadDigest != "sha256:"+hex.EncodeToString(digest[:]) ||
 		change.Change != adapter.change.Change || admission.command.RequestID != command.RequestID ||
 		admission.command.CorrelationID != command.CorrelationID ||
@@ -100,6 +102,18 @@ func TestReceiveFailsClosedBeforeAdmission(t *testing.T) {
 			},
 			want: ErrUnauthenticated,
 		},
+		"missing normalized delivery identity": {
+			configure: func(_ *fakeConnectionReader, _ *fakeSecretResolver, adapter *fakeProviderAdapter) {
+				adapter.change.DeliveryID = ""
+			},
+			want: ErrUnavailable,
+		},
+		"another tenant": {
+			configure: func(reader *fakeConnectionReader, _ *fakeSecretResolver, _ *fakeProviderAdapter) {
+				reader.connection.Metadata.Scope.TenantID = "tenant-two"
+			},
+			want: ErrUnavailable,
+		},
 		"invalid adapter projection": {
 			configure: func(_ *fakeConnectionReader, _ *fakeSecretResolver, adapter *fakeProviderAdapter) {
 				adapter.change.ExternalRepositoryID = "bad/repository"
@@ -125,6 +139,68 @@ func TestReceiveFailsClosedBeforeAdmission(t *testing.T) {
 				t.Fatal("failed source ingress reached durable admission")
 			}
 		})
+	}
+}
+
+func TestReceiveSeparatesMainlineDeliveryFromChangeAdmission(t *testing.T) {
+	reader := &fakeConnectionReader{connection: ingressConnection(), found: true}
+	adapter := &fakeProviderAdapter{change: validProviderChange()}
+	adapter.change.Mainline = &domain.MainlineSignal{Branch: "main", Commit: strings.Repeat("a", 40), Base: strings.Repeat("b", 40)}
+	admission := &fakeAdmissionWorkflow{}
+	usecase, err := NewUsecase(reader, &fakeSecretResolver{}, admission, adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := ingressCommand()
+	if _, err := usecase.Receive(context.Background(), command); !errors.Is(err, ErrUnavailable) || reader.mainline != nil || admission.calls != 0 {
+		t.Fatal("ambiguous change and mainline result was accepted")
+	}
+	adapter.change.Change = devopsv1.ChangeIdentity{}
+	adapter.change.TrustedBaseBranch = ""
+	got, err := usecase.Receive(context.Background(), command)
+	want := MainlineEvent{Scope: command.Scope, ConnectionID: command.SourceConnectionID, Version: reader.connection.Metadata.ResourceVersion,
+		RepositoryID: adapter.change.ExternalRepositoryID, DeliveryID: adapter.change.DeliveryID,
+		Signal: *adapter.change.Mainline, PayloadDigest: domain.ContentDigest(command.Body)}
+	if err != nil || !got.RecordedMainline || reader.mainline == nil || *reader.mainline != want || admission.calls != 0 {
+		t.Fatal("mainline delivery was not independently bound to its connection and raw payload")
+	}
+}
+
+type otherProvider struct{ *fakeProviderAdapter }
+
+func (otherProvider) ID() devopsv1.ResourceID { return "adapter-two" }
+
+func TestReceiveChoosesOnlyStoredProtocolBeforeReadingSecrets(t *testing.T) {
+	reader := &fakeConnectionReader{connection: ingressConnection(), found: true}
+	reader.connection.Spec.AdapterID = "adapter-two"
+	resolver, admission := &fakeSecretResolver{}, &fakeAdmissionWorkflow{}
+	first := &fakeProviderAdapter{change: validProviderChange()}
+	second := otherProvider{&fakeProviderAdapter{change: validProviderChange()}}
+	second.change.DeliveryID = "223e4567-e89b-42d3-a456-426614174000"
+	usecase, err := NewUsecase(reader, resolver, admission, first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := ingressCommand()
+	if _, err := usecase.Receive(context.Background(), command); !errors.Is(err, ErrInvalidHeaders) {
+		t.Fatalf("accepted wrong protocol: %v", err)
+	}
+	reader.connection.Spec.AdapterID = "adapter-unknown"
+	if _, err := usecase.Receive(context.Background(), command); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("used an uninstalled adapter: %v", err)
+	}
+	if resolver.calls != 0 || first.calls != 0 || second.calls != 0 || admission.calls != 0 {
+		t.Fatal("unmatched envelope crossed protocol boundary")
+	}
+	reader.connection.Spec.AdapterID = second.ID()
+	command.Headers[second.ID()] = map[string]string{"X-Callback-Id": "original", "X-Callback-Proof": "second"}
+	if _, err := usecase.Receive(context.Background(), command); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.calls != 1 || first.calls != 0 || second.calls != 1 || len(second.headers) != 2 ||
+		second.headers["X-Callback-Proof"] != "second" || admission.calls != 1 ||
+		admission.command.Change.DeliveryID != second.change.DeliveryID {
+		t.Fatal("adapter selection, header isolation or authenticated delivery identity changed")
 	}
 }
 
@@ -155,14 +231,16 @@ func TestWebhookSecretSetRotationIsBoundedAndConstantWork(t *testing.T) {
 }
 
 type fakeConnectionReader struct {
+	mainline   *MainlineEvent
 	connection devopsv1.SourceConnection
 	found      bool
 	err        error
 	calls      int
 }
 
-func (value *fakeConnectionReader) RecordMainline(context.Context, MainlineEvent) error {
-	return ErrUnavailable
+func (value *fakeConnectionReader) RecordMainline(_ context.Context, event MainlineEvent) error {
+	value.mainline = &event
+	return nil
 }
 
 func (value *fakeConnectionReader) ReadSourceConnection(
@@ -199,6 +277,7 @@ type fakeProviderAdapter struct {
 	err             error
 	calls           int
 	retainedSecrets [][]byte
+	headers         map[string]string
 }
 
 func (*fakeProviderAdapter) ID() devopsv1.ResourceID { return "adapter-one" }
@@ -208,6 +287,7 @@ func (value *fakeProviderAdapter) AuthenticateAndNormalize(
 	request ProviderRequest,
 ) (ProviderChange, error) {
 	value.calls++
+	value.headers = request.Headers
 	request.SecretSet.Matches(func(candidate []byte) bool {
 		value.retainedSecrets = append(value.retainedSecrets, candidate)
 		return true
@@ -252,6 +332,7 @@ func ingressConnection() devopsv1.SourceConnection {
 
 func validProviderChange() ProviderChange {
 	return ProviderChange{
+		DeliveryID:           "123e4567-e89b-42d3-a456-426614174000",
 		ExternalRepositoryID: "42", TrustedBaseBranch: "main",
 		Change: devopsv1.ChangeIdentity{
 			Number: 17, Action: devopsv1.ChangeOpened,
@@ -263,8 +344,10 @@ func validProviderChange() ProviderChange {
 func ingressCommand() Command {
 	return Command{
 		Scope: devopsv1.ResourceScope{TenantID: "tenant-one"}, SourceConnectionID: "connection-one",
-		ProviderEvent: "pull_request", DeliveryID: "123e4567-e89b-42d3-a456-426614174000",
-		Signature: strings.Repeat("a", 64), Body: []byte(`{"action":"opened"}`),
+		Headers: map[devopsv1.ResourceID]map[string]string{
+			"adapter-one": {"X-Example-Proof": "first"},
+		},
+		Body:      []byte(`{"action":"opened"}`),
 		RequestID: "request-ingress", CorrelationID: "correlation-ingress",
 		TraceParent: "00-5bf92f3577b34da6a3ce929d0e0e4736-10f067aa0ba902b7-01",
 	}

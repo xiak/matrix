@@ -10,7 +10,7 @@ import (
 
 func TestRelayRetriesOnlyTemporaryFailureWithTheSameDelivery(t *testing.T) {
 	for _, status := range []int{http.StatusServiceUnavailable, http.StatusForbidden} {
-		h, err := NewWebhookRelay("tenant-one", "source-one")
+		h, err := NewWebhookRelay("tenant-one", "source-one", "source-adapter-gitea-v1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,10 +43,13 @@ func TestRelayRetriesOnlyTemporaryFailureWithTheSameDelivery(t *testing.T) {
 }
 
 func TestWebhookRelayHasOneBoundDestinationAndNoCallerAuthority(t *testing.T) {
-	if _, err := NewWebhookRelay("tenant-one", "../another"); err == nil {
+	if _, err := NewWebhookRelay("tenant-one", "source-one", "unregistered"); err == nil {
+		t.Fatal("unknown relay protocol")
+	}
+	if _, err := NewWebhookRelay("tenant-one", "../another", "source-adapter-gitea-v1"); err == nil {
 		t.Fatal("invalid binding")
 	}
-	h, err := NewWebhookRelay("tenant-one", "source-one")
+	h, err := NewWebhookRelay("tenant-one", "source-one", "source-adapter-gitea-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +62,8 @@ func TestWebhookRelayHasOneBoundDestinationAndNoCallerAuthority(t *testing.T) {
 	calls := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if r.Method != "POST" || r.URL.RequestURI() != path || string(b) != raw || r.Header.Get("X-Gitea-Signature") != "signature" || r.Header.Get("X-Internal") != "" {
+		if r.Method != "POST" || r.URL.RequestURI() != path || string(b) != raw || r.Header.Get("X-Gitea-Signature") != "signature" || r.Header.Get("X-Internal") != "" ||
+			r.Header.Get("X-Hub-Signature-256") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Gitea-Delivery") != "event" {
 			t.Error("provider bytes, target or authority changed")
 		}
 		calls <- r.Header.Get("X-Gitea-Event")
@@ -80,7 +84,13 @@ func TestWebhookRelayHasOneBoundDestinationAndNoCallerAuthority(t *testing.T) {
 		r.Header.Set("X-Gitea-Signature", "signature")
 		r.Header.Set("X-Gitea-Delivery", "event")
 		r.Header.Set("X-Internal", "untrusted")
+		r.Header.Set("Cookie", "private")
+		r.Header.Set("X-Hub-Signature-256", "compat")
 		for _, key := range headers {
+			if key == "too long" {
+				r.Header.Set("X-Gitea-Delivery", strings.Repeat("d", 129))
+				continue
+			}
 			if key == "push" {
 				r.Header.Set("X-Gitea-Event", "push")
 			} else {
@@ -94,7 +104,7 @@ func TestWebhookRelayHasOneBoundDestinationAndNoCallerAuthority(t *testing.T) {
 		}
 		return w.Code
 	}
-	for _, key := range []string{"Authorization", "Idempotency-Key", "X-Gitea-Signature", "Content-Type", "X-Gitea-Event", "Content-Encoding", "Matrix-Tenant-ID"} {
+	for _, key := range []string{"Authorization", "Idempotency-Key", "X-Gitea-Signature", "Content-Type", "X-Gitea-Event", "Content-Encoding", "Matrix-Tenant-ID", "too long"} {
 		if send("/gitea", key) < 400 {
 			t.Fatal(key)
 		}

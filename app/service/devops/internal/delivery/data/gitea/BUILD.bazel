@@ -16,6 +16,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea",
     visibility = ["//app/service/devops:__subpackages__"],
     deps = [
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/sourcearchive",

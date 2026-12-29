@@ -77,7 +77,7 @@ func (transaction *admissionTransaction) loadPipelineRunsForEvent(
 		`SELECT id, pipeline_id, project_id, source_event_digest,
 		        pipeline_revision_id, pipeline_revision_digest,
 		        repository_binding_id, repository_binding_digest,
-		        state, stage, reason, resource_version, created_at, updated_at, document
+		        state, stage, COALESCE(reason, ''), resource_version, created_at, updated_at, document
 		   FROM delivery.pipeline_runs
 		  WHERE tenant_id = $1 AND source_event_id = $2
 		    AND replay_of_run_id IS NULL

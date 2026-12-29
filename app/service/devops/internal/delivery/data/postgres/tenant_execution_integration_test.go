@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,90 @@ const (
 	// change that catalog after registration and must prevent renewal.
 	peerSourceOwner = "matrixpeer"
 )
+
+const nativeWebhookDSN = "MATRIX_DEVOPS_NATIVE_WEBHOOK_PROCESS_TEST_DSN"
+
+// Requires the two private Gitea owners and a disposable loopback shared by
+// Gitea and DevOps. Only the negative probes construct their own requests.
+func TestNativeGiteaWebhooksAcrossTenants(t *testing.T) {
+	exerciseSourceProcess(t, nativeWebhookDSN)
+}
+
+func verifyNativeWebhooks(t *testing.T, ctx context.Context, admin *pgx.Conn, runs *runcontrol.Service,
+	fetcher *executionProcessChild, upstream *url.URL, provider, api string, first, second sourceProcessRepository, peerSecret string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	target := func(tenant devops.TenantID) string {
+		return api + "/v1/source-ingress/" + string(tenant) + "/" + string(sourceProcessConnectionID)
+	}
+	installFreightHook(t, upstream, first, target(sourceProcessTenantID), sourceProcessWebhookSecret, "pull_request")
+	installFreightHook(t, upstream, second, target(peerTenant), peerSecret, "pull_request")
+	a := provisionSourceProcessChange(t, upstream, first, sourceProcessFreight, false)
+	b := provisionSourceProcessChange(t, upstream, second, strings.Replace(sourceProcessFreight, "5000", "6000", 1), false)
+	if a.Number != b.Number || a.HeadCommit == b.HeadCommit || first.ID == second.ID {
+		t.Fatal("ambiguous tenant fixture")
+	}
+	check := func(tenant devops.TenantID, repo sourceProcessRepository, head sourceProcessChange, key, foreignKey string) {
+		t.Helper()
+		// An asynchronous branch update can be delivered before MR opening.
+		// Each distinct delivery must be traceable through its own SourceEvent.
+		for {
+			var opened bool
+			err := admin.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM delivery.source_events
+                WHERE tenant_id=$1 AND document#>>'{spec,change,action}'='OPENED')`, tenant).Scan(&opened)
+			if err != nil {
+				t.Fatalf("waiting for Gitea MR in %s: %v", tenant, err)
+			}
+			if opened {
+				break
+			}
+			waitExecutionProcessPoll(t, ctx)
+		}
+		rows, err := admin.Query(ctx, `SELECT e.document, min(r.id), count(r.id)
+            FROM delivery.source_events e LEFT JOIN delivery.pipeline_runs r
+                ON (r.tenant_id,r.source_event_id)=(e.tenant_id,e.id)
+            WHERE e.tenant_id=$1 GROUP BY e.tenant_id,e.id`, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type delivery struct {
+			Event devops.SourceEvent
+			RunID devops.ResourceID
+			Count int
+		}
+		items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery])
+		if err != nil || len(items) == 0 {
+			t.Fatalf("read %s deliveries: %v", tenant, err)
+		}
+		for _, item := range items {
+			event := item.Event
+			if err := devops.ValidateSourceEvent(event); err != nil {
+				t.Fatalf("validate event for %s: %v", tenant, err)
+			}
+			if item.Count != 1 || event.Scope.TenantID != tenant || event.Spec.SourceConnectionID != sourceProcessConnectionID ||
+				event.Spec.ExternalRepositoryID != devops.ResourceID(strconv.FormatInt(repo.ID, 10)) {
+				t.Fatalf("wrong scope, connection, repository or fan-out in %s: %d runs", tenant, item.Count)
+			}
+			change := event.Spec.Change
+			if (change.Action != devops.ChangeOpened && change.Action != devops.ChangeUpdated) ||
+				change.Number != head.Number || string(change.HeadCommit) != head.HeadCommit || string(change.TrustedBaseCommit) != head.BaseCommit {
+				t.Fatalf("wrong MR snapshot for %s: %s #%d %.10s onto %.10s", tenant, change.Action, change.Number, change.HeadCommit, change.TrustedBaseCommit)
+			}
+			body := sourceProcessWebhookBody(t, provider, repo, head, "opened")
+			postSourceProcessWebhook(t, ctx, target(tenant), event.Spec.DeliveryID, body, sourceProcessSignature(body, foreignKey), http.StatusUnauthorized)
+			postSourceProcessWebhook(t, ctx, target(tenant), event.Spec.DeliveryID, body, sourceProcessSignature(body, key), http.StatusConflict)
+			checked := waitSourceProcessVerifying(t, ctx, runs, tenant, item.RunID, fetcher)
+			if checked.Input.SourceEventID != event.ID || checked.Input.SourceEventDigest != event.ContentDigest ||
+				checked.Input.Change != event.Spec.Change || checked.Input.RepositoryBindingID != sourceProcessBindingID {
+				t.Fatalf("wrong frozen input for %s", tenant)
+			}
+			t.Logf("native hook %s %s #%d %.10s: one run at VERIFY; foreign signature and changed replay rejected", tenant, change.Action, head.Number, head.HeadCommit)
+		}
+	}
+	check(sourceProcessTenantID, first, a, sourceProcessWebhookSecret, peerSecret)
+	check(peerTenant, second, b, peerSecret, sourceProcessWebhookSecret)
+}
 
 // The two tenants deliberately share resource names, delivery IDs and MR
 // numbers. Only the source, tenant scope and credentials disambiguate them.
