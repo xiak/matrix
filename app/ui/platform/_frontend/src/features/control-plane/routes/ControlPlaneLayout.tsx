@@ -408,7 +408,9 @@ function VerifiedConsole({ combined, selection, href }: { combined?: CombinedPro
     <Button variant="ghost" onClick={async () => { if (await session.logout()) router.replace("/"); }}>{p("logout")}</Button>
   </>} /></PendingConsoleFrame>;
   const workspace = inbox ? href.split("?")[0] + (query.get("tab") === "subscriptions" ? "?tab=subscriptions" : "") : href;
-  return <ConsoleNavigationProvider currentHref={workspace} selection={selection} parsePathname={parseControlPlanePathname}>
+  // Workspace selects the authorized renderer. An outgoing product cannot
+  // construct the portal or a different product from the pending URL.
+  return <ConsoleNavigationProvider currentHref={workspace} selection={selection}>
     <PersonalNotificationsProvider active={role.mode === "USER" && session.phase === "authenticated"}
       category={inbox ? query.get("category") : null}
       page={!inbox ? undefined : query.get("tab") === "subscriptions" ? "subscriptions" :

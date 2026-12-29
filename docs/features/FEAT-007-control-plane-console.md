@@ -212,6 +212,12 @@ explicit local command can require its own row. A pending session, directory
 read or lazy module must never insert an extra title or command row. A public
 route label conveys no permission to add a shortcut or enable an action.
 
+In the authenticated console the destination renderer owns its entire frame.
+While the router is waiting, signal a busy link and keep the committed
+sidebar, banner and inactive content together. A product must never project
+the portal or another product from its own menu definitions. A return to the
+portal must replace the menu once, including on a delayed route or Back.
+
 Mount a collection's search, actions and column headings in their final
 positions. Place loading feedback inside the changing region. An announcement
 without visible content must not occupy a flex or grid track. Preserve focus,

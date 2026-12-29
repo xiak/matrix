@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Suspense, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import type { NotificationSubscription, SubscriptionCenter } from "@/features/auth/domain/notifications";
@@ -12,9 +13,9 @@ import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepo
 import { controlPlaneInventory } from "../repositories/installedProducts";
 import ControlPlaneLayout from "./ControlPlaneLayout";
 
-const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn(), take: vi.fn() }));
+const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn(), take: vi.fn(), push: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: route.push, replace: vi.fn() }),
   usePathname: () => window.location.pathname,
   useSearchParams: () => new URLSearchParams(window.location.search)
 }));
@@ -65,6 +66,7 @@ function menu() { return within(document.getElementById("console-product-navigat
 
 beforeEach(() => {
   route.take.mockReset();
+  route.push.mockReset();
   route.user = "admin";
   route.id = "one";
   route.restoringRole = false;
@@ -2073,6 +2075,41 @@ describe("live console authority and navigation", () => {
     await screen.findByText("MR #106");
     expect(rows()[0]).toBe(document.activeElement);
     expect(screen.queryByText("Review b")).toBeNull();
+  });
+
+  it("hands the product shell back to the portal without rendering a third menu while the router waits", async () => {
+    const { ConsoleRouteLayout } = await import("./ConsoleRouteLayout");
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions").mockRejectedValue(new HttpProblem(403, "denied"));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ scope: { tenantId: "company" }, items: [] })));
+    window.history.replaceState(null, "", "/console/devops/");
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    function Router() {
+      const [next, setNext] = useState<string>();
+      useEffect(() => { route.push.mockImplementationOnce((url: string) => setNext(url)); }, []);
+      if (next && window.location.pathname !== next) throw waiting;
+      return <ConsoleRouteLayout>{null}</ConsoleRouteLayout>;
+    }
+    render(<LocaleProvider><Suspense><Router /></Suspense></LocaleProvider>);
+    await screen.findByRole("button", { name: "项目管理" });
+    const back = menu().getByRole("link", { name: "返回控制台" });
+    const rows = menu().getByRole("navigation").querySelectorAll("a,button");
+    const heading = screen.getByRole("heading", { level: 1 });
+    fireEvent.click(back);
+    await waitFor(() => expect(route.push).toHaveBeenCalledWith("/console/", { scroll: false }));
+    expect(back.getAttribute("aria-busy")).toBe("true");
+    const pendingRows = menu().getByRole("navigation").querySelectorAll("a,button");
+    expect(pendingRows).toHaveLength(rows.length);
+    rows.forEach((row, index) => expect(pendingRows[index]).toBe(row));
+    expect(heading.textContent).toBe("我的工作");
+    expect(heading.isConnected).toBe(true);
+    expect(document.querySelector("main [data-page-scroll]")?.closest("[inert]")).toBeTruthy();
+    await act(async () => { window.history.replaceState(null, "", "/console/"); release(); });
+    await screen.findByRole("heading", { level: 1, name: "我的工作台" });
+    expect(menu().queryByRole("link", { name: "返回控制台" })).toBeNull();
+    expect(menu().getByRole("link", { name: "DevOps" })).toBeTruthy();
   });
 
   it("keeps DevOps navigation in place while the new view verifies project and pipeline access", async () => {

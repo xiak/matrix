@@ -79,7 +79,9 @@ const canonicalHref = (href: string) => {
 type NavigationProps = {
   currentHref: string;
   selection: ControlPlaneRouteSelection;
-  parsePathname: (pathname: string) => ControlPlaneRouteSelection;
+  // Only a renderer that owns the entire destination may project it before
+  // commit. A shared router can announce navigation without doing so.
+  parsePathname?: (pathname: string) => ControlPlaneRouteSelection;
   children: ReactNode;
 };
 
@@ -92,9 +94,9 @@ function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, chil
   const requestLeave = useLeaveConfirmation();
   const [isPending, startTransition] = useTransition();
   const [destination, setDestination] = useState<{ href: string; onAccepted?(): void } | null>(null);
-  // Destination identity is urgent; only route content belongs to the router
-  // transition. Regional loading feedback owns its own anti-flash delay.
+  // A link can be busy before the receiving workspace has been authorized.
   const pendingHref = isPending ? destination?.href ?? null : null;
+  const pendingSelection = pendingHref && parsePathname ? parsePathname(pendingHref.split(/[?#]/)[0] ?? "") : null;
   const previousHref = useRef(currentHref);
   const focusSequence = useRef(0);
   const [committedFocusKey, setCommittedFocusKey] = useState<string>();
@@ -108,7 +110,7 @@ function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, chil
     focusSequence.current += 1;
     setCommittedFocusKey(`committed:${focusSequence.current}:${currentHref}`);
   }, [currentHref]);
-  const navigationFocusKey = pendingHref ? `pending:${pendingHref}` : committedFocusKey;
+  const navigationFocusKey = pendingSelection ? `pending:${pendingHref}` : committedFocusKey;
 
   // Overlay and compact-navigation dismissal is an accepted-navigation side
   // effect. Run it after the destination frame has reached the DOM so closing
@@ -147,7 +149,7 @@ function ConsoleNavigationBoundary({ currentHref, selection, parsePathname, chil
     else requestLeave(proceed);
   }
 
-  return <NavigationContext.Provider value={{ selection, currentHref, pendingHref, pendingSelection: pendingHref ? parsePathname(pendingHref.split(/[?#]/)[0] ?? "") : null, navigationFocusKey, navigate }}>
+  return <NavigationContext.Provider value={{ selection, currentHref, pendingHref, pendingSelection, navigationFocusKey, navigate }}>
     {children}
   </NavigationContext.Provider>;
 }

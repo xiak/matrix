@@ -104,10 +104,10 @@ function accessParent({ section, view }: ControlPlaneRouteSelection, detail: boo
 // arrive. Keep query subscriptions here rather than rerendering the shell.
 function ConsolePageHeader({ selection, pendingHref, title, ...props }: Omit<ComponentProps<typeof ContentPage.Header>, "back"> & { selection: ControlPlaneRouteSelection; pendingHref: string | null }) {
   const query = useSearchParams();
-  const { navigate } = useConsoleNavigation();
+  const { navigate, pendingSelection } = useConsoleNavigation();
   const w = useTranslations("IamWorkspace");
   const scope = useTranslations("ConsoleScope");
-  const params = pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams : query;
+  const params = pendingSelection && pendingHref ? new URL(pendingHref, "https://matrix.invalid").searchParams : query;
   const parent = accessParent(selection, Boolean(params.get("id")) || selection.view === "tenants" && params.get("action") === "create");
   if (selection.section === "overview" && params.get("view") === "organization" && !params.get("service")) {
     return <ContentPage.Header {...props} title={title} back={{ label: scope("returnEnterpriseHome"), disabled: Boolean(pendingHref), onClick: () => navigate("/console/") }} />;
@@ -336,10 +336,10 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
   // visits and history navigation. A detail can own a different page heading.
   const accountText = useTranslations("AccountAccess");
   const [{ current: contribution, visible }, setContribution] = useReducer(receiveMenu, { current: null });
-  const workspaceMenu = visibleMenu(productMenu && !navigation.pendingHref && contribution ? contribution : preparingMenu, visible);
+  const workspaceMenu = visibleMenu(productMenu && !pendingSelection && contribution ? contribution : preparingMenu, visible);
   const page = workspaceMenu?.items.find(item => item.selected);
   const selected = module ?? (page ? { ...page, href: navigation.currentHref } : items.find(item => item.selected));
-  const location = navigation.pendingHref ?? (persistent ? navigation.currentHref : undefined);
+  const location = pendingSelection ? navigation.pendingHref : persistent ? navigation.currentHref : undefined;
   const selectedSection = location && selected?.id === "settings" && selected.settings?.length !== 1
     ? accountSettingsSection(new URL(location, "https://matrix.invalid").searchParams.get("section"))
     : undefined;
@@ -453,7 +453,8 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
       </Sider>
 
       <Layout.Content>
-        <ContentPage utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
+        <ContentPage utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)}
+          inert={Boolean(navigation.pendingHref && !pendingSelection) || undefined} data-navigating={navigation.pendingHref ? "true" : undefined}>
           {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle} back={restoring.back} hidden={restoring.optionalBack}
             moduleTitle={restoring.banner && !restoring.back ? pageTitle : undefined}
             leading={preview && <span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
