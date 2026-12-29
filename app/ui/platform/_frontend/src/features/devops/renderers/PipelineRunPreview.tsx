@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, Clock3, Crosshair, GitBranch, GitCommitHorizontal,
   GitPullRequest, Layers, List, Maximize2, Network, Route, SquareTerminal, UserRound, Workflow } from "lucide-react";
 import { Badge, Button, Dialog, NativeSelect, PageHeader } from "@ui/xiak";
@@ -58,6 +58,44 @@ function Lanes({ run, pick, change }: { run: RunNumber; pick: Pick; change(selec
   </section>;
 }
 
+// Local design example only. These business jobs have no executor identities.
+// The real run graph reads signed output for the selected attempt from DevOps.
+const casesByJob: Record<string, string[]> = {
+  boundary: ["49.99 元 · 收取运费", "50.00 元 · 免运费", "50.01 元 · 免运费"],
+  discount: ["满减券 · 核对门槛", "会员折扣 · 计算折后金额", "组合优惠 · 验证抵扣顺序"],
+  refund: ["拆单 · 分摊运费", "部分退款 · 重算金额", "退回运费 · 核对明细"]
+};
+
+function SampleOutput({ task, jobs, open }: { task: Job; jobs: Job[]; open(job: Job): void }) {
+  const [paused, pause] = useState(false);
+  const [tick, advance] = useState(0);
+  const active = jobs.filter(job => job.state === "active");
+  const cases = casesByJob[task.id] ?? ["等待任务回执"];
+  useEffect(() => {
+    if (paused) return;
+    const timer = setInterval(() => { if (!document.hidden) advance(value => value + 1); }, 1200);
+    return () => clearInterval(timer);
+  }, [paused]);
+  return <>
+    <div className={styles.replay}>
+      <NativeSelect value={task.id} aria-label="切换并行任务" onChange={event => {
+        const target = active.find(item => item.id === event.currentTarget.value);
+        if (target) { pause(false); open(target); }
+      }}>
+        {active.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </NativeSelect>
+      <Button size="small" variant="secondary" onClick={() => pause(!paused)}>{paused ? "继续回放" : "暂停回放"}</Button>
+    </div>
+    <pre className={styles.output} tabIndex={0} aria-label="动态样例日志" data-sample-output={task.id}>
+      <span><b>#</b>本地演示 · {task.name} · 动态回放{"\n"}</span>
+      {Array.from({ length: 5 }, (_, i) => {
+        const line = tick + i;
+        return <span key={line}><b>{line + 1}</b>{task.name} · {cases[line % cases.length]}{"\n"}</span>;
+      })}
+    </pre>
+  </>;
+}
+
 function Logs({ task, jobs, sample, pick, close, open, fixed }: {
   task: Job; jobs: Job[]; sample: typeof samples[number]; pick: Pick; close(): void; open(job: Job): void; fixed(): void;
 }) {
@@ -80,7 +118,7 @@ function Logs({ task, jobs, sample, pick, close, open, fixed }: {
     "FAIL    checkout/freight/shipping"
   ] : [repo + " / " + names[pick.step] + " / " + task.name, "读取提交 " + commitFor(pick.repo, sample.id),
     ...(boundary && task.state === "passed" ? ["PASS  4999 → 650", "PASS  5000 → 0", "PASS  5001 → 0"] : []),
-    task.state === "active" ? "运行中，等待任务回执" : "完成 · 用时 " + shortTime(task.seconds)];
+    "完成 · 用时 " + shortTime(task.seconds)];
   const links = (name: string, group: Job[]) => <div className={styles.jobLinks}>
     <strong>{name}</strong>
     {group.length ? group.map(j => <Button size="small" variant="ghost" key={j.id} onClick={() => { setLog(true); open(j); }}>
@@ -107,9 +145,11 @@ function Logs({ task, jobs, sample, pick, close, open, fixed }: {
         <Button variant="ghost" size="small" aria-pressed={log} onClick={() => setLog(true)}><SquareTerminal />任务日志</Button>
         <Button variant="ghost" size="small" aria-pressed={!log} onClick={() => setLog(false)}><Network />依赖关系</Button>
       </div>}
-      {log && canRead ? <pre className={styles.output} aria-label="样例日志">{excerpt.map((line, i) =>
-        <span key={i} data-fail={/FAIL|want 0/.test(line)}><b>{i + 1}</b>{line}{"\n"}</span>)}</pre> :
-        <>{links("上游任务", upstream)}{links("下游任务", downstream)}</>}
+      {log && canRead ? (
+        task.state === "active" ? <SampleOutput task={task} jobs={jobs} open={open} /> :
+          <pre className={styles.output} aria-label="样例日志">{excerpt.map((line, i) =>
+            <span key={i} data-fail={/FAIL|want 0/.test(line)}><b>{i + 1}</b>{line}{"\n"}</span>)}</pre>
+      ) : <>{links("上游任务", upstream)}{links("下游任务", downstream)}</>}
     </div>
   </Dialog>;
 }
@@ -141,7 +181,8 @@ function History({ sample }: { sample: typeof samples[number] }) {
 }
 
 export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
-  const [number, setNumber] = useState<RunNumber>(128);
+  const [number, setNumber] = useState<RunNumber>(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("diagram") === "130" ? 130 : 128);
   const [pick, setPick] = useState<Pick>(initial);
   const [job, open] = useState<Job>();
   const [route, filter] = useState(false);

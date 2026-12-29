@@ -78,9 +78,13 @@
   padding: var(--xiak-spacing-default);
 }
 button.job { cursor: pointer; }
-button.job:hover, button.job:focus-visible, button.job[aria-expanded="true"] {
+button.job:hover, button.job:focus-visible {
+  background: var(--xiak-color-bg-item-hover);
+}
+button.job[aria-expanded="true"] {
   background: var(--xiak-color-bg-item-selected);
-  border-color: var(--xiak-color-border-accent);
+  border-color: var(--xiak-color-border-focus);
+  box-shadow: inset 0 0 0 1px var(--xiak-color-border-focus);
 }
 button.job:focus-visible, .line[data-node-record]:focus {
   outline: .125rem solid var(--xiak-color-border-focus);
