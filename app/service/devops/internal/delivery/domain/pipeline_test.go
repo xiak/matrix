@@ -13,12 +13,13 @@ func TestProjectAndPipelineCreationDeriveServerOwnedState(t *testing.T) {
 	at := domainTime()
 	scope := devopsv1.ResourceScope{TenantID: "organization-acme"}
 	project, err := NewDevOpsProject(devopsv1.CreateDevOpsProjectRequest{
-		ID: "devops-project-platform", Name: "platform",
+		ID: "devops-project-platform", Name: "平台研发 Platform",
 	}, scope, at)
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	if project.Metadata.Scope != scope || project.Metadata.ResourceVersion != 1 ||
+	if project.Metadata.ID != "devops-project-platform" || project.Metadata.Name != "平台研发 Platform" ||
+		project.Metadata.Scope != scope || project.Metadata.ResourceVersion != 1 ||
 		project.Metadata.CreatedAt != at || project.Metadata.UpdatedAt != at {
 		t.Fatalf("project metadata = %#v", project.Metadata)
 	}

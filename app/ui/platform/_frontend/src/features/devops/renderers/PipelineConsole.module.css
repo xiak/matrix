@@ -338,7 +338,29 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--xiak-spacing-narrow);
+  gap: var(--xiak-space-8);
+}
+@container xiak-table (width > 35rem) {
+  .projectTable th:first-child { width: 42%; }
+  .projectTable th:last-child { width: 25%; }
+}
+.projectTable tr:has([data-enter-project]:enabled) { cursor: pointer; }
+.projectTable td:nth-child(2) { color: var(--xiak-color-text-muted); }
+.directoryProject button {
+  max-width: 100%;
+  padding-inline: 0;
+  gap: var(--xiak-space-8);
+  text-align: start;
+  color: var(--xiak-color-accent-text);
+  font-size: inherit;
+}
+.directoryProject button bdi { min-width: 0; overflow-wrap: anywhere; }
+.projectTable tr:is(:hover, :focus-within) button:enabled {
+  color: var(--xiak-color-accent-text-hover);
+  background: transparent;
+}
+@container xiak-table (width < 28rem) {
+  .directoryProject button svg { display: none; }
 }
 .projectActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
 .productActions { display: flex; align-items: center; gap: var(--xiak-space-8); }
@@ -365,22 +387,35 @@
 .resources dt { display: inline-flex; gap: var(--xiak-space-8); align-items: center; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-medium); }
 .resources dd { margin: 0; }
 
-.activation {
-  border-radius: var(--xiak-radius-small);
-  background: var(--xiak-color-bg-control);
-  padding: 1rem;
+.resources svg { color: var(--xiak-color-accent-text); }
+.activation, .firstProject {
+  border: var(--xiak-border-subtle);
+  border-radius: var(--xiak-radius-panel);
+  background: var(--xiak-color-bg-panel);
+  padding: var(--xiak-panel-padding);
+  gap: var(--xiak-spacing-comfortable);
+}
+.activation h3, .firstProject h3 { margin: 0; }
+.activation .lookup { max-width: 32rem; }
+.firstProject { display: grid; width: min(100%, 28rem); justify-self: center; }
+.firstProject > button { justify-self: end; }
+.workspace dialog:has(.projectForm) { --xiak-dialog-width: 26rem; }
+.workspace dialog:has(.projectForm) > header { padding-block: var(--xiak-space-8); }
+.workspace dialog:has(.projectForm) > footer { padding-block: var(--xiak-spacing-tight); }
+.projectForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-16);
   min-width: 0;
 }
-.resources svg { color: var(--xiak-color-accent-text); }
-.activation { gap: .75rem; }
-.activation h3 { margin: 0; }
-.activation[data-project-lookup] {
-  border: var(--xiak-border-subtle);
-  background: var(--xiak-color-bg-panel);
-}
-.activation[data-project-lookup] .lookup { max-width: 32rem; }
+.projectForm input:not(:focus-visible, [aria-invalid="true"]) { border-color: var(--xiak-color-border-control); }
+.nameLength, .projectTenant { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); }
+.nameLength { font-variant-numeric: tabular-nums; }
+.projectTenant { display: flex; align-items: center; gap: var(--xiak-space-8); }
+.projectTenant svg { flex: none; width: 1rem; height: 1rem; }
+.projectTenant bdi { color: var(--xiak-color-text-strong); overflow-wrap: anywhere; }
 @container (max-width: 25rem) {
-  .activation[data-project-lookup] .lookup button { width: 100%; }
+  .activation .lookup button, .firstProject > button { width: 100%; }
 }
 .select { max-width: min(100%, 28rem); }
 .workspace .header > *, .workspace .lookup > * { max-width: 100%; min-width: 0; }

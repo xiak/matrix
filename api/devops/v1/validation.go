@@ -18,6 +18,7 @@ import (
 var (
 	idPattern                = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	namePattern              = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	projectNamePattern       = regexp.MustCompile(`^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} ._-]{0,61}[\p{L}\p{M}\p{N}])?$`)
 	digestPattern            = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	fieldPattern             = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.\[\]-]{0,127}$`)
 	hostPattern              = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
@@ -66,6 +67,13 @@ func ValidateResourceScope(value ResourceScope) error {
 }
 
 func ValidateResourceMetadata(value ResourceMetadata) error {
+	if !namePattern.MatchString(value.Name) {
+		return errors.Join(validateResourceIdentity(value), errors.New("metadata.name must be a DNS label"))
+	}
+	return validateResourceIdentity(value)
+}
+
+func validateResourceIdentity(value ResourceMetadata) error {
 	var problems []error
 	problems = append(problems,
 		ValidateID("metadata.id", string(value.ID)),
@@ -73,9 +81,6 @@ func ValidateResourceMetadata(value ResourceMetadata) error {
 		validateContractTime("metadata.createdAt", value.CreatedAt),
 		validateContractTime("metadata.updatedAt", value.UpdatedAt),
 	)
-	if !namePattern.MatchString(value.Name) {
-		problems = append(problems, errors.New("metadata.name must be a DNS label"))
-	}
 	if value.ResourceVersion == 0 || value.ResourceVersion > MaximumContractInteger {
 		problems = append(problems, errors.New("metadata.resourceVersion is invalid"))
 	}
@@ -90,17 +95,19 @@ func ValidateDevOpsProject(value DevOpsProject) error {
 	if value.APIVersion != APIVersion || value.Kind != "DevOpsProject" {
 		problems = append(problems, errors.New("DevOps project type metadata is invalid"))
 	}
-	problems = append(problems, ValidateResourceMetadata(value.Metadata))
+	problems = append(problems, validateResourceIdentity(value.Metadata), validateProjectName(value.Metadata.Name))
 	return errors.Join(problems...)
 }
 
 func ValidateCreateDevOpsProjectRequest(value CreateDevOpsProjectRequest) error {
-	var problems []error
-	problems = append(problems, ValidateID("id", string(value.ID)))
-	if !namePattern.MatchString(value.Name) {
-		problems = append(problems, errors.New("name must be a DNS label"))
+	return errors.Join(ValidateID("id", string(value.ID)), validateProjectName(value.Name))
+}
+
+func validateProjectName(name string) error {
+	if !projectNamePattern.MatchString(name) {
+		return errors.New("invalid project display name")
 	}
-	return errors.Join(problems...)
+	return nil
 }
 
 func ValidateSourceConnectionSpec(value SourceConnectionSpec) error {

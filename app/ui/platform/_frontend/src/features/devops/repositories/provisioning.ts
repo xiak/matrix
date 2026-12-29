@@ -16,6 +16,8 @@ export type Slot = {
   };
 };
 export type ResourceChoice = { id: string; name: string; projectId?: string };
+export const projectNamePattern = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} ._-]{0,61}[\p{L}\p{M}\p{N}])?$/u;
+type ProjectRecord = { apiVersion: string; kind: string; metadata: Resource["metadata"] & { name: string } };
 export type WorkReview = { title?: string; version: number; digest: string; expiresAt: string };
 export type WorkChange = {
   pipelineId: string; changeNumber: number; runId: string; checkState: "FAILED" | "SUCCEEDED"; updatedAt: string;
@@ -93,6 +95,13 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
   const api = routes.devops;
   const headers = { Authorization: "Bearer " + credential };
   const read = <T,>(route: string) => requestJSON<T>(api + route, { headers, signal });
+  function verifyProject(record: ProjectRecord, project: string): ResourceChoice {
+    const metadata = record?.metadata;
+    if (record?.apiVersion !== "devops.matrix.xiak.com/v1" || record.kind !== "DevOpsProject" ||
+        metadata?.scope?.tenantId !== tenant || metadata.id !== project || !valid(metadata.resourceVersion) ||
+        typeof metadata.name !== "string" || !projectNamePattern.test(metadata.name)) conflict();
+    return { id: project, name: metadata.name };
+  }
   const post = <T,>(route: string, body?: unknown, version?: number) =>
     requestJSON<T>(api + route, { method: "POST", signal, headers: { ...headers,
       "Idempotency-Key": requestToken("console-"),
@@ -155,18 +164,17 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
     // Exact read grants do not imply permission to list or create projects.
     async projectById(project: string): Promise<ResourceChoice> {
       if (!tenant || !credential || !id(project)) conflict();
-      const { status, body } = await requestJSONResponse<{
-        apiVersion: string; kind: string; metadata: Resource["metadata"] & { name: string };
-      }>(api + "projects/" + project, { method: "GET", headers, signal });
-      const metadata = body?.metadata;
-      if (status !== 200 || body?.apiVersion !== "devops.matrix.xiak.com/v1" || body.kind !== "DevOpsProject" ||
-          metadata?.scope?.tenantId !== tenant || metadata.id !== project || !valid(metadata.resourceVersion) ||
-          typeof metadata.name !== "string" || !new RegExp("^" + namePattern + "$").test(metadata.name)) conflict();
-      return { id: project, name: metadata.name };
+      const { status, body } = await requestJSONResponse<ProjectRecord>(api + "projects/" + project, { method: "GET", headers, signal });
+      if (status !== 200) conflict();
+      return verifyProject(body, project);
     },
-    async openProject(project: string) {
-      if (!tenant || !new RegExp("^" + namePattern + "$").test(project)) conflict();
-      await ensure("projects", project, {});
+    async createProject(project: string, name: string, key: string) {
+      if (!tenant || !credential || !id(project) || !projectNamePattern.test(name)) conflict();
+      const { status, body } = await requestJSONResponse<ProjectRecord>(api + "projects", {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ id: project, name })
+      });
+      if (status !== 201 || verifyProject(body, project).name !== name) conflict();
     },
     async pool(source: string) {
       if (!tenant || !id(source)) conflict();
