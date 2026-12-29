@@ -36,6 +36,7 @@ type CompetingChanges struct {
 }
 
 type ReleaseIntegration struct {
+	Joint      *JointCheck          `json:"joint,omitempty"`
 	Scope      devops.ResourceScope `json:"scope"`
 	Project    devops.ResourceID    `json:"projectId"`
 	Release    string               `json:"release"`

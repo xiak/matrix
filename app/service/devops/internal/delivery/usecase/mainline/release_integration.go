@@ -47,6 +47,20 @@ func integrationSet(ctx context.Context, tx Transaction, tenant devops.TenantID,
 }
 
 func (l Ledger) ReleaseIntegration(ctx context.Context, project devops.ResourceID, release string, a port.Authorization, authorize ProjectAuthorization) (domain.ReleaseIntegration, error) {
+	return l.assessRelease(ctx, project, release, a, authorize, nil, "")
+}
+
+func (l Ledger) StartJointCheck(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ProjectAuthorization, c domain.JointCommand, key string) (domain.ReleaseIntegration, error) {
+	if key == "" || !c.Valid() {
+		return domain.ReleaseIntegration{}, domain.ErrInvalidRequirement
+	}
+	if l.SalesClosed || a.Subject.Kind != devops.SubjectUser || devops.ValidateSubjectRef(a.Subject) != nil {
+		return domain.ReleaseIntegration{}, domain.ErrPublicationDenied
+	}
+	return l.assessRelease(ctx, project, c.Release, a, authorize, &c, domain.ContentDigest([]byte(key)))
+}
+
+func (l Ledger) assessRelease(ctx context.Context, project devops.ResourceID, release string, a port.Authorization, authorize ProjectAuthorization, c *domain.JointCommand, key string) (domain.ReleaseIntegration, error) {
 	var none domain.ReleaseIntegration
 	if !domain.ValidRequirementRelease(release) {
 		return none, domain.ErrInvalidRequirement
@@ -67,34 +81,53 @@ func (l Ledger) ReleaseIntegration(ctx context.Context, project devops.ResourceI
 		return none, err
 	}
 	var ids integrationDecisions
-	if err := ids.check(a, access, project, authorize, set.Inputs, nil); err != nil {
+	if err := ids.check(a, access, project, authorize, set.Inputs, nil, c != nil); err != nil {
 		return none, err
 	}
 	items, _ := l.observeIntegration(ctx, set.Inputs, true)
 	if ctx.Err() != nil {
 		return none, ctx.Err()
 	}
-	if len(set.Inputs) > 0 {
-		if err := ids.check(a, access, project, authorize, set.Inputs, nil); err != nil {
-			return none, err
+	if len(set.Inputs) == 0 {
+		if c != nil {
+			return none, ErrStale
 		}
-		err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
-			current, e := integrationSet(ctx, tx, a.TenantID, project, release)
-			if e != nil {
-				return e
-			}
-			if current.Policy != set.Policy || !slices.Equal(current.Inputs, set.Inputs) || !slices.Equal(current.Decisions, set.Decisions) ||
-				!slices.EqualFunc(current.Members, set.Members, func(x, y domain.Requirement) bool {
-					return x.RequirementSummary == y.RequirementSummary && x.Owner == y.Owner && slices.Equal(x.Changes, y.Changes)
-				}) {
-				return ErrStale
-			}
-			at = now
-			return nil
-		})
-		if err != nil {
-			return none, err
-		}
+		return set.Assess(items, at)
 	}
-	return set.Assess(items, at)
+	var report domain.ReleaseIntegration
+	if err := ids.check(a, access, project, authorize, set.Inputs, nil, c != nil); err != nil {
+		return none, err
+	}
+	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
+		current, e := integrationSet(ctx, tx, a.TenantID, project, release)
+		if e != nil {
+			return e
+		}
+		if current.Policy != set.Policy || !slices.Equal(current.Inputs, set.Inputs) || !slices.Equal(current.Decisions, set.Decisions) ||
+			!slices.EqualFunc(current.Members, set.Members, func(x, y domain.Requirement) bool {
+				return x.RequirementSummary == y.RequirementSummary && x.Owner == y.Owner && slices.Equal(x.Changes, y.Changes)
+			}) {
+			return ErrStale
+		}
+		report, e = current.Assess(items, now)
+		if e != nil {
+			return e
+		}
+		var plan *domain.JointPlan
+		if c != nil {
+			q, err := report.PlanJoint(*c)
+			if err != nil {
+				return err
+			}
+			plan = &q
+		}
+		if report.Status == "READY" && len(report.Items) >= 2 {
+			report.Joint, e = tx.JointCheck(ctx, report, plan, key, ids)
+		}
+		return e
+	})
+	if err != nil {
+		return none, err
+	}
+	return report, nil
 }

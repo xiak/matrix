@@ -2145,6 +2145,130 @@ func (s *releaseEvidence) IntegrationMembers(_ context.Context, release string, 
 	return []domain.Requirement{s.member}, []domain.IntegrationDecision{{}}, nil
 }
 
+type jointEvidence struct {
+	*releaseEvidence
+	inputs   []domain.IntegrationInput
+	approval domain.IntegrationDecision
+	recorded domain.JointPlan
+	ids      []string
+	key      string
+}
+
+func (s *jointEvidence) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(s, time.Now())
+}
+func (s *jointEvidence) IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error) {
+	return s.inputs, nil
+}
+func (s *jointEvidence) IntegrationMembers(context.Context, string, int) ([]domain.Requirement, []domain.IntegrationDecision, error) {
+	return []domain.Requirement{s.member}, []domain.IntegrationDecision{s.approval}, nil
+}
+func (s *jointEvidence) JointCheck(_ context.Context, _ domain.ReleaseIntegration, plan *domain.JointPlan, key string, ids []string) (*domain.JointCheck, error) {
+	if plan == nil {
+		return nil, nil
+	}
+	s.recorded, s.ids, s.key = *plan, ids, key
+	return &domain.JointCheck{Digest: plan.Digest, Host: plan.Sources[0].Run, Attempt: plan.Attempt, Status: "QUEUED", RequestedAt: time.Now().UTC()}, nil
+}
+
+func TestIntegrationJointRequiresEachReplayAndRechecksAfterReadingSources(t *testing.T) {
+	scope := devopsv1.ResourceScope{TenantID: "tenant-authorized"}
+	member := domain.Requirement{Scope: scope, Project: "shop", Owner: "author", RequirementSummary: domain.RequirementSummary{ID: "checkout", Title: "cart", Version: 2, Release: "spring", State: "REVIEWED"}}
+	live := domain.MergeObservation{Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), State: "OPEN", Mergeable: new(true), ReviewsSatisfied: true}
+	store := &jointEvidence{releaseEvidence: &releaseEvidence{integrationEvidence: &integrationEvidence{probe: func() (domain.MergeObservation, error) { return live, nil }}, member: member}}
+	for i, id := range []devopsv1.ResourceID{"freight", "checkout"} {
+		digest := domain.ContentDigest([]byte(id))
+		link := domain.RequirementChange{Run: devopsv1.ResourceID("pipeline-run-" + digest[7:55]), Pipeline: id, InputDigest: digest}
+		store.member.Changes = append(store.member.Changes, link)
+		store.inputs = append(store.inputs, domain.IntegrationInput{Change: link, Binding: id, SourceOrigin: "provider", Ready: true, Current: true, Head: live.Head, Base: live.Base, Check: devopsv1.PipelineRunSucceeded,
+			Probe: domain.MergeProbe{Scope: scope, Number: uint64(i + 1), Binding: devopsv1.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: id, TrustedDefaultBranch: "main"}},
+			Trial: devopsv1.MergeTrial{Status: "PREPARED", MergeBase: strings.Repeat("c", 40), ArchiveDigest: digest}})
+	}
+	viewer := &permissionViewer{}
+	ledger := &mainline.Ledger{Store: store, IntegrationReader: store}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := domain.JointCommand{Release: "spring", Digest: domain.ContentDigest(nil), Host: store.inputs[1].Change.Run, Expected: new(uint64)}
+	call := func(body any, key string, status int) domain.ReleaseIntegration {
+		t.Helper()
+		verb, path := "GET", "/v1/projects/shop/release-integration"
+		var raw []byte
+		if body != nil {
+			verb = "POST"
+			raw, _ = json.Marshal(body)
+		} else {
+			path += "?release=spring"
+		}
+		r := httptest.NewRequest(verb, path, strings.NewReader(string(raw)))
+		if key != "" {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		r.Header.Set("Authorization", "Bearer console")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var got domain.ReleaseIntegration
+		if w.Code != status || status == 200 && json.Unmarshal(w.Body.Bytes(), &got) != nil || status != 200 && strings.Contains(w.Body.String(), "checkout") {
+			t.Fatalf("expected %d got %d %s", status, w.Code, w.Body)
+		}
+		return got
+	}
+	call(cmd, "", 400)
+	call(map[string]any{"digest": cmd.Digest, "hostRunId": cmd.Host, "release": "spring", "expectedAttempt": 0, "sources": []string{"x"}}, "try", 400)
+	if viewer.calls != 0 {
+		t.Fatal("invalid command reached IAM")
+	}
+	denyAction := iamv1.Action("")
+	replays, failAt := 0, 0
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "joint-" + strconv.Itoa(viewer.calls)
+		if q.Action == denyAction {
+			return port.ErrActionDenied
+		}
+		if q.Action == iamv1.ActionDevOpsRunReplay && q.Resource.ID == string(store.inputs[0].Change.Run) {
+			replays++
+			if replays == failAt {
+				return port.ErrActionDenied
+			}
+		}
+		return nil
+	}
+	view := call(nil, "", 200)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	store.approval = domain.IntegrationDecision{Scope: scope, Project: "shop", ID: member.ID, RequirementVersion: member.Version, Release: "spring", Definition: 1,
+		Entry: 1, Version: 2, Action: "APPROVE", Requester: "author", Actor: "reviewer", Reason: "checked", SubmittedAt: at, RecordedAt: at, ExpiresAt: at.Add(24 * time.Hour), Basis: view.Members[0].Basis}
+	denyAction = iamv1.ActionDevOpsIntegrationTest
+	view = call(nil, "", 200)
+	if view.Status != "READY" || view.Joint != nil {
+		t.Fatal("unexpected initial status", view.Status)
+	}
+	cmd.Digest = view.Digest
+	call(cmd, "denied", 403)
+	denyAction = ""
+	for _, n := range []int{1, 2} {
+		replays, failAt = 0, n
+		call(cmd, "revoked", 403)
+	}
+	ledger.SalesClosed = true
+	call(cmd, "closed", 403)
+	ledger.SalesClosed = false
+	stale := cmd
+	stale.Digest = domain.ContentDigest(nil)
+	call(stale, "stale", 409)
+	if store.key != "" {
+		t.Fatal("invalid request reached joint execution")
+	}
+	queued := call(cmd, "start", 200)
+	if queued.Joint == nil || queued.Joint.Status != "QUEUED" || queued.Digest != cmd.Digest || len(store.ids) != 24 || store.key != domain.ContentDigest([]byte("start")) ||
+		len(store.recorded.Sources) != 2 || store.recorded.Sources[0].Run != cmd.Host || store.recorded.Sources[1].Run != store.inputs[0].Change.Run {
+		t.Fatal("incomplete authority or selection")
+	}
+}
+
 func TestIntegrationReleaseRechecksAllReadersAndExactMembership(t *testing.T) {
 	viewer := &permissionViewer{}
 	scope := devopsv1.ResourceScope{TenantID: "tenant-authorized"}

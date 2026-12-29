@@ -64,6 +64,15 @@ func (r *ControlPlaneRepository) PendingVerifications(ctx context.Context, proof
               AND v.state='VERIFYING' AND v.cancellation_requested_at IS NULL AND NOT a.paused
               AND NOT EXISTS (SELECT FROM delivery.executor_assignments x
                 WHERE x.tenant_id=a.tenant_id AND x.pipeline_id=a.pipeline_id AND x.revision_digest=a.revision_digest AND x.version>a.version)
+            UNION ALL
+            SELECT 1 FROM delivery.joint_checks j JOIN delivery.executor_capacity c
+              ON c.tenant_id=j.tenant_id AND c.connection_id=j.route->>'connection' AND c.principal=j.route->'owner'
+            WHERE j.tenant_id=$1 AND c.connection_id=$2 AND c.principal=$3 AND c.public_key=$4
+              AND j.route->>'pool'=$5 AND (j.route->>'version')::bigint=$6 AND j.route->>'nodes'=$7
+              AND c.heartbeat_decision=$8 AND c.heartbeat_version=$6 AND c.heartbeat_binding=$9
+              AND c.seen_at=$10 AND NOT c.heartbeat_blocked
+              AND c.mr_claim_binding->>'status'='ACTIVE' AND c.mr_receipt_binding->>'status'='ACTIVE'
+              AND j.completed_at IS NULL AND j.deadline_at>statement_timestamp()
             LIMIT $11
         ) demand`, p.Tenant, p.Connection, p.Owner, p.Signer, p.Pool, policy.Version, policy.Nodes, proof.Decision.ID, proof.Claim.Binding, proof.Report.ObservedAt, policy.Parallelism).Scan(&pending)
 	})

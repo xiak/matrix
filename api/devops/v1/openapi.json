@@ -2895,6 +2895,101 @@
         ],
         "type": "object"
       },
+      "JointCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "archiveDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "attempt": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "hostRunId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "receiptDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "requestedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "PASSED",
+              "FAILED",
+              "UNAVAILABLE",
+              "UNSUPPORTED"
+            ],
+            "type": "string"
+          },
+          "test": {
+            "enum": [
+              "PASSED",
+              "FAILED"
+            ],
+            "type": "string"
+          },
+          "vet": {
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "NOT_RUN"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt",
+          "digest",
+          "hostRunId",
+          "requestedAt",
+          "status"
+        ],
+        "type": "object"
+      },
+      "JointCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedAttempt": {
+            "description": "Zero for a new manifest. For a retry supply the last terminal attempt.",
+            "maximum": 9007199254740990,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hostRunId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "expectedAttempt",
+          "hostRunId",
+          "release"
+        ],
+        "type": "object"
+      },
       "MainlineCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -6209,6 +6304,9 @@
             "maxItems": 8,
             "minItems": 0,
             "type": "array"
+          },
+          "joint": {
+            "$ref": "#/components/schemas/JointCheck"
           },
           "members": {
             "items": {
@@ -13649,6 +13747,78 @@
           }
         },
         "summary": "Check the current requirements, distinct trial inputs and competing targets for one release"
+      },
+      "post": {
+        "operationId": "startJointCheck",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JointCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseIntegration"
+                }
+              }
+            },
+            "description": "Latest status of the requested check. Only PASSED means the host tests and vet passed. No repository or release mutation."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Test one host against every other trial module of the same ready release in its dedicated pool"
       }
     },
     "/v1/projects/{projectId}/release-permissions": {

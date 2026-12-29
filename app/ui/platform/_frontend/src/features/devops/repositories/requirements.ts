@@ -43,10 +43,15 @@ export type IntegrationReview = ProjectScope & {
 type ReleaseMember = Pick<RequirementSummary, "id" | "title" | "version" | "state"> & {
   runIds: string[]; admission?: Admission["status"]; basisDigest?: string; decisionVersion?: number;
 };
+type JointCheck = {
+  hostRunId: string; digest: string; attempt: number; requestedAt: string; completedAt?: string;
+  status: "QUEUED" | "RUNNING" | "UNAVAILABLE" | "UNSUPPORTED" | "PASSED" | "FAILED";
+  archiveDigest?: string; receiptDigest?: string; test?: "PASSED" | "FAILED"; vet?: "PASSED" | "FAILED" | "NOT_RUN";
+};
 export type ReleaseIntegration = ProjectScope & {
   release: string; observedAt: string; policy: Pick<PlanPolicy, "version" | "digest" | "limits">;
   status: "LIMIT" | "EMPTY" | "READY" | "BLOCKED" | "PARTIAL" | "MERGED"; digest?: string;
-  members: ReleaseMember[]; items: IntegrationItem[]; conflicts: { firstRunId: string; secondRunId: string }[];
+  joint?: JointCheck; members: ReleaseMember[]; items: IntegrationItem[]; conflicts: { firstRunId: string; secondRunId: string }[];
 };
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
@@ -203,7 +208,7 @@ function checkRelease(report: ReleaseIntegration) {
       !Array.isArray(members) || members.length > policy.limits.maxRequirements ||
       !Array.isArray(items) || items.length > 8 || !Array.isArray(conflicts) || conflicts.length > 28) reject();
   if (status === "LIMIT" || status === "EMPTY") {
-    if (members.length || items.length || conflicts.length || report.digest !== undefined) reject();
+    if (members.length || items.length || conflicts.length || report.digest !== undefined || report.joint !== undefined) reject();
     return;
   }
   if (!members.length || !report.digest || !digest(report.digest)) reject();
@@ -242,6 +247,36 @@ function checkRelease(report: ReleaseIntegration) {
   const expected = merged ? (merged === items.length && members.every(m => m.runIds.length) ? "MERGED" : "PARTIAL") :
     ready ? "READY" : "BLOCKED";
   if (status !== expected) reject();
+  if (report.joint !== undefined) checkJoint(report);
+}
+
+function hostAvailable({ items, status }: ReleaseIntegration) {
+  return status === "READY" && items.length >= 2 &&
+    new Set(items.map(r => r.repositoryBindingId)).size === items.length &&
+    new Set(items.map(r => r.pipelineId)).size === items.length;
+}
+
+export function canTestRelease(report: ReleaseIntegration) {
+  return hostAvailable(report) && report.joint?.status !== "QUEUED" && report.joint?.status !== "RUNNING";
+}
+
+function checkJoint(report: ReleaseIntegration) {
+  const j = report.joint;
+  if (!j || !hostAvailable(report) || j.digest !== report.digest || !positive(j.attempt) ||
+      !report.items.some(r => r.runId === j.hostRunId) || !isUTCInstant(j.requestedAt) ||
+      instant(j.requestedAt) > instant(report.observedAt) ||
+      (j.archiveDigest !== undefined && !digest(j.archiveDigest))) reject();
+  const live = j.status === "QUEUED" || j.status === "RUNNING";
+  if (live ? j.completedAt !== undefined :
+      !j.completedAt || !isUTCInstant(j.completedAt) || instant(j.completedAt) < instant(j.requestedAt) ||
+        instant(j.completedAt) > instant(report.observedAt)) reject();
+  if (j.status === "PASSED" || j.status === "FAILED") {
+    const passed = j.test === "PASSED" && j.vet === "PASSED";
+    const failed = (j.test === "FAILED" && j.vet === "NOT_RUN") || (j.test === "PASSED" && j.vet === "FAILED");
+    if (!j.archiveDigest || !j.receiptDigest || !digest(j.receiptDigest) || !(j.status === "PASSED" ? passed : failed)) reject();
+  } else if ((!live && j.status !== "UNSUPPORTED" && j.status !== "UNAVAILABLE") ||
+      j.test !== undefined || j.vet !== undefined || j.receiptDigest !== undefined ||
+      (j.status !== "RUNNING" && j.status !== "UNAVAILABLE" && j.archiveDigest !== undefined)) reject();
 }
 
 export type DutyChannel = "NORMAL" | "HOTFIX";
@@ -444,6 +479,28 @@ export function requirementsClient(tenant: string, project: string, credential: 
       } else if (!prior || (action === "ASSIGN" && !sameTerm(body.pending, { ...prior, assignedBy: actor })) ||
           (action === "ACCEPT" && !sameTerm(body.active, prior))) reject();
       if (action !== "ACCEPT" && action !== "END" && !sameTerm(body.active, live(view.decision?.active))) reject();
+      return body;
+    },
+    async startJoint(report: ReleaseIntegration, hostRunId: string, key: string, signal: AbortSignal) {
+      checkProject();
+      checkRelease(report);
+      const expectedAttempt = report.joint?.attempt ?? 0;
+      if (!scoped(report) || !validText("release", report.release) || !key || !canTestRelease(report) ||
+          !report.items.some(r => r.runId === hostRunId)) reject();
+      const { body, status } = await requestJSONResponse<ReleaseIntegration>(projectRoot + "/release-integration", {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ release: report.release, digest: report.digest, hostRunId, expectedAttempt })
+      });
+      if (status !== 200 || !scoped(body) || body.release !== report.release || body.digest !== report.digest ||
+          body.joint?.attempt !== expectedAttempt + 1 || body.joint.hostRunId !== hostRunId) reject();
+      checkRelease(body);
+      if (body.items.length !== report.items.length || body.items.some((entry, i) => {
+        const original = report.items[i]!;
+        return entry.runId !== original.runId || entry.pipelineId !== original.pipelineId ||
+          entry.repositoryBindingId !== original.repositoryBindingId || entry.inputDigest !== original.inputDigest ||
+          entry.mergeTrial?.status !== "PREPARED" || original.mergeTrial?.status !== "PREPARED" ||
+          entry.mergeTrial.archiveDigest !== original.mergeTrial.archiveDigest;
+      })) reject();
       return body;
     },
     async releaseIntegration(release: string, signal: AbortSignal) {

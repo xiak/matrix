@@ -1904,6 +1904,49 @@ REVOKE ALL ON FUNCTION delivery.check_requirement_revision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER requirement_revision BEFORE INSERT ON delivery.requirement_revisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_requirement_revision();
 
+-- An attempted composition is neither a new source event nor a new MR
+-- status. Its input and decision references never change after admission.
+CREATE TABLE IF NOT EXISTS delivery.joint_checks (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    release_name text COLLATE "C" NOT NULL CHECK (char_length(release_name) BETWEEN 1 AND 64),
+    digest text COLLATE "C" NOT NULL CHECK (digest ~ '^sha256:[0-9a-f]{64}$'),
+    attempt bigint NOT NULL CHECK (attempt BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id<>''),
+    request_id text NOT NULL CHECK (request_id<>''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) BETWEEN 24 AND 86
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[0-9a-f]{64}$'),
+    input_digest text COLLATE "C" NOT NULL CHECK (input_digest ~ '^sha256:[0-9a-f]{64}$'),
+    execution_id text COLLATE "C" NOT NULL CHECK (execution_id='pipeline-run-'||substr(input_digest,8,48)),
+    plan jsonb NOT NULL,
+    route jsonb NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    available_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    deadline_at timestamptz NOT NULL DEFAULT transaction_timestamp()+interval '20 minutes',
+    started_at timestamptz,
+    worker_id text COLLATE "C",
+    fence bigint NOT NULL DEFAULT 0,
+    submission jsonb,
+    approval jsonb,
+    request_digest text COLLATE "C",
+    status text NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','RUNNING','PASSED','FAILED','UNAVAILABLE','UNSUPPORTED')),
+    completed_at timestamptz,
+    receipt jsonb,
+    PRIMARY KEY (tenant_id,project_id,release_name,digest,attempt),
+    UNIQUE (tenant_id,project_id,release_name,actor_id,key_digest),
+    UNIQUE (tenant_id,execution_id),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((plan#>>'{scope,tenantId}'=tenant_id AND plan->>'projectId'=project_id
+        AND plan->>'release'=release_name AND plan->>'digest'=digest AND (plan->>'attempt')::bigint=attempt
+        AND jsonb_array_length(plan->'sources') BETWEEN 2 AND 8) IS TRUE),
+    CHECK ((status IN ('PASSED','FAILED'))=(receipt IS NOT NULL)),
+    CHECK ((status IN ('QUEUED','RUNNING'))=(completed_at IS NULL))
+);
+ALTER TABLE delivery.joint_checks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.joint_checks FORCE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS joint_checks_waiting ON delivery.joint_checks (available_at,tenant_id,execution_id) WHERE completed_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS delivery.release_duty_decisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -2467,7 +2510,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -2582,7 +2625,7 @@ BEGIN
         'pipeline_revisions', 'pipeline_runs', 'pipeline_run_tasks',
         'source_archives', 'build_receipts', 'pipeline_run_logs',
         'build_worker_heartbeat',
-        'audit_operations', 'audit_outbox'
+        'audit_operations', 'audit_outbox', 'joint_checks'
     ]
     LOOP
         IF NOT EXISTS (
@@ -4573,6 +4616,65 @@ ALTER TABLE delivery.pipeline_run_tasks
     ADD COLUMN IF NOT EXISTS verification_verdict text,
     ADD COLUMN IF NOT EXISTS verification_joined_at timestamptz(6);
 
+-- Every selected source must still belong to its original pipeline and
+-- share the same signed pool. Never return the archive inventory to the API.
+CREATE OR REPLACE FUNCTION delivery.joint_inputs(j delivery.joint_checks)
+RETURNS TABLE(route jsonb,archives jsonb)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $inputs$
+    SELECT jsonb_build_object(
+        'connection',p.connection_id,'owner',p.principal,'pool',p.pool_id,'version',p.version,'nodes',p.runner_set,
+        'claim',c.mr_claim_binding->>'id','receipt',c.mr_receipt_binding->>'id',
+        'revision', (array_agg(v.pipeline_revision_digest ORDER BY x.ord))[1],
+        'assignments',jsonb_agg(jsonb_build_array(a.executor_id,a.version) ORDER BY x.ord)),
+        jsonb_agg(jsonb_build_object('tenantId',s.tenant_id,'runId',s.run_id,'commandId',s.command_id,
+            'inputDigest',s.input_digest,'archiveDigest',s.archive_digest,'archiveBytes',s.archive_bytes,
+            'expandedBytes',s.expanded_bytes,'pathCount',s.path_count,'headCommit',s.head_commit,
+            'trustedBaseCommit',s.trusted_base_commit,'mediaType',s.media_type,'mergeBase',v.document#>>'{mergeTrial,mergeBase}') ORDER BY x.ord)
+    FROM jsonb_array_elements(j.plan->'sources') WITH ORDINALITY x(item,ord)
+    JOIN delivery.pipeline_runs v ON v.tenant_id=j.tenant_id AND v.project_id=j.project_id
+        AND v.id=x.item->>'runId' AND v.input_digest=x.item->>'inputDigest' AND v.pipeline_id=x.item->>'pipelineId'
+        AND v.repository_binding_id=x.item->>'repositoryBindingId'
+    JOIN delivery.pipelines l ON l.tenant_id=v.tenant_id AND l.id=v.pipeline_id AND l.active_revision_id=v.pipeline_revision_id
+        AND l.active_revision_digest=v.pipeline_revision_digest AND l.repository_binding_id=v.repository_binding_id
+    JOIN delivery.repository_bindings b ON b.tenant_id=v.tenant_id AND b.id=v.repository_binding_id
+        AND b.content_digest=v.repository_binding_digest AND b.document#>>'{status,health}'='READY'
+    JOIN delivery.source_archives s ON s.tenant_id=v.tenant_id AND s.run_id=v.id AND s.input_digest=v.input_digest
+        AND s.archive_digest=x.item->>'archiveDigest' AND s.archive_digest=v.document#>>'{mergeTrial,archiveDigest}'
+    JOIN LATERAL (SELECT * FROM delivery.executor_assignments aa WHERE aa.tenant_id=v.tenant_id
+        AND aa.pipeline_id=v.pipeline_id AND aa.revision_digest=v.pipeline_revision_digest ORDER BY aa.version DESC LIMIT 1) a ON NOT a.paused
+    JOIN delivery.executor_registrations r ON r.tenant_id=a.tenant_id AND r.executor_id=a.executor_id
+    JOIN delivery.executor_pools p ON p.tenant_id=r.tenant_id AND p.connection_id=r.connection_id AND p.principal=r.principal
+    JOIN delivery.executor_capacity c ON c.tenant_id=p.tenant_id AND c.connection_id=p.connection_id AND c.principal=p.principal
+    WHERE j.tenant_id=delivery.current_tenant_id() AND v.state='SUCCEEDED' AND v.replay_of_run_id IS NULL
+        AND v.document#>>'{mergeTrial,status}'='PREPARED' AND NOT p.paused AND p.runner_set<>''
+        AND c.mr_claim_binding->>'status'='ACTIVE' AND c.mr_receipt_binding->>'status'='ACTIVE'
+    GROUP BY p.connection_id,p.principal,p.pool_id,p.version,p.runner_set,c.mr_claim_binding,c.mr_receipt_binding
+    HAVING count(*)=jsonb_array_length(j.plan->'sources') AND count(DISTINCT v.repository_binding_id)=count(*)
+$inputs$;
+REVOKE ALL ON FUNCTION delivery.joint_inputs(delivery.joint_checks) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION delivery.check_joint_admission()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $admit$
+DECLARE
+    prior delivery.joint_checks%ROWTYPE;
+BEGIN
+    IF NEW.tenant_id IS DISTINCT FROM delivery.current_tenant_id() THEN
+        RAISE EXCEPTION 'invalid joint project' USING ERRCODE='42501';
+    END IF;
+    SELECT * INTO prior FROM delivery.joint_checks WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id
+      AND release_name=NEW.release_name AND digest=NEW.digest ORDER BY attempt DESC LIMIT 1;
+    SELECT i.route INTO NEW.route FROM delivery.joint_inputs(NEW) i;
+    IF NEW.route IS NULL OR NEW.attempt<>coalesce(prior.attempt,0)+1
+       OR (prior.completed_at IS NULL AND prior.deadline_at>transaction_timestamp()) THEN
+        RAISE EXCEPTION 'joint selection unavailable' USING ERRCODE='40001';
+    END IF;
+    RETURN NEW;
+END
+$admit$;
+REVOKE ALL ON FUNCTION delivery.check_joint_admission() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER joint_admission BEFORE INSERT ON delivery.joint_checks
+ FOR EACH ROW EXECUTE FUNCTION delivery.check_joint_admission();
+
 CREATE OR REPLACE FUNCTION delivery.executor_room(t text,p text,rev text,reserve boolean)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp AS $room$
@@ -4608,12 +4710,114 @@ BEGIN
               JOIN delivery.pipeline_runs v ON v.tenant_id=t AND v.pipeline_id=r.pipeline_id AND v.pipeline_revision_digest=r.revision_digest
               JOIN delivery.pipeline_run_tasks k ON k.tenant_id=t AND k.run_id=v.id
              WHERE k.stage='VERIFY' AND k.status='INTENT' AND k.fencing_token>0)
+          +(SELECT count(*) FROM delivery.joint_checks j WHERE j.tenant_id=t AND j.status='RUNNING'
+              AND j.route->>'connection'=s.connection_id AND j.route->'owner'=s.principal AND j.deadline_at>transaction_timestamp())
           +(SELECT count(*) FROM last_transition WHERE phase IN ('BUILDING','PUBLISHING')
              AND (document->>'leaseUntil')::timestamptz>transaction_timestamp()) INTO used;
     RETURN used < s.parallelism;
 END
 $room$;
 REVOKE ALL ON FUNCTION delivery.executor_room(text,text,text,boolean) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION delivery.claim_joint_check(worker text)
+RETURNS TABLE(plan jsonb,archives jsonb,nodes text,fence bigint,started_at timestamptz,submission jsonb)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $claim$
+DECLARE
+    j delivery.joint_checks%ROWTYPE;
+    frozen jsonb;
+    stamp timestamptz := statement_timestamp();
+BEGIN
+    IF worker IS NULL OR worker !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' THEN RETURN; END IF;
+    SELECT * INTO j FROM delivery.joint_checks q WHERE q.completed_at IS NULL AND q.deadline_at>stamp AND q.available_at<=stamp
+        ORDER BY q.available_at,q.tenant_id,q.execution_id LIMIT 1 FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN RETURN; END IF;
+    PERFORM set_config('matrix.devops_tenant_id',j.tenant_id,true);
+    SELECT i.route,i.archives INTO frozen,archives FROM delivery.joint_inputs(j) i;
+    IF frozen IS DISTINCT FROM j.route THEN
+        UPDATE delivery.joint_checks SET status='UNAVAILABLE',completed_at=stamp
+         WHERE tenant_id=j.tenant_id AND execution_id=j.execution_id;
+        RETURN;
+    END IF;
+    IF j.started_at IS NULL AND NOT delivery.executor_room(j.tenant_id,j.plan#>>'{sources,0,pipelineId}',j.route->>'revision',true) THEN
+        UPDATE delivery.joint_checks SET available_at=stamp+interval '1 second'
+         WHERE tenant_id=j.tenant_id AND execution_id=j.execution_id;
+        RETURN;
+    END IF;
+    UPDATE delivery.joint_checks q
+       SET status='RUNNING',worker_id=worker,fence=q.fence+1,available_at=stamp+interval '30 seconds',
+           started_at=coalesce(q.started_at,stamp),deadline_at=coalesce(q.started_at,stamp)+interval '20 minutes'
+     WHERE tenant_id=j.tenant_id AND execution_id=j.execution_id
+     RETURNING q.plan,q.route->>'nodes',q.fence,q.started_at,q.submission INTO plan,nodes,fence,started_at,submission;
+    RETURN NEXT;
+END
+$claim$;
+REVOKE ALL ON FUNCTION delivery.claim_joint_check(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.claim_joint_check(text) TO matrix_devops_worker;
+
+-- Persist the single dispatch before crossing the gateway. A subsequent
+-- worker can only observe the frozen request and settle its signed result.
+CREATE OR REPLACE FUNCTION delivery.advance_joint_check(t text,run text,worker text,token bigint,action text,body jsonb,digest text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $advance$
+DECLARE
+    j delivery.joint_checks%ROWTYPE;
+    stamp timestamptz := statement_timestamp();
+    unsigned_receipt bytea;
+BEGIN
+    SELECT * INTO j FROM delivery.joint_checks q WHERE q.tenant_id=t AND q.execution_id=run
+        AND q.worker_id=worker AND q.fence=token AND q.available_at>stamp AND q.deadline_at>stamp
+        AND q.status='RUNNING' FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    IF action='RENEW' THEN
+        UPDATE delivery.joint_checks SET available_at=stamp+interval '30 seconds' WHERE tenant_id=t AND execution_id=run;
+        RETURN true;
+    END IF;
+    PERFORM set_config('matrix.devops_tenant_id',t,true);
+    IF action IN ('DISPATCH','PASSED','FAILED') AND NOT EXISTS
+        (SELECT FROM delivery.joint_inputs(j) i WHERE i.route=j.route) THEN RETURN false; END IF;
+    IF action='DISPATCH' AND j.submission IS NULL AND
+        (body->>'tenantId'=t AND body->>'runId'=run AND body->>'commandId'=run||':verify:1'
+          AND body->>'inputDigest'=j.input_digest AND body->>'runnerSet'=j.route->>'nodes'
+          AND (body->>'startedAt')::timestamptz=j.started_at AND (body->>'deadlineAt')::timestamptz=j.deadline_at
+          AND digest ~ '^sha256:[0-9a-f]{64}$') IS TRUE THEN
+        UPDATE delivery.joint_checks SET submission=body,request_digest=advance_joint_check.digest WHERE tenant_id=t AND execution_id=run;
+        RETURN true;
+    END IF;
+    IF action IN ('PASSED','FAILED') THEN
+        unsigned_receipt:=delivery.verification_fields(
+              'matrix-devops-build-receipt-v1',t,run,j.submission->>'commandId',j.input_digest,
+              j.submission->>'sourceArchiveDigest',j.submission->>'pipelineRevisionId',j.submission->>'pipelineRevisionDigest',
+              body->>'executorId',j.submission->>'executorProfile',j.submission->>'toolchainImageDigest',action)
+              || int8send(1::bigint) || delivery.verification_fields('GO_TEST',body#>>'{steps,0,conclusion}')
+              || int8send(2::bigint) || delivery.verification_fields('GO_VET',body#>>'{steps,1,conclusion}');
+        IF (j.submission IS NOT NULL AND j.approval->>'effect'='RECEIPT'
+              AND j.approval->>'runnerId'=body->>'executorId'
+              AND j.approval->>'evidenceDigest'='sha256:'||encode(sha256(unsigned_receipt),'hex')
+              AND j.approval->>'fencingToken'=body#>>'{runnerProof,fencingToken}'
+              AND body->>'contentDigest'='sha256:'||encode(sha256(unsigned_receipt
+                    || delivery.verification_fields(j.request_digest)
+                    || int8send((j.approval->>'fencingToken')::bigint)
+                    || delivery.verification_fields(body#>>'{runnerProof,publicKey}',body#>>'{runnerProof,signature}')),'hex')
+              AND body->>'pipelineRevisionId'=j.submission->>'pipelineRevisionId'
+              AND body->>'executorProfile'=j.submission->>'executorProfile'
+              AND body->>'toolchainImageDigest'=j.submission->>'toolchainImageDigest'
+              AND jsonb_array_length(body->'steps')=2 AND body#>>'{steps,0,kind}'='GO_TEST' AND body#>>'{steps,1,kind}'='GO_VET'
+              AND body#>>'{steps,0,ordinal}'='1' AND body#>>'{steps,1,ordinal}'='2'
+              AND ((body#>>'{steps,0,conclusion}'='PASSED' AND body#>>'{steps,1,conclusion}'=action)
+                OR (action='FAILED' AND body#>>'{steps,0,conclusion}'='FAILED' AND body#>>'{steps,1,conclusion}'='NOT_RUN'))
+              AND body->>'conclusion'=action AND body->>'tenantId'=t AND body->>'runId'=run
+              AND body->>'commandId'=j.submission->>'commandId' AND body->>'inputDigest'=j.input_digest
+              AND body->>'sourceArchiveDigest'=j.submission->>'sourceArchiveDigest'
+              AND body->>'pipelineRevisionDigest'=j.submission->>'pipelineRevisionDigest'
+              AND body#>>'{runnerProof,requestDigest}'=j.request_digest
+              AND body->>'executorId'=ANY(string_to_array(j.route->>'nodes',','))) IS NOT TRUE THEN RETURN false; END IF;
+    ELSIF action IS NULL OR action NOT IN ('UNAVAILABLE','UNSUPPORTED') OR body IS NOT NULL THEN RETURN false;
+    END IF;
+    UPDATE delivery.joint_checks SET status=action,completed_at=stamp,receipt=body WHERE tenant_id=t AND execution_id=run;
+    RETURN true;
+END
+$advance$;
+REVOKE ALL ON FUNCTION delivery.advance_joint_check(text,text,text,bigint,text,jsonb,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery.advance_joint_check(text,text,text,bigint,text,jsonb,text) TO matrix_devops_worker;
 
 CREATE OR REPLACE FUNCTION delivery.check_build_capacity()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
@@ -5101,6 +5305,20 @@ CREATE OR REPLACE FUNCTION delivery.live_verification(
            AND (requested_effect IN ('RENEW','LOG','RECEIPT','CANCELLED') OR
              (requested_effect='CLAIM' AND NOT a.paused AND NOT p.paused
                 AND c.seen_at>statement_timestamp()-interval '45 seconds'))))
+    UNION ALL
+    SELECT p.connection_id,p.principal,p.pool_id,c.public_key,p.version,(j.route#>>'{assignments,0,1}')::bigint,
+           j.fence,false,CASE WHEN requested_effect IN ('RECEIPT','CANCELLED') THEN c.mr_receipt_binding ELSE c.mr_claim_binding END,true
+      FROM delivery.joint_checks j
+      JOIN delivery.executor_pools p ON p.tenant_id=j.tenant_id AND p.connection_id=j.route->>'connection'
+          AND p.principal=j.route->'owner' AND p.runner_set=requested_nodes
+      JOIN delivery.executor_capacity c ON c.tenant_id=p.tenant_id AND c.connection_id=p.connection_id AND c.principal=p.principal
+     WHERE j.tenant_id=delivery.current_tenant_id() AND j.execution_id=requested_run AND j.input_digest=requested_input
+       AND j.status='RUNNING' AND j.available_at>statement_timestamp() AND j.deadline_at>statement_timestamp()
+       AND j.submission->>'commandId'=requested_command AND j.request_digest=requested_digest
+       AND j.submission->>'sourceArchiveDigest'=requested_source AND j.submission->>'pipelineRevisionDigest'=requested_revision
+       AND (requested_effect IN ('RENEW','LOG','RECEIPT','CANCELLED') OR
+            (requested_effect='CLAIM' AND c.seen_at>statement_timestamp()-interval '45 seconds'))
+       AND EXISTS (SELECT FROM delivery.joint_inputs(j) i WHERE i.route=j.route)
 $verify$;
 REVOKE ALL ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION delivery.live_verification(text,text,text,text,text,text,text,text) TO matrix_devops_api;
@@ -5118,11 +5336,25 @@ DECLARE
     k delivery.pipeline_run_tasks%ROWTYPE;
     previous jsonb;
 BEGIN
-    IF t IS NULL OR v->>'tenantId' IS DISTINCT FROM t OR id NOT IN ('GO_TEST','GO_VET')
+    IF t IS NULL OR v->>'tenantId' IS DISTINCT FROM t OR id NOT IN ('GO_TEST','GO_VET','')
        OR (v->>'effect' IN ('RECEIPT','CANCELLED') AND (v->>'evidenceDigest') ~ '^sha256:[0-9a-f]{64}$'
            AND (v->>'runnerKeyDigest') ~ '^sha256:[0-9a-f]{64}$' AND (v->>'fencingToken')::bigint>0
            AND approved_binding->>'status'='ACTIVE' AND octet_length(v::text)<4096) IS NOT TRUE THEN
         RETURN false;
+    END IF;
+    -- A joint check has one two-step command. Pin the same authenticated
+    -- decision and slot evidence as a graph node, without a second MR row.
+    IF id='' THEN
+        SELECT approval INTO previous FROM delivery.joint_checks WHERE tenant_id=t
+          AND execution_id=v->>'runId' AND fence=worker AND status='RUNNING' FOR UPDATE;
+        IF NOT FOUND OR NOT EXISTS (SELECT FROM delivery.live_verification(v->>'runId',v->>'commandId',
+             v->>'inputDigest',v->>'sourceDigest',v->>'revisionDigest',v->>'runnerSet',v->>'effect',v->>'requestDigest') g
+             WHERE g.node AND g.worker_fence=worker AND g.pool_version=pool AND g.assignment_version=assignment
+               AND g.binding=approved_binding) THEN RETURN false; END IF;
+        IF previous IS NOT NULL AND ((previous->>'fencingToken')::bigint > (v->>'fencingToken')::bigint OR
+            (previous->>'fencingToken'=v->>'fencingToken' AND (previous-'nonce')<>(v-'nonce'))) THEN RETURN false; END IF;
+        UPDATE delivery.joint_checks SET approval=v WHERE tenant_id=t AND execution_id=v->>'runId';
+        RETURN true;
     END IF;
     SELECT task.* INTO k FROM delivery.pipeline_runs run
       JOIN delivery.pipeline_run_tasks task ON task.tenant_id=run.tenant_id AND task.run_id=run.id
@@ -9950,6 +10182,8 @@ GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,de
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT (tenant_id,project_id,release_name,digest,attempt,actor_id,request_id,decision_ids,key_digest,input_digest,execution_id,plan)
+    ON delivery.joint_checks TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_duty_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.integration_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;

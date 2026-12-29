@@ -393,6 +393,69 @@ async function selectVersion() {
 const releaseState = (value: string) => waitFor(() =>
   expect(document.querySelector("[data-release-integration]")?.getAttribute("data-release-integration")).toBe(value));
 
+const queued = { attempt: 1, digest: releaseReview.digest, status: "QUEUED", requestedAt: row.updatedAt, hostRunId: second.runId };
+const passed = { ...queued, status: "PASSED", completedAt: row.updatedAt, archiveDigest: trial.archiveDigest,
+  receiptDigest: "sha256:" + "6".repeat(64), test: "PASSED", vet: "PASSED" };
+
+async function openJoint() {
+  await selectVersion();
+  click("release-integration");
+  await releaseState("READY");
+  fill("joint-host", second.runId);
+  click("prepare-joint");
+}
+it("submits only the selected host of this complete release, then reads evidence on demand", async () => {
+  const f = service(list, list, releaseReview, { ...releaseReview, joint: queued }, { ...releaseReview, joint: passed });
+  await openJoint();
+  click("cancel-joint");
+  expect(f).toHaveBeenCalledTimes(3);
+  click("prepare-joint");
+  click("start-joint");
+  await waitFor(() => expect(document.querySelector("[data-joint-check=QUEUED]")).toBeTruthy());
+  expect(btn("prepare-joint")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  const [url, init] = f.mock.calls[3]!;
+  expect(url).toBe(installedRoutes.devops + "projects/sales/release-integration");
+  expect(init.method).toBe("POST");
+  expect(init.headers["Idempotency-Key"]).toBeTruthy();
+  expect(JSON.parse(init.body)).toEqual({ release: row.release, digest: releaseReview.digest, expectedAttempt: 0, hostRunId: second.runId });
+  click("refresh-release-integration");
+  await waitFor(() => expect(document.querySelector("[data-joint-check=PASSED]")?.textContent).toContain(passed.receiptDigest));
+  expect(f).toHaveBeenCalledTimes(5);
+});
+
+it.each([403, 409, 503])("removes joint results after a rejected or uncertain submission (%s)", async status => {
+  const current = { ...releaseReview, joint: passed };
+  const f = service(list, list, current, status, current, { ...releaseReview, joint: { ...queued, attempt: 2 } });
+  await openJoint();
+  click("start-joint");
+  await waitFor(() => expect(document.querySelector("[data-joint-check]")).toBeNull());
+  expect(document.body.textContent).not.toContain(passed.receiptDigest);
+  expect(f).toHaveBeenCalledTimes(4);
+  if (status === 403) return;
+  await releaseState(status === 409 ? "changed" : "unknown");
+  click("refresh-release-integration");
+  await releaseState("READY");
+  click("prepare-joint");
+  click("start-joint");
+  await waitFor(() => expect(document.querySelector("[data-joint-check=QUEUED]")).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[5]?.[1].body).expectedAttempt).toBe(1);
+  expect(f.mock.calls[5]?.[1].headers["Idempotency-Key"]).toBe(f.mock.calls[3]?.[1].headers["Idempotency-Key"]);
+});
+
+it("does not show stale hosts, stages or unsigned results as current joint evidence", async () => {
+  const invalid = [null, { ...queued, test: "PASSED" }, { ...passed, hostRunId: "other" }, { ...passed, digest: trial.archiveDigest },
+    { ...passed, status: "FAILED" }, { ...passed, vet: "NOT_RUN" }, { ...passed, receiptDigest: undefined },
+    { ...passed, archiveDigest: null }, { ...passed, completedAt: undefined }, { ...queued, requestedAt: "2099-04-01T00:00:00Z" }];
+  service(...invalid.map(joint => ({ ...releaseReview, joint })), { ...releaseReview, joint: passed });
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  for (const example of invalid) {
+    await expect(client.releaseIntegration(row.release, new AbortController().signal), JSON.stringify(example)).rejects.toThrow();
+  }
+  await expect(client.startJoint(releaseReview as Parameters<typeof client.startJoint>[0], change.runId, "test",
+    new AbortController().signal)).rejects.toThrow();
+});
+
 it("reads the whole version only on request, shares an MR across members and opens its exact historical revision", async () => {
   const f = service(list, { ...list, nextAfter: row.id + "." + "d".repeat(64) }, releaseReview, reviewed);
   await selectVersion();

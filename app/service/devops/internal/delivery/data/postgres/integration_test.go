@@ -2075,6 +2075,41 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("a second binding cannot turn one repository into a joint execution", func(t *testing.T) {
+		// These real runs are a fan-out of one event. Supply a different,
+		// existing binding for the second run and plausible archive digests.
+		// A well-shaped plan cannot authorize unverified inputs.
+		runs := firstAdmission.Admission.Runs
+		report := domain.ReleaseIntegration{Scope: runs[0].Scope, Project: projectID, Release: "march", Status: "READY", Digest: domain.ContentDigest([]byte("march"))}
+		plan := domain.JointPlan{Scope: report.Scope, Project: projectID, Release: report.Release, Digest: report.Digest, Attempt: 1}
+		for i, id := range []devopsv1.ResourceID{bindingOne.ID, bindingTwo.ID} {
+			run := runs[i]
+			plan.Sources = append(plan.Sources, domain.JointSource{
+				RequirementChange: domain.RequirementChange{Pipeline: run.PipelineID, Run: run.ID, InputDigest: run.InputDigest},
+				Binding:           id, Digest: domain.ContentDigest([]byte(run.ID)),
+			})
+		}
+		if !plan.Valid() {
+			t.Fatal("fixture is not a valid candidate")
+		}
+		ids := make([]string, 24)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("decision-%d", i)
+		}
+		a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+		err := repository.WithinMainline(ctx, a, func(tx mainline.Transaction, _ time.Time) error {
+			_, err := tx.JointCheck(ctx, report, &plan, domain.ContentDigest([]byte("test-march")), ids)
+			return err
+		})
+		if !errors.Is(err, mainline.ErrStale) {
+			t.Fatalf("unverified inputs: %v", err)
+		}
+		if _, ok, err := buildRepository.ClaimJoint(ctx, "verification-worker"); err != nil || ok {
+			t.Fatalf("claimed invalid input: %v, %v", ok, err)
+		}
+		assertDenied(t, func() error { _, err := workerPool.Exec(ctx, `SELECT count(*) FROM delivery.joint_checks`); return err })
+		assertDenied(t, func() error { _, err := pool.Exec(ctx, `DELETE FROM delivery.joint_checks WHERE false`); return err })
+	})
 	assertBuildWorkerAuthorityAndHeartbeat(t, ctx, workerPool, buildRepository)
 	assertDenied(t, func() error { _, err := workerPool.Exec(ctx, `SELECT count(*) FROM delivery.projects`); return err })
 	assertDenied(t, func() error {

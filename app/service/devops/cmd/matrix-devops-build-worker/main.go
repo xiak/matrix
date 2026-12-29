@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -148,6 +149,23 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Alternate the first probe. Both task types share the same worker
+	// limit and the database's per-pool capacity reservation.
+	var turns atomic.Uint64
+	next := func(ctx context.Context) (buildexecution.Result, error) {
+		if turns.Add(1)%2 == 0 {
+			r, err := worker.JointOnce(ctx, repository)
+			if err != nil || r.Claimed {
+				return r, err
+			}
+			return worker.BuildOnce(ctx)
+		}
+		r, err := worker.BuildOnce(ctx)
+		if err != nil || r.Claimed {
+			return r, err
+		}
+		return worker.JointOnce(ctx, repository)
+	}
 	return processhttp.ServeWithBackground(
 		ctx,
 		config.listenAddress,
@@ -155,7 +173,7 @@ func run(ctx context.Context) error {
 		func(workerContext context.Context) error {
 			return runBuildLoop(
 				workerContext, devopsv1.MaxPoolNodes,
-				worker.BuildOnce,
+				next,
 				worker.Heartbeat,
 				buildexecution.HeartbeatInterval,
 				pollInterval,

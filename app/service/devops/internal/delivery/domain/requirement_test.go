@@ -238,7 +238,7 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 	yes := true
 	var current []MergeObservation
 	for i, n := range []string{"freight", "packing", "tax"} {
-		link := RequirementChange{Pipeline: devops.ResourceID(n), Run: devops.ResourceID("run-" + n), InputDigest: ContentDigest([]byte(n))}
+		link := RequirementChange{Pipeline: devops.ResourceID(n), Run: devops.ResourceID("pipeline-run-" + ContentDigest([]byte(n))[7:55]), InputDigest: ContentDigest([]byte(n))}
 		q := IntegrationInput{SourceOrigin: "provider-" + n, Change: link, Binding: link.Pipeline, Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), Check: devops.PipelineRunSucceeded, Ready: true, Current: true,
 			Probe: MergeProbe{Number: uint64(i + 1), Scope: set.Scope, ConnectionDigest: ContentDigest([]byte(n)), Binding: devops.RepositoryBindingSpec{SourceConnectionID: link.Pipeline, ExternalRepositoryID: "1", TrustedDefaultBranch: "main"}},
 			Trial: devops.MergeTrial{Status: "PREPARED", MergeBase: strings.Repeat("c", 40), ArchiveDigest: ContentDigest([]byte(n + " tree"))}}
@@ -274,6 +274,31 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 		}
 	}
 	baseline := check("READY", at)
+	first := uint64(0)
+	cmd := JointCommand{Release: set.Release, Digest: baseline.Digest, Host: baseline.Items[1].Run, Expected: &first}
+	plan, err := baseline.PlanJoint(cmd)
+	if err != nil || len(plan.Sources) != 3 || plan.Sources[0].Run != cmd.Host || plan.Sources[1].Run != baseline.Items[0].Run || plan.Sources[2].Digest != baseline.Items[2].Trial.ArchiveDigest {
+		t.Fatalf("missing joint member: %+v %v", plan, err)
+	}
+	first = 1
+	next, err := baseline.PlanJoint(cmd)
+	if err != nil || plan.ExecutionID() == next.ExecutionID() {
+		t.Fatal("joint retry shares execution")
+	}
+	for _, mutate := range []func(*ReleaseIntegration){
+		func(v *ReleaseIntegration) { v.Items = v.Items[:1] },
+		func(v *ReleaseIntegration) { v.Status = "BLOCKED" },
+		func(v *ReleaseIntegration) { v.Digest = ContentDigest(nil) },
+		func(v *ReleaseIntegration) { v.Items[1].Trial = nil },
+		func(v *ReleaseIntegration) { v.Items[1].Binding = v.Items[0].Binding },
+	} {
+		invalid := baseline
+		invalid.Items = append([]IntegrationItem(nil), baseline.Items...)
+		mutate(&invalid)
+		if _, err := invalid.PlanJoint(cmd); err == nil {
+			t.Fatal("accepted incomplete, stale or overlapping joint plan")
+		}
+	}
 	if check("READY", at.Add(time.Hour)).Digest != baseline.Digest || check("BLOCKED", at.Add(24*time.Hour)).Members[1].Admission != "EXPIRED" {
 		t.Fatal("clock changed a stable digest or extended the approval")
 	}
@@ -281,7 +306,7 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 	// the same installation and branch must not mask two different MRs.
 	old := set.Inputs[1]
 	set.Inputs[1].SourceOrigin = set.Inputs[0].SourceOrigin
-	if c := check("BLOCKED", at).Conflicts; len(c) != 1 || c[0].First != "run-freight" || c[0].Second != "run-packing" {
+	if c := check("BLOCKED", at).Conflicts; len(c) != 1 || c[0].First != set.Inputs[0].Change.Run || c[0].Second != old.Change.Run {
 		t.Fatal(c)
 	}
 	set.Inputs[1].Probe.Binding.TrustedDefaultBranch = "different"
