@@ -818,6 +818,191 @@ it("keeps the graph, current inputs and last admission distinct after an evidenc
   expect(f).toHaveBeenCalledTimes(3);
 });
 
+const originalEvidence = { ...evidence, repositoryBindingId: checked.repositoryBindingId,
+  flow: { ...evidence.flow, completedAt: row.updatedAt } };
+const originalTiming = { ...base, ...change, startedAt: row.updatedAt, completedAt: row.updatedAt,
+  elapsedUs: 0, checkState: "SUCCEEDED", coverage: "MISSING", tasks: [] };
+const verificationScope = { ...base, requirementId: row.id, requirementVersion: 2, itemOrdinal: 1,
+  basisDigest: "sha256:" + "2".repeat(64) };
+const initialVerification = { ...verificationScope, ...change, definitionId: "requirement-verification",
+  definitionVersion: 1, instanceId: "sha256:" + "f".repeat(64), nodeId: "verify-1", reportTo: "WORKFLOW",
+  revisionId: "pipeline-revision-" + "5".repeat(48), revisionDigest: changeRow.revisionDigest,
+  changeNumber: checked.changeNumber, headCommit: checked.headCommit, baseCommit: checked.baseCommit,
+  repositoryBindingId: checked.repositoryBindingId, entry: 0, eligible: true };
+const verificationReceipt = { ...verificationScope, entry: 1, operationId: "operation-" + "e".repeat(64) };
+const childRun = { runId: "pipeline-run-" + "c".repeat(48), inputDigest: change.inputDigest, changeNumber: checked.changeNumber,
+  revisionDigest: changeRow.revisionDigest, headCommit: checked.headCommit, checkState: "VERIFYING", startedAt: row.updatedAt };
+const activeVerification = { ...initialVerification, ...verificationReceipt, eligible: false, child: childRun };
+const doneVerification = { ...activeVerification, eligible: true, child: { ...childRun, checkState: "FAILED", completedAt: row.updatedAt } };
+const verificationPath = installedRoutes.devops + root + "/freight/verifications";
+const latestVerification = verificationPath + "?version=2&item=1";
+const verification = () => document.querySelector<HTMLElement>("[data-workflow-verification]")!;
+const verifyState = (value: string) => waitFor(() => expect(verification()?.dataset.workflowVerification).toBe(value));
+function workflowService(...replies: (number | object)[]) {
+  return service(list, reviewed, matched, originalEvidence, originalTiming, ...replies);
+}
+async function showVerification(closed = false) {
+  await openAdmission("READY", "reviewer", closed);
+  click("admission-workflow");
+  fireEvent.click(point("run-1"));
+  await waitFor(() => expect(btn("workflow-verification")).toBeTruthy());
+  click("workflow-verification");
+}
+
+it("keeps the original MR read-only, confirms separately, and reads back exactly the requested workflow entry", async () => {
+  const f = workflowService(initialVerification, verificationReceipt, activeVerification, activeVerification);
+  await showVerification();
+  await verifyState("ready");
+  expect(f.mock.calls.slice(5).map(([url]) => url)).toEqual([latestVerification]);
+  expect(f.mock.calls.every(([, init]) => !init.method || init.method === "GET")).toBe(true);
+  expect(verification().dataset.entry).toBe("0");
+  click("start-verification");
+  expect(verification().textContent).toContain(initialVerification.revisionId);
+  expect(verification().textContent).toContain(initialVerification.inputDigest);
+  expect(verification().textContent).toContain(initialVerification.basisDigest);
+  click("cancel-verification");
+  expect(document.activeElement).toBe(btn("start-verification"));
+  click("start-verification");
+  expect(f).toHaveBeenCalledTimes(6);
+  click("confirm-verification");
+  await waitFor(() => expect(verification()?.dataset.entry).toBe("1"));
+  expect(f.mock.calls.slice(6).map(([url]) => url)).toEqual([verificationPath, latestVerification + "&entry=1"]);
+  const init = f.mock.calls[6]![1];
+  expect(init).toMatchObject({ method: "POST", cache: "no-store", headers: {
+    "Idempotency-Key": expect.stringMatching(/^console-/), "Content-Type": "application/json", Authorization: "Bearer session" } });
+  expect(JSON.parse(init.body)).toEqual({ requirementVersion: 2, itemOrdinal: 1, expectedEntry: 0,
+    basisDigest: verificationScope.basisDigest });
+  expect(document.querySelector("[data-child-run]")?.getAttribute("data-child-run")).toBe(childRun.runId);
+  expect(btn("start-verification")).toBeNull();
+  expect(point("run-1").dataset.state).toBe("SUCCEEDED");
+  expect(option("SUBMIT")).toBeTruthy();
+  click("latest-verification");
+  await verifyState("ready");
+  expect(f.mock.calls[8]![0]).toBe(latestVerification);
+  expect(btn("start-verification")).toBeNull();
+});
+
+it("uses only the child run for its graph and exact log attempt, and distinguishes return from a successful check", async () => {
+  const task = { attempt: 1, startedAt: row.updatedAt, completedAt: row.updatedAt, elapsedUs: 0, reclaimed: false };
+  const result = { ...originalTiming, runId: childRun.runId, checkState: "FAILED", coverage: "PARTIAL",
+    execution: { revision: 3, revisionDigest: childRun.revisionDigest, checkout: { id: "CHECKOUT", version: 1, mode: "HEAD" },
+      graph: { nodes: ["GO_TEST", "GO_VET"].map(id => ({ task: { id, version: 1 }, needs: [] })) } },
+    tasks: [{ ...task, stage: "VERIFY", nodeStates: { GO_TEST: "FAILED", GO_VET: "PASSED" } }, { ...task, stage: "REPORT" }] };
+  const f = workflowService(doneVerification, result);
+  f.mockImplementationOnce(() => new Promise(() => {}));
+  await showVerification();
+  await verifyState("ready");
+  expect(f).toHaveBeenCalledTimes(6);
+  click("verification-timing");
+  const node = (id: string) => verification().querySelector<HTMLButtonElement>(`[data-run-node=${id}]`)!;
+  await waitFor(() => expect(node("REPORT")?.dataset.nodeState).toBe("RETURNED"));
+  expect(f.mock.calls[6]![0]).toBe(installedRoutes.devops + "projects/sales/changes/" + childRun.runId + "/timing?pipelineId=shipping");
+  expect(verification().textContent).toContain("返回流程");
+  expect(verification().textContent).not.toMatch(/仓库已确认|回写结果/);
+  expect(node("GO_TEST").dataset.nodeState).toBe("FAILED");
+  fireEvent.click(node("GO_TEST"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(8));
+  expect(f.mock.calls[7]![0]).toBe(installedRoutes.devops + "runs/" + childRun.runId +
+    "/log-stream?afterSequence=0&lang=zh-CN&node=GO_TEST&attempt=1");
+  click("verification-timing");
+  expect(f.mock.calls[7]![1].signal.aborted).toBe(true);
+  expect(point("run-1").dataset.state).toBe("SUCCEEDED");
+});
+
+it.each(["CANCELLED", "MANUAL_INTERVENTION"])("does not interpret a %s child as returned even with a closed report span", async checkState => {
+  const closed = { ...doneVerification, child: { ...doneVerification.child, checkState } };
+  const report = { stage: "REPORT", attempt: 1, startedAt: row.updatedAt, completedAt: row.updatedAt, elapsedUs: 0, reclaimed: false };
+  const timing = { ...originalTiming, checkState, runId: childRun.runId, coverage: "PARTIAL", tasks: [report] };
+  workflowService(closed, timing, { ...timing, tasks: [{ ...report, reportConfirmed: true }] });
+  await showVerification();
+  await verifyState("ready");
+  click("verification-timing");
+  await waitFor(() => expect(verification().querySelector("[data-change-timing=ready]")).toBeTruthy());
+  expect(verification().textContent).toContain("尚未核实本次结果已返回流程。");
+  expect(verification().textContent).not.toContain("本次核验结果已返回流程。");
+  click("verification-timing");
+  click("verification-timing");
+  await verifyState("changed");
+  expect(verification().querySelector("[data-child-run]")).toBeNull();
+  expect(btn("start-verification")).toBeNull();
+});
+
+it("never offers a start from a historical entry or on a closed subscription", async () => {
+  const newest = { ...doneVerification, entry: 2, operationId: "operation-" + "6".repeat(64),
+    child: { ...doneVerification.child, runId: "pipeline-run-" + "f".repeat(48) } };
+  const f = workflowService(newest, { ...doneVerification, eligible: false }, newest);
+  await showVerification(true);
+  await verifyState("ready");
+  expect(btn("start-verification")).toBeNull();
+  click("previous-verification");
+  await waitFor(() => expect(verification()?.dataset.entry).toBe("1"));
+  expect(f.mock.calls[6]![0]).toBe(latestVerification + "&entry=1");
+  expect(btn("start-verification")).toBeNull();
+  expect(verification().textContent).not.toContain(newest.child.runId);
+  click("latest-verification");
+  await waitFor(() => expect(verification()?.dataset.entry).toBe("2"));
+  expect(btn("start-verification")).toBeNull();
+});
+
+it.each([429, 503])("rechecks an unknown %s by GET and uses the same intent key only after a second confirmation", async code => {
+  const f = workflowService(initialVerification, code, initialVerification, 409, doneVerification, 403);
+  await showVerification();
+  await verifyState("ready");
+  click("start-verification");
+  click("confirm-verification");
+  await verifyState("unknown");
+  expect(f).toHaveBeenCalledTimes(7);
+  expect(btn("confirm-verification")).toBeNull();
+  click("refresh-verification");
+  await verifyState("ready");
+  expect(f.mock.calls[7]![0]).toBe(latestVerification);
+  click("start-verification");
+  click("confirm-verification");
+  await verifyState("changed");
+  expect(f.mock.calls[8]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[6]![1].headers["Idempotency-Key"]);
+  expect(btn("start-verification")).toBeNull();
+  click("refresh-verification");
+  await verifyState("ready");
+  expect(verification().textContent).toContain(childRun.runId);
+  click("refresh-verification");
+  await verifyState("denied");
+  expect(document.querySelector("[data-child-run]")).toBeNull();
+  expect(btn("start-verification")).toBeNull();
+});
+
+it("does not expose a child if the operation on readback differs from the receipt", async () => {
+  const f = workflowService(initialVerification, verificationReceipt, { ...activeVerification, operationId: "operation-" + "4".repeat(64) });
+  await showVerification();
+  await verifyState("ready");
+  click("start-verification");
+  click("confirm-verification");
+  await verifyState("changed");
+  expect(btn("verification-timing")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(8);
+});
+
+it("rejects foreign definitions, identity or snapshots and an invalid or recycled child", async () => {
+  const patches = [
+    { scope: { tenantId: "other" } }, { projectId: "other" }, { requirementVersion: 3 }, { requirementId: "other" },
+    { itemOrdinal: 2 }, { definitionId: "requirement-integration" }, { definitionVersion: 2 }, { nodeId: "verify-2" },
+    { basisDigest: "v1" }, { instanceId: "invalid" }, { revisionId: "current" }, { revisionDigest: change.inputDigest },
+    { baseCommit: checked.headCommit }, { repositoryBindingId: "other" }, { runId: childRun.runId }, { changeNumber: 42 },
+    { reportTo: "REPOSITORY" }, { eligible: "true" }, { entry: 0 }, { operationId: "invalid" }, { child: null },
+    ...[{ runId: change.runId }, { inputDigest: ready.basisDigest }, { headCommit: checked.baseCommit },
+      { revisionDigest: ready.basisDigest }, { checkState: "SUCCEEDED" }, { completedAt: row.updatedAt },
+      { startedAt: "yesterday" }].map(patch => ({ child: { ...childRun, ...patch } }))
+  ];
+  const f = workflowService(...patches.map(p => ({ ...activeVerification, ...p })));
+  await showVerification();
+  for (const [index] of patches.entries()) {
+    if (index > 0) click("refresh-verification");
+    await verifyState("changed");
+    expect(btn("verification-timing")).toBeNull();
+    expect(btn("start-verification")).toBeNull();
+  }
+  expect(f).toHaveBeenCalledTimes(patches.length + 5);
+});
+
 it("loads only the selected run, drops late evidence and cancels on collapse", async () => {
   const f = service(list, pair, partial);
   let late!: (value: Response) => void;

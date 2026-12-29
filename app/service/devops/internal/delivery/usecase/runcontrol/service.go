@@ -329,41 +329,54 @@ func (service *Service) Replay(ctx context.Context, command ReplayCommand) (Resu
 		if !found {
 			return ErrNotFound
 		}
-		commandID := operationID(fingerprint)
-		replayed, err := domain.ReplayPipelineRun(
-			source, devopsv1.ResourceID(commandID), command.Authorization.Subject, replayedAt,
-		)
+		submission, err := PrepareReplay(command.Authorization, source, replayedAt, fingerprint, requestDigest)
 		if err != nil {
-			return mapDomainError(err)
-		}
-		operation := ReplayOperation{
-			SchemaVersion: "v1", ID: commandID,
-			TenantID: command.Authorization.TenantID, Kind: replayKind,
-			CommandTargetID: command.SourceRunID, SourceRunID: command.SourceRunID,
-			RequestedBy: command.Authorization.Subject, IAMDecisionID: command.Authorization.DecisionID,
-			IAMAction: command.Authorization.Action, IAMResource: command.Authorization.Resource,
-			ExpectedResourceVersion: command.ExpectedResourceVersion,
-			IdempotencyFingerprint:  fingerprint, RequestDigest: requestDigest,
-			ResultKind: replayResultKind,
-			Target:     auditv1.TargetReference{Kind: auditv1.TargetPipelineRun, ID: string(replayed.ID)},
-			RequestID:  command.Authorization.RequestID, CorrelationID: command.Authorization.CorrelationID,
-			TraceParent: command.Authorization.TraceParent, CreatedAt: replayedAt,
-		}
-		submission := ReplaySubmission{
-			Operation: operation, Result: replayed, AuditEvent: newReplayEvent(operation),
-		}
-		if err := ValidateReplaySubmission(submission); err != nil {
-			return fmt.Errorf("invalid PipelineRun replay submission: %w", err)
+			return err
 		}
 		if err := tx.CommitPipelineRunReplay(
 			txCtx, command.ExpectedResourceVersion, submission,
 		); err != nil {
 			return err
 		}
-		result = Result{Value: replayed}
+		result = Result{Value: submission.Result}
 		return nil
 	})
 	return result, err
+}
+
+// PrepareReplay binds a new run, its audit event and the exact source. The
+// caller owns idempotency, the transaction and any workflow return address.
+func PrepareReplay(auth port.Authorization, source devopsv1.PipelineRun, replayedAt time.Time, fingerprint, requestDigest string) (ReplaySubmission, error) {
+	if err := port.ValidateAuthorizationForRequest(auth, iamv1.ActionDevOpsRunReplay, iamv1.ResourcePipelineRun, source.ID); err != nil || auth.TenantID != source.Scope.TenantID {
+		return ReplaySubmission{}, ErrInvalidArgument
+	}
+	commandID := operationID(fingerprint)
+	replayed, err := domain.ReplayPipelineRun(
+		source, devopsv1.ResourceID(commandID), auth.Subject, replayedAt,
+	)
+	if err != nil {
+		return ReplaySubmission{}, mapDomainError(err)
+	}
+	operation := ReplayOperation{
+		SchemaVersion: "v1", ID: commandID,
+		TenantID: auth.TenantID, Kind: replayKind,
+		CommandTargetID: source.ID, SourceRunID: source.ID,
+		RequestedBy: auth.Subject, IAMDecisionID: auth.DecisionID,
+		IAMAction: auth.Action, IAMResource: auth.Resource,
+		ExpectedResourceVersion: source.Status.ResourceVersion,
+		IdempotencyFingerprint:  fingerprint, RequestDigest: requestDigest,
+		ResultKind: replayResultKind,
+		Target:     auditv1.TargetReference{Kind: auditv1.TargetPipelineRun, ID: string(replayed.ID)},
+		RequestID:  auth.RequestID, CorrelationID: auth.CorrelationID,
+		TraceParent: auth.TraceParent, CreatedAt: replayedAt,
+	}
+	submission := ReplaySubmission{
+		Operation: operation, Result: replayed, AuditEvent: newReplayEvent(operation),
+	}
+	if err := ValidateReplaySubmission(submission); err != nil {
+		return ReplaySubmission{}, fmt.Errorf("invalid PipelineRun replay submission: %w", err)
+	}
+	return submission, nil
 }
 
 func (service *Service) retry(

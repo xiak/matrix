@@ -1,5 +1,5 @@
 // Package checkreporting owns the fenced REPORT workflow that turns one
-// normalized build receipt into one provider-visible terminal check.
+// normalized build receipt into a workflow result or a provider check.
 package checkreporting
 
 import (
@@ -51,12 +51,15 @@ const (
 // value. Connection may carry a rotated credential reference, while its
 // endpoint and adapter identity are immutable for the life of the resource.
 type Command struct {
-	Lease           runlifecycle.Lease
-	Connection      devopsv1.SourceConnection
-	BindingRevision devopsv1.RepositoryBinding
-	Revision        devopsv1.PipelineRevision
-	BuildReceipt    devopsbuildv1.Receipt
-	Join            *VerificationJoin
+	// Only the report lease can supply this return address. Workflow
+	// commands never carry a source connection.
+	WorkflowOperationID string
+	Lease               runlifecycle.Lease
+	Connection          devopsv1.SourceConnection
+	BindingRevision     devopsv1.RepositoryBinding
+	Revision            devopsv1.PipelineRevision
+	BuildReceipt        devopsbuildv1.Receipt
+	Join                *VerificationJoin
 }
 
 // VerificationJoin is the persisted evidence for a graph. Each executed task
@@ -205,7 +208,6 @@ func ValidateCommand(value Command) error {
 	var problems []error
 	problems = append(problems,
 		runlifecycle.ValidateLease(value.Lease),
-		devopsv1.ValidateSourceConnection(value.Connection),
 		devopsv1.ValidateRepositoryBinding(value.BindingRevision),
 		devopsv1.ValidatePipelineRevision(value.Revision),
 	)
@@ -219,15 +221,23 @@ func ValidateCommand(value Command) error {
 		problems = append(problems, errors.New("lease is not a REPORT command"))
 	}
 	tenantID := lease.TenantID
-	if value.Connection.Metadata.Scope.TenantID != tenantID ||
-		value.BindingRevision.Metadata.Scope.TenantID != tenantID ||
+	if value.WorkflowOperationID != "" {
+		if run.Replay == nil || string(run.Replay.CommandID) != value.WorkflowOperationID || run.Status.State != devopsv1.PipelineRunReporting || value.Connection.Metadata.ID != "" {
+			problems = append(problems, errors.New("invalid workflow return address"))
+		}
+	} else {
+		problems = append(problems, devopsv1.ValidateSourceConnection(value.Connection))
+		if value.Connection.Metadata.Scope.TenantID != tenantID || value.BindingRevision.Spec.SourceConnectionID != value.Connection.Metadata.ID {
+			problems = append(problems, errors.New("invalid check report connection"))
+		}
+	}
+	if value.BindingRevision.Metadata.Scope.TenantID != tenantID ||
 		value.Revision.Scope.TenantID != tenantID {
 		problems = append(problems, errors.New("check report command crosses a tenant boundary"))
 	}
 	if value.BindingRevision.Metadata.ID != run.Input.RepositoryBindingID ||
 		value.BindingRevision.ContentDigest != run.Input.RepositoryBindingDigest ||
-		value.BindingRevision.ProjectID != run.ProjectID ||
-		value.BindingRevision.Spec.SourceConnectionID != value.Connection.Metadata.ID {
+		value.BindingRevision.ProjectID != run.ProjectID {
 		problems = append(problems, errors.New("RepositoryBinding revision does not bind the PipelineRun"))
 	}
 	if value.Revision.ID != run.Input.PipelineRevisionID ||
@@ -259,6 +269,9 @@ func ValidateCommand(value Command) error {
 }
 
 func CheckContext(value Command) (string, error) {
+	if value.WorkflowOperationID != "" {
+		return "", ErrInvalidCommand
+	}
 	if err := ValidateCommand(value); err != nil {
 		return "", err
 	}
@@ -267,6 +280,9 @@ func CheckContext(value Command) (string, error) {
 }
 
 func CheckOutcome(value Command) (CheckState, string, error) {
+	if value.WorkflowOperationID != "" {
+		return "", "", ErrInvalidCommand
+	}
 	if err := ValidateCommand(value); err != nil {
 		return "", "", err
 	}
@@ -281,6 +297,9 @@ func CheckOutcome(value Command) (CheckState, string, error) {
 }
 
 func RequestDigest(value Command) (string, error) {
+	if value.WorkflowOperationID != "" {
+		return "", ErrInvalidCommand
+	}
 	if err := ValidateCommand(value); err != nil {
 		return "", err
 	}
@@ -396,18 +415,22 @@ func ValidateCompletion(value Completion) error {
 	); err != nil {
 		return errors.Join(ErrInvalidCommand, err)
 	}
+	workflow := value.Command.WorkflowOperationID != ""
+	if workflow && (value.Receipt != nil || (value.State != devopsv1.PipelineRunCancelled && value.Reason != devopsv1.PipelineRunReasonCompleted && value.Reason != devopsv1.PipelineRunReasonVerificationFailed)) {
+		return ErrInvalidReceipt
+	}
 	switch value.State {
 	case devopsv1.PipelineRunSucceeded:
 		if value.Reason != devopsv1.PipelineRunReasonCompleted ||
 			value.Command.verdict() != devopsbuildv1.ConclusionPassed ||
-			value.Receipt == nil {
+			!workflow && value.Receipt == nil {
 			return ErrInvalidReceipt
 		}
 	case devopsv1.PipelineRunFailed:
 		switch value.Reason {
 		case devopsv1.PipelineRunReasonVerificationFailed:
 			if value.Command.verdict() != devopsbuildv1.ConclusionFailed ||
-				value.Receipt == nil {
+				!workflow && value.Receipt == nil {
 				return ErrInvalidReceipt
 			}
 		case devopsv1.PipelineRunReasonReportUnavailable,

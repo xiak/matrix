@@ -183,7 +183,7 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
      AND e.repository_id=src.external_repository_id AND e.branch=b.document#>>'{spec,trustedDefaultBranch}'
      AND e.is_push AND e.prior_commit=r.document#>>'{input,change,trustedBaseCommit}' AND e.received_at>=src.received_at)
  FROM unnest($3::text[]) WITH ORDINALITY selected(id,ord)
- JOIN delivery.pipeline_runs r ON r.tenant_id=$1 AND r.project_id=$2 AND r.id=selected.id
+ JOIN delivery.repository_checks r ON r.tenant_id=$1 AND r.project_id=$2 AND r.id=selected.id
  JOIN delivery.pipelines p ON p.tenant_id=r.tenant_id AND p.project_id=r.project_id AND p.id=r.pipeline_id
  JOIN delivery.source_events src ON src.tenant_id=r.tenant_id AND src.project_id=r.project_id
    AND src.id=r.source_event_id AND src.content_digest=r.source_event_digest

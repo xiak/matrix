@@ -3111,6 +3111,52 @@ func TestIntegrationReleaseRechecksAllReadersAndExactMembership(t *testing.T) {
 	query(q, 200, "EMPTY")
 }
 
+func TestWorkflowVerificationRequiresOneExactSelectorOrCommand(t *testing.T) {
+	viewer := &permissionViewer{}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "/v1/projects/shop/requirements/quote/verifications"
+	reject := func(method, path, body, key string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, endpoint+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer console")
+		if method == "POST" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		if key != "" {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || viewer.calls != 0 {
+			t.Fatalf("unexpected verification %s %s: %d, authorization calls=%d", method, path, w.Code, viewer.calls)
+		}
+	}
+	const q = "?version=3&item=1"
+	for _, suffix := range []string{"", "?", "?item=1", "?version=0&item=1", "?version=1", "?version=3&item=9", q + "&item=2", q + "&entry=0", q + "&entry=01", q + "&entry=2&entry=3", q + "&source=other", q + "&entry=9007199254740992"} {
+		reject("GET", suffix, "", "", 400)
+	}
+	reject("GET", q, "", "write", 400)
+	reject("GET", q, "{}", "", 400)
+	reject("PATCH", q, "", "", 405)
+	ok := `{"requirementVersion":3,"itemOrdinal":1,"expectedEntry":0,"basisDigest":"` + domain.ContentDigest([]byte("basis")) + `"}`
+	reject("POST", "", ok, "", 400)
+	reject("POST", q, ok, "key", 400)
+	for _, raw := range []string{
+		strings.Replace(ok, `"expectedEntry":0,`, "", 1),
+		strings.Replace(ok, `"expectedEntry":0`, `"expectedEntry":null`, 1),
+		strings.Replace(ok, `"itemOrdinal":1`, `"itemOrdinal":1,"itemOrdinal":2`, 1),
+		strings.Replace(ok, `"itemOrdinal":1`, `"itemOrdinal":0`, 1),
+		strings.Replace(ok, `"itemOrdinal":1`, `"itemOrdinal":1,"runId":"other"`, 1),
+		strings.Replace(ok, `"expectedEntry":0`, `"expectedEntry":9007199254740991`, 1),
+		strings.Replace(ok, "sha256:", "other:", 1),
+	} {
+		reject("POST", "", raw, "key", 400)
+	}
+}
+
 func TestIntegrationChecksScopeBeforeAndAfterProviderIO(t *testing.T) {
 	viewer := &permissionViewer{}
 	evidence := &integrationEvidence{input: domain.IntegrationInput{

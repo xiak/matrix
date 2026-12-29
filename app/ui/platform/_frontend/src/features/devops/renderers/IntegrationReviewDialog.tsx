@@ -10,7 +10,7 @@ import styles from "./ProjectRequirements.module.css";
 
 type Props = {
   item: Requirement; client: ReturnType<typeof requirementsClient>; subjectId?: string; salesClosed: boolean;
-  run(row: IntegrationReview["items"][number]): ReactNode;
+  run(row: IntegrationReview["items"][number], ordinal: number): ReactNode;
   onExpired(): void; onDenied(): void; onClose(stale: boolean): void; onReload(): void;
 };
 
@@ -224,7 +224,7 @@ function AdmissionDiagram({ report, run }: { report: IntegrationReview; run: Pro
               <span>{status(source)}</span>
             </div>
           </div>
-          <div id={pane + i} className={styles.runPanel} hidden={selection !== i}>{selection === i && run(row)}</div>
+          <div id={pane + i} className={styles.runPanel} hidden={selection !== i}>{selection === i && run(row, i + 1)}</div>
         </Fragment>;
       })}
       <span className={styles.join} aria-hidden><ArrowRight /></span>

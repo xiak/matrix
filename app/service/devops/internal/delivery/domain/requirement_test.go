@@ -682,3 +682,62 @@ func TestIntegrationDutyRequiresIndependentAssignmentAndExplicitTakeover(t *test
 		t.Fatal("resurrected predecessor")
 	}
 }
+
+func TestRequirementVerificationBindsRevisionAndReturnAddress(t *testing.T) {
+	scope := devops.ResourceScope{TenantID: "tenant"}
+	now := time.Now().UTC()
+	r := Requirement{RequirementSummary: RequirementSummary{ID: "checkout", Version: 3, State: "REVIEWED"}, Scope: scope, Project: "shop", Changes: []RequirementChange{
+		{Pipeline: "p", Run: "r", InputDigest: ContentDigest([]byte("input"))}, {Pipeline: "q", Run: "s", InputDigest: ContentDigest([]byte("other"))},
+	}}
+	source := devops.PipelineRun{Scope: scope, ProjectID: r.Project, PipelineID: "p", ID: "r", InputDigest: r.Changes[0].InputDigest, Input: devops.PipelineRunInput{PipelineRevisionID: "active", PipelineRevisionDigest: ContentDigest([]byte("revision")), RepositoryBindingID: "freight", Change: devops.ChangeIdentity{Number: 1, HeadCommit: strings.Repeat("f", 40), TrustedBaseCommit: strings.Repeat("e", 40)}}, Status: devops.PipelineRunStatus{State: "FAILED", CompletedAt: &now}}
+	v, err := r.Verification(1, source, true)
+	if err != nil || !v.Eligible || v.Entry != 0 || v.Node != "verify-1" || v.ReportTo != "WORKFLOW" {
+		t.Fatal("first entry", err)
+	}
+	if _, err = r.Verification(2, source, true); err == nil {
+		t.Fatal("sibling run accepted")
+	}
+	draft := r
+	draft.State = "DRAFT"
+	if stale, _ := draft.Verification(1, source, true); stale.Eligible {
+		t.Fatal("launched before review")
+	}
+	if stale, _ := r.Verification(1, source, false); stale.Eligible || stale.Basis != v.Basis {
+		t.Fatal("moved selection")
+	}
+	updated := r
+	updated.Version++
+	if next, _ := updated.Verification(1, source, true); next.Instance == v.Instance || next.Basis == v.Basis {
+		t.Fatal("changed revision retained identity")
+	}
+	child := source
+	child.ID = "child"
+	child.Replay = &devops.PipelineRunReplay{SourceRunID: source.ID, CommandID: "operation"}
+	if again, _ := r.Verification(1, child, true); again.Eligible {
+		t.Fatal("recursive verification")
+	}
+	receipt := v.WorkflowReceipt
+	receipt.Operation = "different"
+	receipt.Entry = 1
+	if v.ObserveChild(receipt, child) == nil {
+		t.Fatal("substituted operation")
+	}
+	receipt.Operation = "operation"
+	for _, mutate := range []func(*devops.PipelineRun){
+		func(c *devops.PipelineRun) { c.Scope.TenantID = "alien" },
+		func(c *devops.PipelineRun) { c.ProjectID = "elsewhere" },
+		func(c *devops.PipelineRun) { c.Input.Change.TrustedBaseCommit = strings.Repeat("1", 40) },
+		func(c *devops.PipelineRun) { c.Input.PipelineRevisionID = "changed" },
+		func(c *devops.PipelineRun) { c.Replay = nil },
+	} {
+		other := child
+		mutate(&other)
+		if v.ObserveChild(receipt, other) == nil || v.Child != nil {
+			t.Fatal("substituted child")
+		}
+	}
+	child.Status = devops.PipelineRunStatus{State: "VERIFYING"}
+	if err = v.ObserveChild(receipt, child); err != nil || v.Child.Run != child.ID || v.Eligible {
+		t.Fatal("overlapping entry", err)
+	}
+}

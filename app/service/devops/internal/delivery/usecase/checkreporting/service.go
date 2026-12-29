@@ -72,6 +72,9 @@ func (service *Service) ReportOnce(ctx context.Context) (Result, error) {
 			Reason: devopsv1.PipelineRunReasonCancelled,
 		})
 	}
+	if command.WorkflowOperationID != "" {
+		return service.completeVerdict(ctx, result, command, nil)
+	}
 	if command.Lease.Run.Status.State == devopsv1.PipelineRunReconciling &&
 		command.Lease.ReconciliationAttempts >= runlifecycle.MaximumReconciliationAttempts {
 		return service.complete(ctx, result, Completion{
@@ -112,18 +115,18 @@ func (service *Service) ReportOnce(ctx context.Context) (Result, error) {
 		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonReportUnavailable)
 	}
 	if err == nil && retained && ValidateReceipt(command, receipt) == nil {
-		return service.completeReceipt(ctx, result, command, receipt)
+		return service.completeVerdict(ctx, result, command, &receipt)
 	}
 	return service.reconcile(ctx, result, command)
 }
 
-func (service *Service) completeReceipt(
+func (service *Service) completeVerdict(
 	ctx context.Context,
 	result Result,
 	command Command,
-	receipt Receipt,
+	receipt *Receipt,
 ) (Result, error) {
-	completion := Completion{Command: command, Receipt: &receipt}
+	completion := Completion{Command: command, Receipt: receipt}
 	switch command.verdict() {
 	case devopsbuildv1.ConclusionPassed:
 		completion.State = devopsv1.PipelineRunSucceeded

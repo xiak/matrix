@@ -23,6 +23,7 @@ import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { ReleaseBaseline } from "./ReleaseBaseline";
 import { PipelineEvidence, WorkflowTrace } from "./WorkflowRun";
+import { WorkflowVerification } from "./WorkflowVerification";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
@@ -278,7 +279,10 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
           check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
         {reviewing && <IntegrationReviewDialog client={client} item={item} onExpired={source.onExpired}
           subjectId={subjectId} salesClosed={salesClosed}
-          run={row => <PipelineEvidence key={row.runId} {...source} observation={row} name={row.pipelineId} />}
+          run={(row, ordinal) => <PipelineEvidence key={row.runId} {...source} observation={row} name={row.pipelineId}
+            verification={!history && item.state === "REVIEWED" ? original =>
+              <WorkflowVerification {...source} original={original} item={item} row={row} ordinal={ordinal}
+                readOnly={salesClosed || !subjectId} /> : undefined} />}
           onDenied={source.onDenied} onClose={(stale) => { review(false); if (stale) fail("changed"); }}
           onReload={() => { review(false); refresh(); }} />}
         {!history && !salesClosed && <div className={styles.footer}>

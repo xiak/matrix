@@ -15,7 +15,7 @@ import (
 // changing runs would skip or repeat neighbors when a check completes.
 func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anchor devops.ResourceID, after mainline.ProjectChange, limit int) ([]mainline.ProjectChange, error) {
 	sql := `SELECT r.id,r.pipeline_id,r.created_at,r.state,r.document
-	FROM delivery.pipeline_runs r WHERE r.tenant_id=$1 AND r.project_id=$2
+	FROM delivery.repository_checks r WHERE r.tenant_id=$1 AND r.project_id=$2
 	AND ($3='' OR r.pipeline_id=$3) AND ($4='' OR r.state=$4)
 	AND ($5='' OR strpos(lower(r.pipeline_id),$5)>0 OR strpos(lower(r.repository_binding_id),$5)>0
 		OR strpos(r.id,$5)>0 OR strpos(r.document#>>'{input,change,headCommit}',$5)>0
@@ -102,7 +102,7 @@ func (t mainlineTx) PublicationIndex(ctx context.Context, anchor string, after m
 
 func (t mainlineTx) CheckIndex(ctx context.Context, selection mainline.CheckSelection, after mainline.CheckKey, limit int) ([]mainline.CheckKey, error) {
 	window := selection.Window
-	sql := `SELECT project_id,pipeline_id,id,created_at FROM delivery.pipeline_runs
+	sql := `SELECT project_id,pipeline_id,id,created_at FROM delivery.repository_checks
         WHERE tenant_id=$1 AND created_at >= $3 AND created_at < $4 AND ($5='' OR pipeline_id=$5)`
 	args := []any{t.auth.TenantID, t.auth.Resource.ID, window.From, window.Until, window.PipelineID, limit}
 	if len(selection.TerminalProjects) > 0 {
@@ -233,7 +233,7 @@ func (t mainlineTx) WorkCandidates(ctx context.Context, after devops.ResourceID,
   SELECT p.id,COALESCE(f.document->>'state'='WAITING_APPROVAL',false) AS waiting,
     COALESCE(f.document->>'startedBy'<>'' AND $3 IN (f.document->>'author', f.document->>'activatedBy',
        f.document->>'startedBy',f.document->>'approvedBy'),false) AS participant,
-    EXISTS (SELECT 1 FROM delivery.pipeline_runs r WHERE r.tenant_id=p.tenant_id AND r.project_id=p.id
+    EXISTS (SELECT 1 FROM delivery.repository_checks r WHERE r.tenant_id=p.tenant_id AND r.project_id=p.id
        AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER'
        AND r.document#>>'{replay,requestedBy,id}'=$3) AS replays
   FROM delivery.projects p LEFT JOIN LATERAL (

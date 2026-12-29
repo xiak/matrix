@@ -12021,6 +12021,49 @@
         ],
         "type": "object"
       },
+      "VerificationChild": {
+        "additionalProperties": false,
+        "properties": {
+          "changeNumber": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "checkState": {
+            "$ref": "#/components/schemas/PipelineRunState"
+          },
+          "completedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "changeNumber",
+          "checkState",
+          "headCommit",
+          "inputDigest",
+          "revisionDigest",
+          "runId",
+          "startedAt"
+        ],
+        "type": "object"
+      },
       "VerificationGraph": {
         "additionalProperties": false,
         "properties": {
@@ -12232,6 +12275,11 @@
         ],
         "type": "object"
       },
+      "VerificationOrdinal": {
+        "maximum": 8,
+        "minimum": 1,
+        "type": "integer"
+      },
       "VerificationProfile": {
         "enum": [
           "GO_1_26_OFFLINE_V1",
@@ -12263,6 +12311,208 @@
           "GO_VET"
         ],
         "type": "string"
+      },
+      "WorkflowReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "itemOrdinal": {
+            "$ref": "#/components/schemas/VerificationOrdinal"
+          },
+          "operationId": {
+            "pattern": "^operation-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "requirementId": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "basisDigest",
+          "entry",
+          "itemOrdinal",
+          "operationId",
+          "projectId",
+          "requirementId",
+          "requirementVersion",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "WorkflowVerification": {
+        "additionalProperties": false,
+        "else": {
+          "required": [
+            "operationId",
+            "child"
+          ]
+        },
+        "if": {
+          "properties": {
+            "entry": {
+              "const": 0
+            }
+          }
+        },
+        "properties": {
+          "baseCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "changeNumber": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "child": {
+            "$ref": "#/components/schemas/VerificationChild"
+          },
+          "definitionId": {
+            "const": "requirement-verification"
+          },
+          "definitionVersion": {
+            "const": 1
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "entry": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headCommit": {
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "itemOrdinal": {
+            "$ref": "#/components/schemas/VerificationOrdinal"
+          },
+          "nodeId": {
+            "pattern": "^verify-[1-8]$",
+            "type": "string"
+          },
+          "operationId": {
+            "pattern": "^operation-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reportTo": {
+            "const": "WORKFLOW"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "requirementId": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "revisionId": {
+            "pattern": "^pipeline-revision-[0-9a-f]{48}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "basisDigest",
+          "changeNumber",
+          "definitionId",
+          "definitionVersion",
+          "eligible",
+          "entry",
+          "headCommit",
+          "inputDigest",
+          "instanceId",
+          "itemOrdinal",
+          "nodeId",
+          "pipelineId",
+          "projectId",
+          "reportTo",
+          "repositoryBindingId",
+          "requirementId",
+          "requirementVersion",
+          "revisionDigest",
+          "revisionId",
+          "runId",
+          "scope"
+        ],
+        "then": {
+          "properties": {
+            "child": false,
+            "operationId": false
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowVerificationCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedEntry": {
+            "maximum": 9007199254740990,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "itemOrdinal": {
+            "$ref": "#/components/schemas/VerificationOrdinal"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "basisDigest",
+          "expectedEntry",
+          "itemOrdinal",
+          "requirementVersion"
+        ],
+        "type": "object"
       },
       "WorkspacePage": {
         "additionalProperties": false,
@@ -16807,6 +17057,175 @@
           }
         },
         "summary": "Submit, review or withdraw one project integration request without modifying a repository"
+      }
+    },
+    "/v1/projects/{projectId}/requirements/{requirementId}/verifications": {
+      "get": {
+        "operationId": "getWorkflowVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirementId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementID"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementVersion"
+            }
+          },
+          {
+            "in": "query",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/VerificationOrdinal"
+            }
+          },
+          {
+            "in": "query",
+            "name": "entry",
+            "schema": {
+              "$ref": "#/components/schemas/RequirementVersion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowVerification"
+                }
+              }
+            },
+            "description": "Latest invocation or entry zero before the first call. An explicit entry is read only. Eligibility does not confer permission."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect one reviewed item and its independent pipeline call"
+      },
+      "post": {
+        "operationId": "startWorkflowVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "requirementId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequirementID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowVerificationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowReceipt"
+                }
+              }
+            },
+            "description": "Immutable receipt. Read this exact entry with separate child read permission to inspect its progress."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Verify the pinned input for a reviewed requirement and return results only to its workflow"
       }
     },
     "/v1/projects/{projectId}/source-connections": {

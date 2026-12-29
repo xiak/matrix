@@ -3132,6 +3132,178 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if e != nil || checked.Admission == nil || !checked.Admission.CanSubmit {
 				t.Fatal("not eligible", checked, e)
 			}
+			t.Run("workflow entries return only to the reviewed requirement", func(t *testing.T) {
+				query := mainline.VerificationQuery{Requirement: id, Version: approved.Version, Item: 1}
+				get := func(entry uint64) domain.WorkflowVerification {
+					t.Helper()
+					q := query
+					q.Entry = entry
+					view, e := initial.WorkflowVerification(ctx, projectID, q, editor, fresh(editor))
+					if e != nil || view.Run != r.ID || view.InputDigest != r.InputDigest || view.ReportTo != "WORKFLOW" || view.Revision != r.Input.PipelineRevisionID || view.Node != "verify-1" {
+						t.Fatalf("read workflow %d: %v", entry, e)
+					}
+					return view
+				}
+				empty := get(0)
+				if empty.Entry != 0 || empty.Child != nil || !empty.Eligible {
+					t.Fatal("missing initial invocation")
+				}
+				foreign := authForTenant("tenant-one", iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID)
+				if v, e := initial.WorkflowVerification(ctx, projectID, query, foreign, fresh(foreign)); e == nil || v.Run != "" {
+					t.Fatal("cross-tenant read", e)
+				}
+				start := domain.WorkflowVerificationCommand{Version: query.Version, Item: 1, Basis: empty.Basis, Expected: new(uint64)}
+				disallow := func(action iamv1.Action, denied devopsv1.ResourceID) mainline.ProjectAuthorization {
+					grant := fresh(editor)
+					return func(a iamv1.Action, k iamv1.ResourceKind, target devopsv1.ResourceID) (port.Authorization, error) {
+						if a == action && target == denied {
+							return port.Authorization{}, port.ErrPermissionDenied
+						}
+						return grant(a, k, target)
+					}
+				}
+				for action, target := range map[iamv1.Action]devopsv1.ResourceID{iamv1.ActionDevOpsRunReplay: r.ID, iamv1.ActionDevOpsIntegrationTest: projectID, iamv1.ActionDevOpsRunRead: r.ID, iamv1.ActionDevOpsPipelineRead: r.PipelineID, iamv1.ActionDevOpsRepositoryBindingRead: r.Input.RepositoryBindingID} {
+					if _, e := initial.StartWorkflowVerification(ctx, projectID, id, editor, disallow(action, target), start, "no"); e == nil {
+						t.Fatal("missing grant", action)
+					}
+				}
+				issue := func(c domain.WorkflowVerificationCommand, key string) (domain.WorkflowReceipt, error) {
+					return initial.StartWorkflowVerification(ctx, projectID, id, editor, fresh(editor), c, key)
+				}
+				stale := start
+				stale.Basis = domain.ContentDigest([]byte("changed"))
+				if _, e := issue(stale, "changed"); !errors.Is(e, mainline.ErrStale) {
+					t.Fatal("basis substituted", e)
+				}
+				type answer struct {
+					key     string
+					receipt domain.WorkflowReceipt
+					err     error
+				}
+				answers := make(chan answer, 2)
+				for _, key := range []string{"first-a", "first-b"} {
+					go func() { v, e := issue(start, key); answers <- answer{key, v, e} }()
+				}
+				first, second := <-answers, <-answers
+				if first.err != nil {
+					first, second = second, first
+				}
+				if first.err != nil || first.receipt.Entry != 1 || !errors.Is(second.err, mainline.ErrStale) {
+					t.Fatal("one atomic dispatch", first.err, second.err)
+				}
+				if _, e := initial.StartWorkflowVerification(ctx, projectID, id, editor, disallow(iamv1.ActionDevOpsRunReplay, r.ID), start, first.key); e == nil {
+					t.Fatal("revoked replay authority still returned receipt")
+				}
+				attempt := get(1)
+				if attempt.Eligible || attempt.Child == nil || attempt.Child.Run == r.ID || attempt.WorkflowReceipt != first.receipt || attempt.Child.CompletedAt != nil {
+					t.Fatal("unexpected child identity")
+				}
+				if v, e := initial.WorkflowVerification(ctx, projectID, query, editor, disallow(iamv1.ActionDevOpsRunRead, attempt.Child.Run)); e == nil || v.Child != nil {
+					t.Fatal("leaked child without read authority")
+				}
+				next := start
+				next.Expected = new(uint64(1))
+				if _, e := issue(next, "next"); !errors.Is(e, mainline.ErrStale) {
+					t.Fatal("overlapping child", e)
+				}
+				finish := func(child devopsv1.ResourceID, outcome devopsbuildv1.Conclusion, operation string) {
+					t.Helper()
+					fetch := claimExpectedSourceFetch(t, ctx, sourceFetcher, child)
+					if fetch.Lease.Run.Input != r.Input || fetch.Lease.Run.InputDigest != r.InputDigest {
+						t.Fatal("unpinned input")
+					}
+					if _, e := sourceFetcher.Complete(ctx, sourceacquisition.Completion{Command: fetch, State: devopsv1.PipelineRunVerifying, Receipt: sourceArchiveReceipt(fetch)}); e != nil {
+						t.Fatal(e)
+					}
+					build := claimExpectedBuild(t, ctx, buildRepository, child, runlifecycle.ClaimExecute)
+					if _, e := buildRepository.Complete(ctx, buildexecution.Completion{Command: build, State: devopsv1.PipelineRunReporting, Receipt: buildReceipt(build, outcome)}); e != nil {
+						t.Fatal(e)
+					}
+					if outcome == devopsbuildv1.ConclusionFailed {
+						cmd, ok, e := checkRepository.Claim(ctx, "workflow-reporter", checkreporting.LeaseDuration)
+						if e != nil || !ok || cmd.WorkflowOperationID != operation || cmd.Lease.Run.ID != child || cmd.Connection.Metadata.ID != "" {
+							t.Fatal("wrong return address", e)
+						}
+						if _, e := checkreporting.NewReceipt(cmd, 119); e == nil {
+							t.Fatal("provider receipt for internal result")
+						}
+						bad := cmd
+						bad.WorkflowOperationID = "other"
+						if checkreporting.ValidateCommand(bad) == nil {
+							t.Fatal("accepted different invocation")
+						}
+						if _, e := checkRepository.Complete(ctx, checkreporting.Completion{Command: cmd, State: "SUCCEEDED", Reason: "COMPLETED"}); e == nil {
+							t.Fatal("fabricated verdict")
+						}
+						if _, e := checkRepository.Complete(ctx, checkreporting.Completion{Command: cmd, State: "FAILED", Reason: "VERIFICATION_FAILED"}); e != nil {
+							t.Fatal(e)
+						}
+					} else {
+						svc, e := checkreporting.NewService(checkRepository, checkreporting.Config{WorkerID: "workflow-reporter", LeaseDuration: checkreporting.LeaseDuration, Deadline: checkreporting.ProviderDeadline, RetryDelay: checkreporting.ReconciliationDelay, Now: time.Now}, unexpectedReport{t})
+						if e != nil {
+							t.Fatal(e)
+						}
+						returned, e := svc.ReportOnce(ctx)
+						if e != nil || !returned.Claimed || returned.Run.ID != child || returned.Run.Status.State != "SUCCEEDED" {
+							t.Fatal("return to workflow", e)
+						}
+					}
+					timing, e := initial.ChangeTiming(ctx, projectID, r.PipelineID, child, editor,
+						authForTenant(editor.TenantID, iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, r.PipelineID),
+						authForTenant(editor.TenantID, iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, child))
+					if e != nil || timing.RunID != child || len(timing.Tasks) != 3 || timing.Tasks[2].ReportConfirmed || timing.Tasks[2].CompletedAt == nil {
+						t.Fatal("workflow report confused with external confirmation", e)
+					}
+				}
+				finish(attempt.Child.Run, devopsbuildv1.ConclusionFailed, attempt.Operation)
+				failed := get(0)
+				if !failed.Eligible || failed.Child.Check != "FAILED" || failed.Child.CompletedAt == nil {
+					t.Fatal("lost terminal receipt")
+				}
+				if _, e := issue(next, first.key); !errors.Is(e, mainline.ErrStale) {
+					t.Fatal("key reused with different entry", e)
+				}
+				issued, e := issue(next, "next")
+				if e != nil || issued.Entry != 2 || issued.Operation == first.receipt.Operation {
+					t.Fatal("next entry", e)
+				}
+				if replay, e := issue(start, first.key); e != nil || replay != first.receipt {
+					t.Fatal("original key did not resolve to the first immutable receipt", e)
+				}
+				active := get(0)
+				if active.Entry != 2 || active.Child.Run == failed.Child.Run || active.Child.InputDigest != failed.Child.InputDigest {
+					t.Fatal("wrong child selected")
+				}
+				finish(active.Child.Run, devopsbuildv1.ConclusionPassed, active.Operation)
+				if got := get(0); got.Child.Check != "SUCCEEDED" || !got.Eligible || get(1).Child.Check != "FAILED" {
+					t.Fatal("sibling entry replaced outcome")
+				}
+				if view, e := initial.Integration(ctx, projectID, id, approved.Version, editor, fresh(editor)); e != nil || view.Admission == nil || view.Admission.Basis != checked.Admission.Basis {
+					t.Fatal("workflow changed source admission", e)
+				}
+				var calls, external int
+				if e := admin.QueryRow(ctx, `SELECT count(*),count(cr.run_id) FROM delivery.workflow_verifications w
+       LEFT JOIN delivery.check_receipts cr ON cr.tenant_id=w.tenant_id AND cr.run_id=w.run_id
+       WHERE w.tenant_id=$1 AND w.requirement_id=$2`, editor.TenantID, id).Scan(&calls, &external); e != nil || calls != 2 || external != 0 {
+					t.Fatal("workflow side effects", e, calls, external)
+				}
+				if err := repository.WithinMainline(ctx, editor, func(tx mainline.Transaction, _ time.Time) error {
+					rows, e := tx.ChangeRows(ctx, mainline.ChangeFilter{Pipeline: r.PipelineID}, active.Child.Run, mainline.ProjectChange{}, 1)
+					if e != nil {
+						return e
+					}
+					if len(rows) != 0 {
+						return errors.New("child appeared as a repository check")
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertDenied(t, func() error { _, e := pool.Exec(ctx, `DELETE FROM delivery.workflow_verifications`); return e })
+				if ready, e := checkRepository.Readiness(ctx); e != nil || ready.State != devopsv1.ReadinessReady {
+					t.Fatal("reporter readiness", e)
+				}
+			})
 			apply := domain.IntegrationCommand{Action: "SUBMIT", RequirementVersion: approved.Version, Expected: new(uint64),
 				Basis: checked.Admission.Basis, Reason: "freight reviewed"}
 			pending, e := initial.DecideIntegration(ctx, projectID, id, editor, fresh(editor), apply, "apply")
@@ -3304,11 +3476,30 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if e != nil || pendingDuty.Active.User != editor.Subject.ID || pendingDuty.Pending.User != reviewer.Subject.ID {
 				t.Fatal("lost duty", e)
 			}
+			originalQuery := mainline.VerificationQuery{Requirement: id, Version: approved.Version, Item: 1}
+			beforeMove, e := restored.WorkflowVerification(ctx, projectID, originalQuery, editor, fresh(editor))
+			if e != nil || !beforeMove.Eligible {
+				t.Fatal("reviewed workflow before rescheduling", e)
+			}
 			moved := save(approved.Version)
 			moved.Release = "next-window"
 			moved.Changes = draft.Changes
 			if _, e := restored.Requirement(ctx, "", projectID, id, 0, editor, &moved, "reschedule", permit(editor)); e != nil {
 				t.Fatal("reschedule", e)
+			}
+			history, e := restored.WorkflowVerification(ctx, projectID, originalQuery, editor, fresh(editor))
+			if e != nil || history.Eligible || history.WorkflowReceipt != beforeMove.WorkflowReceipt {
+				t.Fatal("rescheduled requirement lost or reopened an earlier invocation", e)
+			}
+			frozen := domain.WorkflowVerificationCommand{Version: originalQuery.Version, Item: originalQuery.Item, Basis: history.Basis, Expected: &history.Entry}
+			if _, e := restored.StartWorkflowVerification(ctx, projectID, id, editor, fresh(editor), frozen, "stale-workflow"); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("dispatched from a superseded requirement", e)
+			}
+			newQuery := originalQuery
+			newQuery.Version++
+			updated, e := restored.WorkflowVerification(ctx, projectID, newQuery, editor, fresh(editor))
+			if e != nil || updated.Eligible || updated.Basis == history.Basis || updated.Child != nil || updated.Entry != 0 {
+				t.Fatal("new draft inherited the old workflow", e)
 			}
 			previous, e := restored.ReleaseIntegration(ctx, projectID, draft.Release, reviewer, fresh(reviewer))
 			if e != nil || previous.Status != "EMPTY" || previous.Digest != "" || len(previous.Items)+len(previous.Members) != 0 {
@@ -5816,6 +6007,18 @@ func assertRunLifecyclePersistenceAndFencing(
 	if err != nil || reporterReadiness.State != devopsv1.ReadinessReady {
 		t.Fatalf("check reporter post-journey readiness=%#v err=%v", reporterReadiness, err)
 	}
+}
+
+type unexpectedReport struct{ t *testing.T }
+
+func (u unexpectedReport) ID() devopsv1.ResourceID { return "source-adapter-gitea-v1" }
+func (u unexpectedReport) Create(context.Context, checkreporting.Command) (checkreporting.Receipt, error) {
+	u.t.Fatal("workflow attempted a Git check")
+	return checkreporting.Receipt{}, nil
+}
+func (u unexpectedReport) Observe(context.Context, checkreporting.Command) (checkreporting.Receipt, bool, error) {
+	u.t.Fatal("workflow contacted a Git provider")
+	return checkreporting.Receipt{}, false, nil
 }
 
 func claimExpectedCheckReport(
