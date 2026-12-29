@@ -174,7 +174,7 @@ export function DevelopmentScope({ flow, pipelines, ...access }: Runtime) {
   const t = useTranslations("PipelineRuns");
   const [current, setBatch] = useState(!!flow.digest);
   const props = { project: flow.projectId, pipelines, ...access };
-  return <>
+  return <div className={styles.development}>
     {flow.digest && <div className={styles.scope}>
       <strong>{current ? t("batch") + " · v" + flow.version : t("byRequirement")}</strong>
       <Button size="small" variant="secondary" data-action="switch-workflow-scope" onClick={() => setBatch(!current)}>
@@ -183,7 +183,7 @@ export function DevelopmentScope({ flow, pipelines, ...access }: Runtime) {
     </div>}
     {current && flow.digest ? <DevelopmentRun {...props} members={flow.candidates} /> :
       <RequirementScope {...props} />}
-  </>;
+  </div>;
 }
 
 function RequirementScope(props: Access & Pick<Scope, "project" | "pipelines">) {
@@ -284,17 +284,16 @@ function DevelopmentRun({ project, members, pipelines, ...access }: Access & Sco
     for (let i = 0; i < members.length; i += 2) {
       signal.throwIfAborted();
       const pair = members.slice(i, i + 2);
-      changes.push(...await Promise.all(pair.map(member => {
+      changes.push(...await Promise.all(pair.map(async member => {
         if ("inputDigest" in member) {
           const { pipelineId, runId, inputDigest } = member;
-          return client.change(project, { pipelineId, runId, inputDigest }, signal).then(detail => {
-            if ("repositoryBindingId" in member && (detail.repositoryBindingId !== member.repositoryBindingId ||
-                detail.flow.changeNumber !== member.changeNumber || detail.flow.headCommit !== member.headCommit ||
-                (member.mergeCommit && member.mergeCommit !== detail.delivery?.candidate.mergeCommit))) {
-              throw new Error("WORKFLOW_SOURCE_CHANGED");
-            }
-            return detail;
-          });
+          const detail = await client.change(project, { pipelineId, runId, inputDigest }, signal);
+          if ("repositoryBindingId" in member && (detail.repositoryBindingId !== member.repositoryBindingId ||
+              detail.flow.changeNumber !== member.changeNumber || detail.flow.headCommit !== member.headCommit ||
+              (member.mergeCommit && member.mergeCommit !== detail.delivery?.candidate.mergeCommit))) {
+            throw new HttpProblem(409, "WORKFLOW_SOURCE_CHANGED");
+          }
+          return detail;
         }
         return client.releaseEvidence(project, member, signal);
       })));

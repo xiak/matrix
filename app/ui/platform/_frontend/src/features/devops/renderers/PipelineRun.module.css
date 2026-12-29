@@ -112,15 +112,19 @@
 .flowPanel > .caption { padding-block-start: 12px; }
 .flowPanel > [data-flow-id] { border: none; padding-inline: 0; }
 .pending { min-height: 12rem; display: flex; align-items: center; justify-content: center; gap: .5rem; }
-.trace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.trace, .development { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .trace > button { justify-self: start; }
 .trace > :empty { display: none; }
 .scope { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; }
-.scope select { width: min(24rem, 100%); min-width: 0; }
+.scope select { width: min(24rem, 100%); min-width: 0; text-overflow: ellipsis; }
 .scope button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .scope svg { width: 16px; height: 16px; }
 .members summary { cursor: pointer; font-weight: var(--xiak-font-weight-semibold); }
 .members p { padding-block-start: .25rem; }
+@container (width < 440px) {
+  .scope > select { flex: 1; }
+  .scope > button[data-action=workflow-version] { flex-basis: 100%; }
+}
 @container run (width < 1100px) {
   .root .flowNode .subflow { display: none; }
   .flowLanes { --source: 146px; }

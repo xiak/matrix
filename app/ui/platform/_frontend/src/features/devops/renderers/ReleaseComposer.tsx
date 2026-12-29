@@ -175,6 +175,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const graph = draft ?? flow?.graph ?? template(pipelines, false);
   const locked = pending || problem === "changed" || problem === "unavailable";
   const development = view === "development";
+  const canvas = !development && (view === "design" || !flow?.digest);
   const editable = editing && !salesClosed;
   const issue = activationIssue(graph) ?? (graph.nodes.some((n) => n.pipelineId && !pipelines.some((p) => p.id === n.pipelineId))
     ? "bindings" : undefined);
@@ -253,6 +254,18 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     {problem && <Alert status="warning">{t(problem === "expired" ? "review.EXPIRED.description" :
       reviewLink && problem === "changed" ? "review.staleLink" : problem)}</Alert>}
     {flow && <>
+      <div className={styles.runViews} role="group" aria-label={runs("views")}>
+        <Button variant="ghost" size="small" aria-pressed={development} data-action="development-run"
+          onClick={() => setView("development")}><ListChecks aria-hidden />{runs("title")}</Button>
+        {flow.digest && <Button variant="ghost" size="small" aria-pressed={view === "run"} data-action="workflow-run" onClick={() => setView("run")}>
+          <GitBranch aria-hidden />{runs("run")}
+        </Button>}
+        <Button variant="ghost" size="small" aria-pressed={canvas}
+          data-action="workflow-design" onClick={() => setView("design")}>
+          <Workflow aria-hidden />{runs("design")}
+        </Button>
+        {!draft && example}
+      </div>
       {!development && <>{editing ? <div className={styles.templates}>
         {editable && <div className={styles.line}>
           <span>{t("templates")}</span>
@@ -270,27 +283,14 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       {graph.planRequired && (editing || (flow.state === "ARMED" && !ready)) && <p>{planText("required")}</p>}
       {flow.plan && planStatus && <FrozenPlan plan={flow.plan} status={planStatus} />}
       </>}
-      <div className={styles.runViews} role="group" aria-label={runs("views")}>
-        <Button variant="ghost" size="small" aria-pressed={development} data-action="development-run"
-          onClick={() => setView("development")}><ListChecks aria-hidden />{runs("title")}</Button>
-        {flow.digest && <Button variant="ghost" size="small" aria-pressed={view === "run"} data-action="workflow-run" onClick={() => setView("run")}>
-          <GitBranch aria-hidden />{runs("run")}
-        </Button>}
-        <Button variant="ghost" size="small" aria-pressed={view === "design" || (!flow.digest && !development)}
-          data-action="workflow-design" onClick={() => setView("design")}>
-          <Workflow aria-hidden />{runs("design")}
-        </Button>
-        {!draft && example}
-      </div>
       <div inert={locked || undefined}>
-        {development || (flow.digest && view === "run") ? locked ? pending && <Spinner /> :
-          development ? <DevelopmentScope key={flow.version} flow={flow}
-            tenant={tenant} pipelines={pipelines} routes={routes} credential={credential}
-            onExpired={() => deny(401)} /> :
-          <ReleaseRun key={flow.version + ":" + flow.digest} flow={flow} tenant={tenant} pipelines={pipelines}
-            routes={routes} credential={credential} onExpired={() => deny(401)} />
-          : <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} onChange={edit}
-          pipelines={pipelines} steps={flow.steps} />}
+        {canvas && <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable}
+          onChange={edit} pipelines={pipelines} steps={flow.steps} />}
+        {!canvas && pending && <Spinner />}
+        {!locked && development && <DevelopmentScope key={flow.version} flow={flow}
+          tenant={tenant} pipelines={pipelines} routes={routes} credential={credential} onExpired={() => deny(401)} />}
+        {!locked && view === "run" && flow.digest && <ReleaseRun key={flow.version + flow.digest} flow={flow}
+          tenant={tenant} pipelines={pipelines} routes={routes} credential={credential} onExpired={() => deny(401)} />}
       </div>
       {!development && !editing && <Batch flow={flow} onInspect={locked ? undefined : setImpactPipeline} />}
       {impact && !locked && <ReleaseImpact flow={flow} candidate={impact} tenant={tenant} routes={routes}
