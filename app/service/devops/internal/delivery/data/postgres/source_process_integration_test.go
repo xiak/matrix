@@ -176,6 +176,14 @@ func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, changesProcessDSNEnvironment)
 }
 
+const templateProcessDSN = "MATRIX_DEVOPS_RELEASE_TEMPLATE_PROCESS_TEST_DSN"
+
+// Two projects in separate authorities with the same local identifiers.
+// No publication, deployment grant, or active release is required.
+func TestReleaseTemplatesWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, templateProcessDSN)
+}
+
 func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
 	delivery := environment == deliveryBuildDSN || environment == deliveryPublicationDSN
@@ -279,7 +287,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		freight = checkoutProgram(freight)
 	}
 	var change sourceProcessChange
-	if environment != nativeWebhookDSN {
+	if environment != nativeWebhookDSN && environment != templateProcessDSN {
 		change = provisionSourceProcessChange(t, upstream, repository, freight, rotation)
 	}
 	fetchCredential := provisionSourceProcessToken(
@@ -519,6 +527,17 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	api := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+apiAddress))
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
+
+	if environment == templateProcessDSN {
+		peer, _ := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
+		for tenant, owner := range map[devopsv1.TenantID]string{sourceProcessTenantID: repository.owner, peerTenant: peer.owner} {
+			second := provisionSourceProcessRepository(t, upstream, owner)
+			configureProcessPipeline(t, ctx, configuration, tenant, second, "binding-packing", "pipeline-packing", "packing")
+		}
+		users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
+		users.verifyReleaseTemplates(t, iamEndpoint, apiEndpoint)
+		return
+	}
 
 	if environment == nativeWebhookDSN {
 		peer, webhook := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
@@ -1196,7 +1215,13 @@ func provisionSourceProcessUsers(t *testing.T, ctx context.Context, iamAPI strin
 	}
 	readerName, readerPassword := user.LoginName+"@"+string(user.AccountID), "Test-7!"+rand.Text()
 	credential := activate(readerName, initial, "proof-reader", readerPassword)
-	grantTo := func(target, label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
+	grantTo := sourceProjectGrants(t, call, iamAPI, root)
+	return sourceProcessUsers{call: call, login: login, activate: activate, grantTo: grantTo, user: user, root: root, credential: credential, readerName: readerName, readerPassword: readerPassword}
+}
+
+func sourceProjectGrants(t *testing.T, call func(string, string, string, any, int) []byte, iamAPI, root string) func(string, string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
+	t.Helper()
+	return func(target, label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
 		t.Helper()
 		var policy iamv1.PolicyDetail
 		policyResponse := call(http.MethodPost, iamAPI+"/v1/policies", root, iamv1.CreatePolicyRequest{
@@ -1217,7 +1242,123 @@ func provisionSourceProcessUsers(t *testing.T, ctx context.Context, iamAPI strin
 		}
 		return result
 	}
-	return sourceProcessUsers{call: call, login: login, activate: activate, grantTo: grantTo, user: user, root: root, credential: credential, readerName: readerName, readerPassword: readerPassword}
+}
+
+func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api string) {
+	t.Helper()
+	call := u.call
+	project := "project-source-process"
+	grant := func(label string, kind iamv1.ResourceKind, id string, action iamv1.Action) iamv1.PolicyAttachment {
+		return u.grantTo(string(u.user.ID), label, iamv1.PolicyStatement{
+			SID: "item", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{action},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: kind, Match: iamv1.PolicyResourceExact, ID: id}},
+		})
+	}
+	revoke := func(a iamv1.PolicyAttachment, id string) {
+		call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(a.ID)+":revoke", u.root, iamv1.RevokePolicyAttachmentRequest{ResourceVersion: a.ResourceVersion, RequestID: id}, 200)
+	}
+	url := api + "/v1/projects/" + project + "/release-templates"
+	flow := api + "/v1/projects/" + project + "/release-flow"
+	graph := domain.ReleaseGraph{PlanRequired: true,
+		Nodes: []domain.ReleaseNode{{ID: "verify1", Kind: "VERIFY", Pipeline: sourceProcessPipelineID, X: 30, Y: 40}, {ID: "verify2", Kind: "VERIFY", Pipeline: "pipeline-packing", X: 30, Y: 200}, {ID: "review", Kind: "APPROVAL", X: 320, Y: 120}, {ID: "ship", Kind: "RELEASE", X: 620, Y: 120}},
+		Edges: []domain.ReleaseEdge{{From: "verify1", To: "review"}, {From: "verify2", To: "review"}, {From: "review", To: "ship"}}}
+	zero := uint64(0)
+	cmd := domain.SaveTemplate{Name: "正式发布", Expected: &zero, Graph: graph}
+	list := func(credential string, n int) {
+		t.Helper()
+		var result struct {
+			Items []domain.ReleaseTemplateSummary
+		}
+		if json.Unmarshal(call(http.MethodGet, url, credential, nil, 200), &result) != nil || result.Items == nil || len(result.Items) != n {
+			t.Fatal("template directory", n)
+		}
+	}
+	save := func(credential string, c domain.SaveTemplate) domain.ReleaseTemplate {
+		t.Helper()
+		var result domain.ReleaseTemplate
+		if json.Unmarshal(call(http.MethodPost, url, credential, c, 200), &result) != nil || result.Name != c.Name || !reflect.DeepEqual(result.Graph, c.Graph) {
+			t.Fatal("template save")
+		}
+		return result
+	}
+	call(http.MethodGet, url, u.credential, nil, 403)
+	grant("read-project", iamv1.ResourceDevOpsProject, project, iamv1.ActionDevOpsProjectRead)
+	grant("read-freight", iamv1.ResourcePipeline, string(sourceProcessPipelineID), iamv1.ActionDevOpsPipelineRead)
+	edit := grant("edit-template", iamv1.ResourceDevOpsProject, project, iamv1.ActionDevOpsReleaseEdit)
+	call(http.MethodPost, url, u.credential, cmd, 403)
+	packing := grant("read-packing", iamv1.ResourcePipeline, "pipeline-packing", iamv1.ActionDevOpsPipelineRead)
+	first := save(u.credential, cmd)
+	if first.Version != 1 || !first.ValidFor(sourceProcessTenantID, devopsv1.ResourceID(project)) {
+		t.Fatal("first revision")
+	}
+	exact := url + "?templateId=" + string(first.ID) + "&version=1"
+	changed := cmd
+	changed.ID, changed.Expected, changed.Graph.PlanRequired = first.ID, &first.Version, false
+	if second := save(u.credential, changed); second.Version != 2 || second.ID != first.ID || second.Digest == first.Digest {
+		t.Fatal("version")
+	}
+	call(http.MethodPost, url, u.credential, processMutation{command: changed, key: "another-change"}, 409)
+	if r := save(u.credential, cmd); !reflect.DeepEqual(first, r) {
+		t.Fatal("retry returned latest")
+	}
+	fix := cmd
+	fix.Name, fix.Graph.PlanRequired = "紧急修复", false
+	save(u.credential, fix)
+	list(u.credential, 2)
+	var current mainline.ReleaseView
+	if json.Unmarshal(call(http.MethodGet, flow, u.credential, nil, 200), &current) != nil || current.Version != 0 || current.State != "EMPTY" {
+		t.Fatal("template changed release")
+	}
+	var historical domain.ReleaseTemplate
+	if json.Unmarshal(call(http.MethodGet, exact, u.credential, nil, 200), &historical) != nil || !reflect.DeepEqual(historical, first) {
+		t.Fatal("history")
+	}
+	receipt := domain.ReleaseCommand{Action: "SAVE", Expected: &zero, Graph: &historical.Graph}
+	call(http.MethodPost, flow, u.credential, receipt, 403)
+	call(http.MethodPost, flow, u.root, receipt, 200)
+	third := fix
+	third.Name = "音视频联发"
+	save(u.credential, third)
+	if json.Unmarshal(call(http.MethodGet, flow, u.credential, nil, 200), &current) != nil || current.State != "DRAFT" || current.Version != 1 || !reflect.DeepEqual(current.Graph, &first.Graph) {
+		t.Fatal("draft mutated")
+	}
+	initial := "Test-8!" + rand.Text()
+	call(http.MethodPost, iamAPI+"/v1/accounts", u.root, map[string]string{
+		"id": string(peerTenant), "displayName": "Other tenant", "rootLoginName": "proof.other", "rootDisplayName": "Other owner",
+		"initialPassword": initial, "requestId": "proof-tenant-other"}, http.StatusCreated)
+	other := u.activate("proof.other", initial, "proof-secondary", "Test-7!"+rand.Text())
+	list(other, 0)
+	call(http.MethodGet, exact, other, nil, 403)
+	call(http.MethodPost, url, other, cmd, 403)
+	var member iamv1.User
+	password := "Test-9!" + rand.Text()
+	if json.Unmarshal(call(http.MethodPost, iamAPI+"/v1/users", other, map[string]any{
+		"loginName": "release.editor", "displayName": "Release editor", "initialPassword": password,
+		"permissionBoundary": nil, "requestId": "peer-editor-create",
+	}, http.StatusCreated), &member) != nil || string(member.AccountID) != string(peerTenant) {
+		t.Fatal("peer editor")
+	}
+	editor := u.activate(member.LoginName+"@"+string(member.AccountID), password, "proof-peer-editor", "Test-7!"+rand.Text())
+	sourceProjectGrants(t, call, iamAPI, other)(string(member.ID), "team-template",
+		iamv1.PolicyStatement{SID: "project", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsReleaseEdit},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: project}}},
+		iamv1.PolicyStatement{SID: "pipelines", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineRead},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)},
+				{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: "pipeline-packing"}}})
+	peer := save(editor, cmd)
+	if peer.ID == first.ID || !peer.ValidFor(peerTenant, devopsv1.ResourceID(project)) {
+		t.Fatal("cross-tenant revision")
+	}
+	list(other, 1)
+	list(u.credential, 3)
+	revoke(edit, "stop-edit")
+	call(http.MethodPost, url, u.credential, cmd, 403)
+	call(http.MethodGet, exact, u.credential, nil, 200)
+	revoke(packing, "stop-packing")
+	list(u.credential, 0)
+	call(http.MethodGet, exact, u.credential, nil, 403)
+	list(other, 1)
+	t.Log("template history, explicit draft copy, two independent projects and current grants verified")
 }
 
 func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, installation *poolInstallation) {
@@ -4154,8 +4295,14 @@ func configureSourceProcess(
 	); err != nil {
 		t.Fatal(err)
 	}
+	return configureProcessPipeline(t, ctx, configuration, tenant, repository, sourceProcessBindingID, sourceProcessPipelineID, "source-process")
+}
+
+func configureProcessPipeline(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, tenant devopsv1.TenantID, repository sourceProcessRepository, bindingID, pipelineID devopsv1.ResourceID, name string) devopsv1.PipelineActivation {
+	t.Helper()
+	projectID := devopsv1.ResourceID("project-source-process")
 	binding := devopsv1.CreateRepositoryBindingRequest{
-		ID: sourceProcessBindingID, Name: "source-process",
+		ID: bindingID, Name: name,
 		ProjectID: projectID,
 		Spec: devopsv1.RepositoryBindingSpec{
 			SourceConnectionID:   sourceProcessConnectionID,
@@ -4168,9 +4315,9 @@ func configureSourceProcess(
 		pipelineconfiguration.CreateRepositoryBindingCommand{
 			Authorization: authForTenant(
 				tenant, iamv1.ActionDevOpsRepositoryBindingCreate,
-				iamv1.ResourceRepositoryBinding, sourceProcessBindingID,
+				iamv1.ResourceRepositoryBinding, bindingID,
 			),
-			Request: binding, IdempotencyKey: "create-binding-source-process",
+			Request: binding, IdempotencyKey: "create-binding-" + name,
 		},
 	); err != nil {
 		t.Fatal(err)
@@ -4180,13 +4327,13 @@ func configureSourceProcess(
 		pipelineconfiguration.CreatePipelineCommand{
 			Authorization: authForTenant(
 				tenant, iamv1.ActionDevOpsPipelineCreate,
-				iamv1.ResourcePipeline, sourceProcessPipelineID,
+				iamv1.ResourcePipeline, pipelineID,
 			),
 			Request: devopsv1.CreatePipelineRequest{
-				ID: sourceProcessPipelineID, Name: "source-process", ProjectID: projectID,
-				Draft: draft(sourceProcessBindingID),
+				ID: pipelineID, Name: name, ProjectID: projectID,
+				Draft: draft(bindingID),
 			},
-			IdempotencyKey: "create-pipeline-source-process",
+			IdempotencyKey: "create-pipeline-" + name,
 		},
 	)
 	if err != nil {
@@ -4197,11 +4344,11 @@ func configureSourceProcess(
 		pipelineconfiguration.ActivatePipelineCommand{
 			Authorization: authForTenant(
 				tenant, iamv1.ActionDevOpsPipelineActivate,
-				iamv1.ResourcePipeline, sourceProcessPipelineID,
+				iamv1.ResourcePipeline, pipelineID,
 			),
-			PipelineID:              sourceProcessPipelineID,
+			PipelineID:              pipelineID,
 			ExpectedResourceVersion: pipeline.Value.Metadata.ResourceVersion,
-			IdempotencyKey:          "activate-pipeline-source-process",
+			IdempotencyKey:          "activate-pipeline-" + name,
 		},
 	)
 	if err != nil {

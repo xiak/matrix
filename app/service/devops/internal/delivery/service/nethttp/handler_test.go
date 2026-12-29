@@ -2375,6 +2375,118 @@ func TestReleasePermissionPreviewIsSelfOnlyVersionedAndReadOnly(t *testing.T) {
 	}
 }
 
+type templateHistory struct {
+	mainline.Transaction
+	saved domain.ReleaseTemplate
+}
+
+func (s *templateHistory) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return fn(s, time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
+}
+func (s *templateHistory) ReleaseTemplates(_ context.Context, id devopsv1.ResourceID, version uint64) ([]domain.ReleaseTemplate, error) {
+	if s.saved.Version == 0 || id != "" && (s.saved.ID != id || s.saved.Version != version) {
+		return nil, nil
+	}
+	return []domain.ReleaseTemplate{s.saved}, nil
+}
+func (s *templateHistory) RecordTemplate(_ context.Context, r domain.ReleaseTemplate, key, request string, decisions []string) (domain.ReleaseTemplate, error) {
+	if len(decisions) < 4 || key == "" || request == "" {
+		return domain.ReleaseTemplate{}, errors.New("missing evidence")
+	}
+	s.saved = r
+	return r, nil
+}
+
+func TestReleaseTemplateAuthorityHistoryAndClosedCommands(t *testing.T) {
+	viewer := &permissionViewer{}
+	store := &templateHistory{}
+	ledger := &mainline.Ledger{Store: store}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pipelineFailure, errorEdit error
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = string(q.Action) + "-" + q.Resource.ID
+		switch q.Action {
+		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsReleaseEdit:
+			if q.Resource.ID != "shop" || q.Resource.Kind != iamv1.ResourceDevOpsProject {
+				t.Fatal("wrong project")
+			}
+			if q.Action == iamv1.ActionDevOpsReleaseEdit {
+				return errorEdit
+			}
+		case iamv1.ActionDevOpsPipelineRead:
+			if q.Resource.Kind != iamv1.ResourcePipeline {
+				t.Fatal("wrong pipeline")
+			}
+			if q.Resource.ID == "tax" {
+				return pipelineFailure
+			}
+		default:
+			t.Fatal("unexpected authority", q.Action)
+		}
+		return nil
+	}
+	request := func(query, body string, want int) string {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, "/v1/projects/shop/release-templates"+query, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer console")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "templates-01")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || want != 200 && strings.Contains(w.Body.String(), "security-team") {
+			t.Fatalf("status=%d want=%d response=%s", w.Code, want, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	const body = `{"name":"security-team","expectedVersion":0,"graph":{"planRequired":true,"nodes":[{"id":"a","kind":"VERIFY","pipelineId":"tax","x":0,"y":1},{"id":"b","kind":"VERIFY","pipelineId":"api","x":4,"y":7},{"id":"gate","kind":"APPROVAL","x":7,"y":3},{"id":"end","kind":"RELEASE","x":12,"y":3}],"edges":[{"from":"a","to":"gate"},{"from":"b","to":"gate"},{"from":"gate","to":"end"}]}}`
+	request("?version=1", body, 400)
+	for _, bad := range []string{`"templateId":null,`, `"actor":"other",`, `"name":"dup",`, `"expectedVersion":0,`, `"inputs":[],`, `"scope":{},`} {
+		request("", "{"+bad+body[1:], 400)
+	}
+	for _, flag := range []string{"null", "false", "1"} {
+		request("", strings.Replace(body, "true", flag, 1), 400)
+	}
+	errorEdit = port.ErrActionDenied
+	request("", body, 403)
+	errorEdit = nil
+	pipelineFailure = port.ErrActionDenied
+	request("", body, 403)
+	pipelineFailure = nil
+	request("", body, 200)
+	query := "?templateId=" + string(store.saved.ID) + "&version=1"
+	if !strings.Contains(request(query, "", 200), `"pipelineId":"tax"`) {
+		t.Fatal("missing exact graph")
+	}
+	if s := request("", "", 200); !strings.Contains(s, "security-team") || strings.Contains(s, "pipelineId") {
+		t.Fatal("expected only visible summaries")
+	}
+	for _, q := range []string{"?", "?version=1", "?templateId=" + string(store.saved.ID), query + "&version=1", query + "&extra=1", query + "x", query[:len(query)-1] + "0", query[:len(query)-1] + "01"} {
+		request(q, "", 400)
+	}
+	request(query+"0", "", 403)
+	pipelineFailure = port.ErrActionDenied
+	if s := request("", "", 200); !strings.Contains(s, `"items":[]`) {
+		t.Fatal("hidden template counted")
+	}
+	request(query, "", 403)
+	updated := strings.Replace(body, `"expectedVersion":0`, `"expectedVersion":1,"templateId":"`+string(store.saved.ID)+`"`, 1)
+	request("", strings.Replace(updated, "tax", "new", 1), 403)
+	pipelineFailure = port.ErrAuthorizationUnavailable
+	request("", "", 503)
+	pipelineFailure = nil
+	ledger.SalesClosed = true
+	request("", body, 403)
+	request(query, "", 200)
+}
 func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.T) {
 	a := &fakeAuthorizer{}
 	history := &releaseHistory{}

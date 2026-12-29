@@ -2266,6 +2266,62 @@ REVOKE ALL ON FUNCTION delivery.check_integration_decision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER integration_decision BEFORE INSERT ON delivery.integration_decisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_integration_decision();
 
+-- Template revisions are independent of release_flow_versions. Slot counts
+-- are checked in the same serializable transaction as the append.
+CREATE TABLE IF NOT EXISTS delivery.release_template_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    template_id text COLLATE "C" NOT NULL CHECK (template_id ~ '^tpl-[a-f0-9]{32}$'),
+    name text COLLATE "C" NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text NOT NULL CHECK (actor_id <> ''),
+    key_digest text NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) BETWEEN 4 AND 18
+        AND decision_ids[1] <> decision_ids[2] AND array_position(decision_ids,NULL) IS NULL
+        AND array_position(decision_ids,'') IS NULL),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,template_id,version),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'templateId'=template_id AND document->>'name'=name
+        AND (document->>'version')::bigint=version AND (document->>'savedAt')::timestamptz=recorded_at
+        AND document->>'digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND jsonb_array_length(document#>'{graph,nodes}') BETWEEN 4 AND 16
+        AND jsonb_array_length(document#>'{graph,edges}') BETWEEN 3 AND 32) IS TRUE)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS release_template_names
+    ON delivery.release_template_revisions(tenant_id,project_id,name) WHERE version=1;
+ALTER TABLE delivery.release_template_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_template_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_release_template_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NEW.version=1 THEN
+        IF (SELECT count(*) FROM delivery.release_template_revisions
+            WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND version=1) >= 16 THEN
+            RAISE EXCEPTION 'template limit' USING ERRCODE='40001';
+        END IF;
+    ELSIF NOT EXISTS (SELECT FROM delivery.release_template_revisions
+        WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND template_id=NEW.template_id
+        AND version=NEW.version-1 AND name=NEW.name) THEN
+        RAISE EXCEPTION 'template version conflict' USING ERRCODE='40001';
+    END IF;
+    IF EXISTS (SELECT FROM jsonb_array_elements(NEW.document#>'{graph,nodes}') node
+        WHERE node->>'kind'='VERIFY' AND NOT EXISTS (SELECT FROM delivery.pipelines
+            WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND id=node->>'pipelineId')) THEN
+        RAISE EXCEPTION 'unavailable template pipeline' USING ERRCODE='23503';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_release_template_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER release_template_revision BEFORE INSERT ON delivery.release_template_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_release_template_revision();
+
 CREATE TABLE IF NOT EXISTS delivery.release_flow_versions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -2660,7 +2716,7 @@ BEGIN
         'repository_lookups',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -10592,6 +10648,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT (tenant_id,project_id,release_name,digest,attempt,actor_id,request_id,decision_ids,key_digest,input_digest,execution_id,plan)
