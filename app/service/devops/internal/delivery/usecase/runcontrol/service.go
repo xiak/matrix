@@ -62,6 +62,9 @@ func (service *Service) Logs(ctx context.Context, query LogQuery) (devopsv1.Pipe
 type LogSnapshot struct {
 	Page   devopsv1.PipelineRunLogPage
 	Status devopsv1.PipelineRunStatus
+	// A settled VERIFY node cannot append another batch, even while its
+	// sibling is running. Neither an empty page nor a preview settles it.
+	NodeClosed bool
 }
 
 func (service *Service) ObserveLogs(ctx context.Context, query LogQuery, runRead port.Authorization) (LogSnapshot, error) {
@@ -111,14 +114,14 @@ func (service *Service) readLogs(ctx context.Context, query LogQuery, runRead *p
 		if err != nil {
 			return err
 		}
-		operation := newLogReadOperation(query, now)
+		operation := newLogReadOperation(query, now, runRead != nil && query.Node != nil)
 		submission := LogReadSubmission{
 			Operation: operation, AuditEvent: newLogReadEvent(operation),
 		}
 		if err := ValidateLogReadSubmission(submission); err != nil {
 			return fmt.Errorf("invalid PipelineRun log read submission: %w", err)
 		}
-		page, found, err := tx.ReadPipelineRunLogs(
+		stored, found, err := tx.ReadPipelineRunLogs(
 			txCtx, query.RunID, query.AfterSequence, submission,
 		)
 		if err != nil {
@@ -127,13 +130,14 @@ func (service *Service) readLogs(ctx context.Context, query LogQuery, runRead *p
 		if !found {
 			return ErrNotFound
 		}
-		if devopsv1.ValidatePipelineRunLogPage(page) != nil ||
+		page := stored.Page
+		if stored.NodeClosed && !operation.FollowNode || devopsv1.ValidatePipelineRunLogPage(page) != nil ||
 			(page.Node == nil) != (query.Node == nil) || (query.Node != nil && *page.Node != *query.Node) ||
 			page.RunID != query.RunID || page.AfterSequence != query.AfterSequence ||
 			!page.ReadAt.Equal(now) {
 			return errors.New("stored PipelineRun log page is invalid")
 		}
-		result.Page = page
+		result.Page, result.NodeClosed = page, stored.NodeClosed
 		return nil
 	})
 	if err != nil {
@@ -414,15 +418,16 @@ func newReplayEvent(operation ReplayOperation) auditv1.Event {
 	}
 }
 
-func newLogReadOperation(query LogQuery, now time.Time) LogReadOperation {
+func newLogReadOperation(query LogQuery, now time.Time, followNode bool) LogReadOperation {
 	operation := LogReadOperation{
 		SchemaVersion: "v1", TenantID: query.Authorization.TenantID,
 		Kind: logReadKind, RunID: query.RunID, RequestedBy: query.Authorization.Subject,
 		IAMDecisionID: query.Authorization.DecisionID, IAMAction: query.Authorization.Action,
 		IAMResource: query.Authorization.Resource, AfterSequence: query.AfterSequence,
-		Node: query.Node, RequestDigest: logReadRequestDigest(query.RunID, query.AfterSequence, query.Node),
-		Target:    auditv1.TargetReference{Kind: auditv1.TargetPipelineRun, ID: string(query.RunID)},
-		RequestID: query.Authorization.RequestID, CorrelationID: query.Authorization.CorrelationID,
+		Node: query.Node, FollowNode: followNode,
+		RequestDigest: logReadRequestDigest(query.RunID, query.AfterSequence, query.Node, followNode),
+		Target:        auditv1.TargetReference{Kind: auditv1.TargetPipelineRun, ID: string(query.RunID)},
+		RequestID:     query.Authorization.RequestID, CorrelationID: query.Authorization.CorrelationID,
 		TraceParent: query.Authorization.TraceParent, CreatedAt: now,
 	}
 	operation.ID = logReadOperationID(operation)
@@ -444,7 +449,7 @@ func newLogReadEvent(operation LogReadOperation) auditv1.Event {
 	}
 }
 
-func logReadRequestDigest(runID devopsv1.ResourceID, afterSequence uint64, node *devopsv1.VerificationLogNode) string {
+func logReadRequestDigest(runID devopsv1.ResourceID, afterSequence uint64, node *devopsv1.VerificationLogNode, followNode bool) string {
 	digest := sha256.New()
 	writeLogReadDigestString(digest, "matrix-devops-pipeline-run-log-read-v1")
 	writeLogReadDigestString(digest, string(runID))
@@ -452,6 +457,9 @@ func logReadRequestDigest(runID devopsv1.ResourceID, afterSequence uint64, node 
 	if node != nil {
 		writeLogReadDigestString(digest, string(node.Task))
 		writeLogReadDigestUint64(digest, uint64(node.Attempt))
+		if followNode {
+			writeLogReadDigestUint64(digest, 1)
+		}
 	}
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }

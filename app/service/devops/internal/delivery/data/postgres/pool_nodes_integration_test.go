@@ -115,6 +115,7 @@ type signedSlotGate struct {
 
 	verificationRoute      string
 	readLiveGraph          func(devops.ResourceID)
+	readSettledNode        func(devops.ResourceID)
 	readGraphLogs          func(devops.ResourceID)
 	winner                 string
 	workerDSN, archiveRoot string
@@ -502,6 +503,7 @@ func (g *signedSlotGate) verifyGraph(t *testing.T, ctx context.Context, admin *p
 			t.Fatal("read graph output", id, err)
 		}
 		if i == 0 {
+			g.readSettledNode(run.ID)
 			worker.crash(t)
 			makeRunTaskDue(t, ctx, admin, command)
 			worker = g.launchWorker()

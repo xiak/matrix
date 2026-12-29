@@ -442,11 +442,18 @@ func readPipelineRunLogsOperation() object {
 					"maximum": devopsv1.FixedMaxLogBytes, "default": 0,
 				},
 			},
-			object{"name": "node", "in": "query", "required": false, "description": "Independent task. Requires attempt.", "schema": openapi31.Ref("VerificationStepKind")},
-			object{"name": "attempt", "in": "query", "required": false, "description": "VERIFY attempt. Requires node.", "schema": object{"type": "integer", "minimum": 1, "maximum": 100}},
+			logNodeParameter(), logAttemptParameter(),
 		},
 		"responses": responses,
 	}
+}
+
+func logNodeParameter() object {
+	return object{"name": "node", "in": "query", "required": false, "description": "Independent task. Requires attempt.", "schema": openapi31.Ref("VerificationStepKind")}
+}
+
+func logAttemptParameter() object {
+	return object{"name": "attempt", "in": "query", "required": false, "description": "VERIFY attempt. Requires node.", "schema": object{"type": "integer", "minimum": 1, "maximum": 100}}
 }
 
 func streamPipelineRunLogsOperation() object {
@@ -460,12 +467,15 @@ func streamPipelineRunLogsOperation() object {
 			names = append(names, n)
 		}
 		sort.Strings(names)
+		if kind != "PAGE" {
+			fields["node"] = openapi31.Ref("VerificationLogNode")
+		}
 		return object{"type": "object", "additionalProperties": false, "properties": fields, "required": names}
 	}
 	page := frame("PAGE", object{"page": openapi31.Ref("PipelineRunLogPage")})
 	page["properties"].(object)["previews"] = object{"type": "array", "minItems": 1, "maxItems": 2, "items": openapi31.Ref("VerificationLogPreview"),
 		"description": "Optional complete set of signed live VERIFY samples, one per task. Absence clears the set. Replace by node, expire locally, never append to confirmed output or advance the cursor."}
-	responses["200"] = object{"description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption.",
+	responses["200"] = object{"description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. For a selected node, page.node, INSIGHT.node and END.node echo the task and attempt and at most one matching preview is allowed. For a whole run the selectors are absent. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption.",
 		"content": object{"application/x-ndjson": object{"schema": object{"oneOf": []any{
 			page,
 			frame("INSIGHT", object{"runId": id, "stage": object{"const": "VERIFY"}, "format": object{"const": "MARKDOWN"}, "source": object{"const": "MATRIX"},
@@ -474,8 +484,8 @@ func streamPipelineRunLogsOperation() object {
 			frame("END", object{"runId": id, "nextSequence": seq, "reason": object{"type": "string", "enum": []string{"CONTINUE", "COMPLETE", "DENIED", "UNAVAILABLE"}}}),
 		}}}}}
 	return object{"operationId": "streamPipelineRunLogs", "summary": "Follow confirmed MR verification output and independent Markdown observations",
-		"description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Resume a CONTINUE from nextSequence. COMPLETE means terminal and drained, including failed runs. DENIED invalidates prior content. The required query order is afterSequence then lang.",
-		"parameters":  []any{pipelineRunIDParameter(), object{"name": "afterSequence", "in": "query", "required": true, "schema": seq}, object{"name": "lang", "in": "query", "required": true, "schema": object{"type": "string", "enum": []string{"zh-CN", "en"}}}},
+		"description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Supply afterSequence then lang, optionally followed by node then attempt. Only that task and attempt contribute previews and archived chunks. Resume CONTINUE with the same selection and nextSequence, a run-wide cursor. An empty page may still be waiting. COMPLETE means the selection is closed and drained, even when a sibling is still running. INSIGHT.state is the MR state, not a node verdict. DENIED invalidates prior content.",
+		"parameters":  []any{pipelineRunIDParameter(), object{"name": "afterSequence", "in": "query", "required": true, "schema": seq}, object{"name": "lang", "in": "query", "required": true, "schema": object{"type": "string", "enum": []string{"zh-CN", "en"}}}, logNodeParameter(), logAttemptParameter()},
 		"responses":   responses}
 }
 

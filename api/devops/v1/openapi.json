@@ -16826,7 +16826,7 @@
     },
     "/v1/runs/{runId}/log-stream": {
       "get": {
-        "description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Resume a CONTINUE from nextSequence. COMPLETE means terminal and drained, including failed runs. DENIED invalidates prior content. The required query order is afterSequence then lang.",
+        "description": "Both run and log reads are authorized for each page. A committed log read is audited before its PAGE frame. Supply afterSequence then lang, optionally followed by node then attempt. Only that task and attempt contribute previews and archived chunks. Resume CONTINUE with the same selection and nextSequence, a run-wide cursor. An empty page may still be waiting. COMPLETE means the selection is closed and drained, even when a sibling is still running. INSIGHT.state is the MR state, not a node verdict. DENIED invalidates prior content.",
         "operationId": "streamPipelineRunLogs",
         "parameters": [
           {
@@ -16858,6 +16858,26 @@
                 "en"
               ],
               "type": "string"
+            }
+          },
+          {
+            "description": "Independent task. Requires attempt.",
+            "in": "query",
+            "name": "node",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/VerificationStepKind"
+            }
+          },
+          {
+            "description": "VERIFY attempt. Requires node.",
+            "in": "query",
+            "name": "attempt",
+            "required": false,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
             }
           }
         ],
@@ -16904,6 +16924,9 @@
                           "maxLength": 8192,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "node": {
+                          "$ref": "#/components/schemas/VerificationLogNode"
                         },
                         "observedAt": {
                           "$ref": "#/components/schemas/Timestamp"
@@ -16952,6 +16975,9 @@
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "node": {
+                          "$ref": "#/components/schemas/VerificationLogNode"
+                        },
                         "reason": {
                           "enum": [
                             "CONTINUE",
@@ -16982,7 +17008,7 @@
                 }
               }
             },
-            "description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption."
+            "description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. For a selected node, page.node, INSIGHT.node and END.node echo the task and attempt and at most one matching preview is allowed. For a whole run the selectors are absent. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption."
           },
           "400": {
             "$ref": "#/components/responses/ProblemResponse"

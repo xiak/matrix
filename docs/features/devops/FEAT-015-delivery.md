@@ -931,7 +931,7 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 
 ### 6.13 D36 核验日志与解读
 
-范围是 MR 核验已封存的输出。[接口](../../../app/service/devops/internal/delivery/service/nethttp/log_stream.go)在每次读取时重新核对运行与日志权限。客户端只在收到同一水位的原文与规则解读后推进游标。以下为本地隔离验证，不代表签名安装已验收。
+本节验证 MR 核验已封存的输出。[签名池独立节点](#620-d12-并行节点日志与运行游标)另支持在途预览。[接口](../../../app/service/devops/internal/delivery/service/nethttp/log_stream.go)在每次读取时重新核对运行与日志权限。客户端只在收到同一水位的原文与规则解读后推进游标。以下为本地隔离验证，不代表签名安装已验收。
 
 | 证据 | 观察与限制 |
 | --- | --- |
@@ -1021,14 +1021,15 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 | --- | --- |
 | [日志契约](../../../api/devops/v1/log_test.go) | 分页和流式跟随共用整次运行的序号。单个节点另保留本地块号。允许静态检查先于测试完成，拒绝重复编号、混用顺序与独立批次、插入第三批。旧顺序日志保持原字段、摘要和步骤顺序 |
 | [并发写入与恢复](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18.4 的工作进程和 API 角色验证两个并行批次均从 1 开始，独立连接争用时分配互不重叠的区间。接管后原样重放不重复入库，静态检查 3 块、单元测试 5 块，整轮按 4 加 4 续读。单独查第 1 次测试得到运行第 4 至 8 块，按 4 加 1 续读。静态检查过期后，整轮和静态检查单项提示截断，测试仍然完整。拒绝旧租约、未预留节点、替换内容、跨运行写入、跨租户读取和累计超限。竞态检测复验通过 |
-| [执行网关](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go)与[读取授权](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离 Gitea 1.27.3、IAM、审计与执行网关。两个客户端核对同一份 625 字节的源码，各在终态前发送一份签名预览并各自上报一批日志。终态确认前两项预览均可见，游标与解读位置仍为零，归档为空。撤销运行与日志读取权后，原连接收到 `DENIED`。确认后才可归集归档。静态检查先通过、测试随后失败，汇合仍为失败。含原顺序场景共 10 次领取、预览或日志授权、3 次回执授权，使用 13 个独立会话。读取从 403 到精确授权，游标 1 只返回测试块。接管后零游标指定第 1 次单元测试也只返回该块，第 2 次返回空页。实时接口返回两个节点及截至第 2 块的解读，撤销后整轮与按节点读取均为 403。授权和审计核对见[进程验收](#621-d12-自动调度与回写) |
+| [执行网关](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go)与[读取授权](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离 Gitea 1.27.3、IAM、审计与执行网关。两个客户端逐字节核对同一份源码，各在终态前发送一份签名预览并各自上报一批日志。终态确认前整轮含两份预览，单节点只含选中任务第 1 次尝试的一份，第 2 次为空，游标与解读位置仍为零，归档为空。撤销运行与日志读取权后，原连接收到 `DENIED`。确认后才可归集归档。静态检查先通过，单独跟随在运行第 1 块返回 `COMPLETE`，从该块继续读取为空，整轮仍在核验。无日志权限的用户得到 403，另一租户的管理员按相同运行与节点读取得到 404。测试随后失败，汇合为失败。两份归档分别占运行第 1 和第 2 块，各自节点内编号均为 1。含原顺序场景共 10 次领取、预览或日志授权、3 次回执授权，使用 13 个独立会话。读取从 403 到精确授权，游标 1 只返回测试块。接管后零游标指定第 1 次单元测试也只返回该块，第 2 次返回空页。实时接口返回两个节点及截至第 2 块的解读，撤销后整轮与按节点读取均为 403。授权和审计核对见[进程验收](#621-d12-自动调度与回写) |
 | [统一工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/PipelineConsole.test.tsx) | 跟随日志时显示运行序号、任务和节点内块号。用受控协议响应在 Chrome 验证两种路由前缀、中英文、320 至 1450 像素。暂停后从第 1 块续读，第二个节点的本地第 1 块显示为运行第 2 块。原始输出按文本显示，Markdown 解读绑定同一页末尾，关闭后焦点返回 |
 | [按节点查阅输出](../../../app/ui/platform/_frontend/src/features/devops/renderers/ChangeTiming.tsx) | 两套内嵌接隔离 Gitea 三仓、IAM、DevOps 与 PostgreSQL。安装目录使用测试代理，测试进程将容器内 Go 测试输出分块、提交签名回执，并用静态检查成功摘要核对另一节点。Chrome 中英文 320、360、1280、1440 像素共 8 组。项目变更与检查度量都能打开对应输出。选择运行图节点无日志请求，主动打开后单元测试翻页与切换静态检查逐块核对响应。仅有运行读取权的账号得到 403，保留时间和结论。其他租户按相同运行及节点直接请求也得到 403。收起、过期与拒绝混入其他尝试由交互和协议测试覆盖 |
 | [在途输出](../../../app/service/devops/internal/delivery/data/runnersandboxdocker/output_test.go) | Docker 复用流保持打开，跨帧的敏感字段替换后才能采样，未换行内容不显示，超长记录不截取半行。[执行器](../../../app/service/devops/internal/delivery/usecase/runnerexecution/service_test.go)在检查结束前采样，采样传输不可用时原封存与终态仍可完成。[网关](../../../app/service/devops/internal/delivery/data/executorspoolfile/spool_test.go)拒绝错节点、签名不符、错误代次和超时的预览。按租户、任务和双层租约隔离。 |
 | [容器日志读取](../../../app/service/devops/internal/delivery/data/runnersandboxdocker/lifecycle.go) | 隔离无网的本机 Linux 容器运行两包 Go 测试，第二包等待 11 秒。测试进程经 Docker Desktop 管道调用实际的 `readStepLogs` 并每两秒读取尾段。第 8 秒已得到运费边界测试的完整输出，第 17.18 秒流关闭时两个包各出现一次。此项只验证真实容器到采样点，未使用生产沙箱运行时 |
 | [工作台跟随日志](../../../app/ui/platform/_frontend/src/features/devops/renderers/RunLogDialog.tsx) | 两套内嵌接隔离 Gitea、IAM、DevOps 与 PostgreSQL。安装目录使用测试代理，两个双向 TLS 客户端按脚本持续签发受控片段。Chrome 中文 1440、360 和英文 1280、320 像素分别用键盘或触控。两项预览可见，桌面确认内容原位更新，归档与解读游标保持为零，HTML 与 Markdown 原文按纯文本显示。暂停同步撤去预览，继续从零游标跟随，关闭后焦点回到原按钮，无水平溢出 |
+| [点击运行图跟随节点](../../../app/ui/platform/_frontend/src/features/devops/renderers/ChangeTiming.tsx) | 与工作台跟随日志使用相同的隔离服务与受控签名片段。流水线、项目变更各用两套内嵌，中文 1440、360 与英文 1280、320 像素。打开运行图不取日志，点击单个节点后只请求所选运行、任务和尝试。8 组在途切换、暂停续读与关闭回焦均通过，未出现相邻节点的预览。静态检查先确认、测试后确认，8 组归档读取只显示选中节点的一块。运行仍在回写时，节点已停止跟随。 |
 | [双租户实际输出](../../../app/service/devops/internal/delivery/data/postgres/tenant_execution_integration_test.go) | [双租户轮转](#621-d12-自动调度与回写)中，甲的试合源码含运费包和测试用的 `warehouse` 包。后者等待 20 秒以便在命令结束前观察首包输出。首次开始跟随后约 49.31 秒，签名池的 `GO_TEST` 第 1 次尝试发回真实失败行，订单 5000 分应免运费，实际收取 650 分。核验仍在进行，归档与解读游标都为零，按节点查询无归档，乙读取同一流得到 404。结束后失败行只出现一次，修正提交和乙的同号 MR 均无该行。两次试合的归档都有 `warehouse` 包的输出，乙的归档不含该包 |
-| 验收边界 | 实时采样只覆盖签名池独立验证节点。预览可缺失，单次最多 4096 字节，在接收签报的 API 副本暂存至多 12 秒。按节点查询仍要求终态确认。双虚机验证从实际容器到鉴权读取接口，浏览器验证使用受控签名输出。未验证跨副本共享实时预览或全阶段实时日志 |
+| 验收边界 | 实时采样只覆盖签名池独立验证节点。预览可缺失，单次最多 4096 字节，在接收签报的 API 副本暂存至多 12 秒。按节点分页仅返回已确认的归档。双虚机验证从实际容器到鉴权读取接口，浏览器验证使用受控签名输出。未验证跨副本共享实时预览或全阶段实时日志 |
 
 ### 6.21 D12 自动调度与回写
 
@@ -1039,7 +1040,7 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 | [跨租户轮转](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) | PostgreSQL 18.4 的同一工作队列中，甲有两条检查图，乙经正常项目接入、事件准入与取源后就绪一条顺序检查。乙刚领取过取源，下一轮检查按甲、乙、甲领取，乙不会被甲的旧运行连续抢占。甲按运行 ID 查询乙返回不存在。甲的两张图在自己的三个名额内竞争，三条运行均完成回写事务。对照构建仅移除租户排序后甲连续领取两次，测试拒绝该结果。此项覆盖数据库调度与受控回执，真实的跨虚机执行见下文 |
 | [进程接管](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go) | 隔离 Gitea 1.27.3 的真实业务 MR 经取源进程得到同一份源码。两个双向 TLS 客户端分别领取测试和静态检查，第三个未授权客户端取不到源码。静态检查先通过，工作进程保存结果后被终止。测试仅将该工作租约置为到期，新进程以第 2 代租约接管，剩余的测试任务仍在原执行端完成。原有节点签名各自保留，汇总未指定单个执行器 |
 | [检查回写丢失响应](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 隔离代理在 Gitea 返回 201 后切断响应。运行进入 `RECONCILING`，原命令尚无本地回执。终止回写进程，由新进程按正常重试间隔接管。两进程合计向状态接口发出一次 POST 和一次 GET，同一提交上只有一条失败检查。本地唯一回执的远端状态 ID、提交、修订、输入和汇总摘要均匹配，运行以 `VERIFICATION_FAILED` 结束 |
-| [仓库与工作台接口](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 精确授权后可读三个阶段及两项独立检查的结果。接管期间的执行和等待无法拆分，耗时标为 `PARTIAL`，不返回任务与间隔合计。撤权后日志和耗时均返回 403。同一签名接管测试中，708 次 IAM 决策各对应一个审计发件箱事件 |
+| [仓库与工作台接口](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go) | 精确授权后可读三个阶段及两项独立检查的结果。接管期间的执行和等待无法拆分，耗时标为 `PARTIAL`，不返回任务与间隔合计。撤权后日志和耗时均返回 403。同一签名接管测试中，728 次 IAM 决策各对应一个审计发件箱事件 |
 | [工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/PipelineConsole.test.tsx) | 依赖方向决定展示顺序，静态检查前置失败时测试显示未运行。独立检查注明可以分别执行，不推定实际并发时长。在两个内嵌入口连接隔离 IAM 和 DevOps，用 Chrome 验证中英文共六组视口（320 至 1450 像素）。按需读取接管后的部分耗时、静态检查通过和测试失败两项结果。分页与跟随读到相同日志，终态停止跟随。键盘关闭后焦点返回，六组均无横向溢出与业务写入 |
 | [执行器分配](../../../app/service/devops/internal/delivery/domain/executor.go) | 按当前租户和流水线的生效指针读取不可变修订，核对修订归属、序号、摘要和仓库绑定。草稿修改依赖不改变生效修订的分配。仓库绑定被替换或修订不符时拒绝分配。人工执行器在安装仓库回调前以既有流水线读取权复核该修订 |
 | [真实节点运行](../../../app/service/devops/internal/delivery/data/postgres/pool_nodes_integration_test.go) | 两项检查同批就绪的单槽实测使用预置修订。隔离 Gitea 1.27.3 同一个运费 MR 先后提交错误和修正代码。测试为各提交构造签名事件并向正式接收入口重复投递，各生成一次运行。每次取源后，单槽执行器分别在两个禁网、根文件系统只读的 `runsc` 容器内执行 `go test` 和 `go vet`。四份签名回执逐项对应实际请求、执行器和各次运行的源码归档 |

@@ -166,16 +166,19 @@ func pipelineRunLogQuery(raw string) (runcontrol.LogQuery, bool) {
 		q.AfterSequence = n
 	}
 	if fields["node"] != "" || fields["attempt"] != "" {
-		n, ok := parseLogSequence(fields["attempt"])
+		var ok bool
+		q.Node, ok = parseLogNode(fields["node"], fields["attempt"])
 		if !ok {
-			return q, false
-		}
-		q.Node = &devopsv1.VerificationLogNode{Task: devopsv1.VerificationStepKind(fields["node"]), Attempt: uint32(n)}
-		if devopsv1.ValidateVerificationLogNode(q.Node) != nil {
 			return q, false
 		}
 	}
 	return q, true
+}
+
+func parseLogNode(task, attempt string) (*devopsv1.VerificationLogNode, bool) {
+	n, ok := parseLogSequence(attempt)
+	node := &devopsv1.VerificationLogNode{Task: devopsv1.VerificationStepKind(task), Attempt: uint32(n)}
+	return node, ok && devopsv1.ValidateVerificationLogNode(node) == nil
 }
 
 func parseLogSequence(value string) (uint64, bool) {

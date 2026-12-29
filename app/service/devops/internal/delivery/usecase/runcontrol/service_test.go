@@ -73,6 +73,21 @@ func TestNodeOutputSelectionIsBoundToPageAndAudit(t *testing.T) {
 			t.Fatal("audit accepted changed attempt")
 		}
 	}
+	reader := controlAuthorization(iamv1.ActionDevOpsRunRead, run.ID)
+	tx.nodeClosed = true
+	if _, err := service.Logs(t.Context(), q); err == nil {
+		t.Fatal("page read accepted unrequested stream state")
+	}
+	s, err := service.ObserveLogs(t.Context(), q, reader)
+	if err != nil || !s.NodeClosed || !tx.logSubmission.Operation.FollowNode || seen[tx.logSubmission.AuditEvent.RequestDigest] {
+		t.Fatalf("stream selection not bound to audit %v", err)
+	}
+	submitted := tx.logSubmission
+	submitted.Operation.FollowNode = false
+	if ValidateLogReadSubmission(submitted) == nil {
+		t.Fatal("stream audit accepted a change to ordinary node read")
+	}
+	tx.nodeClosed = false
 	for _, mismatched := range []*devopsv1.VerificationLogNode{nil, {Task: "GO_VET", Attempt: 1}, {Task: "GO_TEST", Attempt: 2}} {
 		tx.logPage.Node = mismatched
 		if _, err := service.Logs(context.Background(), q); err == nil {
@@ -302,6 +317,7 @@ type fakeTransaction struct {
 	storedReplay      *StoredReplay
 	submission        Submission
 	replaySubmission  ReplaySubmission
+	nodeClosed        bool
 	logPage           devopsv1.PipelineRunLogPage
 	logFound          bool
 	logSubmission     LogReadSubmission
@@ -335,16 +351,16 @@ func (tx *fakeTransaction) ReadPipelineRunLogs(
 	runID devopsv1.ResourceID,
 	afterSequence uint64,
 	submission LogReadSubmission,
-) (devopsv1.PipelineRunLogPage, bool, error) {
+) (LogSnapshot, bool, error) {
 	if err := ValidateLogReadSubmission(submission); err != nil {
-		return devopsv1.PipelineRunLogPage{}, false, err
+		return LogSnapshot{}, false, err
 	}
 	if submission.Operation.RunID != runID || submission.Operation.AfterSequence != afterSequence {
-		return devopsv1.PipelineRunLogPage{}, false, errors.New("log read submission identity mismatch")
+		return LogSnapshot{}, false, errors.New("log read submission identity mismatch")
 	}
 	tx.logReadCalls++
 	tx.logSubmission = submission
-	return tx.logPage, tx.logFound, nil
+	return LogSnapshot{Page: tx.logPage, NodeClosed: tx.nodeClosed}, tx.logFound, nil
 }
 
 func (tx *fakeTransaction) LockPipelineRunForCancellation(

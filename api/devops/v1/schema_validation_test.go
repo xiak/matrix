@@ -97,6 +97,42 @@ func TestPipelineRunLogEndpointIsFixedCursorAndPubliclySanitized(t *testing.T) {
 	}
 }
 
+func TestLogStreamSchemaSupportsExactSelectionAndWholeRun(t *testing.T) {
+	doc := loadDevOpsOpenAPI(t)
+	op := doc["paths"].(map[string]any)["/v1/runs/{runId}/log-stream"].(map[string]any)["get"].(map[string]any)
+	params := op["parameters"].([]any)
+	var names []string
+	for _, raw := range params {
+		p := raw.(map[string]any)
+		if p["in"] == "query" && p["required"] == false {
+			names = append(names, p["name"].(string))
+		}
+	}
+	if strings.Join(names, ",") != "node,attempt" {
+		t.Fatalf("stream selection %v", names)
+	}
+	content := op["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)
+	devOpsOpenAPISchemas(t, doc)["LogFrame"] = content["application/x-ndjson"].(map[string]any)["schema"]
+	schema := compileDevOpsOpenAPISchema(t, doc, "LogFrame")
+	page := loadDevOpsSchemaExample(t, "examples/pipeline-run-log-page.json")
+	for _, f := range []map[string]any{
+		{"type": "INSIGHT", "runId": page["runId"], "stage": "VERIFY", "source": "MATRIX", "format": "MARKDOWN", "markdown": "### Check", "state": "VERIFYING", "observedAt": page["readAt"], "throughSequence": 0},
+		{"type": "END", "runId": page["runId"], "reason": "COMPLETE", "nextSequence": 0},
+	} {
+		if err := schema.Validate(f); err != nil {
+			t.Fatal(err)
+		}
+		f["node"] = map[string]any{"task": "GO_TEST", "attempt": 2}
+		if err := schema.Validate(f); err != nil {
+			t.Fatal(err)
+		}
+		f["node"] = map[string]any{"task": "GO_TEST"}
+		if err := schema.Validate(f); err == nil {
+			t.Fatal("missing attempt")
+		}
+	}
+}
+
 func TestDevOpsSchemasRejectAuthorityAndTrustedProfileDrift(t *testing.T) {
 	document := loadDevOpsOpenAPI(t)
 	createSchema := compileDevOpsOpenAPISchema(t, document, "CreatePipelineRequest")

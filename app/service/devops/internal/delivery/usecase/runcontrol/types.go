@@ -94,6 +94,7 @@ type StoredReplay struct {
 }
 
 type LogReadOperation struct {
+	FollowNode    bool                          `json:"followNode,omitempty"`
 	Node          *devopsv1.VerificationLogNode `json:"node,omitempty"`
 	SchemaVersion string                        `json:"schemaVersion"`
 	ID            string                        `json:"id"`
@@ -136,7 +137,7 @@ type Transaction interface {
 	FindCancellation(context.Context, string) (StoredCancellation, bool, error)
 	FindReplay(context.Context, string) (StoredReplay, bool, error)
 	LoadPipelineRun(context.Context, devopsv1.ResourceID) (devopsv1.PipelineRun, bool, error)
-	ReadPipelineRunLogs(context.Context, devopsv1.ResourceID, uint64, LogReadSubmission) (devopsv1.PipelineRunLogPage, bool, error)
+	ReadPipelineRunLogs(context.Context, devopsv1.ResourceID, uint64, LogReadSubmission) (LogSnapshot, bool, error)
 	LockPipelineRunForCancellation(context.Context, devopsv1.ResourceID) (devopsv1.PipelineRun, bool, bool, error)
 	LockPipelineRunForReplay(context.Context, devopsv1.ResourceID, uint64) (devopsv1.PipelineRun, time.Time, bool, error)
 	CommitPipelineRunCancellation(context.Context, uint64, Submission) error
@@ -361,7 +362,8 @@ func ValidateLogReadOperation(value LogReadOperation) error {
 	}
 	if value.AfterSequence > uint64(devopsv1.FixedMaxLogBytes) ||
 		devopsv1.ValidateVerificationLogNode(value.Node) != nil ||
-		value.RequestDigest != logReadRequestDigest(value.RunID, value.AfterSequence, value.Node) ||
+		value.FollowNode && value.Node == nil ||
+		value.RequestDigest != logReadRequestDigest(value.RunID, value.AfterSequence, value.Node, value.FollowNode) ||
 		value.ID != logReadOperationID(value) {
 		problems = append(problems, errors.New("log read Operation cursor identity is invalid"))
 	}

@@ -117,6 +117,59 @@ func TestSignedPoolTakeoverWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, signedSlotDSN)
 }
 
+// Read the actual route with a bounded client. A settled node is drained
+// even if the other verification is still running.
+func followProcessNode(t *testing.T, ctx context.Context, api, reader string, id devopsv1.ResourceID, node devopsv1.VerificationLogNode, after uint64, closed bool) (devopsv1.PipelineRunLogPage, []devopsv1.VerificationLogPreview, devopsv1.PipelineRunState) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	path := api + "/v1/runs/" + string(id) + "/log-stream?afterSequence=" + strconv.FormatUint(after, 10) + "&lang=en&node=" + string(node.Task) + "&attempt=" + strconv.Itoa(int(node.Attempt))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+reader)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(res.Body, 128<<10))
+	var frame struct {
+		Type     string
+		Page     devopsv1.PipelineRunLogPage
+		Previews []devopsv1.VerificationLogPreview
+	}
+	var note struct {
+		Type, Markdown  string
+		RunID           devopsv1.ResourceID
+		ThroughSequence uint64
+		Node            devopsv1.VerificationLogNode
+		State           devopsv1.PipelineRunState
+	}
+	if res.StatusCode != 200 || dec.Decode(&frame) != nil || dec.Decode(&note) != nil {
+		t.Fatalf("follow %v status=%d", node, res.StatusCode)
+	}
+	p := frame.Page
+	if frame.Type != "PAGE" || p.RunID != id || p.AfterSequence != after || p.Node == nil || *p.Node != node || devopsv1.ValidatePipelineRunLogPage(p) != nil ||
+		note.Type != "INSIGHT" || note.Node != node || note.RunID != id || note.ThroughSequence != p.NextSequence || !strings.Contains(note.Markdown, string(node.Task)) ||
+		strings.Contains(note.Markdown, "[stdout]") || strings.Contains(note.Markdown, "GO_VET") && strings.Contains(note.Markdown, "GO_TEST") {
+		t.Fatal("wrong node scope on PAGE or INSIGHT", node)
+	}
+	if closed {
+		var end struct {
+			Type, Reason string
+			RunID        devopsv1.ResourceID
+			Node         devopsv1.VerificationLogNode
+			NextSequence uint64
+		}
+		if dec.Decode(&end) != nil || end.Type != "END" || end.Reason != "COMPLETE" || end.RunID != id || end.Node != node || end.NextSequence != p.NextSequence || len(frame.Previews) != 0 {
+			t.Fatal("node drain depended on a sibling or exposed a preview", node)
+		}
+	}
+	return p, frame.Previews, note.State
+}
+
 // The read path can be exercised without a build sandbox. The independent
 // execution gate still requires every worker, the sandbox and audit delivery.
 func TestProjectChangesRecoverWithGiteaAndIAM(t *testing.T) {
@@ -1539,6 +1592,19 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 		if g := installation.signed; g.compete != nil {
 			verifyTenantViews(t, api, changeURL, root, other, g.competingChecks, call)
 		}
+		installation.signed.readSettledNode = func(id devopsv1.ResourceID) {
+			t.Helper()
+			vet := devopsv1.VerificationLogNode{Task: "GO_VET", Attempt: 1}
+			p, _, state := followProcessNode(t, ctx, api, root, id, vet, 0, true)
+			if state != devopsv1.PipelineRunVerifying || len(p.Chunks) != 1 || p.NextSequence != 1 || p.Chunks[0].Content != "[stdout] GO_VET output\n" {
+				t.Fatal("first verification did not close independently", state)
+			}
+			p, _, state = followProcessNode(t, ctx, api, root, id, vet, 1, true)
+			if state != devopsv1.PipelineRunVerifying || len(p.Chunks) != 0 || p.NextSequence != 1 {
+				t.Fatal("repeated sealed output")
+			}
+			t.Log("GO_VET drained independently at 1 while MR still verifying, resume from 1 empty and complete")
+		}
 		installation.signed.readLiveGraph = func(id devopsv1.ResourceID) {
 			t.Helper()
 			target := api + "/v1/runs/" + string(id)
@@ -1546,6 +1612,8 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			reader := login(readerName, readerPassword, "preview-login")
 			defer call(http.MethodPost, iamAPI+"/v1/auth/logout", reader, map[string]string{"requestId": "preview-exit"}, 200)
 			call(http.MethodGet, stream, reader, nil, http.StatusForbidden)
+			call(http.MethodGet, stream+"&node=GO_TEST&attempt=1", reader, nil, http.StatusForbidden)
+			call(http.MethodGet, stream+"&node=GO_TEST&attempt=1", other, nil, http.StatusNotFound)
 			access := grant("proof-live-output", iamv1.PolicyStatement{SID: "liveoutput", Effect: iamv1.PolicyAllow,
 				Actions:   []iamv1.Action{iamv1.ActionDevOpsLogRead, iamv1.ActionDevOpsRunRead},
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(id)}}})
@@ -1553,6 +1621,15 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			if json.Unmarshal(call(http.MethodGet, target+"/logs?node=GO_TEST&attempt=1", reader, nil, 200), &page) != nil || len(page.Chunks) != 0 || page.NextSequence != 0 {
 				t.Fatal("sample became evidence")
 			}
+			for _, node := range []devopsv1.VerificationLogNode{{Task: "GO_TEST", Attempt: 1}, {Task: "GO_VET", Attempt: 1}, {Task: "GO_TEST", Attempt: 2}} {
+				p, samples, state := followProcessNode(t, ctx, api, reader, id, node, 0, false)
+				if p.NextSequence != 0 || len(p.Chunks) != 0 || state != devopsv1.PipelineRunVerifying ||
+					node.Attempt == 2 && len(samples) != 0 || node.Attempt == 1 && (len(samples) != 1 || samples[0].Node != node ||
+					samples[0].Content != "[stdout] "+string(node.Task)+" output\n" || devopsv1.ValidateVerificationLogPreview(samples[0]) != nil) {
+					t.Fatal("live node leaked a different preview or archive", node)
+				}
+			}
+			t.Log("parallel live node streams: foreign tenant refused, test and vet each showed only the matching signed sample, attempt 2 empty")
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -1655,6 +1732,22 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 				len(missing.Chunks) != 0 || missing.Node == nil || missing.Node.Attempt != 2 || missing.Truncated {
 				t.Fatal("takeover duplicated the attempt")
 			}
+			for _, n := range []devopsv1.VerificationLogNode{{Task: "GO_TEST", Attempt: 1}, {Task: "GO_VET", Attempt: 1}, {Task: "GO_TEST", Attempt: 2}} {
+				p, _, _ := followProcessNode(t, ctx, api, reader, id, n, 0, true)
+				if n.Attempt == 2 {
+					if len(p.Chunks) != 0 || p.NextSequence != 0 {
+						t.Fatal("extra attempt copied an archive")
+					}
+					continue
+				}
+				want := uint64(2)
+				if n.Task == "GO_VET" {
+					want = 1
+				}
+				if p.NextSequence != want || len(p.Chunks) != 1 || *p.Chunks[0].NodeSequence != 1 || p.Chunks[0].Content != "[stdout] "+string(n.Task)+" output\n" {
+					t.Fatal("node archive crossed scopes", n)
+				}
+			}
 			stream := target + "/log-stream?afterSequence=0&lang=zh-CN"
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream, nil)
 			if err != nil {
@@ -1691,6 +1784,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 				ResourceVersion: access.ResourceVersion, RequestID: "revoke-node-output"}, http.StatusOK)
 			call(http.MethodGet, stream, reader, nil, http.StatusForbidden)
 			call(http.MethodGet, timingPath, reader, nil, http.StatusForbidden)
+			call(http.MethodGet, stream+"&node=GO_TEST&attempt=1", reader, nil, http.StatusForbidden)
 			call(http.MethodGet, nodeURL, reader, nil, http.StatusForbidden)
 			t.Log("selected GO_TEST at attempt 1 through IAM after takeover, empty attempt 2, revoked")
 			t.Log("independent node logs resumed at run cursor 1, paired at cursor 2, revoked")
