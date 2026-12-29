@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowDown, Pause, Play, SquareTerminal, X } from "lucide-react";
-import { Alert, Button, Dialog, Spinner } from "@ui/xiak";
+import { AlignLeft, ArrowDown, Check, ChevronDown, Copy, FlaskConical, GitCommitHorizontal, Pause, Play, ScanSearch, SquareTerminal, Terminal, X } from "lucide-react";
+import { Alert, Brand, Button, Dialog, Spinner } from "@ui/xiak";
 import { MarkdownSummary } from "@ui/xiak/markdown/MarkdownSummary";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeFlow, deliveryClient } from "../repositories/delivery";
@@ -27,11 +27,39 @@ function append(output: Output, { page, insight }: LogPair): Output {
   return { chunks: chunks.slice(start), insight, missing: output.missing || page.truncated, trimmed: output.trimmed || start > 0 };
 }
 
+type Preview = LogPreview & { generation: number; rows: { text: string; key: string; order?: number }[] };
+
+// A preview is a replacement window, not an append-only event. Reuse the
+// overlapping suffix so that only new lines enter. Never retain dropped text.
+function nextPreview(sample: LogPreview, previous?: Preview): Preview {
+  const lines: string[] = sample.content.match(/[^\n]*\n/g) ?? [];
+  const generation = (previous?.generation ?? 0) + 1;
+  const old = previous?.rows ?? [];
+  // Repeated output (including identical adjacent lines) is meaningful.
+  // Find the longest match ending at the old tail within the 4 KiB sample.
+  let end = -1, overlap = 0;
+  for (let i = 0; i < lines.length && overlap < old.length; i++) {
+    let count = 0;
+    while (count <= i && count < old.length && lines[i - count] === old[old.length - 1 - count]!.text) count++;
+    if (count > overlap) {
+      end = i;
+      overlap = count;
+    }
+  }
+  const first = Math.max(end + 1, lines.length - 5);
+  const rows = lines.map((text, index) => {
+    const distance = end - index;
+    if (distance >= 0 && distance < overlap) return { text, key: old[old.length - 1 - distance]!.key };
+    return { text, key: generation + "/" + index, order: index >= first ? index - first : undefined };
+  });
+  return { ...sample, generation, rows };
+}
+
 function useLogStream(reader: Reader, run: string, onExpired: () => void, node?: LogNode) {
   const locale = useLocale();
   const [status, setStatus] = useState<Status>("loading");
   const [output, setOutput] = useState(empty);
-  const [previews, setPreviews] = useState<LogPreview[]>([]);
+  const [previews, setPreviews] = useState<Preview[]>([]);
   const position = useRef<{ sequence: number; last?: LogPosition; bytes: number }>({ sequence: 0, bytes: 0 });
   const [following, setFollowing] = useState(true);
   const request = useRef<AbortController | undefined>(undefined);
@@ -47,9 +75,10 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void, node?:
       expirations.forEach(clearTimeout);
       const now = Math.max(Date.now(), Date.parse(readAt));
       const live = items.filter(p => Date.parse(p.expiresAt) > now);
-      setPreviews(live);
+      setPreviews(current => live.map(sample => nextPreview(sample, current.find(item =>
+        Date.parse(item.expiresAt) > now && item.node.task === sample.node.task && item.node.attempt === sample.node.attempt))));
       expirations = live.map(p => setTimeout(() => {
-        setPreviews(current => current.filter(item => item !== p));
+        setPreviews(current => current.filter(item => item.node !== p.node));
       }, Date.parse(p.expiresAt) - now));
     }
     function stop() {
@@ -137,52 +166,177 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void, node?:
   return { output, previews: live, status: status === "waiting" && live.length ? "streaming" : status, following, toggle };
 }
 
-function RawOutput({ output, previews, status, showInsight }: Pick<ReturnType<typeof useLogStream>, "output" | "previews" | "status"> &
-  { showInsight?(): void }) {
+// Keep protocol boundaries intact. The only decoration inside a preformatted
+// block is its literal stream prefix. Dense blocks stay a single text node.
+const LogText = memo(function LogText({ content }: { content: string }) {
+  const parts = content.split(/(^\[std(?:out|err)\] )/gm);
+  return <pre>{parts.length > 129 ? content : parts.map((part, i) => i % 2
+    ? <span key={i} className={part === "[stderr] " ? styles.stderr : styles.stdout}>{part}</span>
+    : part)}</pre>;
+});
+
+function PreviewText({ preview }: { preview: Preview }) {
+  return <pre>{preview.rows.map(({ text, key, order }) =>
+    <span key={key} className={styles.sample} data-incoming={order}>
+      <span className={text.startsWith("[stderr]") ? styles.stderr : styles.stdout}>{text.slice(0, 9)}</span>{text.slice(9, -1)}<i aria-hidden />{"\n"}
+    </span>)}</pre>;
+}
+
+type Batch = { task: LogNode["task"]; chunks: LogChunk[] };
+function byTask(chunks: LogChunk[]) {
+  const groups: Batch[] = [];
+  for (const chunk of chunks) {
+    const last = groups.at(-1);
+    if (last?.task === chunk.step.kind) last.chunks.push(chunk);
+    else groups.push({ task: chunk.step.kind, chunks: [chunk] });
+  }
+  return groups;
+}
+
+function CopyOutput({ name, read }: { name: string; read(): string }) {
   const t = useTranslations("PipelineConsole.stream");
-  const pane = useRef<HTMLDivElement>(null);
-  const [pinned, pin] = useState(true);
-  useLayoutEffect(() => {
-    const node = pane.current;
-    if (node && pinned) node.scrollTop = node.scrollHeight;
-  }, [output.chunks, previews, pinned]);
-  return <section className={styles.raw}>
-    {(showInsight || !pinned) && <div className={styles.row}>
-      {showInsight && <h3>{t("output")}</h3>}
-      {showInsight && output.insight && <Button className={styles.jump} size="small" variant="ghost"
-        onClick={showInsight}>{t("insight")}<ArrowDown aria-hidden /></Button>}
-      {!pinned && <Button size="small" variant="ghost" onClick={() => pin(true)}><ArrowDown aria-hidden />{t("latest")}</Button>}
-    </div>}
-    {output.missing && <p>{t("missing")}</p>}
-    {output.trimmed && <p>{t("window")}</p>}
-    <div ref={pane} className={styles.terminal} role="region" aria-label={t("output")} tabIndex={0}
-      onScroll={({ currentTarget: n }) => pin(n.scrollHeight - n.clientHeight - n.scrollTop < 12)}>
-      {!output.chunks.length && !previews.length && !output.missing && status === "complete" && <p>{t("empty")}</p>}
-      {output.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={chunk.step.kind}
-        data-log-node-sequence={chunk.nodeSequence}>
-        <span>#{chunk.sequence} · {chunk.step.kind}{chunk.nodeSequence !== undefined &&
-          " · " + t("nodeChunk", { sequence: chunk.nodeSequence })}</span>
-        <pre>{chunk.content}</pre>
-      </div>)}
-      {previews.map(({ node, content, observedAt }) => <div key={node.task} data-log-preview={node.task} data-attempt={node.attempt}>
-        <span>{node.task} · {t("attempt", { attempt: node.attempt })} · <time dateTime={observedAt}>{observedAt.slice(11, 19)} UTC</time></span>
-        <p>{t("preview")}</p>
-        <pre>{content}</pre>
-      </div>)}
+  const [result, setResult] = useState<"copied" | "copyFailed">();
+  useEffect(() => {
+    if (!result) return;
+    const timeout = setTimeout(() => setResult(undefined), 2400);
+    return () => clearTimeout(timeout);
+  }, [result]);
+  const label = t("copyOutput", { name });
+  return <>
+    <Button iconOnly size="small" variant="ghost" className={styles.copy} aria-label={label} title={result ? t(result) : label}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(read());
+          setResult("copied");
+        } catch {
+          setResult("copyFailed");
+        }
+      }}>
+      {result === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />}
+    </Button>
+    <span role="status" className={styles.feedback}>{result && t(result)}</span>
+  </>;
+}
+
+function TaskOutput({ batch, preview, single }: {
+  single: boolean;
+} & ({ batch: Batch; preview?: never } | { batch?: never; preview: Preview })) {
+  const t = useTranslations("PipelineConsole.stream");
+  const name = useTranslations("TaskMarket.names");
+  const [expanded, setExpanded] = useState(true);
+  const id = useId();
+  const kind = preview ? preview.node.task : batch.task;
+  const Icon = single ? Terminal : kind === "GO_TEST" ? FlaskConical : ScanSearch;
+  const title = single ? t("nodeOutput") : name(kind);
+  return <section className={styles.entry} data-log-preview={preview?.node.task} data-attempt={preview?.node.attempt}>
+    <div className={styles.entryHeader}>
+      <button type="button" className={styles.disclosure} aria-expanded={expanded} aria-controls={id}
+        onClick={() => setExpanded(!expanded)}>
+        <span className={styles.icon}><Icon aria-hidden /></span>
+        <span className={styles.title}>{title}</span>
+        <ChevronDown aria-hidden />
+      </button>
+      {preview ? <>
+        <span className={styles.preview} title={t("preview")}>{t("live")}</span>
+        {!single && <span className={styles.attempt}>{t("attempt", { attempt: preview.node.attempt })}</span>}
+        <time dateTime={preview.observedAt}>{preview.observedAt.slice(11, 19)} UTC</time>
+      </> : <span>{t("archive")}</span>}
+      <CopyOutput name={name(kind)} read={() => preview ? preview.content : batch.chunks.map(chunk => chunk.content).join("")} />
+    </div>
+    <div id={id} hidden={!expanded} className={styles.code}>
+      {preview ? <PreviewText preview={preview} /> :
+        batch.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={kind}
+          data-log-node-sequence={chunk.nodeSequence}>
+          <div className={styles.sequence}>#{chunk.sequence} · {kind}{chunk.nodeSequence !== undefined &&
+            " · " + t("nodeChunk", { sequence: chunk.nodeSequence })}</div>
+          <LogText content={chunk.content} />
+        </div>)}
     </div>
   </section>;
 }
 
-function StreamControl({ status, following, toggle }: Pick<ReturnType<typeof useLogStream>, "status" | "following" | "toggle">) {
+function Insight({ insight }: { insight: LogPair["insight"] }) {
   const t = useTranslations("PipelineConsole.stream");
+  const state = useTranslations("PipelineConsole");
+  return <section className={styles.entry} data-log-insight={insight.source} data-through-sequence={insight.throughSequence}>
+    <div className={styles.entryHeader}>
+      <span className={styles.avatar}><Brand variant="symbol" decorative /></span>
+      <h3 className={styles.title}>Matrix</h3>
+      <span>{t("source")}</span>
+      <span className={styles.phase} data-phase={insight.state}>{state(insight.state)}</span>
+      <time title={insight.observedAt} dateTime={insight.observedAt}>{insight.observedAt.slice(11, 19)} UTC</time>
+    </div>
+    <div className={styles.reply}>
+      <MarkdownSummary markdown={insight.markdown} />
+      {insight.throughSequence > 0 && <span className={styles.through}>{t("through", { count: insight.throughSequence })}</span>}
+    </div>
+  </section>;
+}
+
+function ViewSwitch({ raw, toggle, compact }: { raw: boolean; toggle(): void; compact?: boolean }) {
+  const t = useTranslations("PipelineConsole.stream");
+  const label = raw ? t("activity") : t("output");
+  return <Button data-action="raw-log" size="small" variant="ghost" iconOnly={compact} className={styles.mode}
+    aria-label={label} title={label} onClick={toggle}>
+    {raw ? <AlignLeft aria-hidden /> : <Terminal aria-hidden />}{!compact && <span>{label}</span>}
+  </Button>;
+}
+
+function LogFeed({ output, previews, status, raw, single = false }: Pick<ReturnType<typeof useLogStream>, "output" | "previews" | "status"> &
+  { raw: boolean; single?: boolean }) {
+  const t = useTranslations("PipelineConsole.stream");
+  const pane = useRef<HTMLDivElement>(null);
+  const [pinned, pin] = useState(true);
+  const groups = byTask(output.chunks);
+  const insight = !single && !raw && output.insight;
+  const blank = !groups.length && !previews.length && !output.missing;
+  const showStatus = blank && (!insight || status === "complete");
+  useLayoutEffect(() => {
+    const region = pane.current;
+    if (!region || !pinned) return;
+    const follow = () => { region.scrollTop = region.scrollHeight; };
+    follow();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(follow);
+    observer.observe(region);
+    observer.observe(region.firstElementChild!);
+    return () => observer.disconnect();
+  }, [pinned]);
+  return <div className={styles.feed} data-pinned={pinned} data-view={raw ? "raw" : "activity"}>
+    <div ref={pane} className={styles.scroll} role="region" aria-label={t(raw ? "output" : "activity")} tabIndex={0}
+      onScroll={({ currentTarget: el }) => pin(el.scrollHeight - el.clientHeight - el.scrollTop < 12)}>
+      <div className={styles.entries}>
+        {output.missing && <p className={styles.notice}>{t("missing")}</p>}
+        {output.trimmed && <p className={styles.notice}>{t("window")}</p>}
+        {insight && <Insight insight={insight} />}
+        {showStatus && <div className={styles.placeholder}>
+          <SquareTerminal aria-hidden />
+          {t(status === "complete" ? "empty" : status === "streaming" ? "waiting" : status)}
+        </div>}
+        {groups.map(batch => <TaskOutput key={batch.task} batch={batch} single={single} />)}
+        {previews.map(preview => <TaskOutput key={preview.node.task + "/" + preview.node.attempt} preview={preview} single={single} />)}
+      </div>
+    </div>
+    {!pinned && <Button size="small" variant="secondary" className={styles.latest} onClick={() => {
+      pane.current?.focus({ preventScroll: true }); pin(true);
+    }}><ArrowDown aria-hidden />{t("latest")}</Button>}
+  </div>;
+}
+
+function StreamControl({ status, following, toggle, scope }: Pick<ReturnType<typeof useLogStream>, "status" | "following" | "toggle"> &
+  { scope?: boolean }) {
+  const t = useTranslations("PipelineConsole.stream");
+  const label = t(following ? "pause" : status === "interrupted" ? "retry" : "resume");
   return <>
-    <div role="status" className={styles.state}>
-      {status === "loading" && <Spinner />}
+    <div role="status" className={styles.state} data-status={status}>
+      {status === "loading" ? <Spinner /> : <span className={styles.dot} aria-hidden />}
       {t(status)}
     </div>
-    {status !== "complete" && <Button variant="secondary" size="small" data-action={following ? "pause-log" : "resume-log"} onClick={toggle}>
+    {scope && status !== "complete" && <span className={styles.scope}>{t("scope")}</span>}
+    {status !== "complete" && <Button variant="secondary" size="small" aria-label={label} title={label}
+      data-action={following ? "pause-log" : "resume-log"} onClick={toggle}>
       {following ? <Pause aria-hidden /> : <Play aria-hidden />}
-      {t(following ? "pause" : status === "interrupted" ? "retry" : "resume")}
+      <span>{label}</span>
     </Button>}
   </>;
 }
@@ -200,17 +354,24 @@ function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
   const name = useTranslations("TaskMarket.names");
   const stream = useLogStream(reader, runId, onExpired, node);
   const panel = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { panel.current?.scrollIntoView?.({ block: "nearest" }); }, []);
+  const [raw, setRaw] = useState(false);
+  const ready = !!stream.output.insight || stream.status === "denied" || stream.status === "interrupted";
+  useLayoutEffect(() => {
+    if (ready) panel.current?.scrollIntoView?.({ block: "nearest" });
+  }, [ready]);
   return <div ref={panel} className={styles.panel} data-node-stream={node.task} data-attempt={node.attempt} data-log-stream={stream.status}>
     <div className={styles.row}>
-      <h3 className={styles.state}><SquareTerminal aria-hidden />{name(node.task)} · {t("attempt", { attempt: node.attempt })}</h3>
+      <h3 className={styles.nodeName}><SquareTerminal aria-hidden />{name(node.task)} · {t("attempt", { attempt: node.attempt })}</h3>
       <div className={styles.controls}>
-        {stream.status !== "denied" && <StreamControl {...stream} />}
+        {stream.status !== "denied" && <>
+          <StreamControl {...stream} />
+          <ViewSwitch compact raw={raw} toggle={() => setRaw(!raw)} />
+        </>}
         <Button iconOnly size="small" variant="ghost" data-action="close-log" aria-label={t("closeNode")} title={t("closeNode")}
           onClick={close}><X aria-hidden /></Button>
       </div>
     </div>
-    {stream.status === "denied" ? <Alert status="warning">{t("denied")}</Alert> : <RawOutput {...stream} />}
+    {stream.status === "denied" ? <Alert status="warning">{t("denied")}</Alert> : <LogFeed {...stream} raw={raw} single />}
   </div>;
 }
 
@@ -219,32 +380,20 @@ export default function RunLogDialog({ flow, reader, close, onExpired }: {
 }) {
   const t = useTranslations("PipelineConsole");
   const stream = useLogStream(reader, flow.runId, onExpired);
-  const { output, status } = stream;
-  const { insight } = output;
-  const heading = useRef<HTMLHeadingElement>(null);
-  return <Dialog open size="wide" title={t("logs") + " · #" + flow.changeNumber} closeLabel={t("stream.close")} onClose={close}
-    footer={<Button data-action="close-log" variant="secondary" onClick={close}>{t("stream.close")}</Button>}>
-    <div className={styles.panel} data-log-stream={status}>
-      {status === "denied" ? <Alert status="warning">{t("stream.denied")}</Alert> : <>
-        <div className={styles.row}><StreamControl {...stream} /></div>
-        <p>{t("stream.scope")} · <code>{flow.headCommit.slice(0, 12)}</code></p>
-        <div className={styles.columns}>
-          <RawOutput {...stream} showInsight={() => {
-            heading.current?.focus({ preventScroll: true });
-            heading.current?.scrollIntoView({ block: "start" });
-          }} />
-          <section className={styles.insight}>
-            <div className={styles.row}><h3 ref={heading} tabIndex={-1}>{t("stream.insight")}</h3><span>{t("stream.source")}</span></div>
-            {insight ? <div data-log-insight={insight.source} data-through-sequence={insight.throughSequence}>
-              <MarkdownSummary markdown={insight.markdown} />
-              <div className={styles.evidence}>
-                {insight.throughSequence > 0 && <span>{t("stream.through", { count: insight.throughSequence })}</span>}
-                <time dateTime={insight.observedAt}>{insight.observedAt.slice(0, 19).replace("T", " ")} UTC</time>
-              </div>
-            </div> : <p>{t("stream.pending")}</p>}
-          </section>
-        </div>
+  const active = stream.status !== "denied";
+  const [raw, setRaw] = useState(false);
+  return <div className={styles.dialog}>
+    <Dialog open size="wide" title={t("logs") + " · #" + flow.changeNumber} closeLabel={t("stream.close")} onClose={close}
+      headerActions={active && <>
+        <span className={styles.commit} title={flow.headCommit}>
+          <GitCommitHorizontal aria-hidden /><code>{flow.headCommit.slice(0, 12)}</code>
+        </span>
+        <ViewSwitch raw={raw} toggle={() => setRaw(!raw)} />
       </>}
-    </div>
-  </Dialog>;
+      footer={active && <div className={styles.footer}><StreamControl {...stream} scope /></div>}>
+      <div className={styles.panel} data-log-stream={stream.status}>
+        {active ? <LogFeed {...stream} raw={raw} /> : <Alert status="warning">{t("stream.denied")}</Alert>}
+      </div>
+    </Dialog>
+  </div>;
 }
