@@ -248,9 +248,15 @@ type ReleaseCommand struct {
 	Inputs   []ReleaseInput `json:"inputs,omitempty"`
 	Digest   string         `json:"digest,omitempty"`
 	Reason   string         `json:"reason,omitempty"`
+
+	// SAVE only. The server resolves the name and verifies the whole graph.
+	Template *ReleaseTemplateRef `json:"template,omitempty"`
 }
 
 func (c ReleaseCommand) Validate() error {
+	if c.Template != nil && (c.Action != "SAVE" || !c.Template.valid()) {
+		return ErrInvalidFlow
+	}
 	if c.Plan != nil && (c.Action != "START" || !c.Plan.valid()) {
 		return ErrInvalidFlow
 	}
@@ -260,7 +266,7 @@ func (c ReleaseCommand) Validate() error {
 	needDigest, needReason := false, false
 	switch c.Action {
 	case "SAVE":
-		if err := c.Graph.Validate(false); err != nil {
+		if err := c.Graph.Validate(c.Template != nil); err != nil {
 			return err
 		}
 	case "ACTIVATE", "DEACTIVATE", "RESET":
@@ -323,6 +329,10 @@ type ReleaseFlow struct {
 	Members        []ReleaseMember   `json:"members,omitempty"`
 	Plan           *ReleasePlan      `json:"plan,omitempty"`
 	PlanPolicy     *PlanPolicy       `json:"planPolicy,omitempty"`
+
+	// Part of the frozen batch. Omission preserves the digest of prior batches.
+	Template *ReleaseTemplateOrigin `json:"template,omitempty"`
+
 	// Never persisted. A fresh snapshot must establish this at every gate.
 	PlanVerified bool `json:"-"`
 }
@@ -431,6 +441,7 @@ func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
 	if f.State != "WAITING_APPROVAL" || f.Version == 0 || f.Reason != "" || f.ApprovedBy != "" ||
 		f.Author == "" || f.ActivatedBy == "" || f.StartedBy == "" || f.Expires.IsZero() ||
 		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) ||
+		f.Template != nil && !f.Template.ValidFor(tenant, f.Project) ||
 		f.Graph.PlanRequired != (f.Plan != nil) || f.Plan != nil && (!f.Plan.valid() || !f.Expires.After(f.Plan.OpensAt) || f.Expires.After(f.Plan.ClosesAt)) {
 		return false
 	}
@@ -462,7 +473,7 @@ func (g ReleaseGraph) accepts(members []ReleaseMember) bool {
 	return true
 }
 
-func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember, heads []Requirement) (ReleaseFlow, error) {
+func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember, heads []Requirement, revision *ReleaseTemplate) (ReleaseFlow, error) {
 	fail := func(err error) (ReleaseFlow, error) { return ReleaseFlow{}, err }
 	if err := c.Validate(); err != nil {
 		return fail(err)
@@ -470,7 +481,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 	if actor.Kind != devops.SubjectUser || devops.ValidateSubjectRef(actor) != nil {
 		return fail(ErrPublicationDenied)
 	}
-	if *c.Expected != f.Version || c.Digest != "" && c.Digest != f.Digest {
+	if *c.Expected != f.Version || c.Digest != "" && c.Digest != f.Digest || (c.Template != nil) != (revision != nil) {
 		return fail(ErrFlowConflict)
 	}
 	if (c.Action == "APPROVE" || c.Action == "REJECT" || c.Action == "RELEASE") && !f.FrozenBatchMatches(tenant) {
@@ -482,6 +493,13 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 	case "SAVE":
 		if state != "EMPTY" && state != "DRAFT" {
 			return fail(ErrFlowConflict)
+		}
+		f.Template = nil
+		if revision != nil {
+			if !revision.ValidFor(tenant, f.Project) || !revision.matches(*c.Template, *c.Graph) {
+				return fail(ErrFlowConflict)
+			}
+			f.Template = &ReleaseTemplateOrigin{ReleaseTemplateRef: revision.Reference(), Name: revision.Name}
 		}
 		f.Author, f.Graph, f.State = actor.ID, c.Graph, "DRAFT"
 	case "ACTIVATE":
@@ -583,7 +601,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 				return fail(ErrFlowConflict)
 			}
 		}
-		f = ReleaseFlow{Enforced: f.Enforced, Project: f.Project, Version: f.Version, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, State: "ARMED"}
+		f = ReleaseFlow{Enforced: f.Enforced, Project: f.Project, Version: f.Version, Graph: f.Graph, Template: f.Template, Author: f.Author, ActivatedBy: f.ActivatedBy, State: "ARMED"}
 	}
 	return f, nil
 }

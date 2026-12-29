@@ -1317,6 +1317,8 @@ func deliverySchemas(s object) {
 	templateID := pattern("^tpl-[0-9a-f]{32}$")
 	templateName := object{"type": "string", "minLength": 1, "maxLength": 64}
 	templateVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("ReleaseTemplateRef", object{"templateId": templateID, "version": templateVersion, "contentDigest": digest})
+	closed("ReleaseTemplateOrigin", object{"templateId": templateID, "version": templateVersion, "contentDigest": digest, "name": templateName})
 	closed("ReleaseTemplateSummary", object{"templateId": templateID, "version": templateVersion, "name": templateName, "savedAt": stamp, "digest": digest})
 	closed("ReleaseTemplateList", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ReleaseTemplateSummary", 0, 16)})
 	closed("ReleaseTemplate", object{"scope": ref("ResourceScope"), "projectId": id, "templateId": templateID, "version": templateVersion, "name": templateName, "savedAt": stamp, "digest": digest, "graph": ref("ReleaseGraph")})
@@ -1338,8 +1340,10 @@ func deliverySchemas(s object) {
 	closed("ActivatePlanPolicy", object{"action": enum("ACTIVATE"), "expectedVersion": n, "expectedDigest": digest, "limits": ref("PlanLimits"), "reason": reason})
 	closed("RestorePlanPolicy", object{"action": enum("RESTORE"), "expectedVersion": n, "expectedDigest": digest, "restoreVersion": n, "reason": reason})
 	s["PlanPolicyCommand"] = object{"oneOf": []any{ref("ActivatePlanPolicy"), ref("RestorePlanPolicy")}}
-	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "plan", "graph", "inputs", "digest", "reason")
-	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
+	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateRef"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "template", "plan", "graph", "inputs", "digest", "reason")
+	s["ReleaseCommand"].(object)["if"] = object{"required": []string{"template"}}
+	s["ReleaseCommand"].(object)["then"] = object{"properties": object{"action": enum("SAVE")}, "required": []string{"graph"}}
+	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph and may identify its exact, unchanged project template revision. Omitting template saves a custom draft. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
 	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n, "component": id, "resourceVersion": n, "handoff": ref("ApplicationHandoff")}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation", "component", "resourceVersion", "handoff")
 	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
 	s["RequirementID"] = pattern("^[a-z0-9][a-z0-9-]{0,47}$")
@@ -1545,7 +1549,8 @@ func deliverySchemas(s object) {
 	}
 	closed("SoftwareReleaseView", software, "actors")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
-	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateOrigin"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "template", "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	s["ReleaseView"].(object)["dependentRequired"] = object{"template": []string{"graph"}}
 	closed("ProjectChange", object{
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,

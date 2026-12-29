@@ -103,10 +103,14 @@ func releaseDocument(raw []byte, cmd *domain.ReleaseCommand) bool {
 		Graph struct {
 			Required json.RawMessage `json:"planRequired"`
 		} `json:"graph"`
-		Plan json.RawMessage `json:"plan"`
+		Plan     json.RawMessage `json:"plan"`
+		Template json.RawMessage `json:"template"`
 	}
 	if json.Unmarshal(raw, &fields) != nil || fields.Graph.Required != nil && string(fields.Graph.Required) != "true" {
 		return false
+	}
+	if fields.Template != nil {
+		return cmd.Template != nil && exactGraphCommand(raw, cmd)
 	}
 	if cmd.Plan == nil {
 		return fields.Plan == nil

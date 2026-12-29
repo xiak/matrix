@@ -19,6 +19,10 @@ func templateDocument(raw []byte, cmd *domain.SaveTemplate) bool {
 	if devops.Decode(bytes.NewReader(raw), cmd) != nil || !cmd.Valid() {
 		return false
 	}
+	return exactGraphCommand(raw, cmd)
+}
+
+func exactGraphCommand(raw []byte, cmd any) bool {
 	// This bounded graph is later copied into a release command. Omitted
 	// coordinates, nulls and explicit empty optional fields must not quietly
 	// become a different graph. Object member order is immaterial.

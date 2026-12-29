@@ -5,11 +5,11 @@ import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, Copy, Pencil, Plus, Workflow } from "lucide-react";
 import { Alert, Button, Checkbox, Dialog, FormField, Input, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import { activationIssue, type Graph } from "../domain/releaseGraph";
+import { activationIssue, sameGraph, templateName, type Graph } from "../domain/releaseGraph";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
-  releaseTemplates, sameGraph, templateName, type ReleaseTemplate, type TemplateSave, type TemplateSummary
+  releaseTemplates, type ReleaseTemplate, type TemplateSave, type TemplateSummary
 } from "../repositories/releaseTemplates";
 import { DirectoryTable, UtcTimestamp } from "./DirectoryTable";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";

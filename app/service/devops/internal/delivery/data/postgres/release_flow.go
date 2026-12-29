@@ -39,7 +39,9 @@ func (t mainlineTx) ReleaseFlow(ctx context.Context, project devops.ResourceID, 
 		return f, "", err
 	}
 	if version > 0 {
-		if decodeDocument("ReleaseFlow", raw, &f) != nil || f.Project != project || f.Version != version || f.Graph == nil || f.Graph.Validate(f.State != "DRAFT") != nil {
+		if decodeDocument("ReleaseFlow", raw, &f) != nil || f.Project != project || f.Version != version ||
+			f.Graph == nil || f.Graph.Validate(f.State != "DRAFT" || f.Template != nil) != nil ||
+			f.Template != nil && !f.Template.ValidFor(t.auth.TenantID, project) {
 			return domain.ReleaseFlow{}, "", domain.ErrPublicationDenied
 		}
 	}

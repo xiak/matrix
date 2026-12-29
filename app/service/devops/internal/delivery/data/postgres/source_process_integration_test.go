@@ -1313,13 +1313,30 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	if json.Unmarshal(call(http.MethodGet, exact, u.credential, nil, 200), &historical) != nil || !reflect.DeepEqual(historical, first) {
 		t.Fatal("history")
 	}
-	receipt := domain.ReleaseCommand{Action: "SAVE", Expected: &zero, Graph: &historical.Graph}
+	ref := historical.Reference()
+	receipt := domain.ReleaseCommand{Action: "SAVE", Expected: &zero, Graph: &historical.Graph, Template: &ref}
 	call(http.MethodPost, flow, u.credential, receipt, 403)
-	call(http.MethodPost, flow, u.root, receipt, 200)
+	mismatch := receipt
+	mismatch.Graph = &changed.Graph
+	call(http.MethodPost, flow, u.root, mismatch, 409)
+	stale := ref
+	stale.Version++
+	mismatch.Graph, mismatch.Template = receipt.Graph, &stale
+	call(http.MethodPost, flow, u.root, mismatch, 409)
+	adopt := processMutation{command: receipt, key: "use-template-v1"}
+	want := &domain.ReleaseTemplateOrigin{ReleaseTemplateRef: ref, Name: first.Name}
+	for range 2 {
+		if json.Unmarshal(call(http.MethodPost, flow, u.root, adopt, 200), &current) != nil || current.Version != 1 || !reflect.DeepEqual(current.Template, want) {
+			t.Fatal("save or retry lost the exact historical revision")
+		}
+	}
+	mismatch.Template = nil
+	call(http.MethodPost, flow, u.root, processMutation{command: mismatch, key: adopt.key}, 409)
 	third := fix
 	third.Name = "音视频联发"
 	save(u.credential, third)
-	if json.Unmarshal(call(http.MethodGet, flow, u.credential, nil, 200), &current) != nil || current.State != "DRAFT" || current.Version != 1 || !reflect.DeepEqual(current.Graph, &first.Graph) {
+	current = mainline.ReleaseView{}
+	if json.Unmarshal(call(http.MethodGet, flow, u.credential, nil, 200), &current) != nil || current.State != "DRAFT" || current.Version != 1 || !reflect.DeepEqual(current.Graph, &first.Graph) || !reflect.DeepEqual(current.Template, want) {
 		t.Fatal("draft mutated")
 	}
 	initial := "Test-8!" + rand.Text()
@@ -1349,6 +1366,7 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	if peer.ID == first.ID || !peer.ValidFor(peerTenant, devopsv1.ResourceID(project)) {
 		t.Fatal("cross-tenant revision")
 	}
+	call(http.MethodPost, flow, other, receipt, 409)
 	list(other, 1)
 	list(u.credential, 3)
 	revoke(edit, "stop-edit")
@@ -1357,6 +1375,7 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	revoke(packing, "stop-packing")
 	list(u.credential, 0)
 	call(http.MethodGet, exact, u.credential, nil, 403)
+	call(http.MethodGet, flow, u.credential, nil, 403)
 	list(other, 1)
 	t.Log("template history, explicit draft copy, two independent projects and current grants verified")
 }

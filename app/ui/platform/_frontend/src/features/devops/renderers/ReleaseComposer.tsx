@@ -5,7 +5,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { CheckCircle2, ClipboardCheck, GitBranch, LayoutTemplate, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import { activationIssue, type Graph } from "../domain/releaseGraph";
+import { activationIssue, sameGraph, type Graph, type TemplateOrigin } from "../domain/releaseGraph";
 import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -91,7 +91,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const runs = useTranslations("PipelineRuns");
   const library = useTranslations("ReleaseTemplates");
   const [browsing, browse] = useState(false);
-  const [loaded, setLoaded] = useState<{ name: string; version: number }>();
+  const [loaded, setLoaded] = useState<TemplateOrigin | "custom">();
   const returnFocus = useRef(false);
   const libraryButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -130,7 +130,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     setProblem("denied");
     if (status === 401) onExpired(credential);
   }, [credential, onExpired]);
-  const sync = useCallback(async (change?: Command & { expectedVersion: number }) => {
+  const sync = useCallback(async (change?: Command & { expectedVersion: number }, origin?: TemplateOrigin) => {
     if (request.current) return;
     setImpactPipeline(undefined);
     const controller = new AbortController();
@@ -147,6 +147,10 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     try {
       const result = await releaseFlow(routes, project.id, credential, controller.signal, change);
       if (controller.signal.aborted) return;
+      if (change && (result.template?.name !== origin?.name || result.template?.templateId !== origin?.templateId ||
+          result.template?.version !== origin?.version || result.template?.contentDigest !== origin?.contentDigest)) {
+        throw new HttpProblem(409, "RELEASE_TEMPLATE_CHANGED");
+      }
       // A link from My reviews belongs to one frozen batch, never the project's next batch.
       if (reviewLink && (!change || result.state === "WAITING_APPROVAL") &&
           (!isReviewBatch(result) || result.projectId !== reviewLink.projectId ||
@@ -187,6 +191,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const editing = flow?.state === "EMPTY" || flow?.state === "DRAFT";
   const impact = flow?.candidates.find(c => c.pipelineId === impactPipeline);
   const graph = draft ?? flow?.graph ?? template(pipelines, false);
+  const selected = loaded === "custom" ? undefined : loaded;
   const locked = pending || problem === "changed" || problem === "unavailable";
   const development = view === "development";
   const canvas = !development && (view === "design" || !flow?.digest);
@@ -209,7 +214,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   };
   function edit(next: Graph) {
     if (locked || !editable) return;
-    setLoaded(undefined);
+    if (sameGraph(next, graph)) return;
+    setLoaded(loaded || flow?.template ? "custom" : undefined);
     setDraft(next);
     setSaved(false);
     setProblem(undefined);
@@ -230,8 +236,10 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       if ((action === "APPROVE" || action === "REJECT") && expired(flow)) return expireApproval();
       setPending(true);
       setSaved(false);
-      const body: Command = action === "SAVE" ? { action, graph } : command(flow, action, reason, plan);
-      void sync({ ...body, expectedVersion: flow.version });
+      const body: Command = action === "SAVE" ? { action, graph, ...(selected && { template: {
+        templateId: selected.templateId, version: selected.version, contentDigest: selected.contentDigest
+      } }) } : command(flow, action, reason, plan);
+      void sync({ ...body, expectedVersion: flow.version }, action === "SAVE" ? selected : flow.template);
     }
   }
   const replace = (action: "back" | "reload" | "parallel" | "conditional") =>
@@ -247,8 +255,10 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     current={draft ?? flow?.graph} salesClosed={salesClosed} onExpired={() => deny(401)}
     back={() => { returnFocus.current = true; browse(false); }}
     apply={editable && !locked && !reviewLink ? item => {
-      edit(item.graph);
-      setLoaded({ name: item.name, version: item.version });
+      setDraft(item.graph);
+      setSaved(false);
+      setProblem(undefined);
+      setLoaded({ templateId: item.templateId, name: item.name, version: item.version, contentDigest: item.digest });
       setView("design");
       returnFocus.current = true;
       browse(false);
@@ -285,7 +295,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     {flow && <>
       <div className={styles.runViews} role="group" aria-label={runs("views")}>
         <strong>{development ? runs("title") : canvas ? runs("design") : runs("run")}
-          {canvas && loaded && <span data-loaded-template={loaded.version}> · <bdi>{loaded.name}</bdi> v{loaded.version}</span>}
+          {canvas && selected && <span data-loaded-template={selected.version}> · <bdi>{selected.name}</bdi> v{selected.version}</span>}
+          {canvas && loaded === "custom" && <span data-custom-draft> · {library("custom")}</span>}
         </strong>
         {flow.digest && (development || canvas) && <Button variant="ghost" size="small" data-action="workflow-run"
           onClick={() => setView("run")}><GitBranch aria-hidden />{library("toRun")}</Button>}
@@ -297,6 +308,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         {templateButton}
         {!draft && example}
       </div>
+      {!development && !draft && flow.template && <TemplateSource origin={flow.template} />}
       {!development && <>{editing ? <div className={styles.templates}>
         {editable && <div className={styles.line}>
           <span>{t("templates")}</span>
@@ -360,6 +372,7 @@ function ActionConfirmation({ intent, flow, header, disabled, onClose, onConfirm
         <Input name="release-reason" autoComplete="off" value={reason} required onChange={(e) => setReason(e.currentTarget.value)} />
       </FormField>}
       {flow && showImpact && <Impact flow={flow} />}
+      {flow?.template && intent === "ACTIVATE" && <TemplateSource origin={flow.template} />}
     </Dialog>;
 }
 
@@ -650,10 +663,22 @@ function PermissionPreview({ flow, project, credential, routes, pending, dirty, 
   </div>;
 }
 
+function TemplateSource({ origin }: { origin: TemplateOrigin }) {
+  const t = useTranslations("ReleaseTemplates");
+  return <details className={styles.proof} data-template-origin={origin.version}>
+    <summary>{t("origin")} · <bdi>{origin.name}</bdi> v{origin.version}</summary>
+    <dl>
+      <div><dt>{t("identifier")}</dt><dd><code>{origin.templateId}</code></dd></div>
+      <div><dt>{t("contentDigest")}</dt><dd><code>{origin.contentDigest}</code></dd></div>
+    </dl>
+  </details>;
+}
+
 function Impact({ flow }: { flow: ReleaseFlow }) {
   const t = useTranslations("ReleaseFlow");
   const status = usePlanStatus(flow);
   return <section className={styles.impact} aria-label={t("scope")}>
+    {flow.template && <TemplateSource origin={flow.template} />}
     {flow.plan && status && <FrozenPlan plan={flow.plan} status={status} />}
     <strong>{t("scope")} · {flow.candidates.length}</strong>
     {flow.candidates.map((item) => <div key={item.pipelineId} className={styles.impactRow}>
@@ -687,6 +712,7 @@ function Batch({ flow, reviewMode, onInspect }: {
           new Date(flow.expiresAt).toISOString().slice(0, 19).replace("T", " ") + " UTC" :
           new Date(flow.expiresAt).toLocaleString(locale)}</time></span>}
     </div>
+    {reviewMode && flow.template && <TemplateSource origin={flow.template} />}
     {participantRoles.some((role) => flow[role]) && <div className={styles.people}>
       {participantRoles.map((role) => {
         const userId = flow[role];
