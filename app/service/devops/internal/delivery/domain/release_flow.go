@@ -27,6 +27,7 @@ type ReleaseNode struct {
 	Y         int               `json:"y"`
 	Pipeline  devops.ResourceID `json:"pipelineId,omitempty"`
 	Condition string            `json:"condition,omitempty"`
+	Task      *TeamTaskRef      `json:"task,omitempty"`
 }
 type ReleaseEdge struct {
 	From string `json:"from"`
@@ -51,6 +52,46 @@ func (g ReleaseGraph) Pipelines() []devops.ResourceID {
 	return slices.Compact(ids)
 }
 
+func (g ReleaseGraph) clone() ReleaseGraph {
+	g.Nodes = slices.Clone(g.Nodes)
+	g.Edges = slices.Clone(g.Edges)
+	for i, n := range g.Nodes {
+		if n.Task != nil {
+			ref := *n.Task
+			g.Nodes[i].Task = &ref
+		}
+	}
+	return g
+}
+
+// PlanTasks keeps graph order. It is also the evaluation and receipt order.
+func (g ReleaseGraph) PlanTasks() []TeamTaskRef {
+	var refs []TeamTaskRef
+	for _, n := range g.Nodes {
+		if n.Task != nil {
+			refs = append(refs, *n.Task)
+		}
+	}
+	return refs
+}
+
+// ValidateTasks is called within the same project snapshot as the write.
+// A draft may still be missing one or more of the required repositories.
+func (g ReleaseGraph) ValidateTasks(tenant devops.TenantID, project devops.ResourceID, tasks []TeamTask, complete bool) error {
+	if err := checkActiveTasks(tenant, project, g.PlanTasks(), tasks); err != nil {
+		return err
+	}
+	if complete && len(tasks) > 0 {
+		count := len(g.Pipelines())
+		for _, t := range tasks {
+			if t.Active.MinimumPipelines > count {
+				return ErrInvalidFlow
+			}
+		}
+	}
+	return nil
+}
+
 func (g ReleaseGraph) Validate(activate bool) error {
 	if len(g.Nodes) == 0 || len(g.Nodes) > 16 || g.Edges == nil || len(g.Edges) > 32 {
 		return ErrInvalidFlow
@@ -61,10 +102,14 @@ func (g ReleaseGraph) Validate(activate bool) error {
 		if !nodeName.MatchString(n.ID) || nodes[n.ID].ID != "" || n.X < 0 || n.Y < 0 || n.X > 4096 || n.Y > 4096 {
 			return ErrInvalidFlow
 		}
-		if n.Kind != "VERIFY" && n.Pipeline != "" || n.Kind != "CONDITION" && n.Condition != "" {
+		if n.Kind != "VERIFY" && n.Pipeline != "" || n.Kind != "CONDITION" && n.Condition != "" || (n.Kind == "PLAN_CHECK") != (n.Task != nil) {
 			return ErrInvalidFlow
 		}
 		switch n.Kind {
+		case "PLAN_CHECK":
+			if !g.PlanRequired {
+				return ErrInvalidFlow
+			}
 		case "VERIFY":
 			if (activate || n.Pipeline != "") && devops.ValidateID("pipelineId", string(n.Pipeline)) != nil {
 				return ErrInvalidFlow
@@ -79,6 +124,9 @@ func (g ReleaseGraph) Validate(activate bool) error {
 		}
 		count[n.Kind]++
 		nodes[n.ID] = n
+	}
+	if !validTaskRefs(g.PlanTasks()) {
+		return ErrInvalidFlow
 	}
 	next := make(map[string]map[string]string)
 	incoming := make(map[string]int)
@@ -107,11 +155,12 @@ func (g ReleaseGraph) Validate(activate bool) error {
 	if roots < 2 || roots > 8 || len(g.Pipelines()) != roots || count["CONDITION"] > 1 || count["RELEASE"] != 1 || count["APPROVAL"] < 1 {
 		return ErrInvalidFlow
 	}
+	roots += count["PLAN_CHECK"]
 	var join string
 	for _, n := range g.Nodes {
 		out, in := next[n.ID], incoming[n.ID]
 		switch n.Kind {
-		case "VERIFY":
+		case "VERIFY", "PLAN_CHECK":
 			if in != 0 || len(out) != 1 || join != "" && join != out[""] {
 				return ErrInvalidFlow
 			}
@@ -179,7 +228,7 @@ func (p ReleasePlan) valid() bool {
 	return true
 }
 
-func (p ReleasePlan) Current(tenant devops.TenantID, project devops.ResourceID, heads []Requirement) bool {
+func (p ReleasePlan) Current(tenant devops.TenantID, project devops.ResourceID, heads []Requirement, checks ...ReleasePlanCheck) bool {
 	if !p.valid() || len(p.Requirements) != len(heads) {
 		return false
 	}
@@ -188,6 +237,16 @@ func (p ReleasePlan) Current(tenant devops.TenantID, project devops.ResourceID, 
 			r.ID != p.Requirements[i].ID || r.Version != p.Requirements[i].Version ||
 			!p.meets(planWindow, r) || !p.meets(planChanges, r) {
 			return false
+		}
+		// At later gates reproduce the exact per-requirement outcome from
+		// the frozen predicate. Never look up a mutable version by name.
+		if len(checks) > 0 {
+			count := linkedPipelines(r)
+			for _, check := range checks {
+				if (count < check.MinimumPipelines) != slices.Contains(check.FailedIDs, r.ID) {
+					return false
+				}
+			}
 		}
 	}
 	return true
@@ -219,6 +278,96 @@ func (p ReleasePlan) covers(heads []Requirement, members []ReleaseMember) bool {
 	return true
 }
 
+// A plan check is a completed, bounded predicate over the same requirement
+// revisions as the batch. Never consult today's task catalog to explain it.
+type ReleasePlanCheck struct {
+	NodeID string `json:"nodeId"`
+	PlanTaskResult
+	Name             string `json:"name"`
+	MinimumPipelines int    `json:"minimumPipelines"`
+	InputDigest      string `json:"inputDigest"`
+}
+
+func (f *ReleaseFlow) runPlanChecks(tenant devops.TenantID, heads []Requirement, tasks []TeamTask) error {
+	refs := f.Graph.PlanTasks()
+	if len(refs) == 0 {
+		return nil
+	}
+	p := f.Plan
+	request := PlanCheckRequest{Release: p.Release, OpensAt: p.OpensAt, ClosesAt: p.ClosesAt, Tasks: PlanTaskVersions(), TeamTasks: refs}
+	report, err := request.Check(tenant, f.Project, *f.PlanPolicy, heads, tasks...)
+	if err != nil {
+		return err
+	}
+	if report.Status != "PASSED" && report.Status != "BLOCKED" || !slices.Equal(report.Requirements, p.Requirements) {
+		return ErrFlowConflict
+	}
+	for _, n := range f.Graph.Nodes {
+		if n.Task == nil {
+			continue
+		}
+		i := len(f.PlanChecks)
+		check := report.Checks[len(request.Tasks)+i]
+		f.PlanChecks = append(f.PlanChecks, ReleasePlanCheck{NodeID: n.ID, PlanTaskResult: check, Name: tasks[i].Name,
+			MinimumPipelines: tasks[i].Active.MinimumPipelines, InputDigest: report.InputDigest})
+		if check.Status == "BLOCKED" {
+			f.State = "BLOCKED"
+		}
+	}
+	return nil
+}
+
+// ValidPlanChecks verifies stored facts using the frozen policy, graph and
+// requirement keys. A new catalog revision cannot rewrite an earlier decision.
+func (f ReleaseFlow) ValidPlanChecks(tenant devops.TenantID) bool {
+	if f.Graph == nil || f.Digest == "" {
+		return f.PlanChecks == nil
+	}
+	refs := f.Graph.PlanTasks()
+	if len(refs) == 0 {
+		return f.PlanChecks == nil
+	}
+	if len(f.PlanChecks) != len(refs) || f.Plan == nil || !f.Plan.valid() || f.PlanPolicy == nil || !f.PlanPolicy.ValidFor(tenant, f.Project) {
+		return false
+	}
+	expected := f.Plan.checkDigest(f.PlanPolicy.Digest, PlanTaskVersions(), refs)
+	count := len(f.Graph.Pipelines())
+	idx := 0
+	for _, n := range f.Graph.Nodes {
+		if n.Task == nil {
+			continue
+		}
+		c := f.PlanChecks[idx]
+		idx++
+		t := TeamTask{Scope: devops.ResourceScope{TenantID: tenant}, Project: f.Project}
+		v := TeamTaskVersion{TeamTaskRef: *n.Task, MinimumPipelines: c.MinimumPipelines}
+		if c.NodeID != n.ID || c.ID != v.ID || c.Version != v.Version || c.DefinitionDigest != v.DefinitionDigest ||
+			c.InputDigest != expected || !validProjectText(c.Name, 64, false) || taskID(tenant, f.Project, c.Name) != c.ID ||
+			c.MinimumPipelines < 1 || c.MinimumPipelines > count || t.definition(v) != v.DefinitionDigest || c.FailedIDs == nil {
+			return false
+		}
+		if len(c.FailedIDs) == 0 {
+			if c.Status != "PASSED" {
+				return false
+			}
+			continue
+		}
+		if f.State != "BLOCKED" || c.Status != "BLOCKED" {
+			return false
+		}
+		missing := c.FailedIDs
+		for _, r := range f.Plan.Requirements {
+			if len(missing) > 0 && r.ID == missing[0] {
+				missing = missing[1:]
+			}
+		}
+		if len(missing) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (f ReleaseFlow) PlanStatus(state string, now time.Time) string {
 	switch {
 	case f.Plan == nil:
@@ -241,19 +390,23 @@ type ReleaseInput struct {
 	Run      devops.ResourceID `json:"runId"`
 }
 type ReleaseCommand struct {
-	Plan     *ReleasePlan   `json:"plan,omitempty"`
-	Action   string         `json:"action"`
-	Expected *uint64        `json:"expectedVersion"`
-	Graph    *ReleaseGraph  `json:"graph,omitempty"`
-	Inputs   []ReleaseInput `json:"inputs,omitempty"`
-	Digest   string         `json:"digest,omitempty"`
-	Reason   string         `json:"reason,omitempty"`
+	TeamTasks []TeamTaskRef  `json:"teamTasks,omitempty"`
+	Plan      *ReleasePlan   `json:"plan,omitempty"`
+	Action    string         `json:"action"`
+	Expected  *uint64        `json:"expectedVersion"`
+	Graph     *ReleaseGraph  `json:"graph,omitempty"`
+	Inputs    []ReleaseInput `json:"inputs,omitempty"`
+	Digest    string         `json:"digest,omitempty"`
+	Reason    string         `json:"reason,omitempty"`
 
 	// SAVE only. The server resolves the name and verifies the whole graph.
 	Template *ReleaseTemplateRef `json:"template,omitempty"`
 }
 
 func (c ReleaseCommand) Validate() error {
+	if (c.Action == "REPIN") != (c.TeamTasks != nil) || !validTaskRefs(c.TeamTasks) {
+		return ErrInvalidFlow
+	}
 	if c.Template != nil && (c.Action != "SAVE" || !c.Template.valid()) {
 		return ErrInvalidFlow
 	}
@@ -269,6 +422,8 @@ func (c ReleaseCommand) Validate() error {
 		if err := c.Graph.Validate(c.Template != nil); err != nil {
 			return err
 		}
+	case "REPIN":
+		needReason = true
 	case "ACTIVATE", "DEACTIVATE", "RESET":
 	case "START":
 		if len(c.Inputs) < 2 || len(c.Inputs) > MaximumReleaseInputs {
@@ -313,22 +468,23 @@ type ReleaseMember struct {
 type ReleaseFlow struct {
 	// Loaded from the append-only project policy and review receipt. Neither
 	// belongs in the signed candidate set or a client-supplied document.
-	Enforced       bool              `json:"-"`
-	ReviewDecision string            `json:"-"`
-	Project        devops.ResourceID `json:"projectId"`
-	Version        uint64            `json:"version"`
-	State          string            `json:"state"`
-	Graph          *ReleaseGraph     `json:"graph,omitempty"`
-	Author         string            `json:"author,omitempty"`
-	ActivatedBy    string            `json:"activatedBy,omitempty"`
-	StartedBy      string            `json:"startedBy,omitempty"`
-	ApprovedBy     string            `json:"approvedBy,omitempty"`
-	Reason         string            `json:"reason,omitempty"`
-	Digest         string            `json:"digest,omitempty"`
-	Expires        time.Time         `json:"expiresAt,omitzero"`
-	Members        []ReleaseMember   `json:"members,omitempty"`
-	Plan           *ReleasePlan      `json:"plan,omitempty"`
-	PlanPolicy     *PlanPolicy       `json:"planPolicy,omitempty"`
+	Enforced       bool               `json:"-"`
+	ReviewDecision string             `json:"-"`
+	Project        devops.ResourceID  `json:"projectId"`
+	Version        uint64             `json:"version"`
+	State          string             `json:"state"`
+	Graph          *ReleaseGraph      `json:"graph,omitempty"`
+	Author         string             `json:"author,omitempty"`
+	ActivatedBy    string             `json:"activatedBy,omitempty"`
+	StartedBy      string             `json:"startedBy,omitempty"`
+	ApprovedBy     string             `json:"approvedBy,omitempty"`
+	Reason         string             `json:"reason,omitempty"`
+	Digest         string             `json:"digest,omitempty"`
+	Expires        time.Time          `json:"expiresAt,omitzero"`
+	Members        []ReleaseMember    `json:"members,omitempty"`
+	Plan           *ReleasePlan       `json:"plan,omitempty"`
+	PlanPolicy     *PlanPolicy        `json:"planPolicy,omitempty"`
+	PlanChecks     []ReleasePlanCheck `json:"planChecks,omitempty"`
 
 	// Part of the frozen batch. Omission preserves the digest of prior batches.
 	Template *ReleaseTemplateOrigin `json:"template,omitempty"`
@@ -440,7 +596,7 @@ func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
 	}
 	if f.State != "WAITING_APPROVAL" || f.Version == 0 || f.Reason != "" || f.ApprovedBy != "" ||
 		f.Author == "" || f.ActivatedBy == "" || f.StartedBy == "" || f.Expires.IsZero() ||
-		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) ||
+		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) || !f.ValidPlanChecks(tenant) ||
 		f.Template != nil && !f.Template.ValidFor(tenant, f.Project) ||
 		f.Graph.PlanRequired != (f.Plan != nil) || f.Plan != nil && (!f.Plan.valid() || !f.Expires.After(f.Plan.OpensAt) || f.Expires.After(f.Plan.ClosesAt)) {
 		return false
@@ -473,7 +629,7 @@ func (g ReleaseGraph) accepts(members []ReleaseMember) bool {
 	return true
 }
 
-func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember, heads []Requirement, revision *ReleaseTemplate) (ReleaseFlow, error) {
+func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c ReleaseCommand, now time.Time, current []ReleaseMember, heads []Requirement, revision *ReleaseTemplate, tasks ...TeamTask) (ReleaseFlow, error) {
 	fail := func(err error) (ReleaseFlow, error) { return ReleaseFlow{}, err }
 	if err := c.Validate(); err != nil {
 		return fail(err)
@@ -501,10 +657,34 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 			}
 			f.Template = &ReleaseTemplateOrigin{ReleaseTemplateRef: revision.Reference(), Name: revision.Name}
 		}
-		f.Author, f.Graph, f.State = actor.ID, c.Graph, "DRAFT"
-	case "ACTIVATE":
-		if state != "DRAFT" || f.Graph == nil {
+		if err := c.Graph.ValidateTasks(tenant, f.Project, tasks, revision != nil); err != nil {
+			return fail(err)
+		}
+		graph := c.Graph.clone()
+		f.Author, f.Graph, f.State = actor.ID, &graph, "DRAFT"
+	case "ACTIVATE", "REPIN":
+		if f.Graph == nil || c.Action == "ACTIVATE" && state != "DRAFT" || c.Action == "REPIN" && state != "ARMED" {
 			return fail(ErrFlowConflict)
+		}
+		if c.Action == "REPIN" {
+			prior := f.Graph.PlanTasks()
+			if len(prior) != len(c.TeamTasks) || slices.Equal(prior, c.TeamTasks) {
+				return fail(ErrFlowConflict)
+			}
+			graph := f.Graph.clone()
+			i := 0
+			for _, n := range graph.Nodes {
+				if n.Task == nil {
+					continue
+				}
+				updated := c.TeamTasks[i]
+				if updated.ID != n.Task.ID || updated != *n.Task && updated.Version <= n.Task.Version {
+					return fail(ErrFlowConflict)
+				}
+				*n.Task = updated
+				i++
+			}
+			f.Graph, f.Template, f.Reason = &graph, nil, c.Reason
 		}
 		if f.Graph.Validate(true) != nil || !f.Graph.accepts(current) {
 			return fail(ErrInvalidFlow)
@@ -513,6 +693,9 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 			if m.Phase == string(Deploying) || m.Phase == string(RollingBack) {
 				return fail(ErrFlowConflict)
 			}
+		}
+		if err := f.Graph.ValidateTasks(tenant, f.Project, tasks, true); err != nil {
+			return fail(err)
 		}
 		f.ActivatedBy, f.State = actor.ID, "ARMED"
 	case "DEACTIVATE":
@@ -526,7 +709,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 				return fail(ErrFlowConflict)
 			}
 		}
-		f.ActivatedBy, f.State = "", "DRAFT"
+		f.ActivatedBy, f.State, f.Reason = "", "DRAFT", ""
 	case "START":
 		if state != "ARMED" || len(current) != len(c.Inputs) || !f.Graph.accepts(current) {
 			return fail(ErrFlowConflict)
@@ -543,6 +726,10 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 		if f.Graph.PlanRequired != (c.Plan != nil) || c.Plan == nil && f.PlanPolicy != nil {
 			return fail(ErrFlowConflict)
 		}
+		if err := f.Graph.ValidateTasks(tenant, f.Project, tasks, true); err != nil {
+			return fail(err)
+		}
+		f.Reason = ""
 		f.Members = slices.Clone(current)
 		f.StartedBy, f.State = actor.ID, "WAITING_APPROVAL"
 		f.Expires = now.UTC().Add(24 * time.Hour)
@@ -559,6 +746,9 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 			f.PlanPolicy = &policy
 			p.Requirements = slices.Clone(p.Requirements)
 			f.Plan, f.PlanVerified = &p, true
+			if err := f.runPlanChecks(tenant, heads, tasks); err != nil {
+				return fail(err)
+			}
 			if p.ClosesAt.Before(f.Expires) {
 				f.Expires = p.ClosesAt
 			}
@@ -642,19 +832,31 @@ func (f ReleaseFlow) Steps(state string) []ReleaseStep {
 		return steps
 	}
 	chosen, stop := f.branch()
+	failed := slices.ContainsFunc(f.PlanChecks, func(c ReleasePlanCheck) bool { return c.Status == "BLOCKED" })
 	for _, n := range f.Graph.Nodes {
 		status := "WAITING"
 		if f.Digest != "" {
-			switch n.Kind {
-			case "VERIFY", "CONDITION":
+			switch {
+			case n.Kind == "PLAN_CHECK":
+				status = "BLOCKED"
+				for _, c := range f.PlanChecks {
+					if c.NodeID == n.ID && c.Status == "PASSED" {
+						status = "SUCCEEDED"
+					}
+				}
+			case n.Kind == "VERIFY":
 				status = "SUCCEEDED"
-			case "STOP":
+			case failed:
+				status = "SKIPPED"
+			case n.Kind == "CONDITION":
+				status = "SUCCEEDED"
+			case n.Kind == "STOP":
 				if n.ID == chosen {
 					status = "BLOCKED"
 				} else {
 					status = "SKIPPED"
 				}
-			case "APPROVAL":
+			case n.Kind == "APPROVAL":
 				switch {
 				case chosen != "" && n.ID != chosen:
 					status = "SKIPPED"
@@ -665,7 +867,7 @@ func (f ReleaseFlow) Steps(state string) []ReleaseStep {
 				case state != "WAITING_APPROVAL":
 					status = "BLOCKED"
 				}
-			case "RELEASE":
+			case n.Kind == "RELEASE":
 				switch {
 				case stop:
 					status = "SKIPPED"

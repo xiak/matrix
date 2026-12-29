@@ -1149,7 +1149,12 @@ func deliverySchemas(s object) {
 	list := func(name string, min, max int) object {
 		return object{"type": "array", "minItems": min, "maxItems": max, "items": ref(name)}
 	}
-	closed("ReleaseNode", object{"id": nodeID, "kind": enum("VERIFY", "CONDITION", "APPROVAL", "STOP", "RELEASE"), "x": position, "y": position, "pipelineId": id, "condition": enum("HAS_RETRY", "ALL_FIRST_PASS")}, "pipelineId", "condition")
+	closed("ReleaseNode", object{"id": nodeID, "kind": enum("VERIFY", "PLAN_CHECK", "CONDITION", "APPROVAL", "STOP", "RELEASE"), "x": position, "y": position, "pipelineId": id, "condition": enum("HAS_RETRY", "ALL_FIRST_PASS"), "task": ref("TeamTaskRef")}, "pipelineId", "condition", "task")
+	isPlanNode := object{"properties": object{"kind": enum("PLAN_CHECK")}, "required": []string{"kind"}}
+	node := s["ReleaseNode"].(object)
+	node["if"] = isPlanNode
+	node["then"] = object{"required": []string{"task"}, "properties": object{"pipelineId": false, "condition": false}}
+	node["else"] = object{"properties": object{"task": false}}
 	closed("ReleaseEdge", object{"from": nodeID, "to": nodeID, "on": enum("TRUE", "FALSE")}, "on")
 	workloadID := pattern("^pool-[a-f0-9]{64}$")
 	bindingID := pattern("^wrb-[a-f0-9]{64}$")
@@ -1330,6 +1335,10 @@ func deliverySchemas(s object) {
 	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
 		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
 	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
+	graphSchema := s["ReleaseGraph"].(object)
+	graphSchema["if"] = object{"properties": object{"nodes": object{"contains": isPlanNode}}}
+	graphSchema["then"] = object{"required": []string{"planRequired"}, "properties": object{"nodes": object{"contains": isPlanNode, "maxContains": 4}}}
+	graphSchema["description"] = "PLAN_CHECK pins distinct active project tasks on a scheduled release. All plan and verification roots must feed the same gate before activation."
 	templateID := pattern("^tpl-[0-9a-f]{32}$")
 	templateName := object{"type": "string", "minLength": 1, "maxLength": 64}
 	templateVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
@@ -1356,10 +1365,15 @@ func deliverySchemas(s object) {
 	closed("ActivatePlanPolicy", object{"action": enum("ACTIVATE"), "expectedVersion": n, "expectedDigest": digest, "limits": ref("PlanLimits"), "reason": reason})
 	closed("RestorePlanPolicy", object{"action": enum("RESTORE"), "expectedVersion": n, "expectedDigest": digest, "restoreVersion": n, "reason": reason})
 	s["PlanPolicyCommand"] = object{"oneOf": []any{ref("ActivatePlanPolicy"), ref("RestorePlanPolicy")}}
-	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateRef"), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "template", "plan", "graph", "inputs", "digest", "reason")
+	closed("ReleaseCommand", object{"action": enum("SAVE", "ACTIVATE", "DEACTIVATE", "REPIN", "START", "APPROVE", "REJECT", "CANCEL", "RELEASE", "RESET"), "expectedVersion": n, "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateRef"), "teamTasks": list("TeamTaskRef", 1, 4), "inputs": list("ReleaseInput", 2, 8), "plan": ref("ReleasePlan"), "digest": digest, "reason": reason}, "template", "teamTasks", "plan", "graph", "inputs", "digest", "reason")
 	s["ReleaseCommand"].(object)["if"] = object{"required": []string{"template"}}
 	s["ReleaseCommand"].(object)["then"] = object{"properties": object{"action": enum("SAVE")}, "required": []string{"graph"}}
-	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph and may identify its exact, unchanged project template revision. Omitting template saves a custom draft. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
+	s["ReleaseCommand"].(object)["allOf"] = []any{object{
+		"if":   object{"properties": object{"action": enum("REPIN")}},
+		"then": object{"required": []string{"reason", "teamTasks"}, "properties": object{"plan": false, "template": false, "graph": false, "inputs": false, "digest": false}},
+		"else": object{"properties": object{"teamTasks": false}},
+	}}
+	s["ReleaseCommand"].(object)["description"] = "SAVE requires a graph and may identify its exact, unchanged project template revision. Omitting template saves a custom draft. REPIN requires an armed graph, a reason and all pinned tasks in node order. Only newer active versions of the same tasks may replace existing pins, clearing template attribution. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied."
 	closed("ReleaseCandidate", object{"pipelineId": id, "repository": object{"type": "string"}, "runId": run, "mergeCommit": commit, "manifestDigest": digest, "attempt": n, "phase": object{"oneOf": []any{phase, object{"const": "NONE"}}}, "applicationId": id, "deploymentId": id, "generation": n, "component": id, "resourceVersion": n, "handoff": ref("ApplicationHandoff")}, "runId", "mergeCommit", "manifestDigest", "attempt", "applicationId", "deploymentId", "generation", "component", "resourceVersion", "handoff")
 	closed("ReleaseStep", object{"nodeId": nodeID, "state": enum("WAITING", "SUCCEEDED", "SKIPPED", "BLOCKED", "REJECTED", "RUNNING", "FAILED")})
 	s["RequirementID"] = pattern("^[a-z0-9][a-z0-9-]{0,47}$")
@@ -1505,6 +1519,10 @@ func deliverySchemas(s object) {
 	failed["uniqueItems"] = true
 	closed("OfficialPlanResult", object{"id": planIDs, "version": v1, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
 	closed("TeamPlanResult", object{"id": teamID, "version": teamRevision, "definitionDigest": digest, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
+	closed("ReleasePlanCheck", object{"nodeId": nodeID, "id": teamID, "version": teamRevision, "definitionDigest": digest, "name": teamName, "minimumPipelines": minimum, "inputDigest": digest, "status": enum("PASSED", "BLOCKED"), "failedIds": failed})
+	s["ReleasePlanCheck"].(object)["if"] = object{"properties": object{"status": enum("PASSED")}}
+	s["ReleasePlanCheck"].(object)["then"] = object{"properties": object{"failedIds": object{"maxItems": 0}}}
+	s["ReleasePlanCheck"].(object)["else"] = object{"properties": object{"failedIds": object{"minItems": 1}}}
 	s["PlanTaskResult"] = object{"oneOf": []any{ref("OfficialPlanResult"), ref("TeamPlanResult")}}
 	closed("PlanCheckResult", object{
 		"scope": ref("ResourceScope"), "projectId": id, "release": release, "opensAt": utc, "closesAt": utc,
@@ -1586,8 +1604,8 @@ func deliverySchemas(s object) {
 	}
 	closed("SoftwareReleaseView", software, "actors")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
-	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateOrigin"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED")}, "template", "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
-	s["ReleaseView"].(object)["dependentRequired"] = object{"template": []string{"graph"}}
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateOrigin"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED"), "planChecks": list("ReleasePlanCheck", 1, 4)}, "template", "planChecks", "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	s["ReleaseView"].(object)["dependentRequired"] = object{"template": []string{"graph"}, "planChecks": []string{"graph", "digest", "plan", "planPolicy"}}
 	closed("ProjectChange", object{
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,

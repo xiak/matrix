@@ -1377,11 +1377,11 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	call(http.MethodGet, exact, u.credential, nil, 403)
 	call(http.MethodGet, flow, u.credential, nil, 403)
 	list(other, 1)
-	u.verifyTeamTasks(t, iamAPI, api, editor, other, string(member.ID))
+	u.verifyTeamTasks(t, iamAPI, api, editor, other, string(member.ID), historical.Graph)
 	t.Log("template history, explicit draft copy, two independent projects and current grants verified")
 }
 
-func (u sourceProcessUsers) verifyTeamTasks(t *testing.T, iamAPI, api, peerEditor, peerAdmin, peerID string) {
+func (u sourceProcessUsers) verifyTeamTasks(t *testing.T, iamAPI, api, peerEditor, peerAdmin, peerID string, graph domain.ReleaseGraph) {
 	const project = "project-source-process"
 	base := api + "/v1/projects/" + project
 	path := base + "/team-tasks"
@@ -1435,9 +1435,58 @@ func (u sourceProcessUsers) verifyTeamTasks(t *testing.T, iamAPI, api, peerEdito
 	wrong := approve
 	wrong.Digest = peer.Latest.DefinitionDigest
 	call("POST", path, access, wrong, 409)
+	// Project release permissions are explicit grants. The task reviewer
+	// has neither the edit nor the activation permission.
+	u.grantTo(string(u.user.ID), "gate-editor", statement(iamv1.ActionDevOpsReleaseEdit, iamv1.ActionDevOpsReleaseActivate),
+		iamv1.PolicyStatement{SID: "source", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineRead, iamv1.ActionDevOpsPipelineActivate}, Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)}, {Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: "pipeline-packing"}}})
+	templates, flow := base+"/release-templates", base+"/release-flow"
+	graph.Nodes = append(graph.Nodes, domain.ReleaseNode{ID: "joint", Kind: "PLAN_CHECK", Task: &pending.Latest.TeamTaskRef, X: 30, Y: 360})
+	graph.Edges = append(graph.Edges, domain.ReleaseEdge{From: "joint", To: "review"})
+	planned := domain.SaveTemplate{Name: "跨服务正式版", Graph: graph, Expected: &zero}
+	call("POST", templates, u.credential, planned, 409)
+	call("POST", templates, peerEditor, planned, 409)
 	approved := post(access, approve)
 	if approved.Active == nil || approved.Active.Version != 1 || approved.Actor == pending.Actor || approved.Revision != 2 {
 		t.Fatal("approval")
+	}
+	var template domain.ReleaseTemplate
+	if json.Unmarshal(call("POST", templates, u.credential, planned, 200), &template) != nil || !reflect.DeepEqual(template.Graph, graph) {
+		t.Fatal("active team task not bound to template")
+	}
+	var prior mainline.ReleaseView
+	if json.Unmarshal(call("GET", flow, u.credential, nil, 200), &prior) != nil || prior.State != "DRAFT" {
+		t.Fatal("historical draft")
+	}
+	ref := template.Reference()
+	save := domain.ReleaseCommand{Action: "SAVE", Expected: &prior.Version, Graph: &graph, Template: &ref}
+	change := func(cmd domain.ReleaseCommand, state string) mainline.ReleaseView {
+		t.Helper()
+		var view mainline.ReleaseView
+		if json.Unmarshal(call("POST", flow, u.credential, cmd, 200), &view) != nil || view.State != state || view.Version != *cmd.Expected+1 || len(view.PlanChecks) != 0 {
+			t.Fatal("unexpected release view", cmd.Action, view.Version, view.State)
+		}
+		return view
+	}
+	draft := change(save, "DRAFT")
+	// Each test repository has its own real pipeline, target and signing
+	// identity. Register both through the same boundary as an executor.
+	for _, id := range graph.Pipelines() {
+		pipeline := api + "/v1/pipelines/" + string(id)
+		var p devopsv1.Pipeline
+		if json.Unmarshal(call("GET", pipeline, u.root, nil, 200), &p) != nil || p.ActiveRevision == nil {
+			t.Fatal("missing active pipeline")
+		}
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := domain.Enrollment{PublicKey: hex.EncodeToString(pub), Target: domain.DeliveryTarget{Application: "app-" + id, Deployment: "dep-" + id, Component: "api", Generation: 1, Version: 1},
+			Destination: domain.Destination{Scope: devopsv1.ResourceScope{TenantID: sourceProcessTenantID}, ProjectID: project, PipelineID: id, RevisionDigest: p.ActiveRevision.ContentDigest, Repository: "team/" + string(id), RegistryPin: domain.ContentDigest([]byte("registry"))}}
+		call("POST", pipeline+"/delivery/activate", u.root, e, 200)
+	}
+	armed := change(domain.ReleaseCommand{Action: "ACTIVATE", Expected: &draft.Version}, "ARMED")
+	if armed.Template == nil || armed.Template.ReleaseTemplateRef != ref || !reflect.DeepEqual(armed.Graph, &graph) {
+		t.Fatal("activated the wrong task version")
 	}
 	if again := post(u.credential, create); !reflect.DeepEqual(again, pending) {
 		t.Fatal("retry changed decision")
@@ -1462,6 +1511,21 @@ func (u sourceProcessUsers) verifyTeamTasks(t *testing.T, iamAPI, api, peerEdito
 	approve.Digest, approve.Expected = next.Latest.DefinitionDigest, &next.Revision
 	second := post(access, approve)
 	call("POST", base+"/plan-check", u.credential, q, 409)
+	// Replaying the original write returns its original revision, but
+	// creating a new template from that old version must now fail.
+	var replay domain.ReleaseTemplate
+	if json.Unmarshal(call("POST", templates, u.credential, planned, 200), &replay) != nil || !reflect.DeepEqual(template, replay) {
+		t.Fatal("retry changed the template")
+	}
+	planned.Name = "旧版新编排"
+	call("POST", templates, u.credential, planned, 409)
+	repin := domain.ReleaseCommand{Action: "REPIN", Expected: &armed.Version, Reason: "采用单仓计划", TeamTasks: []domain.TeamTaskRef{second.Active.TeamTaskRef}}
+	call("POST", flow, access, repin, 403)
+	replaced := change(repin, "ARMED")
+	if replaced.Template != nil || replaced.Reason != repin.Reason || replaced.Author != armed.Author || !reflect.DeepEqual(replaced.Graph.PlanTasks(), repin.TeamTasks) {
+		t.Fatal("pinned task replacement")
+	}
+	call("POST", flow, u.credential, processMutation{command: repin, key: "stale-repin"}, 409)
 	q.TeamTasks[0] = second.Latest.TeamTaskRef
 	if first == run() {
 		t.Fatal("changed definition not in input")
@@ -1473,6 +1537,13 @@ func (u sourceProcessUsers) verifyTeamTasks(t *testing.T, iamAPI, api, peerEdito
 		t.Fatal("retirement")
 	}
 	call("POST", base+"/plan-check", u.credential, q, 409)
+	if retry := change(repin, "ARMED"); !reflect.DeepEqual(retry, replaced) {
+		t.Fatal("retirement changed an accepted task replacement")
+	}
+	back := change(domain.ReleaseCommand{Action: "DEACTIVATE", Expected: &replaced.Version}, "DRAFT")
+	call("POST", flow, u.credential, domain.ReleaseCommand{Action: "ACTIVATE", Expected: &back.Version}, 409)
+	call("POST", flow, u.credential, domain.ReleaseCommand{Action: "SAVE", Expected: &back.Version, Graph: back.Graph}, 409)
+	t.Log("project gate: pending and foreign versions denied, template adopted, armed, repinned, retired and fenced")
 	var old domain.TeamTask
 	if json.Unmarshal(call("GET", history, u.credential, nil, 200), &old) != nil || !reflect.DeepEqual(old, pending) {
 		t.Fatal("immutable task history")

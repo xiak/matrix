@@ -2444,6 +2444,9 @@ func (s *templateHistory) ReleaseTemplates(_ context.Context, id devopsv1.Resour
 	}
 	return []domain.ReleaseTemplate{s.saved}, nil
 }
+func (s *templateHistory) PriorTemplate(context.Context, string, string) (*domain.ReleaseTemplate, error) {
+	return nil, nil
+}
 func (s *templateHistory) RecordTemplate(_ context.Context, r domain.ReleaseTemplate, key, request string, decisions []string) (domain.ReleaseTemplate, error) {
 	if len(decisions) < 4 || key == "" || request == "" {
 		return domain.ReleaseTemplate{}, errors.New("missing evidence")
@@ -2614,6 +2617,10 @@ func TestProjectReleaseUsesOnlyIAMTenantAndRequiresCanonicalCommands(t *testing.
 	check(strings.Replace(draft, `"nodes":`, `"planRequired":false,"nodes":`, 1), "", true, false, 400)
 	check(strings.Replace(draft, `"nodes":`, `"planRequired":null,"nodes":`, 1), "", true, false, 400)
 	check(strings.Replace(draft, `"action":`, `"plan":null,"action":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"kind":"VERIFY"`, `"kind":"VERIFY","task":null`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"action":`, `"planChecks":[],"action":`, 1), "", true, false, 400)
+	check(strings.Replace(draft, `"action":`, `"teamTasks":null,"action":`, 1), "", true, false, 400)
+	check(`{"action":"REPIN","reason":"update","expectedVersion":1,"teamTasks":[]}`, "", true, false, 400)
 	const planned = `{"action":"START","expectedVersion":1,"inputs":[{"pipelineId":"a","runId":"aa"},{"pipelineId":"b","runId":"bb"}],"plan":{"release":"2027.1","opensAt":"2027-01-01T00:00:00Z","closesAt":"2027-01-02T00:00:00Z","requirements":[{"id":"checkout","version":2}]}}`
 	if !releaseDocument([]byte(planned), &domain.ReleaseCommand{}) {
 		t.Fatal("rejected UTC plan")

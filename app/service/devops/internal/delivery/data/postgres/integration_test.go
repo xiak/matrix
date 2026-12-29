@@ -1083,6 +1083,100 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if e != nil || len(rows) != 1 || rows[0].Active == nil || rows[0].Revision != 2 {
 			t.Fatal("active", e)
 		}
+		t.Run("frozen task receipts survive database replay and reject incomplete writers", func(t *testing.T) {
+			task := rows[0]
+			done := errors.New("discard release probe")
+			for _, probe := range []string{"pass", "blocked", "omit", "wrong-node", "wrong-definition", "fail-open", "drop-on-review", "blocked-review", "change-on-repin"} {
+				err := ledger.Store.WithinMainline(ctx, a, func(tx mainline.Transaction, now time.Time) error {
+					g := domain.ReleaseGraph{PlanRequired: true,
+						Nodes: []domain.ReleaseNode{{ID: "one", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "two", Kind: "VERIFY", Pipeline: secondaryPipelineID},
+							{ID: "plan", Kind: "PLAN_CHECK", Task: &task.Active.TeamTaskRef}, {ID: "review", Kind: "APPROVAL"}, {ID: "ship", Kind: "RELEASE"}},
+						Edges: []domain.ReleaseEdge{{From: "one", To: "review"}, {From: "two", To: "review"}, {From: "plan", To: "review"}, {From: "review", To: "ship"}}}
+					f := domain.ReleaseFlow{Project: projectID, Version: 1, Graph: &g, State: "DRAFT", Author: a.Subject.ID}
+					record := func(action string) error {
+						return tx.SaveRelease(ctx, f, action, domain.ContentDigest([]byte(action)), domain.ContentDigest([]byte(probe)), []string{a.DecisionID, "activate", "edit", "primary", "other"})
+					}
+					if err := record("SAVE"); err != nil {
+						return err
+					}
+					f.Version, f.State, f.ActivatedBy = 2, "ARMED", a.Subject.ID
+					if err := record("ACTIVATE"); err != nil {
+						return err
+					}
+					if probe == "change-on-repin" {
+						f.Version, f.Reason = 3, "switch targets"
+						g.Nodes[0].Pipeline = "another"
+						if err := record("REPIN"); err != nil {
+							return err
+						}
+						return done
+					}
+					p, err := tx.PlanPolicy(ctx, projectID, nil, "")
+					if err != nil {
+						return err
+					}
+					f.PlanPolicy = &p.Revision.PlanPolicy
+					opens := now.UTC().Truncate(time.Second)
+					plan := domain.ReleasePlan{Release: "statements", OpensAt: opens, ClosesAt: opens.Add(time.Hour)}
+					cmd := domain.ReleaseCommand{Expected: &f.Version, Action: "START", Plan: &plan}
+					var members []domain.ReleaseMember
+					var heads []domain.Requirement
+					for i, id := range g.Pipelines() {
+						run := "run-" + id
+						key := domain.ContentDigest([]byte(id))
+						members = append(members, domain.ReleaseMember{Pipeline: id, Repository: "team/" + string(id), SourceID: string(id), Run: run, Input: key, Revision: key, ArtifactID: string(id), Manifest: key, Commit: strings.Repeat("a", 40), Phase: "PUBLISHED", Attempt: 1,
+							Target: domain.DeliveryTarget{Application: "shop", Deployment: id, Version: 1, Generation: 1}})
+						cmd.Inputs = append(cmd.Inputs, domain.ReleaseInput{Pipeline: id, Run: run})
+						name := []string{"billing", "payment"}[i]
+						heads = append(heads, domain.Requirement{Scope: task.Scope, Project: projectID, RequirementSummary: domain.RequirementSummary{ID: name, Version: 1, Release: plan.Release, State: "REVIEWED", PlannedAt: opens}, Changes: []domain.RequirementChange{{Pipeline: id, Run: run, InputDigest: key}}})
+						plan.Requirements = append(plan.Requirements, domain.PlannedRequirement{ID: name, Version: 1})
+					}
+					blocked := probe == "blocked" || probe == "blocked-review" || probe == "fail-open"
+					if !blocked {
+						links := append(heads[0].Changes, heads[1].Changes...)
+						heads[0].Changes, heads[1].Changes = links, links
+					}
+					f, err = f.Apply(a.TenantID, a.Subject, cmd, now, members, heads, nil, task)
+					if err != nil || len(f.PlanChecks) != 1 || (f.State == "BLOCKED") != blocked {
+						t.Fatal("batch decision", probe, err)
+					}
+					switch probe {
+					case "omit":
+						f.PlanChecks = nil
+					case "wrong-node":
+						f.PlanChecks[0].NodeID = "other"
+					case "wrong-definition":
+						f.PlanChecks[0].Version++
+					case "fail-open":
+						f.State = "WAITING_APPROVAL"
+					}
+					if err := record("START"); err != nil {
+						return err
+					}
+					got, _, err := tx.ReleaseFlow(ctx, projectID, "")
+					if err != nil || !reflect.DeepEqual(got.PlanChecks, f.PlanChecks) || got.FrozenBatchMatches(a.TenantID) == blocked {
+						t.Fatal("frozen gate", probe, err)
+					}
+					if probe == "drop-on-review" || probe == "blocked-review" {
+						f.Version, f.State, f.ApprovedBy = 4, "APPROVED", "reviewer"
+						if probe == "drop-on-review" {
+							f.PlanChecks = nil
+						}
+						if err := record("APPROVE"); err != nil {
+							return err
+						}
+					}
+					return done
+				})
+				want := mainline.ErrStale
+				if probe == "pass" || probe == "blocked" {
+					want = done
+				}
+				if !errors.Is(err, want) {
+					t.Fatal("database release gate", probe, err)
+				}
+			}
+		})
 		rev := rows[0].Revision
 		pending, e := commit(a, domain.TeamTaskCommand{Action: "SUBMIT", Expected: &rev, ID: first.ID, MinimumPipelines: 3, Reason: "third service"}, "next")
 		if e != nil || pending.Active == nil || pending.Latest.Version != 2 {

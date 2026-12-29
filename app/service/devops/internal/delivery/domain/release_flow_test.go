@@ -333,6 +333,151 @@ func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
 	}
 }
 
+func TestScheduledReleaseBindsProjectChecksToEveryApprovalPath(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	user := func(id string) devops.SubjectRef { return devops.SubjectRef{Kind: devops.SubjectUser, ID: id} }
+	publish := func(prior TeamTask, name string, minimum int) TeamTask {
+		t.Helper()
+		next, err := prior.Apply("tenant", "shop", user("builder"), TeamTaskCommand{Action: "SUBMIT", Expected: &prior.Revision, Name: name, ID: prior.ID, MinimumPipelines: minimum, Reason: "cross-service"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active, err := next.Apply("tenant", "shop", user("auditor"), TeamTaskCommand{Action: "APPROVE", Expected: &next.Revision, ID: next.ID, Digest: next.Latest.DefinitionDigest, Reason: "checked"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return active
+	}
+	required, linked := publish(TeamTask{}, "Both services", 2), publish(TeamTask{}, "Linked", 1)
+	g := releaseGraph()
+	g.PlanRequired = true
+	for _, x := range []struct {
+		id   string
+		task TeamTask
+	}{{"both", required}, {"linked", linked}} {
+		g.Nodes = append(g.Nodes, ReleaseNode{ID: x.id, Kind: "PLAN_CHECK", Task: &x.task.Active.TeamTaskRef})
+		g.Edges = append(g.Edges, ReleaseEdge{From: x.id, To: "retry"})
+	}
+	if err := g.Validate(true); err != nil {
+		t.Fatal(err)
+	}
+	for desc, breakGraph := range map[string]func(*ReleaseGraph){
+		"without scheduled plan":   func(g *ReleaseGraph) { g.PlanRequired = false },
+		"forged input":             func(g *ReleaseGraph) { g.Nodes[6].Pipeline = "tax" },
+		"untyped pin":              func(g *ReleaseGraph) { g.Nodes[0].Task = g.Nodes[6].Task },
+		"missing":                  func(g *ReleaseGraph) { g.Nodes[6].Task = nil },
+		"duplicate version family": func(g *ReleaseGraph) { g.Nodes[7].Task = g.Nodes[6].Task },
+		"invalid digest":           func(g *ReleaseGraph) { g.Nodes[6].Task.DefinitionDigest = "none" },
+		"different join":           func(g *ReleaseGraph) { g.Edges[5].To = "human" },
+		"bypass":                   func(g *ReleaseGraph) { g.Edges[6].To = "launch" },
+		"detached":                 func(g *ReleaseGraph) { g.Edges = g.Edges[:6] },
+	} {
+		broken := g.clone()
+		breakGraph(&broken)
+		if broken.Validate(true) == nil {
+			t.Fatal(desc)
+		}
+	}
+	members, inputs := releaseWave(g)
+	heads := []Requirement{}
+	plan := ReleasePlan{Release: "checkout-1", OpensAt: now, ClosesAt: now.Add(time.Hour)}
+	for i, m := range members {
+		members[i].Input = ContentDigest([]byte(m.Run))
+		r := Requirement{Scope: devops.ResourceScope{TenantID: "tenant"}, Project: "shop", RequirementSummary: RequirementSummary{ID: string(m.Pipeline), Version: 1, Release: plan.Release, PlannedAt: now, State: "REVIEWED"},
+			Changes: []RequirementChange{{Pipeline: m.Pipeline, Run: m.Run, InputDigest: members[i].Input}}}
+		heads = append(heads, r)
+		plan.Requirements = append(plan.Requirements, PlannedRequirement{ID: r.ID, Version: 1})
+	}
+	heads[0].Changes = append(heads[0].Changes, heads[1].Changes...)
+	armed := ReleaseFlow{Project: "shop", State: "ARMED", Author: "editor", ActivatedBy: "activator", Version: 2, Graph: &g}
+	policy := NewPlanPolicy("tenant", "shop", 0, PlatformPlanLimits())
+	start := func(f ReleaseFlow, a, b TeamTask) (ReleaseFlow, error) {
+		f.PlanPolicy = &policy
+		return f.Apply("tenant", user("starter"), ReleaseCommand{Action: "START", Expected: &f.Version, Inputs: inputs, Plan: &plan}, now, members, heads, nil, a, b)
+	}
+	blocked, err := start(armed, required, linked)
+	if err != nil || blocked.State != "BLOCKED" || !blocked.ValidPlanChecks("tenant") || len(blocked.PlanChecks) != 2 {
+		t.Fatal("blocked batch", err)
+	}
+	if !slices.Equal(blocked.PlanChecks[0].FailedIDs, []string{"tax"}) || blocked.PlanChecks[1].Status != "PASSED" || blocked.FrozenBatchMatches("tenant") {
+		t.Fatal("wrong blockers")
+	}
+	for _, step := range blocked.Steps(blocked.State) {
+		expected := "SKIPPED"
+		switch step.ID {
+		case "a", "b", "linked":
+			expected = "SUCCEEDED"
+		case "both":
+			expected = "BLOCKED"
+		}
+		if step.State != expected {
+			t.Fatal(step)
+		}
+	}
+	if _, err = blocked.Apply("tenant", user("reviewer"), ReleaseCommand{Action: "APPROVE", Expected: &blocked.Version, Digest: blocked.Digest, Reason: "go"}, now, members, nil, nil); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("blocked approval", err)
+	}
+	if !plan.Current("tenant", "shop", heads, blocked.PlanChecks...) {
+		t.Fatal("unchanged blockers")
+	}
+	heads[1].Changes, heads[0].Changes = heads[0].Changes, heads[1].Changes
+	if plan.Current("tenant", "shop", heads, blocked.PlanChecks...) {
+		t.Fatal("blocked requirement changed")
+	}
+	heads[1].Changes, heads[0].Changes = heads[0].Changes, heads[1].Changes
+	update := publish(required, "", 1)
+	if _, err = start(armed, update, linked); !errors.Is(err, ErrTeamTaskConflict) {
+		t.Fatal("silent substitution", err)
+	}
+	if _, err = start(armed, linked, required); !errors.Is(err, ErrTeamTaskConflict) {
+		t.Fatal("reordered tasks", err)
+	}
+	repin := func(f ReleaseFlow, a, b TeamTask) (ReleaseFlow, error) {
+		return f.Apply("tenant", user("replacement"), ReleaseCommand{Action: "REPIN", Expected: &f.Version, TeamTasks: []TeamTaskRef{a.Active.TeamTaskRef, b.Active.TeamTaskRef}, Reason: "new policy"}, now, members, nil, nil, a, b)
+	}
+	if _, err = repin(armed, required, linked); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("unchanged", err)
+	}
+	if _, err = repin(armed, linked, update); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("changed task identity", err)
+	}
+	if _, err = repin(blocked, update, linked); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("changed existing batch", err)
+	}
+	if _, err = repin(armed, publish(required, "", 3), linked); !errors.Is(err, ErrInvalidFlow) {
+		t.Fatal("impossible gate", err)
+	}
+	changed, err := repin(armed, update, linked)
+	if err != nil || changed.ActivatedBy != "replacement" || changed.Author != "editor" || changed.State != "ARMED" || g.Nodes[6].Task.Version != 1 {
+		t.Fatal("bad task replacement", err)
+	}
+	pass, err := start(changed, update, linked)
+	if err != nil || pass.State != "WAITING_APPROVAL" || pass.Reason != "" || !pass.FrozenBatchMatches("tenant") || pass.PlanChecks[0].InputDigest == blocked.PlanChecks[0].InputDigest {
+		t.Fatal("batch evidence", err)
+	}
+	preview, err := (PlanCheckRequest{Release: plan.Release, OpensAt: now, ClosesAt: plan.ClosesAt, Tasks: PlanTaskVersions(), TeamTasks: changed.Graph.PlanTasks()}).Check("tenant", "shop", policy, heads, update, linked)
+	if err != nil || preview.InputDigest != pass.PlanChecks[1].InputDigest {
+		t.Fatal("preview and execution disagree", err)
+	}
+	for _, alter := range []func(*ReleaseFlow){
+		func(f *ReleaseFlow) { f.PlanChecks = nil },
+		func(f *ReleaseFlow) { f.PlanChecks[0].NodeID = "linked" },
+		func(f *ReleaseFlow) { f.PlanChecks[0].MinimumPipelines++ },
+		func(f *ReleaseFlow) { f.PlanChecks[0].InputDigest = blocked.PlanChecks[0].InputDigest },
+		func(f *ReleaseFlow) { f.PlanChecks[0].Status = "BLOCKED" },
+		func(f *ReleaseFlow) { f.PlanChecks[0].FailedIDs = []string{"tax"} },
+	} {
+		bad := pass
+		bad.PlanChecks = slices.Clone(pass.PlanChecks)
+		alter(&bad)
+		bad.Digest = ""
+		bad.Digest = bad.checksum("tenant")
+		if bad.FrozenBatchMatches("tenant") {
+			t.Fatal("inconsistent receipt despite recomputed checksum")
+		}
+	}
+}
+
 func TestReleasePlanPinsTheCompleteWaveAndAnExclusiveUTCWindow(t *testing.T) {
 	opens := time.Date(2027, 1, 1, 13, 0, 0, 0, time.UTC)
 	closes := opens.Add(time.Hour)

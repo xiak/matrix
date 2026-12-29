@@ -7704,7 +7704,39 @@
       },
       "ReleaseCommand": {
         "additionalProperties": false,
-        "description": "SAVE requires a graph and may identify its exact, unchanged project template revision. Omitting template saves a custom draft. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "teamTasks": false
+              }
+            },
+            "if": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "REPIN"
+                  ],
+                  "type": "string"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "digest": false,
+                "graph": false,
+                "inputs": false,
+                "plan": false,
+                "template": false
+              },
+              "required": [
+                "reason",
+                "teamTasks"
+              ]
+            }
+          }
+        ],
+        "description": "SAVE requires a graph and may identify its exact, unchanged project template revision. Omitting template saves a custom draft. REPIN requires an armed graph, a reason and all pinned tasks in node order. Only newer active versions of the same tasks may replace existing pins, clearing template attribution. START requires the exact current inputs and a plan if and only if the activated graph requires it. APPROVE, REJECT and CANCEL require digest and reason. RELEASE requires digest. No other payload fields may be supplied.",
         "if": {
           "required": [
             "template"
@@ -7716,6 +7748,7 @@
               "SAVE",
               "ACTIVATE",
               "DEACTIVATE",
+              "REPIN",
               "START",
               "APPROVE",
               "REJECT",
@@ -7752,6 +7785,14 @@
             "maxLength": 240,
             "minLength": 1,
             "type": "string"
+          },
+          "teamTasks": {
+            "items": {
+              "$ref": "#/components/schemas/TeamTaskRef"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
           },
           "template": {
             "$ref": "#/components/schemas/ReleaseTemplateRef"
@@ -7828,6 +7869,26 @@
       },
       "ReleaseGraph": {
         "additionalProperties": false,
+        "description": "PLAN_CHECK pins distinct active project tasks on a scheduled release. All plan and verification roots must feed the same gate before activation.",
+        "if": {
+          "properties": {
+            "nodes": {
+              "contains": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "PLAN_CHECK"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            }
+          }
+        },
         "properties": {
           "edges": {
             "items": {
@@ -7854,6 +7915,29 @@
           "edges",
           "nodes"
         ],
+        "then": {
+          "properties": {
+            "nodes": {
+              "contains": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "PLAN_CHECK"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "maxContains": 4
+            }
+          },
+          "required": [
+            "planRequired"
+          ]
+        },
         "type": "object"
       },
       "ReleaseInput": {
@@ -7954,6 +8038,24 @@
       },
       "ReleaseNode": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "task": false
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "enum": [
+                "PLAN_CHECK"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
         "properties": {
           "condition": {
             "enum": [
@@ -7969,6 +8071,7 @@
           "kind": {
             "enum": [
               "VERIFY",
+              "PLAN_CHECK",
               "CONDITION",
               "APPROVAL",
               "STOP",
@@ -7978,6 +8081,9 @@
           },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TeamTaskRef"
           },
           "x": {
             "maximum": 4096,
@@ -7996,6 +8102,15 @@
           "x",
           "y"
         ],
+        "then": {
+          "properties": {
+            "condition": false,
+            "pipelineId": false
+          },
+          "required": [
+            "task"
+          ]
+        },
         "type": "object"
       },
       "ReleasePermission": {
@@ -8111,6 +8226,94 @@
           "release",
           "requirements"
         ],
+        "type": "object"
+      },
+      "ReleasePlanCheck": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "failedIds": {
+              "minItems": 1
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "status": {
+              "enum": [
+                "PASSED"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "failedIds": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementID"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "minimumPipelines": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "definitionDigest",
+          "failedIds",
+          "id",
+          "inputDigest",
+          "minimumPipelines",
+          "name",
+          "nodeId",
+          "status",
+          "version"
+        ],
+        "then": {
+          "properties": {
+            "failedIds": {
+              "maxItems": 0
+            }
+          }
+        },
         "type": "object"
       },
       "ReleaseProgress": {
@@ -8382,6 +8585,12 @@
       "ReleaseView": {
         "additionalProperties": false,
         "dependentRequired": {
+          "planChecks": [
+            "graph",
+            "digest",
+            "plan",
+            "planPolicy"
+          ],
           "template": [
             "graph"
           ]
@@ -8424,6 +8633,14 @@
           },
           "plan": {
             "$ref": "#/components/schemas/ReleasePlan"
+          },
+          "planChecks": {
+            "items": {
+              "$ref": "#/components/schemas/ReleasePlanCheck"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
           },
           "planPolicy": {
             "$ref": "#/components/schemas/PlanPolicy"

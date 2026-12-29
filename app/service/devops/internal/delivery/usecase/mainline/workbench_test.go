@@ -627,9 +627,10 @@ func (r *releaseFence) Append(_ context.Context, d domain.Delivery, signed domai
 // Use the same signed run as the workbench. Isolate the authorization
 // boundary after the graph has already selected its approval path.
 type releaseChecks struct {
-	reader string
-	limits domain.PlanLimits
-	heads  []domain.Requirement
+	planTasks []domain.TeamTask
+	reader    string
+	limits    domain.PlanLimits
+	heads     []domain.Requirement
 	releaseFence
 	sources  map[devops.ResourceID]ReleaseSource
 	proof    iam.ProjectReview
@@ -645,6 +646,13 @@ func (r *releaseChecks) WorkCandidates(_ context.Context, after devops.ResourceI
 func (r *releaseChecks) WithinMainline(_ context.Context, _ port.Authorization, fn func(Transaction, time.Time) error) error {
 	return fn(r, time.Now().UTC())
 }
+func (r *releaseChecks) TeamTasks(_ context.Context, id string, revision uint64) ([]domain.TeamTask, error) {
+	if id != "" || revision != 0 || len(r.planTasks) == 0 {
+		return nil, domain.ErrPublicationDenied
+	}
+	return r.planTasks, nil
+}
+
 func (r *releaseChecks) PlanPolicy(_ context.Context, project devops.ResourceID, version *uint64, key string) (PlanPolicyRecord, error) {
 	if project != r.gate.Project || version != nil || key != "" || len(r.heads) == 0 {
 		return PlanPolicyRecord{}, domain.ErrPublicationDenied
@@ -1118,12 +1126,14 @@ func TestProjectReleaseChecksOnlyTheRequestedActionBeforeMutating(t *testing.T) 
 	v := uint64(7)
 	digest := domain.ContentDigest([]byte("snapshot"))
 	graph := &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "verify", Kind: "VERIFY", Pipeline: "freight"}}, Edges: []domain.ReleaseEdge{}}
+	update := domain.ReleaseCommand{Action: "REPIN", Reason: "approved version", Expected: &v, TeamTasks: []domain.TeamTaskRef{{ID: "team-" + digest[7:39], Version: 2, DefinitionDigest: digest}}}
 	commands := []struct {
 		command domain.ReleaseCommand
 		want    iam.Action
 	}{
 		{domain.ReleaseCommand{Action: "SAVE", Graph: graph}, iam.ActionDevOpsReleaseEdit},
 		{domain.ReleaseCommand{Action: "ACTIVATE"}, iam.ActionDevOpsReleaseActivate},
+		{update, iam.ActionDevOpsReleaseActivate},
 		{domain.ReleaseCommand{Action: "DEACTIVATE"}, iam.ActionDevOpsReleaseActivate},
 		{domain.ReleaseCommand{Action: "START", Inputs: []domain.ReleaseInput{{Pipeline: "freight", Run: "a"}, {Pipeline: "tax", Run: "b"}}}, iam.ActionDevOpsReleaseStart},
 		{domain.ReleaseCommand{Action: "APPROVE", Reason: "ready", Digest: digest}, iam.ActionDevOpsReleaseReview},
@@ -1158,6 +1168,21 @@ func TestProjectReleaseChecksOnlyTheRequestedActionBeforeMutating(t *testing.T) 
 		d.Resource = iam.ResourceReference{Kind: kind, ID: string(id)}
 		d.DecisionID = "allowed"
 		return d, nil
+	}
+	for _, enforce := range []bool{false, true} {
+		r.gate.Enforced = enforce
+		_, err := l.Release(t.Context(), "", "shop", viewer, &update, "repin", func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+			if action == iam.ActionDevOpsReleaseEdit {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return grant(action, kind, id)
+		})
+		if !errors.Is(err, port.ErrPermissionDenied) || r.writes != 0 {
+			t.Fatal("repinning without editor grant", enforce, err)
+		}
+		if _, err := l.Release(t.Context(), "", "shop", viewer, &update, "repin", grant); !errors.Is(err, domain.ErrPublicationDenied) || r.writes != 0 {
+			t.Fatal("repin reused approval identity", enforce, err)
+		}
 	}
 	command := EnforceReleasePermissions{Action: "ENFORCE", Expected: &v, Confirm: "shop"}
 	if _, err := l.EnforcePermissions(t.Context(), "shop", viewer, command, "mode", grant); !errors.Is(err, ErrStale) {
@@ -1257,6 +1282,22 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 		Nodes:        []domain.ReleaseNode{{ID: "freight", Kind: "VERIFY", Pipeline: s.PipelineID}, {ID: "packing", Kind: "VERIFY", Pipeline: second}, {ID: "review", Kind: "APPROVAL"}, {ID: "ship", Kind: "RELEASE"}},
 		Edges:        []domain.ReleaseEdge{{From: "freight", To: "review"}, {From: "packing", To: "review"}, {From: "review", To: "ship"}},
 	}
+	if planned {
+		var zero uint64
+		now := time.Now().UTC()
+		candidate, err := (domain.TeamTask{}).Apply(viewer.TenantID, s.ProjectID, viewer.Subject, domain.TeamTaskCommand{Action: "SUBMIT", Expected: &zero, Name: "Linked service", MinimumPipelines: 1, Reason: "check the schedule"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active, err := candidate.Apply(viewer.TenantID, s.ProjectID, releaseViewer(s, "task-reviewer").Subject,
+			domain.TeamTaskCommand{Action: "APPROVE", Expected: &candidate.Revision, ID: candidate.ID, Digest: candidate.Latest.DefinitionDigest, Reason: "confirmed"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.planTasks = []domain.TeamTask{active}
+		graph.Nodes = append(graph.Nodes, domain.ReleaseNode{ID: "links", Kind: "PLAN_CHECK", Task: &active.Active.TeamTaskRef})
+		graph.Edges = append(graph.Edges, domain.ReleaseEdge{From: "links", To: "review"})
+	}
 	review := func(status string) {
 		t.Helper()
 		item, err := l.ProjectReview(t.Context(), s.ProjectID, viewer, permit)
@@ -1307,6 +1348,12 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 		apply(step.command, nil)
 	}
 	if planned {
+		if len(r.gate.PlanChecks) != 1 || r.gate.PlanChecks[0].Status != "PASSED" || r.gate.PlanChecks[0].NodeID != "links" {
+			t.Fatal("missing joint plan evidence")
+		}
+		// No further access to the mutable directory. Only the frozen
+		// predicate and exact requirement revisions accompany this release.
+		r.planTasks = nil
 		if r.gate.PlanPolicy == nil || r.gate.PlanPolicy.Version != 1 || r.gate.PlanPolicy.Limits != r.limits {
 			t.Fatal("policy snapshot not captured at START")
 		}
@@ -1482,6 +1529,9 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 				t.Fatalf("gate held=%t, wanted %t: %v", got.DeploymentHeld, held, e)
 			}
 		}
+		r.gate.PlanChecks[0].MinimumPipelines++
+		checkHeld(true)
+		r.gate.PlanChecks[0].MinimumPipelines--
 		checkHeld(false)
 		// Compare the two orderings of the same signed deployment and a
 		// revision change. Only a previously committed receipt can replay.

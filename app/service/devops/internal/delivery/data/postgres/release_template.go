@@ -59,8 +59,7 @@ func (t mainlineTx) ReleaseTemplates(ctx context.Context, id devops.ResourceID, 
 	return out, nil
 }
 
-func (t mainlineTx) RecordTemplate(ctx context.Context, r domain.ReleaseTemplate, key, request string, decisions []string) (domain.ReleaseTemplate, error) {
-	var zero domain.ReleaseTemplate
+func (t mainlineTx) PriorTemplate(ctx context.Context, key, request string) (*domain.ReleaseTemplate, error) {
 	var prior string
 	var raw []byte
 	err := t.tx.QueryRow(ctx, `SELECT request_digest,document FROM delivery.release_template_revisions
@@ -68,18 +67,23 @@ func (t mainlineTx) RecordTemplate(ctx context.Context, r domain.ReleaseTemplate
 		t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject.ID, key).Scan(&prior, &raw)
 	if err == nil {
 		if prior != request {
-			return zero, domain.ErrFlowConflict
+			return nil, domain.ErrFlowConflict
 		}
 		var saved domain.ReleaseTemplate
-		if decodeDocument("ReleaseTemplate", raw, &saved) != nil || saved.ID != r.ID || saved.Version != r.Version {
-			return zero, domain.ErrPublicationDenied
+		if decodeDocument("ReleaseTemplate", raw, &saved) != nil {
+			return nil, domain.ErrPublicationDenied
 		}
-		return saved, nil
+		return &saved, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return zero, err
+		return nil, err
 	}
-	_, err = t.tx.Exec(ctx, `INSERT INTO delivery.release_template_revisions
+	return nil, nil
+}
+
+func (t mainlineTx) RecordTemplate(ctx context.Context, r domain.ReleaseTemplate, key, request string, decisions []string) (domain.ReleaseTemplate, error) {
+	var zero domain.ReleaseTemplate
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.release_template_revisions
         (tenant_id,project_id,template_id,name,version,actor_id,key_digest,request_digest,request_id,decision_ids,document)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		t.auth.TenantID, t.auth.Resource.ID, r.ID, r.Name, r.Version, t.auth.Subject.ID, key, request, t.auth.RequestID, decisions, r)

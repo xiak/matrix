@@ -2,8 +2,8 @@ package domain
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
-	"slices"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -52,8 +52,7 @@ func (r ReleaseTemplate) Reference() ReleaseTemplateRef {
 }
 
 func (r ReleaseTemplate) matches(ref ReleaseTemplateRef, graph ReleaseGraph) bool {
-	return r.Reference() == ref && r.Graph.PlanRequired == graph.PlanRequired &&
-		slices.Equal(r.Graph.Nodes, graph.Nodes) && slices.Equal(r.Graph.Edges, graph.Edges)
+	return r.Reference() == ref && reflect.DeepEqual(r.Graph, graph)
 }
 
 type SaveTemplate struct {
@@ -102,10 +101,8 @@ func (c SaveTemplate) Revision(tenant devops.TenantID, project devops.ResourceID
 	if c.ID != "" && c.ID != id {
 		return ReleaseTemplate{}, ErrFlowConflict
 	}
-	r := ReleaseTemplate{Scope: devops.ResourceScope{TenantID: tenant}, Project: project, Graph: c.Graph,
+	r := ReleaseTemplate{Scope: devops.ResourceScope{TenantID: tenant}, Project: project, Graph: c.Graph.clone(),
 		ReleaseTemplateSummary: ReleaseTemplateSummary{ID: id, Name: c.Name, Version: *c.Expected + 1, SavedAt: now.UTC()}}
-	r.Graph.Nodes = slices.Clone(c.Graph.Nodes)
-	r.Graph.Edges = slices.Clone(c.Graph.Edges)
 	r.Digest = r.digest()
 	return r, nil
 }
