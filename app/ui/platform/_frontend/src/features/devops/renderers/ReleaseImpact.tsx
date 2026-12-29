@@ -62,7 +62,7 @@ function ImpactDetails({ snapshot, candidate }: { snapshot: Snapshot; candidate:
           {t(health)}
         </Badge>
       </div>
-      <Table className={styles.versions} aria-label={t("compare")}>
+      <Table variant="comparison" className={styles.versions} aria-label={t("compare")}>
         <Table.Head labels={[t("metric"), t(receipt ? "receipt" : "baseline"), t("current")]} />
         <tbody>
           <tr><th scope="row">{t("generation")}</th><td>{baseline}</td><td>{target.generation}</td></tr>

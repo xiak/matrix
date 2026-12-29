@@ -74,12 +74,6 @@
 .inspect { margin: .375rem 0 .25rem 1rem; }
 .impactDialog { display: contents; --xiak-dialog-width: 35rem; }
 .check { display: grid; gap: .625rem; min-width: 0; font-variant-numeric: tabular-nums; }
-.check .versions {
-  --xiak-table-min-width: 0;
-  --xiak-table-cell-min-width: 0;
-  --xiak-table-cell-padding-inline: .5rem;
-  table-layout: fixed;
-}
 .versions th:first-child { width: 40%; }
 .versions tbody th { background: transparent; font-size: inherit; }
 .versions tbody tr:last-child th { border-bottom: none; }

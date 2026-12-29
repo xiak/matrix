@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { GitCommitHorizontal, Package, Pencil, Plus, RefreshCw, Tag } from "lucide-react";
 import {
   Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
-  ContentPage, PageHeader, Table, TablePagination, TableToolbar, TextArea, UserReference, useCursorPagination, useTableHistory, type CursorPosition
+  PageHeader, Table, TableToolbar, TextArea, UserReference, useTableHistory, type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { limits, validText } from "../domain/requirement";
@@ -16,6 +16,7 @@ import {
   type ReleaseSummary, type SoftwareRelease
 } from "../repositories/softwareReleases";
 import { SupplyChainDialog } from "./SupplyChain";
+import { DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./SoftwareReleases.module.css";
 
@@ -30,10 +31,6 @@ type Props = {
 type Client = ReturnType<typeof softwareReleasesClient>;
 type Context = Pick<Props, "onExpired"> & { client: Client; onDenied(): void };
 type Selection = { tag: string; asset?: never; summary?: ReleaseSummary } | { asset: ReleaseSource; tag?: never; summary?: never };
-
-function Timestamp({ value }: { value: string }) {
-  return <time title={value} dateTime={value}>{value.slice(0, 19).replace("T", " ")} UTC</time>;
-}
 
 function Labels({ item }: { item: ReleaseSummary }) {
   const t = useTranslations("SoftwareReleases");
@@ -108,43 +105,35 @@ function Directory({ client, onExpired, onDenied, pages, browse, revision, initi
   remember(cursor: CursorPosition): void; open(item: ReleaseSummary, cursor: CursorPosition): void;
 }) {
   const t = useTranslations("SoftwareReleases");
-  const pager = useTranslations("Collection");
+  const collection = useTranslations("Collection");
   const after = pages.at(-1);
   const read = useMemo(() => (signal: AbortSignal) => client.list(after, signal), [client, after]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
   const page = result?.data;
-  const { paginate, pageSize, offsets } = useCursorPagination({
-    index: pages.length, initial, first: () => browse([]),
-    previous: after ? () => browse(pages.slice(0, -1)) : undefined,
-    next: page?.nextAfter ? () => browse([...pages, page.nextAfter!]) : undefined
-  });
+  const { paginate, pageSize, offsets } = useDirectoryPagination({ cursors: pages, browse, initial, next: page?.nextAfter });
   const visible = paginate(page?.items ?? []);
   useLayoutEffect(() => { if (page) remember({ pageSize, offsets }); }, [page, remember, pageSize, offsets]);
-  const labels = [t("heading"), t("releaseState"), t("lastUpdated")];
-  return <ContentPage.Directory>
-    <Table compact={["main", "status", "detail"]} mobileLayout="grid" data-directory aria-label={t("heading")}
-      className={styles.releases} aria-busy={!result || undefined}
-      empty={result?.error ? <Alert status="warning">{t(result.error)}</Alert> :
-        page && !page.items.length && <EmptyState compact icon={<Package />} title={t("empty")} description={t("emptyHint")} />}>
-      <Table.Head labels={labels} />
-      <tbody>{!result ? <Table.LoadingRows rows={6} labels={labels} columns={["identity", "status", "date"]} /> :
-        visible.rows.map(item => <Table.Row key={item.tag} data-release-tag={item.tag} data-release-state={item.state}>
-          <td data-label={labels[0]}>
-            <Table.PrimaryAction data-action="open-release" onClick={() => open(item, { pageSize, offsets })}>{item.title}</Table.PrimaryAction>
-            <div className={styles.muted}><bdi>{item.tag}</bdi></div>
-          </td>
-          <td data-label={labels[1]}><Labels item={item} /></td>
-          <td data-label={labels[2]}><Timestamp value={item.updatedAt} /></td>
-        </Table.Row>)}</tbody>
-    </Table>
-    {(!result?.error || after) && <Table.Footer note={t("scope")}>
-      <TablePagination {...visible.controls} loading={!result} pageSizes={[10, 20]}
-        labels={{ summary: pager("page", { page: visible.page }), pageSize: pager("pageSize"),
-          previous: pager("previous"), next: pager("next") }} />
-    </Table.Footer>}
-  </ContentPage.Directory>;
+  const columns = Table.columns({
+    release: { label: t("heading"), shape: "identity", compact: "main" },
+    state: { label: t("releaseState"), shape: "status", compact: "status" },
+    updated: { label: t("lastUpdated"), shape: "date" }
+  });
+  return <DirectoryTable aria-label={t("heading")} className={styles.releases} columns={columns}
+    page={visible} loading={!result} note={t("scope")}
+    error={result?.error && <Alert status="warning">{t(result.error)}</Alert>}
+    empty={{ icon: <Package />, title: t("empty"), description: t("emptyHint") }}>
+    {item => <Table.Row key={item.tag} data-release-tag={item.tag} data-release-state={item.state}
+      detailLabel={collection("rowDetails", { name: item.title })}>
+      <td {...columns.cell("release")}>
+        <Table.PrimaryAction data-action="open-release" onClick={() => open(item, { pageSize, offsets })}>{item.title}</Table.PrimaryAction>
+        <small><bdi>{item.tag}</bdi></small>
+      </td>
+      <td {...columns.cell("state")}><Labels item={item} /></td>
+      <td {...columns.cell("updated")}><UtcTimestamp value={item.updatedAt} /></td>
+    </Table.Row>}
+  </DirectoryTable>;
 }
 
 function AssetPicker({ client, onExpired, onDenied, close, choose }: Context & {
@@ -265,7 +254,7 @@ function RecordPage({ selection, client, onExpired, onDenied, busy, pending, sal
               {t(item.state === "PUBLISHED" ? "publisher" : "editor")}
               <UserReference userId={item.actor} username={item.actors?.find(user => user.id === item.actor)?.username}
                 label={t(item.state === "PUBLISHED" ? "publisher" : "editor")} />
-              <Timestamp value={item.updatedAt} />
+              <UtcTimestamp value={item.updatedAt} />
             </div>
           </div>
           {mutable && <div className={styles.line}>

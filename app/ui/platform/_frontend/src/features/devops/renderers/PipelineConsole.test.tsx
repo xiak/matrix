@@ -4415,10 +4415,35 @@ it("keeps a lost recheck key for that revision only and purges the directory on 
   expect(screen.queryByText(east.spec.repositoryPath)).toBeNull();
 });
 
+it("paginates a repository window locally without losing an accepted recheck or skipping the next cursor", async () => {
+  const items = Array.from({ length: 12 }, (_, i) => repoItem("git:east-" + (10 + i)));
+  const f = await visitRepositories([repoPage(items, { nextAfter: "git:east-21" }),
+    Response.json(items[0], { status: 202 }), repoPage([]), repoPage(items)]);
+  await waitFor(() => expect(bindingRow("git:east-10")).toBeTruthy());
+  const next = () => fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  const previous = () => fireEvent.click(screen.getByRole("button", { name: /上一页|Previous page/ }));
+  fireEvent.click(projectAction("recheck-repository"));
+  await waitFor(() => expect(bindingRow("git:east-10")?.querySelector("[data-recheck-state=accepted]")).toBeTruthy());
+  next();
+  expect(bindingRow("git:east-20")).toBeTruthy();
+  expect(bindingRow("git:east-10")).toBeNull();
+  previous();
+  expect(projectAction("recheck-repository").disabled).toBe(true);
+  expect(f).toHaveBeenCalledTimes(4);
+  next();
+  next();
+  await screen.findByText(/暂无可查看的仓库|No visible repositories/);
+  expect(f.mock.calls[4]?.[0]).toBe(repositoryPath + "?after=git%3Aeast-21");
+  previous();
+  await waitFor(() => expect(bindingRow("git:east-20")).toBeTruthy());
+  expect(f.mock.calls[5]?.[0]).toBe(repositoryPath);
+});
+
 it("discards an invalid cursor without following it automatically and only retries the first page on request", async () => {
   const first = repoItem(), last = repoItem("git:west", "gitea-west");
   const f = await visitRepositories([repoPage([first], { nextAfter: first.metadata.id }), repoPage([last]),
     refused(409), repoPage([])]);
+  await waitFor(() => expect(bindingRow()).toBeTruthy());
   fireEvent.click(await screen.findByRole("button", { name: /下一页|Next page/ }));
   await waitFor(() => expect(bindingRow("git:west")).toBeTruthy());
   expect(bindingRow()).toBeNull();

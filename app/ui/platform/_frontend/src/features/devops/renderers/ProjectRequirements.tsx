@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
 import {
-  Alert, Badge, Button, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, TablePagination, Typography, UserReference
+  Alert, Badge, Button, ContentPage, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
+  type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { decisions, validText, type Decision, type RequirementState } from "../domain/requirement";
@@ -13,6 +14,7 @@ import type { ResourceChoice } from "../repositories/provisioning";
 import {
   requirementsClient, type Requirement, type RequirementCommand, type RequirementPage
 } from "../repositories/requirements";
+import { DirectoryFooter, DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
 import { RunDetails } from "./DeliveryWorkbench";
 import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
 import { ReleaseDutyDialog } from "./ReleaseDutyDialog";
@@ -33,9 +35,6 @@ type Source = {
   delivery: ReturnType<typeof deliveryClient>; project: string; onExpired(): void; onDenied(): void;
 };
 
-function Stamp({ value }: { value: string }) {
-  return <time dateTime={value} title={value}>{value.slice(0, 16).replace("T", " ")} UTC</time>;
-}
 function State({ value }: { value: RequirementState }) {
   const t = useTranslations("Requirements");
   const tone = value === "ACCEPTED" ? "success" : value === "REVIEWED" ? "info" :
@@ -47,13 +46,14 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new">();
   const [pages, browse] = useState<string[]>([]);
+  const [position, remember] = useState<CursorPosition>();
   const [view, update] = useState<ScheduleView>({});
   const [revision, reload] = useState(0);
   const [denied, deny] = useState(false);
   const header = useRef<HTMLElement>(null);
   const client = useMemo(() => requirementsClient(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
   const delivery = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
-  const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); update({}); }, []);
+  const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
   const source = { delivery, project: project.id, onExpired, onDenied };
   useEffect(() => { header.current?.focus(); }, [selection, denied]);
 
@@ -67,7 +67,7 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
       </Button>} />}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
       !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} revision={revision} pages={pages}
-        browse={browse} open={open} view={view} update={update} search={(release) => {
+        initial={position} remember={remember} browse={browse} open={open} view={view} update={update} search={(release) => {
           update({ calendar: view.calendar, release });
           browse([]);
           reload(revision + 1);
@@ -77,14 +77,15 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   </section>;
 }
 
-function Directory({ client, source, linked, revision, pages, browse, open, view, update, search, subjectId, salesClosed }: {
+function Directory({ client, source, linked, revision, pages, browse, initial, remember, open, view, update, search, subjectId, salesClosed }: {
+  initial?: CursorPosition; remember(position: CursorPosition): void;
   subjectId?: string; salesClosed: boolean;
   client: Client; source: Source; linked?: ChangeReference; revision: number; pages: string[];
   view: ScheduleView; update(view: ScheduleView): void; search(release?: string): void;
   browse(pages: string[]): void; open(selection: Selection): void;
 }) {
   const t = useTranslations("Requirements");
-  const labels = useTranslations("ProjectChanges");
+  const collection = useTranslations("Collection");
   const after = pages.at(-1);
   const [inspecting, inspect] = useState(false);
   const [duty, showDuty] = useState(false);
@@ -94,16 +95,25 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
   const result = useProjectRead<RequirementPage>(read, source.onExpired, ({ error }) => {
     if (error === "denied") source.onDenied();
   }, 0, revision);
-  const items = result?.data?.items;
-  const next = result?.data?.nextAfter;
-  function turn(cursors: string[]) {
-    update({ calendar: view.calendar, release: view.release });
-    browse(cursors);
-  }
+  const { paginate, reset, pageSize, offsets } = useDirectoryPagination({
+    cursors: pages, browse, initial, next: result?.data?.nextAfter,
+    onChange: () => update({ calendar: view.calendar, release: view.release })
+  });
+  useLayoutEffect(() => { remember({ pageSize, offsets }); }, [remember, pageSize, offsets]);
+  const visible = paginate(result?.data?.items ?? []);
+  const columns = Table.columns({
+    requirement: { label: t("requirement"), shape: "identity", compact: "main" },
+    release: { label: t("release"), shape: "text", compact: "summary" },
+    planned: { label: t("plannedAt"), shape: "date" },
+    state: { label: t("state"), shape: "status", compact: "status" },
+    updated: { label: t("updatedAt"), shape: "date" }
+  });
+  const error = result?.error && <Alert status="warning">{t(result.error)}</Alert>;
+  const empty = { icon: <FileText />, title: t(view.release ? "noRelease" : linked ? "noRelated" : "empty") };
   return <>
     {linked && <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
       <Table.Identifier value={linked.runId} /></div>}
-    <ScheduleTools view={view} update={update} search={search}
+    <ScheduleTools view={view} update={update} search={release => { reset(); search(release); }}
       baseline={!linked && result?.data ? () => showBaseline(true) : undefined}
       duty={!linked && result?.data ? () => showDuty(true) : undefined}
       inspect={!linked && result?.data ? () => inspect(true) : undefined} />
@@ -115,29 +125,28 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
     {inspecting && !linked && view.release && <ReleaseIntegrationDialog subjectId={subjectId} client={client} release={view.release} salesClosed={salesClosed}
       onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
       openMember={({ id, version }) => open({ id, version, latest: version })} />}
-    {result?.error && <Alert status="warning">{t(result.error)}</Alert>}
-    <div>
-      {view.calendar ? !result ? <Spinner /> : items?.length ? <VersionCalendar items={items}
-        view={view} update={update} paginated={!!after || !!next} state={(value) => <State value={value} />}
-        open={({ id, version }) => open({ id, latest: version })} /> : null :
-        <Table aria-label={t("title")} className={styles.table} aria-busy={!result}>
-        <Table.Head labels={[t("requirement"), t("release"), t("plannedAt"), t("state"), t("updatedAt")]} />
-        <tbody>
-          {!result && <Table.LoadingRows columns={["identity", "text", "date", "status", "date"]} labels={[t("requirement"), t("release"), t("plannedAt"), t("state"), t("updatedAt")]} />}
-          {items?.map((row) => <tr key={row.id} data-requirement-id={row.id}>
-            <td><Table.PrimaryAction data-action="open-requirement" onClick={() => open({ id: row.id, latest: row.version })}>
-              {row.title}</Table.PrimaryAction><small>{row.id} · v{row.version}</small>
-              <small className={styles.narrow}>{row.release}<Stamp value={row.plannedAt} /></small></td>
-            <td>{row.release}</td><td><Stamp value={row.plannedAt} /></td>
-            <td><State value={row.state} /></td><td><Stamp value={row.updatedAt} /></td>
-          </tr>)}
-        </tbody>
-      </Table>}
-      {items?.length === 0 && <EmptyState compact icon={<FileText />} title={t(view.release ? "noRelease" : linked ? "noRelated" : "empty")} />}
-      <TablePagination mode="cursor" labels={{ summary: labels("page", { page: pages.length + 1 }), previous: labels("previous"), next: labels("next") }}
-        previous={after && result ? () => turn(pages.slice(0, -1)) : undefined}
-        next={next ? () => turn([...pages, next!]) : undefined} />
-    </div>
+    {view.calendar ? <ContentPage.Directory>
+      {error || (!result ? <Spinner /> : visible.rows.length ? <VersionCalendar items={visible.rows}
+        view={view} update={update} paginated={!!visible.controls.previous || !!visible.controls.next}
+        state={value => <State value={value} />} open={({ id, version }) => open({ id, latest: version })} /> :
+        <EmptyState compact {...empty} />)}
+      <DirectoryFooter page={visible} loading={!result} />
+    </ContentPage.Directory> :
+      <DirectoryTable aria-label={t("title")} className={styles.table} columns={columns}
+        page={visible} loading={!result} empty={empty} error={error}>
+        {row => <Table.Row key={row.id} data-requirement-id={row.id} detailLabel={collection("rowDetails", { name: row.title })}>
+          <td {...columns.cell("requirement")}>
+            <Table.PrimaryAction data-action="open-requirement" onClick={() => open({ id: row.id, latest: row.version })}>
+              {row.title}
+            </Table.PrimaryAction>
+            <small data-row-extra><bdi>{row.id}</bdi> · v{row.version}</small>
+          </td>
+          <td {...columns.cell("release")}><bdi>{row.release}</bdi></td>
+          <td {...columns.cell("planned")}><UtcTimestamp precision="minute" value={row.plannedAt} /></td>
+          <td {...columns.cell("state")}><State value={row.state} /></td>
+          <td {...columns.cell("updated")}><UtcTimestamp precision="minute" value={row.updatedAt} /></td>
+        </Table.Row>}
+      </DirectoryTable>}
   </>;
 }
 
@@ -313,7 +322,7 @@ function Details({ item, busy, inspect, check }: {
       <h4>{t("plan")}</h4>
       <dl>
         <div><dt>{t("release")}</dt><dd>{item.release}</dd></div>
-        <div><dt>{t("planDate")}</dt><dd><Stamp value={item.plannedAt} /></dd></div>
+        <div><dt>{t("planDate")}</dt><dd><UtcTimestamp precision="minute" value={item.plannedAt} /></dd></div>
         <div><dt>{t("risk")}</dt><dd><Badge status={item.risk === "HIGH" ? "danger" : item.risk === "MEDIUM" ? "warning" : "neutral"}>
           {t(item.risk)}</Badge></dd></div>
         <div><dt>{t("owner")}</dt><dd><UserReference label={t("owner")} userId={item.owner}
@@ -324,7 +333,7 @@ function Details({ item, busy, inspect, check }: {
         <div><dt>{t("operation")}</dt><dd>{t(item.action)}</dd></div>
         <div><dt>{t("actor")}</dt><dd><UserReference label={t("actor")} userId={item.actor}
           username={item.actors?.find((person) => person.id === item.actor)?.username} /></dd></div>
-        <div><dt>{t("updatedAt")}</dt><dd><Stamp value={item.updatedAt} /></dd></div>
+        <div><dt>{t("updatedAt")}</dt><dd><UtcTimestamp precision="minute" value={item.updatedAt} /></dd></div>
       </dl>
       {item.reason && <p>{item.reason}</p>}
     </aside>
