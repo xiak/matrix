@@ -37,8 +37,12 @@ function VerificationDialog({ routes, credential, tenant, project, item, ordinal
   const request = useRef<AbortController>(undefined);
   const key = useRef<{ intent: string; token: string }>(undefined);
   const summary = useRef<HTMLDivElement>(null);
+  const start = useRef<HTMLButtonElement>(null);
   useEffect(() => () => request.current?.abort(), []);
-  useEffect(() => { if (confirming) summary.current?.focus(); }, [confirming]);
+  useEffect(() => {
+    if (confirming) summary.current?.focus();
+    else start.current?.focus();
+  }, [confirming]);
 
   const read = useCallback((signal: AbortSignal) => client.read(lookup, signal), [client, lookup]);
   const result = useProjectRead(read, onExpired);
@@ -93,17 +97,17 @@ function VerificationDialog({ routes, credential, tenant, project, item, ordinal
 
   const entry = view?.entry ?? 0;
   const refresh = () => load(view && exact ? { ...lookup, operationId: view.operationId, child } : { ...lookup });
-  return <Dialog open size="wide" title={t(confirming ? "confirmTitle" : "title")} closeLabel={t("close")}
+  return <Dialog open title={t(confirming ? "confirmTitle" : "title")} closeLabel={t("close")}
     busy={busy} onClose={close} loading={!result ? t("loading") : undefined}
     headerActions={!confirming && <Button variant="ghost" iconOnly title={labels("refresh")} aria-label={labels("refresh")}
       data-action="refresh-verification" aria-disabled={!result} onClick={() => result && refresh()}>
       {result ? <RefreshCw aria-hidden /> : <Spinner />}
     </Button>}
     footer={confirming ? <>
-      <Button variant="secondary" disabled={busy} onClick={() => confirm(false)}>{labels("cancel")}</Button>
+      <Button variant="secondary" data-action="cancel-verification" disabled={busy} onClick={() => confirm(false)}>{labels("cancel")}</Button>
       <Button data-action="confirm-verification" disabled={busy || !mayStart} onClick={() => void submit()}>{t("confirm")}</Button>
     </> : exact ? <Button data-action="latest-verification" variant="secondary" onClick={() => load({})}>{t("latest")}</Button> :
-      mayStart && <Button data-action="start-verification" onClick={() => { inspect(false); confirm(true); }}>
+      mayStart && <Button ref={start} data-action="start-verification" onClick={() => { inspect(false); confirm(true); }}>
         {t(child ? "again" : "start")}
       </Button>}>
     <div className={styles.panel} data-workflow-verification={error ?? (view ? "ready" : "loading")} data-entry={view?.entry}>

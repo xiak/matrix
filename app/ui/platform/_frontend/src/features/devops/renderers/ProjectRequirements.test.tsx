@@ -860,6 +860,9 @@ it("keeps the original MR read-only, confirms separately, and reads back exactly
   expect(verification().textContent).toContain(initialVerification.revisionId);
   expect(verification().textContent).toContain(initialVerification.inputDigest);
   expect(verification().textContent).toContain(initialVerification.basisDigest);
+  click("cancel-verification");
+  expect(document.activeElement).toBe(btn("start-verification"));
+  click("start-verification");
   expect(f).toHaveBeenCalledTimes(6);
   click("confirm-verification");
   await waitFor(() => expect(verification()?.dataset.entry).toBe("1"));
@@ -904,6 +907,24 @@ it("uses only the child run for its graph and exact log attempt, and distinguish
   click("verification-timing");
   expect(f.mock.calls[7]![1].signal.aborted).toBe(true);
   expect(point("run-1").dataset.state).toBe("SUCCEEDED");
+});
+
+it.each(["CANCELLED", "MANUAL_INTERVENTION"])("does not interpret a %s child as returned even with a closed report span", async checkState => {
+  const closed = { ...doneVerification, child: { ...doneVerification.child, checkState } };
+  const report = { stage: "REPORT", attempt: 1, startedAt: row.updatedAt, completedAt: row.updatedAt, elapsedUs: 0, reclaimed: false };
+  const timing = { ...originalTiming, checkState, runId: childRun.runId, coverage: "PARTIAL", tasks: [report] };
+  workflowService(closed, timing, { ...timing, tasks: [{ ...report, reportConfirmed: true }] });
+  await showVerification();
+  await verifyState("ready");
+  click("verification-timing");
+  await waitFor(() => expect(verification().querySelector("[data-change-timing=ready]")).toBeTruthy());
+  expect(verification().textContent).toContain("尚未核实本次结果已返回流程。");
+  expect(verification().textContent).not.toContain("本次核验结果已返回流程。");
+  click("verification-timing");
+  click("verification-timing");
+  await verifyState("changed");
+  expect(verification().querySelector("[data-child-run]")).toBeNull();
+  expect(btn("start-verification")).toBeNull();
 });
 
 it("never offers a start from a historical entry or on a closed subscription", async () => {
