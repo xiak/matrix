@@ -132,6 +132,20 @@ func TestReviewedScriptCommandsBindTheirOwnInstanceAndParameters(t *testing.T) {
 		a.Node.Script != params || b.Node.Script != params || a.Steps != b.Steps || a.Steps.Len() != 1 {
 		t.Fatal("repeated script instances collided", err)
 	}
+	preview, e := NewLogPreview(Assignment{APIVersion: APIVersion, Kind: AssignmentKind, Mode: AssignmentExecute, Request: a, ExecutionID: left, FencingToken: 1, LeaseExpiresAt: a.DeadlineAt}, 25, "[stdout] checking\n", a.StartedAt)
+	if e != nil || preview.Sample.Node.Key() != "script-1" || preview.Sample.Node.Attempt != 1 {
+		t.Fatal("missing script preview", e)
+	}
+	if _, _, e := preview.SigningBytes(a, base.RunnerSet); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e := preview.SigningBytes(b, base.RunnerSet); e == nil {
+		t.Fatal("signed the other script instance's output")
+	}
+	preview.Sample.Node.Attempt++
+	if _, _, e := preview.SigningBytes(a, base.RunnerSet); e == nil {
+		t.Fatal("signed a different attempt")
+	}
 	other := a
 	other.TenantID = "tenant-two"
 	other.RunnerSet = devopsv1.PoolRunnerPrefix(other.TenantID) + strings.Repeat("1", 64)

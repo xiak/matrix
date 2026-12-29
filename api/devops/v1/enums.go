@@ -162,7 +162,7 @@ func ReporterPolicies() []ReporterPolicy {
 }
 
 func VerificationStepKinds() []VerificationStepKind {
-	return []VerificationStepKind{VerificationStepGoTest, VerificationStepGoVet}
+	return []VerificationStepKind{VerificationStepGoTest, VerificationStepGoVet, SourceFileSize}
 }
 
 func SubjectKinds() []SubjectKind {

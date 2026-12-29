@@ -279,7 +279,7 @@ func NewLogPreview(a Assignment, through int64, text string, now time.Time) (Log
 	if a.LeaseExpiresAt.Before(expires) {
 		expires = a.LeaseExpiresAt
 	}
-	sample := devopsv1.VerificationLogPreview{Node: devopsv1.VerificationLogNode{Task: q.Steps[0].Kind, Attempt: uint32(attempt)}, ThroughBytes: through, Content: text, ObservedAt: now, ExpiresAt: expires}
+	sample := devopsv1.VerificationLogPreview{Node: devopsv1.VerificationLogNode{Task: q.Steps[0].Kind, NodeID: q.Node.NodeID, Attempt: uint32(attempt)}, ThroughBytes: through, Content: text, ObservedAt: now, ExpiresAt: expires}
 	if devopsv1.ValidateVerificationLogPreview(sample) != nil || now.Before(q.StartedAt) {
 		return LogPreview{}, ErrInvalidDocument
 	}
@@ -291,7 +291,7 @@ func (p LogPreview) SigningBytes(q Request, runner string) (document, message []
 	sample := p.Sample
 	if err != nil || q.RunnerSet == "" || q.Node == (Node{}) || !devopsv1.PoolAllows(q.RunnerSet, runner) ||
 		p.FencingToken == 0 || p.FencingToken > devopsv1.MaximumContractInteger || devopsv1.ValidateVerificationLogPreview(sample) != nil ||
-		q.Steps[0].Kind != sample.Node.Task || sample.ObservedAt.Before(q.StartedAt) || sample.ExpiresAt.After(q.DeadlineAt) ||
+		q.Steps[0].Kind != sample.Node.Task || q.Node.NodeID != sample.Node.NodeID || sample.ObservedAt.Before(q.StartedAt) || sample.ExpiresAt.After(q.DeadlineAt) ||
 		q.CommandID != string(q.RunID)+":verify:"+strconv.FormatUint(uint64(sample.Node.Attempt), 10)+q.Node.suffix() {
 		return nil, nil, ErrInvalidDocument
 	}

@@ -515,7 +515,7 @@ BEGIN
             ('check_receipts_pipeline_revision_fk'),
             ('check_receipts_build_receipt_fk'),
             ('check_receipts_values_valid'),
-            ('pipeline_run_logs_command_step_uq'),
+            ('pipeline_run_logs_instance_uq'),
             ('pipeline_run_logs_run_fk'), ('pipeline_run_logs_task_fk'),
             ('pipeline_run_logs_values_valid'),
             ('mutations_idempotency_uq'), ('mutations_audit_operation_fk'),

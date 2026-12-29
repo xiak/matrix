@@ -389,7 +389,7 @@ function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired
     }, 15000);
     controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     try {
-      const value = await readLog.page(flow.runId, cursor, controller.signal);
+      const value = await readLog.page(flow.runId, cursor, controller.signal, cursor ? page?.history : undefined);
       if (!controller.signal.aborted) setPage(value);
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -419,7 +419,11 @@ function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired
       {error && <Alert status="warning">{t(error)}</Alert>}
       {page && <>
         {page.truncated && <p>{t("expired")}</p>}
-        <pre tabIndex={0} aria-label={t("logs")}>{page.content || t("noLog")}</pre>
+        {page.chunks[0]?.nodeSequence ? page.chunks.map(chunk =>
+          <div key={chunk.sequence} data-log-node={chunk.nodeId ?? chunk.step.kind} data-attempt={chunk.attempt}>
+            <strong>{chunk.nodeId ?? chunk.step.kind} · {t("stream.attempt", { attempt: chunk.attempt! })}</strong>
+            <pre tabIndex={0} aria-label={t("logs")}>{chunk.content}</pre>
+          </div>) : <pre tabIndex={0} aria-label={t("logs")}>{page.chunks.map(chunk => chunk.content).join("") || t("noLog")}</pre>}
         {page.next !== null && <Button size="small" variant="secondary" disabled={loading}
           onClick={() => void read(page.next ?? 0)}>{t("next")}</Button>}
       </>}

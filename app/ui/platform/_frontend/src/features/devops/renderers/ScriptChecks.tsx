@@ -33,7 +33,7 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
   }
   return <div className={styles.editor} data-graph-layout="custom">
     <div className={styles.line}>
-      <Badge status="info">{t("script.only")}</Badge><span className={styles.hint}>{t("script.boundary")}</span>
+      <Badge status="info">{t("script.reviewed")}</Badge><span className={styles.hint}>{t("script.boundary")}</span>
     </div>
     <div ref={choices} className={styles.line} role="group" aria-label={t("script.nodes")}>
       {nodes.map(node => <Button variant="secondary" size="small" key={node.id} data-select-node={node.id}

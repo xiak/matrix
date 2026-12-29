@@ -63,6 +63,21 @@ func ValidScriptNodeID(id string) bool {
 	return len(id) == 8 && id[:7] == "script-" && id[7] >= '1' && id[7] <= '0'+MaxScriptNodes
 }
 
+const MaxVerificationNodes = 2 + MaxScriptNodes
+
+// Step ordinals identify catalog operations, never positions in a DAG.
+func VerificationStepForKey(key string) (VerificationStep, bool) {
+	if ValidScriptNodeID(key) {
+		return VerificationStep{Ordinal: 4, Kind: SourceFileSize}, true
+	}
+	for _, step := range FixedVerificationSteps() {
+		if string(step.Kind) == key {
+			return step, true
+		}
+	}
+	return VerificationStep{}, false
+}
+
 type VerificationNode struct {
 	NodeID string              `json:"nodeId,omitempty"`
 	Task   TaskVersion         `json:"task"`

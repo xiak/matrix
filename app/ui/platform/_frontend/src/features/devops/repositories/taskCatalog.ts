@@ -23,7 +23,7 @@ export type ScriptTask = OfflineTask & {
   id: "SOURCE_FILE_SIZE"; output: "FILE_SIZE_RESULT"; execution: "REVIEWED_SCRIPT";
   script: {
     interpreter: "/bin/sh"; scriptDigest: string; fileSets: ["ALL", "GO"];
-    minKiB: 1; maxKiB: 524288; availability: "PREVIEW_ONLY";
+    minKiB: 1; maxKiB: 524288; availability: "EXECUTABLE";
   };
 };
 export type CatalogTask = ScriptTask | (OfflineTask & {
@@ -62,7 +62,7 @@ function registered(task: CatalogTask, id: CatalogTask["id"]) {
       task.output === (task.id === "GO_TEST" ? "TEST_RESULT" : "VET_RESULT") && Object.keys(task).length === 11;
     const spec = task.script;
     return task.execution === "REVIEWED_SCRIPT" && task.output === "FILE_SIZE_RESULT" && Object.keys(task).length === 12 &&
-      spec?.interpreter === "/bin/sh" && spec.availability === "PREVIEW_ONLY" && digest(spec.scriptDigest) &&
+      spec?.interpreter === "/bin/sh" && spec.availability === "EXECUTABLE" && digest(spec.scriptDigest) &&
       Array.isArray(spec.fileSets) && spec.fileSets.length === 2 && spec.fileSets[0] === "ALL" && spec.fileSets[1] === "GO" &&
       spec.minKiB === 1 && spec.maxKiB === 524288 && Object.keys(spec).length === 6;
   }

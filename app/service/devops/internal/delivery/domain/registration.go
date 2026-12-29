@@ -297,8 +297,12 @@ func PreviewDigest(p devops.VerificationLogPreview) string {
 
 func (v VerificationAccess) Valid() bool {
 	if p := v.Preview; p != nil {
+		command := string(v.Run) + ":verify:" + strconv.FormatUint(uint64(p.Node.Attempt), 10) + ":" + string(p.Node.Task) + ":1"
+		if p.Node.NodeID != "" {
+			command += ":" + p.Node.NodeID
+		}
 		if v.Effect != "PREVIEW" || devops.ValidateVerificationLogPreview(*p) != nil ||
-			v.Command != string(v.Run)+":verify:"+strconv.FormatUint(uint64(p.Node.Attempt), 10)+":"+string(p.Node.Task)+":1" ||
+			v.Command != command ||
 			v.Evidence != PreviewDigest(*p) {
 			return false
 		}

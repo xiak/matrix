@@ -3,6 +3,8 @@ package buildexecution
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
 	"errors"
 	"io"
 	"strings"
@@ -126,6 +128,89 @@ func TestScheduleRecoversOneFrozenPlanAcrossCheckoutUpgrade(t *testing.T) {
 	cancelled, err := Schedule(c, reserved)
 	if err != nil || len(cancelled.Cancel) != 2 || cancelled.Cancel[0] != test || cancelled.Cancel[1] != vet || len(cancelled.Ready)+len(cancelled.Observe) != 0 {
 		t.Fatal("did not cancel both original node commands", err)
+	}
+}
+
+func TestGraphReusesSlotBeforeSiblingFinishes(t *testing.T) {
+	graph := vetFirstGraph()
+	for _, id := range []string{"script-1", "script-2"} {
+		graph.Nodes = append(graph.Nodes, devopsv1.VerificationNode{NodeID: id, Task: devopsv1.FileSizeTask(), Needs: []string{"GO_VET"},
+			Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: 32}})
+	}
+	command := commandForProfile(t, runlifecycle.ClaimExecute, graph)
+	repo := newBuildRepository(command)
+	var slots []NodeExecution
+	released := make(chan struct{})
+	repo.reconcile = func(done *NodeExecution) (NodeDecision, error) {
+		if done != nil {
+			for i, item := range slots {
+				if item.Request == done.Request {
+					if item.Observation != nil {
+						t.Fatal("duplicate completion", done.Request.Node.Key())
+					}
+					slots[i] = *done
+					if done.Request.Node.Key() == "script-2" {
+						close(released)
+					}
+					break
+				}
+			}
+		}
+		next, err := ReconcileNodes(commandInput(command), *graph, slots, false)
+		if err != nil {
+			return NodeDecision{}, err
+		}
+		if next.Conclusion != "" {
+			next.JoinedAt = time.Now().UTC()
+		}
+		// GO_TEST occupies one slot until both script instances finish in the other.
+		next.Ready = next.Ready[:min(len(next.Ready), 2-len(next.Observe))]
+		for _, q := range next.Ready {
+			slots = append(slots, NodeExecution{Request: q})
+		}
+		return next, nil
+	}
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &fakeBuildExecutor{}
+	executor.executeNode = func(ctx context.Context, q devopsbuildv1.Request) (devopsbuildv1.Receipt, error) {
+		if q.Node.Key() == "GO_TEST" {
+			select {
+			case <-released:
+			case <-ctx.Done():
+				return devopsbuildv1.Receipt{}, ctx.Err()
+			}
+		}
+		r := executor.receipt(q)
+		r.Node, r.ExecutorID = q.Node, q.RunnerSet
+		r.Steps[1] = devopsbuildv1.StepReceipt{}
+		r.ContentDigest = devopsbuildv1.DigestReceipt(r)
+		id, err := devopsbuildv1.ExecutionID(q)
+		if err != nil {
+			return r, err
+		}
+		data, err := devopsbuildv1.CompletionSigningBytes(q, devopsbuildv1.Completion{
+			APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind,
+			ExecutionID: id, FencingToken: 1, Receipt: r,
+		})
+		if err != nil {
+			return r, err
+		}
+		return devopsbuildv1.AttestReceipt(q, r, 1, der, ed25519.Sign(key, data))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	archives := &fakeArchiveReader{}
+	service := buildService(t, repo, archives, executor)
+	verdict, err := service.drainGraph(ctx, command, false)
+	if err != nil || verdict != devopsbuildv1.ConclusionPassed || archives.openCalls != 4 || executor.observeCalls != 0 {
+		t.Fatalf("slot not reused exactly once: conclusion=%q open=%d observe=%d err=%v", verdict, archives.openCalls, executor.observeCalls, err)
 	}
 }
 
@@ -897,6 +982,7 @@ func (repository *fakeBuildRepository) Readiness(context.Context) (devopsv1.Read
 }
 
 type fakeArchiveReader struct {
+	mu        sync.Mutex
 	content   []byte
 	err       error
 	openCalls int
@@ -906,6 +992,8 @@ func (reader *fakeArchiveReader) Open(
 	context.Context,
 	sourcearchive.Receipt,
 ) (io.ReadCloser, error) {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
 	reader.openCalls++
 	if reader.err != nil {
 		return nil, reader.err
@@ -914,6 +1002,7 @@ func (reader *fakeArchiveReader) Open(
 }
 
 type fakeBuildExecutor struct {
+	executeNode   func(context.Context, devopsbuildv1.Request) (devopsbuildv1.Receipt, error)
 	conclusion    devopsbuildv1.Conclusion
 	executeErr    error
 	observeErr    error
@@ -997,6 +1086,9 @@ func (executor *fakeBuildExecutor) Execute(
 	request devopsbuildv1.Request,
 	archive io.Reader,
 ) (devopsbuildv1.Receipt, error) {
+	if executor.executeNode != nil {
+		return executor.executeNode(ctx, request)
+	}
 	executor.executeCalls++
 	executor.request = request
 	executor.archive, _ = io.ReadAll(archive)

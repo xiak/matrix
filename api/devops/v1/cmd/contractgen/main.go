@@ -224,7 +224,7 @@ func buildPaths() object {
 			"get":  deliveryOperation("planPoolObserver", "Inspect the signed template and current consent for the configured pool", "", "PoolDelegationPlan"),
 			"post": deliveryOperation("delegatePoolObserver", "Bind, check or revoke one read-only pool observer", "PoolDelegationCommand", "PoolDelegationReceipt")},
 		"/v1/projects/{projectId}/release-review":    object{"get": deliveryOperation("getProjectReview", "Inspect the authenticated user's pending review for one project. No approval or grant is issued.", "", "ProjectReview")},
-		"/v1/projects/{projectId}/verification-plan": object{"post": deliveryOperation("previewVerificationGraph", "Compile versioned checks and their dependencies without starting any tasks", "VerificationPreviewGraph", "ProjectVerificationPlan")},
+		"/v1/projects/{projectId}/verification-plan": object{"post": deliveryOperation("previewVerificationGraph", "Compile versioned checks and their dependencies without starting any tasks", "VerificationGraph", "ProjectVerificationPlan")},
 		"/v1/projects/{projectId}/task-catalog":      object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
 		"/v1/projects/{projectId}/team-tasks": object{
 			"get":  deliveryOperation("getTeamTasks", "List current team tasks or inspect an immutable project decision", "", "TeamTaskRead"),
@@ -459,7 +459,7 @@ func readPipelineRunLogsOperation() object {
 }
 
 func logNodeParameter() object {
-	return object{"name": "node", "in": "query", "required": false, "description": "Independent task. Requires attempt.", "schema": openapi31.Ref("VerificationStepKind")}
+	return object{"name": "node", "in": "query", "required": false, "description": "Independent instance. Requires attempt.", "schema": openapi31.Ref("VerificationNodeKey")}
 }
 
 func logAttemptParameter() object {
@@ -483,7 +483,7 @@ func streamPipelineRunLogsOperation() object {
 		return object{"type": "object", "additionalProperties": false, "properties": fields, "required": names}
 	}
 	page := frame("PAGE", object{"page": openapi31.Ref("PipelineRunLogPage")})
-	page["properties"].(object)["previews"] = object{"type": "array", "minItems": 1, "maxItems": 2, "items": openapi31.Ref("VerificationLogPreview"),
+	page["properties"].(object)["previews"] = object{"type": "array", "minItems": 1, "maxItems": devopsv1.MaxVerificationNodes, "items": openapi31.Ref("VerificationLogPreview"),
 		"description": "Optional complete set of signed live VERIFY samples, one per task. Absence clears the set. Replace by node, expire locally, never append to confirmed output or advance the cursor."}
 	responses["200"] = object{"description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. For a selected node, page.node, INSIGHT.node and END.node echo the task and attempt and at most one matching preview is allowed. For a whole run the selectors are absent. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption.",
 		"content": object{"application/x-ndjson": object{"schema": object{"oneOf": []any{
@@ -682,7 +682,7 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 		base["minimum"] = 1
 		base["maximum"] = devopsv1.MaximumContractInteger
 	case "attempt":
-		if owner == "VerificationLogNode" {
+		if owner == "VerificationLogNode" || owner == "PipelineRunLogChunk" {
 			base["minimum"] = 1
 			base["maximum"] = 100
 		}
@@ -1031,8 +1031,8 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
-	if input == "VerificationPreviewGraph" {
-		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. The two mandatory checks are required. Optional reviewed script nodes consume the same snapshot and are preview-only. Dependencies must point to another node in this plan and be acyclic. A preview grants no permission to run or save."
+	if input == "VerificationGraph" {
+		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. The two mandatory checks are required. Optional reviewed script nodes consume the same snapshot and pin their instance ID and parameters. Dependencies must point to another node in this plan and be acyclic. A preview grants no permission to run or save."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
 	} else if input == "PlanCheckRequest" {
 		op["description"] = "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Select at least one check. Official checks run first, then up to four distinct team tasks in request order. Stale, withdrawn or unapproved pins fail the whole request. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release."
@@ -1488,14 +1488,14 @@ func deliverySchemas(s object) {
 	resolved := object{"type": "array", "minItems": 3, "maxItems": 3, "prefixItems": []any{
 		ref("ResolvedCheckout"), check("GO_TEST", "TEST_RESULT"), check("GO_VET", "VET_RESULT"),
 	}}
-	// The preview graph keeps mandatory node keys and adds stable instance
+	// Preview and execution share mandatory node keys and stable instance
 	// IDs for independently parameterized copies of the reviewed script.
 	slot := pattern("^script-[1-4]$")
 	scriptID := enum(devopsv1.FileSizeTask().ID)
 	fileSet := enum("ALL", "GO")
 	fileKiB := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxFileKiB}
 	closed("FileSizeParameters", object{"scriptDigest": enum(devopsv1.FileSizeScriptDigest), "fileSet": fileSet, "maxFileKiB": fileKiB})
-	closed("FileSizeScript", object{"availability": enum("PREVIEW_ONLY"), "interpreter": enum("/bin/sh"), "scriptDigest": enum(devopsv1.FileSizeScriptDigest), "fileSets": object{"const": []string{"ALL", "GO"}}, "minKiB": object{"const": 1}, "maxKiB": object{"const": devopsv1.MaxFileKiB}})
+	closed("FileSizeScript", object{"availability": enum("EXECUTABLE"), "interpreter": enum("/bin/sh"), "scriptDigest": enum(devopsv1.FileSizeScriptDigest), "fileSets": object{"const": []string{"ALL", "GO"}}, "minKiB": object{"const": 1}, "maxKiB": object{"const": devopsv1.MaxFileKiB}})
 	closed("ReviewedScriptTask", object{
 		"id": scriptID, "version": v1, "provider": enum("MATRIX"), "input": enum("SOURCE_SNAPSHOT"),
 		"output": enum("FILE_SIZE_RESULT"), "execution": enum("REVIEWED_SCRIPT"), "network": enum("NONE"),
@@ -1505,12 +1505,39 @@ func deliverySchemas(s object) {
 	closed("ResolvedScript", object{"nodeId": slot, "task": ref("ReviewedScriptTask"), "inputFrom": enum("CHECKOUT"),
 		"parameters": object{"type": "object", "additionalProperties": false, "properties": object{"fileSet": fileSet, "maxFileKiB": fileKiB}, "required": []string{"fileSet", "maxFileKiB"}}})
 	scriptVersion := object{"type": "object", "additionalProperties": false, "properties": object{"id": scriptID, "version": v1}, "required": []string{"id", "version"}}
-	maxChecks := len(devopsv1.SourceTaskVersions()) + devopsv1.MaxScriptNodes
-	key := object{"oneOf": []any{slot, ref("VerificationStepKind")}}
+	maxChecks := devopsv1.MaxVerificationNodes
+	fixedIDs := enum("GO_TEST", "GO_VET")
+	s["VerificationNodeKey"] = object{"oneOf": []any{slot, fixedIDs}}
+	key := ref("VerificationNodeKey")
+	// The selector, the transient sample and every independent archived
+	// chunk carry the same attempt and reusable-task identity.
+	logNode := s["VerificationLogNode"].(object)
+	logNode["properties"].(object)["nodeId"] = slot
+	logNode["if"] = object{"properties": object{"task": scriptID}}
+	logNode["then"] = object{"required": []string{"nodeId"}}
+	logNode["else"] = object{"properties": object{"nodeId": false}}
+	archived := s["PipelineRunLogChunk"].(object)
+	archived["properties"].(object)["nodeId"] = slot
+	archived["dependentRequired"] = object{"attempt": []string{"nodeSequence"}, "nodeSequence": []string{"attempt"}}
+	archived["if"] = object{"properties": object{"step": object{"properties": object{"kind": scriptID}}}}
+	archived["then"] = object{"required": []string{"nodeId", "attempt"}}
+	archived["else"] = object{"properties": object{"nodeId": false}}
+	var operations []any
+	keys := []string{"GO_TEST", "GO_VET"}
+	for i := 1; i <= devopsv1.MaxScriptNodes; i++ {
+		keys = append(keys, fmt.Sprintf("script-%d", i))
+	}
+	for _, k := range []string{"GO_TEST", "GO_VET", "script-1"} {
+		step, _ := devopsv1.VerificationStepForKey(k)
+		operations = append(operations, object{"const": step})
+	}
+	s["VerificationStep"] = object{"oneOf": operations}
+
 	needs := object{"type": "array", "maxItems": maxChecks - 1, "uniqueItems": true, "items": key}
-	closed("PreviewCheck", object{"task": ref("TaskVersion"), "needs": needs})
-	closed("PreviewScript", object{"task": scriptVersion, "needs": needs, "nodeId": slot, "script": ref("FileSizeParameters")})
-	nodes := object{"type": "array", "minItems": 2, "maxItems": maxChecks, "items": object{"oneOf": []any{ref("PreviewCheck"), ref("PreviewScript")}}}
+	closed("RequiredCheck", object{"task": object{"allOf": []any{ref("TaskVersion"), object{"properties": object{"id": fixedIDs}}}}, "needs": needs})
+	closed("ReviewedScriptNode", object{"task": scriptVersion, "needs": needs, "nodeId": slot, "script": ref("FileSizeParameters")})
+	s["VerificationNode"] = object{"oneOf": []any{ref("RequiredCheck"), ref("ReviewedScriptNode")}}
+	nodes := object{"type": "array", "minItems": 2, "maxItems": maxChecks, "items": ref("VerificationNode")}
 	constraints := []any{object{"contains": object{"properties": object{"needs": object{"maxItems": 0}}}}}
 	for _, task := range devopsv1.SourceTaskVersions() {
 		constraints = append(constraints, object{"contains": object{"properties": object{"task": object{"properties": object{"id": enum(task.ID)}}}}, "minContains": 1, "maxContains": 1})
@@ -1518,17 +1545,30 @@ func deliverySchemas(s object) {
 	for i := 1; i <= devopsv1.MaxScriptNodes; i++ {
 		constraints = append(constraints, object{"contains": object{"required": []string{"nodeId"}, "properties": object{"nodeId": enum(fmt.Sprintf("script-%d", i))}}, "minContains": 0, "maxContains": 1})
 	}
+	// An instance cannot depend on itself. A referenced script must be
+	// present in this document. The compiler also rejects indirect cycles.
+	for _, k := range keys {
+		self := object{"required": []string{"nodeId"}, "properties": object{"nodeId": enum(k)}}
+		if !devopsv1.ValidScriptNodeID(k) {
+			self = object{"properties": object{"task": object{"properties": object{"id": enum(k)}}}}
+		}
+		refers := object{"properties": object{"needs": object{"contains": enum(k)}}}
+		constraints = append(constraints, object{"items": object{"if": self, "then": object{"not": refers}}})
+		if devopsv1.ValidScriptNodeID(k) {
+			constraints = append(constraints, object{"if": object{"contains": refers}, "then": object{"contains": self}})
+		}
+	}
 	nodes["allOf"] = constraints
-	closed("VerificationPreviewGraph", object{"mergeCandidate": object{"type": "boolean"}, "nodes": nodes}, "mergeCandidate")
+	closed("VerificationGraph", object{"mergeCandidate": object{"type": "boolean"}, "nodes": nodes}, "mergeCandidate")
 	previewWave := object{"type": "array", "minItems": 1, "maxItems": maxChecks, "uniqueItems": true, "items": key}
 	resolved["maxItems"], resolved["items"] = maxChecks+1, ref("ResolvedScript")
-	closed("ProjectVerificationPlan", object{"resolvedTasks": resolved, "checkout": ref("CheckoutStep"), "scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationPreviewGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": maxChecks, "items": previewWave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits"), "previewOnly": object{"const": true}}, "previewOnly")
+	closed("ProjectVerificationPlan", object{"resolvedTasks": resolved, "checkout": ref("CheckoutStep"), "scope": ref("ResourceScope"), "projectId": id, "graph": ref("VerificationGraph"), "waves": object{"type": "array", "minItems": 1, "maxItems": maxChecks, "items": previewWave}, "planDigest": digest, "toolchainImageDigest": object{"const": devopsv1.Go126OfflineToolchainImageDigest}, "limits": ref("VerificationLimits")})
 	preview := s["ProjectVerificationPlan"].(object)
 	preview["if"] = object{"properties": object{"graph": object{"properties": object{"nodes": object{"minItems": 3}}}}}
-	preview["then"] = object{"required": []string{"previewOnly"}, "properties": object{"resolvedTasks": object{"minItems": 4}}}
-	preview["else"] = object{"properties": object{"previewOnly": false, "resolvedTasks": object{"maxItems": 3}}}
+	preview["then"] = object{"properties": object{"resolvedTasks": object{"minItems": 4}}}
+	preview["else"] = object{"properties": object{"resolvedTasks": object{"maxItems": 3}}}
 	closed("TaskCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("OfficialTask", 6, 6), "scriptTasks": list("ReviewedScriptTask", 1, 1)})
-	s["TaskCatalog"].(object)["description"] = "Available official checks and reviewed scripts for planning. Only the original two source checks can be activated in a pipeline. Actions are prerequisites, not a grant to execute."
+	s["TaskCatalog"].(object)["description"] = "Registered tasks and reviewed scripts. Pipeline activation requires separate authorization."
 	teamID := pattern("^team-[0-9a-f]{32}$")
 	teamRevision := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
 	teamExpected := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger - 1}
@@ -1682,8 +1722,25 @@ func deliverySchemas(s object) {
 			}
 		}
 	}
-	s["CheckVerification"] = object{"type": "object", "enum": receiptOptions,
-		"description": "Settled outcomes in catalog order. Optional waves describe dependency readiness, not measured concurrency. NOT_RUN records an unmet predecessor. No per-step duration is inferred."}
+	stepState := enum("PASSED", "FAILED", "NOT_RUN")
+	checked := func(kind devopsv1.VerificationStepKind, ordinal int) object {
+		fields := object{"ordinal": object{"const": ordinal}, "kind": enum(string(kind)), "conclusion": stepState}
+		required := []string{"ordinal", "kind", "conclusion"}
+		if kind == devopsv1.SourceFileSize {
+			fields["nodeId"] = slot
+			required = append(required, "nodeId")
+		}
+		return object{"type": "object", "additionalProperties": false, "properties": fields, "required": required}
+	}
+	closed("ScriptVerification", object{
+		"waves":      object{"type": "array", "minItems": 1, "maxItems": maxChecks, "items": previewWave},
+		"conclusion": enum("PASSED", "FAILED"),
+		"steps": object{"type": "array", "minItems": 3, "maxItems": maxChecks,
+			"prefixItems": []any{checked(devopsv1.VerificationStepGoTest, 1), checked(devopsv1.VerificationStepGoVet, 2)},
+			"items":       checked(devopsv1.SourceFileSize, 4)},
+	})
+	s["CheckVerification"] = object{"oneOf": []any{object{"enum": receiptOptions}, ref("ScriptVerification")},
+		"description": "Settled outcomes by instance key. NOT_RUN requires an unmet direct predecessor in the admitted graph. Waves record readiness, not observed overlap."}
 	closed("CheckSourceSnapshot", object{
 		"headCommit": objectID, "trustedBaseCommit": objectID, "mergeBase": objectID, "archiveDigest": digest,
 		"archiveBytes":  object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumSourceArchiveBytes},
@@ -1694,23 +1751,29 @@ func deliverySchemas(s object) {
 	nodeTiming := s["CheckNodeTiming"].(object)
 	nodeTiming["dependentRequired"] = object{"settledAt": []string{"elapsedUs"}, "elapsedUs": []string{"settledAt"}}
 	nodeTiming["description"] = "Database time at first reservation and at first accepted terminal observation, in UTC. Includes waits. A pending reservation has no measured duration."
-	nodeTimings := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": object{"GO_TEST": ref("CheckNodeTiming"), "GO_VET": ref("CheckNodeTiming")}}
+	times, states, receiptKinds := object{}, object{}, object{}
 	closed("CheckNodeReceipt", object{
-		"task": ref("TaskVersion"), "planDigest": digest, "toolchainImageDigest": digest,
+		"task": ref("TaskVersion"), "nodeId": slot, "planDigest": digest, "toolchainImageDigest": digest,
 		"sourceArchiveDigest": digest, "contentDigest": digest,
-	})
-	receiptKinds := object{}
-	for _, task := range devopsv1.SourceTaskVersions() {
-		receiptKinds[task.ID] = object{"allOf": []any{ref("CheckNodeReceipt"),
-			object{"properties": object{"task": object{"properties": object{"id": object{"const": task.ID}}}}}}}
+	}, "nodeId")
+	for _, k := range keys {
+		times[k] = ref("CheckNodeTiming")
+		states[k] = enum("RESERVED", "PASSED", "FAILED", "CANCELLED")
+		step, _ := devopsv1.VerificationStepForKey(k)
+		binding := object{"properties": object{"task": object{"properties": object{"id": enum(string(step.Kind))}}, "nodeId": false}}
+		if step.Kind == devopsv1.SourceFileSize {
+			binding["required"] = []string{"nodeId"}
+			binding["properties"].(object)["nodeId"] = enum(k)
+		}
+		receiptKinds[k] = object{"allOf": []any{ref("CheckNodeReceipt"), binding}}
 	}
+	nodeTimings := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": times}
 	nodeReceipts := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": receiptKinds,
-		"description": "Accepted node receipts for this attempt, by task. Only passed or failed verification nodes with independent receipts. No runner, lease or signature material."}
+		"description": "Only passed or failed observations of this attempt, keyed by instance. No runner, lease or signature material."}
 	closed("CheckExecution", object{"revision": positive, "revisionDigest": digest, "checkout": ref("CheckoutStep"), "graph": ref("VerificationGraph")})
 	s["CheckExecution"].(object)["description"] = "Exact admitted verification graph. Requires an immutable revision with explicit dependencies. A fixed job has no execution graph."
-	nodeState := enum("RESERVED", "PASSED", "FAILED", "CANCELLED")
 	nodeStates := object{"type": "object", "minProperties": 1, "additionalProperties": false,
-		"properties":  object{"GO_TEST": nodeState, "GO_VET": nodeState},
+		"properties":  states,
 		"description": "Durable reservations and accepted observations for this attempt. A single node outcome does not settle the check."}
 	closed("CheckTaskTiming", object{
 		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
@@ -1736,9 +1799,9 @@ func deliverySchemas(s object) {
 			"else": object{"properties": object{"snapshot": object{"not": object{"required": []string{"mergeBase"}}}}},
 		},
 	}}
-	for _, task := range devopsv1.SourceTaskVersions() {
-		present := object{"required": []string{"nodeReceipts"}, "properties": object{"nodeReceipts": object{"required": []string{task.ID}}}}
-		terminal := object{"required": []string{task.ID}, "properties": object{task.ID: enum("PASSED", "FAILED")}}
+	for _, k := range keys {
+		present := object{"required": []string{"nodeReceipts"}, "properties": object{"nodeReceipts": object{"required": []string{k}}}}
+		terminal := object{"required": []string{k}, "properties": object{k: enum("PASSED", "FAILED")}}
 		taskTiming["allOf"] = append(taskTiming["allOf"].([]any), object{
 			"if": present, "then": object{"required": []string{"nodeStates"}, "properties": object{"nodeStates": terminal}},
 		})
@@ -1900,25 +1963,6 @@ func applySemanticOverlays(schemas object) {
 	task := schemas["TaskVersion"].(object)["properties"].(object)
 	task["id"] = openapi31.Ref("VerificationStepKind")
 	task["version"] = object{"const": 1}
-	node := schemas["VerificationNode"].(object)
-	// The persisted graph and historical timing accept only the original
-	// mandatory checks. Script instances belong to the preview schema.
-	delete(node["properties"].(object), "script")
-	delete(node["properties"].(object), "nodeId")
-	node["properties"].(object)["needs"] = object{"type": "array", "items": openapi31.Ref("VerificationStepKind"), "maxItems": 1}
-	// Both source checks occur exactly once. With two nodes at least
-	// one root and no self-dependency also rules out every cycle.
-	nodes := schemas["VerificationGraph"].(object)["properties"].(object)["nodes"].(object)
-	nodes["minItems"], nodes["maxItems"] = 2, 2
-	nodes["contains"] = object{"properties": object{"needs": object{"maxItems": 0}}}
-	var once, distinct []any
-	for _, item := range devopsv1.SourceTaskVersions() {
-		same := object{"properties": object{"task": object{"properties": object{"id": object{"const": item.ID}}}}}
-		once = append(once, object{"contains": same})
-		distinct = append(distinct, object{"if": same, "then": object{"properties": object{"needs": object{"items": object{"not": object{"const": item.ID}}}}}})
-	}
-	nodes["allOf"] = once
-	node["allOf"] = distinct
 	revision["executorProfile"] = object{"const": string(devopsv1.ExecutorMatrixNativeIsolatedV1)}
 	revision["toolchainImageDigest"] = object{"const": devopsv1.Go126OfflineToolchainImageDigest}
 	revision["steps"] = object{

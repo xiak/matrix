@@ -60,7 +60,7 @@ func TestPipelineRunLogPageContract(t *testing.T) {
 func TestIndependentLogsKeepStepIdentityAndRunOrder(t *testing.T) {
 	now := time.Date(2026, 9, 9, 3, 4, 5, 0, time.UTC)
 	chunk := func(sequence, local uint64, step VerificationStep) PipelineRunLogChunk {
-		return PipelineRunLogChunk{Sequence: sequence, NodeSequence: &local, Step: step,
+		return PipelineRunLogChunk{Sequence: sequence, NodeSequence: &local, Attempt: 1, Step: step,
 			Content: "[stdout] checked\n", ExpiresAt: now.Add(time.Hour)}
 	}
 	steps := FixedVerificationSteps()
@@ -73,13 +73,14 @@ func TestIndependentLogsKeepStepIdentityAndRunOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func([]PipelineRunLogChunk){
-		"mixed":         func(c []PipelineRunLogChunk) { c[1].NodeSequence = nil },
-		"zero":          func(c []PipelineRunLogChunk) { c[0] = chunk(3, 0, vet) },
-		"cursor gap":    func(c []PipelineRunLogChunk) { c[0] = chunk(2, 2, vet) },
-		"node gap":      func(c []PipelineRunLogChunk) { c[2] = chunk(5, 3, test) },
-		"node restart":  func(c []PipelineRunLogChunk) { c[2] = chunk(5, 1, test) },
-		"third batch":   func(c []PipelineRunLogChunk) { c[2] = chunk(5, 1, vet) },
-		"second offset": func(c []PipelineRunLogChunk) { c[0] = chunk(3, 1, vet) },
+		"mixed":                    func(c []PipelineRunLogChunk) { c[1].NodeSequence = nil },
+		"zero":                     func(c []PipelineRunLogChunk) { c[0] = chunk(3, 0, vet) },
+		"cursor gap":               func(c []PipelineRunLogChunk) { c[0] = chunk(2, 2, vet) },
+		"node gap":                 func(c []PipelineRunLogChunk) { c[2] = chunk(5, 3, test) },
+		"node restart":             func(c []PipelineRunLogChunk) { c[2] = chunk(5, 1, test) },
+		"reopened sealed instance": func(c []PipelineRunLogChunk) { c[2] = chunk(5, 1, vet) },
+		"missing attempt":          func(c []PipelineRunLogChunk) { c[0].Attempt = 0 },
+		"regressed attempt":        func(c []PipelineRunLogChunk) { c[0].Attempt = 2 },
 	} {
 		casePage := page
 		casePage.Chunks = append([]PipelineRunLogChunk{}, page.Chunks...)
@@ -113,6 +114,42 @@ func TestIndependentLogsKeepStepIdentityAndRunOrder(t *testing.T) {
 	page.Truncated, page.AfterSequence, page.Chunks = true, 0, page.Chunks[1:]
 	if err := ValidatePipelineRunLogPage(page); err != nil {
 		t.Fatal("first node expired", err)
+	}
+}
+
+func TestArchivedScriptOutputKeepsLocalPositionAndAttempt(t *testing.T) {
+	now := time.Date(2026, 12, 29, 3, 4, 5, 0, time.UTC)
+	chunk := func(key string, seq, local uint64) PipelineRunLogChunk {
+		return PipelineRunLogChunk{Sequence: seq, NodeSequence: &local, NodeID: key, Attempt: 2, Step: VerificationStep{Ordinal: 4, Kind: SourceFileSize}, Content: "[stdout] ok\n", ExpiresAt: now.Add(time.Hour)}
+	}
+	first := chunk("script-3", 5121, 1)
+	node := first.Node()
+	page := PipelineRunLogPage{APIVersion: APIVersion, Kind: "PipelineRunLogPage", RunID: "pipeline-run-" + ResourceID(strings.Repeat("b", 48)), Node: &node, ReadAt: now, NextSequence: first.Sequence, Chunks: []PipelineRunLogChunk{first}}
+	if err := ValidatePipelineRunLogPage(page); err != nil {
+		t.Fatal("retained sixth batch", err)
+	}
+	if ValidatePipelineRunLogChunk(chunk("script-4", 6144, 1024)) != nil || ValidatePipelineRunLogChunk(chunk("script-4", 6145, 1024)) == nil || ValidatePipelineRunLogChunk(chunk("script-4", 5122, 1)) == nil {
+		t.Fatal("invalid independent log offset limits")
+	}
+	for _, bad := range []func(*PipelineRunLogChunk){
+		func(c *PipelineRunLogChunk) { c.NodeID = "script-1" },
+		func(c *PipelineRunLogChunk) { c.Attempt = 1 },
+		func(c *PipelineRunLogChunk) { c.NodeID = "" },
+		func(c *PipelineRunLogChunk) { c.Step.Ordinal = 1 },
+		func(c *PipelineRunLogChunk) { c.NodeSequence = nil },
+	} {
+		c := first
+		bad(&c)
+		page.Chunks[0] = c
+		if ValidatePipelineRunLogPage(page) == nil {
+			t.Fatal("wrong identity accepted", c.Node())
+		}
+	}
+	page.Node = nil
+	page.NextSequence = 3
+	page.Chunks = []PipelineRunLogChunk{chunk("script-2", 1, 1), chunk("script-1", 2, 1), chunk("script-4", 3, 1)}
+	if err := ValidatePipelineRunLogPage(page); err != nil {
+		t.Fatal("independent instances out of order", err)
 	}
 }
 

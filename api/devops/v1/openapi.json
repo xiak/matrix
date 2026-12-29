@@ -1011,6 +1011,10 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
           },
+          "nodeId": {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
+          },
           "planDigest": {
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
@@ -1606,6 +1610,146 @@
                 "nodeStates"
               ]
             }
+          },
+          {
+            "if": {
+              "properties": {
+                "nodeReceipts": {
+                  "required": [
+                    "script-1"
+                  ]
+                }
+              },
+              "required": [
+                "nodeReceipts"
+              ]
+            },
+            "then": {
+              "properties": {
+                "nodeStates": {
+                  "properties": {
+                    "script-1": {
+                      "enum": [
+                        "PASSED",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "script-1"
+                  ]
+                }
+              },
+              "required": [
+                "nodeStates"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "nodeReceipts": {
+                  "required": [
+                    "script-2"
+                  ]
+                }
+              },
+              "required": [
+                "nodeReceipts"
+              ]
+            },
+            "then": {
+              "properties": {
+                "nodeStates": {
+                  "properties": {
+                    "script-2": {
+                      "enum": [
+                        "PASSED",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "script-2"
+                  ]
+                }
+              },
+              "required": [
+                "nodeStates"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "nodeReceipts": {
+                  "required": [
+                    "script-3"
+                  ]
+                }
+              },
+              "required": [
+                "nodeReceipts"
+              ]
+            },
+            "then": {
+              "properties": {
+                "nodeStates": {
+                  "properties": {
+                    "script-3": {
+                      "enum": [
+                        "PASSED",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "script-3"
+                  ]
+                }
+              },
+              "required": [
+                "nodeStates"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "nodeReceipts": {
+                  "required": [
+                    "script-4"
+                  ]
+                }
+              },
+              "required": [
+                "nodeReceipts"
+              ]
+            },
+            "then": {
+              "properties": {
+                "nodeStates": {
+                  "properties": {
+                    "script-4": {
+                      "enum": [
+                        "PASSED",
+                        "FAILED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "script-4"
+                  ]
+                }
+              },
+              "required": [
+                "nodeStates"
+              ]
+            }
           }
         ],
         "dependentRequired": {
@@ -1641,7 +1785,7 @@
           },
           "nodeReceipts": {
             "additionalProperties": false,
-            "description": "Accepted node receipts for this attempt, by task. Only passed or failed verification nodes with independent receipts. No runner, lease or signature material.",
+            "description": "Only passed or failed observations of this attempt, keyed by instance. No runner, lease or signature material.",
             "minProperties": 1,
             "properties": {
               "GO_TEST": {
@@ -1651,10 +1795,14 @@
                   },
                   {
                     "properties": {
+                      "nodeId": false,
                       "task": {
                         "properties": {
                           "id": {
-                            "const": "GO_TEST"
+                            "enum": [
+                              "GO_TEST"
+                            ],
+                            "type": "string"
                           }
                         }
                       }
@@ -1669,14 +1817,138 @@
                   },
                   {
                     "properties": {
+                      "nodeId": false,
                       "task": {
                         "properties": {
                           "id": {
-                            "const": "GO_VET"
+                            "enum": [
+                              "GO_VET"
+                            ],
+                            "type": "string"
                           }
                         }
                       }
                     }
+                  }
+                ]
+              },
+              "script-1": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CheckNodeReceipt"
+                  },
+                  {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-1"
+                        ],
+                        "type": "string"
+                      },
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "SOURCE_FILE_SIZE"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                ]
+              },
+              "script-2": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CheckNodeReceipt"
+                  },
+                  {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-2"
+                        ],
+                        "type": "string"
+                      },
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "SOURCE_FILE_SIZE"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                ]
+              },
+              "script-3": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CheckNodeReceipt"
+                  },
+                  {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-3"
+                        ],
+                        "type": "string"
+                      },
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "SOURCE_FILE_SIZE"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                ]
+              },
+              "script-4": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CheckNodeReceipt"
+                  },
+                  {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-4"
+                        ],
+                        "type": "string"
+                      },
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "SOURCE_FILE_SIZE"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
                   }
                 ]
               }
@@ -1705,6 +1977,42 @@
                   "CANCELLED"
                 ],
                 "type": "string"
+              },
+              "script-1": {
+                "enum": [
+                  "RESERVED",
+                  "PASSED",
+                  "FAILED",
+                  "CANCELLED"
+                ],
+                "type": "string"
+              },
+              "script-2": {
+                "enum": [
+                  "RESERVED",
+                  "PASSED",
+                  "FAILED",
+                  "CANCELLED"
+                ],
+                "type": "string"
+              },
+              "script-3": {
+                "enum": [
+                  "RESERVED",
+                  "PASSED",
+                  "FAILED",
+                  "CANCELLED"
+                ],
+                "type": "string"
+              },
+              "script-4": {
+                "enum": [
+                  "RESERVED",
+                  "PASSED",
+                  "FAILED",
+                  "CANCELLED"
+                ],
+                "type": "string"
               }
             },
             "type": "object"
@@ -1717,6 +2025,18 @@
                 "$ref": "#/components/schemas/CheckNodeTiming"
               },
               "GO_VET": {
+                "$ref": "#/components/schemas/CheckNodeTiming"
+              },
+              "script-1": {
+                "$ref": "#/components/schemas/CheckNodeTiming"
+              },
+              "script-2": {
+                "$ref": "#/components/schemas/CheckNodeTiming"
+              },
+              "script-3": {
+                "$ref": "#/components/schemas/CheckNodeTiming"
+              },
+              "script-4": {
                 "$ref": "#/components/schemas/CheckNodeTiming"
               }
             },
@@ -1765,307 +2085,313 @@
         "type": "object"
       },
       "CheckVerification": {
-        "description": "Settled outcomes in catalog order. Optional waves describe dependency readiness, not measured concurrency. NOT_RUN records an unmet predecessor. No per-step duration is inferred.",
-        "enum": [
+        "description": "Settled outcomes by instance key. NOT_RUN requires an unmet direct predecessor in the admitted graph. Waves record readiness, not observed overlap.",
+        "oneOf": [
           {
-            "conclusion": "PASSED",
-            "steps": [
+            "enum": [
               {
                 "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
-              },
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ]
               },
               {
                 "conclusion": "FAILED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "FAILED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ]
               },
               {
-                "conclusion": "NOT_RUN",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ]
-          },
-          {
-            "conclusion": "CANCELLED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "conclusion": "FAILED",
+                "steps": [
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "NOT_RUN",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ]
               },
               {
                 "conclusion": "CANCELLED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ]
-          },
-          {
-            "conclusion": "CANCELLED",
-            "steps": [
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "CANCELLED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ]
+              },
               {
                 "conclusion": "CANCELLED",
-                "kind": "GO_TEST",
-                "ordinal": 1
-              },
-              {
-                "conclusion": "NOT_RUN",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ]
-          },
-          {
-            "conclusion": "PASSED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "CANCELLED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "NOT_RUN",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ]
               },
               {
                 "conclusion": "PASSED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST",
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST",
+                    "GO_VET"
+                  ]
+                ]
               },
               {
                 "conclusion": "FAILED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST",
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "FAILED",
-                "kind": "GO_TEST",
-                "ordinal": 1
-              },
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST",
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "FAILED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST",
+                    "GO_VET"
+                  ]
+                ]
               },
               {
                 "conclusion": "FAILED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST",
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "PASSED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
-              },
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST"
-              ],
-              [
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST",
+                    "GO_VET"
+                  ]
+                ]
               },
               {
                 "conclusion": "FAILED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST"
-              ],
-              [
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "FAILED",
-                "kind": "GO_TEST",
-                "ordinal": 1
-              },
-              {
-                "conclusion": "NOT_RUN",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_TEST"
-              ],
-              [
-                "GO_VET"
-              ]
-            ]
-          },
-          {
-            "conclusion": "PASSED",
-            "steps": [
-              {
-                "conclusion": "PASSED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST",
+                    "GO_VET"
+                  ]
+                ]
               },
               {
                 "conclusion": "PASSED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_VET"
-              ],
-              [
-                "GO_TEST"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST"
+                  ],
+                  [
+                    "GO_VET"
+                  ]
+                ]
+              },
               {
                 "conclusion": "FAILED",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST"
+                  ],
+                  [
+                    "GO_VET"
+                  ]
+                ]
+              },
+              {
+                "conclusion": "FAILED",
+                "steps": [
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "NOT_RUN",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_TEST"
+                  ],
+                  [
+                    "GO_VET"
+                  ]
+                ]
               },
               {
                 "conclusion": "PASSED",
-                "kind": "GO_VET",
-                "ordinal": 2
-              }
-            ],
-            "waves": [
-              [
-                "GO_VET"
-              ],
-              [
-                "GO_TEST"
-              ]
-            ]
-          },
-          {
-            "conclusion": "FAILED",
-            "steps": [
-              {
-                "conclusion": "NOT_RUN",
-                "kind": "GO_TEST",
-                "ordinal": 1
+                "steps": [
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_VET"
+                  ],
+                  [
+                    "GO_TEST"
+                  ]
+                ]
               },
               {
                 "conclusion": "FAILED",
-                "kind": "GO_VET",
-                "ordinal": 2
+                "steps": [
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "PASSED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_VET"
+                  ],
+                  [
+                    "GO_TEST"
+                  ]
+                ]
+              },
+              {
+                "conclusion": "FAILED",
+                "steps": [
+                  {
+                    "conclusion": "NOT_RUN",
+                    "kind": "GO_TEST",
+                    "ordinal": 1
+                  },
+                  {
+                    "conclusion": "FAILED",
+                    "kind": "GO_VET",
+                    "ordinal": 2
+                  }
+                ],
+                "waves": [
+                  [
+                    "GO_VET"
+                  ],
+                  [
+                    "GO_TEST"
+                  ]
+                ]
               }
-            ],
-            "waves": [
-              [
-                "GO_VET"
-              ],
-              [
-                "GO_TEST"
-              ]
             ]
+          },
+          {
+            "$ref": "#/components/schemas/ScriptVerification"
           }
-        ],
-        "type": "object"
+        ]
       },
       "CheckWindow": {
         "additionalProperties": false,
@@ -3555,7 +3881,7 @@
         "properties": {
           "availability": {
             "enum": [
-              "PREVIEW_ONLY"
+              "EXECUTABLE"
             ],
             "type": "string"
           },
@@ -5206,7 +5532,39 @@
       },
       "PipelineRunLogChunk": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "attempt": [
+            "nodeSequence"
+          ],
+          "nodeSequence": [
+            "attempt"
+          ]
+        },
+        "else": {
+          "properties": {
+            "nodeId": false
+          }
+        },
+        "if": {
+          "properties": {
+            "step": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "SOURCE_FILE_SIZE"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
         "properties": {
+          "attempt": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
           "content": {
             "maxLength": 65536,
             "minLength": 1,
@@ -5214,6 +5572,10 @@
           },
           "expiresAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "nodeId": {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
           },
           "nodeSequence": {
             "description": "One-based position within an independent verification node. Use sequence for paging and resuming the run.",
@@ -5236,6 +5598,12 @@
           "sequence",
           "step"
         ],
+        "then": {
+          "required": [
+            "nodeId",
+            "attempt"
+          ]
+        },
         "type": "object"
       },
       "PipelineRunLogPage": {
@@ -6865,89 +7233,6 @@
         ],
         "type": "object"
       },
-      "PreviewCheck": {
-        "additionalProperties": false,
-        "properties": {
-          "needs": {
-            "items": {
-              "oneOf": [
-                {
-                  "pattern": "^script-[1-4]$",
-                  "type": "string"
-                },
-                {
-                  "$ref": "#/components/schemas/VerificationStepKind"
-                }
-              ]
-            },
-            "maxItems": 5,
-            "type": "array",
-            "uniqueItems": true
-          },
-          "task": {
-            "$ref": "#/components/schemas/TaskVersion"
-          }
-        },
-        "required": [
-          "needs",
-          "task"
-        ],
-        "type": "object"
-      },
-      "PreviewScript": {
-        "additionalProperties": false,
-        "properties": {
-          "needs": {
-            "items": {
-              "oneOf": [
-                {
-                  "pattern": "^script-[1-4]$",
-                  "type": "string"
-                },
-                {
-                  "$ref": "#/components/schemas/VerificationStepKind"
-                }
-              ]
-            },
-            "maxItems": 5,
-            "type": "array",
-            "uniqueItems": true
-          },
-          "nodeId": {
-            "pattern": "^script-[1-4]$",
-            "type": "string"
-          },
-          "script": {
-            "$ref": "#/components/schemas/FileSizeParameters"
-          },
-          "task": {
-            "additionalProperties": false,
-            "properties": {
-              "id": {
-                "enum": [
-                  "SOURCE_FILE_SIZE"
-                ],
-                "type": "string"
-              },
-              "version": {
-                "const": 1
-              }
-            },
-            "required": [
-              "id",
-              "version"
-            ],
-            "type": "object"
-          }
-        },
-        "required": [
-          "needs",
-          "nodeId",
-          "script",
-          "task"
-        ],
-        "type": "object"
-      },
       "Problem": {
         "additionalProperties": false,
         "allOf": [
@@ -7532,7 +7817,6 @@
         "additionalProperties": false,
         "else": {
           "properties": {
-            "previewOnly": false,
             "resolvedTasks": {
               "maxItems": 3
             }
@@ -7554,7 +7838,7 @@
             "$ref": "#/components/schemas/CheckoutStep"
           },
           "graph": {
-            "$ref": "#/components/schemas/VerificationPreviewGraph"
+            "$ref": "#/components/schemas/VerificationGraph"
           },
           "limits": {
             "$ref": "#/components/schemas/VerificationLimits"
@@ -7562,9 +7846,6 @@
           "planDigest": {
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
-          },
-          "previewOnly": {
-            "const": true
           },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
@@ -7645,15 +7926,7 @@
           "waves": {
             "items": {
               "items": {
-                "oneOf": [
-                  {
-                    "pattern": "^script-[1-4]$",
-                    "type": "string"
-                  },
-                  {
-                    "$ref": "#/components/schemas/VerificationStepKind"
-                  }
-                ]
+                "$ref": "#/components/schemas/VerificationNodeKey"
               },
               "maxItems": 6,
               "minItems": 1,
@@ -7681,10 +7954,7 @@
             "resolvedTasks": {
               "minItems": 4
             }
-          },
-          "required": [
-            "previewOnly"
-          ]
+          }
         },
         "type": "object"
       },
@@ -9252,6 +9522,42 @@
         ],
         "type": "object"
       },
+      "RequiredCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "needs": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationNodeKey"
+            },
+            "maxItems": 5,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "task": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskVersion"
+              },
+              {
+                "properties": {
+                  "id": {
+                    "enum": [
+                      "GO_TEST",
+                      "GO_VET"
+                    ],
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "needs",
+          "task"
+        ],
+        "type": "object"
+      },
       "RequirementChange": {
         "additionalProperties": false,
         "properties": {
@@ -9690,6 +9996,52 @@
           "expectedVersion",
           "reason",
           "restoreVersion"
+        ],
+        "type": "object"
+      },
+      "ReviewedScriptNode": {
+        "additionalProperties": false,
+        "properties": {
+          "needs": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationNodeKey"
+            },
+            "maxItems": 5,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "nodeId": {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
+          },
+          "script": {
+            "$ref": "#/components/schemas/FileSizeParameters"
+          },
+          "task": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "enum": [
+                  "SOURCE_FILE_SIZE"
+                ],
+                "type": "string"
+              },
+              "version": {
+                "const": 1
+              }
+            },
+            "required": [
+              "id",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "needs",
+          "nodeId",
+          "script",
+          "task"
         ],
         "type": "object"
       },
@@ -12152,6 +12504,134 @@
         ],
         "type": "object"
       },
+      "ScriptVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "conclusion": {
+            "enum": [
+              "PASSED",
+              "FAILED"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "conclusion": {
+                  "enum": [
+                    "PASSED",
+                    "FAILED",
+                    "NOT_RUN"
+                  ],
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "SOURCE_FILE_SIZE"
+                  ],
+                  "type": "string"
+                },
+                "nodeId": {
+                  "pattern": "^script-[1-4]$",
+                  "type": "string"
+                },
+                "ordinal": {
+                  "const": 4
+                }
+              },
+              "required": [
+                "ordinal",
+                "kind",
+                "conclusion",
+                "nodeId"
+              ],
+              "type": "object"
+            },
+            "maxItems": 6,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "conclusion": {
+                    "enum": [
+                      "PASSED",
+                      "FAILED",
+                      "NOT_RUN"
+                    ],
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "GO_TEST"
+                    ],
+                    "type": "string"
+                  },
+                  "ordinal": {
+                    "const": 1
+                  }
+                },
+                "required": [
+                  "ordinal",
+                  "kind",
+                  "conclusion"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "conclusion": {
+                    "enum": [
+                      "PASSED",
+                      "FAILED",
+                      "NOT_RUN"
+                    ],
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "GO_VET"
+                    ],
+                    "type": "string"
+                  },
+                  "ordinal": {
+                    "const": 2
+                  }
+                },
+                "required": [
+                  "ordinal",
+                  "kind",
+                  "conclusion"
+                ],
+                "type": "object"
+              }
+            ],
+            "type": "array"
+          },
+          "waves": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/VerificationNodeKey"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "conclusion",
+          "steps",
+          "waves"
+        ],
+        "type": "object"
+      },
       "SealCommand": {
         "additionalProperties": false,
         "properties": {
@@ -12909,7 +13389,7 @@
       },
       "TaskCatalog": {
         "additionalProperties": false,
-        "description": "Available official checks and reviewed scripts for planning. Only the original two source checks can be activated in a pipeline. Actions are prerequisites, not a grant to execute.",
+        "description": "Registered tasks and reviewed scripts. Pipeline activation requires separate authorization.",
         "properties": {
           "items": {
             "items": {
@@ -13288,222 +13768,6 @@
               {
                 "contains": {
                   "properties": {
-                    "task": {
-                      "properties": {
-                        "id": {
-                          "const": "GO_TEST"
-                        }
-                      }
-                    }
-                  }
-                }
-              },
-              {
-                "contains": {
-                  "properties": {
-                    "task": {
-                      "properties": {
-                        "id": {
-                          "const": "GO_VET"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            ],
-            "contains": {
-              "properties": {
-                "needs": {
-                  "maxItems": 0
-                }
-              }
-            },
-            "items": {
-              "$ref": "#/components/schemas/VerificationNode"
-            },
-            "maxItems": 2,
-            "minItems": 2,
-            "type": "array"
-          }
-        },
-        "required": [
-          "nodes"
-        ],
-        "type": "object"
-      },
-      "VerificationLimits": {
-        "additionalProperties": false,
-        "properties": {
-          "cpuMillis": {
-            "const": 2000
-          },
-          "maxLogBytes": {
-            "const": 8388608
-          },
-          "memoryBytes": {
-            "const": 2147483648
-          },
-          "processLimit": {
-            "const": 256
-          },
-          "runTimeoutSeconds": {
-            "const": 1200
-          },
-          "stepTimeoutSeconds": {
-            "const": 600
-          },
-          "writableBytes": {
-            "const": 2147483648
-          }
-        },
-        "required": [
-          "cpuMillis",
-          "maxLogBytes",
-          "memoryBytes",
-          "processLimit",
-          "runTimeoutSeconds",
-          "stepTimeoutSeconds",
-          "writableBytes"
-        ],
-        "type": "object"
-      },
-      "VerificationLogNode": {
-        "additionalProperties": false,
-        "properties": {
-          "attempt": {
-            "maximum": 100,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "task": {
-            "$ref": "#/components/schemas/VerificationStepKind"
-          }
-        },
-        "required": [
-          "attempt",
-          "task"
-        ],
-        "type": "object"
-      },
-      "VerificationLogPreview": {
-        "additionalProperties": false,
-        "properties": {
-          "content": {
-            "maxLength": 4096,
-            "minLength": 1,
-            "type": "string"
-          },
-          "expiresAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "node": {
-            "$ref": "#/components/schemas/VerificationLogNode"
-          },
-          "observedAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "throughBytes": {
-            "maximum": 8388608,
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "content",
-          "expiresAt",
-          "node",
-          "observedAt",
-          "throughBytes"
-        ],
-        "type": "object"
-      },
-      "VerificationNode": {
-        "additionalProperties": false,
-        "allOf": [
-          {
-            "if": {
-              "properties": {
-                "task": {
-                  "properties": {
-                    "id": {
-                      "const": "GO_TEST"
-                    }
-                  }
-                }
-              }
-            },
-            "then": {
-              "properties": {
-                "needs": {
-                  "items": {
-                    "not": {
-                      "const": "GO_TEST"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "task": {
-                  "properties": {
-                    "id": {
-                      "const": "GO_VET"
-                    }
-                  }
-                }
-              }
-            },
-            "then": {
-              "properties": {
-                "needs": {
-                  "items": {
-                    "not": {
-                      "const": "GO_VET"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        ],
-        "properties": {
-          "needs": {
-            "items": {
-              "$ref": "#/components/schemas/VerificationStepKind"
-            },
-            "maxItems": 1,
-            "type": "array"
-          },
-          "task": {
-            "$ref": "#/components/schemas/TaskVersion"
-          }
-        },
-        "required": [
-          "needs",
-          "task"
-        ],
-        "type": "object"
-      },
-      "VerificationOrdinal": {
-        "maximum": 8,
-        "minimum": 1,
-        "type": "integer"
-      },
-      "VerificationPreviewGraph": {
-        "additionalProperties": false,
-        "properties": {
-          "mergeCandidate": {
-            "type": "boolean"
-          },
-          "nodes": {
-            "allOf": [
-              {
-                "contains": {
-                  "properties": {
                     "needs": {
                       "maxItems": 0
                     }
@@ -13613,17 +13877,322 @@
                 },
                 "maxContains": 1,
                 "minContains": 0
+              },
+              {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "GO_TEST"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "not": {
+                      "properties": {
+                        "needs": {
+                          "contains": {
+                            "enum": [
+                              "GO_TEST"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "task": {
+                        "properties": {
+                          "id": {
+                            "enum": [
+                              "GO_VET"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "not": {
+                      "properties": {
+                        "needs": {
+                          "contains": {
+                            "enum": [
+                              "GO_VET"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-1"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  },
+                  "then": {
+                    "not": {
+                      "properties": {
+                        "needs": {
+                          "contains": {
+                            "enum": [
+                              "script-1"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "contains": {
+                    "properties": {
+                      "needs": {
+                        "contains": {
+                          "enum": [
+                            "script-1"
+                          ],
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "contains": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-1"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                }
+              },
+              {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-2"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  },
+                  "then": {
+                    "not": {
+                      "properties": {
+                        "needs": {
+                          "contains": {
+                            "enum": [
+                              "script-2"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "contains": {
+                    "properties": {
+                      "needs": {
+                        "contains": {
+                          "enum": [
+                            "script-2"
+                          ],
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "contains": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-2"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                }
+              },
+              {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-3"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  },
+                  "then": {
+                    "not": {
+                      "properties": {
+                        "needs": {
+                          "contains": {
+                            "enum": [
+                              "script-3"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "contains": {
+                    "properties": {
+                      "needs": {
+                        "contains": {
+                          "enum": [
+                            "script-3"
+                          ],
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "contains": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-3"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                }
+              },
+              {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-4"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  },
+                  "then": {
+                    "not": {
+                      "properties": {
+                        "needs": {
+                          "contains": {
+                            "enum": [
+                              "script-4"
+                            ],
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "contains": {
+                    "properties": {
+                      "needs": {
+                        "contains": {
+                          "enum": [
+                            "script-4"
+                          ],
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "contains": {
+                    "properties": {
+                      "nodeId": {
+                        "enum": [
+                          "script-4"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "nodeId"
+                    ]
+                  }
+                }
               }
             ],
             "items": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/PreviewCheck"
-                },
-                {
-                  "$ref": "#/components/schemas/PreviewScript"
-                }
-              ]
+              "$ref": "#/components/schemas/VerificationNode"
             },
             "maxItems": 6,
             "minItems": 2,
@@ -13635,6 +14204,146 @@
         ],
         "type": "object"
       },
+      "VerificationLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "cpuMillis": {
+            "const": 2000
+          },
+          "maxLogBytes": {
+            "const": 8388608
+          },
+          "memoryBytes": {
+            "const": 2147483648
+          },
+          "processLimit": {
+            "const": 256
+          },
+          "runTimeoutSeconds": {
+            "const": 1200
+          },
+          "stepTimeoutSeconds": {
+            "const": 600
+          },
+          "writableBytes": {
+            "const": 2147483648
+          }
+        },
+        "required": [
+          "cpuMillis",
+          "maxLogBytes",
+          "memoryBytes",
+          "processLimit",
+          "runTimeoutSeconds",
+          "stepTimeoutSeconds",
+          "writableBytes"
+        ],
+        "type": "object"
+      },
+      "VerificationLogNode": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "nodeId": false
+          }
+        },
+        "if": {
+          "properties": {
+            "task": {
+              "enum": [
+                "SOURCE_FILE_SIZE"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "properties": {
+          "attempt": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "nodeId": {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/VerificationStepKind"
+          }
+        },
+        "required": [
+          "attempt",
+          "task"
+        ],
+        "then": {
+          "required": [
+            "nodeId"
+          ]
+        },
+        "type": "object"
+      },
+      "VerificationLogPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "node": {
+            "$ref": "#/components/schemas/VerificationLogNode"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "throughBytes": {
+            "maximum": 8388608,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content",
+          "expiresAt",
+          "node",
+          "observedAt",
+          "throughBytes"
+        ],
+        "type": "object"
+      },
+      "VerificationNode": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RequiredCheck"
+          },
+          {
+            "$ref": "#/components/schemas/ReviewedScriptNode"
+          }
+        ]
+      },
+      "VerificationNodeKey": {
+        "oneOf": [
+          {
+            "pattern": "^script-[1-4]$",
+            "type": "string"
+          },
+          {
+            "enum": [
+              "GO_TEST",
+              "GO_VET"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "VerificationOrdinal": {
+        "maximum": 8,
+        "minimum": 1,
+        "type": "integer"
+      },
       "VerificationProfile": {
         "enum": [
           "GO_1_26_OFFLINE_V1",
@@ -13643,27 +14352,32 @@
         "type": "string"
       },
       "VerificationStep": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/VerificationStepKind"
+        "oneOf": [
+          {
+            "const": {
+              "ordinal": 1,
+              "kind": "GO_TEST"
+            }
           },
-          "ordinal": {
-            "maximum": 2,
-            "minimum": 1,
-            "type": "integer"
+          {
+            "const": {
+              "ordinal": 2,
+              "kind": "GO_VET"
+            }
+          },
+          {
+            "const": {
+              "ordinal": 4,
+              "kind": "SOURCE_FILE_SIZE"
+            }
           }
-        },
-        "required": [
-          "kind",
-          "ordinal"
-        ],
-        "type": "object"
+        ]
       },
       "VerificationStepKind": {
         "enum": [
           "GO_TEST",
-          "GO_VET"
+          "GO_VET",
+          "SOURCE_FILE_SIZE"
         ],
         "type": "string"
       },
@@ -18934,7 +19648,7 @@
     },
     "/v1/projects/{projectId}/verification-plan": {
       "post": {
-        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. The two mandatory checks are required. Optional reviewed script nodes consume the same snapshot and are preview-only. Dependencies must point to another node in this plan and be acyclic. A preview grants no permission to run or save.",
+        "description": "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. The two mandatory checks are required. Optional reviewed script nodes consume the same snapshot and pin their instance ID and parameters. Dependencies must point to another node in this plan and be acyclic. A preview grants no permission to run or save.",
         "operationId": "previewVerificationGraph",
         "parameters": [
           {
@@ -18953,7 +19667,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VerificationPreviewGraph"
+                "$ref": "#/components/schemas/VerificationGraph"
               }
             }
           },
@@ -19472,12 +20186,12 @@
             }
           },
           {
-            "description": "Independent task. Requires attempt.",
+            "description": "Independent instance. Requires attempt.",
             "in": "query",
             "name": "node",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/VerificationStepKind"
+              "$ref": "#/components/schemas/VerificationNodeKey"
             }
           },
           {
@@ -19509,7 +20223,7 @@
                           "items": {
                             "$ref": "#/components/schemas/VerificationLogPreview"
                           },
-                          "maxItems": 2,
+                          "maxItems": 6,
                           "minItems": 1,
                           "type": "array"
                         },
@@ -19674,12 +20388,12 @@
             }
           },
           {
-            "description": "Independent task. Requires attempt.",
+            "description": "Independent instance. Requires attempt.",
             "in": "query",
             "name": "node",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/VerificationStepKind"
+              "$ref": "#/components/schemas/VerificationNodeKey"
             }
           },
           {

@@ -898,7 +898,7 @@ CREATE TABLE IF NOT EXISTS delivery.build_receipts (
     ) REFERENCES delivery.pipeline_revisions (tenant_id, id, content_digest)
 );
 
--- A joined verification may span two executors. Preserve each signed
+-- A joined verification may span multiple executors. Preserve each signed
 -- observation on its task; never invent an executor for the entire run.
 ALTER TABLE delivery.build_receipts
     ALTER COLUMN executor_id DROP NOT NULL,
@@ -929,7 +929,11 @@ ALTER TABLE delivery.build_receipts
         AND document->>'pipelineRevisionDigest' = pipeline_revision_digest
         AND CASE WHEN executor_id IS NULL THEN
             NOT document ?| ARRAY['executorId','runnerProof'] AND document ? 'waves'
-            AND jsonb_array_length(document->'steps') = 2 AND conclusion <> 'CANCELLED'
+            AND conclusion <> 'CANCELLED'
+            AND jsonb_array_length(document->'steps') BETWEEN 2 AND 6
+            AND jsonb_array_length(document->'waves') BETWEEN 1 AND jsonb_array_length(document->'steps')
+            AND jsonb_array_length(jsonb_path_query_array(document, '$.waves[*][*]')) = jsonb_array_length(document->'steps')
+            AND document#>>'{steps,0,kind}'='GO_TEST' AND document#>>'{steps,1,kind}'='GO_VET'
         ELSE
             executor_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
             AND document->>'executorId' = executor_id AND NOT document ? 'waves'
@@ -1039,9 +1043,6 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_run_logs (
     expires_at timestamptz(6) NOT NULL,
     document jsonb NOT NULL,
     PRIMARY KEY (tenant_id, run_id, last_sequence),
-    CONSTRAINT pipeline_run_logs_command_step_uq UNIQUE (
-        tenant_id, command_id, step_ordinal
-    ),
     CONSTRAINT pipeline_run_logs_run_fk FOREIGN KEY (
         tenant_id, run_id, input_digest
     ) REFERENCES delivery.pipeline_runs (tenant_id, id, input_digest)
@@ -1056,7 +1057,11 @@ CREATE TABLE IF NOT EXISTS delivery.pipeline_run_logs (
 -- retain the original execution ID, local byte counters, sequence and hashes.
 ALTER TABLE delivery.pipeline_run_logs
     ADD COLUMN IF NOT EXISTS node_command_id text COLLATE "C",
+    DROP CONSTRAINT IF EXISTS pipeline_run_logs_command_step_uq,
+    DROP CONSTRAINT IF EXISTS pipeline_run_logs_instance_uq,
     DROP CONSTRAINT IF EXISTS pipeline_run_logs_values_valid;
+ALTER TABLE delivery.pipeline_run_logs ADD CONSTRAINT pipeline_run_logs_instance_uq
+    UNIQUE NULLS NOT DISTINCT (tenant_id,command_id,step_ordinal,node_command_id);
 ALTER TABLE delivery.pipeline_run_logs ADD CONSTRAINT pipeline_run_logs_values_valid CHECK (
         tenant_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND run_id COLLATE "C" ~ '^pipeline-run-[0-9a-f]{48}$'
@@ -1069,6 +1074,7 @@ ALTER TABLE delivery.pipeline_run_logs ADD CONSTRAINT pipeline_run_logs_values_v
         AND (
             (step_ordinal = 1 AND step_kind = 'GO_TEST')
             OR (step_ordinal = 2 AND step_kind = 'GO_VET')
+            OR (step_ordinal = 4 AND step_kind = 'SOURCE_FILE_SIZE' AND node_command_id IS NOT NULL)
         )
         AND previous_native_bytes BETWEEN 0 AND 8388608
         AND previous_normalized_bytes BETWEEN 0 AND 8388608
@@ -1098,7 +1104,9 @@ ALTER TABLE delivery.pipeline_run_logs ADD CONSTRAINT pipeline_run_logs_values_v
                 AND (document#>>'{next,lastSequence}')::bigint = last_sequence
             ELSE
                 node_command_id = command_id || ':' || step_kind || ':1'
-                AND previous_native_bytes = 0 AND previous_sequence <= 1024
+                    || CASE WHEN step_ordinal=4 THEN ':'||split_part(node_command_id,':',6) ELSE '' END
+                AND (step_ordinal<>4 OR split_part(node_command_id,':',6) COLLATE "C" ~ '^script-[1-4]$')
+                AND previous_native_bytes = 0 AND previous_sequence <= 5120
                 AND (document#>>'{previous,lastSequence}')::bigint = 0
                 AND (document#>>'{next,lastSequence}')::bigint = chunk_count
             END
@@ -5844,7 +5852,7 @@ DECLARE
     k delivery.pipeline_run_tasks%ROWTYPE;
     previous jsonb;
 BEGIN
-    IF t IS NULL OR v->>'tenantId' IS DISTINCT FROM t OR id NOT IN ('GO_TEST','GO_VET','')
+    IF t IS NULL OR v->>'tenantId' IS DISTINCT FROM t OR id NOT IN ('GO_TEST','GO_VET','SOURCE_FILE_SIZE','')
        OR (v->>'effect' IN ('RECEIPT','CANCELLED') AND (v->>'evidenceDigest') ~ '^sha256:[0-9a-f]{64}$'
            AND (v->>'runnerKeyDigest') ~ '^sha256:[0-9a-f]{64}$' AND (v->>'fencingToken')::bigint>0
            AND approved_binding->>'status'='ACTIVE' AND octet_length(v::text)<4096) IS NOT TRUE THEN
@@ -5873,6 +5881,10 @@ BEGIN
          v->>'inputDigest',v->>'sourceDigest',v->>'revisionDigest',v->>'runnerSet',v->>'effect',v->>'requestDigest') g
          WHERE g.node AND g.worker_fence=worker AND g.pool_version=pool AND g.assignment_version=assignment
            AND g.binding=approved_binding) THEN RETURN false; END IF;
+    -- Recover the exact reserved instance, including for repeated task versions.
+    SELECT entry.key INTO id FROM jsonb_each(k.verification_nodes) entry
+     WHERE entry.value->>'commandId'=v->>'commandId' AND entry.value->>'requestDigest'=v->>'requestDigest';
+    IF NOT FOUND THEN RETURN false; END IF;
     previous := k.verification_nodes->id->'approval';
     IF previous IS NOT NULL AND ((previous->>'fencingToken')::bigint > (v->>'fencingToken')::bigint OR
         (previous->>'fencingToken'=v->>'fencingToken' AND (previous-'nonce')<>(v-'nonce'))) THEN RETURN false; END IF;
@@ -6043,6 +6055,8 @@ DECLARE
     approval jsonb;
     unsigned_receipt bytea;
     spec jsonb;
+    step_name text;
+    step_no bigint;
     status text;
 BEGIN
     SELECT task.*, v.pipeline_id, v.pipeline_revision_digest,
@@ -6075,6 +6089,13 @@ BEGIN
     added:=ARRAY[]::text[];
     IF settled IS NOT NULL THEN
         id:=settled->>'id';
+        SELECT value INTO spec FROM jsonb_array_elements(graph)
+         WHERE coalesce(value->>'nodeId',value#>>'{task,id}')=id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='node missing from admitted graph';
+        END IF;
+        step_name:=spec#>>'{task,id}';
+        step_no:=CASE step_name WHEN 'GO_TEST' THEN 1 WHEN 'GO_VET' THEN 2 WHEN 'SOURCE_FILE_SIZE' THEN 4 END;
         slot:=nodes->id;
         item:=settled->'observation';
         receipt:=item->'receipt';
@@ -6091,20 +6112,26 @@ BEGIN
                     'matrix-devops-build-receipt-v1',k.tenant_id,k.run_id,slot->>'commandId',
                     k.input_digest,guard->>'source',receipt->>'pipelineRevisionId',rev,
                     receipt->>'executorId',receipt->>'executorProfile',receipt->>'toolchainImageDigest',
-                    receipt->>'conclusion',receipt#>>'{node,planDigest}',id)
-                    || int8send(1::bigint) || int8send((CASE WHEN id='GO_TEST' THEN 1 ELSE 2 END)::bigint)
-                    || delivery.verification_fields(id,receipt->>'conclusion');
+                    receipt->>'conclusion',receipt#>>'{node,planDigest}',step_name)
+                    || int8send(1::bigint)
+                    || CASE WHEN step_no=4 THEN delivery.verification_fields(
+                            id,spec#>>'{script,scriptDigest}',spec#>>'{script,fileSet}')
+                            || int8send((spec#>>'{script,maxFileKiB}')::bigint)
+                       ELSE ''::bytea END
+                    || int8send(step_no) || delivery.verification_fields(step_name,receipt->>'conclusion');
             END IF;
             IF conclusion IS NOT NULL OR (CASE item->>'state'
               WHEN 'TERMINAL' THEN NOT coalesce(
                 receipt->>'commandId'=slot->>'commandId' AND receipt->>'runId'=k.run_id
                 AND receipt->>'tenantId'=k.tenant_id AND receipt->>'inputDigest'=k.input_digest
-                AND receipt#>>'{node,task,id}'=id AND receipt#>>'{node,task,version}'='1'
+                AND receipt#>'{node,task}'=spec->'task' AND receipt#>>'{node,task,version}'='1'
+                AND receipt#>'{node,nodeId}' IS NOT DISTINCT FROM spec->'nodeId'
+                AND receipt#>'{node,script}' IS NOT DISTINCT FROM spec->'script'
                 AND receipt->>'executorId'=approval->>'runnerId'
                 AND receipt->>'sourceArchiveDigest'=guard->>'source'
                 AND receipt->>'pipelineRevisionDigest'=rev
-                AND jsonb_array_length(receipt->'steps')=1 AND receipt#>>'{steps,0,kind}'=id
-                AND receipt#>>'{steps,0,ordinal}'=CASE WHEN id='GO_TEST' THEN '1' ELSE '2' END
+                AND jsonb_array_length(receipt->'steps')=1 AND receipt#>>'{steps,0,kind}'=step_name
+                AND receipt#>>'{steps,0,ordinal}'=step_no::text
                 AND receipt#>>'{steps,0,conclusion}'=receipt->>'conclusion'
                 AND approval->>'evidenceDigest'='sha256:'||encode(sha256(unsigned_receipt),'hex')
                 AND receipt->>'contentDigest'='sha256:'||encode(sha256(unsigned_receipt
@@ -6134,7 +6161,7 @@ BEGIN
         RETURN NEXT; RETURN;
     END IF;
     IF candidates IS NOT NULL AND jsonb_array_length(candidates)>0 THEN
-        IF cancelling OR verdict IS NOT NULL OR jsonb_array_length(candidates)>2 THEN
+        IF cancelling OR verdict IS NOT NULL OR jsonb_array_length(candidates)>jsonb_array_length(graph) THEN
             RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='invalid verification reservation';
         END IF;
         -- Serialize with pool resize, pause and mainline lease acquisition.
@@ -6149,8 +6176,14 @@ BEGIN
         IF NOT FOUND OR clock_timestamp() >= k.created_at+interval '20 minutes' THEN RETURN NEXT; RETURN; END IF;
         FOR item IN SELECT value FROM jsonb_array_elements(candidates) LOOP
             id:=item->>'id';
-            SELECT value INTO spec FROM jsonb_array_elements(graph) WHERE value#>>'{task,id}'=id;
-            IF NOT FOUND OR id NOT IN ('GO_TEST','GO_VET') OR nodes ? id
+            SELECT value INTO spec FROM jsonb_array_elements(graph)
+             WHERE coalesce(value->>'nodeId',value#>>'{task,id}')=id;
+            step_name:=spec#>>'{task,id}';
+            IF spec IS NULL OR nodes ? id OR NOT coalesce(
+                 (step_name IN ('GO_TEST','GO_VET') AND NOT spec ?| ARRAY['nodeId','script']) OR
+                 (step_name='SOURCE_FILE_SIZE' AND spec->>'nodeId' COLLATE "C" ~ '^script-[1-4]$'
+                   AND spec#>>'{script,fileSet}' IN ('ALL','GO') AND (spec#>>'{script,maxFileKiB}')::bigint BETWEEN 1 AND 524288
+                   AND spec#>>'{script,scriptDigest}' ~ '^sha256:[0-9a-f]{64}$'), false)
                OR spec#>>'{task,version}' IS DISTINCT FROM '1'
                OR (item->>'requestDigest' ~ '^sha256:[0-9a-f]{64}$') IS NOT TRUE
                OR EXISTS (SELECT FROM jsonb_array_elements_text(spec->'needs') need
@@ -6159,7 +6192,8 @@ BEGIN
             END IF;
             EXIT WHEN nodes<>'{}'::jsonb AND NOT delivery.executor_room(k.tenant_id,p,rev,true);
             nodes:=nodes || jsonb_build_object(id,jsonb_build_object(
-                'commandId',k.command_id||':'||id||':1','requestDigest',item->>'requestDigest',
+                'commandId',k.command_id||':'||step_name||':1'||coalesce(':'||(spec->>'nodeId'),''),
+                'requestDigest',item->>'requestDigest',
                 'reservedAt',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
             added:=array_append(added,id);
             UPDATE delivery.pipeline_run_tasks SET verification_nodes=nodes
@@ -6173,9 +6207,11 @@ BEGIN
         SELECT CASE WHEN cancelling OR bool_or(n.value#>>'{observation,state}'='CANCELLED' OR n.value#>>'{observation,receipt,conclusion}'='CANCELLED') THEN 'CANCELLED'
                     WHEN bool_or(n.value#>>'{observation,receipt,conclusion}'='FAILED')
                         AND NOT EXISTS (SELECT FROM jsonb_array_elements(graph) spec_node
-                            WHERE NOT nodes ? (spec_node#>>'{task,id}') AND jsonb_array_length(spec_node->'needs')=0)
+                            WHERE NOT nodes ? coalesce(spec_node->>'nodeId',spec_node#>>'{task,id}')
+                              AND NOT EXISTS (SELECT FROM jsonb_array_elements_text(spec_node->'needs') need
+                                  WHERE nodes->need#>>'{observation,receipt,conclusion}' IS DISTINCT FROM 'PASSED'))
                         THEN 'FAILED'
-                    WHEN count(*)=2 AND bool_and(n.value#>>'{observation,receipt,conclusion}'='PASSED') THEN 'PASSED'
+                    WHEN count(*)=jsonb_array_length(graph) AND bool_and(n.value#>>'{observation,receipt,conclusion}'='PASSED') THEN 'PASSED'
                END INTO status FROM jsonb_each(nodes) n;
         IF verdict IS DISTINCT FROM status THEN
             RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='invalid verification join';
@@ -6506,6 +6542,7 @@ DECLARE
     existing_log record;
     previous_log record;
     node_command text;
+    instance_id text;
     cursor_base bigint := 0;
     has_previous boolean;
     batch_step_ordinal bigint;
@@ -6628,6 +6665,7 @@ BEGIN
        OR NOT (
             (batch_step_ordinal = 1 AND batch_step_kind = 'GO_TEST')
             OR (batch_step_ordinal = 2 AND batch_step_kind = 'GO_VET')
+            OR (batch_step_ordinal = 4 AND batch_step_kind = 'SOURCE_FILE_SIZE')
        )
        OR previous_native_bytes NOT BETWEEN 0 AND 8388608
        OR previous_normalized_bytes NOT BETWEEN 0 AND 8388608
@@ -6682,31 +6720,28 @@ BEGIN
     END IF;
 
     IF current_task.profile = 'GO_1_26_OFFLINE_DAG_V1' THEN
-        node_command := current_task.verification_nodes->batch_step_kind->>'commandId';
-        IF node_command IS DISTINCT FROM (requested_command_id || ':' || batch_step_kind || ':1')
-           OR previous_sequence <> 0 THEN
+        -- A step kind may name several slots. Identify the reservation by
+        -- the same execution identity that authenticates this batch.
+        SELECT n.key,n.value->>'commandId' INTO instance_id,node_command
+          FROM jsonb_each(current_task.verification_nodes) n
+         WHERE n.value->>'commandId'=requested_command_id||':'||batch_step_kind||':1'||
+               CASE WHEN batch_step_ordinal=4 THEN ':'||n.key ELSE '' END
+           AND CASE WHEN batch_step_ordinal=4 THEN n.key COLLATE "C" ~ '^script-[1-4]$'
+                     AND submitted_batch->>'executionId'='sha256:'||encode(sha256(delivery.verification_fields(
+                           'matrix-devops-build-instance-v1',requested_tenant_id,n.value->>'commandId',
+                           current_task.input_digest,current_task.pipeline_revision_digest,current_task.archive_digest)),'hex')
+                    ELSE n.key=batch_step_kind END;
+        IF NOT FOUND OR previous_sequence <> 0 THEN
             RAISE EXCEPTION USING ERRCODE = 'MX409', MESSAGE = 'verification log has no matching reservation';
         END IF;
-    ELSIF current_task.profile IS DISTINCT FROM 'GO_1_26_OFFLINE_V1' THEN
+    ELSIF current_task.profile IS DISTINCT FROM 'GO_1_26_OFFLINE_V1' OR batch_step_ordinal=4 THEN
         RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'unknown verification log profile';
     END IF;
     expected_execution_id := 'sha256:' || encode(sha256(
-        int8send(octet_length(convert_to(
-            'matrix-devops-build-execution-v1', 'UTF8'
-        ))::bigint)
-        || convert_to('matrix-devops-build-execution-v1', 'UTF8')
-        || int8send(octet_length(convert_to(
-            coalesce(node_command, requested_command_id), 'UTF8'
-        ))::bigint) || convert_to(coalesce(node_command, requested_command_id), 'UTF8')
-        || int8send(octet_length(convert_to(
-            current_task.input_digest, 'UTF8'
-        ))::bigint) || convert_to(current_task.input_digest, 'UTF8')
-        || int8send(octet_length(convert_to(
-            current_task.pipeline_revision_digest, 'UTF8'
-        ))::bigint) || convert_to(current_task.pipeline_revision_digest, 'UTF8')
-        || int8send(octet_length(convert_to(
-            current_task.archive_digest, 'UTF8'
-        ))::bigint) || convert_to(current_task.archive_digest, 'UTF8')
+        CASE WHEN batch_step_ordinal=4 THEN delivery.verification_fields('matrix-devops-build-instance-v1',requested_tenant_id)
+             ELSE delivery.verification_fields('matrix-devops-build-execution-v1') END
+        || delivery.verification_fields(coalesce(node_command,requested_command_id),current_task.input_digest,
+                                        current_task.pipeline_revision_digest,current_task.archive_digest)
     ), 'hex');
     IF submitted_batch->>'executionId' IS DISTINCT FROM expected_execution_id THEN
         RAISE EXCEPTION USING
@@ -6839,7 +6874,9 @@ BEGIN
       FROM delivery.pipeline_run_logs AS log
      WHERE log.tenant_id = requested_tenant_id
        AND log.run_id = requested_run_id
-       AND log.step_ordinal = batch_step_ordinal;
+       AND log.command_id = requested_command_id
+       AND log.step_ordinal = batch_step_ordinal
+       AND log.node_command_id IS NOT DISTINCT FROM node_command;
     IF FOUND THEN
         IF existing_log.document = submitted_batch THEN
             RETURN next_sequence;
@@ -6863,12 +6900,16 @@ BEGIN
 
     IF node_command IS NOT NULL THEN
         IF current_task.verification_verdict IS NOT NULL
-           OR current_task.verification_nodes->batch_step_kind ? 'observation'
-           OR (has_previous AND (
-               previous_log.node_command_id IS NULL OR previous_log.step_ordinal = batch_step_ordinal
-               OR previous_log.next_native_bytes + next_native_bytes > 8388608
-               OR previous_log.next_normalized_bytes + next_normalized_bytes > 8388608
-           )) THEN
+           OR current_task.verification_nodes->instance_id ? 'observation'
+           OR (has_previous AND (previous_log.node_command_id IS NULL OR previous_log.last_sequence > 5120))
+           OR EXISTS (
+               SELECT FROM (SELECT count(*) AS batches, sum(l.next_native_bytes) AS native,
+                                    sum(l.next_normalized_bytes) AS normalized
+                              FROM delivery.pipeline_run_logs l
+                             WHERE l.tenant_id=requested_tenant_id AND l.run_id=requested_run_id) totals
+                WHERE totals.batches>=6 OR totals.native+next_native_bytes>8388608
+                   OR totals.normalized+next_normalized_bytes>8388608
+           ) THEN
             RAISE EXCEPTION USING ERRCODE = 'MX409', MESSAGE = 'verification log is closed or exceeds the run budget';
         END IF;
         IF has_previous THEN
@@ -6961,7 +7002,7 @@ AS $function$
             'verification', CASE WHEN b.command_id IS NOT NULL THEN jsonb_build_object(
                 'conclusion', b.conclusion,
                 'steps', (SELECT jsonb_agg(jsonb_build_object(
-                    'ordinal', step.value->'ordinal', 'kind', step.value->'kind',
+                    'ordinal', step.value->'ordinal', 'kind', step.value->'kind', 'nodeId',step.value->'nodeId',
                     'conclusion', step.value->'conclusion'
                 ) ORDER BY step.pos)
                   FROM jsonb_array_elements(b.document->'steps') WITH ORDINALITY step(value, pos))
@@ -6977,7 +7018,7 @@ AS $function$
                     AND v->>'pipelineRevisionId'=r.pipeline_revision_id
                     AND v->>'pipelineRevisionDigest'=r.pipeline_revision_digest
                     THEN jsonb_build_object(
-                        'task',jsonb_build_object('id',v#>'{node,task,id}','version',v#>'{node,task,version}'),
+                        'nodeId',v#>'{node,nodeId}', 'task',jsonb_build_object('id',v#>'{node,task,id}','version',v#>'{node,task,version}'),
                         'planDigest',v#>'{node,planDigest}', 'toolchainImageDigest',v->'toolchainImageDigest',
                         'sourceArchiveDigest',v->'sourceArchiveDigest', 'contentDigest',v->'contentDigest')
                     END)
@@ -7122,6 +7163,7 @@ DECLARE
     expected_operation_id text;
     expected_event_id text;
     selected_node jsonb := submitted_operation->'node';
+    selected_key text := coalesce(selected_node->>'nodeId',selected_node->>'task');
     follow_node boolean := submitted_operation ? 'followNode';
     node_closed boolean;
     selected_command_id text;
@@ -7216,12 +7258,14 @@ BEGIN
 
     IF selected_node IS NOT NULL AND (
         jsonb_typeof(selected_node) IS DISTINCT FROM 'object'
-        OR COALESCE(selected_node->>'task','') COLLATE "C" NOT IN ('GO_TEST','GO_VET')
+        OR NOT coalesce(CASE WHEN selected_node ? 'nodeId'
+             THEN selected_node->>'task'='SOURCE_FILE_SIZE' AND selected_key COLLATE "C" ~ '^script-[1-4]$'
+             ELSE selected_key IN ('GO_TEST','GO_VET') END,false)
         OR jsonb_typeof(selected_node->'attempt') IS DISTINCT FROM 'number'
         OR COALESCE(selected_node->>'attempt','') COLLATE "C" !~ '^([1-9]|[1-9][0-9]|100)$'
         OR selected_node IS DISTINCT FROM jsonb_build_object(
             'task', selected_node->>'task', 'attempt', selected_node->'attempt'
-        )
+        ) || CASE WHEN selected_node ? 'nodeId' THEN jsonb_build_object('nodeId',selected_key) ELSE '{}'::jsonb END
     ) THEN
         RAISE EXCEPTION USING ERRCODE = '22023',
             MESSAGE = 'PipelineRun log node selection is invalid';
@@ -7277,8 +7321,8 @@ BEGIN
         ))::bigint) || convert_to(requested_run_id, 'UTF8')
         || int8send(requested_after_sequence)
         || CASE WHEN selected_node IS NULL THEN ''::bytea ELSE
-             int8send(octet_length(convert_to(selected_node->>'task','UTF8'))::bigint)
-             || convert_to(selected_node->>'task','UTF8')
+             int8send(octet_length(convert_to(selected_key,'UTF8'))::bigint)
+             || convert_to(selected_key,'UTF8')
              || int8send((selected_node->>'attempt')::bigint)
              || CASE WHEN follow_node THEN int8send(1::bigint) ELSE ''::bytea END
            END
@@ -7404,7 +7448,7 @@ BEGIN
         -- A gateway approval alone still permits an archive append. Only a
         -- settled observation or a closed task rules out further output.
         SELECT task.command_id, task.status = 'COMPLETED' OR task.verification_verdict IS NOT NULL
-               OR (task.verification_nodes->(selected_node->>'task')) ? 'observation'
+               OR (task.verification_nodes->selected_key) ? 'observation'
           INTO selected_command_id, node_closed
           FROM delivery.pipeline_run_tasks AS task
          WHERE task.tenant_id = effective_tenant_id AND task.run_id = requested_run_id
@@ -7420,10 +7464,13 @@ BEGIN
            AND (selected_node IS NULL OR (
                 log.command_id = selected_command_id AND log.node_command_id IS NOT NULL
                 AND log.step_kind = selected_node->>'task'
+                AND log.node_command_id=selected_command_id||':'||log.step_kind||':1'||coalesce(':'||(selected_node->>'nodeId'),'')
            ))
     ), available AS MATERIALIZED (
         SELECT log.step_ordinal,
                log.step_kind,
+               split_part(log.command_id,':',3)::integer AS attempt,
+               nullif(split_part(log.node_command_id,':',6),'') AS instance_id,
                log.expires_at,
                log.previous_sequence + chunk.ordinal AS sequence,
                CASE WHEN log.node_command_id IS NOT NULL THEN chunk.ordinal END AS node_sequence,
@@ -7454,7 +7501,8 @@ BEGIN
                            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
                        )
                    ) || CASE WHEN numbered.node_sequence IS NULL THEN '{}'::jsonb
-                        ELSE jsonb_build_object('nodeSequence', numbered.node_sequence) END
+                        ELSE jsonb_strip_nulls(jsonb_build_object('nodeSequence',numbered.node_sequence,
+                            'attempt',numbered.attempt,'nodeId',numbered.instance_id)) END
                      ORDER BY numbered.sequence
                ) FILTER (WHERE numbered.page_ordinal <= 4),
                '[]'::jsonb
@@ -7991,10 +8039,13 @@ DECLARE
     cancelled boolean;
     expired boolean;
     waves jsonb;
-    test_result text;
-    vet_result text;
-    test_digest text;
-    vet_digest text;
+    wave jsonb;
+    placed jsonb := '[]'::jsonb;
+    joined_steps jsonb := '[]'::jsonb;
+    join_material bytea;
+    instance record;
+    result_state text;
+    result_digest text;
 BEGIN
     SELECT run.input_digest,
            run.pipeline_revision_id,
@@ -8039,7 +8090,7 @@ BEGIN
        AND revision.content_digest = run.pipeline_revision_digest
        AND (revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_V1'
          OR (revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_DAG_V1'
-             AND jsonb_array_length(revision.document#>'{spec,verificationGraph,nodes}')=2))
+             AND jsonb_array_length(revision.document#>'{spec,verificationGraph,nodes}') BETWEEN 2 AND 6))
      WHERE run.tenant_id = requested_tenant_id
        AND run.id = requested_run_id
      FOR UPDATE OF run, task;
@@ -8068,29 +8119,44 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='verification join cannot complete this run';
         END IF;
         IF requested_state='REPORTING' THEN
-            SELECT CASE WHEN bool_or(n#>>'{task,id}'='GO_TEST' AND jsonb_array_length(n->'needs')=1)
-                       THEN '[["GO_VET"],["GO_TEST"]]'::jsonb
-                       WHEN bool_or(n#>>'{task,id}'='GO_VET' AND jsonb_array_length(n->'needs')=1)
-                       THEN '[["GO_TEST"],["GO_VET"]]'::jsonb
-                       ELSE '[["GO_TEST","GO_VET"]]'::jsonb END
-              INTO waves FROM jsonb_array_elements(graph) n;
-            test_result:=coalesce(verified#>>'{GO_TEST,observation,receipt,conclusion}','NOT_RUN');
-            vet_result:=coalesce(verified#>>'{GO_VET,observation,receipt,conclusion}','NOT_RUN');
-            test_digest:=coalesce(verified#>>'{GO_TEST,observation,receipt,contentDigest}','');
-            vet_digest:=coalesce(verified#>>'{GO_VET,observation,receipt,contentDigest}','');
-            expected_receipt_digest:='sha256:'||encode(sha256(delivery.verification_fields(
-                'matrix-devops-verification-join-v1',requested_tenant_id,requested_run_id,requested_command_id,
-                current_input_digest,current_source_archive_digest,current_pipeline_revision_id,
-                current_pipeline_revision_digest,verdict,test_result,test_digest,vet_result,vet_digest)),'hex');
+            -- Rebuild canonical waves from the frozen DAG, independent of
+            -- reservation order, capacity and actual completion order.
+            waves:='[]'::jsonb;
+            WHILE jsonb_array_length(graph)>jsonb_array_length(placed) LOOP
+                SELECT jsonb_agg(entry.id ORDER BY entry.id COLLATE "C") INTO wave
+                  FROM jsonb_array_elements(graph) n,
+                       LATERAL (SELECT coalesce(n->>'nodeId',n#>>'{task,id}') AS id) entry
+                 WHERE NOT placed ? entry.id
+                   AND NOT EXISTS (SELECT FROM jsonb_array_elements_text(n->'needs') need WHERE NOT placed ? need);
+                IF wave IS NULL THEN RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unresolved admitted graph'; END IF;
+                waves:=waves||jsonb_build_array(wave);
+                placed:=placed||wave;
+            END LOOP;
+            join_material:=delivery.verification_fields('matrix-devops-verification-join-v1',
+                requested_tenant_id,requested_run_id,requested_command_id,current_input_digest,
+                current_source_archive_digest,current_pipeline_revision_id,current_pipeline_revision_digest,verdict);
+            FOR instance IN
+                SELECT coalesce(n->>'nodeId',n#>>'{task,id}') COLLATE "C" AS id,
+                       n#>>'{task,id}' AS kind, n->>'nodeId' AS script_id
+                  FROM jsonb_array_elements(graph) n ORDER BY id
+            LOOP
+                result_state:=coalesce(verified->instance.id#>>'{observation,receipt,conclusion}','NOT_RUN');
+                result_digest:=coalesce(verified->instance.id#>>'{observation,receipt,contentDigest}','');
+                join_material:=join_material
+                    || CASE WHEN instance.script_id IS NULL THEN ''::bytea ELSE delivery.verification_fields(instance.id) END
+                    || delivery.verification_fields(result_state,result_digest);
+                joined_steps:=joined_steps||jsonb_strip_nulls(jsonb_build_object(
+                    'ordinal',CASE instance.kind WHEN 'GO_TEST' THEN 1 WHEN 'GO_VET' THEN 2 WHEN 'SOURCE_FILE_SIZE' THEN 4 END,
+                    'kind',instance.kind,'nodeId',instance.script_id,'conclusion',result_state,'receiptDigest',result_digest));
+            END LOOP;
+            expected_receipt_digest:='sha256:'||encode(sha256(join_material),'hex');
             submitted_receipt:=jsonb_build_object(
                 'tenantId',requested_tenant_id,'runId',requested_run_id,'commandId',requested_command_id,
                 'inputDigest',current_input_digest,'sourceArchiveDigest',current_source_archive_digest,
                 'pipelineRevisionId',current_pipeline_revision_id,'pipelineRevisionDigest',current_pipeline_revision_digest,
                 'executorProfile',current_executor_profile,'toolchainImageDigest',current_toolchain_image_digest,
                 'conclusion',verdict,'contentDigest',expected_receipt_digest,'waves',waves,
-                'steps',jsonb_build_array(
-                  jsonb_build_object('ordinal',1,'kind','GO_TEST','conclusion',test_result,'receiptDigest',test_digest),
-                  jsonb_build_object('ordinal',2,'kind','GO_VET','conclusion',vet_result,'receiptDigest',vet_digest)));
+                'steps',joined_steps);
         END IF;
     ELSIF requested_state = 'REPORTING' AND submitted_receipt IS NULL THEN
         RAISE EXCEPTION USING
@@ -10463,7 +10529,7 @@ AS $function$
                 OR task.stage <> 'VERIFY'
                 OR log.expires_at <> log.created_at + interval '14 days'
                 OR (log.node_command_id IS NOT NULL AND log.node_command_id IS DISTINCT FROM
-                    (task.verification_nodes->log.step_kind->>'commandId'))
+                    (task.verification_nodes->coalesce(nullif(split_part(log.node_command_id,':',6),''),log.step_kind)->>'commandId'))
                 OR (log.previous_sequence = 0 AND EXISTS (
                     SELECT 1
                       FROM delivery.pipeline_run_logs AS earlier
@@ -10483,15 +10549,14 @@ AS $function$
                             AND earlier.next_normalized_bytes = log.previous_normalized_bytes
                             AND earlier.step_ordinal < log.step_ordinal
                         ELSE earlier.node_command_id IS NOT NULL
-                            AND earlier.step_ordinal <> log.step_ordinal
-                            AND earlier.next_native_bytes + log.next_native_bytes <= 8388608
-                            AND earlier.next_normalized_bytes + log.next_normalized_bytes <= 8388608
+                            AND earlier.node_command_id <> log.node_command_id
                         END
                 ))
-                OR (SELECT count(*)
-                      FROM delivery.pipeline_run_logs AS sibling
-                     WHERE sibling.tenant_id = log.tenant_id
-                       AND sibling.run_id = log.run_id) > 2
+                OR EXISTS (SELECT FROM delivery.pipeline_run_logs AS sibling
+                     WHERE sibling.tenant_id = log.tenant_id AND sibling.run_id = log.run_id
+                     HAVING CASE WHEN log.node_command_id IS NULL THEN count(*)>2 ELSE
+                         count(*)>6 OR sum(sibling.next_native_bytes)>8388608
+                         OR sum(sibling.next_normalized_bytes)>8388608 END)
         ),
         1::bigint,
         transaction_timestamp()

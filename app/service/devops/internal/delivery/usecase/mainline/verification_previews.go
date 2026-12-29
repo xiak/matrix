@@ -2,6 +2,7 @@ package mainline
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,9 +19,9 @@ type VerificationPreviews struct {
 }
 
 type previewKey struct {
-	tenant devops.TenantID
-	run    devops.ResourceID
-	task   devops.VerificationStepKind
+	tenant   devops.TenantID
+	run      devops.ResourceID
+	instance string
 }
 type previewSlot struct {
 	access domain.VerificationAccess
@@ -34,7 +35,7 @@ func (s *VerificationPreviews) record(v domain.VerificationAccess, g Verificatio
 	}
 	p := *v.Preview
 	v.Preview = &p
-	key := previewKey{v.Tenant, v.Run, p.Node.Task}
+	key := previewKey{v.Tenant, v.Run, p.Node.Key()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -76,11 +77,19 @@ func (l *Ledger) LogPreviews(ctx context.Context, tenant devops.TenantID, run de
 	}
 	s := l.Previews
 	var result []devops.VerificationLogPreview
-	for _, step := range devops.FixedVerificationSteps() {
-		if node != nil && step.Kind != node.Task {
-			continue
+	// Capture only this run's instance keys. Never hold the mutex across an
+	// IAM or lease check, or return a sample replaced during that check.
+	var ids []string
+	s.mu.Lock()
+	for key := range s.slots {
+		if key.tenant == tenant && key.run == run && (node == nil || node.Key() == key.instance) {
+			ids = append(ids, key.instance)
 		}
-		key := previewKey{tenant, run, step.Kind}
+	}
+	s.mu.Unlock()
+	slices.Sort(ids)
+	for _, id := range ids {
+		key := previewKey{tenant, run, id}
 		s.mu.Lock()
 		slot := s.slots[key]
 		s.mu.Unlock()

@@ -353,6 +353,10 @@ type PipelineRun struct {
 // step. Executor identities, native byte counts, integrity digests, commands,
 // paths, and environment data remain behind the delivery boundary.
 type PipelineRunLogChunk struct {
+	// Independent archives retain their VERIFY attempt. Reusable tasks
+	// additionally carry the instance key from the frozen graph.
+	Attempt uint32 `json:"attempt,omitempty"`
+	NodeID  string `json:"nodeId,omitempty"`
 	// Sequence belongs to the whole run. Only independently reserved nodes
 	// have a local counter, which restarts at one for each node.
 	NodeSequence *uint64          `json:"nodeSequence,omitempty"`
@@ -365,8 +369,20 @@ type PipelineRunLogChunk struct {
 // VerificationLogNode selects the independent output for one VERIFY attempt.
 // A change of worker lease does not change the attempt.
 type VerificationLogNode struct {
+	NodeID  string               `json:"nodeId,omitempty"`
 	Task    VerificationStepKind `json:"task"`
 	Attempt uint32               `json:"attempt"`
+}
+
+func (node VerificationLogNode) Key() string {
+	if node.NodeID != "" {
+		return node.NodeID
+	}
+	return string(node.Task)
+}
+
+func (chunk PipelineRunLogChunk) Node() VerificationLogNode {
+	return VerificationLogNode{Task: chunk.Step.Kind, NodeID: chunk.NodeID, Attempt: chunk.Attempt}
 }
 
 // VerificationLogPreview is a replaceable sample of complete normalized

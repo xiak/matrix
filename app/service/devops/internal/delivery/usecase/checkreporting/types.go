@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"hash"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +89,9 @@ func (j *VerificationJoin) digest() string {
 		writeString(h, v)
 	}
 	for _, step := range j.Steps {
+		if step.NodeID != "" {
+			writeString(h, step.NodeID)
+		}
 		writeString(h, step.Conclusion)
 		writeString(h, step.ReceiptDigest)
 	}
@@ -104,7 +106,7 @@ func (j *VerificationJoin) valid(c Command) bool {
 		j.TenantID != c.Lease.TenantID || j.RunID != run.ID || j.InputDigest != run.InputDigest ||
 		j.PipelineRevisionID != c.Revision.ID || j.PipelineRevisionDigest != c.Revision.ContentDigest ||
 		j.ExecutorProfile != c.Revision.Spec.ExecutorProfile || j.ToolchainImageDigest != c.Revision.Spec.ToolchainImageDigest ||
-		devopsv1.ValidateDigest("join.sourceArchiveDigest", j.SourceArchiveDigest) != nil || len(j.Steps) != 2 {
+		devopsv1.ValidateDigest("join.sourceArchiveDigest", j.SourceArchiveDigest) != nil {
 		return false
 	}
 	number, ok := strings.CutPrefix(j.CommandID, string(run.ID)+":verify:")
@@ -113,23 +115,25 @@ func (j *VerificationJoin) valid(c Command) bool {
 		return false
 	}
 	plan, err := devopsv1.CompileVerificationGraph(*graph)
-	if err != nil || !slices.EqualFunc(j.Waves, plan.Waves, slices.Equal[[]string]) ||
-		!devopsv1.ValidGraphStepResults(j.Waves, string(j.Conclusion), j.Steps[0].Conclusion, j.Steps[1].Conclusion) {
+	if err != nil || len(j.Steps) != len(plan.Graph.Nodes) {
 		return false
 	}
-	for i, step := range j.Steps {
-		if step.VerificationStep != devopsv1.FixedVerificationSteps()[i] {
-			return false
-		}
+	v := domain.CheckVerification{Waves: j.Waves, Conclusion: string(j.Conclusion)}
+	seen := map[string]bool{}
+	for _, step := range j.Steps {
+		v.Steps = append(v.Steps, step.CheckStep)
 		if step.Conclusion == "NOT_RUN" {
 			if step.ReceiptDigest != "" {
 				return false
 			}
-		} else if devopsv1.ValidateDigest("join.receiptDigest", step.ReceiptDigest) != nil {
-			return false
+		} else {
+			if devopsv1.ValidateDigest("join.receiptDigest", step.ReceiptDigest) != nil || seen[step.ReceiptDigest] {
+				return false
+			}
+			seen[step.ReceiptDigest] = true
 		}
 	}
-	return j.Steps[0].ReceiptDigest != j.Steps[1].ReceiptDigest && j.ContentDigest == j.digest()
+	return v.MatchesPlan(plan) && j.ContentDigest == j.digest()
 }
 
 func (c Command) verdict() devopsbuildv1.Conclusion {

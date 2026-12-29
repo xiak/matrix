@@ -12,8 +12,8 @@ import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
 import type { CatalogTask } from "../repositories/taskCatalog";
 import {
-  activateGraph, goNodes, graphText, orders, parseGraph, previewGraph, readGraph, saveGraph, stages,
-  type Context, type GraphTarget, type Order, type ResolvedTask
+  activateGraph, goNodes, graphText, inspectGraph, orders, parseGraph, previewGraph, readGraph, sameGraph, saveGraph, stages,
+  type Context, type Graph, type GraphTarget, type Order, type ResolvedTask
 } from "../repositories/verificationGraph";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./VerificationGraph.module.css";
@@ -43,8 +43,15 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
   const pipeline = pipelines.find(p => p.id === selection && p.projectId === project.id);
   const { tenant, project: projectId, routes, credential } = props.context;
   const id = pipeline?.id;
-  const read = useCallback((signal: AbortSignal) => readGraph({ tenant, project: projectId, routes, credential }, id!, signal),
-    [tenant, projectId, routes, credential, id]);
+  const script = props.catalog.find(task => task.id === "SOURCE_FILE_SIZE");
+  const read = useCallback(async (signal: AbortSignal) => {
+    const saved = await readGraph({ tenant, project: projectId, routes, credential }, id!, signal);
+    if (saved.draft.spec.verificationGraph?.nodes.some(node =>
+      "script" in node && node.script.scriptDigest !== script?.script.scriptDigest)) {
+      throw new HttpProblem(409, "TASK_DEFINITION_CHANGED");
+    }
+    return saved;
+  }, [tenant, projectId, routes, credential, id, script]);
   const result = useProjectRead(id ? read : undefined, props.onExpired, undefined, 0, reload);
   function navigate(action: () => void) {
     if (saving) return;
@@ -91,13 +98,17 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
   const script = catalog.find(task => task.id === "SOURCE_FILE_SIZE");
   const add = useRef<HTMLButtonElement>(null);
   const [instances, setInstances] = useState<PreviewNode[] | undefined>(() =>
+    initial?.order === "custom" ? inspectGraph(initial.draft.spec.verificationGraph!).nodes :
     withScript && script ? addScript(goNodes("parallel"), "script-1") : undefined);
   const toolchain = catalog.find(task => task.input === "SOURCE_SNAPSHOT")!.toolchainDigest;
   const [target, update] = useState(initial);
-  const savedTrial = !!target?.draft.spec.verificationGraph?.mergeCandidate;
+  const saved = target?.draft.spec.verificationGraph;
+  const savedTrial = !!saved?.mergeCandidate;
+  const savedNodes = target?.order === "custom" ? inspectGraph(saved!).nodes : undefined;
+  const savedText = graphText(target?.order && target.order !== "custom" ? target.order : "parallel");
   const [trial, setTrial] = useState(savedTrial);
   const [activated, markActivated] = useState(false);
-  const [text, setText] = useState(graphText(initial?.order ?? "parallel"));
+  const [text, setText] = useState(savedText);
   const order = parseGraph(text);
   const [failure, fail] = useState<Failure>();
   const [action, confirm] = useState<Action>();
@@ -114,31 +125,33 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
     instances.every(node => !node.parameters || fileLimit(node.parameters.maxFileKiB, script.script))));
   const write = useRef<AbortController | null>(null);
   const field = useId();
-  const readOnly = !!instances || !!plan?.data?.previewOnly || salesClosed;
-  const canSave = !!(order && plan?.data && target && (target.order !== order || savedTrial !== trial) && !readOnly);
+  const readOnly = salesClosed;
+  const canSave = !!(order && plan?.data && target && !sameGraph(plan.data.graph, saved) && !readOnly);
   const canRestore = !!(target?.order && !readOnly);
-  const canActivate = !!target && !readOnly && !activated && savedTrial === trial &&
-    (target.order ? order === target.order : text === graphText("parallel") && !request);
+  const unchanged = instances || savedNodes ? JSON.stringify(instances) === JSON.stringify(savedNodes) :
+    target?.order ? order === target.order : text === savedText && !request;
+  const canActivate = !!target && !readOnly && !activated && savedTrial === trial && unchanged && !plan?.error;
+  const nextOrder = action === "restore-fixed" ? "fixed" : instances ? "custom" : order;
   const allowed = { "save-graph": canSave, "restore-fixed": canRestore, "activate-graph": canActivate };
   useEffect(() => () => {
     write.current?.abort();
     changed(false);
     busy(false);
   }, [busy, changed]);
-  function change(next: string, candidate = trial, hasScript = !!instances) {
+  function change(next: string, candidate = trial, scripts: PreviewNode[] | null = instances ?? null) {
     setTrial(candidate);
     setText(next);
     submit(undefined);
-    changed(hasScript || candidate !== savedTrial || next !== graphText(target?.order ?? "parallel"));
+    changed(candidate !== savedTrial || (scripts || savedNodes ? JSON.stringify(scripts ?? undefined) !== JSON.stringify(savedNodes) : next !== savedText));
   }
   function editNodes(nodes: PreviewNode[]) {
     const hasScript = nodes.some(node => node.parameters);
     setInstances(hasScript ? nodes : undefined);
     if (hasScript) {
-      change(text, trial, true);
+      change(text, trial, nodes);
       return;
     }
-    change(graphText(nodes), trial, false);
+    change(graphText(nodes), trial, null);
     requestAnimationFrame(() => add.current?.focus());
   }
   async function save() {
@@ -157,12 +170,15 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
     try {
       const next = action === "activate-graph"
         ? await activateGraph(context, target, toolchain, signal)
-        : await saveGraph(context, target, action === "save-graph" ? order : undefined, signal, action === "save-graph" && trial);
+        : await saveGraph(context, target, action === "save-graph" ? plan!.data!.graph : undefined, signal);
       if (signal.aborted) return;
       update(next);
       setTrial(!!next.draft.spec.verificationGraph?.mergeCandidate);
       markActivated(action === "activate-graph");
-      setText(graphText(next.order ?? "parallel"));
+      if (next.order !== "custom") {
+        setInstances(undefined);
+        setText(graphText(next.order ?? "parallel"));
+      }
       if (!next.order) submit(undefined);
     } catch (error) {
       if (signal.aborted) return;
@@ -189,7 +205,7 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
         disabled={!canActivate || locked} aria-haspopup="dialog" onClick={() => confirm("activate-graph")}>
         {t("activate")}
       </Button>}
-    </div> : !instances && <p className={styles.hint}>{t("try")}</p>}
+    </div> : <p className={styles.hint}>{t("try")}</p>}
     {target && !target.order && !instances && <p className={styles.hint}>{t("fixedHint")}</p>}
     <div>
       <Checkbox name="merge-candidate" checked={trial} disabled={locked}
@@ -202,7 +218,7 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
           data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
         {script && <Button ref={add} data-action="add-script" variant="secondary" size="small" disabled={locked || !order}
           onClick={() => order && editNodes(addScript(goNodes(order), "script-1"))}>
-          <Plus size={16} aria-hidden />{scriptText("addFirst")}
+          <Plus size={16} aria-hidden />{scriptText("add")}
         </Button>}
       </div>
       {order ? <Drawing order={order} trial={trial} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
@@ -229,15 +245,15 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
     {plan?.error && <Alert status="warning"><span role="alert" data-graph-error={plan.error === "changed" ? "definition" : plan.error}>
       {t(plan.error === "changed" ? "definition" : plan.error)}
     </span></Alert>}
-    {plan?.data && <div className={styles.report} data-graph-plan="ready" data-preview-only={plan.data.previewOnly}>
+    {plan?.data && <div className={styles.report} data-graph-plan="ready" data-script-plan={instances ? "true" : undefined}>
       <div className={styles.line} role="status">
-        <Badge status={plan.data.previewOnly ? "info" : "success"}>{plan.data.previewOnly ? scriptText("compiled") : t("compiled")}</Badge>
+        <Badge status="success">{instances ? scriptText("compiled") : t("compiled")}</Badge>
         <span className={styles.hint} data-graph-source={trial ? "TRIAL" : "HEAD"} data-checkout-mode={plan.data.checkout.mode}>
           {plan.data.checkout.id}@{plan.data.checkout.version} · {t(trial ? "trial" : "head")}
         </span>
-        {!plan.data.previewOnly && <span className={styles.hint}>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>}
+        {!instances && <span className={styles.hint}>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>}
       </div>
-      {!plan.data.previewOnly && <p className={styles.hint}>{t("sharedSource")}</p>}
+      {!instances && <p className={styles.hint}>{t("sharedSource")}</p>}
       <Schedule plan={plan.data} />
       <details className={styles.proof}>
         <summary>{t("proof")}</summary>
@@ -247,7 +263,7 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
         </dl>
       </details>
     </div>}
-    {!instances && <p className={styles.hint}>{t("boundary")}</p>}
+    <p className={styles.hint}>{t("boundary")}</p>
     {action && target && <Dialog open title={t(actions[action].title)}
       closeLabel={t("cancel")} onClose={() => confirm(undefined)}
       footer={<>
@@ -257,22 +273,23 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
       </>}>
       <div className={styles.editor}>
         <strong><bdi>{target.metadata.id}</bdi> · v{target.metadata.resourceVersion}</strong>
-        {action === "save-graph" && target.order === order ?
+        {action === "save-graph" && trial !== savedTrial ?
           <span>{t(savedTrial ? "trial" : "head")} → {t(trial ? "trial" : "head")}</span> :
           <span>{t(action !== "restore-fixed" && trial ? "trial" : "head")}</span>}
         {action === "activate-graph" ? <>
           <span>{t("binding")} · <bdi>{target.draft.spec.repositoryBindingId}</bdi></span>
           <span>{t("active")} · {target.activeRevision ? "v" + target.activeRevision.revision : t("inactive")} → v{(target.activeRevision?.revision ?? 0) + 1}</span>
-          <span>{t(target.order ?? "fixed")} · <code>{stages(target.order ?? "testFirst").map(wave =>
-            wave.map(id => id + "@1").join(" + ")).join(" → ")}</code></span>
+          {target.order === "custom" ? <ScriptSummary graph={saved!} /> :
+            <span>{t(target.order ?? "fixed")} · <code>{stages(target.order ?? "testFirst").map(wave =>
+              wave.map(id => id + "@1").join(" + ")).join(" → ")}</code></span>}
           <details>
             <summary>{t("image")}</summary>
             <code>{toolchain}</code>
           </details>
           <p>{t("activateHint")}</p>
         </> : <>
-          <span>{t(target.order ?? "fixed")}{(target.order !== order || action === "restore-fixed") &&
-            <> → {t(action === "save-graph" && order ? order : "fixed")}</>}</span>
+          {nextOrder && <span>{nextOrder !== target.order && <>{t(target.order ?? "fixed")} → </>}{t(nextOrder)}</span>}
+          {action === "save-graph" && instances && plan?.data && <ScriptSummary graph={plan.data.graph} />}
           <p>{t("confirmHint")}</p>
         </>}
       </div>
@@ -280,16 +297,33 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
   </div>;
 }
 
+function ScriptSummary({ graph }: { graph: Graph }) {
+  const t = useTranslations("TaskMarket");
+  const { nodes, waves, scriptDigest } = inspectGraph(graph);
+  return <div className={styles.summary} data-graph-confirmation="">
+    {waves.flat().map(id => {
+      const n = nodes.find(item => item.id === id)!;
+      return <div key={id} data-confirm-node={id}>
+        <strong>{id} · {t(`names.${n.parameters ? "SOURCE_FILE_SIZE" : n.id}`)} v1</strong>
+        {n.parameters && <span>{t(`script.${n.parameters.fileSet}`)} · {n.parameters.maxFileKiB} KiB</span>}
+        <span>{t("script.needs")} · {n.needs.join(" + ") || "CHECKOUT"}</span>
+      </div>;
+    })}
+    <details><summary>{t("script.digest")}</summary><code>{scriptDigest}</code></details>
+  </div>;
+}
+
 function Schedule({ plan }: { plan: Awaited<ReturnType<typeof previewGraph>> }) {
   const t = useTranslations("TaskMarket");
   const [diagram, show] = useState(false);
+  const scripted = plan.graph.nodes.some(n => "script" in n);
   const rows = plan.resolvedTasks.map((entry, index) => ({
     entry, id: "nodeId" in entry ? entry.nodeId : entry.task.id,
     needs: plan.graph.nodes[index - 1]?.needs
   }));
   const waves = [["CHECKOUT"], ...plan.waves].map(group => group.map(id => rows.find(row => row.id === id)!));
   return <>
-    {plan.previewOnly && <>
+    {scripted && <>
       <div className={styles.line}>
         <code data-plan-waves="">{plan.waves.map(group => group.join(" + ")).join(" → ")}</code>
         <Button size="small" variant="secondary" data-action="show-preview-graph" aria-expanded={diagram}
@@ -307,7 +341,7 @@ function Schedule({ plan }: { plan: Awaited<ReturnType<typeof previewGraph>> }) 
       }))} />}
     </>}
     <div>{waves.flat().map(({ id, entry, needs }) =>
-      <ResolvedDefinition key={id} entry={entry} needs={plan.previewOnly ? needs : undefined} />)}</div>
+      <ResolvedDefinition key={id} entry={entry} needs={scripted ? needs : undefined} />)}</div>
   </>;
 }
 

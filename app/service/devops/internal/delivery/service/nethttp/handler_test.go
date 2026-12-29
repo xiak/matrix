@@ -570,6 +570,7 @@ func TestLogStreamDrainsOnlySelectedAttempt(t *testing.T) {
 	c.logPage.Node = &node
 	first := uint64(1)
 	c.logPage.Chunks[0].NodeSequence = &first
+	c.logPage.Chunks[0].Attempt = node.Attempt
 	c.logPage.Chunks[0].Sequence = 2
 	c.logPage.NextSequence = 2
 	h := mustHandlerWithControl(t, &fakeAuthorizer{}, newFakeWorkflow(t), c)
@@ -626,6 +627,7 @@ func TestLogStreamReauthorizesBeforeEachPair(t *testing.T) {
 				for i := range c.logPage.Chunks {
 					n := uint64(i + 1)
 					c.logPage.Chunks[i].NodeSequence = &n
+					c.logPage.Chunks[i].Attempt = c.logPage.Node.Attempt
 				}
 			}
 			a := &fakeAuthorizer{denyAt: denyAt}
@@ -2228,7 +2230,7 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		t.Fatal("missing script task")
 	}
 	def := catalog.ScriptTasks[0]
-	if def.TaskVersion != devopsv1.FileSizeTask() || def.Script == nil || def.Script.Availability != "PREVIEW_ONLY" ||
+	if def.TaskVersion != devopsv1.FileSizeTask() || def.Script == nil || def.Script.Availability != "EXECUTABLE" ||
 		def.Script.Interpreter != "/bin/sh" || def.Script.ScriptDigest != devopsv1.FileSizeScriptDigest ||
 		!slices.Equal(def.Script.FileSets, []string{"ALL", "GO"}) || def.Script.MinKiB != 1 || def.Script.MaxKiB != devopsv1.MaxFileKiB ||
 		def.Network != "NONE" || def.ToolchainDigest != devopsv1.Go126OfflineToolchainImageDigest || def.Execution != "REVIEWED_SCRIPT" ||
@@ -2261,7 +2263,7 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		request(preview, bad, 400)
 	}
 	var trial mainline.ProjectVerificationPlan
-	if err := json.Unmarshal(request(preview, mixed, 200), &trial); err != nil || !trial.PreviewOnly || len(trial.ResolvedTasks) != 5 ||
+	if err := json.Unmarshal(request(preview, mixed, 200), &trial); err != nil || len(trial.ResolvedTasks) != 5 ||
 		!reflect.DeepEqual(trial.Waves, [][]string{{"GO_TEST", "script-2", "script-4"}, {"GO_VET"}}) || trial.Project != catalog.Project || trial.Scope != catalog.Scope {
 		t.Fatal("reviewed script preview", err, trial.Waves)
 	}

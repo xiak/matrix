@@ -71,7 +71,23 @@
 .output:focus-visible, .output pre:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .steps details > code { display: block; word-break: break-all; text-wrap: balance; user-select: all; }
 .graph { container-type: inline-size; grid-template-columns: minmax(0, 1fr); }
-.loadingGraph { display: grid; place-items: center; height: 340px; color: var(--xiak-color-text-muted); }
+.script {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem .5rem;
+  font-size: var(--xiak-font-size-small);
+  color: var(--xiak-color-text-muted);
+}
+/* Reserve the same space while loading and after FlowGram fits the tallest column. */
+.graph[data-run-rows="3"] { --run-graph-height: clamp(360px, 70dvh, 460px); }
+.graph[data-run-rows="4"] { --run-graph-height: clamp(400px, 70dvh, 560px); }
+.graph[data-run-rows="5"] { --run-graph-height: clamp(450px, 70dvh, 640px); }
+.graph[data-run-rows="6"] { --run-graph-height: clamp(500px, 72dvh, 740px); }
+.loadingGraph { display: grid; place-items: center; height: var(--run-graph-height, 340px); color: var(--xiak-color-text-muted); }
+.graph[data-run-rows] .job { gap: .25rem; }
+.graph[data-run-rows] .job strong { line-height: 1.25; text-wrap: balance; }
+.graph[data-run-rows] .measure { column-gap: .5rem; font-size: 12px; line-height: 1.2; }
 .panel[data-embedded=true] { grid-template-columns: minmax(0, 1fr); }
 .panel[data-embedded=true] > section { min-width: 0; }
 .panel[data-embedded=true] > .graph { padding-block-start: 0; border: none; }
@@ -111,15 +127,27 @@ button.job:focus-visible, .line[data-node-record]:focus {
 .line[data-node-record], .panel li > details { scroll-margin-block: var(--xiak-spacing-default); }
 .measure { display: flex; flex-wrap: wrap; column-gap: .75rem; }
 .measure span { text-wrap: balance; }
+.compact, .compact > div, .compact > div > div {
+  display: grid;
+  gap: var(--xiak-space-8);
+  min-width: 0;
+}
+.compact { gap: var(--xiak-spacing-default); }
+.compact > div {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+}
+.compact > div > strong { grid-column: 1 / -1; font-size: var(--xiak-font-size-small); }
+.graph .compact .job { width: 100%; }
 @container (min-width: 44.01rem) {
   .job { flex: 1; }
-  .graph [data-graph-layout]:not([data-graph-layout="parallel"]) {
+  .graph [data-graph-layout]:is([data-graph-layout="testFirst"], [data-graph-layout="vetFirst"]) {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr) auto) minmax(0, 1fr);
     align-items: stretch;
   }
   .graph [data-graph-layout] > svg { align-self: center; }
-  .graph [data-graph-layout]:not([data-graph-layout="parallel"]) .measure { flex-direction: column; }
+  .graph [data-graph-layout]:is([data-graph-layout="testFirst"], [data-graph-layout="vetFirst"]) .measure { flex-direction: column; }
 }
 @container (max-width: 44rem) {
   .job { width: min(100%, 19rem); }

@@ -468,7 +468,7 @@ func logReadRequestDigest(runID devopsv1.ResourceID, afterSequence uint64, node 
 	writeLogReadDigestString(digest, string(runID))
 	writeLogReadDigestUint64(digest, afterSequence)
 	if node != nil {
-		writeLogReadDigestString(digest, string(node.Task))
+		writeLogReadDigestString(digest, node.Key())
 		writeLogReadDigestUint64(digest, uint64(node.Attempt))
 		if followNode {
 			writeLogReadDigestUint64(digest, 1)

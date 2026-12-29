@@ -18,12 +18,83 @@ type CheckVerification struct {
 
 type CheckStep struct {
 	devops.VerificationStep
+	NodeID     string `json:"nodeId,omitempty"`
 	Conclusion string `json:"conclusion"`
 }
 
+func (s CheckStep) key() string {
+	if s.NodeID != "" {
+		return s.NodeID
+	}
+	return string(s.Kind)
+}
+
+// MatchesPlan validates the join against direct edges, not a barrier between
+// diagram columns. An unrelated failure cannot excuse skipping a ready job.
+func (v CheckVerification) MatchesPlan(plan devops.VerificationPlan) bool {
+	if !slices.EqualFunc(v.Waves, plan.Waves, slices.Equal[[]string]) || len(v.Steps) != len(plan.Graph.Nodes) || !v.valid() {
+		return false
+	}
+	results := make(map[string]string, len(v.Steps))
+	for i, step := range v.Steps {
+		if step.key() != plan.Graph.Nodes[i].Key() {
+			return false
+		}
+		results[step.key()] = step.Conclusion
+	}
+	for _, node := range plan.Graph.Nodes {
+		blocked := slices.ContainsFunc(node.Needs, func(id string) bool { return results[id] != "PASSED" })
+		if blocked != (results[node.Key()] == "NOT_RUN") {
+			return false
+		}
+	}
+	return true
+}
+
 func (v CheckVerification) valid() bool {
+	// The metrics projection has only the settled steps and waves. The
+	// detailed view and reporter additionally verify the frozen edges.
+	if len(v.Steps) > 2 {
+		if len(v.Steps) > devops.MaxVerificationNodes || len(v.Waves) == 0 {
+			return false
+		}
+		results := map[string]string{}
+		for i, s := range v.Steps {
+			key := s.key()
+			step, ok := devops.VerificationStepForKey(key)
+			if !ok || s.VerificationStep != step || (s.NodeID != "") != (s.Kind == devops.SourceFileSize) || i > 0 && v.Steps[i-1].key() >= key {
+				return false
+			}
+			results[key] = s.Conclusion
+		}
+		if results["GO_TEST"] == "" || results["GO_VET"] == "" {
+			return false
+		}
+		failed := false
+		for _, wave := range v.Waves {
+			if len(wave) == 0 || !slices.IsSorted(wave) {
+				return false
+			}
+			previousFailed := failed
+			for _, key := range wave {
+				switch results[key] {
+				case "PASSED":
+				case "FAILED":
+					failed = true
+				case "NOT_RUN":
+					if !previousFailed {
+						return false
+					}
+				default:
+					return false
+				}
+				delete(results, key)
+			}
+		}
+		return len(results) == 0 && (failed && v.Conclusion == "FAILED" || !failed && v.Conclusion == "PASSED")
+	}
 	steps := devops.FixedVerificationSteps()
-	if len(v.Steps) != 2 || len(steps) != 2 || v.Steps[0].VerificationStep != steps[0] || v.Steps[1].VerificationStep != steps[1] {
+	if len(v.Steps) != 2 || v.Steps[0].NodeID != "" || v.Steps[1].NodeID != "" || v.Steps[0].VerificationStep != steps[0] || v.Steps[1].VerificationStep != steps[1] {
 		return false
 	}
 	if v.Waves != nil {
@@ -69,6 +140,7 @@ type CheckNodeTiming struct {
 // CheckNodeReceipt is the public identity of an accepted node result. It
 // never contains worker location, lease details or the attestation itself.
 type CheckNodeReceipt struct {
+	NodeID               string             `json:"nodeId,omitempty"`
 	Task                 devops.TaskVersion `json:"task"`
 	PlanDigest           string             `json:"planDigest"`
 	ToolchainImageDigest string             `json:"toolchainImageDigest"`
@@ -79,17 +151,17 @@ type CheckNodeReceipt struct {
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
-	Stage           devops.PipelineRunStage                          `json:"stage"`
-	Attempt         int                                              `json:"attempt"`
-	StartedAt       time.Time                                        `json:"startedAt"`
-	CompletedAt     *time.Time                                       `json:"completedAt,omitempty"`
-	Reclaimed       bool                                             `json:"reclaimed"`
-	Snapshot        *CheckSourceSnapshot                             `json:"snapshot,omitempty"`
-	Verification    *CheckVerification                               `json:"verification,omitempty"`
-	NodeReceipts    map[devops.VerificationStepKind]CheckNodeReceipt `json:"nodeReceipts,omitempty"`
-	NodeStates      map[devops.VerificationStepKind]string           `json:"nodeStates,omitempty"`
-	ReportConfirmed bool                                             `json:"reportConfirmed,omitempty"`
-	NodeTimings     map[devops.VerificationStepKind]CheckNodeTiming  `json:"nodeTimings,omitempty"`
+	Stage           devops.PipelineRunStage     `json:"stage"`
+	Attempt         int                         `json:"attempt"`
+	StartedAt       time.Time                   `json:"startedAt"`
+	CompletedAt     *time.Time                  `json:"completedAt,omitempty"`
+	Reclaimed       bool                        `json:"reclaimed"`
+	Snapshot        *CheckSourceSnapshot        `json:"snapshot,omitempty"`
+	Verification    *CheckVerification          `json:"verification,omitempty"`
+	NodeReceipts    map[string]CheckNodeReceipt `json:"nodeReceipts,omitempty"`
+	NodeStates      map[string]string           `json:"nodeStates,omitempty"`
+	ReportConfirmed bool                        `json:"reportConfirmed,omitempty"`
+	NodeTimings     map[string]CheckNodeTiming  `json:"nodeTimings,omitempty"`
 }
 
 type CheckTaskTiming struct {
@@ -162,7 +234,7 @@ func ObserveCheck(run devops.PipelineRun, revision devops.PipelineRevision, wind
 		if out.Execution != nil && t.Checkout != nil && *t.Checkout != out.Execution.Checkout {
 			return CheckTiming{}, errCheckClock
 		}
-		if !t.matchesWaves(plan.Waves) {
+		if !t.matchesPlan(plan) {
 			return CheckTiming{}, errCheckClock
 		}
 		if t.NodeReceipts != nil && (t.Stage != devops.PipelineRunStageVerify || len(t.NodeReceipts) == 0) {
@@ -184,40 +256,30 @@ func ObserveCheck(run devops.PipelineRun, revision devops.PipelineRevision, wind
 	return out, nil
 }
 
-func (r CheckNodeReceipt) matchesNode(id devops.VerificationStepKind, plan devops.VerificationPlan) bool {
-	return r.Task.ID == string(id) && slices.ContainsFunc(plan.Graph.Nodes, func(n devops.VerificationNode) bool { return n.Task == r.Task }) &&
+func (r CheckNodeReceipt) matchesNode(id string, plan devops.VerificationPlan) bool {
+	return slices.ContainsFunc(plan.Graph.Nodes, func(n devops.VerificationNode) bool { return n.Key() == id && n.NodeID == r.NodeID && n.Task == r.Task }) &&
 		r.ToolchainImageDigest == plan.ToolchainImageDigest && r.PlanDigest != "" &&
 		(r.PlanDigest == plan.PlanDigest || r.PlanDigest == plan.ReservationDigestV1()) &&
 		devops.ValidateDigest("sourceArchiveDigest", r.SourceArchiveDigest) == nil && devops.ValidateDigest("contentDigest", r.ContentDigest) == nil
 }
 
-func (t CheckTaskTiming) matchesWaves(waves [][]string) bool {
+func (t CheckTaskTiming) matchesPlan(plan devops.VerificationPlan) bool {
 	v := t.Verification
-	if waves == nil {
+	if plan.Waves == nil {
 		return t.NodeStates == nil && t.NodeTimings == nil && (v == nil || v.Waves == nil)
 	}
 	if t.Stage != devops.PipelineRunStageVerify {
 		return t.NodeStates == nil
 	}
 	if v != nil {
-		if !slices.EqualFunc(v.Waves, waves, slices.Equal[[]string]) {
+		if !v.MatchesPlan(plan) {
 			return false
 		}
 		for _, step := range v.Steps {
-			state, recorded := t.NodeStates[step.Kind]
+			state, recorded := t.NodeStates[step.key()]
 			if step.Conclusion == "NOT_RUN" && recorded || step.Conclusion != "NOT_RUN" && state != step.Conclusion {
 				return false
 			}
-		}
-	}
-	for id, state := range t.NodeStates {
-		if id != devops.VerificationStepGoTest && id != devops.VerificationStepGoVet {
-			return false
-		}
-		switch state {
-		case "RESERVED", "PASSED", "FAILED", "CANCELLED":
-		default:
-			return false
 		}
 	}
 	for id, clock := range t.NodeTimings {
@@ -226,21 +288,37 @@ func (t CheckTaskTiming) matchesWaves(waves [][]string) bool {
 			return false
 		}
 	}
-	if len(waves) == 2 {
-		before := devops.VerificationStepKind(waves[0][0])
-		after := devops.VerificationStepKind(waves[1][0])
-		if _, reserved := t.NodeStates[after]; reserved {
-			if t.NodeStates[before] != "PASSED" {
+	known := 0
+	for _, node := range plan.Graph.Nodes {
+		id := node.Key()
+		state, ok := t.NodeStates[id]
+		if !ok {
+			continue
+		}
+		known++
+		switch state {
+		case "RESERVED", "PASSED", "FAILED", "CANCELLED":
+		default:
+			return false
+		}
+		next, timed := t.NodeTimings[id]
+		if node.Script != nil {
+			_, signed := t.NodeReceipts[id]
+			if !timed || signed != (state == "PASSED" || state == "FAILED") {
 				return false
 			}
-			first, haveFirst := t.NodeTimings[before]
-			next, haveNext := t.NodeTimings[after]
-			if haveFirst && haveNext && first.SettledAt.After(next.ReservedAt) {
+		}
+		for _, need := range node.Needs {
+			if t.NodeStates[need] != "PASSED" {
+				return false
+			}
+			first, haveFirst := t.NodeTimings[need]
+			if haveFirst && timed && first.SettledAt.After(next.ReservedAt) {
 				return false
 			}
 		}
 	}
-	return true
+	return known == len(t.NodeStates)
 }
 
 // MeasureCheck uses a single run snapshot. It never extrapolates from the
@@ -349,16 +427,16 @@ func (task *CheckTaskTiming) measureNodes(runEnd *time.Time) bool {
 		return true
 	}
 	v := task.Verification
-	if task.Stage != devops.PipelineRunStageVerify || len(nodes) == 0 || len(nodes) > 2 || (v != nil && v.Waves == nil) {
+	if task.Stage != devops.PipelineRunStageVerify || len(nodes) == 0 || len(nodes) > devops.MaxVerificationNodes || (v != nil && v.Waves == nil) {
 		return false
 	}
 	end := task.CompletedAt
 	if end == nil {
 		end = runEnd
 	}
-	task.NodeTimings = make(map[devops.VerificationStepKind]CheckNodeTiming, len(nodes))
+	task.NodeTimings = make(map[string]CheckNodeTiming, len(nodes))
 	for kind, node := range nodes {
-		if kind != devops.VerificationStepGoTest && kind != devops.VerificationStepGoVet {
+		if _, ok := devops.VerificationStepForKey(kind); !ok {
 			return false
 		}
 		if _, ok := checkInterval(task.StartedAt, node.ReservedAt); !ok || (end != nil && node.ReservedAt.After(*end)) || node.ElapsedUs != nil {
@@ -376,14 +454,21 @@ func (task *CheckTaskTiming) measureNodes(runEnd *time.Time) bool {
 	if v == nil {
 		return true
 	}
+	matched := 0
 	for _, step := range v.Steps {
-		if n, ok := nodes[step.Kind]; ok && (n.SettledAt == nil || step.Conclusion == "NOT_RUN") {
-			return false
+		if n, ok := nodes[step.key()]; ok {
+			if n.SettledAt == nil || step.Conclusion == "NOT_RUN" {
+				return false
+			}
+			matched++
 		}
 	}
-	if len(v.Waves) == 2 && len(nodes) == 2 {
-		first := nodes[devops.VerificationStepKind(v.Waves[0][0])]
-		second := nodes[devops.VerificationStepKind(v.Waves[1][0])]
+	if matched != len(nodes) {
+		return false
+	}
+	if len(v.Steps) == 2 && len(v.Waves) == 2 && len(nodes) == 2 {
+		first := nodes[v.Waves[0][0]]
+		second := nodes[v.Waves[1][0]]
 		return !first.SettledAt.After(second.ReservedAt)
 	}
 	return true

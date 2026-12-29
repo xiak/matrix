@@ -459,12 +459,14 @@ func ValidateLogAppend(command Command, batch devopsbuildv1.LogBatch) error {
 	}
 	if graph := command.Revision.Spec.VerificationGraph; graph != nil {
 		_, nodes, err := devopsbuildv1.NodeRequests(commandInput(command), *graph)
-		request, ok := nodes[string(batch.Step.Kind)]
-		if err != nil || !ok || batch.Previous != (devopsbuildv1.LogProgress{}) ||
-			devopsbuildv1.ValidateLogBatch(request, batch) != nil {
-			return ErrInvalidLogs
+		if err == nil && batch.Previous == (devopsbuildv1.LogProgress{}) {
+			for _, request := range nodes {
+				if request.Steps[0] == batch.Step && devopsbuildv1.ValidateLogBatch(request, batch) == nil {
+					return nil
+				}
+			}
 		}
-		return nil
+		return ErrInvalidLogs
 	}
 	request, err := requestForCommand(command)
 	if err != nil || devopsbuildv1.ValidateLogBatch(request, batch) != nil {

@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,8 +113,8 @@ func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
 	t0 := run.UpdatedAt
 	t1 := t0.Add(time.Microsecond)
 	window := CheckTaskWindow{Stage: "VERIFY", Attempt: 1, StartedAt: t0,
-		NodeStates:  map[devopsv1.VerificationStepKind]string{"GO_VET": "PASSED", "GO_TEST": "RESERVED"},
-		NodeTimings: map[devopsv1.VerificationStepKind]CheckNodeTiming{"GO_VET": {ReservedAt: t0, SettledAt: &t1}, "GO_TEST": {ReservedAt: t1}},
+		NodeStates:  map[string]string{"GO_VET": "PASSED", "GO_TEST": "RESERVED"},
+		NodeTimings: map[string]CheckNodeTiming{"GO_VET": {ReservedAt: t0, SettledAt: &t1}, "GO_TEST": {ReservedAt: t1}},
 	}
 	observed, err := ObserveCheck(run, a.Revision, []CheckTaskWindow{window})
 	if err != nil || observed.Tasks[0].Verification != nil || observed.Tasks[0].NodeStates["GO_TEST"] != "RESERVED" {
@@ -130,7 +131,7 @@ func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
 		test.Task = tasks[0]
 		test.ContentDigest = ContentDigest([]byte("test"))
 		progress := window
-		progress.NodeReceipts = map[devopsv1.VerificationStepKind]CheckNodeReceipt{"GO_VET": vet}
+		progress.NodeReceipts = map[string]CheckNodeReceipt{"GO_VET": vet}
 		got, e := ObserveCheck(run, a.Revision, []CheckTaskWindow{progress})
 		if e != nil || len(got.Tasks[0].NodeReceipts) != 1 || got.Tasks[0].NodeReceipts["GO_VET"] != vet {
 			t.Fatal("lost receipt before join", e)
@@ -141,7 +142,7 @@ func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
 		}
 		settled := progress
 		settled.NodeTimings = nil
-		settled.NodeStates = map[devopsv1.VerificationStepKind]string{"GO_TEST": "FAILED", "GO_VET": "PASSED"}
+		settled.NodeStates = map[string]string{"GO_TEST": "FAILED", "GO_VET": "PASSED"}
 		read := func(items ...CheckTaskWindow) error { _, e := ObserveCheck(run, a.Revision, items); return e }
 		if e := read(settled); e != nil {
 			t.Fatal("receipt without node clock", e)
@@ -170,8 +171,8 @@ func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
 		prior := vet
 		prior.PlanDigest = plan.ReservationDigestV1()
 		prior.ContentDigest = ContentDigest([]byte("prior"))
-		old.NodeReceipts = map[devopsv1.VerificationStepKind]CheckNodeReceipt{"GO_VET": prior}
-		old.NodeStates = map[devopsv1.VerificationStepKind]string{"GO_VET": "PASSED"}
+		old.NodeReceipts = map[string]CheckNodeReceipt{"GO_VET": prior}
+		old.NodeStates = map[string]string{"GO_VET": "PASSED"}
 		settled.Attempt = 2
 		if e := read(old, settled); e != nil {
 			t.Fatal("historical plan from a previous attempt", e)
@@ -217,6 +218,56 @@ func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
 	}
 }
 
+func TestMixedCheckVerifiesEdgesAndInstanceReceipts(t *testing.T) {
+	tasks := devopsv1.SourceTaskVersions()
+	params := &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 2}
+	plan, err := devopsv1.CompileVerificationGraph(devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{"script-1"}}, {Task: tasks[1], Needs: []string{"script-2"}},
+		{Task: devopsv1.FileSizeTask(), NodeID: "script-1", Script: params, Needs: []string{}},
+		{Task: devopsv1.FileSizeTask(), NodeID: "script-2", Script: params, Needs: []string{}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	join := CheckVerification{Waves: plan.Waves, Conclusion: "FAILED"}
+	for i, state := range []string{"NOT_RUN", "PASSED", "FAILED", "PASSED"} {
+		n := plan.Graph.Nodes[i]
+		step, _ := devopsv1.VerificationStepForKey(n.Key())
+		join.Steps = append(join.Steps, CheckStep{VerificationStep: step, NodeID: n.NodeID, Conclusion: state})
+	}
+	if !join.MatchesPlan(plan) {
+		t.Fatal("independent success was lost")
+	}
+	for i, wrong := range []string{"PASSED", "NOT_RUN", "PASSED", "FAILED"} {
+		changed := join
+		changed.Steps = slices.Clone(join.Steps)
+		changed.Steps[i].Conclusion = wrong
+		if changed.MatchesPlan(plan) {
+			t.Fatal("ignored direct predecessor", i)
+		}
+	}
+	settled := domainTime().Add(time.Millisecond)
+	proof := CheckNodeReceipt{Task: devopsv1.FileSizeTask(), NodeID: "script-2", PlanDigest: plan.PlanDigest, ToolchainImageDigest: plan.ToolchainImageDigest, SourceArchiveDigest: ContentDigest([]byte("source")), ContentDigest: ContentDigest([]byte("instance"))}
+	if !proof.matchesNode("script-2", plan) || proof.matchesNode("script-1", plan) {
+		t.Fatal("same parameters do not identify a receipt")
+	}
+	check := CheckTaskTiming{CheckTaskWindow: CheckTaskWindow{Stage: "VERIFY", Attempt: 1, NodeStates: map[string]string{"script-1": "RESERVED", "script-2": "PASSED", "GO_VET": "RESERVED"},
+		NodeTimings:  map[string]CheckNodeTiming{"script-1": {ReservedAt: domainTime()}, "script-2": {ReservedAt: domainTime(), SettledAt: &settled}, "GO_VET": {ReservedAt: settled}},
+		NodeReceipts: map[string]CheckNodeReceipt{"script-2": proof}}}
+	if !check.matchesPlan(plan) {
+		t.Fatal("a pending sibling must not block a ready node")
+	}
+	check.NodeTimings["GO_VET"] = CheckNodeTiming{ReservedAt: settled.Add(-time.Microsecond)}
+	if check.matchesPlan(plan) {
+		t.Fatal("accepted a start before the direct input was ready")
+	}
+	check.NodeTimings["GO_VET"] = CheckNodeTiming{ReservedAt: settled}
+	delete(check.NodeReceipts, "script-2")
+	if check.matchesPlan(plan) {
+		t.Fatal("accepted a completed script without proof")
+	}
+}
+
 func TestCheckNodeIntervalsStayInsideOneAttempt(t *testing.T) {
 	run := lifecycleRunAtState(t, devopsv1.PipelineRunReporting)
 	at := func(us int) time.Time { return run.CreatedAt.Add(time.Duration(us) * time.Microsecond) }
@@ -225,14 +276,14 @@ func TestCheckNodeIntervalsStayInsideOneAttempt(t *testing.T) {
 		return CheckNodeTiming{ReservedAt: at(from), SettledAt: &end}
 	}
 	steps := devopsv1.FixedVerificationSteps()
-	passed := CheckVerification{Waves: [][]string{{"GO_TEST", "GO_VET"}}, Conclusion: "PASSED", Steps: []CheckStep{{steps[0], "PASSED"}, {steps[1], "PASSED"}}}
+	passed := CheckVerification{Waves: [][]string{{"GO_TEST", "GO_VET"}}, Conclusion: "PASSED", Steps: []CheckStep{{VerificationStep: steps[0], Conclusion: "PASSED"}, {VerificationStep: steps[1], Conclusion: "PASSED"}}}
 	end := at(20)
 	window := CheckTaskWindow{Stage: "VERIFY", Attempt: 1, StartedAt: at(10), CompletedAt: &end, Verification: &passed}
 	legacy, err := MeasureCheck(run, []CheckTaskWindow{window})
 	if err != nil || legacy.Tasks[0].NodeTimings != nil {
 		t.Fatal("inferred node clocks for an old graph", err)
 	}
-	window.NodeTimings = map[devopsv1.VerificationStepKind]CheckNodeTiming{"GO_TEST": node(11, 19), "GO_VET": node(11, 18)}
+	window.NodeTimings = map[string]CheckNodeTiming{"GO_TEST": node(11, 19), "GO_VET": node(11, 18)}
 	measured, err := MeasureCheck(run, []CheckTaskWindow{window})
 	if err != nil {
 		t.Fatal(err)
@@ -254,13 +305,14 @@ func TestCheckNodeIntervalsStayInsideOneAttempt(t *testing.T) {
 		"wrong stage":      func(w *CheckTaskWindow) { w.Stage = "FETCH"; w.Verification = nil },
 		"fixed steps":      func(w *CheckTaskWindow) { w.Verification.Waves = nil },
 		"missing end":      func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = CheckNodeTiming{ReservedAt: at(18)} },
+		"absent instance":  func(w *CheckTaskWindow) { delete(w.NodeTimings, "GO_VET"); w.NodeTimings["script-1"] = node(11, 18) },
 		"unknown":          func(w *CheckTaskWindow) { delete(w.NodeTimings, "GO_TEST"); w.NodeTimings["OTHER"] = node(18, 19) },
 		"before claim":     func(w *CheckTaskWindow) { w.NodeTimings["GO_VET"] = node(9, 18) },
 		"after completion": func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = node(18, 21) },
 		"reversed":         func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = node(19, 18) },
 		"not run": func(w *CheckTaskWindow) {
 			w.Verification.Conclusion = "FAILED"
-			w.Verification.Steps = []CheckStep{{steps[0], "NOT_RUN"}, {steps[1], "FAILED"}}
+			w.Verification.Steps = []CheckStep{{VerificationStep: steps[0], Conclusion: "NOT_RUN"}, {VerificationStep: steps[1], Conclusion: "FAILED"}}
 		},
 	} {
 		bad, v := window, passed
@@ -291,7 +343,7 @@ func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 	fetch, verify, retry, report := task("FETCH", 1, 2, 4), task("VERIFY", 1, 5, 10), task("VERIFY", 2, 13, 20), task("REPORT", 1, 23, 31)
 	receipt := func(conclusion, first, second string) *CheckVerification {
 		pair := devopsv1.FixedVerificationSteps()
-		return &CheckVerification{Conclusion: conclusion, Steps: []CheckStep{{pair[0], first}, {pair[1], second}}}
+		return &CheckVerification{Conclusion: conclusion, Steps: []CheckStep{{VerificationStep: pair[0], Conclusion: first}, {VerificationStep: pair[1], Conclusion: second}}}
 	}
 	for _, item := range [][3]string{
 		{"PASSED", "PASSED", "PASSED"}, {"FAILED", "FAILED", "NOT_RUN"}, {"FAILED", "PASSED", "FAILED"},

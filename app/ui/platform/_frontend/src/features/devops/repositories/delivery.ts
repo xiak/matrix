@@ -1,5 +1,5 @@
 import { HttpProblem, requestJSON, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { checkLogPage, followRunLog, followsLogPosition, type LogNode, type LogPage, type LogPair, type LogPosition } from "./runLogStream";
+import { checkLogPage, followRunLog, followsLogPosition, logFilter, type LogHistory, type LogNode, type LogPage, type LogPair, type LogPosition } from "./runLogStream";
 
 export const pipelineID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const run = /^pipeline-run-[a-f0-9]{48}$/;
@@ -254,11 +254,11 @@ export function changeResource(routes: DeliveryRoutes, e: TimingReference | Chan
 
 export async function readNodeLog(routes: DeliveryRoutes, credential: string, runId: string, node: LogNode,
   previous: LogPosition | undefined, signal: AbortSignal) {
-  if (!valid(run, runId) || !Number.isInteger(node.attempt) || node.attempt < 1 || node.attempt > 100 ||
-      (node.task !== "GO_TEST" && node.task !== "GO_VET")) reject();
+  if (!valid(run, runId)) reject();
+  if (previous && (previous.nodeId !== node.nodeId || previous.attempt !== node.attempt || previous.step.kind !== node.task)) reject();
   const cursor = previous?.sequence ?? 0;
   const { body, status } = await requestJSONResponse<LogPage>(
-    routes.devops + "runs/" + runId + "/logs?afterSequence=" + cursor + "&node=" + node.task + "&attempt=" + node.attempt,
+    routes.devops + "runs/" + runId + "/logs?afterSequence=" + cursor + logFilter(node),
     { signal, headers: { Authorization: "Bearer " + credential } });
   if (status !== 200) reject();
   checkLogPage(body, runId, cursor, node);
@@ -269,7 +269,7 @@ export async function readNodeLog(routes: DeliveryRoutes, credential: string, ru
   return {
     content: body.chunks.map(chunk => chunk.content).join(""),
     expired: body.truncated,
-    next: body.hasMore && last ? { sequence: last.sequence, nodeSequence: last.nodeSequence, step: last.step } : undefined
+    next: body.hasMore && last ? { sequence: last.sequence, nodeSequence: last.nodeSequence, step: last.step, nodeId: last.nodeId, attempt: last.attempt } : undefined
   };
 }
 
@@ -375,16 +375,18 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       return detail;
     },
     log: {
-      async page(runId: string, cursor: number, signal: AbortSignal) {
+      async page(runId: string, cursor: number, signal: AbortSignal, prior?: LogHistory) {
         if (!run.test(runId) || !Number.isSafeInteger(cursor) || cursor < 0) reject();
         const page = await read<LogPage>(
           "runs/" + runId + "/logs?afterSequence=" + cursor, signal);
-        checkLogPage(page, runId, cursor);
-        return { content: page.chunks.map((chunk) => chunk.content).join(""), next: page.hasMore ? page.nextSequence : null, truncated: page.truncated };
+        const { history } = checkLogPage(page, runId, cursor, undefined, prior);
+        return { chunks: page.chunks, history,
+          next: page.hasMore ? page.nextSequence : null, truncated: page.truncated };
       },
-      follow(runId: string, cursor: number, locale: string, signal: AbortSignal, receive: (pair: LogPair) => void, node?: LogNode) {
+      follow(runId: string, cursor: number, locale: string, signal: AbortSignal, receive: (pair: LogPair) => void,
+        node?: LogNode, history?: LogHistory) {
         if (!tenant || !valid(run, runId)) reject();
-        return followRunLog({ prefix: routes.devops, credential, runId, cursor, locale, signal, receive, states, node });
+        return followRunLog({ prefix: routes.devops, credential, runId, cursor, locale, signal, receive, states, node, history });
       }
     }
   };

@@ -388,9 +388,31 @@ func TestServiceRoleTemplateCatalogReturnsIsolatedCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := first[0].Spec.Workloads[0].ResourceKind
-	first[0].Spec.Workloads[0].ResourceKind = iamv1.ResourceApplication
+	first[0].Spec.Workloads[0].ResourceKind = ""
 	second, err := BuiltInServiceRoleTemplates()
 	if err != nil || second[0].Spec.Workloads[0].ResourceKind != original {
 		t.Fatal("caller mutation changed the release-owned service role template")
+	}
+
+	archive, err := BuiltInServiceRoleTemplateArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range archive {
+		archive[i].ContentDigest = ""
+		archive[i].Spec.Workloads[0].BindAction = ""
+	}
+	fresh, err := BuiltInServiceRoleTemplateArchive()
+	if err != nil || len(fresh) != len(archive) {
+		t.Fatal("archive read failed", err)
+	}
+	for _, template := range fresh {
+		if err := iamv1.ValidateServiceRoleTemplate(template); err != nil {
+			t.Fatalf("caller mutation reached %s v%d: %v", template.ID, template.Version, err)
+		}
+	}
+	heads, err := BuiltInServiceRoleTemplates()
+	if err != nil || !reflect.DeepEqual(heads, second) {
+		t.Fatal("archive mutation changed the current directory")
 	}
 }
