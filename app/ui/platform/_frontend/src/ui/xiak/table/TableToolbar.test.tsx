@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TableToolbar, type TableToolbarLabels } from "./TableToolbar";
 
 afterEach(cleanup);
@@ -17,6 +17,38 @@ function Collection() {
 }
 
 describe("TableToolbar collection search", () => {
+  it("submits only valid exact queries and clears the applied value even if its draft is empty", async () => {
+    const user = userEvent.setup();
+    const run = vi.fn();
+    function Lookup() {
+      const [draft, edit] = useState("");
+      const [applied, apply] = useState("");
+      return <TableToolbar variant="plain" labels={labels}
+        search={{ name: "version", label: "Version", value: draft, onChange: edit, invalid: draft.includes(" "),
+          submit: { label: "Search", action: "search", applied, onSubmit: value => { apply(value); run(value); } } }}
+        tools={<button>Calendar</button>} />;
+    }
+    render(<Lookup />);
+    const field = screen.getByRole("searchbox", { name: "Version" });
+    await user.type(field, "a b{Enter}");
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(run).not.toHaveBeenCalled();
+    await user.type(field, "v2");
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(run.mock.calls).toEqual([["v2"]]);
+    await user.clear(field);
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(run.mock.calls).toEqual([["v2"], [""]]);
+    expect(document.activeElement).toBe(field);
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Search" }));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Calendar" }));
+  });
+
   it("discloses structured filters and keeps removable criteria visible when collapsed", async () => {
     const user = userEvent.setup();
     render(<Collection />);

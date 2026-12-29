@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { GitCommitHorizontal, Package, Pencil, Plus, RefreshCw, Tag } from "lucide-react";
 import {
   Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
-  ContentPage, PageHeader, Table, TablePagination, TextArea, UserReference, useCursorPagination, useTableHistory, type CursorPosition
+  ContentPage, PageHeader, Table, TablePagination, TableToolbar, TextArea, UserReference, useCursorPagination, useTableHistory, type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { limits, validText } from "../domain/requirement";
@@ -80,15 +80,14 @@ export default function SoftwareReleases(props: Props) {
         <Plus aria-hidden /><span>{t("create")}</span></Button>} />
     {pipeline && !list && <div className={styles.line}>
       <span className={styles.muted}>{t("pipeline")} · {pipeline.id}</span></div>}
-    {pipeline && list && <div className={styles.toolbar}>
+    {pipeline && list && <TableToolbar variant="plain" controls={
       <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
         onChange={(event) => {
           const id = event.currentTarget.value;
           reset(); deny(false); choose(id); props.onPipeline(id);
         }}>
         {choices.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === p.name ? "" : " · " + p.id}</option>)}
-      </NativeSelect>
-    </div>}
+      </NativeSelect>} />}
     {!pipeline ? <EmptyState compact icon={<Tag />} title={t("noPipeline")} /> :
       denied ? <Alert status="warning">{t("denied")}</Alert> : !selection ? <>
         <Directory key={pipeline.id} {...context} pages={pages} browse={browse} revision={revision}

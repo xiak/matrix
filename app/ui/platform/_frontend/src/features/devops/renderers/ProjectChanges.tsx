@@ -2,8 +2,9 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ChartNoAxesCombined, GitPullRequest, ListRestart } from "lucide-react";
-import { Alert, Button, EmptyState, NativeSelect, PageHeader, SearchInput, Spinner, TablePagination } from "@ui/xiak";
+import { ChartNoAxesCombined, GitPullRequest } from "lucide-react";
+import { Alert, Button, EmptyState, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
+import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
 import { ChangeTimingDialog } from "./ChangeTiming";
@@ -28,6 +29,7 @@ type Client = ReturnType<typeof deliveryClient>;
 export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
   const t = useTranslations("ProjectChanges");
   const labels = useTranslations("PipelineConsole");
+  const toolbar = useTableToolbarLabels();
   const locale = useLocale();
   const { project, cursors, selection, filters } = location;
   const { q, pipelineId, status } = filters;
@@ -67,6 +69,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const page = result?.data;
   const rows = page?.items ?? [];
   const selected = rows.find((row) => row.runId === selection?.runId && row.pipelineId === selection.pipelineId);
+  const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
     const container = list.current;
@@ -89,6 +92,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
     setCursorReset(false);
     visit({ ...location, cursors: next }, true);
   };
+  const pipelines = directory.pipelines.filter(p => p.projectId === project);
   const invalid = !validSearch(q);
   const filtered = Boolean(q || pipelineId || status);
   return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={t("title")}>
@@ -104,32 +108,28 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
           title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>} />
     <div className={styles.board}>
-      {!focused && <div className={styles.filters}>
-        <SearchInput name="flow-search" aria-label={t("search")} title={t("search")} placeholder={t("placeholder")} value={q}
-          autoComplete="off" maxLength={96} aria-invalid={invalid}
-          onChange={(event) => change({ q: event.currentTarget.value })}
-          clearAction={{ label: labels("clearSearch"), onClear: () => change({ q: "" }) }} />
-        <NativeSelect name="flow-pipeline" disabled={!directory.pipelines.some(p => p.projectId === project)} aria-label={labels("pipeline")} value={pipelineId}
-          onChange={(e) => change({ pipelineId: e.currentTarget.value })}>
-          <option value="">{t("allPipelines")}</option>
-          {directory.pipelines.filter((p) => p.projectId === project).map((p) =>
-            <option key={p.id} value={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
-        </NativeSelect>
-        <NativeSelect name="flow-status" value={status} aria-label={t("checkStatus")}
-          onChange={(e) => change({ status: e.currentTarget.value as ChangeFilters["status"] })}>
-          <option value="">{t("allChecks")}</option>
-          {states.map((state) => <option key={state} value={state}>{labels(state)}</option>)}
-        </NativeSelect>
-        <Button variant="ghost" disabled={!filtered} onClick={() => change(emptyFilters)}
-          aria-label={labels("resetFilters")} title={labels("resetFilters")}>
-          <ListRestart aria-hidden /><span>{labels("resetFilters")}</span>
-        </Button>
-      </div>}
+      {!focused && <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar} searchRef={search}
+        search={{ name: "flow-search", label: t("search"), placeholder: t("placeholder"), value: q, maxLength: 96,
+          invalid, onChange: value => change({ q: value }) }}
+        filters={[
+          { id: "pipeline", label: labels("pipeline"), value: pipelineId, defaultValue: "", disabled: !pipelines.length,
+            onChange: value => change({ pipelineId: value }),
+            options: [{ value: "", label: t("allPipelines") }, ...pipelines.map(p => ({
+              value: p.id, label: p.name === p.id ? p.name : p.name + " · " + p.id
+            }))] },
+          { id: "status", label: t("checkStatus"), value: status, defaultValue: "",
+            onChange: value => change({ status: value as ChangeFilters["status"] }),
+            options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
+        ]}
+        onClearFilters={() => change({ pipelineId: "", status: "" })} />}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
       {invalid ? <p role="alert" className={styles.reason}>{t("invalidSearch")}</p> :
         result?.error ? <Alert status="warning">{result.error === "changed" ? t("changed") : labels(result.error)}</Alert> :
         !page ? <div role="status" className={styles.wait}><Spinner />{t("read")}</div> :
         !rows.length && !after ? <EmptyState compact title={filtered ? labels("noMatches") : labels("noRuns")}
+          action={!focused && filtered && <Button variant="ghost" onClick={() => {
+            change(emptyFilters); search.current?.focus();
+          }}>{toolbar.resetQuery}</Button>}
           icon={<GitPullRequest />} description={filtered ? t("noMatches") : t("noRuns")} /> :
         <div className={focused ? undefined : styles.split} data-work-evidence={focused && selected ? selected.runId : undefined}>
           {!focused && <div className={styles.selector}>

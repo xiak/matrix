@@ -6,7 +6,8 @@ import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
   Minus, Radio, RotateCcw, SquareTerminal
 } from "lucide-react";
-import { Alert, Badge, Button, Dialog, EmptyState, NativeSelect, SearchInput, Spinner, Table } from "@ui/xiak";
+import { Alert, Badge, Button, Dialog, EmptyState, Spinner, Table, TableToolbar } from "@ui/xiak";
+import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
 import type { ChangeSelection } from "./changeNavigation";
@@ -68,10 +69,12 @@ export function moveSelection(event: KeyboardEvent<HTMLElement>, select?: ((inde
 }
 
 export function DeliveryWorkbench(props: Props) {
+  const toolbar = useTableToolbarLabels();
   const changes = useTranslations("ProjectChanges");
   const { flows, deliveries, enrollment } = props.timeline;
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
+  const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ReturnType<typeof statusOf> | "">("");
   const [selection, setSelection] = useState(props.entry?.runId ?? flows[0]?.runId);
@@ -105,20 +108,15 @@ export function DeliveryWorkbench(props: Props) {
     description={selection ? changes("choose") : t(enrollment ? "awaitChange" : "disabled")} />;
 
   return <section className={styles.board} aria-label={t("workbench")}>
-    <div className={styles.toolbar}>
-      <div className={styles.caption}>
+    <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar} searchRef={searchRef}
+      search={{ name: "flow-search", label: t("search"), value: query, onChange: setQuery }}
+      filters={[{ id: "status", label: t("filterStatus"), value: filter, defaultValue: "",
+        onChange: value => setFilter(value as typeof filter),
+        options: [{ value: "", label: t("allStates") }, ...[...statuses].map(status => ({ value: status, label: t(status) }))] }]}
+      status={<span className={styles.caption}>
         <GitPullRequest aria-hidden /><strong>{t("changes")}</strong>
-        <span aria-live="polite">{matches.length} / {flows.length}</span>
-      </div>
-      <SearchInput name="flow-search" aria-label={t("search")} placeholder={t("search")} value={query}
-        autoComplete="off" onChange={(event) => setQuery(event.currentTarget.value)}
-        clearAction={{ label: t("clearSearch"), onClear: () => setQuery("") }} />
-      <NativeSelect name="flow-status" aria-label={t("filterStatus")} value={filter}
-        onChange={(event) => setFilter(event.currentTarget.value as typeof filter)}>
-        <option value="">{t("allStates")}</option>
-        {[...statuses].map((status) => <option key={status} value={status}>{t(status)}</option>)}
-      </NativeSelect>
-    </div>
+        <span>{matches.length} / {flows.length}</span>
+      </span>} />
     {matches.length > 0 ? <div className={styles.split}>
       <ol ref={list} className={styles.runs} aria-label={t("changes")} onKeyDown={moveSelection}>
         {matches.map(({ flow, status }, index) => {
@@ -138,7 +136,7 @@ export function DeliveryWorkbench(props: Props) {
       {selected ? <RunDetails key={selected.flow.runId} {...props} {...selected} /> :
         <EmptyState compact title={changes("unselected")} description={changes("choose")} />}
     </div> : <EmptyState compact title={t("noMatches")} action={<Button variant="ghost"
-      onClick={() => { setQuery(""); setFilter(""); }}>{t("resetFilters")}</Button>} />}
+      onClick={() => { setQuery(""); setFilter(""); searchRef.current?.focus(); }}>{toolbar.resetQuery}</Button>} />}
   </section>;
 }
 

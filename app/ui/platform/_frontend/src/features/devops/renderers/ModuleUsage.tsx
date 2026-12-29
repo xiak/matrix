@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Card, PageHeader, FormField, NativeSelect, Table } from "@ui/xiak";
+import { Alert, Badge, Button, Card, NativeSelect, PageHeader, Table, TableToolbar } from "@ui/xiak";
 import { moduleUsage } from "../repositories/moduleUsage";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -65,40 +65,37 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
     <PageHeader title={t("title")} context={project.name} scrollKey="module-usage" focus
       back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-usage", label: t("refresh"), refreshing: !result, onClick: () => refresh(false) }} />
-    {projects.length > 1 && <div className={styles.line}>
-      <label>{t("compare")}
+    {(projects.length > 1 || result?.data) && <TableToolbar variant="plain" controls={<>
+      {projects.length > 1 && <label>{t("compare")}
         <NativeSelect name="compare-project" value={other ?? ""} onChange={e => {
           setCompare(e.currentTarget.value); setCursors(new Map()); setVerify(false);
         }}>
           <option value="">{t("single")}</option>
           {projects.filter(p => p.id !== project.id).map(p => <option key={p.id} value={p.id}>{describe(p)}</option>)}
         </NativeSelect>
-      </label>
-    </div>}
+      </label>}
+      {result?.data && <>
+        <label>{t("module")}
+          <NativeSelect name="go-module" title={current || undefined} disabled={!current} value={current} onChange={e => {
+            choose(e.currentTarget.value); select("");
+          }}>
+            {!current && <option value="">{t("empty")}</option>}
+            {paths.map(p => <option key={p} value={p}>{p}</option>)}
+          </NativeSelect>
+        </label>
+        <label>{t("version")}
+          <NativeSelect name="module-version" disabled={!versions.length} value={selected} onChange={e => select(e.currentTarget.value)}>
+            <option value="">{t("all")}</option>
+            {versions.map(v => <option key={v} value={v}>{v}</option>)}
+          </NativeSelect>
+        </label>
+      </>}
+    </>} tools={result?.data && all.some(row => row.target) && <Button data-action="verify-module-usage" onClick={() => refresh(true)}>
+      {t(verify ? "recheck" : "check")}</Button>} />}
     {!result ? <Card.Loading label={t(verify ? "checking" : "loading")} /> :
       result.error ? <Alert status="warning"><span role="alert">{t(result.error === "missing" ? "denied" : result.error)}</span></Alert> :
-        <>
-          <div className={styles.filters}>
-            <FormField label={t("module")}>
-              <NativeSelect name="go-module" disabled={!current} value={current} onChange={e => {
-                choose(e.currentTarget.value); select("");
-              }}>
-                {!current && <option value="">{t("empty")}</option>}
-                {paths.map(p => <option key={p} value={p}>{p}</option>)}
-              </NativeSelect>
-            </FormField>
-            <FormField label={t("version")}>
-              <NativeSelect name="module-version" disabled={!versions.length} value={selected} onChange={e => select(e.currentTarget.value)}>
-                <option value="">{t("all")}</option>
-                {versions.map(v => <option key={v} value={v}>{v}</option>)}
-              </NativeSelect>
-            </FormField>
-            {all.some(row => row.target) && <Button data-action="verify-module-usage" onClick={() => refresh(true)}>
-              {t(verify ? "recheck" : "check")}</Button>}
-          </div>
-          <UsageResults pages={result.data} path={current} version={selected} verified={verify} turn={turn}
-            projects={projects} cursors={cursors} />
-        </>}
+        <UsageResults pages={result.data} path={current} version={selected} verified={verify} turn={turn}
+          projects={projects} cursors={cursors} />}
   </section>;
 }
 

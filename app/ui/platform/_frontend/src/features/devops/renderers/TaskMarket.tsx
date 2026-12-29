@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FlaskConical, Link2, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, Input, TableToolbar } from "@ui/xiak";
+import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, validText } from "../domain/requirement";
 import { checkPlan, type PlanCheck } from "../repositories/planCheck";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -23,6 +24,7 @@ const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
 export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed }: Props) {
   const t = useTranslations("TaskMarket");
+  const toolbar = useTableToolbarLabels();
   const [filter, setFilter] = useState("ALL");
   const checkout = useRef<HTMLButtonElement>(null);
   const [view, show] = useState<"market" | "graph" | "returned" | "checkout">("market");
@@ -46,16 +48,10 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
       back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
         onClick: () => { select(undefined); reload(n => n + 1); } }} />
-    <div className={styles.toolbar}>
-      {result?.data && <Badge status="info">{t("official")}</Badge>}
-      <label>{t("input")}
-        <NativeSelect name="task-input" value={filter} disabled={!result?.data}
-          onChange={e => setFilter(e.currentTarget.value)}>
-          <option value="ALL">{t("ALL")}</option>
-          {inputs.map(input => <option key={input} value={input}>{t(input)}</option>)}
-        </NativeSelect>
-      </label>
-    </div>
+    {result?.data && <TableToolbar variant="plain" labels={toolbar}
+      filters={[{ id: "input", label: t("input"), value: filter, defaultValue: "ALL", onChange: setFilter,
+        options: [{ value: "ALL", label: t("ALL") }, ...inputs.map(input => ({ value: input, label: t(input) }))] }]}
+      status={<Badge status="info">{t("official")}</Badge>} />}
     {!result ? <Card.Loading label={t("loading")} /> : result.error ?
       <Alert status="warning"><span role="alert">{t(result.error === "denied" || result.error === "missing" ? "denied" : "unavailable")}</span></Alert> :
       inputs.filter(input => filter === "ALL" || filter === input).map(input =>

@@ -40,16 +40,11 @@
   color: var(--xiak-color-text-muted);
 }
 .workspace time { font-variant-numeric: tabular-nums; }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--xiak-space-16); min-width: 0; }
-.toolbar > * { min-width: 0; max-width: 100%; }
-.toolbar select { width: min(16rem, 100%); }
 .split, .picker button { border-top: var(--xiak-border-subtle); }
 .releases :is(th, td):first-child { width: 48%; }
 .releases td:first-child > button { text-wrap: balance; }
 .releases time { white-space: normal; }
 @container (max-width: 36rem) {
-  .toolbar { padding-inline: var(--xiak-table-edge); }
-  .toolbar select { width: 100%; }
   .releases :is(th, td):first-child { width: auto; }
 }
 .stack, .record, .asset, .picker {

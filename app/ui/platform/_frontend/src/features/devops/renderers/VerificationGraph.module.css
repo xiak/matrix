@@ -10,19 +10,17 @@
   container-type: inline-size;
   gap: var(--xiak-space-16);
 }
-.line, .toolbar, .toolbar label, .endpoint, .node {
+.line, .endpoint, .node {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--xiak-spacing-tight);
   min-width: 0;
 }
-.toolbar { justify-content: space-between; }
-.toolbar label, .hint, .node code, .report dt, .line > span {
+.hint, .node code, .report dt, .line > span {
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
 }
-.toolbar select { max-width: 100%; width: auto; min-width: 9rem; }
 .editor p, .report dl, .report dd { margin: 0; }
 .line [aria-pressed="true"] {
   color: var(--xiak-color-accent-text);
@@ -95,8 +93,4 @@
     text-align: center;
     padding: var(--xiak-spacing-tight);
   }
-}
-@container (max-width: 28rem) {
-  .toolbar label { width: 100%; }
-  .toolbar select { flex: 1; min-width: 6rem; }
 }

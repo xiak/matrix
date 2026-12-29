@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, use
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, FormField, LoadingNotice, PageHeader, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
@@ -206,7 +206,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     </div> : <>
       {commandSlot === undefined ? <PageHeader title={t(`views.${view}`)} actions={commands} />
         : commandSlot && createPortal(commands, commandSlot)}
-      {(hint || sample) && <div className={styles.deliveryHint}>{hint}{sample}</div>}
+      {(hint || sample) && <TableToolbar variant="plain" controls={hint} tools={sample} />}
     </>}
     {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
     {!creating && view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&

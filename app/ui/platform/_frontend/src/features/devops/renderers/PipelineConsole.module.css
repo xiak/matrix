@@ -326,14 +326,12 @@
   overflow-wrap: anywhere;
 }
 .workspace { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-space-16); container-type: inline-size; }
-.project, .deliveryHint {
+.project {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--xiak-toolbar-gap);
 }
-.deliveryHint { justify-content: space-between; }
-.deliveryHint, .deliveryHint > * { min-width: 0; max-width: 100%; }
 .directoryProject {
   display: flex;
   flex-wrap: wrap;
