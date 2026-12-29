@@ -19,6 +19,7 @@ import { ReleaseDutyDialog } from "./ReleaseDutyDialog";
 import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
+import { ReleaseBaseline } from "./ReleaseBaseline";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
@@ -94,6 +95,7 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
   const after = pages.at(-1);
   const [inspecting, inspect] = useState(false);
   const [duty, showDuty] = useState(false);
+  const [baseline, showBaseline] = useState(false);
   const read = useMemo(() => (signal: AbortSignal) => client.list(after, linked, signal, view.release),
     [client, after, linked, view.release]);
   const result = useProjectRead<RequirementPage>(read, source.onExpired, ({ error }) => {
@@ -109,12 +111,15 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
     {linked && <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
       <Table.Identifier value={linked.runId} /></div>}
     <ScheduleTools view={view} update={update} search={search}
+      baseline={!linked && result?.data ? () => showBaseline(true) : undefined}
       duty={!linked && result?.data ? () => showDuty(true) : undefined}
       inspect={!linked && result?.data ? () => inspect(true) : undefined} />
+    {baseline && !linked && view.release && <ReleaseBaseline client={client} release={view.release}
+      onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => showBaseline(false)} />}
     {duty && !linked && view.release && <ReleaseDutyDialog client={client} release={view.release}
       subjectId={subjectId} salesClosed={salesClosed} onExpired={source.onExpired} onDenied={source.onDenied}
       onClose={() => showDuty(false)} />}
-    {inspecting && !linked && view.release && <ReleaseIntegrationDialog client={client} release={view.release} salesClosed={salesClosed}
+    {inspecting && !linked && view.release && <ReleaseIntegrationDialog subjectId={subjectId} client={client} release={view.release} salesClosed={salesClosed}
       onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
       openMember={({ id, version }) => open({ id, version, latest: version })} />}
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}

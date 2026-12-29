@@ -5,16 +5,17 @@ import { Alert, Badge, Button, DelayedSpinner, Dialog, NativeSelect, Table } fro
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { canTestRelease, type ReleaseIntegration, type requirementsClient } from "../repositories/requirements";
 import { IntegrationRow } from "./IntegrationReviewDialog";
+import { ReleaseBaseline } from "./ReleaseBaseline";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
 type Member = ReleaseIntegration["members"][number];
 type Props = {
-  release: string; salesClosed: boolean; client: ReturnType<typeof requirementsClient>; openMember(member: Member): void;
+  release: string; subjectId?: string; salesClosed: boolean; client: ReturnType<typeof requirementsClient>; openMember(member: Member): void;
   onExpired(): void; onDenied(): void; onClose(): void;
 };
 
-export function ReleaseIntegrationDialog({ release, client, salesClosed, openMember, onExpired, onDenied, onClose }: Props) {
+export function ReleaseIntegrationDialog({ release, client, subjectId, salesClosed, openMember, onExpired, onDenied, onClose }: Props) {
   const t = useTranslations("Requirements.releaseIntegration");
   const r = useTranslations("Requirements");
   const [revision, refresh] = useState(0);
@@ -27,6 +28,7 @@ export function ReleaseIntegrationDialog({ release, client, salesClosed, openMem
   const [response, show] = useState<ReleaseIntegration | "unknown" | "changed">();
   const [busy, pending] = useState(false);
   const [confirm, ask] = useState(false);
+  const [sealing, openBaseline] = useState(false);
   const request = useRef<AbortController>(undefined);
   const key = useRef<{ intent: string; token: string }>(undefined);
   useEffect(() => () => request.current?.abort(), []);
@@ -90,9 +92,13 @@ export function ReleaseIntegrationDialog({ release, client, salesClosed, openMem
             {r("integration.asOf")} {report.observedAt.slice(0, 19).replace("T", " ")} UTC
           </time>}
         </div>
-        {((!result && comparison) || report?.status === "PARTIAL" || report?.status === "MERGED") &&
-          <Button variant="secondary" data-action="reconcile-release" aria-disabled={!result} title={t("compare.scope")}
-            onClick={() => reload(report?.digest)}>{t("compare.action")}</Button>}
+        <div className={styles.row}>
+          {report?.status === "MERGED" && report.reconciliation?.status === "MATCHED" &&
+            <Button data-action="release-baseline" onClick={() => openBaseline(true)}>{r("baseline.title")}</Button>}
+          {((!result && comparison) || report?.status === "PARTIAL" || report?.status === "MERGED") &&
+            <Button variant="secondary" data-action="reconcile-release" aria-disabled={!result} title={t("compare.scope")}
+              onClick={() => reload(report?.digest)}>{t("compare.action")}</Button>}
+        </div>
       </div>
       {!result ? <div role="status" className={styles.summary}>{t(comparison ? "compare.loading" : "loading")}</div> :
         report ? <Overview report={report} openMember={openMember} salesClosed={salesClosed} busy={busy}
@@ -100,6 +106,9 @@ export function ReleaseIntegrationDialog({ release, client, salesClosed, openMem
           <Alert status="warning">{failure === "changed" ? t("changed") :
             failure === "unknown" ? t("joint.unknown") : r(failure!)}</Alert>}
     </div>
+    {sealing && report && <ReleaseBaseline client={client} release={release} report={report}
+      subjectId={salesClosed ? undefined : subjectId} onDenied={onDenied} onExpired={onExpired}
+      onClose={changed => { openBaseline(false); if (changed) reload(); }} />}
   </Dialog>;
 }
 

@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('release_duty_decisions'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('release_duty_decisions'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -179,6 +179,11 @@ BEGIN
       OR NOT has_table_privilege('matrix_devops_api','delivery.release_duty_decisions','INSERT')
       OR has_table_privilege('matrix_devops_api','delivery.release_duty_decisions','UPDATE,DELETE,TRUNCATE')
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.release_duty_decisions'::regclass AND tgname='release_duty_decision' AND tgenabled='O')
+      OR has_table_privilege('matrix_devops_worker','delivery.source_baselines','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.source_baselines','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.source_baselines','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.source_baselines','UPDATE,DELETE,TRUNCATE')
+      OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.source_baselines'::regclass AND tgname='source_baseline' AND tgenabled='O')
       OR has_table_privilege('matrix_devops_worker','delivery.integration_decisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       OR NOT has_table_privilege('matrix_devops_api','delivery.integration_decisions','SELECT')
       OR NOT has_table_privilege('matrix_devops_api','delivery.integration_decisions','INSERT')

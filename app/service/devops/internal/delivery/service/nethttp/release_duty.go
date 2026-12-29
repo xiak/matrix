@@ -17,6 +17,14 @@ import (
 )
 
 func (v *handler) releaseDuty(w http.ResponseWriter, r *http.Request) {
+	v.serveReleaseLane(w, r, false)
+}
+
+func (v *handler) releaseBaseline(w http.ResponseWriter, r *http.Request) {
+	v.serveReleaseLane(w, r, true)
+}
+
+func (v *handler) serveReleaseLane(w http.ResponseWriter, r *http.Request, baseline bool) {
 	write := r.Method == http.MethodPost
 	if write {
 		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
@@ -30,10 +38,15 @@ func (v *handler) releaseDuty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalid := func() {
+		if baseline {
+			writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid source baseline", "check the release, channel, revision and evidence", false)
+			return
+		}
 		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid release duty", "check the release, channel, revision and duty action", false)
 	}
 	var version uint64
 	var lane domain.DutyKey
+	var seal domain.SealCommand
 	var command *domain.DutyCommand
 	var key string
 	if write {
@@ -45,28 +58,36 @@ func (v *handler) releaseDuty(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		var cmd domain.DutyCommand
-		var fields map[string]json.RawMessage
-		if devops.Decode(bytes.NewReader(raw), &cmd) != nil || !cmd.Valid() || json.Unmarshal(raw, &fields) != nil {
-			invalid()
-			return
-		}
-		size := 5
-		if cmd.NeedsBasis() {
-			size++
-		}
-		if cmd.Action == "REQUEST" {
-			size++
-			if string(fields["expiresAt"]) != `"`+cmd.ExpiresAt.Format("2006-01-02T15:04:05Z")+`"` {
+		if baseline {
+			var fields map[string]json.RawMessage
+			if devops.Decode(bytes.NewReader(raw), &seal) != nil || !seal.Valid() || json.Unmarshal(raw, &fields) != nil || len(fields) != 7 || !bytes.HasPrefix(fields["jointReceiptDigest"], []byte(`"`)) {
 				invalid()
 				return
 			}
+		} else {
+			var cmd domain.DutyCommand
+			var fields map[string]json.RawMessage
+			if devops.Decode(bytes.NewReader(raw), &cmd) != nil || !cmd.Valid() || json.Unmarshal(raw, &fields) != nil {
+				invalid()
+				return
+			}
+			size := 5
+			if cmd.NeedsBasis() {
+				size++
+			}
+			if cmd.Action == "REQUEST" {
+				size++
+				if string(fields["expiresAt"]) != `"`+cmd.ExpiresAt.Format("2006-01-02T15:04:05Z")+`"` {
+					invalid()
+					return
+				}
+			}
+			if len(fields) != size {
+				invalid()
+				return
+			}
+			command = &cmd
 		}
-		if len(fields) != size {
-			invalid()
-			return
-		}
-		command = &cmd
 	} else {
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || r.URL.ForceQuery || strings.Count(r.URL.RawQuery, "&")+1 != len(q) || len(r.Header.Values("Idempotency-Key")) != 0 {
@@ -102,15 +123,24 @@ func (v *handler) releaseDuty(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any
 	var err error
-	if command != nil {
+	lane.Scope.TenantID = a.TenantID
+	switch {
+	case baseline && write:
+		result, err = v.config.Mainline.SealRelease(r.Context(), project, a, check, seal, key)
+	case baseline:
+		result, err = v.config.Mainline.ReleaseBaseline(r.Context(), lane, a, version, check)
+	case command != nil:
 		result, err = v.config.Mainline.DecideDuty(r.Context(), project, a, *command, key, check)
-	} else {
-		lane.Scope.TenantID = a.TenantID
+	default:
 		result, err = v.config.Mainline.ReleaseDuty(r.Context(), r.Header.Get("Authorization"), lane, a, version, check)
 	}
 	switch {
 	case errors.Is(err, domain.ErrInvalidRequirement):
 		invalid()
+	case baseline && errors.Is(err, domain.ErrRequirementMissing):
+		writeProblem(w, requestID(r), 404, devops.ErrorNotFound, "Source baseline not found", "the requested revision was not found", false)
+	case baseline && (errors.Is(err, domain.ErrRequirementConflict) || errors.Is(err, mainline.ErrStale)):
+		writeProblem(w, requestID(r), 409, devops.ErrorConflict, "Baseline not sealed", "recheck the release, duty and original sources", false)
 	case errors.Is(err, domain.ErrRequirementMissing):
 		writeProblem(w, requestID(r), 404, devops.ErrorNotFound, "Duty decision not found", "the requested duty revision was not found", false)
 	case errors.Is(err, domain.ErrRequirementConflict) || errors.Is(err, mainline.ErrStale):

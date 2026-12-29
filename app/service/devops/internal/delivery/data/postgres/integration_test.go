@@ -3102,6 +3102,19 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if e != nil || alternate.Version != 0 || alternate.Digest == view.Digest {
 				t.Fatal("crossed lanes", e)
 			}
+			if b, e := restored.ReleaseBaseline(ctx, lane, editor, 0, fresh(editor)); e != nil || b.Version != 0 || b.DutyKey != lane {
+				t.Fatal("empty baseline", e)
+			}
+			if _, e := restored.ReleaseBaseline(ctx, lane, editor, 1, fresh(editor)); !errors.Is(e, domain.ErrRequirementMissing) {
+				t.Fatal("baseline revision", e)
+			}
+			if _, e := restored.ReleaseBaseline(ctx, lane, foreign, 0, fresh(foreign)); !errors.Is(e, domain.ErrPublicationDenied) {
+				t.Fatal("cross-tenant baseline", e)
+			}
+			seal := domain.SealCommand{Channel: lane.Channel, Release: lane.Release, ReportDigest: report.Digest, Expected: new(uint64), DutyVersion: accepted.Version, Reason: "checked only"}
+			if _, e := restored.SealRelease(ctx, projectID, editor, fresh(editor), seal, "premature"); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("premature baseline", e)
+			}
 			otherLane := lane
 			otherLane.Scope.TenantID = foreign.TenantID
 			if e := reopened.WithinMainline(ctx, foreign, func(tx mainline.Transaction, _ time.Time) error {

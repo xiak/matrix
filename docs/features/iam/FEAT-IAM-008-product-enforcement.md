@@ -223,6 +223,8 @@ managedservice 的首个 northbound bind 候选使用 `POST /managed-services/v1
 
 [第 16 版授权声明](../../../api/iam/v1/enums.go)新增 `devops.integration.test`。仅用户主体可在具体的 `DEVOPS_PROJECT` 上发起联测。项目值守、分派、需求评审和服务角色均不代授。发起者还必须能读取整版涉及的需求、流水线、仓库绑定、连接及运行，并逐一取得每次原运行的 `devops.run.replay`。读取远端状态前后各授权一次，有一项不可核实就不能提交。该操作没有合入、封版或部署权限。
 
+[第 17 版授权声明](../../../api/iam/v1/enums.go)新增仅限用户的项目实例动作 `devops.integration.seal`。源码封版由 DevOps 核对当前通道值守和逐项读取权。联测、分派、值守或发布权限均不包含封版，既有角色模板的同意范围保持不变。
+
 [真实授权验证](../../../app/service/iam/internal/integration/http_postgres_test.go)使用 PostgreSQL 18.4 和 IAM，184 次决定逐笔核对审计。既有服务绑定继续按各自模板版本和摘要核对同意，增加用户动作不扩大原授权。
 
 ### DevOps 执行器池的服务角色

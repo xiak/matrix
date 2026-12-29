@@ -317,6 +317,7 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 			observed[i] = MergeObservation{Head: v.Head, Base: v.Base, State: "MERGED", Commit: v.Commit, Tip: v.Commit, ReviewsSatisfied: true, Archive: v.Trial.ArchiveDigest}
 		}
 		now := at.Add(10 * time.Minute)
+		var assessment ReleaseIntegration
 		compare := func(expected, reason string, proof *JointCheck) *ReleaseReconciliation {
 			t.Helper()
 			var items []IntegrationItem
@@ -332,6 +333,7 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 				t.Fatal(e)
 			}
 			r.CompareJoint(proof)
+			assessment = r
 			out := r.Reconciliation
 			if out.Status != expected || out.Reason != reason || r.Joint != nil || r.Status == "READY" || r.Items[0].Status != "MERGED" || r.Items[0].Commit == "" ||
 				(out.Prior != nil) != (expected != "BLOCKED") {
@@ -380,6 +382,66 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 		merge(1)
 		merge(2)
 		compare("MATCHED", "", &prior)
+		t.Run("seal the reviewed commits in a separate lane", func(t *testing.T) {
+			k := DutyKey{Scope: s.Scope, Project: s.Project, Release: s.Release, Channel: "NORMAL"}
+			heads := []RequirementSummary{s.Members[0].RequirementSummary, s.Members[1].RequirementSummary}
+			basis, err := k.Basis(heads, s.Policy.Limits.MaxRequirements)
+			if err != nil {
+				t.Fatal(err)
+			}
+			user := devops.SubjectRef{Kind: devops.SubjectUser, ID: "keeper"}
+			c := SealCommand{Release: k.Release, Channel: k.Channel, Expected: new(uint64), DutyVersion: 3, Reason: "spring checkout", ReportDigest: assessment.Digest, Receipt: prior.Receipt}
+			duty := DutyDecision{DutyKey: k, Version: 3, RecordedAt: at, Active: &DutyTerm{User: user.ID, AssignedBy: "coordinator", Digest: basis.Digest, ExpiresAt: now.Add(time.Minute)}}
+			empty := SourceBaseline{DutyKey: k}
+			b, e := s.Seal(c, empty, duty, user, assessment)
+			if e != nil || b.Version != 1 || b.Previous != "" || !b.Valid() || b.Report.Reconciliation.Prior.Receipt != prior.Receipt || len(b.Connections) != 3 {
+				t.Fatalf("sealed history %v %+v", e, b)
+			}
+			copy := b
+			copy.Actor = "other"
+			if copy.Valid() {
+				t.Fatal("changed signer")
+			}
+			copy = b
+			copy.Connections = append([]devops.ResourceID(nil), b.Connections...)
+			copy.Connections[1] = "other"
+			if copy.Valid() {
+				t.Fatal("redirected history")
+			}
+			for _, mutate := range []func(*SealCommand){
+				func(q *SealCommand) { q.Channel = "HOTFIX" }, func(q *SealCommand) { q.DutyVersion++ }, func(q *SealCommand) { q.Expected = nil },
+				func(q *SealCommand) { q.Receipt = ContentDigest(nil) }, func(q *SealCommand) { q.ReportDigest = ContentDigest(nil) }, func(q *SealCommand) { q.Reason = "" }} {
+				other := c
+				mutate(&other)
+				if _, err := s.Seal(other, empty, duty, user, assessment); err == nil {
+					t.Fatal("accepted different intent")
+				}
+			}
+			if _, err := s.Seal(c, empty, duty, devops.SubjectRef{Kind: devops.SubjectUser, ID: "coordinator"}, assessment); err == nil {
+				t.Fatal("dispatch authority sealed")
+			}
+			handover := duty
+			handover.Version++
+			if _, err := s.Seal(c, empty, handover, user, assessment); err == nil {
+				t.Fatal("handover not observed")
+			}
+			if s.CheckSeal(c, empty, duty, user, duty.Active.ExpiresAt) == nil {
+				t.Fatal("sealed at expiry")
+			}
+			copySet := s
+			copySet.Members = append([]Requirement(nil), s.Members...)
+			copySet.Members[1].Version++
+			if _, err := copySet.Seal(c, empty, duty, user, assessment); err == nil {
+				t.Fatal("changed scope")
+			}
+			if _, err := s.Seal(c, b, duty, user, assessment); err == nil {
+				t.Fatal("stale predecessor")
+			}
+			c.Expected = &b.Version
+			if _, err := s.Seal(c, b, duty, user, assessment); err == nil {
+				t.Fatal("duplicate baseline")
+			}
+		})
 		s.Inputs[2].Probe.ConnectionDigest = ContentDigest(nil)
 		compare("BLOCKED", "ADMISSION", &prior)
 		s.Inputs[2].Probe.ConnectionDigest = set.Inputs[2].Probe.ConnectionDigest

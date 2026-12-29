@@ -30032,7 +30032,7 @@ func proveDevOpsPoolConsent(t *testing.T, handler http.Handler, service, root st
 			template = item
 		}
 	}
-	if template.Version != 14 || renewal.Version != 13 || claim.Version != 12 || receipt.Version != 12 || route.Version != 10 || readiness.Version != 9 || buildClaim.Version != 8 || buildReceipt.Version != 8 || publicationRead.Version != 7 || publicationWrite.Version != 7 || hosting.Version != 6 || hostingRelease.Version != 5 || hostingRollback.Version != 5 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
+	if template.Version != 15 || renewal.Version != 14 || claim.Version != 13 || receipt.Version != 13 || route.Version != 11 || readiness.Version != 10 || buildClaim.Version != 9 || buildReceipt.Version != 9 || publicationRead.Version != 8 || publicationWrite.Version != 8 || hosting.Version != 7 || hostingRelease.Version != 6 || hostingRollback.Version != 6 || route.Spec.MaxSessionDurationSeconds != 60 || route.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.ServicePurpose != iamv1.ServiceDevOps || template.Spec.Product != iamv1.ProductDevOps {
 		t.Fatal("missing scoped DevOps template")
 	}
 	attach(template.Spec.PolicyVersion.PolicyID, 1, "pool-ceiling-direct", http.StatusForbidden)
@@ -30387,6 +30387,7 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 		{iamv1.ActionDevOpsIntegrationDuty, "checkout", false},
 		{iamv1.ActionDevOpsIntegrationAssign, "checkout", false},
 		{iamv1.ActionDevOpsIntegrationTest, "checkout", false},
+		{iamv1.ActionDevOpsIntegrationSeal, "checkout", false},
 		{iamv1.ActionDevOpsRepositoryBindingList, "checkout", false},
 		{iamv1.ActionDevOpsDistributionEdit, "checkout", false},
 		{iamv1.ActionDevOpsReleaseExecute, "checkout", false},
@@ -30406,7 +30407,7 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 	// Directory and duty grants confer neither individual link access nor authority to assign a candidate.
 	post("/v1/policies", iamv1.CreatePolicyRequest{DisplayName: "Checkout repository directory", RequestID: "policy-checkout-repos", Document: iamv1.PolicyDocument{
 		LanguageVersion: iamv1.PolicyLanguageVersion, Scope: iamv1.AuthorityScopeTenant,
-		Statements: []iamv1.PolicyStatement{{SID: "directory", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ActionDevOpsIntegrationDuty, iamv1.ActionDevOpsIntegrationTest},
+		Statements: []iamv1.PolicyStatement{{SID: "directory", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ActionDevOpsIntegrationDuty, iamv1.ActionDevOpsIntegrationTest, iamv1.ActionDevOpsIntegrationSeal},
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: "checkout"}}}}}}, &policy, http.StatusCreated)
 	post("/v1/policy-attachments", iamv1.CreatePolicyAttachmentRequest{Target: iamv1.PolicyAttachmentTarget{Kind: iamv1.PolicyTargetUser, ID: string(user.ID)}, PolicyID: policy.Policy.ID, PolicyResourceVersion: policy.Policy.ResourceVersion, RequestID: "attach-checkout-repos"}, nil, http.StatusOK)
 	for n, c := range []struct {
@@ -30419,7 +30420,9 @@ func proveProjectActorScope(t *testing.T, handler http.Handler, credential, root
 		{iamv1.ActionDevOpsIntegrationDuty, iamv1.ResourceDevOpsProject, "other", false},
 		{iamv1.ActionDevOpsIntegrationAssign, iamv1.ResourceDevOpsProject, "checkout", false},
 		{iamv1.ActionDevOpsIntegrationTest, iamv1.ResourceDevOpsProject, "checkout", true},
+		{iamv1.ActionDevOpsIntegrationSeal, iamv1.ResourceDevOpsProject, "checkout", true},
 		{iamv1.ActionDevOpsIntegrationTest, iamv1.ResourceDevOpsProject, "other", false},
+		{iamv1.ActionDevOpsIntegrationSeal, iamv1.ResourceDevOpsProject, "other", false},
 		{iamv1.ActionDevOpsReleaseExecute, iamv1.ResourceDevOpsProject, "checkout", false},
 		{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, "checkout", true},
 		{iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, "other", false},

@@ -1030,3 +1030,102 @@ it("rejects mixed lanes, self-assignment, stale or malformed membership, mismatc
   for (let i = 0; i < bad.length; i++) await expect(read()).rejects.toThrow();
   await expect(read()).resolves.toMatchObject({ activeStatus: "EXPIRED" });
 });
+
+const fullMerge = { ...partMerged, status: "MERGED", members: [{ ...member, admission: "MERGED", runIds: [second.runId] }],
+  items: [partMerged.items[1]] };
+const verifiedMerge = { ...fullMerge, reconciliation: { status: "MATCHED", items: [sameTree] } };
+const keeper = { ...liveDuty, members: fullMerge.members };
+const noBaseline = { ...dutyLane, version: 0 };
+const baseline = { ...dutyLane, version: 1, actor: "reviewer", dutyVersion: keeper.version, reason: "Freeze 2027.2",
+  sourceConnectionIds: ["git-a"], digest: passed.receiptDigest, report: verifiedMerge };
+const baselinePath = installedRoutes.devops + "projects/sales/release-baseline";
+const currentBaseline = baselinePath + "?release=2027.2&channel=NORMAL";
+async function inspectMerged() {
+  await selectVersion();
+  click("release-integration");
+  await releaseState("MERGED");
+  expect(btn("release-baseline")).toBeNull();
+  click("reconcile-release");
+  await waitFor(() => expect(btn("release-baseline")).toBeTruthy());
+  click("release-baseline");
+  await waitFor(() => expect(document.querySelector("[data-baseline-state=current]")).toBeTruthy());
+}
+function confirmSeal() {
+  click("seal-baseline");
+  const submit = document.querySelector<HTMLButtonElement>("[data-confirm=seal-baseline]")!;
+  expect(submit.disabled).toBe(true);
+  fill("baseline-reason", baseline.reason);
+  fireEvent.click(submit);
+}
+
+it("seals only the verified release with active duty, then reads back the exact revision", async () => {
+  const f = service(list, list, fullMerge, verifiedMerge, noBaseline, keeper, baseline, baseline);
+  await inspectMerged();
+  expect(f).toHaveBeenCalledTimes(6);
+  confirmSeal();
+  await waitFor(() => expect(document.querySelector("[data-baseline-state=saved]")).toBeTruthy());
+  expect(f).toHaveBeenCalledTimes(8);
+  expect(f.mock.calls[4]![0]).toBe(currentBaseline);
+  const [url, init] = f.mock.calls[6]!;
+  expect(url).toBe(baselinePath);
+  expect(init.method).toBe("POST");
+  expect(new Headers(init.headers).get("Idempotency-Key")).toMatch(/^console-/);
+  expect(JSON.parse(init.body)).toEqual({ expectedVersion: 0, release: row.release, channel: "NORMAL", dutyVersion: 3,
+    reason: baseline.reason, reportDigest: fullMerge.digest, jointReceiptDigest: "" });
+  expect(f.mock.calls[7]![0]).toBe(currentBaseline + "&version=1");
+  const proof = document.querySelector("[data-baseline-run]")?.textContent;
+  expect(proof).toContain(merged.mergeCommit);
+  expect(proof).toContain(trial.archiveDigest);
+  expect(btn("seal-baseline")).toBeNull();
+});
+
+it("can inspect prior sealed sources without Git or duty reads and rejects a broken chain", async () => {
+  const newer = { ...baseline, version: 2, previousDigest: baseline.digest, digest: trial.archiveDigest };
+  const f = service(list, list, newer, baseline, newer, { ...baseline, digest: change.inputDigest });
+  await selectVersion();
+  click("baseline-history");
+  await waitFor(() => expect(btn("previous-baseline")).toBeTruthy());
+  click("previous-baseline");
+  await waitFor(() => expect(document.querySelector("[data-baseline-state=history]")).toBeTruthy());
+  expect(btn("seal-baseline")).toBeNull();
+  expect(f.mock.calls[3]![0]).toBe(currentBaseline + "&version=1");
+  click("refresh-baseline");
+  await waitFor(() => expect(btn("previous-baseline")).toBeTruthy());
+  click("previous-baseline");
+  await waitFor(() => expect(document.querySelector("[data-baseline-state=unavailable]")).toBeTruthy());
+  expect(document.querySelector("[data-baseline-run]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(6);
+});
+
+it("withholds sealing on a duty change and when already sealed", async () => {
+  const f = service(list, list, fullMerge, verifiedMerge, noBaseline, noDuty, baseline);
+  await inspectMerged();
+  expect(btn("seal-baseline")).toBeNull();
+  click("refresh-baseline");
+  await waitFor(() => expect(document.querySelector("[data-baseline-version='1']")).toBeTruthy());
+  expect(btn("seal-baseline")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(7);
+});
+
+it.each([409, 503, 403])("never resends an unverified seal after HTTP %d", async code => {
+  const f = service(list, list, fullMerge, verifiedMerge, noBaseline, keeper, code);
+  await inspectMerged();
+  confirmSeal();
+  await waitFor(() => expect(code === 403 ? !document.querySelector("[data-baseline-state]") :
+    document.querySelector("[data-baseline-state]")?.getAttribute("data-baseline-state") === (code === 409 ? "changed" : "unknown")).toBe(true));
+  expect(btn("seal-baseline")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(7);
+});
+
+it("rejects a changed source connection on read-back and cross-lane history", async () => {
+  const f = service(list, list, fullMerge, verifiedMerge, noBaseline, keeper, baseline,
+    { ...baseline, sourceConnectionIds: ["other"] }, baseline);
+  await inspectMerged();
+  confirmSeal();
+  await waitFor(() => expect(document.querySelector("[data-baseline-state=unavailable]")).toBeTruthy());
+  expect(document.querySelector("[data-baseline-run]")).toBeNull();
+  fireEvent.click(document.querySelector("[data-baseline-select=HOTFIX]")!);
+  await waitFor(() => expect(document.querySelector("[data-baseline-state=unavailable]")).toBeTruthy());
+  expect(f.mock.calls[8]![0]).toBe(currentBaseline.replace("NORMAL", "HOTFIX"));
+  expect(document.querySelector("[data-baseline-run]")).toBeNull();
+});

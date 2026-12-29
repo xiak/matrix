@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { CalendarDays, ChevronLeft, ChevronRight, GitMerge, List, Search, Users, X } from "lucide-react";
+import { Archive, CalendarDays, ChevronLeft, ChevronRight, GitMerge, List, Search, Users, X } from "lucide-react";
 import { Button, Input, Table } from "@ui/xiak";
 import { validText, type RequirementState } from "../domain/requirement";
 import type { RequirementSummary } from "../repositories/requirements";
@@ -10,7 +10,8 @@ import styles from "./ProjectRequirements.module.css";
 
 export type ScheduleView = { release?: string; calendar?: boolean; month?: string; day?: string };
 
-export function ScheduleTools({ view, update, search, inspect, duty }: {
+export function ScheduleTools({ view, update, search, inspect, duty, baseline }: {
+  baseline?(): void;
   duty?(): void;
   inspect?(): void;
   view: ScheduleView; update(view: ScheduleView): void; search(release?: string): void;
@@ -37,6 +38,9 @@ export function ScheduleTools({ view, update, search, inspect, duty }: {
       {view.release && text === view.release && duty &&
         <Button size="small" variant="secondary" data-action="release-duty" onClick={duty}>
           <Users aria-hidden />{r("duty.title")}</Button>}
+      {view.release && text === view.release && baseline &&
+        <Button size="small" variant="secondary" data-action="baseline-history" onClick={baseline}>
+          <Archive aria-hidden />{r("baseline.title")}</Button>}
       {view.release && text === view.release && inspect &&
         <Button size="small" variant="secondary" data-action="release-integration" onClick={inspect}>
           <GitMerge aria-hidden />{r("releaseIntegration.title")}</Button>}
