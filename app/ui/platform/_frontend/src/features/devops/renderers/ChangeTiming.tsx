@@ -6,7 +6,7 @@ import { List, Network, RefreshCw, SquareTerminal } from "lucide-react";
 import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { deliveryClient, readNodeLog, type TimingReference, type WorkbenchRun, type DeliveryRoutes } from "../repositories/delivery";
 import type { LogNode, LogPosition } from "../repositories/runLogStream";
-import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
+import { changeTiming, type ChangeTiming, type CheckSnapshot, type NodeReceipt } from "../repositories/changeTiming";
 import { graphOrder, stages, type SourceID } from "../repositories/verificationGraph";
 import { VerificationPath } from "./VerificationPath";
 import { moveSelection } from "./DeliveryWorkbench";
@@ -92,6 +92,23 @@ function NodeOutput({ routes, credential, onExpired, runId, node }: Access & { r
   </div>;
 }
 
+function ReceiptDetails({ receipt }: { receipt: NodeReceipt }) {
+  const t = useTranslations("ChangeTiming");
+  const [open, expand] = useState(false);
+  const { task } = receipt;
+  return <dd className={styles.receipt}>
+    <details data-node-receipt={task.id} data-task-version={task.version} onToggle={event => expand(event.currentTarget.open)}>
+      <summary>{t("nodeReceipt")} <code>{task.id}@{task.version}</code></summary>
+      {open && <dl className={styles.steps}>
+        {(["planDigest", "toolchainImageDigest", "sourceArchiveDigest", "contentDigest"] as const).map(key =>
+          <div key={key} className={styles.line} data-receipt-digest={key}>
+            <dt>{t(key)}</dt><dd><Table.Identifier value={receipt[key]} /></dd>
+          </div>)}
+      </dl>}
+    </details>
+  </dd>;
+}
+
 function VerificationResults({ task, vetFirst, output }: {
   task: Attempt; vetFirst: boolean; output(node: LogNode, reserved: boolean): ReactNode;
 }) {
@@ -102,12 +119,13 @@ function VerificationResults({ task, vetFirst, output }: {
   const kinds = ["GO_TEST", "GO_VET"] as const;
   const order = vetFirst || receipt?.waves?.[0][0] === "GO_VET" ? [...kinds].reverse() : kinds;
   return <>
-    {!receipt && <p>{t(task.completedAt ? "missingSteps" : "pendingSteps")}</p>}
+    {!receipt && <p>{t(task.nodeReceipts ? "partialReceipts" : task.completedAt ? "missingSteps" : "pendingSteps")}</p>}
     {dependency && <p data-check-dependency={dependency}>{t(dependency)}</p>}
     {(receipt || nodeTimings || task.nodeStates) && <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt?.conclusion}>
       {order.map(kind => {
         const step = receipt?.steps.find(item => item.kind === kind);
         const node = nodeTimings?.[kind];
+        const proof = task.nodeReceipts?.[kind];
         const state = step?.conclusion ?? task.nodeStates?.[kind];
         if (!state && !node) return null;
         return <div className={styles.line} key={kind} data-check-step={step?.kind} data-result={step?.conclusion}
@@ -119,6 +137,7 @@ function VerificationResults({ task, vetFirst, output }: {
               <>{t("nodeSpan")} <strong>{duration(node.elapsedUs)}</strong></>}</span>
             <TimeRange startedAt={node.reservedAt} completedAt={node.settledAt} />
           </dd> : (dependency || state) && state !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
+          {proof && <ReceiptDetails receipt={proof} />}
           {hasOutput(task, kind) && output({ task: kind, attempt: task.attempt }, state === "RESERVED")}
         </div>;
       })}

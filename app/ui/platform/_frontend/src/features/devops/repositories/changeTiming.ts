@@ -2,12 +2,16 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes, type TimingReference } from "./delivery";
 import { validCheckout, type CheckoutStep } from "./taskCatalog";
 import { isUTCInstant } from "./releaseImpact";
-import { graphOrder, stages as graphStages, type Graph, type Waves } from "./verificationGraph";
+import { graphOrder, stages as graphStages, type Graph, type SourceID, type Waves } from "./verificationGraph";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
 type Result = "PASSED" | "FAILED" | "CANCELLED";
 type NodeTiming = { reservedAt: string; settledAt?: string; elapsedUs?: number };
+export type NodeReceipt = {
+  task: Graph["nodes"][number]["task"];
+  planDigest: string; toolchainImageDigest: string; sourceArchiveDigest: string; contentDigest: string;
+};
 type Verification = {
   waves?: Waves;
   conclusion: Result;
@@ -23,9 +27,10 @@ type Snapshot = {
 type Task = Span & {
   stage: typeof stages[number]; attempt: number; reclaimed: boolean;
   verification?: Verification; checkout?: CheckoutStep; snapshot?: Snapshot;
-  nodeStates?: Partial<Record<"GO_TEST" | "GO_VET", "RESERVED" | Result>>;
+  nodeStates?: Partial<Record<SourceID, "RESERVED" | Result>>;
   reportConfirmed?: true;
-  nodeTimings?: Partial<Record<"GO_TEST" | "GO_VET", NodeTiming>>;
+  nodeTimings?: Partial<Record<SourceID, NodeTiming>>;
+  nodeReceipts?: Partial<Record<SourceID, NodeReceipt>>;
 };
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
@@ -36,6 +41,7 @@ export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "
 
 function invalid(): never { throw new Error("INVALID_CHANGE_TIMING"); }
 const duration = (value?: number): value is number => value !== undefined && Number.isSafeInteger(value) && value >= 0;
+const digest = (value: string) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
 
 // The detail can include a zone offset. Keep all six database digits when comparing instants.
 function micros(value: string) {
@@ -62,7 +68,7 @@ function validSnapshot({ checkout, snapshot }: Task, head?: string) {
     commit(snapshot.headCommit) && (head === undefined || snapshot.headCommit === head) &&
     commit(snapshot.trustedBaseCommit) && snapshot.trustedBaseCommit.length === snapshot.headCommit.length &&
     (trial ? commit(snapshot.mergeBase) && snapshot.mergeBase?.length === snapshot.headCommit.length : snapshot.mergeBase === undefined) &&
-    typeof snapshot.archiveDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(snapshot.archiveDigest) &&
+    digest(snapshot.archiveDigest) &&
     Number.isSafeInteger(snapshot.archiveBytes) && snapshot.archiveBytes > 0 && snapshot.archiveBytes <= 64 * 1024 * 1024 &&
     Number.isSafeInteger(snapshot.expandedBytes) && snapshot.expandedBytes >= 0 && snapshot.expandedBytes <= 512 * 1024 * 1024 &&
     Number.isSafeInteger(snapshot.pathCount) && snapshot.pathCount >= 0 && snapshot.pathCount <= 20000;
@@ -105,16 +111,44 @@ function checkNodeTimings({ stage, nodeTimings: nodes, verification }: Task, sta
   }
 }
 
+function checkReceipts(tasks: Task[], graph: Graph) {
+  const seen = new Set<string>();
+  let toolchain: string | undefined;
+  let archive = tasks.find(task => task.snapshot)?.snapshot?.archiveDigest;
+  for (const { stage, nodeReceipts, nodeStates, nodeTimings } of tasks) {
+    if (nodeReceipts === undefined) continue;
+    if (stage !== "VERIFY" || !nodeReceipts || !Object.keys(nodeReceipts).length) invalid();
+    // Plan encoding may change between attempts. Source and toolchain belong to the entire run.
+    let plan: string | undefined;
+    for (const [id, receipt] of Object.entries(nodeReceipts)) {
+      const frozen = graph.nodes.find(node => node.task.id === id)?.task;
+      if (!frozen || !receipt || Object.keys(receipt).length !== 5 || receipt.task?.id !== frozen.id ||
+          receipt.task.version !== frozen.version || Object.keys(receipt.task).length !== 2) invalid();
+      const state = nodeStates?.[frozen.id], clock = nodeTimings?.[frozen.id];
+      if ((state !== "PASSED" && state !== "FAILED") || (clock && !clock.settledAt) ||
+          !digest(receipt.planDigest) || !digest(receipt.toolchainImageDigest) ||
+          !digest(receipt.sourceArchiveDigest) || !digest(receipt.contentDigest) || seen.has(receipt.contentDigest)) invalid();
+      plan ??= receipt.planDigest;
+      toolchain ??= receipt.toolchainImageDigest;
+      archive ??= receipt.sourceArchiveDigest;
+      if (plan !== receipt.planDigest || toolchain !== receipt.toolchainImageDigest ||
+          archive !== receipt.sourceArchiveDigest) invalid();
+      seen.add(receipt.contentDigest);
+    }
+  }
+}
+
 function checkExecution(data: ChangeTiming, revisionDigest: string) {
   const { execution, tasks } = data;
   if (execution === undefined) {
-    if (tasks.some(task => task.nodeStates !== undefined)) invalid();
+    if (tasks.some(task => task.nodeStates !== undefined || task.nodeReceipts !== undefined)) invalid();
     return;
   }
   if (!execution || Object.keys(execution).length !== 4 || !Number.isSafeInteger(execution.revision) || execution.revision < 1 ||
-      execution.revisionDigest !== revisionDigest || !/^sha256:[a-f0-9]{64}$/.test(revisionDigest) ||
+      execution.revisionDigest !== revisionDigest || !digest(revisionDigest) ||
       !validCheckout(execution.checkout) || execution.checkout.mode !== (execution.graph?.mergeCandidate ? "MERGE_CANDIDATE" : "HEAD")) invalid();
   const waves = graphStages(graphOrder(execution.graph));
+  if (tasks.some(task => task.nodeReceipts !== undefined)) checkReceipts(tasks, execution.graph);
   for (const { stage, nodeStates: states, nodeTimings: clocks, checkout, verification } of tasks) {
     if (checkout && checkout.mode !== execution.checkout.mode) invalid();
     if (states !== undefined) {

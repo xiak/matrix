@@ -5491,6 +5491,11 @@ const graphTiming = {
     { ...timing.tasks[2], reportConfirmed: true }
   ]
 };
+const testProof = { task: { id: "GO_TEST", version: 1 }, planDigest: "sha256:" + "2".repeat(64),
+  toolchainImageDigest: toolchain, sourceArchiveDigest: sourceDigest, contentDigest: "sha256:" + "3".repeat(64) };
+const vetProof = { ...testProof, task: { id: "GO_VET", version: 1 }, contentDigest: "sha256:" + "4".repeat(64) };
+const graphWithReceipts = { ...graphTiming, tasks: [graphTiming.tasks[0],
+  { ...graphTiming.tasks[1], nodeReceipts: { GO_TEST: testProof, GO_VET: vetProof } }, graphTiming.tasks[2]] };
 
 it("follows admitted graph nodes to the correct attempt without looking up the active pipeline", async () => {
   const node = { task: "GO_VET", attempt: 2 };
@@ -5548,6 +5553,44 @@ const pendingTimeline = { ...state, checks: [{ ...state.checks[0], state: "VERIF
 const pendingDetail = { ...archive, flow: pendingFlow, delivery: undefined };
 const nodeURL = (id: string, sequence = 0) =>
   "runs/" + runId + "/log-stream?afterSequence=" + sequence + "&lang=zh-CN&node=" + id + "&attempt=1";
+
+it("opens the exact task receipt in an unfinished attempt without loading a catalog, a sibling receipt or logs", async () => {
+  const partial = { ...pendingGraph, tasks: [pendingGraph.tasks[0], {
+    ...pendingGraph.tasks[1], nodeStates: { GO_VET: "RESERVED", GO_TEST: "FAILED" },
+    nodeTimings: { GO_TEST: { reservedAt: verify.startedAt, settledAt: verify.completedAt, elapsedUs: 850000 } },
+    nodeReceipts: { GO_TEST: testProof }
+  }] };
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "VERIFYING" }]) :
+    path === timingPath ? Response.json(partial) : path.includes("/logs?") ? Response.json(nodeHead) : Response.json(pendingDetail));
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  const attempt = "[data-timing-stage=VERIFY][data-attempt='1']";
+  const record = () => document.querySelector<HTMLDetailsElement>(attempt + " [data-node-record=GO_TEST] [data-node-receipt=GO_TEST]")!;
+  await waitFor(() => expect(record()).toBeTruthy());
+  expect(document.querySelector("[data-node-receipt=GO_VET]")).toBeNull();
+  expect(nodeButton("GO_TEST").dataset.nodeState).toBe("FAILED");
+  const count = reads.mock.calls.length;
+  fireEvent.click(document.querySelector(attempt + " > details > summary")!);
+  expect(record().open).toBe(false);
+  expect(record().textContent).toContain("GO_TEST@1");
+  const summary = record().querySelector("summary")!;
+  fireEvent.click(summary);
+  await waitFor(() => expect(record().querySelectorAll("[data-receipt-digest]")).toHaveLength(4));
+  const hashes = Array.from(record().querySelectorAll("[data-receipt-digest] summary"));
+  expect(hashes.map(hash => hash.getAttribute("aria-label"))).toEqual([
+    testProof.planDigest, toolchain, sourceDigest, testProof.contentDigest
+  ]);
+  fireEvent.click(hashes[3]!);
+  expect(hashes[3]!.parentElement!.querySelector(":scope > code")?.textContent).toBe(testProof.contentDigest);
+  expect(reads).toHaveBeenCalledTimes(count);
+  fireEvent.click(nodeLog("GO_TEST"));
+  await waitFor(() => expect(document.querySelector("[data-node-log=ready]")).toBeTruthy());
+  fireEvent.click(summary);
+  await waitFor(() => expect(record().querySelector("[data-receipt-digest]")).toBeNull());
+  expect(document.querySelector("[data-node-log=ready]")).toBeTruthy();
+  expect(reads).toHaveBeenCalledTimes(count + 1);
+});
 
 it("opens one pinned workflow run, changes repositories without leaking the old stream and never resolves the latest branch", async () => {
   let late!: (reply: Response) => void;
@@ -5805,6 +5848,41 @@ it("rejects a whole page, sibling, missing local blocks, another attempt and a r
   await expect(deliveryClient("tenant", "browser", installedRoutes).log.page(runId, 0, signal)).rejects.toThrow();
 });
 
+it("binds task receipts to frozen versions, settled states, the source and toolchain but allows a new plan encoding on retry", async () => {
+  const read = (body: unknown) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(body)));
+    return changeTiming(installedRoutes, "browser", timed as Parameters<typeof changeTiming>[2], new AbortController().signal);
+  };
+  const withReceipts = (nodeReceipts: unknown, patch = {}) => ({ ...graphTiming, tasks: [graphTiming.tasks[0],
+    { ...graphTiming.tasks[1], nodeReceipts, ...patch }, graphTiming.tasks[2]] });
+  await expect(read(graphWithReceipts)).resolves.toEqual(graphWithReceipts);
+  const onlyVet = withReceipts({ GO_VET: vetProof });
+  await expect(read(onlyVet)).resolves.toEqual(onlyVet);
+  const retried = (patch = {}) => ({ ...graphTiming, coverage: "PARTIAL", taskUs: undefined, gapUs: undefined,
+    tasks: [timing.tasks[0], { ...verify, completedAt: verify.startedAt, elapsedUs: 0,
+      nodeStates: { GO_TEST: "FAILED" }, nodeReceipts: { GO_TEST: { ...testProof, planDigest: digest,
+        contentDigest: "sha256:" + "8".repeat(64), ...patch } } },
+    { ...graphWithReceipts.tasks[1], attempt: 2 }, graphTiming.tasks[2]] });
+  await expect(read(retried())).resolves.toEqual(retried());
+  for (const invalid of [
+    { ...graphWithReceipts, execution: undefined },
+    { ...timing, tasks: [timing.tasks[0], { ...timing.tasks[1], nodeReceipts: { GO_VET: vetProof } }, timing.tasks[2]] },
+    { ...graphTiming, tasks: [{ ...graphTiming.tasks[0], nodeReceipts: { GO_TEST: testProof } }, ...graphTiming.tasks.slice(1)] },
+    ...[null, {}, [], { UNKNOWN: testProof }, { GO_TEST: null }, { GO_TEST: vetProof },
+      { GO_TEST: testProof, GO_VET: { ...vetProof, planDigest: digest } },
+      { GO_TEST: testProof, GO_VET: { ...vetProof, contentDigest: testProof.contentDigest } }
+    ].map(receipts => withReceipts(receipts)),
+    ...[{ unexpected: "data" }, { task: { ...testProof.task, version: 2 } }, { task: { ...testProof.task, extra: true } },
+      { planDigest: "old" }, { sourceArchiveDigest: digest }, { toolchainImageDigest: null },
+      { contentDigest: digest.toUpperCase() }, { contentDigest: undefined }
+    ].map(fields => withReceipts({ GO_TEST: { ...testProof, ...fields } })),
+    ...[undefined, "RESERVED", "CANCELLED"].map(state =>
+      withReceipts({ GO_TEST: testProof }, { verification: undefined, nodeStates: { GO_TEST: state, GO_VET: "PASSED" } })),
+    withReceipts({ GO_TEST: testProof }, { verification: undefined, nodeTimings: { GO_TEST: { reservedAt: verify.startedAt } } }),
+    retried({ toolchainImageDigest: digest }), retried({ sourceArchiveDigest: digest }), retried({ contentDigest: vetProof.contentDigest })
+  ]) await expect(read(invalid)).rejects.toThrow();
+});
+
 it("rejects altered graph identity, missing approvals, reversed dependencies and unsupported node states", async () => {
   const read = (body: unknown) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(body)));
@@ -5831,7 +5909,7 @@ it("rejects altered graph identity, missing approvals, reversed dependencies and
 it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries the selected detail explicitly", async status => {
   let denied = false;
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
-    path === timingPath ? denied ? Response.json({}, { status }) : Response.json(graphTiming) : Response.json(timed));
+    path === timingPath ? denied ? Response.json({}, { status }) : Response.json(graphWithReceipts) : Response.json(timed));
   render(changes());
   fireEvent.click(await changesButton());
   const show = await screen.findByRole("button", { name: /检查耗时|Check timing/ });
@@ -5840,11 +5918,13 @@ it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries th
   await waitFor(() => expect(document.querySelector("[data-timing-stage]")).toBeTruthy());
   expect(document.querySelector("[data-check-step=GO_VET]")).toBeTruthy();
   expect(document.querySelector("[data-run-graph]")).toBeTruthy();
+  expect(document.querySelectorAll("[data-node-receipt]")).toHaveLength(2);
   denied = true;
   fireEvent.click(chainButton("refresh-timing")!);
   await screen.findByRole("alert");
   expect(document.querySelector("[data-timing-stage]")).toBeNull();
   expect(document.querySelector("[data-run-graph]")).toBeNull();
+  expect(document.querySelector("[data-node-receipt]")).toBeNull();
   if (status === 503) {
     expect(selectedRun()).toBe(runId);
     expect(chainButton("refresh-timing")).toBeTruthy();
