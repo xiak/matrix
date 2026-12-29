@@ -2,15 +2,17 @@
 
 import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Ban, CheckCircle2, ChevronRight, CircleDashed, CircleStop, CircleX, GitBranch, GitPullRequest,
+import { Ban, CalendarCheck2, CheckCircle2, ChevronRight, CircleDashed, CircleStop, CircleX, GitBranch, GitPullRequest,
   LayoutGrid, ListTree, LoaderCircle, PanelRight, Plus, Rocket, SkipForward, SlidersHorizontal, Trash2, UserCheck, Workflow } from "lucide-react";
 import { Button, FormField, NativeSelect } from "@ui/xiak";
-import { connect, coordinate, kinds, outputs, targets, type Branch, type Graph, type Kind, type ReleaseNode } from "../domain/releaseGraph";
+import { connect, coordinate, isRoot, kinds, outputs, planNodes, targets, type Branch, type Graph, type Kind, type ReleaseNode } from "../domain/releaseGraph";
+import { samePin, type TeamPin } from "../domain/teamTask";
+import { ChooseTask, TaskProof, type PlanTasks } from "./ReleasePlanTasks";
 import type { ResourceChoice } from "../repositories/provisioning";
 import type { ReleaseFlow } from "../repositories/releaseFlow";
 import styles from "./ReleaseComposer.module.css";
 
-const icons = { VERIFY: GitPullRequest, CONDITION: GitBranch, APPROVAL: UserCheck, STOP: CircleStop, RELEASE: Rocket };
+const icons = { VERIFY: GitPullRequest, PLAN_CHECK: CalendarCheck2, CONDITION: GitBranch, APPROVAL: UserCheck, STOP: CircleStop, RELEASE: Rocket };
 const statusIcons = { WAITING: CircleDashed, SUCCEEDED: CheckCircle2, SKIPPED: SkipForward,
   RUNNING: LoaderCircle, REJECTED: Ban, FAILED: CircleX, BLOCKED: CircleStop };
 const ReleaseDiagram = lazy(() => import("./ReleaseDiagram"));
@@ -41,7 +43,7 @@ export function template(pipelines: ResourceChoice[], branch: boolean): Graph {
 // always respect a saved placement, including individual nodes at the origin.
 export function canvasLayout(graph: Graph): Graph {
   if (graph.nodes.length < 2 || graph.nodes.some(n => n.x !== 0 || n.y !== 0)) return graph;
-  const columns: Kind[][] = [["VERIFY"], ["CONDITION"], ["STOP", "APPROVAL"], ["RELEASE"]];
+  const columns: Kind[][] = [["VERIFY", "PLAN_CHECK"], ["CONDITION"], ["STOP", "APPROVAL"], ["RELEASE"]];
   const groups = columns.map(kinds => kinds.flatMap(kind => graph.nodes.filter(n => n.kind === kind)))
     .filter(group => group.length);
   const height = Math.max(...groups.map(group => group.length));
@@ -56,8 +58,8 @@ export function canvasLayout(graph: Graph): Graph {
 function freePosition(graph: Graph, kind: Kind): Point {
   const free = (x: number, y: number) =>
     graph.nodes.every((node) => Math.abs(node.x - x) > 184 || Math.abs(node.y - y) > 88);
-  if (kind === "VERIFY") {
-    const x = graph.nodes.find((node) => node.kind === kind)?.x ?? 24;
+  if (isRoot(kind)) {
+    const x = graph.nodes.find((node) => isRoot(node.kind))?.x ?? 24;
     for (let y = 49; y < 4096; y += 124) if (free(x, y)) return { x, y };
   }
   for (let index = 0; index < 100; index++) {
@@ -69,6 +71,7 @@ function freePosition(graph: Graph, kind: Kind): Point {
 
 type CanvasProps = {
   graph: Graph; steps: ReleaseFlow["steps"]; state: ReleaseFlow["state"]; pipelines: ResourceChoice[];
+  tasks: PlanTasks; results?: ReleaseFlow["planChecks"];
   editable: boolean; onChange: (next: Graph) => void;
 };
 
@@ -78,7 +81,7 @@ export function stepProgress(node: ReleaseNode, state: ReleaseFlow["state"], ste
   return node.kind === "RELEASE" && state === "WAITING_APPROVAL" && status === "BLOCKED" ? "AWAITING_REVIEW" : status;
 }
 
-export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipelines, editable, onChange }: CanvasProps) {
+export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipelines, tasks, results, editable, onChange }: CanvasProps) {
   const t = useTranslations("ReleaseFlow");
   const kindName = (kind: Kind) => t(kind === "RELEASE" ? "RELEASE_NODE" : kind);
   const graph = useMemo(() => canvasLayout(saved), [saved]);
@@ -90,6 +93,8 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
     return relevant?.id ?? graph.nodes[0]?.id;
   });
   const [wire, setWire] = useState<Link>();
+  const [picker, pick] = useState<{ position: Point; replace?: string }>();
+  const canAddTask = graph.planRequired && planNodes(graph).length < 4 && graph.nodes.length < 16;
   const [focus, setFocus] = useState<{ id: string }>();
   const [free, setFree] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -116,6 +121,10 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
     return kindName(n.kind) + (peers.length > 1 ? " " + (index + 1) : "");
   };
   const detailOf = (n: ReleaseNode) => {
+    if (n.task) {
+      const task = results?.find(row => row.nodeId === n.id) ?? tasks.active?.find(a => a.id === n.task?.id);
+      return (task?.name ?? n.task.id.slice(0, 11)) + " · v" + n.task.version;
+    }
     if (n.kind === "VERIFY") return n.pipelineId
       ? pipelines.find((p) => p.id === n.pipelineId)?.name ?? n.pipelineId : t("choose");
     return n.condition ? t(n.condition) : "";
@@ -137,16 +146,31 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
       target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     });
   }
-  function add(kind: Kind, position = freePosition(graph, kind)) {
+  function chooseTask(position: Point, replace?: string) {
+    if (!editable || (!replace && !canAddTask)) return;
+    setWire(undefined);
+    tasks.setChoosing(true);
+    tasks.refresh();
+    pick({ position, replace });
+  }
+  function closePicker() {
+    tasks.setChoosing(false);
+    pick(undefined);
+  }
+  function add(kind: Kind, position = freePosition(graph, kind), task?: TeamPin) {
     if (!editable || !kinds.includes(kind) || graph.nodes.length >= 16) return;
+    if (kind === "PLAN_CHECK" && !task) return chooseTask(position);
     let i = 1;
     while (graph.nodes.some((n) => n.id === kind.toLowerCase() + i)) i++;
     const next: ReleaseNode = { id: kind.toLowerCase() + i, kind, x: coordinate(position.x), y: coordinate(position.y) };
     if (kind === "CONDITION") next.condition = "HAS_RETRY";
+    if (task) next.task = task;
     setWire(undefined);
     setToolsOpen(false);
     setInspecting(true);
-    onChange({ ...graph, nodes: [...graph.nodes, next] });
+    const added = { ...graph, nodes: [...graph.nodes, next] };
+    const join = graph.nodes.find(n => n.kind === "CONDITION") ?? graph.nodes.find(n => n.kind === "APPROVAL");
+    onChange(task && join ? connect(added, next.id, join.id) : added);
     reveal(next.id);
   }
   function update(key: string, patch: Partial<ReleaseNode>) {
@@ -172,8 +196,8 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
     const status = !editable && progress(n);
     const Icon = icons[n.kind], StateIcon = status && statusIcons[status.tone];
     const name = label(n) + (status ? " · " + status.text : "");
-    const bound = n.kind === "VERIFY" && n.pipelineId;
-    const hint = bound ? kindName(n.kind) : n.kind === "VERIFY" || n.kind === "CONDITION" ? detailOf(n)
+    const bound = n.pipelineId || n.task;
+    const hint = bound ? kindName(n.kind) : n.kind === "VERIFY" || n.kind === "PLAN_CHECK" || n.kind === "CONDITION" ? detailOf(n)
       : status ? status.text : t(`description.${n.kind}`);
     return <div className={styles.tile} data-kind={n.kind} data-skipped={status && status.tone === "SKIPPED" || undefined}>
       <Button variant="ghost" className={styles.node} data-node-id={n.id} data-kind={n.kind}
@@ -208,6 +232,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
   }
 
   const selectedState = node && progress(node);
+  const pinned = node?.task && (results ?? tasks.active)?.find(a => samePin(a, node.task));
   const skipped = new Set(steps.filter(step => step.state === "SKIPPED").map(step => step.nodeId));
   return <div className={styles.editor} data-panel={panel} onKeyDown={e => {
     if (e.key === "Escape") { cancel(); setToolsOpen(false); }
@@ -219,8 +244,9 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
         {editable && <div className={styles.kinds} hidden={narrow && !toolsOpen} role="group" aria-label={t("nodes")}>
           {kinds.map(kind => {
             const Icon = icons[kind];
-            return <Button key={kind} data-add={kind} size="small" variant="ghost" draggable={!column}
-              disabled={graph.nodes.length >= 16} onDragStart={e => {
+            const disabled = kind === "PLAN_CHECK" ? !canAddTask : graph.nodes.length >= 16;
+            return <Button key={kind} data-add={kind} size="small" variant="ghost" draggable={!column && !disabled}
+              disabled={disabled} title={kind === "PLAN_CHECK" ? t("tasks.gate") : undefined} onDragStart={e => {
                 e.dataTransfer.setData(nodeFormat, kind);
                 e.dataTransfer.effectAllowed = "copy";
               }} onClick={() => add(kind)}><Icon aria-hidden />{kindName(kind)}</Button>;
@@ -233,7 +259,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
             onClick={() => setInspecting(!inspecting)}><PanelRight aria-hidden /></Button>}
       </div>
       {column ? <div role="region" aria-label={t("canvas")} className={styles.compact} data-canvas="vertical">
-        {(["VERIFY", "CONDITION", "STOP", "APPROVAL", "RELEASE"] as const).map(kind => {
+        {(["VERIFY", "PLAN_CHECK", "CONDITION", "STOP", "APPROVAL", "RELEASE"] as const).map(kind => {
           const group = graph.nodes.filter(n => n.kind === kind);
           return group.length > 0 && <div className={styles.stack} key={kind}>
             {group.map(n => <div key={n.id}>{renderNode(n.id)}</div>)}
@@ -273,6 +299,13 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
             <option value="HAS_RETRY">{t("HAS_RETRY")}</option>
             <option value="ALL_FIRST_PASS">{t("ALL_FIRST_PASS")}</option>
           </NativeSelect></FormField>}
+        {node.task && <div className={styles.pinnedTask}>
+          {pinned && <><strong><bdi>{pinned.name}</bdi> · v{pinned.version}</strong>
+            <span>{t("tasks.limit", { count: pinned.minimumPipelines })}</span></>}
+          <TaskProof pin={node.task} />
+          {editable && <Button size="small" variant="secondary" data-action="replace-plan-task"
+            onClick={() => chooseTask(node, node.id)}>{t("tasks.replace")}</Button>}
+        </div>}
         <p>{t(`hint.${node.kind}`)}</p>
         {outputs(node).map((on) => {
           const next = graph.edges.find((edge) => edge.from === node.id && edge.on === on)?.to;
@@ -302,5 +335,11 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
         }}><Trash2 aria-hidden />{t("remove")}</Button>}
       </> : <p>{t("none")}</p>}
     </section>}
+    {picker && editable && <ChooseTask tasks={tasks} graph={graph} replace={picker.replace} close={closePicker}
+      choose={pin => {
+        closePicker();
+        if (picker.replace) update(picker.replace, { task: pin });
+        else if (canAddTask) add("PLAN_CHECK", picker.position, pin);
+      }} />}
   </div>;
 }

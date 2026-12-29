@@ -1,9 +1,10 @@
 import { requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import {
-  activationIssue, coordinate, kinds, sameGraph, templateName, validTemplateId,
+  activationIssue, coordinate, kinds, planNodes, sameGraph, templateName, validPlanNodes, validTemplateId,
   type Graph, type TemplateOrigin, type TemplateRef
 } from "../domain/releaseGraph";
-import { planStatuses, validPlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
+import { planStatuses, validCheckResult, validPlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
+import { samePin, validName, validPin, validReason, type TeamPin } from "../domain/teamTask";
 import { checkHandoff, phases, pipelineID, type ApplicationDelivery, type DeliveryRoutes } from "./delivery";
 
 const states = ["EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED",
@@ -16,18 +17,22 @@ export type Candidate = {
   component?: string; resourceVersion?: number; handoff?: ApplicationDelivery;
 };
 export const participantRoles = ["author", "activatedBy", "startedBy", "approvedBy"] as const;
+export type PlanNodeResult = TeamPin & {
+  nodeId: string; name: string; minimumPipelines: number; status: "PASSED" | "BLOCKED"; failedIds: string[]; inputDigest: string;
+};
 export type ReleaseFlow = {
   projectId: string; version: number; state: typeof states[number]; graph?: Graph;
   template?: TemplateOrigin;
   author?: string; activatedBy?: string; startedBy?: string; approvedBy?: string;
   actors?: { id: string; username: string }[];
   reason?: string; digest?: string; expiresAt?: string;
-  plan?: ReleasePlan; planStatus?: PlanStatus;
+  plan?: ReleasePlan; planStatus?: PlanStatus; planChecks?: PlanNodeResult[];
   candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
 };
 export type Command =
   | { action: "SAVE"; graph: Graph; template?: TemplateRef }
   | { action: "ACTIVATE" | "DEACTIVATE" | "RESET" }
+  | { action: "REPIN"; teamTasks: TeamPin[]; reason: string }
   | { action: "START"; inputs: { pipelineId: string; runId: string }[]; plan?: ReleasePlan }
   | { action: "RELEASE"; digest: string }
   | { action: "APPROVE" | "REJECT" | "CANCEL"; digest: string; reason: string };
@@ -36,18 +41,23 @@ function reject(): never { throw new Error("INVALID_RELEASE_FLOW"); }
 const id = (value: unknown) => typeof value === "string" && pipelineID.test(value);
 const digest = (value: unknown) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 const line = (value: unknown) => typeof value === "string" && !!value.trim() && !/\p{Cc}/u.test(value);
-function checkGraph({ nodes, edges, planRequired }: Graph) {
+const exactPin = (p: TeamPin) => validPin(p) && Object.keys(p).length === 3;
+function checkGraph(graph: Graph) {
+  const { nodes, edges, planRequired } = graph;
   if (planRequired !== undefined && planRequired !== true) reject();
   if (!Array.isArray(nodes) || !nodes.length || nodes.length > 16 || !Array.isArray(edges) || edges.length > 32) reject();
   const ids = new Set<string>();
   for (const node of nodes) {
-    if (typeof node.id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(node.id) || ids.has(node.id) ||
+    if (!node || typeof node.id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(node.id) || ids.has(node.id) ||
       !kinds.includes(node.kind) || node.x !== coordinate(node.x) || node.y !== coordinate(node.y) ||
+      (node.task !== undefined && (!exactPin(node.task) ||
+        Object.keys(node).some(key => !["id", "kind", "x", "y", "task"].includes(key)))) ||
       (node.pipelineId !== undefined && (node.kind !== "VERIFY" || !id(node.pipelineId))) ||
       (node.kind === "CONDITION" ? node.condition !== "HAS_RETRY" && node.condition !== "ALL_FIRST_PASS" :
         node.condition !== undefined)) reject();
     ids.add(node.id);
   }
+  if (!validPlanNodes(graph)) reject();
   const ports = new Set<string>();
   for (const { from, to, on } of edges) {
     const port = from + ":" + (on ?? "");
@@ -63,7 +73,7 @@ export function checkTemplateGraph(graph: Graph) {
   checkGraph(graph);
   const extra = (item: object, fields: string[]) => Object.keys(item).some(key => !fields.includes(key));
   if (activationIssue(graph) || extra(graph, ["nodes", "edges", "planRequired"]) ||
-    graph.nodes.some(n => extra(n, ["id", "kind", "x", "y", "pipelineId", "condition"])) ||
+    graph.nodes.some(n => extra(n, ["id", "kind", "x", "y", "pipelineId", "condition", "task"])) ||
     graph.edges.some(e => extra(e, ["from", "to", "on"]))) reject();
 }
 
@@ -76,6 +86,32 @@ function checkSelection(ref: TemplateRef, graph: Graph, saved: boolean) {
 
 function memberPipelines(graph?: Graph) {
   return new Set(graph?.nodes.flatMap((node) => node.pipelineId ? [node.pipelineId] : []));
+}
+
+// Frozen evidence is bound to the graph and its ordered plan, never to today's catalog.
+function checkPlanNodes(flow: ReleaseFlow, graph: Graph, frozen: boolean, pipelineCount: number) {
+  const nodes = planNodes(graph);
+  const results = flow.planChecks;
+  if (!nodes.length || !frozen) {
+    if (results !== undefined) reject();
+    if (nodes.length && (flow.steps.length !== graph.nodes.length ||
+        nodes.some(n => flow.steps.find(s => s.nodeId === n.id)?.state !== "WAITING"))) reject();
+    return;
+  }
+  if (!flow.plan || !Array.isArray(results) || results.length !== nodes.length || flow.steps.length !== graph.nodes.length) reject();
+  const included = new Set(flow.plan.requirements.map(row => row.id));
+  const steps = new Map(flow.steps.map(s => [s.nodeId, s.state]));
+  let blocked = false;
+  nodes.forEach((node, i) => {
+    const row = results[i];
+    if (!row || row.nodeId !== node.id || !samePin(row, node.task) || !validName(row.name) ||
+        !Number.isSafeInteger(row.minimumPipelines) || row.minimumPipelines < 1 || row.minimumPipelines > pipelineCount ||
+        !digest(row.inputDigest) || row.inputDigest !== results[0]?.inputDigest || !validCheckResult(row, included) ||
+        steps.get(node.id) !== (row.status === "PASSED" ? "SUCCEEDED" : "BLOCKED")) reject();
+    blocked ||= row.status === "BLOCKED";
+  });
+  if ((blocked && flow.state !== "BLOCKED") || graph.nodes.some(node => node.kind === "VERIFY" ?
+    steps.get(node.id) !== "SUCCEEDED" : blocked && node.kind !== "PLAN_CHECK" && steps.get(node.id) !== "SKIPPED")) reject();
 }
 
 function validate(flow: ReleaseFlow, project: string) {
@@ -98,7 +134,7 @@ function validate(flow: ReleaseFlow, project: string) {
     if (!flow.plan || !validPlan(flow.plan) || !flow.planStatus || !planStatuses.includes(flow.planStatus)) reject();
   } else if (flow.plan !== undefined || flow.planStatus !== undefined) reject();
   if (state === "EMPTY") {
-    if (graph !== undefined || flow.template !== undefined || candidates.length || steps.length || flow.digest ||
+    if (graph !== undefined || flow.template !== undefined || flow.planChecks !== undefined || candidates.length || steps.length || flow.digest ||
         participantRoles.some((role) => flow[role])) reject();
     return flow;
   }
@@ -113,6 +149,7 @@ function validate(flow: ReleaseFlow, project: string) {
       steps.some((s) => !progress.includes(s.state) || !graph.nodes.some((n) => n.id === s.nodeId)) ||
       new Set(candidates.map((c) => c.pipelineId)).size !== candidates.length ||
       (frozen && candidates.length !== sources.size)) reject();
+  checkPlanNodes(flow, graph, frozen, sources.size);
   for (const c of candidates) {
     if (!sources.has(c.pipelineId) || !candidatePhases.includes(c.phase) || !line(c.repository) ||
         (frozen && (c.phase === "BUILT" || c.phase === "PUBLISHING")) ||
@@ -132,9 +169,25 @@ function validate(flow: ReleaseFlow, project: string) {
 }
 
 export async function releaseFlow(routes: DeliveryRoutes, project: string, credential: string, signal: AbortSignal,
-  change?: { expectedVersion: number } & Command) {
+  change?: { expectedVersion: number } & Command, current?: ReleaseFlow) {
   if (!id(project) || !credential) reject();
-  if (change?.action === "SAVE" && change.template !== undefined) checkSelection(change.template, change.graph, false);
+  let expectedGraph: Graph | undefined;
+  if (change?.action === "SAVE") {
+    if (change.template !== undefined) checkSelection(change.template, change.graph, false);
+    else checkGraph(change.graph);
+    if (change.graph.nodes.some(n => n.task)) expectedGraph = change.graph;
+  }
+  if (change?.action === "REPIN") {
+    const { teamTasks, reason } = change;
+    if (current?.state !== "ARMED" || !current.graph || current.projectId !== project || current.version !== change.expectedVersion ||
+        !validReason(reason) || !Array.isArray(teamTasks) || !teamTasks.every(exactPin)) reject();
+    const nodes = planNodes(current.graph);
+    if (teamTasks.length !== nodes.length || !nodes.some((n, i) => teamTasks[i]!.version > n.task.version) ||
+        nodes.some(({ task }, i) => task.id !== teamTasks[i]!.id ||
+          teamTasks[i]!.version <= task.version && !samePin(task, teamTasks[i]))) reject();
+    let index = 0;
+    expectedGraph = { ...current.graph, nodes: current.graph.nodes.map(n => n.task ? { ...n, task: teamTasks[index++]! } : n) };
+  } else if (change && change.action !== "SAVE" && current?.graph?.nodes.some(n => n.task)) expectedGraph = current.graph;
   if (change?.action === "START" && change.plan !== undefined && !validPlan(change.plan)) reject();
   const result = await requestJSON<ReleaseFlow>(routes.devops + "projects/" + project + "/release-flow", {
     signal, method: change ? "POST" : "GET",
@@ -144,6 +197,9 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
     body: change ? JSON.stringify(change) : undefined
   });
   const flow = validate(result, project);
+  if (change && expectedGraph && (!flow.graph || !sameGraph(flow.graph, expectedGraph) || flow.version !== change.expectedVersion + 1)) reject();
+  if (change?.action === "REPIN" && (flow.state !== "ARMED" || flow.template || flow.author !== current?.author ||
+      !flow.activatedBy || flow.reason !== change.reason)) reject();
   if (change?.action === "SAVE") {
     const selected = change.template;
     if (flow.graph?.planRequired !== change.graph.planRequired || flow.template?.templateId !== selected?.templateId ||

@@ -363,6 +363,8 @@
     "zoomIn": "Zoom in",
     "fit": "Fit to view",
     "repositories": "Repos",
+    "inputs": "Inputs",
+    "checks": "Parallel checks",
     "verify": "Verification",
     "condition": "Condition",
     "approval": "Decision",
@@ -580,6 +582,37 @@
     "note": "For review only. Approval and release still require separate authorization."
   },
   "ReleaseFlow": {
+    "tasks": {
+      "add": "Add plan check",
+      "replace": "Change task",
+      "active": "Active team tasks",
+      "choose": "Select a team task",
+      "limit": "Minimum distinct pipelines per requirement · {count}",
+      "identity": "Task details",
+      "update": "Update",
+      "input": "Plan input digest",
+      "PASSED": "Passed",
+      "BLOCKED": "Blocked",
+      "failed": "Unmet requirements · {count}",
+      "gate": "Enable release planning to add up to four distinct active tasks. Each checks every requirement when the batch starts. A failed check stops the batch before review.",
+      "loading": "Checking task versions…",
+      "inactive": "A task is inactive or unavailable. Check its active version in the task market.",
+      "empty": "No other active team tasks. Check the task market for review progress.",
+      "readError": "Could not verify active versions. Refresh the task list.",
+      "refresh": "Refresh tasks",
+      "changed": "A team task has changed. Choose its active version in node properties.",
+      "excessive": "A task requires more pipelines than this workflow includes. Check the pipeline selection and task thresholds.",
+      "compare": "Check versions",
+      "needsUpdate": "Update the task versions before starting a batch.",
+      "unchanged": "All tasks already use their active versions.",
+      "impact": "Only these task versions will change. The pipelines stay in place and the workflow stays active. It becomes a custom workflow. Project edit and activation permissions are required.",
+      "blocked": "A plan check blocked this batch. Approval and release were skipped. Select a check to see the unmet requirements.",
+      "checking": "Verify the active team task versions before starting.",
+      "locked": "Remove all plan checks before turning off release planning."
+    },
+    "PLAN_CHECK": "Plan check",
+    "REPIN": "Update versions",
+    "taskBindings": "A planned release supports up to four distinct team tasks.",
     "review": {
       "title": "My reviews",
       "compose": "View workflow",
@@ -738,6 +771,7 @@
     "FALSE": "No",
     "hint": {
       "VERIFY": "Check mainline merge evidence, signature and artifact for this pipeline.",
+      "PLAN_CHECK": "Check each requirement against the selected version. All checks must pass to proceed.",
       "CONDITION": "Evaluate the branch using the actual build attempts across the batch.",
       "APPROVAL": "A separate authorized member reviews the entire batch.",
       "STOP": "Stop the batch and retain its artifacts and evidence.",
@@ -1010,7 +1044,7 @@
   "TaskMarket": {
     "team": {
       "title": "Team tasks",
-      "intro": "Count distinct pipelines for each requirement. Approved versions can run alongside official checks in this project.",
+      "intro": "Count distinct pipelines per requirement. Active versions can be used for plan checks and release workflows in this project.",
       "empty": "No team tasks yet. Set a minimum for coordinated releases or routine changes.",
       "create": "New task",
       "revise": "Propose version",
@@ -1052,9 +1086,9 @@
       "coverage": "Checks run · {count}",
       "impact": {
         "SUBMIT": "Task names are permanent. An active version stays available during review.",
-        "APPROVE": "Approval activates this version immediately and replaces the previous version for new checks.",
+        "APPROVE": "This version will take effect immediately. Flows using an older version must update before starting another batch. Frozen batches stay unchanged.",
         "REJECT": "Rejecting the proposal keeps any active version available.",
-        "REVOKE": "New checks using this version will be refused. No other version will be activated automatically."
+        "REVOKE": "This version will be unavailable for new checks and batches. No other version will activate automatically. Frozen batches stay unchanged."
       }
     },
     "arrange": "Arrange checks",

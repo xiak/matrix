@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, RefreshCw } from "lucide-react";
+import { CalendarCheck2, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, RefreshCw } from "lucide-react";
 import { Button, NativeSelect, Spinner } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Edge } from "../domain/releaseGraph";
@@ -13,6 +13,7 @@ import { deliveryClient, stages, type ChangeEvidence, type ChangeReference, type
 import { changeTiming } from "../repositories/changeTiming";
 import { moveSelection, RunDetails } from "./DeliveryWorkbench";
 import { stepProgress } from "./ReleaseCanvas";
+import { PlanEvidence } from "./ReleasePlan";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./PipelineRun.module.css";
 
@@ -23,7 +24,7 @@ type Stage = typeof stages[number];
 type Progress = ChangeEvidence["flow"]["stages"][number]["state"] | "REJECTED" | "AWAITING_REVIEW" | "UNKNOWN";
 type Point = { key: string; label: string; state: Progress; status: string; pipeline?: string; stage?: Stage; branch?: string };
 type Column = { title: string; short: string; nodes: Point[] };
-type Row = { id: string; name: string; source: string };
+type Row = { id: string; name: string; source: string; planNode?: string };
 const marks = { SUCCEEDED: CircleCheck, WAITING: CircleDashed, RUNNING: LoaderCircle, SKIPPED: CircleMinus,
   FAILED: CircleX, REJECTED: CircleX, CANCELLED: CircleMinus, BLOCKED: CircleStop, AWAITING_REVIEW: CircleDashed,
   UNKNOWN: CircleDashed };
@@ -47,7 +48,7 @@ function Board({ rows, columns, edges, selected, choose, children }: {
   return <div className={styles.root} data-workflow>
     <section className={styles.scroller} aria-label={t("title")} onKeyDown={e => moveSelection(e, "focus")}>
       <div className={styles.flowLanes} data-columns={columns.length}>
-        <div className={styles.repoHeading}>{t("repositories")} <small>{rows.length}</small></div>
+        <div className={styles.repoHeading}>{t(rows.some(row => row.planNode) ? "inputs" : "repositories")} <small>{rows.length}</small></div>
         <div className={styles.flowHeaders}>
           {columns.map(({ title, short, nodes }, index) => {
             const tones = nodes.map(n => tone(n.state));
@@ -59,8 +60,9 @@ function Board({ rows, columns, edges, selected, choose, children }: {
           })}
         </div>
         <div className={styles.sources}>
-          {rows.map(row => <div key={row.id} className={styles.repo} data-current={!!current && row.id === current.pipeline}>
-            <GitBranch aria-hidden /><div><strong title={row.name}>{row.name}</strong>
+          {rows.map(row => <div key={row.id} className={styles.repo}
+            data-current={!!current && (row.planNode ? row.planNode === current.key : row.id === current.pipeline)}>
+            {row.planNode ? <CalendarCheck2 aria-hidden /> : <GitBranch aria-hidden />}<div><strong title={row.name}>{row.name}</strong>
               <small title={row.source}>{row.source}</small></div>
           </div>)}
         </div>
@@ -157,19 +159,22 @@ export function PipelineEvidence({ project, source, observation, name, verificat
 export function ReleaseRun({ flow, pipelines, ...access }: Runtime) {
   const t = useTranslations("ReleaseFlow");
   const runs = useTranslations("PipelineRuns");
-  const [selected, select] = useState<string>();
+  const [selected, select] = useState(() => flow.planChecks?.find(c => c.status === "BLOCKED")?.nodeId);
   const { nodes, edges } = flow.graph!;
   const sources = nodes.filter(n => n.kind === "VERIFY");
-  const rows = sources.map(n => {
+  const rows: Row[] = sources.map(n => {
     const id = n.pipelineId!;
     return { id, name: pipelines.find(p => p.id === id)?.name ?? id,
       source: flow.candidates.find(m => m.pipelineId === id)!.repository };
   });
-  const groups = [sources, nodes.filter(n => n.kind === "CONDITION"),
+  for (const check of flow.planChecks ?? []) {
+    rows.push({ id: "plan:" + check.nodeId, planNode: check.nodeId, name: check.name, source: t("PLAN_CHECK") + " · v" + check.version });
+  }
+  const groups = [[...sources, ...nodes.filter(n => n.kind === "PLAN_CHECK")], nodes.filter(n => n.kind === "CONDITION"),
     nodes.filter(n => n.kind === "APPROVAL" || n.kind === "STOP"), nodes.filter(n => n.kind === "RELEASE")];
   const headings = ["verify", "condition", "approval", "release"] as const;
   const columns = groups.map((group, i): Column => ({
-    title: runs(headings[i]!), short: runs(`short.${headings[i]!}`),
+    title: i === 0 && flow.planChecks ? runs("checks") : runs(headings[i]!), short: runs(`short.${headings[i]!}`),
     nodes: group.map(n => {
       const state = stepProgress(n, flow.state, flow.steps);
       const branch = edges.find(e => e.to === n.id)?.on;
@@ -180,9 +185,11 @@ export function ReleaseRun({ flow, pipelines, ...access }: Runtime) {
   })).filter(c => c.nodes.length);
   const node = nodes.find(n => n.id === selected);
   const member = flow.candidates.find(c => c.pipelineId === node?.pipelineId);
+  const result = flow.planChecks?.find(c => c.nodeId === selected);
   const picked = columns.flatMap(c => c.nodes).find(n => n.key === selected);
   return <Board rows={rows} columns={columns} edges={edges} selected={selected} choose={select}>
-    {member ? <PipelineEvidence key={member.pipelineId} project={flow.projectId} source={member}
+    {result && flow.plan ? <PlanEvidence check={result} plan={flow.plan} /> :
+      member ? <PipelineEvidence key={member.pipelineId} project={flow.projectId} source={member}
       name={rows.find(row => row.id === member.pipelineId)!.name} {...access} /> :
       <div className={styles.bar} role="status">{node && picked ? <div className={styles.caption}>
         <strong>{[picked.branch, picked.label, picked.status].filter(Boolean).join(" · ")}</strong>{t(`hint.${node.kind}`)}

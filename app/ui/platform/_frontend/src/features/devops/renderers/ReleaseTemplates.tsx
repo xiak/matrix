@@ -13,6 +13,7 @@ import {
 } from "../repositories/releaseTemplates";
 import { DirectoryTable, UtcTimestamp } from "./DirectoryTable";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
+import { TaskSelection, TaskWarning, usePlanTasks } from "./ReleasePlanTasks";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ReleaseComposer.module.css";
 
@@ -51,10 +52,11 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
   const detail = saved ?? result?.data;
   const latest = selected?.latest;
   const graph = edit?.graph ?? detail?.graph;
+  const tasks = usePlanTasks(!salesClosed ? edit?.graph : undefined, { tenant, project: project.id, routes, credential, onExpired });
   const issue = graph && (activationIssue(graph) ?? (graph.nodes.some(n =>
     n.pipelineId && !pipelines.some(p => p.id === n.pipelineId && p.projectId === project.id)) ? "bindings" : undefined));
   const unchanged = edit?.original && sameGraph(edit.original.graph, edit.graph);
-  const canSave = edit && !salesClosed && !issue && !unchanged && templateName(edit.name) && !saving;
+  const canSave = edit && !salesClosed && !issue && !tasks.issue && !unchanged && templateName(edit.name) && !saving;
   const canApply = detail && !edit && apply && !issue && !salesClosed;
   const problem = failure ?? list?.error ?? result?.error;
   const full = list?.data?.length === 16;
@@ -172,10 +174,11 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
             <Input name="template-name" value={edit.name} autoComplete="off" disabled={saving} required
               placeholder={t("placeholder")} onChange={e => setEdit({ ...edit, name: e.currentTarget.value })} />
           </FormField>}
-        <Checkbox name="template-plan-required" checked={!!edit.graph.planRequired} disabled={saving}
+        <Checkbox name="template-plan-required" checked={!!edit.graph.planRequired} disabled={saving || edit.graph.nodes.some(n => n.task)}
           onChange={e => setEdit({ ...edit, graph: e.currentTarget.checked ? { ...edit.graph, planRequired: true } :
             { nodes: edit.graph.nodes, edges: edit.graph.edges } })}>{plan("title")}</Checkbox>
-        <p role="status">{issue ? flow(issue) : t("separate")}</p>
+        <p role="status">{issue ? flow(issue) : edit.graph.nodes.some(n => n.task) ? flow("tasks.locked") : t("separate")}</p>
+        <TaskWarning tasks={tasks} />
       </div> : detail && latest && <>
         <div className={styles.line} data-template-version={detail.version}>
           <strong><bdi>{detail.name}</bdi></strong>
@@ -191,7 +194,7 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
         {issue ? <Alert status="warning">{flow(issue)}</Alert> : !apply && !salesClosed && <p>{t("frozen")}</p>}
       </>}
       {graph && <div inert={saving || undefined}><ReleaseCanvas key={edit ? "edit" : detail?.version}
-        graph={graph} pipelines={pipelines} state="DRAFT" steps={[]} editable={!!edit && !salesClosed && !saving}
+        graph={graph} pipelines={pipelines} state="DRAFT" steps={[]} tasks={tasks} editable={!!edit && !salesClosed && !saving}
         onChange={next => { if (edit && !saving) setEdit({ ...edit, graph: next }); }} /></div>}
       {detail && !edit && <details className={styles.proof}><summary>{t("evidence")}</summary>
         <code>{detail.templateId}</code><br /><code>{detail.digest}</code></details>}
@@ -207,6 +210,7 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
       <p>{t(intent === "save-template" ? "separate" : intent === "discard-template" ? "discardHint" : "applyHint")}</p>
       {intent !== "discard-template" && graph && <p>{project.name} · {graph.nodes.flatMap(n =>
         n.pipelineId ? [n.pipelineId] : []).join(", ")}{graph.planRequired && " · " + plan("title")}</p>}
+      {intent !== "discard-template" && graph && <TaskSelection graph={graph} tasks={tasks} />}
     </Dialog>}
   </section>;
 }

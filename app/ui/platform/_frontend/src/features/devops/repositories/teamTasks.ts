@@ -1,9 +1,8 @@
 import { requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { validText } from "../domain/requirement";
+import { validName, validPin, validReason, type TeamPin } from "../domain/teamTask";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
-export type TeamPin = { id: string; version: number; definitionDigest: string };
 type Version = TeamPin & { minimumPipelines: number; author: string; state: "PENDING" | "ACTIVE" | "REJECTED" | "REVOKED" };
 type Decision = "APPROVE" | "REJECT" | "REVOKE";
 export type TeamTask = {
@@ -15,19 +14,13 @@ export type TeamCommand = { expectedRevision: number; reason: string } & (
   { action: Decision; id: string; definitionDigest: string }
 );
 
-const validId = (x: unknown) => typeof x === "string" && /^team-[0-9a-f]{32}$/.test(x);
-const digest = (x: unknown) => typeof x === "string" && /^sha256:[0-9a-f]{64}$/.test(x);
 const user = (x: unknown) => typeof x === "string" && pipelineID.test(x);
-const printable = (s: string) => !/[\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s);
-export const validName = (s: string) => validText("release", s) && printable(s);
-export const validReason = (s: string) => validText("reason", s) && printable(s);
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 const minimum = (n: number) => positive(n) && n <= 8;
-export const validPin = (p: TeamPin) => !!p && validId(p.id) && positive(p.version) && digest(p.definitionDigest);
 function invalid(): never { throw new Error("INVALID_TEAM_TASK"); }
 
 function validSnapshot(t: TeamTask, tenant: string, project: string) {
-  if (!t || t.scope?.tenantId !== tenant || t.projectId !== project || !validId(t.id) ||
+  if (!t || t.scope?.tenantId !== tenant || t.projectId !== project ||
       !validName(t.name) || !validReason(t.reason) || !positive(t.revision) || !user(t.actor) || !isUTCInstant(t.recordedAt)) return false;
   const { latest, active } = t;
   const valid = (v: Version) => validPin(v) && v.id === t.id && v.version <= t.revision && minimum(v.minimumPipelines) && user(v.author);
@@ -71,7 +64,7 @@ export function teamClient(routes: DeliveryRoutes, tenant: string, project: stri
       if (cmd.action === "SUBMIT") {
         if (!minimum(cmd.minimumPipelines) || current?.latest.state === "PENDING" ||
             (current ? cmd.name !== undefined : !cmd.name || !validName(cmd.name))) invalid();
-      } else if (!current || !digest(cmd.definitionDigest) || (cmd.action === "REVOKE"
+      } else if (!current || !cmd.definitionDigest || (cmd.action === "REVOKE"
         ? current.active?.definitionDigest !== cmd.definitionDigest
         : current.latest.state !== "PENDING" || current.latest.definitionDigest !== cmd.definitionDigest)) invalid();
       const { status, body } = await requestJSONResponse<TeamTask>(path, {
