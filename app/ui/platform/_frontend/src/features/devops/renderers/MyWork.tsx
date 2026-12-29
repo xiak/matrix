@@ -1,0 +1,208 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { ArrowRight, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, Search, Workflow, X } from "lucide-react";
+import { Badge, Button, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
+import styles from "./MyWork.module.css";
+
+export type VisitRecord = { project: string; page: string };
+type Tab = "pending" | "changes" | "releases";
+export type WorkView = { tab?: Tab; query?: string; reviewsOnly?: boolean; page?: number; anchor?: string };
+type Props = {
+  projects: ResourceChoice[]; subjectId?: string; closed: boolean;
+  menu: SiderAction[]; recent: VisitRecord[]; reviewRef: Ref<HTMLButtonElement>;
+  view: WorkView; setView(value: WorkView): void;
+  openProject(id: string): void; openDirectory(): void; openPage(id: string, project?: string): void;
+  openReview(project?: string, review?: WorkReview): void; openChange(project: string, change: WorkChange): void;
+};
+
+const pageSize = 6;
+const releaseOrder = { FAILED: 0, BLOCKED: 1, APPROVED: 2, RELEASING: 3, WAITING_APPROVAL: 4, SUCCEEDED: 5 };
+
+export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, openProject, openDirectory, openPage,
+  view, setView, openReview, openChange }: Props) {
+  const t = useTranslations("PipelineConsole");
+  const review = useTranslations("ReleaseFlow");
+  const collection = useTranslations("Collection");
+  const locale = useLocale();
+  const [now, setNow] = useState(Date.now);
+  const search = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const origin = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { origin.current?.focus(); }, []);
+  const work = useMemo(() => projects.flatMap(project => {
+    const summary = personalWork(project, subjectId);
+    return summary ? [{ project, summary }] : [];
+  }), [projects, subjectId]);
+  const complete = work.length === projects.length;
+  const approvals = work.flatMap(({ project, summary }) => !closed && summary.review && Date.parse(summary.review.expiresAt) > now
+    ? [{ project, item: summary.review, kind: "review" as const }] : []).sort((a, b) => Date.parse(a.item.expiresAt) - Date.parse(b.item.expiresAt));
+  const deadline = approvals[0]?.item.expiresAt;
+  useEffect(() => {
+    if (!deadline) return;
+    const tick = setTimeout(() => setNow(Date.now), Math.min(2147483647, Math.max(0, Date.parse(deadline) - now)));
+    return () => clearTimeout(tick);
+  }, [deadline, now]);
+
+  const changes = useMemo(() => work.flatMap(({ project, summary }) =>
+    summary.changes.map(item => ({ project, item, kind: "change" as const })))
+    .sort((a, b) => (b.item.updatedAt ? Date.parse(b.item.updatedAt) : 0) - (a.item.updatedAt ? Date.parse(a.item.updatedAt) : 0)), [work]);
+  const releases = work.flatMap(({ project, summary }) => summary.release
+    ? [{ project, item: summary.release, kind: "release" as const }] : [])
+    .sort((a, b) => releaseOrder[a.item.state] - releaseOrder[b.item.state]);
+  const failures = changes.filter(({ item }) => item.checkState === "FAILED");
+  const pending = [...approvals, ...failures];
+  const onlyReviews = complete && !!approvals.length && !failures.length;
+  const onlyFailures = complete && !!failures.length && !approvals.length;
+  const names = { pending: onlyReviews ? review("review.title") : onlyFailures ? t("fixCheck") : t("workQueue"),
+    changes: t("myChanges"), releases: t("workReleases") };
+  // One inbox, driven by the person's work, never by a role name or an implicit project.
+  const sections: Tab[] = [];
+  if (pending.length || !complete || (!changes.length && !releases.length)) sections.push("pending");
+  if (changes.length) sections.push("changes");
+  if (releases.length) sections.push("releases");
+  const tab = view.tab && sections.includes(view.tab) ? view.tab : sections[0] ?? "pending";
+  const filtering = view.query !== undefined && tab === view.tab;
+  const canFilterReviews = tab === "pending" && !!approvals.length && !!failures.length;
+  const reviewsOnly = filtering && canFilterReviews && view.reviewsOnly;
+  const uniform = tab === "pending" && (onlyReviews || onlyFailures || reviewsOnly);
+  const items = tab === "changes" ? changes : tab === "releases" ? releases : reviewsOnly ? approvals : pending;
+  const term = filtering ? view.query?.trim().toLowerCase() : undefined;
+  const matches = term ? items.filter(({ item, project }) =>
+    [item.title, project.name, project.id, ...("runId" in item
+      ? [item.pipelineId, item.runId, t("changeRef", { number: item.changeNumber })] : ["v" + item.version])]
+      .some(value => value.toLowerCase().includes(term))) : items;
+  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+  const page = tab === view.tab ? Math.min(view.page ?? 1, pages) : 1;
+  const offset = (page - 1) * pageSize;
+  const fmt = useMemo(() => new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }), [locale]);
+  const visits = recent.flatMap(record => {
+    const project = projects.find(p => p.id === record.project);
+    const link = menu.find(item => !item.disabled && item.id === record.page);
+    return project && link ? [{ link, project }] : [];
+  });
+  const shortcuts = menu.filter(item => ["requirements", "project-changes", "software-releases"].includes(item.id) && !item.disabled);
+  const namedProjects = new Map(projects.map(p => [p.id, p.name]));
+  const ordered = Array.from(new Set([...visits.map(record => record.project.id), ...namedProjects.keys()]));
+  const changeTab = (key: string) => setView({ tab: sections.find(section => section === key) });
+  const closeSearch = () => { setView({ tab }); toggle.current?.focus(); };
+  const sample = work.some(({ summary }) => summary.sample);
+  const count = complete && pending.length > 0 && <span className={styles.count}>{pending.length}</span>;
+  const focusSearch = useRef(false);
+  useEffect(() => {
+    if (filtering && focusSearch.current) search.current?.focus();
+    focusSearch.current = false;
+  }, [filtering]);
+  const canOpenFlow = menu.some(item => item.id === "compose" && !item.disabled);
+
+  return <div className={styles.desk} data-my-work>
+    <Tabs.Root className={styles.primary} value={tab} onValueChange={changeTab}>
+      <div className={styles.bar}>
+        {sections.length > 1 ? <Tabs.List variant="underline" className={styles.tabs} aria-label={t("myWork")}>
+          {sections.map(key => <Tabs.Trigger key={key} value={key} data-work-tab={key}>
+            {names[key]}{key === "pending" && count}
+          </Tabs.Trigger>)}
+        </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>}
+        {(items.length > 1 || filtering) && <Button ref={toggle} variant="ghost" iconOnly size="small"
+          aria-label={filtering ? collection("clearFilters") : t("workSearch")} aria-expanded={filtering}
+          data-action="filter-work" onClick={() => {
+            if (filtering) return closeSearch();
+            focusSearch.current = true;
+            setView({ tab, query: "" });
+          }}>
+          {filtering ? <X aria-hidden /> : <Search aria-hidden />}
+        </Button>}
+      </div>
+      {filtering && <div className={styles.filters}>
+        <SearchInput name="work-search" aria-label={t("workSearch")} placeholder={t("workSearch")} ref={search}
+          value={view.query} autoComplete="off" maxLength={120}
+          clearAction={{ label: collection("clearSearch"), onClear: () => setView({ tab, reviewsOnly, query: "" }) }}
+          onChange={e => setView({ tab, reviewsOnly, query: e.currentTarget.value })}
+          onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing && !view.query) closeSearch(); }} />
+        {canFilterReviews && <Button data-action="project-review" variant={reviewsOnly ? "primary" : "secondary"}
+          aria-pressed={!!reviewsOnly} onClick={() => setView({ tab, query: view.query, reviewsOnly: !reviewsOnly })}>
+          {review("review.title")}
+        </Button>}
+      </div>}
+      <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
+        {matches.slice(offset, offset + pageSize).map(row => {
+          const { project, item } = row;
+          const key = project.id + "/" + (row.kind === "change" ? row.item.runId : row.kind + "/" + row.item.version);
+          const Icon = row.kind === "review" ? ClipboardCheck : row.kind === "change" ? GitPullRequest : Workflow;
+          const stamp = row.kind === "review" ? row.item.expiresAt : row.kind === "change" ? row.item.updatedAt : undefined;
+          const caption = row.kind === "change" ? <><span className={styles.pipeline}>{row.item.pipelineId} · </span>{t("changeRef", { number: row.item.changeNumber })}</>
+            : t("reviewBatch", { version: row.item.version });
+          const status = row.kind === "review" ? t("waitingReview") : row.kind === "change"
+            ? t(row.item.checkState === "FAILED" ? "fixCheck" : "SUCCEEDED") : review(`state.${row.item.state}`);
+          const tone = row.kind === "review" ? "warning" : row.kind === "change"
+            ? row.item.checkState === "FAILED" ? "danger" : "success"
+            : row.item.state === "SUCCEEDED" ? "success" : ["BLOCKED", "FAILED"].includes(row.item.state) ? "danger"
+            : row.item.state === "WAITING_APPROVAL" ? "neutral" : "info";
+          return <Button key={key} ref={key === view.anchor ? origin : undefined}
+            variant="ghost" className={styles.row} data-work-kind={row.kind} data-uniform={uniform || undefined}
+            data-work-review={row.kind === "review" ? project.id : undefined}
+            data-work-release={row.kind === "release" ? project.id : undefined}
+            data-work-change={row.kind === "change" ? row.item.runId : undefined}
+            disabled={row.kind === "release" && !canOpenFlow}
+            onClick={() => {
+              setView({ ...view, tab, page, anchor: key });
+              if (row.kind === "review") openReview(project.id, row.item);
+              else if (row.kind === "change") openChange(project.id, row.item);
+              else openPage("compose", project.id);
+            }}>
+            <span className={styles.symbol}><Icon aria-hidden /></span>
+            <span className={styles.subject}><strong title={item.title}>{item.title}</strong>
+              <small title={row.kind === "change" ? row.item.pipelineId : undefined}><bdi>{project.name}</bdi> · {caption}</small></span>
+            {stamp && <time dateTime={stamp} title={stamp}>{row.kind === "review"
+              ? t("workDeadline", { time: fmt.format(new Date(stamp)) }) : fmt.format(new Date(stamp))}</time>}
+            {!uniform && <Badge status={tone}>{status}</Badge>}
+          </Button>;
+        })}
+        {tab === "pending" && !complete && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
+          aria-label={review("review.title")} onClick={() => openReview()}>
+          <span className={styles.symbol}><ClipboardCheck aria-hidden /></span>
+          <span className={styles.subject}><strong>{review("review.title")}</strong><small>{t("viewReviews")}</small></span>
+          <ChevronRight aria-hidden />
+        </Button>}
+        {!matches.length && (complete || term) && <Typography.Text tone="muted" className={styles.empty}>
+          {term ? collection("noMatchingItems") : t("emptyWork")}
+        </Typography.Text>}
+        {(pages > 1 || sample) && <div className={styles.foot}>
+          {sample && <span>{t("sampleWork")}</span>}
+          {pages > 1 && <TablePagination mode="cursor" labels={{ previous: collection("previous"), next: collection("next"),
+            summary: t("workResults", { page, pages }) }}
+            previous={page > 1 ? () => setView({ ...view, tab, anchor: undefined, page: page - 1 }) : undefined}
+            next={page < pages ? () => setView({ ...view, tab, anchor: undefined, page: page + 1 }) : undefined} />}
+        </div>}
+      </Tabs.Content>
+    </Tabs.Root>
+    <aside className={styles.secondary}>
+      <section aria-label={t("myProjects")}>
+        <div className={styles.heading}>
+          <Typography.Title as="h2" level={3}>{t("myProjects")}</Typography.Title>
+          <Button variant="ghost" size="small" data-action="all-projects" onClick={openDirectory}>
+            {t("allProjects")}<ArrowRight aria-hidden />
+          </Button>
+        </div>
+        {ordered.slice(0, 4).map(id => <Button className={styles.link} variant="ghost" key={id}
+          data-work-project={id} onClick={() => openProject(id)}>
+          <Folder aria-hidden /><span title={id}>{namedProjects.get(id)}</span><ChevronRight aria-hidden />
+        </Button>)}
+      </section>
+      {visits.length ? <section aria-label={t("recent")}>
+        <div className={styles.heading}><Typography.Title as="h2" level={3}>{t("recent")}</Typography.Title></div>
+        {visits.map(({ project, link }) => <Button key={project.id + "/" + link.id}
+          variant="ghost" className={styles.link} data-recent={link.id} aria-haspopup={link.dialog ? "dialog" : undefined}
+          onClick={() => openPage(link.id, project.id)}>
+          <History aria-hidden /><span>{link.label}<small>{project.name}</small></span><ChevronRight aria-hidden />
+        </Button>)}
+      </section> : shortcuts.length ? <section aria-label={t("quickLinks")}>
+        <div className={styles.heading}><Typography.Title as="h2" level={3}>{t("quickLinks")}</Typography.Title></div>
+        {shortcuts.map(({ id, label, icon: Icon }) => <Button className={styles.link} key={id} variant="ghost"
+          data-work-link={id} onClick={() => openPage(id)}>
+          <Icon aria-hidden /><span>{label}</span><ChevronRight aria-hidden />
+        </Button>)}
+      </section> : null}
+    </aside>
+  </div>;
+}

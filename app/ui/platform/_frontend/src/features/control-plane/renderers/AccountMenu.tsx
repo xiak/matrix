@@ -10,7 +10,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
-import { ChevronRight, ClipboardList, LogOut, MapPin, Monitor, Repeat2, ShieldCheck } from "lucide-react";
+import { BadgeCheck, ChevronRight, ClipboardList, LogOut, MapPin, Monitor, Repeat2, ShieldCheck } from "lucide-react";
 import { HeaderPopover, useHeaderPopover } from "./HeaderPopover";
 import styles from "./AccountMenu.module.css";
 
@@ -29,6 +29,8 @@ type AccountMenuProps = Readonly<{
   identity: AccountIdentity;
   platform?: boolean;
   accessHref?: string | null;
+  grantsHref?: string;
+  personal?: boolean;
   onLogout(): void;
   onOpenChange(open: boolean): void;
   open: boolean;
@@ -40,14 +42,15 @@ type AccountMenuProps = Readonly<{
 
 const accountMenuId = "global-account-menu";
 
-export function AccountMenu({ identity, platform, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
+export function AccountMenu({ identity, platform, personal, grantsHref, administration = [], accessHref = "/console/access/", onLogout, onOpenChange, open, revoking, roleAccessHref, roleSessionActive = false }: AccountMenuProps) {
   const t = useTranslations("AccountMenu");
   const directory = useTranslations("ServiceDirectory");
   const scope = useTranslations("ConsoleScope");
   const context = platform ? scope("scopeLabel") : t("tenant");
   const platformText = useTranslations("Platform");
   const links = [
-    ...(platform ? [
+    ...(grantsHref ? [{ href: grantsHref, label: scope("grants"), hint: t("grantsHint"), Icon: BadgeCheck }] : []),
+    ...(platform || personal ? [
       { href: "/console/access/settings/?section=personal-security", label: scope("personal"), hint: t("personalHint"), Icon: ShieldCheck },
       { href: "/console/access/sessions/", label: platformText("sessions"), hint: t("sessionsHint"), Icon: Monitor }
     ] : []),

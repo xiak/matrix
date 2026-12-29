@@ -15,6 +15,42 @@ export type Slot = {
   };
 };
 export type ResourceChoice = { id: string; name: string; projectId?: string };
+export type WorkReview = { title: string; version: number; digest: string; expiresAt: string };
+export type WorkChange = {
+  title: string; pipelineId: string; changeNumber: number; runId: string; checkState: "FAILED" | "SUCCEEDED";
+  updatedAt?: string;
+};
+const releaseStates = ["WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED"] as const;
+type WorkRelease = { title: string; version: number; state: typeof releaseStates[number] };
+type PersonalWork = {
+  subjectId: string; projectId: string; sample?: true; review?: WorkReview; changes: WorkChange[];
+  release?: WorkRelease;
+};
+
+// An ordinary project list grants no access to reviews or attributed changes.
+// Use a personal summary only for the exact identity and already verified project.
+export function personalWork(item: ResourceChoice, principal?: string): PersonalWork | undefined {
+  if (!principal || !("myWork" in item)) return;
+  const work = item.myWork as PersonalWork;
+  if (!work || work.subjectId !== principal || work.projectId !== item.id ||
+      work.sample !== undefined && work.sample !== true || !Array.isArray(work.changes) || work.changes.length > 20) return;
+  const title = (v: string) => typeof v === "string" && v.trim() && v.length <= 240;
+  const date = (v: string) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) && Number.isFinite(Date.parse(v));
+  const { review, release } = work;
+  if (review !== undefined && (!review || !title(review.title) || !valid(review.version) ||
+      typeof review.digest !== "string" || !digest.test(review.digest) || !date(review.expiresAt))) return;
+  if (release !== undefined && (!release || review || !title(release.title) || !valid(release.version) ||
+      !releaseStates.includes(release.state))) return;
+  const runs = new Set<string>();
+  for (const row of work.changes) {
+    if (!row || !title(row.title) || !id(row.pipelineId) || !valid(row.changeNumber) ||
+        typeof row.runId !== "string" || !/^pipeline-run-[a-f0-9]{48}$/.test(row.runId) || runs.has(row.runId) ||
+        row.updatedAt !== undefined && !date(row.updatedAt) ||
+        row.checkState !== "FAILED" && row.checkState !== "SUCCEEDED") return;
+    runs.add(row.runId);
+  }
+  return work;
+}
 export type Directory = { projects: ResourceChoice[]; connections: ResourceChoice[]; pipelines: ResourceChoice[] };
 type Page = { scope: { tenantId: string }; items: ResourceChoice[]; nextAfter?: string };
 

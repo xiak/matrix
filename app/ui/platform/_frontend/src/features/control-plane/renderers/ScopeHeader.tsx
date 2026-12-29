@@ -72,11 +72,13 @@ export function ScopeHeader({ current, menu, toolsRef, identity, home, platform,
     });
   };
   const scope = platform ? t("platform") : identity.tenant.name;
+  const product = !platform && products.find(item => item.selected);
   const Icon = current?.icon ?? (platform ? ShieldCheck : Building2);
   const Module = menu ? "button" : "div";
   return <ConsoleHeaderContent notifications={role.mode === "USER"} home={home} scope={<>
     <Module className={styles.module} data-current-module={current?.id} type={menu ? "button" : undefined} {...menu}>
       <Icon aria-hidden="true" />
+      {product && product.label !== current?.label && <span className={styles.productName}>{product.label}</span>}
       <strong title={current?.label ?? scope}>{current?.label ?? scope}</strong>
       {current && scope && scope !== current.label && <span className={styles.scopeName} title={scope}>{scope}</span>}
     </Module>
@@ -87,6 +89,8 @@ export function ScopeHeader({ current, menu, toolsRef, identity, home, platform,
     </ProductMenu>
   } account={
     <AccountMenu identity={identity} platform={platform} open={active === "account"} onOpenChange={(show) => toggle("account", show)}
+      grantsHref={links.find(link => link.id === "grants")?.href}
+      personal={role.mode === "USER" && !platform}
       accessHref={role.mode === "USER" && !platform && manageAccount ? "/console/access/" : null}
       roleAccessHref={role.supported && !platform ? "/console/access/role-access/" : undefined}
       administration={auditHref && !platform ? [{ id: "audit", href: auditHref }] : []}

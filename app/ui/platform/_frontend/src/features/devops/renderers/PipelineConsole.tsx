@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Boxes, ChevronDown, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, ContentPage, FormField, LoadingNotice, Typography } from "@ui/xiak";
+import { Boxes, ChevronDown, ChevronRight, GitBranch, RefreshCw } from "lucide-react";
+import { NativeSelect, Alert, Badge, Button, Card, ContentPage, DelayedSpinner, FormField, LoadingNotice, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline } from "../repositories/delivery";
@@ -35,7 +35,6 @@ type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 function Workspace({ view = "overview", restoring, pipelinesPending, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
-  const ids = useId();
   const expire = useExpireEffectiveCredential();
   const client = deliveryClient(tenant, credential, routes);
   const [creating, setCreating] = useState<"create" | "manage">();
@@ -199,13 +198,35 @@ function Workspace({ view = "overview", restoring, pipelinesPending, routes, ten
       </div>}
     </div>
     {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
-    {!creating && view === "pipelines" && <div className={styles.directory}>{pipelines.map((item) => <div className={styles.route} key={item.id} aria-current={result?.pipelineId === item.id || undefined}>
-      <div id={ids + "-" + item.id}><strong>{item.name}</strong>{item.id !== item.name && <code>{item.id}</code>}</div>
-      <Button type="button" variant="ghost" aria-describedby={ids + "-" + item.id} disabled={pending || restoring || pipelinesPending}
-        loading={pending && result?.pipelineId === item.id && "rotate"} onClick={() => {
-          setQuery(item.id); void load(item.id);
-        }}>{result?.pipelineId === item.id ? <><RefreshCw size={15} aria-hidden />{t("refresh")}</> : t("open")}</Button>
-    </div>)}</div>}
+    {!creating && view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&
+      <div className={styles.shortcuts} role="group" aria-label={t("quickAccess")}>
+        {pipelines.slice(0, 3).map(item => <Button key={item.id} variant="secondary" data-pipeline-shortcut={item.id}
+          disabled={pending} onClick={() => { setQuery(item.id); void load(item.id); }}>
+          <GitBranch aria-hidden />
+          <span>{item.name}{item.id !== item.name && <code>{item.id}</code>}</span>
+          <ChevronRight aria-hidden />
+        </Button>)}
+      </div>}
+    {!creating && view === "pipelines" && pipelines.length > 0 &&
+      <div className={styles.directory} role="group" aria-label={t("views.pipelines")}>
+        {pipelines.map(item => {
+          const selected = result?.pipelineId === item.id;
+          const busy = pending && query === item.id;
+          const icon = selected ? <RefreshCw aria-hidden /> : <ChevronRight aria-hidden />;
+          return <Button key={item.id} variant="ghost" block className={styles.pipelineRow} data-pipeline-row={item.id}
+            aria-current={selected || undefined} aria-description={t(selected ? "refresh" : "open")}
+            aria-busy={busy || undefined} aria-disabled={pending || undefined} disabled={restoring || pipelinesPending}
+            onClick={() => {
+              if (pending) return;
+              setQuery(item.id);
+              void load(item.id);
+            }}>
+            <GitBranch aria-hidden />
+            <span><strong>{item.name}</strong>{item.id !== item.name && <> <code>{item.id}</code></>}</span>
+            {busy ? <DelayedSpinner fallback={icon} /> : icon}
+          </Button>;
+        })}
+      </div>}
     {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}
       salesClosed={salesClosed} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
       onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}

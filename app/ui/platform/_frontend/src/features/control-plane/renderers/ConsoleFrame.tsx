@@ -1,10 +1,10 @@
 "use client";
 
-import { Fragment, Suspense, memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { Fragment, Suspense, memo, useEffect, useReducer, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMessages, useTranslations, type Messages } from "next-intl";
-import { ChevronRight, LayoutDashboard, Menu, Settings2, Star, X, type LucideIcon } from "lucide-react";
-import { App, Button, ContentLoader, ContentPage, Drawer, Layout, Sider, Skeleton } from "@ui/xiak";
+import { ChevronLeft, ChevronRight, LayoutDashboard, Menu, Settings2, Star, X, type LucideIcon } from "lucide-react";
+import { App, Button, ContentLoader, ContentPage, Drawer, Layout, Sider, Skeleton, useLeaveConfirmation, type SiderMenu } from "@ui/xiak";
 import { accountAccessViews, accountSettingsSection, accountSettingsSections, defaultAccountSettingsSection, type AccountSettingsSection } from "@/features/auth/domain/accounts";
 import { accountAccessTitle } from "@/features/auth/renderers/AccountAccessRenderer";
 import { localeMessages, localeStorageKey } from "@/i18n/LocaleProvider";
@@ -206,7 +206,7 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
   const showBack = !query || workflow || (labels.overview ? organization || companies && (detail || create) : detail || labels.createTenant && create);
   const parentLabel = organization ? labels.returnHome : add ? labels.returnDetails : labels.parent;
   const back = showBack && parentLabel ? { label: parentLabel, disabled: true, onClick: () => {} } : undefined;
-  const dual = preview || !["overview", "audit", "access", "messages", "devops"].includes(selection.section);
+  const dual = preview || !selection.product && !["overview", "audit", "access", "messages", "devops", "applications"].includes(selection.section);
   const frame = <ConsoleFrame header={header ?? (persistent ? null : <PendingConsoleHeader />)} home="/console/" atHome={false} rail={[]} items={[]}
     productName="" productIcon={LayoutDashboard} pageTitle={title ?? ""} transitionKey="" preview={dual}
     railOnly={organization} continuous={organization || companies} restoring={{ back, initial: !query, optionalBack }}>
@@ -220,18 +220,41 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
 
 // Product reads rebuild the projection array. Compare only the visible
 // fields consumed by this menu so unrelated metrics do not repaint its links.
-const NavigationItems = memo(function NavigationItems({ items, closeSidebar, selectedSection, compact }: {
+const NavigationItems = memo(function NavigationItems({ items, closeSidebar, selectedSection, compact, home, workspace }: {
   items: FrameLink[]; compact: boolean; closeSidebar(): void; selectedSection?: AccountSettingsSection;
+  home?: string; workspace?: SiderMenu | null;
 }) {
   const t = useTranslations("Console");
-  return <nav aria-label={t("navigation")} className={styles.contextNavigation}
+  const leave = useLeaveConfirmation();
+  return <nav aria-label={workspace?.label ?? t("navigation")} className={styles.contextNavigation} data-product-menu={home ? "true" : undefined}
     onScroll={event => {
       // Fixed labels escape the scrolling column. Match its offset without
       // rerendering or reading layout for every individual icon.
       const menu = event.currentTarget;
       menu.style.setProperty("--console-menu-scroll", -menu.scrollTop + "px");
     }}>
-    {items.map((item, index) => {
+    {home && <Link href={home} onAccepted={closeSidebar} className={styles.contextItem + " " + styles.returnHome} data-action="return-console">
+      <span className={styles.contextIcon}><ChevronLeft aria-hidden="true" /></span>
+      <span className={styles.contextLabel}>{t("returnHome")}</span>
+    </Link>}
+    {workspace ? workspace.items.map((item, index) => {
+      const route = item.routeId && items.find(link => link.id === item.routeId);
+      const Icon = item.icon;
+      const content = <><span className={styles.contextIcon}><Icon aria-hidden="true" /></span>
+        <span className={styles.contextLabel}>{item.label}</span></>;
+      const select = () => item.selected && !item.nested ? closeSidebar() : leave(() => { closeSidebar(); item.onSelect(); });
+      return <Fragment key={item.id}>
+        {item.group && item.group !== workspace.items[index - 1]?.group && <p>{item.group}</p>}
+        {route ? <Link href={route.href} aria-current={item.selected ? "page" : undefined} className={styles.contextItem}
+          data-selected={item.selected || undefined} onAccepted={closeSidebar}
+          onNavigate={route.selected && (!item.selected || item.nested) ? event => { event.preventDefault(); select(); } : undefined}>
+          {content}
+        </Link> : <button type="button" ref={item.ref} data-action={item.id} className={styles.contextItem + " " + styles.contextItemButton}
+          disabled={item.pending || item.disabled} aria-busy={item.pending || undefined}
+          aria-current={item.selected ? "page" : undefined} aria-haspopup={item.dialog ? "dialog" : undefined}
+          data-selected={item.selected || undefined} onClick={select}>{content}</button>}
+      </Fragment>;
+    }) : items.map((item, index) => {
       const Icon = item.icon;
       return (
         <Fragment key={item.id}>
@@ -245,13 +268,27 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, sel
       );
     })}
   </nav>;
-}, (a, b) => a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.selectedSection === b.selectedSection &&
+}, (a, b) => a.home === b.home && a.workspace === b.workspace && a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.selectedSection === b.selectedSection &&
   a.items.length === b.items.length && a.items.every((item, i) => {
     const other = b.items[i];
     return other && item.id === other.id && item.icon === other.icon && item.href === other.href &&
       item.selected === other.selected && item.label === other.label && item.hint === other.hint &&
       item.group === other.group && item.count === other.count && item.settings?.join() === other.settings?.join();
   }));
+
+// Route changes remount the workspace. Preserve only which rows occupied
+// space, never their labels, project selection, refs or callbacks.
+type MenuState = { current: SiderMenu | null; visible?: Set<string> };
+function receiveMenu(previous: MenuState, current: SiderMenu | null): MenuState {
+  const visible = current && !current.items.some(item => item.pending)
+    ? new Set(current.items.map(item => item.id)) : previous.visible;
+  return { current, visible };
+}
+
+function visibleMenu(menu?: SiderMenu, previous?: Set<string>) {
+  if (!menu || !previous || !menu.items.some(item => item.pending && !previous.has(item.id))) return menu;
+  return { ...menu, items: menu.items.filter(item => !item.pending || previous.has(item.id)) };
+}
 
 type ConsoleFrameProps = {
   header: ReactNode | FrameHeader;
@@ -263,6 +300,8 @@ type ConsoleFrameProps = {
   productName: string;
   productIcon: LucideIcon;
   items: FrameLink[];
+  productMenu?: boolean;
+  preparingMenu?: SiderMenu;
   railOnly?: boolean;
   continuous?: boolean;
   pageTitle: string;
@@ -278,7 +317,7 @@ type ConsoleFrameProps = {
 };
 
 export function ConsoleFrame({ header, module, home, atHome, preview, rail, productIcon: ProductContextIcon, restoring,
-  productName, items, railOnly, continuous, pageTitle, actions, utility, rechecking, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
+  productName, items, productMenu, preparingMenu, railOnly, continuous, pageTitle, actions, utility, rechecking, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
   const t = useTranslations("Console");
   const navigationText = useTranslations("ServiceNavigation");
   const navigation = useConsoleNavigation();
@@ -287,7 +326,10 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
   // Resolve both surfaces from the same authorized links, including direct
   // visits and history navigation. A detail can own a different page heading.
   const accountText = useTranslations("AccountAccess");
-  const selected = module ?? items.find(item => item.selected);
+  const [{ current: contribution, visible }, setContribution] = useReducer(receiveMenu, { current: null });
+  const workspaceMenu = visibleMenu(productMenu && !navigation.pendingHref && contribution ? contribution : preparingMenu, visible);
+  const page = workspaceMenu?.items.find(item => item.selected);
+  const selected = module ?? (page ? { ...page, href: navigation.currentHref } : items.find(item => item.selected));
   const location = navigation.pendingHref ?? (persistent ? navigation.currentHref : undefined);
   const selectedSection = location && selected?.id === "settings" && selected.settings?.length !== 1
     ? accountSettingsSection(new URL(location, "https://matrix.invalid").searchParams.get("section"))
@@ -297,7 +339,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
   const moduleTitle = typeof header === "function" ? current?.label : undefined;
   // When the context already contains every shortcut, one navigation region
   // is sufficient. Keep the focused editor, favorites and cross-product rail.
-  const single = !railOnly && !preview && rail.every(link => items.some(item => item.href === link.href));
+  const single = !railOnly && !preview && (productMenu || rail.every(link => items.some(item => item.href === link.href)));
   const [collapsed, setCollapsed] = useState(readCollapsePreference);
   function collapse(next: boolean) {
     setCollapsed(next);
@@ -378,7 +420,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
         </Sider.ContextMenu> : !railOnly && <>
           <Drawer side="start" active={sidebarOverlayOpen} label={t("productNavigation")} onDismiss={closeSidebar}>
             <Sider.ContextMenu
-              className={styles.contextMenu}
+              className={styles.contextMenu} data-product={productMenu || undefined}
               id="console-product-navigation"
               inert={sidebarIsDrawer && !sidebarOverlayOpen}
               ref={sidebarPanel}
@@ -388,7 +430,8 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
                 <strong title={productName}>{productName}</strong>
                 <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebar} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
               </div>
-              <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} selectedSection={selectedSection} />
+              <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} selectedSection={selectedSection}
+                home={productMenu ? home : undefined} workspace={workspaceMenu} />
               {single && <Sider.Toggle className={styles.collapseButton} controls="console-product-navigation"
                 collapsed={collapsed} label={t(collapsed ? "expandNavigation" : "collapseNavigation")} onChange={collapse} />}
             </Sider.ContextMenu>
@@ -406,7 +449,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
               iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>} moduleTools={moduleTools}
             trailing={actions} /></Suspense>}
           <ContentPage.Body className={restoring && navigation.selection.section !== "messages" ? styles.waitingBody : continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={restoring ? undefined : transitionKey}>
-            {children}
+            <Sider.MenuContext.Provider value={productMenu ? setContribution : null}>{children}</Sider.MenuContext.Provider>
           </ContentPage.Body>
         </ContentPage>
       </Layout.Content>

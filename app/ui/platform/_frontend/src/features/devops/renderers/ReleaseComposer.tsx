@@ -234,13 +234,15 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         {saved && <span role="status"><CheckCircle2 aria-hidden />{t("saved")}</span>}
         {draft && <span>{t("unsaved")}</span>}
         {flow && <Button variant="ghost" size="small" data-action="preview-permissions" aria-haspopup="dialog"
-          disabled={pending} onClick={() => setPermissionsOpen(true)}><ShieldCheck aria-hidden />{t("preview.title")}</Button>}
+          title={t("preview.title")} aria-label={t("preview.title")}
+          disabled={pending} onClick={() => setPermissionsOpen(true)}><ShieldCheck aria-hidden /><span>{t("preview.title")}</span></Button>}
         {flow && permissionsOpen && !intent && <PermissionPreview flow={flow} project={project} credential={credential}
           routes={routes} pending={pending} dirty={!!draft} editable={editable && !locked}
           retryKey={enforcement?.version === flow.version ? enforcement.key : undefined} onIntent={setEnforcement}
           header={header} onDenied={deny} onReload={() => replace("reload")} onClose={() => setPermissionsOpen(false)} />}
-        <Button variant="ghost" size="small" data-action="refresh" disabled={pending} onClick={() => replace("reload")}>
-          {pending ? <Spinner /> : <RefreshCw aria-hidden />}{t("refresh")}</Button>
+        <Button variant="ghost" size="small" data-action="refresh" disabled={pending} title={t("refresh")}
+          aria-label={t("refresh")} onClick={() => replace("reload")}>
+          {pending ? <Spinner /> : <RefreshCw aria-hidden />}<span>{t("refresh")}</span></Button>
         {editable && <Button size="small" variant="secondary" data-action="SAVE"
           disabled={locked || !graph.nodes.length || (!!flow?.graph && !draft)} onClick={() => run("SAVE")}>{t("SAVE")}</Button>}
         {flow && commands(flow).map((action) => <Button key={action} size="small" data-action={action} disabled={!allowed(action)}
@@ -316,8 +318,8 @@ type ReviewDecision = "APPROVE" | "REJECT";
 type ReviewView = ReleaseReview | "loading" | "submitting" | "accessLost" | "unavailable" | "unknown" |
   "changed" | "EXPIRED" | "APPROVED" | "REJECTED";
 
-export function ProjectReview({ project, routes, credential, salesClosed, onExpired, onBack, onCompose }:
-  Omit<Props, "pipelines"> & { onCompose?: (link: ReviewLink) => void }) {
+export function ProjectReview({ project, routes, credential, salesClosed, onExpired, onBack, onCompose, expected }:
+  Omit<Props, "pipelines"> & { onCompose?: (link: ReviewLink) => void; expected?: ReviewLink }) {
   const t = useTranslations("ReleaseFlow");
   const [view, setView] = useState<ReviewView>("loading");
   const [decision, setDecision] = useState<ReviewDecision>();
@@ -356,6 +358,8 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
           return action === "APPROVE" ? "APPROVED" : "REJECTED";
         }
         const result = await read();
+        if (expected && result.flow && (result.flow.projectId !== expected.projectId || result.flow.version !== expected.version ||
+            result.flow.digest !== expected.digest || Date.parse(result.flow.expiresAt) !== Date.parse(expected.expiresAt))) return "changed";
         return result.flow && expired(result.flow) ? "EXPIRED" : result;
       } catch (error) {
         if (signal.aborted || !(error instanceof HttpProblem) || error.status !== 409) throw error;
@@ -376,7 +380,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
       clearTimeout(timer);
       if (!signal.aborted) request.current = undefined;
     }
-  }, [routes, project.id, credential, onExpired]);
+  }, [routes, project.id, credential, onExpired, expected]);
 
   useReleaseEntry(sync, request, header);
 

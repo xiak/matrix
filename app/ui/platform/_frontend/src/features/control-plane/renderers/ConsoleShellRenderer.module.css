@@ -257,6 +257,7 @@
   line-height: var(--xiak-line-height-control);
 }
 .contextNavigation > p:first-child { margin-block-start: 0; }
+.contextNavigation[data-product-menu] > p { margin-block-start: var(--xiak-space-16); }
 
 .contextItem {
   position: relative;
@@ -318,6 +319,22 @@
 
 .contextIcon { display: grid; place-items: center; color: var(--xiak-color-label); }
 .contextItem:hover .contextIcon { color: inherit; }
+.contextItem.returnHome {
+  margin-block-end: var(--xiak-spacing-tight);
+  gap: var(--xiak-spacing-narrow);
+  color: var(--xiak-color-text-muted);
+  font-weight: var(--xiak-font-weight-medium);
+}
+.contextItem.returnHome .contextIcon { color: inherit; }
+.contextItem.returnHome .contextIcon > svg { stroke-width: 2; }
+.contextItem.returnHome:is(:hover, :focus-visible) { color: var(--xiak-color-text-strong); }
+.contextItemButton[aria-busy="true"] { cursor: progress; }
+.contextItemButton:disabled:not([aria-busy="true"]) {
+  color: var(--xiak-color-text-disabled);
+  cursor: not-allowed;
+}
+.contextItemButton:disabled:not([aria-busy="true"]) .contextIcon { color: inherit; }
+.contextItemButton:disabled:not([aria-busy="true"])::before { background: transparent; }
 .contextItem[data-selected="true"] .contextIcon { color: var(--xiak-color-accent-text); }
 
 .contextIcon > svg {
@@ -476,8 +493,18 @@
   border-bottom-color: var(--console-page-divider, var(--console-divider));
   --xiak-font-size-page-context: var(--console-page-title, var(--xiak-font-size-subtitle));
 }
-.shellBase a[data-navigation-pending="true"] { color: var(--xiak-color-accent-text); }
-.contextItem[data-navigation-pending="true"]::before { background: var(--xiak-color-bg-item-hover); }
+.shellBase a[data-navigation-pending="true"]:not([data-selected="true"]) { color: var(--xiak-color-accent-text); }
+.contextItem[data-navigation-pending="true"]:not([data-selected="true"])::before { background: var(--xiak-color-bg-item-hover); }
+
+@container matrix-control-shell (width < 35rem) {
+  .contextMenu[data-product] .contextHeader { min-height: var(--xiak-layout-header-height); }
+  .contextNavigation[data-product-menu] {
+    padding-block: var(--xiak-spacing-narrow) var(--xiak-space-16);
+    --xiak-navigation-item-height: var(--xiak-touch-target);
+  }
+  .contextNavigation[data-product-menu] .returnHome { margin-block-end: var(--xiak-spacing-narrow); }
+  .contextNavigation[data-product-menu] > p { margin-block-start: var(--xiak-spacing-tight); }
+}
 
 @container matrix-control-shell (max-width: 57.5rem) {
   .shellBase .mobileMenuButton { display: grid; }
