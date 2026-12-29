@@ -4,8 +4,8 @@ import { wholeSecond } from "../domain/releasePlan";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
 import { validLimits, type PlanPolicy } from "./planPolicy";
 import { planTaskIds, type PlanTaskId } from "./taskCatalog";
-
 import { validPin, type TeamPin } from "./teamTasks";
+
 type Task = { id: PlanTaskId; version: 1; definitionDigest?: never } | TeamPin;
 type PlanWindow = { release: string; opensAt: string; closesAt: string };
 export type PlanCheck = PlanWindow & {

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronRight, GitPullRequest } from "lucide-react";
-import { Alert, Badge, Button, Card, Dialog, FormField, Input, PageHeader } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Dialog, FormField, Input, PageHeader, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -12,16 +12,16 @@ import styles from "./TaskMarket.module.css";
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
   subjectId?: string; salesClosed: boolean; onBack(): void; onExpired(): void;
-  onCheck(tasks: TeamTask[]): void;
+  renderCheck(tasks: TeamTask[], close: () => void, invalidate: (issue: Issue) => void): ReactNode;
 };
 type Issue = "denied" | "changed" | "unavailable";
 type Client = ReturnType<typeof teamClient>;
 
-export function TeamTasks({ routes, tenant, credential, project, subjectId, salesClosed, onBack, onExpired, onCheck }: Props) {
+export function TeamTasks({ routes, tenant, credential, project, subjectId, salesClosed, onBack, onExpired, renderCheck }: Props) {
   const t = useTranslations("TaskMarket.team");
   const m = useTranslations("TaskMarket");
   const client = useMemo(() => teamClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
-  const [selected, select] = useState<TeamTask | "new">();
+  const [selected, select] = useState<TeamTask | "new" | "check">();
   const [refresh, setRefresh] = useState<{ n: number; saved?: TeamTask }>({ n: 0 });
   const [issue, setIssue] = useState<Issue>();
   const result = useProjectRead(issue ? undefined : client.list, onExpired, undefined, 0, refresh.n);
@@ -29,6 +29,10 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const failure = issue ?? result?.error;
   const saved = refresh.saved;
   const found = saved && rows?.find(row => row.id === saved.id);
+  function invalidate(problem: Issue) {
+    select(undefined);
+    setIssue(problem);
+  }
   function reload(saved?: TeamTask) {
     select(undefined);
     setIssue(undefined);
@@ -46,7 +50,7 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
             {t("create")}
           </Button>}
           {rows.some(row => row.active) && <Button size="small" data-action="check-team-tasks" variant="secondary"
-            onClick={() => onCheck(rows.filter(row => row.active))}>{m("planCheck")}</Button>}
+            onClick={() => select("check")}>{m("planCheck")}</Button>}
         </div>
         <span className={styles.hint}>{t("intro")}</span>
         {saved && <span role="status">{found?.revision === saved.revision && found.latest.definitionDigest === saved.latest.definitionDigest &&
@@ -59,15 +63,18 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
             <span className={styles.copy}>
               <span className={styles.line}><strong><bdi>{row.name}</bdi></strong>
                 <Badge status={row.latest.state === "ACTIVE" ? "success" : "info"}>v{row.latest.version} · {t(row.latest.state)}</Badge></span>
-              <span className={styles.hint}>{row.active ? t("inUse", { version: row.active.version, count: row.active.minimumPipelines }) : t("inactive")}</span>
+              <span className={styles.hint}>{row.latest.state === "ACTIVE" ? t("rule", { count: row.latest.minimumPipelines }) :
+                row.active ? t("inUse", { version: row.active.version, count: row.active.minimumPipelines }) : t("inactive")}</span>
             </span>
             <ChevronRight aria-hidden />
           </Button>)}
         </div>
       </>}
-    {rows && selected && <TaskEditor current={selected === "new" ? undefined : selected}
-      client={client} salesClosed={salesClosed} subjectId={subjectId} onExpired={onExpired}
-      onClose={() => select(undefined)} onSaved={reload} onIssue={problem => { select(undefined); setIssue(problem); }} />}
+    {rows && selected && (selected === "check" ?
+      renderCheck(rows.filter(row => row.active), () => select(undefined), invalidate) :
+      <TaskEditor current={selected === "new" ? undefined : selected}
+        client={client} salesClosed={salesClosed} subjectId={subjectId} onExpired={onExpired}
+        onClose={() => select(undefined)} onSaved={reload} onIssue={invalidate} />)}
   </section>;
 }
 
@@ -163,13 +170,14 @@ function TaskEditor({ client, current, salesClosed, subjectId, onExpired, onClos
             onClick={() => show(current!.revision)}>{t("current")}</Button>}
         </div>
         {history && <Alert status="info">{t("history")}</Alert>}
-        <span>{row.active ? t("inUse", { version: row.active.version, count: row.active.minimumPipelines }) : t("inactive")}</span>
+        {row.latest.state !== "ACTIVE" && <span>{row.active
+          ? t("inUse", { version: row.active.version, count: row.active.minimumPipelines }) : t("inactive")}</span>}
         <div className={styles.line}><Badge>v{row.latest.version} · {t(row.latest.state)}</Badge>{t("rule", { count: row.latest.minimumPipelines })}</div>
         <dl className={styles.facts}>
-          <div><dt>{t("author")}</dt><dd><bdi>{row.latest.author}</bdi></dd></div>
-          <div><dt>{t("event")}</dt><dd>{t(row.action)} · <bdi>{row.actor}</bdi><br />{row.recordedAt}</dd></div>
+          <div><dt>{t("author")}</dt><dd><Table.Identifier value={row.latest.author} /></dd></div>
+          <div><dt>{t("event")}</dt><dd>{t(row.action)}<Table.Identifier value={row.actor} /><time dateTime={row.recordedAt}>{row.recordedAt}</time></dd></div>
           <div><dt>{t("reason")}</dt><dd><bdi>{row.reason}</bdi></dd></div>
-          <div><dt>{m("definitionDigest")}</dt><dd><code>{row.latest.definitionDigest}</code></dd></div>
+          <div><dt>{m("definitionDigest")}</dt><dd><Table.Identifier value={row.latest.definitionDigest} /></dd></div>
         </dl>
         {!history && <div className={styles.line}>
           {!salesClosed && (row.latest.state === "PENDING" ? row.latest.author === subjectId

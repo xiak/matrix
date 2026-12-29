@@ -4367,6 +4367,134 @@ async function visitCheck(replies: (Response | Promise<Response>)[]) {
   return f;
 }
 
+const teamId = "team-" + "1".repeat(32);
+const proposal = { id: teamId, version: 1, definitionDigest: digest, state: "PENDING", author: "editor", minimumPipelines: 2 };
+const submittedTask = { scope: { tenantId: "tenant" }, projectId: "sales", name: "联调", id: teamId, revision: 1, action: "SUBMIT",
+  actor: "editor", recordedAt: "2027-01-01T11:30:20.672Z", reason: "运费与包装", latest: proposal };
+const activeVersion = { ...proposal, state: "ACTIVE" };
+const approvedTask = { ...submittedTask, actor: "checker", revision: 2, latest: activeVersion, active: activeVersion,
+  action: "APPROVE", reason: "核实范围" };
+const teamPage = (...tasks: unknown[]) => page(tasks, { projectId: "sales" });
+const teamCard = () => document.querySelector<HTMLButtonElement>("[data-team-task]")!;
+const teamAction = (decision: string, confirm = false) =>
+  document.querySelector<HTMLButtonElement>(`button[data-team-${confirm ? "confirm" : "action"}="${decision}"]`)!;
+const teamInput = (name: string, value: string) =>
+  fireEvent.change(document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!, { target: { value } });
+
+it("submits only project parameters, retries one unknown result with the same key and reads current membership", async () => {
+  const f = await visitMarket([teamPage(), Response.json({}, { status: 503 }), Response.json(submittedTask), teamPage(submittedTask)]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(projectAction("create-team-task")).toBeTruthy());
+  fireEvent.click(projectAction("create-team-task"));
+  expect(teamAction("SUBMIT", true).disabled).toBe(true);
+  teamInput("task-name", "联调");
+  teamInput("task-reason", "运费与包装");
+  teamInput("minimum-pipelines", "9");
+  expect(teamAction("SUBMIT", true).disabled).toBe(true);
+  teamInput("minimum-pipelines", "2");
+  fireEvent.click(teamAction("SUBMIT", true));
+  await screen.findByRole("alert");
+  fireEvent.click(teamAction("SUBMIT", true));
+  await waitFor(() => expect(teamCard()?.dataset.taskState).toBe("PENDING"));
+  expect(projectAction("check-team-tasks")).toBeNull();
+  expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/sales/team-tasks");
+  expect(f.mock.calls).toHaveLength(7);
+  const command = f.mock.calls[4]![1]!;
+  expect(JSON.parse(String(command.body))).toEqual({ action: "SUBMIT", expectedRevision: 0, minimumPipelines: 2, name: "联调", reason: "运费与包装" });
+  expect(new Headers(command.headers).get("Idempotency-Key")).toBeTruthy();
+  expect(f.mock.calls[5]![1]).toMatchObject({ headers: command.headers, body: command.body, method: "POST" });
+  expect(f.mock.calls[6]![1]!.method).toBe("GET");
+});
+
+it("confirms the exact proposal, opens history read-only and clears the directory after a denied withdrawal", async () => {
+  const f = await visitMarket([teamPage(submittedTask), Response.json(approvedTask), teamPage(approvedTask),
+    Response.json(submittedTask), Response.json({}, { status: 403 })]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(teamCard()).toBeTruthy());
+  fireEvent.click(teamCard());
+  fireEvent.click(teamAction("APPROVE"));
+  teamInput("task-reason", "核实范围");
+  expect(f.mock.calls).toHaveLength(4);
+  fireEvent.click(teamAction("APPROVE", true));
+  await waitFor(() => expect(teamCard()?.dataset.taskState).toBe("ACTIVE"));
+  expect(JSON.parse(String(f.mock.calls[4]![1]!.body))).toEqual({ expectedRevision: 1, id: teamId, action: "APPROVE",
+    definitionDigest: digest, reason: "核实范围" });
+  fireEvent.click(teamCard());
+  fireEvent.click(projectAction("older-team-task"));
+  await waitFor(() => expect(projectAction("current-team-task")).toBeTruthy());
+  expect(f.mock.calls[6]![0]).toBe(installedRoutes.devops + "projects/sales/team-tasks?id=" + teamId + "&revision=1");
+  expect(teamAction("APPROVE") || teamAction("REVOKE")).toBeNull();
+  fireEvent.click(projectAction("current-team-task"));
+  fireEvent.click(teamAction("REVOKE"));
+  teamInput("task-reason", "停用");
+  fireEvent.click(teamAction("REVOKE", true));
+  await waitFor(() => expect(teamCard()).toBeNull());
+  expect(document.querySelector("[data-team-revision]")).toBeNull();
+  expect(f.mock.calls).toHaveLength(8);
+});
+
+it("pins the active version alongside official checks, rejects a different digest and invalidates a stale plan", async () => {
+  const pin = { id: teamId, version: 1, definitionDigest: digest };
+  const report = { ...precheck, checks: [taskResult("PLAN_WINDOW"), { ...taskResult(teamId), ...pin }] };
+  const pending = { ...approvedTask, actor: "editor", revision: 3, action: "SUBMIT", latest: {
+    ...proposal, version: 2, minimumPipelines: 4, definitionDigest: "sha256:" + "3".repeat(64) } };
+  const f = await visitMarket([teamPage(pending), Response.json(report),
+    Response.json({ ...report, checks: [report.checks[0], { ...report.checks[1], definitionDigest: pending.latest.definitionDigest }] }),
+    Response.json({}, { status: 409 }), teamPage()]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(projectAction("check-team-tasks")).toBeTruthy());
+  fireEvent.click(projectAction("check-team-tasks"));
+  fillCheck();
+  fireEvent.click(tickTask("PLAN_WINDOW"));
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("PASSED"));
+  expect(planResult()?.textContent).toContain("联调");
+  expect(JSON.parse(String(f.mock.calls[4]![1]!.body))).toEqual({ ...checkWindow, tasks: [{ id: "PLAN_WINDOW", version: 1 }], teamTasks: [pin] });
+  runCheck();
+  await screen.findByRole("alert");
+  expect(planResult()).toBeNull();
+  runCheck();
+  await waitFor(() => expect(document.querySelector('[name="check-team-task"]')).toBeNull());
+  expect(projectAction("run-plan-check")).toBeNull();
+  expect(teamCard()).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("任务已变化");
+  expect(f.mock.calls).toHaveLength(7);
+  fireEvent.click(projectAction("refresh-team-tasks"));
+  await waitFor(() => expect(projectAction("create-team-task")).toBeTruthy());
+  expect(projectAction("check-team-tasks")).toBeNull();
+  expect(f.mock.calls).toHaveLength(8);
+});
+
+it("allows team-only prechecks and removes both the selection and the project list on lost access", async () => {
+  const f = await visitMarket([teamPage(approvedTask), Response.json({}, { status: 403 })]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(projectAction("check-team-tasks")).toBeTruthy());
+  fireEvent.click(projectAction("check-team-tasks"));
+  fillCheck();
+  const checkbox = document.querySelector<HTMLInputElement>('[name="check-team-task"]')!;
+  fireEvent.click(checkbox);
+  expect(projectAction("run-plan-check").disabled).toBe(true);
+  fireEvent.click(checkbox);
+  runCheck();
+  await screen.findByRole("alert");
+  expect(teamCard()).toBeNull();
+  expect(projectAction("run-plan-check")).toBeNull();
+  expect(f.mock.calls).toHaveLength(5);
+  expect(JSON.parse(String(f.mock.calls[4]![1]!.body))).toEqual({ ...checkWindow, tasks: [],
+    teamTasks: [{ id: teamId, version: 1, definitionDigest: digest }] });
+});
+
+it("never offers a foreign team task or an unapproved version for execution", async () => {
+  const f = await visitMarket([teamPage({ ...approvedTask, projectId: "another" }), teamPage({ ...approvedTask, active: proposal })]);
+  fireEvent.click(projectAction("team-tasks"));
+  await screen.findByRole("alert");
+  expect(teamCard()).toBeNull();
+  fireEvent.click(projectAction("refresh-team-tasks"));
+  await screen.findByRole("alert");
+  expect(projectAction("check-team-tasks")).toBeNull();
+  expect(f.mock.calls).toHaveLength(5);
+});
+
 it("runs only the selected plan checks, returning verified blockers and versions without Git or release commands", async () => {
   const blocked = { ...precheck, status: "BLOCKED",
     checks: [taskResult("PLAN_REVIEW", ["winter"]), taskResult("PLAN_WINDOW"), taskResult("PLAN_CHANGES", ["free-shipping", "winter"])] };

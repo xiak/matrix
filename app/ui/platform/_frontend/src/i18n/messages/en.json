@@ -1046,6 +1046,8 @@
       "denied": "Permission denied or task unavailable. Refresh the list.",
       "uncertain": "The outcome is unknown. Retry the same request or close and refresh the list.",
       "retry": "Retry",
+      "selection": "Choose at least one team task or official check.",
+      "official": "Official checks",
       "choose": "Active team tasks · Up to four",
       "coverage": "Checks run · {count}",
       "impact": {
