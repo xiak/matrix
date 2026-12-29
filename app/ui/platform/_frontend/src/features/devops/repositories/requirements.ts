@@ -25,29 +25,47 @@ type IntegrationItem = ChangeReference & Pick<ProjectChange, "repositoryBindingI
   mergeTrial?: { status: "PREPARED"; mergeBase: string; archiveDigest: string } | { status: "CONFLICT" | "UNAVAILABLE" };
 };
 export type AdmissionAction = "SUBMIT" | "APPROVE" | "RETURN" | "CANCEL";
+type OriginStatus = "PASSED" | "MISSING" | "MISMATCH";
+type OriginState = OriginStatus | "NOT_STARTED" | "INVALIDATED" | "EXPIRED" | "LEGACY";
+type OriginItem = ChangeReference & { itemOrdinal: number } & (
+  { status: "PASSED"; reason: "VERIFIED"; mode: "GRAPH" | "SEQUENTIAL"; verificationAttempt: number;
+    signedResults: number; revisionDigest: string; archiveDigest: string; buildDigest: string; checkDigest: string; evidenceDigest: string } |
+  { status: "MISSING"; reason: "NO_SOURCE" | "NO_BUILD" | "NO_REPORT" | "NO_SIGNATURE" } |
+  { status: "MISMATCH"; reason: "MISMATCH" }
+);
+type OriginReport = {
+  checker: "MATRIX_EXECUTION_ORIGIN"; checkerVersion: 1; policy: "SIGNED_SOURCE"; policyVersion: 1;
+  entry: number; basisDigest: string; issuedAt: string; expiresAt: string;
+  status: OriginStatus; reportDigest: string; items: OriginItem[];
+};
 type AdmissionReceipt = ProjectScope & {
-  requirementId: string; requirementVersion: number; release: string; definitionVersion: 1;
+  requirementId: string; requirementVersion: number; release: string;
   version: number; entry: number; basisDigest: string; requestedBy: string; submittedAt: string; expiresAt: string;
   actor: string; action: AdmissionAction; reason: string; recordedAt: string;
-};
-const admissions = ["READY", "BLOCKED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED", "RETURNED",
+} & (
+  { definitionVersion: 1; provenanceDigest?: never; provenanceStatus?: never } |
+  { definitionVersion: 2; provenanceDigest: string; provenanceStatus: OriginStatus }
+);
+const admissions = ["READY", "BLOCKED", "PROVENANCE_BLOCKED", "WAITING_EXTERNAL", "WAITING_REVIEW", "APPROVED", "RETURNED",
   "CANCELLED", "EXPIRED", "CHANGED", "PARTIAL", "MERGED"] as const;
 type Admission = {
   status: typeof admissions[number];
   basisDigest: string; canSubmit: boolean; last?: AdmissionReceipt;
 };
-type GateState = "MERGED" | "PARTIAL" | "REVIEW_NEEDED" | "BLOCKED" | "PASSED" | "WAITING_EXTERNAL";
+type GateState = "MERGED" | "PARTIAL" | "REVIEW_NEEDED" | "BLOCKED" | "PASSED" | "WAITING_EXTERNAL" | "WAITING_PROVENANCE";
 export type IntegrationNode = { id: string; kindVersion: 1; needs: string[] } & (
   { kind: "REQUIREMENT_REVIEW"; state: RequirementState } |
   { kind: "RUN_RESULT"; state: IntegrationItem["checkState"]; itemOrdinal: number } |
   { kind: "SOURCE_CHECK"; state: IntegrationItem["status"]; itemOrdinal: number } |
+  { kind: "EXECUTION_ORIGIN"; state: OriginState } |
   { kind: "SUBMISSION_GATE" | "APPROVAL_GATE"; state: GateState } |
   { kind: "HUMAN_ADMISSION"; state: Admission["status"] | "NOT_STARTED" }
 );
 export type IntegrationReview = ProjectScope & {
   requirementId: string; version: number; observedAt: string;
   status: "BLOCKED" | "CHECKED" | "PARTIAL" | "MERGED"; items: IntegrationItem[]; admission?: Admission;
-  workflow: { definitionId: "requirement-integration"; definitionVersion: 1; definitionDigest: string; nodes: IntegrationNode[] };
+  provenance?: OriginReport;
+  workflow: { definitionId: "requirement-integration"; definitionVersion: 2; definitionDigest: string; nodes: IntegrationNode[] };
 };
 type ReleaseMember = Pick<RequirementSummary, "id" | "title" | "version" | "state"> & {
   runIds: string[]; admission?: Admission["status"]; basisDigest?: string; decisionVersion?: number;
@@ -129,13 +147,18 @@ function instant(value: string) {
 }
 function checkReceipt(item: Requirement, d: AdmissionReceipt) {
   if (d?.scope?.tenantId !== item.scope.tenantId || d.projectId !== item.projectId || d.requirementId !== item.id ||
-      d.requirementVersion !== item.version || d.release !== item.release || d.definitionVersion !== 1 ||
+      d.requirementVersion !== item.version || d.release !== item.release ||
       !positive(d.version) || !positive(d.entry) || !principal(d.actor) || !principal(d.requestedBy) ||
       !digest(d.basisDigest) || !validText("reason", d.reason) || !isUTCInstant(d.recordedAt) ||
       !isUTCInstant(d.submittedAt) || !isUTCInstant(d.expiresAt) ||
       Date.parse(d.expiresAt) - Date.parse(d.submittedAt) !== 86400000 ||
       instant(d.expiresAt).slice(19) !== instant(d.submittedAt).slice(19) ||
       instant(d.recordedAt) < instant(d.submittedAt) || instant(d.recordedAt) >= instant(d.expiresAt)) reject();
+  if (d.definitionVersion === 1) {
+    if ("provenanceDigest" in d || "provenanceStatus" in d) reject();
+  } else if (d.definitionVersion !== 2 || !digest(d.provenanceDigest) ||
+      !["PASSED", "MISSING", "MISMATCH"].includes(d.provenanceStatus) ||
+      (d.provenanceStatus !== "PASSED" && (d.action === "APPROVE" || d.version === d.entry + 2))) reject();
   const self = d.actor === d.requestedBy;
   switch (d.action) {
     case "SUBMIT":
@@ -151,12 +174,49 @@ function checkReceipt(item: Requirement, d: AdmissionReceipt) {
   }
 }
 
+// The signed evidence is frozen on submission. Later remote observations and
+// child runs must not replace the inputs of that admission entry.
+function checkOrigin(report: IntegrationReview): OriginState {
+  const { admission, provenance: proof, items, observedAt } = report;
+  const last = admission?.last;
+  if (last?.definitionVersion === 2) {
+    if (!proof || Object.keys(proof).length !== 11 || proof.checker !== "MATRIX_EXECUTION_ORIGIN" ||
+        proof.checkerVersion !== 1 || proof.policy !== "SIGNED_SOURCE" || proof.policyVersion !== 1 ||
+        proof.entry !== last.entry || proof.basisDigest !== last.basisDigest || proof.issuedAt !== last.submittedAt ||
+        proof.expiresAt !== last.expiresAt || proof.status !== last.provenanceStatus || proof.reportDigest !== last.provenanceDigest ||
+        !Array.isArray(proof.items) || proof.items.length !== items.length) reject();
+    let overall: OriginStatus = "PASSED";
+    for (const [i, row] of proof.items.entries()) {
+      const ref = items[i]!;
+      if (!row || row.itemOrdinal !== i + 1 || row.pipelineId !== ref.pipelineId ||
+          row.runId !== ref.runId || row.inputDigest !== ref.inputDigest) reject();
+      const size = Object.keys(row).length;
+      if (row.status === "PASSED") {
+        if (size !== 14 || row.reason !== "VERIFIED" || !digest(row.revisionDigest) || !digest(row.archiveDigest) ||
+            !digest(row.buildDigest) || !digest(row.checkDigest) || !digest(row.evidenceDigest) ||
+            !positive(row.verificationAttempt) || row.verificationAttempt > 100 ||
+            (row.mode === "SEQUENTIAL" ? row.signedResults !== 1 :
+              row.mode !== "GRAPH" || !Number.isInteger(row.signedResults) || row.signedResults < 2 || row.signedResults > 6)) reject();
+      } else if (row.status === "MISSING") {
+        if (size !== 6 || !["NO_SOURCE", "NO_BUILD", "NO_REPORT", "NO_SIGNATURE"].includes(row.reason)) reject();
+        if (overall !== "MISMATCH") overall = "MISSING";
+      } else if (row.status === "MISMATCH" && size === 6 && row.reason === "MISMATCH") overall = "MISMATCH";
+      else reject();
+    }
+    if (proof.status !== overall) reject();
+  } else if ("provenance" in report) reject();
+  if (!last) return "NOT_STARTED";
+  if (last.action === "CANCEL" || last.action === "RETURN") return "INVALIDATED";
+  if (instant(observedAt) >= instant(last.expiresAt)) return "EXPIRED";
+  return last.definitionVersion === 1 ? "LEGACY" : last.provenanceStatus;
+}
+
 // The two gates describe the same material at this observation. Neither is a grant.
 function checkWorkflow(item: Requirement, report: IntegrationReview, eligible: boolean) {
   const { workflow, items, status, admission } = report;
-  if (!workflow || workflow.definitionId !== "requirement-integration" || workflow.definitionVersion !== 1 ||
+  if (!workflow || workflow.definitionId !== "requirement-integration" || workflow.definitionVersion !== 2 ||
       !digest(workflow.definitionDigest) || Object.keys(workflow).length !== 4 || !Array.isArray(workflow.nodes) ||
-      workflow.nodes.length !== 4 + 2 * items.length) reject();
+      workflow.nodes.length !== 5 + 2 * items.length) reject();
   let index = 0;
   function check(id: string, kind: IntegrationNode["kind"], state: IntegrationNode["state"], needs: string[], ordinal?: number) {
     const node = workflow.nodes[index++];
@@ -176,7 +236,11 @@ function checkWorkflow(item: Requirement, report: IntegrationReview, eligible: b
   const common = status === "MERGED" || status === "PARTIAL" ? status :
     item.state !== "REVIEWED" ? "REVIEW_NEEDED" : !eligible ? "BLOCKED" : undefined;
   check("submit", "SUBMISSION_GATE", common ?? "PASSED", inputs);
-  check("approve", "APPROVAL_GATE", common ?? (status === "CHECKED" ? "PASSED" : "WAITING_EXTERNAL"), inputs);
+  const origin = checkOrigin(report);
+  check("origin", "EXECUTION_ORIGIN", origin, ["submit"]);
+  const approval = origin === "NOT_STARTED" || origin === "INVALIDATED" || origin === "EXPIRED" ? "WAITING_PROVENANCE" :
+    origin === "MISSING" || origin === "MISMATCH" ? "BLOCKED" : status === "CHECKED" ? "PASSED" : "WAITING_EXTERNAL";
+  check("approve", "APPROVAL_GATE", common ?? approval, [...inputs, "origin"]);
   check("admission", "HUMAN_ADMISSION", admission?.status ?? "NOT_STARTED", ["submit", "approve"]);
 }
 
@@ -202,6 +266,7 @@ function checkAdmission(item: Requirement, report: IntegrationReview, eligible: 
   else if (last.basisDigest !== stage.basisDigest ||
     report.items.some(row => ["HEAD_CHANGED", "BASE_CHANGED", "CONFIG_CHANGED", "CLOSED"].includes(row.status))) expected = "CHANGED";
   else if (!eligible) expected = "BLOCKED";
+  else if (last.definitionVersion === 2 && last.provenanceStatus !== "PASSED") expected = "PROVENANCE_BLOCKED";
   else if (report.status !== "CHECKED") expected = "WAITING_EXTERNAL";
   else expected = last.action === "SUBMIT" ? "WAITING_REVIEW" : "APPROVED";
   if (stage.status !== expected ||
@@ -238,7 +303,8 @@ function checkMember(member: ReleaseMember, rows: IntegrationItem[]) {
   } else if (admission === "MERGED" || admission === "PARTIAL" || admission === "READY" ||
       (admission === "APPROVED" && (!checked || decisionVersion < 2)) ||
       (admission === "WAITING_REVIEW" && !checked) || (admission === "WAITING_EXTERNAL" && (!eligible || checked)) ||
-      (admission === "BLOCKED" && eligible) || (["CANCELLED", "RETURNED"].includes(admission) && decisionVersion < 2)) reject();
+      (admission === "BLOCKED" && eligible) || (admission === "PROVENANCE_BLOCKED" && !eligible) ||
+      (["CANCELLED", "RETURNED"].includes(admission) && decisionVersion < 2)) reject();
 }
 
 function checkRelease(report: ReleaseIntegration, reconcile?: string) {
@@ -712,15 +778,18 @@ export function requirementsClient(tenant: string, project: string, credential: 
       const { last } = stage;
       const expectedVersion = last?.version ?? 0;
       const basisDigest = action === "SUBMIT" ? stage.basisDigest : last?.basisDigest;
+      const provenanceDigest = action === "APPROVE" ? last?.provenanceDigest : undefined;
       const { body, status } = await requestJSONResponse<AdmissionReceipt>(root + "/" + item.id + "/integration", {
         method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
-        body: JSON.stringify({ action, expectedVersion, basisDigest, requirementVersion: item.version, reason })
+        body: JSON.stringify({ action, expectedVersion, basisDigest, requirementVersion: item.version, reason, provenanceDigest })
       });
       checkReceipt(item, body);
       if (status !== 200 || body.version !== expectedVersion + 1 || body.actor !== actor || body.action !== action ||
           body.reason !== reason || body.basisDigest !== basisDigest ||
-          (action !== "SUBMIT" && (!last || body.entry !== last.entry || body.requestedBy !== last.requestedBy ||
-            body.submittedAt !== last.submittedAt || body.expiresAt !== last.expiresAt))) reject();
+          (action === "SUBMIT" ? body.definitionVersion !== 2 :
+            !last || body.definitionVersion !== last.definitionVersion || body.provenanceDigest !== last.provenanceDigest ||
+            body.provenanceStatus !== last.provenanceStatus || body.entry !== last.entry || body.requestedBy !== last.requestedBy ||
+            body.submittedAt !== last.submittedAt || body.expiresAt !== last.expiresAt)) reject();
       return body;
     },
     async submit(id: string, command: RequirementCommand, key: string, signal: AbortSignal) {

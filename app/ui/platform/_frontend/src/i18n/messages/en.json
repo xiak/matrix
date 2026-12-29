@@ -1589,9 +1589,10 @@
           "REVIEW_NEEDED": "Requirement review needed",
           "WAITING_EXTERNAL": "Awaiting repository review",
           "PARTIAL": "Partially merged",
-          "MERGED": "All merged"
+          "MERGED": "All merged",
+          "WAITING_PROVENANCE": "Awaiting origin check"
         },
-        "hint": "Select a run to inspect its pipeline. Both sets of criteria cover all repositories. An independent decision is still required.",
+        "hint": "Select a run to view its pipeline. New requests require repository and execution origin checks, followed by independent approval.",
         "record": "Select a run to inspect its pipeline. Merge status reflects repository activity. Check the admission record for the decision.",
         "basis": "Workflow definition and evidence",
         "definition": "Definition digest",
@@ -1618,7 +1619,8 @@
         "CHANGED": "Inputs changed",
         "BLOCKED": "Blocked",
         "PARTIAL": "Partially merged",
-        "MERGED": "Merged"
+        "MERGED": "Merged",
+        "PROVENANCE_BLOCKED": "Execution origin blocked"
       },
       "action": {
         "SUBMIT": "Request approval",
@@ -1633,7 +1635,7 @@
         "CANCEL": "Withdrawn"
       },
       "confirm": {
-        "SUBMIT": "This request fixes the selected changes, heads and bases for 24 hours. Another person reviews it after repository checks pass.",
+        "SUBMIT": "Submitting fixes the changes, heads and bases and creates an execution origin report valid for 24 hours. An independent reviewer can approve once the repository and origin checks pass.",
         "APPROVE": "All linked repositories will be checked again. Approval covers this request only and does not merge any code.",
         "RETURN": "Explain what needs to change. A new request is required after corrections.",
         "CANCEL": "Withdraw this request. Completed merges will remain on record."
@@ -1678,6 +1680,48 @@
         "REVIEW_REQUIRED": "Review required",
         "UNVERIFIED": "Not verified",
         "MERGE_UNCONFIRMED": "Merge unconfirmed"
+      },
+      "origin": {
+        "title": "Execution origin",
+        "entry": "Entry {number}",
+        "legacy": "This legacy request follows the original admission rules. No execution origin report was generated.",
+        "state": {
+          "NOT_STARTED": "Checked on request",
+          "EXPIRED": "Expired",
+          "INVALIDATED": "Invalidated",
+          "LEGACY": "Legacy request",
+          "HISTORICAL": "Historical report",
+          "MISSING": "Missing evidence",
+          "MISMATCH": "Origin mismatch",
+          "PASSED": "Origins verified"
+        },
+        "blocked": "{count, plural, one {# repository blocked} other {# repositories blocked}}",
+        "history": "This evidence belongs to a past request and cannot support a current approval.",
+        "scope": "This check compares source inputs with signed execution receipts for each repository. It does not scan for vulnerabilities.",
+        "issued": "Issued",
+        "expires": "Expires",
+        "basisDigest": "Request basis digest",
+        "reportDigest": "Origin report digest",
+        "reason": {
+          "VERIFIED": "Origin and signatures verified",
+          "NO_SOURCE": "Source snapshot missing",
+          "NO_BUILD": "Build record missing",
+          "NO_REPORT": "Verification report missing",
+          "NO_SIGNATURE": "Missing execution signature. Verify again using a runner pool that signs results and update the linked run.",
+          "MISMATCH": "Execution evidence does not match the requested source"
+        },
+        "runId": "Original run",
+        "inputDigest": "Input digest",
+        "mode": "Verification",
+        "GRAPH": "Graph",
+        "SEQUENTIAL": "Sequential",
+        "attempt": "Attempt {attempt}",
+        "results": "Signed results",
+        "revisionDigest": "Pipeline revision digest",
+        "archiveDigest": "Source archive digest",
+        "buildDigest": "Build digest",
+        "checkDigest": "Check digest",
+        "evidenceDigest": "Evidence digest"
       }
     },
     "noRelease": "No requirements match this release and filter",

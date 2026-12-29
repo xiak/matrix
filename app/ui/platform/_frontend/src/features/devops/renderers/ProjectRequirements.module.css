@@ -203,7 +203,7 @@
   margin-bottom: .5rem;
   grid-template-columns: minmax(0, 1fr);
 }
-.gates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.gates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
 .join { display: flex; justify-content: center; align-items: center; }
 .route { grid-template-columns: minmax(0, 1.2fr) auto minmax(0, 1fr); align-items: stretch; }
 .diagram svg { width: 1rem; height: 1rem; align-self: center; flex: none; }
@@ -223,7 +223,7 @@
 .node:is([data-state=PASSED], [data-state=SUCCEEDED], [data-state=CHECKED], [data-state=REVIEWED], [data-state=APPROVED]) > span {
   color: var(--xiak-color-status-success);
 }
-.node:is([data-state=FAILED], [data-state=BLOCKED], [data-state=CHANGED]) > span { color: var(--xiak-color-status-danger); }
+.node:is([data-state=FAILED], [data-state=BLOCKED], [data-state=CHANGED], [data-state=MISSING], [data-state=MISMATCH], [data-state=PROVENANCE_BLOCKED]) > span { color: var(--xiak-color-status-danger); }
 button.node { cursor: pointer; font: inherit; color: inherit; background: var(--xiak-color-bg-popover); }
 button.node strong span { display: inline-block; }
 button.node :is(svg, strong) { color: var(--xiak-color-accent-text); }
@@ -251,7 +251,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   }
   .gates { grid-column: 3; grid-template-columns: minmax(0, 1fr); }
   .gates + .join { grid-column: 4; align-self: center; }
-  .gates + .join::before { height: 3.75rem; }
+  .gates + .join::before { height: 7.5rem; }
   .diagram > [data-kind=HUMAN_ADMISSION] { grid-column: 5; }
   .runPanel { grid-column: 1 / -1; grid-row: -1; margin-top: .5rem; }
 }
@@ -261,6 +261,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
 @container (max-width: 28rem) {
   .integration button[data-action=admission-workflow], .workflow .receipt summary { min-height: var(--xiak-touch-target); }
   .route { grid-template-columns: minmax(0, 1.1fr) auto minmax(0, 1fr); gap: .25rem; }
+  .gates { grid-template-columns: minmax(0, 1fr); }
   .node { padding: .5rem; }
 }
 .jointHost {
@@ -285,7 +286,40 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
 .admission .person > span:first-child { flex: none; }
 .admission .person > :last-child { min-width: 0; }
 .admission .memo { flex-basis: 100%; color: var(--xiak-color-text-base); }
+.provenance {
+  min-width: 0;
+  padding: .5rem .75rem;
+  background: var(--xiak-color-bg-control);
+  border-radius: 8px;
+  font-size: var(--xiak-font-size-small);
+  color: var(--xiak-color-text-muted);
+}
+.provenance summary.summary {
+  padding-block: .375rem;
+  gap: .25rem .5rem;
+  cursor: pointer;
+  list-style: none;
+}
+.provenance summary.summary::-webkit-details-marker { display: none; }
+.provenance summary.summary > svg { width: 1rem; height: 1rem; flex: none; }
+.provenance summary.summary:hover strong { color: var(--xiak-color-accent-text); }
+.provenance details[open] > summary.summary > svg { transform: rotate(90deg); }
+.provenance p, .provenance .summary + .summary { margin-block: .375rem; }
+.proofRow { border-top: var(--xiak-border-subtle); }
+.proofRow :is([data-outcome=MISSING], [data-outcome=MISMATCH]) { color: var(--xiak-color-status-warning); }
+.proofFields {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: .25rem 1rem;
+  align-items: center;
+  padding-block: .25rem .5rem;
+}
+.proofFields dd { margin: 0; min-width: 0; color: var(--xiak-color-text-base); }
 @container (max-width: 35rem) {
+  .provenance summary.summary { min-height: var(--xiak-touch-target); }
+  .proofRow summary.summary > span { flex-basis: 100%; padding-inline-start: 1.5rem; }
+  .proofFields { grid-template-columns: minmax(0, 1fr); }
+  .proofFields dd { margin-bottom: .25rem; }
   .admission .row { width: 100%; }
   .admission .row button { flex: 1; min-height: var(--xiak-touch-target); }
 }
@@ -332,7 +366,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
 .integrationRow summary::-webkit-details-marker { display: none; }
 .integrationRow summary:hover { background: var(--xiak-color-bg-item-hover); }
 .integrationRow summary:focus-visible { outline: 2px solid var(--xiak-color-border-focus); outline-offset: -2px; }
-.integrationRow summary > svg, .changeName svg { color: var(--xiak-color-text-muted); }
+.integrationRow summary > svg, .changeName svg { width: 1rem; height: 1rem; flex: none; color: var(--xiak-color-text-muted); }
 .integrationRow[open] summary > svg { transform: rotate(90deg); }
 .changeName { flex-wrap: nowrap; gap: .5rem; }
 .changeName strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -97,6 +97,7 @@ type IntegrationItem struct {
 }
 
 type IntegrationReview struct {
+	Provenance *ExecutionProvenance `json:"provenance,omitempty"`
 	Workflow   AdmissionWorkflow    `json:"workflow"`
 	Admission  *IntegrationStage    `json:"admission,omitempty"`
 	Scope      devops.ResourceScope `json:"scope"`
@@ -190,6 +191,8 @@ func (r Requirement) Integration(items []IntegrationItem, at time.Time) (Integra
 // A decision is a receipt for a particular entry into project review. Neither
 // the receipt nor the current projection authorizes a write to a repository.
 type IntegrationDecision struct {
+	ProvenanceDigest   string               `json:"provenanceDigest,omitempty"`
+	ProvenanceStatus   string               `json:"provenanceStatus,omitempty"`
 	Scope              devops.ResourceScope `json:"scope"`
 	Project            devops.ResourceID    `json:"projectId"`
 	ID                 string               `json:"requirementId"`
@@ -209,6 +212,7 @@ type IntegrationDecision struct {
 }
 
 type IntegrationCommand struct {
+	ProvenanceDigest   string  `json:"provenanceDigest,omitempty"`
 	Action             string  `json:"action"`
 	RequirementVersion uint64  `json:"requirementVersion"`
 	Expected           *uint64 `json:"expectedVersion"`
@@ -217,6 +221,9 @@ type IntegrationCommand struct {
 }
 
 func (c IntegrationCommand) Valid() bool {
+	if c.ProvenanceDigest != "" && (c.Action != "APPROVE" || devops.ValidateDigest("provenanceDigest", c.ProvenanceDigest) != nil) {
+		return false
+	}
 	switch c.Action {
 	case "SUBMIT", "APPROVE", "RETURN", "CANCEL":
 		return c.RequirementVersion > 0 && c.RequirementVersion <= devops.MaximumContractInteger &&
@@ -233,9 +240,18 @@ type IntegrationStage struct {
 	Last      *IntegrationDecision `json:"last,omitempty"`
 }
 
+func (d IntegrationDecision) validOrigin() bool {
+	// Previously issued v1 receipts keep their original terms until expiry.
+	if d.Definition == 1 {
+		return d.ProvenanceDigest == "" && d.ProvenanceStatus == ""
+	}
+	return d.Definition == 2 && devops.ValidateDigest("provenanceDigest", d.ProvenanceDigest) == nil &&
+		(d.ProvenanceStatus == "PASSED" || d.Action != "APPROVE" && (d.ProvenanceStatus == "MISSING" || d.ProvenanceStatus == "MISMATCH"))
+}
+
 func (d IntegrationDecision) Matches(r Requirement) bool {
 	if d.Scope != r.Scope || d.Project != r.Project || d.ID != r.ID || d.RequirementVersion != r.Version || d.Release != r.Release ||
-		d.Definition != 1 || d.Entry == 0 || d.Entry > d.Version || d.Version > devops.MaximumContractInteger ||
+		!d.validOrigin() || d.Entry == 0 || d.Entry > d.Version || d.Version > devops.MaximumContractInteger ||
 		devops.ValidateDigest("basisDigest", d.Basis) != nil || !validProjectText(d.Reason, 240, false) ||
 		d.SubmittedAt.IsZero() || !d.ExpiresAt.Equal(d.SubmittedAt.Add(24*time.Hour)) ||
 		d.RecordedAt.Before(d.SubmittedAt) || !d.RecordedAt.Before(d.ExpiresAt) || devops.ValidateSubjectRef(devops.SubjectRef{Kind: devops.SubjectUser, ID: d.Requester}) != nil ||
@@ -317,6 +333,8 @@ func (v *IntegrationReview) Resume(r Requirement, inputs []IntegrationInput, las
 		stage.Status = "CHANGED"
 	case !eligible:
 		stage.Status = "BLOCKED"
+	case last.Definition == 2 && last.ProvenanceStatus != "PASSED":
+		stage.Status = "PROVENANCE_BLOCKED"
 	case approve != "PASSED" || v.Status != "CHECKED":
 		stage.Status = "WAITING_EXTERNAL"
 	case last.Action == "SUBMIT":
@@ -348,11 +366,12 @@ func (v IntegrationReview) Decide(r Requirement, actor devops.SubjectRef, c Inte
 		return none, ErrRequirementConflict
 	}
 	if c.Action == "SUBMIT" {
-		if !stage.CanSubmit || stage.Basis != c.Basis {
+		if !stage.CanSubmit || stage.Basis != c.Basis || v.Provenance == nil {
 			return none, ErrRequirementConflict
 		}
 		next = IntegrationDecision{Scope: v.Scope, Project: v.Project, ID: v.ID, RequirementVersion: v.Version, Release: r.Release,
-			Definition: 1, Version: next.Version, Entry: next.Version + 1, Basis: stage.Basis, Requester: actor.ID,
+			Definition: 2, Version: next.Version, Entry: next.Version + 1, Basis: stage.Basis, Requester: actor.ID,
+			ProvenanceDigest: v.Provenance.Digest, ProvenanceStatus: v.Provenance.Status,
 			SubmittedAt: v.ObservedAt, ExpiresAt: v.ObservedAt.Add(24 * time.Hour)}
 	} else {
 		if last == nil || c.Basis != last.Basis || !v.ObservedAt.Before(last.ExpiresAt) ||
@@ -368,14 +387,14 @@ func (v IntegrationReview) Decide(r Requirement, actor devops.SubjectRef, c Inte
 			if actor.ID == last.Requester || actor.ID == r.Owner {
 				return none, ErrPublicationDenied
 			}
-			if c.Action == "APPROVE" && (stage.Status != "WAITING_REVIEW" || v.Status != "CHECKED" || stage.Basis != c.Basis) {
+			if c.Action == "APPROVE" && (stage.Status != "WAITING_REVIEW" || v.Status != "CHECKED" || stage.Basis != c.Basis || c.ProvenanceDigest != last.ProvenanceDigest || !v.Provenance.Matches(*last, r.Changes)) {
 				return none, ErrRequirementConflict
 			}
 		}
 	}
 	next.Version++
 	next.Actor, next.Action, next.Reason, next.RecordedAt = actor.ID, c.Action, c.Reason, v.ObservedAt
-	if !next.Matches(r) {
+	if !next.Matches(r) || c.Action == "SUBMIT" && !v.Provenance.Matches(next, r.Changes) {
 		return none, ErrRequirementConflict
 	}
 	return next, nil

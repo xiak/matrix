@@ -40,6 +40,7 @@ type Transaction interface {
 	SaveDutyRecord(context.Context, DutyRecord) error
 	IntegrationMembers(context.Context, string, int) ([]domain.Requirement, []domain.IntegrationDecision, error)
 	IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error)
+	ExecutionOrigin(context.Context, domain.RequirementChange) (domain.ExecutionOrigin, error)
 	WorkflowVerification(context.Context, domain.Requirement, uint64, uint64, string) (VerificationRecord, error)
 	StartWorkflowVerification(context.Context, VerificationStart) (domain.WorkflowReceipt, error)
 	IntegrationRecord(context.Context, domain.Requirement, string) (IntegrationRecord, error)

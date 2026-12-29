@@ -146,7 +146,7 @@ func TestAdmissionWorkflowJoinsAllEvidenceWithoutCreatingADecision(t *testing.T)
 	check := func(state, submit, approve, admission string) map[string]AdmissionNode {
 		t.Helper()
 		graph := v.AdmissionWorkflow(state)
-		if graph.DefinitionID != "requirement-integration" || graph.DefinitionVersion != 1 || devops.ValidateDigest("definitionDigest", graph.DefinitionDigest) != nil {
+		if graph.DefinitionID != "requirement-integration" || graph.DefinitionVersion != 2 || devops.ValidateDigest("definitionDigest", graph.DefinitionDigest) != nil {
 			t.Fatal("invalid definition")
 		}
 		if digest != "" && digest != graph.DefinitionDigest {
@@ -174,8 +174,9 @@ func TestAdmissionWorkflowJoinsAllEvidenceWithoutCreatingADecision(t *testing.T)
 	v.Status = "BLOCKED"
 	rows[7].Status = "REVIEW_REQUIRED"
 	v.Admission = &IntegrationStage{Status: "READY", CanSubmit: true}
-	nodes := check("REVIEWED", "PASSED", "WAITING_EXTERNAL", "READY")
-	if len(nodes["submit"].Needs) != 9 || !slices.Equal(nodes["submit"].Needs, nodes["approve"].Needs) ||
+	nodes := check("REVIEWED", "PASSED", "WAITING_PROVENANCE", "READY")
+	if len(nodes["submit"].Needs) != 9 || !slices.Equal(append(slices.Clone(nodes["submit"].Needs), "origin"), nodes["approve"].Needs) ||
+		!slices.Equal(nodes["origin"].Needs, []string{"submit"}) || nodes["origin"].State != "NOT_STARTED" ||
 		!slices.Contains(nodes["submit"].Needs, "source-8") || !slices.Equal(nodes["source-8"].Needs, []string{"run-8"}) ||
 		nodes["source-8"].ItemOrdinal != 8 || nodes["run-8"].ItemOrdinal != 8 || nodes["source-8"].State != "REVIEW_REQUIRED" ||
 		nodes["run-8"].State != "SUCCEEDED" || !slices.Equal(nodes["admission"].Needs, []string{"submit", "approve"}) {
@@ -186,7 +187,11 @@ func TestAdmissionWorkflowJoinsAllEvidenceWithoutCreatingADecision(t *testing.T)
 	check("REVIEWED", "BLOCKED", "BLOCKED", "CHANGED")
 	rows[0].Status, rows[7].Status = "CHECKED", "CHECKED"
 	v.Status, v.Admission.Status = "CHECKED", "EXPIRED"
-	check("REVIEWED", "PASSED", "PASSED", "EXPIRED")
+	v.Admission.Last = &IntegrationDecision{Definition: 2, Action: "SUBMIT", ProvenanceStatus: "PASSED", ExpiresAt: time.Now()}
+	v.ObservedAt = v.Admission.Last.ExpiresAt
+	if check("REVIEWED", "PASSED", "WAITING_PROVENANCE", "EXPIRED")["origin"].State != "EXPIRED" {
+		t.Fatal("expired report reopened")
+	}
 	rows[7].Check, rows[7].Status = devops.PipelineRunFailed, "CHECK_INCOMPLETE"
 	v.Status, v.Admission.Status = "BLOCKED", "BLOCKED"
 	check("REVIEWED", "BLOCKED", "BLOCKED", "BLOCKED")
@@ -204,6 +209,32 @@ func TestAdmissionWorkflowJoinsAllEvidenceWithoutCreatingADecision(t *testing.T)
 	}
 }
 
+func TestExecutionOriginCannotFillAReclaimedAttemptFromEarlierEvidence(t *testing.T) {
+	at := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	var run devops.PipelineRun
+	run.ID, run.PipelineID, run.InputDigest = "run-original", "packing", ContentDigest([]byte("input"))
+	run.Status.State = devops.PipelineRunSucceeded
+	link := RequirementChange{Pipeline: run.PipelineID, Run: run.ID, InputDigest: run.InputDigest}
+	b := CheckBuildOrigin{Archive: ContentDigest([]byte("source")), Build: ContentDigest([]byte("build")), Check: ContentDigest([]byte("check")), Bound: true, Signed: true}
+	fetch := CheckTaskWindow{Stage: "FETCH", Attempt: 1, CompletedAt: &at, Snapshot: &CheckSourceSnapshot{ArchiveDigest: b.Archive}}
+	verify := CheckTaskWindow{Stage: "VERIFY", Attempt: 1, CompletedAt: &at, Origin: &b, Verification: &CheckVerification{Conclusion: "PASSED"}}
+	report := CheckTaskWindow{Stage: "REPORT", Attempt: 1, CompletedAt: &at, ReportConfirmed: true}
+	expect := func(reason string, records ...CheckTaskWindow) {
+		t.Helper()
+		got := AssessExecutionOrigin(link, run, devops.PipelineRevision{}, records)
+		if got.Reason != reason || got.Evidence != "" || !got.valid() {
+			t.Fatalf("expected %s without borrowed evidence, got %+v", reason, got)
+		}
+	}
+	expect("NO_SOURCE", verify, report)
+	expect("NO_BUILD", fetch, verify, CheckTaskWindow{Stage: "VERIFY", Attempt: 2}, report)
+	expect("NO_REPORT", fetch, verify, report, CheckTaskWindow{Stage: "REPORT", Attempt: 2})
+	b.Bound = false
+	expect("MISMATCH", fetch, verify, report)
+	b.Bound, b.Signed = true, false
+	expect("NO_SIGNATURE", fetch, verify, report)
+}
+
 func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 	at := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	r := Requirement{RequirementSummary: RequirementSummary{ID: "cart", Version: 2, Release: "2027.1", State: "REVIEWED"},
@@ -219,6 +250,11 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 		inputs = append(inputs, q)
 		live = append(live, MergeObservation{Head: q.Head, Base: q.Base, State: "OPEN", Mergeable: &yes, ReviewsSatisfied: i != 1})
 	}
+	facts := make([]ExecutionOrigin, len(r.Changes))
+	for i, c := range r.Changes {
+		facts[i] = ExecutionOrigin{RequirementChange: c, Status: "PASSED", Reason: "VERIFIED", Mode: "GRAPH", Revision: c.InputDigest, Archive: c.InputDigest, Build: c.InputDigest, Check: c.InputDigest, Evidence: c.InputDigest, Attempt: 1, Signed: 2}
+	}
+	reports := map[uint64]*ExecutionProvenance{}
 	resume := func(last *IntegrationDecision, when time.Time, status string) IntegrationReview {
 		t.Helper()
 		var rows []IntegrationItem
@@ -229,6 +265,9 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 		if e != nil || report.Resume(r, inputs, last) != nil || report.Admission == nil || report.Admission.Status != status {
 			t.Fatalf("resume %s: %+v %v", status, report.Admission, e)
 		}
+		if last != nil {
+			report.Provenance = reports[last.Entry]
+		}
 		return report
 	}
 	decide := func(report IntegrationReview, action, by string, version uint64, want error) IntegrationDecision {
@@ -237,8 +276,20 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 		if action != "SUBMIT" {
 			basis = report.Admission.Last.Basis
 		}
+		var digest string
+		if action == "SUBMIT" && report.Admission.CanSubmit {
+			var err error
+			report.Provenance, err = IssueProvenance(r.Changes, version+1, basis, report.ObservedAt, facts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reports[version+1] = report.Provenance
+		}
+		if action == "APPROVE" && report.Provenance != nil {
+			digest = report.Provenance.Digest
+		}
 		receipt, err := report.Decide(r, devops.SubjectRef{Kind: devops.SubjectUser, ID: by}, IntegrationCommand{
-			Action: action, Expected: &version, Basis: basis, RequirementVersion: 2, Reason: "核实三仓"})
+			Action: action, Expected: &version, Basis: basis, RequirementVersion: 2, Reason: "核实三仓", ProvenanceDigest: digest})
 		if !errors.Is(err, want) || want == nil && (receipt.Version != version+1 || receipt.Actor != by || receipt.Action != action) {
 			t.Fatal(action, receipt, err)
 		}
@@ -250,10 +301,66 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 	if combined.Admission.Basis == headOnly.Admission.Basis || combined.Items[0].Trial == nil || !combined.Items[0].Trial.Equal(&inputs[0].Trial) || headOnly.Resume(r, inputs, nil) == nil {
 		t.Fatal("trial evidence not bound to application")
 	}
+	t.Run("report is ordered, bound to one entry and independent of external review", func(t *testing.T) {
+		original := slices.Clone(facts)
+		defer func() { facts = original; delete(reports, 1) }()
+		if _, err := IssueProvenance(r.Changes, 1, combined.Admission.Basis, at, facts[:2]); err == nil {
+			t.Fatal("accepted incomplete evidence")
+		}
+		facts[0], facts[1] = facts[1], facts[0]
+		if _, err := IssueProvenance(r.Changes, 1, combined.Admission.Basis, at, facts); err == nil {
+			t.Fatal("accepted reordered runs")
+		}
+		facts = slices.Clone(original)
+		facts[0] = ExecutionOrigin{RequirementChange: r.Changes[0], Status: "MISSING", Reason: "NO_REPORT"}
+		facts[1] = ExecutionOrigin{RequirementChange: r.Changes[1], Status: "MISMATCH", Reason: "MISMATCH"}
+		submitted := decide(combined, "SUBMIT", "coordinator", 0, nil)
+		if submitted.ProvenanceStatus != "MISMATCH" {
+			t.Fatal("lost mismatch behind missing material")
+		}
+		facts[1] = original[1]
+		pending := resume(&submitted, at, "PROVENANCE_BLOCKED")
+		graph := pending.AdmissionWorkflow("REVIEWED")
+		if !slices.ContainsFunc(graph.Nodes, func(n AdmissionNode) bool { return n.ID == "origin" && n.State == "MISMATCH" }) || !slices.ContainsFunc(graph.Nodes, func(n AdmissionNode) bool { return n.ID == "approve" && n.State == "BLOCKED" }) {
+			t.Fatal("blocked application did not retain its independent verdict")
+		}
+		decide(pending, "APPROVE", "reviewer", 1, ErrRequirementConflict)
+		ret := decide(pending, "RETURN", "reviewer", 1, nil)
+		if resume(&ret, at, "RETURNED").originState() != "INVALIDATED" {
+			t.Fatal("return left an active report")
+		}
+		copy := *pending.Provenance
+		copy.Items = slices.Clone(copy.Items)
+		copy.Items[2].Evidence = ContentDigest([]byte("different result"))
+		if copy.Matches(submitted, r.Changes) {
+			t.Fatal("accepted altered report")
+		}
+		copy = *pending.Provenance
+		copy.ExpiresAt = copy.ExpiresAt.Add(time.Second)
+		if copy.Matches(submitted, r.Changes) {
+			t.Fatal("accepted extended lifetime")
+		}
+		if !pending.Provenance.Matches(submitted, r.Changes) {
+			t.Fatal("historical receipt depended on current facts")
+		}
+	})
 	first := decide(resume(nil, at, "READY"), "SUBMIT", "coordinator", 0, nil)
 	blocked := resume(&first, at, "WAITING_EXTERNAL")
 	decide(blocked, "APPROVE", "reviewer", 1, ErrRequirementConflict)
 	live[1].ReviewsSatisfied = true
+	t.Run("recorded version one keeps its original approval rules", func(t *testing.T) {
+		last := first
+		last.Definition, last.ProvenanceStatus, last.ProvenanceDigest = 1, "", ""
+		old := resume(&last, at, "WAITING_REVIEW")
+		old.Provenance = nil
+		if old.originState() != "LEGACY" || !old.Provenance.Matches(last, r.Changes) {
+			t.Fatal("invented a historical origin report")
+		}
+		d := decide(old, "APPROVE", "reviewer", 1, nil)
+		if d.Definition != 1 || d.ProvenanceDigest != "" {
+			t.Fatal("legacy receipt upgraded on approval")
+		}
+	})
 	pending := resume(&first, at.Add(time.Second), "WAITING_REVIEW")
 	for _, by := range []string{"editor", "coordinator"} {
 		decide(pending, "APPROVE", by, 1, ErrPublicationDenied)
@@ -276,6 +383,15 @@ func TestIntegrationStageResumesOnlyItsReviewedInputs(t *testing.T) {
 		t.Fatal("entry not distinct from evidence")
 	}
 	fresh := resume(&second, at, "WAITING_REVIEW")
+	if first.ProvenanceDigest == second.ProvenanceDigest {
+		t.Fatal("same evidence crossed entries")
+	}
+	stale := fresh
+	stale.Provenance = reports[1]
+	decide(stale, "APPROVE", "reviewer", 3, ErrRequirementConflict)
+	if !slices.ContainsFunc(blocked.AdmissionWorkflow("REVIEWED").Nodes, func(n AdmissionNode) bool { return n.ID == "origin" && n.State == "PASSED" }) {
+		t.Fatal("waiting for the provider suppressed the independent check")
+	}
 	decide(fresh, "APPROVE", "reviewer", 1, ErrRequirementConflict)
 	expired := resume(&second, second.ExpiresAt, "EXPIRED")
 	decide(expired, "APPROVE", "reviewer", 3, ErrRequirementConflict)

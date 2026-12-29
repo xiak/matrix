@@ -235,11 +235,35 @@
             "properties": {
               "itemOrdinal": false,
               "kind": {
+                "const": "EXECUTION_ORIGIN"
+              },
+              "needs": {
+                "maxItems": 1,
+                "minItems": 1
+              },
+              "state": {
+                "enum": [
+                  "NOT_STARTED",
+                  "INVALIDATED",
+                  "EXPIRED",
+                  "LEGACY",
+                  "PASSED",
+                  "MISSING",
+                  "MISMATCH"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "itemOrdinal": false,
+              "kind": {
                 "const": "APPROVAL_GATE"
               },
               "needs": {
-                "maxItems": 9,
-                "minItems": 2
+                "maxItems": 10,
+                "minItems": 3
               },
               "state": {
                 "enum": [
@@ -248,7 +272,8 @@
                   "REVIEW_NEEDED",
                   "PARTIAL",
                   "MERGED",
-                  "WAITING_EXTERNAL"
+                  "WAITING_EXTERNAL",
+                  "WAITING_PROVENANCE"
                 ],
                 "type": "string"
               }
@@ -276,6 +301,7 @@
                       "PARTIAL",
                       "EXPIRED",
                       "CHANGED",
+                      "PROVENANCE_BLOCKED",
                       "WAITING_EXTERNAL",
                       "WAITING_REVIEW",
                       "APPROVED"
@@ -311,7 +337,7 @@
               "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "type": "array",
             "uniqueItems": true
           },
@@ -340,14 +366,14 @@
             "const": "requirement-integration"
           },
           "definitionVersion": {
-            "const": 1
+            "const": 2
           },
           "nodes": {
             "items": {
               "$ref": "#/components/schemas/AdmissionNode"
             },
-            "maxItems": 20,
-            "minItems": 6,
+            "maxItems": 21,
+            "minItems": 7,
             "type": "array"
           }
         },
@@ -3820,6 +3846,266 @@
         ],
         "type": "string"
       },
+      "ExecutionOrigin": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "else": {
+              "properties": {
+                "signedResults": {
+                  "minimum": 2
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "SEQUENTIAL"
+                  ],
+                  "type": "string"
+                }
+              }
+            },
+            "properties": {
+              "reason": {
+                "enum": [
+                  "VERIFIED"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PASSED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode",
+              "revisionDigest",
+              "archiveDigest",
+              "buildDigest",
+              "checkDigest",
+              "evidenceDigest",
+              "verificationAttempt",
+              "signedResults"
+            ],
+            "then": {
+              "properties": {
+                "signedResults": {
+                  "const": 1
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "archiveDigest": false,
+              "buildDigest": false,
+              "checkDigest": false,
+              "evidenceDigest": false,
+              "mode": false,
+              "reason": {
+                "enum": [
+                  "NO_SOURCE",
+                  "NO_BUILD",
+                  "NO_REPORT",
+                  "NO_SIGNATURE"
+                ],
+                "type": "string"
+              },
+              "revisionDigest": false,
+              "signedResults": false,
+              "status": {
+                "enum": [
+                  "MISSING"
+                ],
+                "type": "string"
+              },
+              "verificationAttempt": false
+            }
+          },
+          {
+            "properties": {
+              "archiveDigest": false,
+              "buildDigest": false,
+              "checkDigest": false,
+              "evidenceDigest": false,
+              "mode": false,
+              "reason": {
+                "enum": [
+                  "MISMATCH"
+                ],
+                "type": "string"
+              },
+              "revisionDigest": false,
+              "signedResults": false,
+              "status": {
+                "enum": [
+                  "MISMATCH"
+                ],
+                "type": "string"
+              },
+              "verificationAttempt": false
+            }
+          }
+        ],
+        "properties": {
+          "archiveDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "buildDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "checkDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "evidenceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "itemOrdinal": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "GRAPH",
+              "SEQUENTIAL"
+            ],
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "enum": [
+              "VERIFIED",
+              "NO_SOURCE",
+              "NO_BUILD",
+              "NO_REPORT",
+              "NO_SIGNATURE",
+              "MISMATCH"
+            ],
+            "type": "string"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "signedResults": {
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "MISSING",
+              "MISMATCH"
+            ],
+            "type": "string"
+          },
+          "verificationAttempt": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "itemOrdinal",
+          "pipelineId",
+          "reason",
+          "runId",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ExecutionProvenance": {
+        "additionalProperties": false,
+        "description": "Immutable execution evidence issued once per submission. Ordered like the requirement changes. A later return, cancellation or expiry invalidates the entry even if its report passed.",
+        "properties": {
+          "basisDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "checker": {
+            "enum": [
+              "MATRIX_EXECUTION_ORIGIN"
+            ],
+            "type": "string"
+          },
+          "checkerVersion": {
+            "const": 1
+          },
+          "entry": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "issuedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionOrigin"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "policy": {
+            "enum": [
+              "SIGNED_SOURCE"
+            ],
+            "type": "string"
+          },
+          "policyVersion": {
+            "const": 1
+          },
+          "reportDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "MISSING",
+              "MISMATCH"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "basisDigest",
+          "checker",
+          "checkerVersion",
+          "entry",
+          "expiresAt",
+          "issuedAt",
+          "items",
+          "policy",
+          "policyVersion",
+          "reportDigest",
+          "status"
+        ],
+        "type": "object"
+      },
       "ExecutorProfile": {
         "enum": [
           "MATRIX_NATIVE_ISOLATED_V1"
@@ -4211,6 +4497,12 @@
       },
       "IntegrationCommand": {
         "additionalProperties": false,
+        "description": "Only APPROVE of a version 2 entry must echo that entry's reportDigest as provenanceDigest. Omit it for legacy approvals and every other action.",
+        "if": {
+          "required": [
+            "provenanceDigest"
+          ]
+        },
         "properties": {
           "action": {
             "enum": [
@@ -4230,6 +4522,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "provenanceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
           "reason": {
             "maxLength": 240,
             "minLength": 1,
@@ -4246,10 +4542,33 @@
           "reason",
           "requirementVersion"
         ],
+        "then": {
+          "properties": {
+            "action": {
+              "enum": [
+                "APPROVE"
+              ],
+              "type": "string"
+            }
+          }
+        },
         "type": "object"
       },
       "IntegrationDecision": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "provenanceDigest": false,
+            "provenanceStatus": false
+          }
+        },
+        "if": {
+          "properties": {
+            "definitionVersion": {
+              "const": 2
+            }
+          }
+        },
         "properties": {
           "action": {
             "enum": [
@@ -4268,7 +4587,11 @@
             "type": "string"
           },
           "definitionVersion": {
-            "const": 1
+            "enum": [
+              1,
+              2
+            ],
+            "type": "integer"
           },
           "entry": {
             "$ref": "#/components/schemas/RequirementVersion"
@@ -4278,6 +4601,18 @@
           },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
+          },
+          "provenanceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "provenanceStatus": {
+            "enum": [
+              "PASSED",
+              "MISSING",
+              "MISMATCH"
+            ],
+            "type": "string"
           },
           "reason": {
             "maxLength": 240,
@@ -4329,6 +4664,32 @@
           "submittedAt",
           "version"
         ],
+        "then": {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "APPROVE"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "provenanceDigest",
+            "provenanceStatus"
+          ],
+          "then": {
+            "properties": {
+              "provenanceStatus": {
+                "enum": [
+                  "PASSED"
+                ],
+                "type": "string"
+              }
+            }
+          }
+        },
         "type": "object"
       },
       "IntegrationItem": {
@@ -4426,6 +4787,7 @@
               "PARTIAL",
               "EXPIRED",
               "CHANGED",
+              "PROVENANCE_BLOCKED",
               "WAITING_EXTERNAL",
               "WAITING_REVIEW",
               "APPROVED"
@@ -4483,6 +4845,32 @@
       },
       "IntegrationReview": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "provenance": false
+          }
+        },
+        "if": {
+          "properties": {
+            "admission": {
+              "properties": {
+                "last": {
+                  "properties": {
+                    "definitionVersion": {
+                      "const": 2
+                    }
+                  }
+                }
+              },
+              "required": [
+                "last"
+              ]
+            }
+          },
+          "required": [
+            "admission"
+          ]
+        },
         "properties": {
           "admission": {
             "$ref": "#/components/schemas/IntegrationStage"
@@ -4500,6 +4888,9 @@
           },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ExecutionProvenance"
           },
           "requirementId": {
             "$ref": "#/components/schemas/RequirementID"
@@ -4533,6 +4924,11 @@
           "version",
           "workflow"
         ],
+        "then": {
+          "required": [
+            "provenance"
+          ]
+        },
         "type": "object"
       },
       "IntegrationStage": {
@@ -4558,6 +4954,7 @@
               "PARTIAL",
               "EXPIRED",
               "CHANGED",
+              "PROVENANCE_BLOCKED",
               "WAITING_EXTERNAL",
               "WAITING_REVIEW",
               "APPROVED"

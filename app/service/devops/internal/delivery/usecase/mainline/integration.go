@@ -22,6 +22,7 @@ type IntegrationReader interface {
 // The recorded observations and IAM decisions stay in the ledger. The
 // client receives only its immutable business receipt or the live report.
 type IntegrationRecord struct {
+	Provenance               *domain.ExecutionProvenance
 	Decision                 domain.IntegrationDecision
 	Evidence                 []domain.IntegrationItem
 	Decisions                []string
@@ -94,6 +95,9 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		if e != nil {
 			return nil, e
 		}
+		if !current.Provenance.Matches(current.Decision, v.Changes) {
+			return nil, domain.ErrRequirementConflict
+		}
 		if r.Version != 0 && (r.State != v.State || r.Owner != v.Owner || r.Release != v.Release || !slices.Equal(r.Changes, v.Changes) ||
 			current.Decision != prior.Decision || current.KeyDigest != prior.KeyDigest || current.RequestDigest != prior.RequestDigest) {
 			return nil, ErrStale
@@ -144,6 +148,7 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		}
 		var e error
 		view, e = r.Integration(items, at)
+		view.Provenance = prior.Provenance
 		if e != nil {
 			return e
 		}
@@ -158,11 +163,29 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 			view.Workflow = view.AdmissionWorkflow(r.State)
 			return nil
 		}
+		// Read only the selected, individually authorized runs in this
+		// transaction. The client cannot submit a result or select a checker.
+		if c.Action == "SUBMIT" {
+			if view.Admission == nil || !view.Admission.CanSubmit || *c.Expected != prior.Decision.Version || c.Basis != view.Admission.Basis {
+				return domain.ErrRequirementConflict
+			}
+			facts := make([]domain.ExecutionOrigin, len(r.Changes))
+			for i, link := range r.Changes {
+				facts[i], e = tx.ExecutionOrigin(ctx, link)
+				if e != nil {
+					return e
+				}
+			}
+			view.Provenance, e = domain.IssueProvenance(r.Changes, *c.Expected+1, c.Basis, view.ObservedAt, facts)
+			if e != nil {
+				return e
+			}
+		}
 		receipt, e = view.Decide(r, a.Subject, *c)
 		if e != nil {
 			return e
 		}
-		rec := IntegrationRecord{Decision: receipt, Decisions: ids, KeyDigest: hash, RequestDigest: request}
+		rec := IntegrationRecord{Decision: receipt, Provenance: view.Provenance, Decisions: ids, KeyDigest: hash, RequestDigest: request}
 		if observe {
 			rec.Evidence = items
 		}
