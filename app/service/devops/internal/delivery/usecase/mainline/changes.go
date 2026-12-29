@@ -211,10 +211,11 @@ func (l Ledger) ChangeTiming(ctx context.Context, project, pipeline, id devops.R
 		return domain.CheckTiming{}, domain.ErrPublicationDenied
 	}
 	var r devops.PipelineRun
+	var revision devops.PipelineRevision
 	var tasks []domain.CheckTaskWindow
 	err := l.Store.WithinMainline(ctx, read, func(tx Transaction, _ time.Time) error {
 		var err error
-		r, tasks, err = tx.CheckWindows(ctx, project, id)
+		r, revision, tasks, err = tx.CheckWindows(ctx, project, id)
 		return err
 	})
 	if err != nil {
@@ -223,7 +224,7 @@ func (l Ledger) ChangeTiming(ctx context.Context, project, pipeline, id devops.R
 	if r.Scope.TenantID != a.TenantID || r.ProjectID != project || r.PipelineID != pipeline || r.ID != id {
 		return domain.CheckTiming{}, domain.ErrPublicationDenied
 	}
-	return domain.MeasureCheck(r, tasks)
+	return domain.ObserveCheck(r, revision, tasks)
 }
 
 // Change reads exactly one run. A revision switch or a newer deployment

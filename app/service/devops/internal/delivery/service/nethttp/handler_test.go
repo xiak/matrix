@@ -1183,8 +1183,8 @@ func (workspaceRows) ChangeRows(_ context.Context, q mainline.ChangeFilter, anch
 	return rows, nil
 }
 
-func (workspaceRows) CheckWindows(context.Context, devopsv1.ResourceID, devopsv1.ResourceID) (devopsv1.PipelineRun, []domain.CheckTaskWindow, error) {
-	return devopsv1.PipelineRun{}, nil, domain.ErrPublicationDenied
+func (workspaceRows) CheckWindows(context.Context, devopsv1.ResourceID, devopsv1.ResourceID) (devopsv1.PipelineRun, devopsv1.PipelineRevision, []domain.CheckTaskWindow, error) {
+	return devopsv1.PipelineRun{}, devopsv1.PipelineRevision{}, nil, domain.ErrPublicationDenied
 }
 
 func (workspaceRows) FlowEvidence(context.Context, []devopsv1.ResourceID, []devopsv1.ResourceID) ([]mainline.RunEvidence, error) {

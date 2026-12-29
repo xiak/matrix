@@ -69,14 +69,16 @@ type CheckNodeTiming struct {
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
-	Stage        devops.PipelineRunStage                         `json:"stage"`
-	Attempt      int                                             `json:"attempt"`
-	StartedAt    time.Time                                       `json:"startedAt"`
-	CompletedAt  *time.Time                                      `json:"completedAt,omitempty"`
-	Reclaimed    bool                                            `json:"reclaimed"`
-	Snapshot     *CheckSourceSnapshot                            `json:"snapshot,omitempty"`
-	Verification *CheckVerification                              `json:"verification,omitempty"`
-	NodeTimings  map[devops.VerificationStepKind]CheckNodeTiming `json:"nodeTimings,omitempty"`
+	Stage           devops.PipelineRunStage                         `json:"stage"`
+	Attempt         int                                             `json:"attempt"`
+	StartedAt       time.Time                                       `json:"startedAt"`
+	CompletedAt     *time.Time                                      `json:"completedAt,omitempty"`
+	Reclaimed       bool                                            `json:"reclaimed"`
+	Snapshot        *CheckSourceSnapshot                            `json:"snapshot,omitempty"`
+	Verification    *CheckVerification                              `json:"verification,omitempty"`
+	NodeStates      map[devops.VerificationStepKind]string          `json:"nodeStates,omitempty"`
+	ReportConfirmed bool                                            `json:"reportConfirmed,omitempty"`
+	NodeTimings     map[devops.VerificationStepKind]CheckNodeTiming `json:"nodeTimings,omitempty"`
 }
 
 type CheckTaskTiming struct {
@@ -85,7 +87,17 @@ type CheckTaskTiming struct {
 	ElapsedUs *int64               `json:"elapsedUs,omitempty"`
 }
 
+// CheckExecution is the public part of the admitted graph. A draft, a
+// catalog update or a later activation must never change this topology.
+type CheckExecution struct {
+	Revision       uint64                   `json:"revision"`
+	RevisionDigest string                   `json:"revisionDigest"`
+	Checkout       devops.CheckoutStep      `json:"checkout"`
+	Graph          devops.VerificationGraph `json:"graph"`
+}
+
 type CheckTiming struct {
+	Execution    *CheckExecution         `json:"execution,omitempty"`
 	Scope        devops.ResourceScope    `json:"scope"`
 	ProjectID    devops.ResourceID       `json:"projectId"`
 	PipelineID   devops.ResourceID       `json:"pipelineId"`
@@ -103,6 +115,96 @@ type CheckTiming struct {
 }
 
 var errCheckClock = errors.New("inconsistent check timing evidence")
+
+// ObserveCheck binds an individual run to its revision. Historical metrics
+// only need MeasureCheck and never consult the current pipeline or catalog.
+func ObserveCheck(run devops.PipelineRun, revision devops.PipelineRevision, windows []CheckTaskWindow) (CheckTiming, error) {
+	in := run.Input
+	if devops.ValidatePipelineRevision(revision) != nil || revision.Scope != run.Scope ||
+		revision.ProjectID != run.ProjectID || revision.PipelineID != run.PipelineID ||
+		revision.ID != in.PipelineRevisionID || revision.ContentDigest != in.PipelineRevisionDigest ||
+		revision.Spec.RepositoryBindingID != in.RepositoryBindingID || revision.Spec.RepositoryBindingDigest != in.RepositoryBindingDigest ||
+		revision.ActivatedAt.After(run.CreatedAt) {
+		return CheckTiming{}, errCheckClock
+	}
+	out, err := MeasureCheck(run, windows)
+	if err != nil {
+		return CheckTiming{}, err
+	}
+	var waves [][]string
+	if g := revision.Spec.VerificationGraph; g != nil {
+		plan, err := devops.CompileVerificationGraph(*g)
+		if err != nil || run.MergeTrial != nil && !g.MergeCandidate {
+			return CheckTiming{}, errCheckClock
+		}
+		out.Execution = &CheckExecution{Revision: revision.Revision, RevisionDigest: revision.ContentDigest, Checkout: plan.Checkout, Graph: plan.Graph}
+		waves = plan.Waves
+	}
+	for i, t := range out.Tasks {
+		if t.ReportConfirmed && (t.Stage != devops.PipelineRunStageReport || t.CompletedAt == nil || i != len(out.Tasks)-1) {
+			return CheckTiming{}, errCheckClock
+		}
+		if out.Execution != nil && t.Checkout != nil && *t.Checkout != out.Execution.Checkout {
+			return CheckTiming{}, errCheckClock
+		}
+		if !t.matchesWaves(waves) {
+			return CheckTiming{}, errCheckClock
+		}
+	}
+	return out, nil
+}
+
+func (t CheckTaskTiming) matchesWaves(waves [][]string) bool {
+	v := t.Verification
+	if waves == nil {
+		return t.NodeStates == nil && t.NodeTimings == nil && (v == nil || v.Waves == nil)
+	}
+	if t.Stage != devops.PipelineRunStageVerify {
+		return t.NodeStates == nil
+	}
+	if v != nil {
+		if !slices.EqualFunc(v.Waves, waves, slices.Equal[[]string]) {
+			return false
+		}
+		for _, step := range v.Steps {
+			state, recorded := t.NodeStates[step.Kind]
+			if step.Conclusion == "NOT_RUN" && recorded || step.Conclusion != "NOT_RUN" && state != step.Conclusion {
+				return false
+			}
+		}
+	}
+	for id, state := range t.NodeStates {
+		if id != devops.VerificationStepGoTest && id != devops.VerificationStepGoVet {
+			return false
+		}
+		switch state {
+		case "RESERVED", "PASSED", "FAILED", "CANCELLED":
+		default:
+			return false
+		}
+	}
+	for id, clock := range t.NodeTimings {
+		state, ok := t.NodeStates[id]
+		if !ok || (state == "RESERVED") != (clock.SettledAt == nil) {
+			return false
+		}
+	}
+	if len(waves) == 2 {
+		before := devops.VerificationStepKind(waves[0][0])
+		after := devops.VerificationStepKind(waves[1][0])
+		if _, reserved := t.NodeStates[after]; reserved {
+			if t.NodeStates[before] != "PASSED" {
+				return false
+			}
+			first, haveFirst := t.NodeTimings[before]
+			next, haveNext := t.NodeTimings[after]
+			if haveFirst && haveNext && first.SettledAt.After(next.ReservedAt) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // MeasureCheck uses a single run snapshot. It never extrapolates from the
 // current time, a replay, a later merge or deployment. Only a contiguous

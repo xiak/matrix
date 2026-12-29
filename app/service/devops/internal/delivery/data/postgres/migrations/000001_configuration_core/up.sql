@@ -6580,6 +6580,20 @@ AS $function$
                 'expandedBytes',a.expanded_bytes,'pathCount',a.path_count,
                 'mergeBase',r.document#>>'{mergeTrial,mergeBase}'
             ) END,
+            'reportConfirmed', CASE WHEN t.stage = 'REPORT' AND t.status = 'COMPLETED' AND EXISTS (
+                SELECT 1 FROM delivery.check_receipts cr
+                 WHERE cr.tenant_id = t.tenant_id AND cr.run_id = t.run_id
+                   AND cr.command_id = t.command_id AND cr.input_digest = t.input_digest
+                   AND cr.pipeline_revision_id = r.pipeline_revision_id
+                   AND cr.pipeline_revision_digest = r.pipeline_revision_digest
+            ) THEN true END,
+            'nodeStates', CASE WHEN t.stage = 'VERIFY' THEN (
+                SELECT jsonb_object_agg(n.key,
+                    CASE WHEN NOT n.value ? 'observation' THEN 'RESERVED'
+                         WHEN n.value#>>'{observation,state}' = 'CANCELLED' THEN 'CANCELLED'
+                         ELSE n.value#>>'{observation,receipt,conclusion}' END)
+                  FROM jsonb_each(t.verification_nodes) n
+            ) END,
             'nodeTimings', CASE WHEN t.stage = 'VERIFY' THEN (
                 SELECT jsonb_object_agg(n.key, jsonb_build_object(
                     'reservedAt',n.value->'reservedAt','settledAt',n.value->'settledAt'))

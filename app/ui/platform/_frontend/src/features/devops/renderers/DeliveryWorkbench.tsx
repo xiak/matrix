@@ -47,7 +47,7 @@ export function Outcome({ value }: { value: ReturnType<typeof statusOf> }) {
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
-export function moveSelection(event: KeyboardEvent<HTMLOListElement>, select?: (index: number) => void) {
+export function moveSelection(event: KeyboardEvent<HTMLElement>, select?: ((index: number) => void) | "focus") {
   const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
   const index = buttons.findIndex((button) => button === event.target);
   if (index === -1 || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -62,6 +62,7 @@ export function moveSelection(event: KeyboardEvent<HTMLOListElement>, select?: (
   event.preventDefault();
   const button = buttons[next];
   button?.focus();
+  if (select === "focus") return;
   if (button && select) select(next);
   else button?.click();
 }

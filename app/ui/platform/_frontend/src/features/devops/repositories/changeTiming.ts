@@ -2,11 +2,11 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes, type TimingReference } from "./delivery";
 import { validCheckout, type CheckoutStep } from "./taskCatalog";
 import { isUTCInstant } from "./releaseImpact";
+import { graphOrder, stages as graphStages, type Graph, type Waves } from "./verificationGraph";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
 type Result = "PASSED" | "FAILED" | "CANCELLED";
-type Waves = [["GO_TEST", "GO_VET"]] | [["GO_TEST"], ["GO_VET"]] | [["GO_VET"], ["GO_TEST"]];
 type NodeTiming = { reservedAt: string; settledAt?: string; elapsedUs?: number };
 type Verification = {
   waves?: Waves;
@@ -23,10 +23,13 @@ type Snapshot = {
 type Task = Span & {
   stage: typeof stages[number]; attempt: number; reclaimed: boolean;
   verification?: Verification; checkout?: CheckoutStep; snapshot?: Snapshot;
+  nodeStates?: Partial<Record<"GO_TEST" | "GO_VET", "RESERVED" | Result>>;
+  reportConfirmed?: true;
   nodeTimings?: Partial<Record<"GO_TEST" | "GO_VET", NodeTiming>>;
 };
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
+    execution?: { revision: number; revisionDigest: string; checkout: CheckoutStep; graph: Graph };
     coverage: "COMPLETE" | "PARTIAL" | "OPEN" | "MISSING";
     firstClaimUs?: number; taskUs?: number; gapUs?: number; tasks: Task[];
   };
@@ -102,6 +105,40 @@ function checkNodeTimings({ stage, nodeTimings: nodes, verification }: Task, sta
   }
 }
 
+function checkExecution(data: ChangeTiming, revisionDigest: string) {
+  const { execution, tasks } = data;
+  if (execution === undefined) {
+    if (tasks.some(task => task.nodeStates !== undefined)) invalid();
+    return;
+  }
+  if (!execution || Object.keys(execution).length !== 4 || !Number.isSafeInteger(execution.revision) || execution.revision < 1 ||
+      execution.revisionDigest !== revisionDigest || !/^sha256:[a-f0-9]{64}$/.test(revisionDigest) ||
+      !validCheckout(execution.checkout) || execution.checkout.mode !== (execution.graph?.mergeCandidate ? "MERGE_CANDIDATE" : "HEAD")) invalid();
+  const waves = graphStages(graphOrder(execution.graph));
+  for (const { stage, nodeStates: states, nodeTimings: clocks, checkout, verification } of tasks) {
+    if (checkout && checkout.mode !== execution.checkout.mode) invalid();
+    if (states !== undefined) {
+      if (stage !== "VERIFY" || !states || !Object.keys(states).length) invalid();
+      for (const [key, state] of Object.entries(states)) {
+        if ((key !== "GO_VET" && key !== "GO_TEST") || !["RESERVED", "PASSED", "FAILED", "CANCELLED"].includes(state)) invalid();
+      }
+    }
+    if (verification && (JSON.stringify(verification.waves) !== JSON.stringify(waves) ||
+        verification.steps.some(step => states?.[step.kind] !== (step.conclusion === "NOT_RUN" ? undefined : step.conclusion)))) invalid();
+    for (const wave of waves) {
+      for (const id of wave) {
+        const clock = clocks?.[id], state = states?.[id];
+        if (clock && (!state || (clock.settledAt === undefined) !== (state === "RESERVED"))) invalid();
+      }
+    }
+    if (waves.length === 2 && states?.[waves[1][0]]) {
+      const first = waves[0][0], second = waves[1][0];
+      const settled = clocks?.[first]?.settledAt, reserved = clocks?.[second]?.reservedAt;
+      if (states[first] !== "PASSED" || (settled && reserved && micros(settled) > micros(reserved))) invalid();
+    }
+  }
+}
+
 export type CheckSnapshot = Pick<ChangeTiming, "coverage" | "firstClaimUs" | "taskUs"> & {
   attempts: number; retriedAttempts: number; reclaimedAttempts: number;
 };
@@ -138,6 +175,8 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
           !validSnapshot(task, flow.headCommit))) invalid();
     if (task.verification !== undefined && (stage !== "VERIFY" || times.end === undefined ||
         !validVerification(task.verification, tasks[index + 1], data.checkState))) invalid();
+    if (task.reportConfirmed !== undefined &&
+        (task.reportConfirmed !== true || stage !== "REPORT" || times.end === undefined || index !== tasks.length - 1)) invalid();
     checkNodeTimings(task, times.start, times.end ?? end);
     if (current < 0 || current < priorStage || !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
         (current === priorStage && attempt <= priorAttempt) || typeof reclaimed !== "boolean" || times.start < last ||
@@ -153,6 +192,7 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
     priorStage = current;
     priorAttempt = attempt;
   }
+  checkExecution(data, flow.revisionDigest);
   const first = tasks[0];
   if (first?.stage === "FETCH" && first.attempt === 1) {
     if (!duration(firstClaimUs) || BigInt(firstClaimUs) !== micros(first.startedAt) - start) invalid();

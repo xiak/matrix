@@ -439,6 +439,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "execution": {
+            "$ref": "#/components/schemas/CheckExecution"
+          },
           "firstClaimUs": {
             "maximum": 9007199254740991,
             "minimum": 0,
@@ -493,6 +496,34 @@
           "scope",
           "startedAt",
           "tasks"
+        ],
+        "type": "object"
+      },
+      "CheckExecution": {
+        "additionalProperties": false,
+        "description": "Exact admitted verification graph. Requires an immutable revision with explicit dependencies. A fixed job has no execution graph.",
+        "properties": {
+          "checkout": {
+            "$ref": "#/components/schemas/CheckoutStep"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/VerificationGraph"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revisionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout",
+          "graph",
+          "revision",
+          "revisionDigest"
         ],
         "type": "object"
       },
@@ -1080,7 +1111,36 @@
           {
             "if": {
               "required": [
-                "nodeTimings"
+                "reportConfirmed"
+              ]
+            },
+            "then": {
+              "properties": {
+                "stage": {
+                  "enum": [
+                    "REPORT"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "completedAt"
+              ]
+            }
+          },
+          {
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "nodeTimings"
+                  ]
+                },
+                {
+                  "required": [
+                    "nodeStates"
+                  ]
+                }
               ]
             },
             "then": {
@@ -1196,6 +1256,32 @@
             "minimum": 0,
             "type": "integer"
           },
+          "nodeStates": {
+            "additionalProperties": false,
+            "description": "Durable reservations and accepted observations for this attempt. A single node outcome does not settle the check.",
+            "minProperties": 1,
+            "properties": {
+              "GO_TEST": {
+                "enum": [
+                  "RESERVED",
+                  "PASSED",
+                  "FAILED",
+                  "CANCELLED"
+                ],
+                "type": "string"
+              },
+              "GO_VET": {
+                "enum": [
+                  "RESERVED",
+                  "PASSED",
+                  "FAILED",
+                  "CANCELLED"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "nodeTimings": {
             "additionalProperties": false,
             "minProperties": 1,
@@ -1211,6 +1297,9 @@
           },
           "reclaimed": {
             "type": "boolean"
+          },
+          "reportConfirmed": {
+            "const": true
           },
           "snapshot": {
             "$ref": "#/components/schemas/CheckSourceSnapshot"

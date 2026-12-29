@@ -3554,6 +3554,12 @@ func assertDurableVerification(
 		}
 		build := claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
 		measured := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, build.Lease.Run)
+		if measured.Execution == nil || measured.Execution.Revision != build.Revision.Revision ||
+			measured.Execution.RevisionDigest != run.Input.PipelineRevisionDigest ||
+			measured.Execution.Checkout != devopsv1.ResolveCheckout(serial) ||
+			!reflect.DeepEqual(measured.Execution.Graph, *build.Revision.Spec.VerificationGraph) {
+			t.Fatal("missing frozen graph before any node is reserved")
+		}
 		if !serial {
 			// prepareGraphRuns creates these archives directly with no FETCH command.
 			for _, step := range measured.Tasks {
@@ -3741,6 +3747,11 @@ func assertDurableVerification(
 		if e != nil || terminal.Status.State != state {
 			t.Fatal("complete joined report", e)
 		}
+		timing := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, terminal)
+		last := timing.Tasks[len(timing.Tasks)-1]
+		if timing.Execution == nil || !last.ReportConfirmed || last.Stage != "REPORT" {
+			t.Fatal("missing confirmed report", state)
+		}
 	}
 	c := start(false)
 	planned, e := buildexecution.Schedule(c, nil)
@@ -3894,6 +3905,7 @@ func assertDurableVerification(
 		t.Fatal("replay produced a second join")
 	}
 	report(recovered, devopsbuildv1.ConclusionPassed, "PASSED", "PASSED")
+	parallelRun := recovered.Lease.Run
 	if !reflect.DeepEqual(settledTimes, nodeTimes(recovered)) {
 		t.Fatal("replay or join reset node clocks")
 	}
@@ -3910,6 +3922,11 @@ func assertDurableVerification(
 	b = turn(c, &first)
 	if len(b.Ready) != 1 || b.Ready[0].CommandID == one.Command || b.Conclusion != "" {
 		t.Fatal("independent task lost after slot release")
+	}
+	progress := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, c.Lease.Run)
+	last := progress.Tasks[len(progress.Tasks)-1]
+	if last.NodeStates["GO_TEST"] != "FAILED" || last.NodeStates["GO_VET"] != "RESERVED" || last.Verification != nil || last.ReportConfirmed {
+		t.Fatal("did not distinguish individual results from join")
 	}
 	second, two = sign(c, b.Ready[0], devopsbuildv1.ConclusionPassed, 1)
 	approve(two)
@@ -3936,6 +3953,11 @@ func assertDurableVerification(
 		t.Fatal("failed predecessor released its dependent")
 	}
 	report(c, devopsbuildv1.ConclusionFailed, "NOT_RUN", "FAILED")
+	previous := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, parallelRun)
+	if previous.Execution == nil || previous.Execution.Graph.MergeCandidate ||
+		len(previous.Execution.Graph.Nodes[0].Needs) != 0 || previous.Execution.RevisionDigest != parallelRun.Input.PipelineRevisionDigest {
+		t.Fatal("later activation rewired a completed graph")
+	}
 	if times := nodeTimes(c); len(times) != 1 || times["GO_VET"].ElapsedUs == nil {
 		t.Fatal("clock for blocked successor", times)
 	}

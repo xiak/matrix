@@ -1566,6 +1566,10 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			}
 			t.Log("partial timing through IAM after VERIFY takeover, both independent results and no invented totals")
 			nodes := timing.Tasks[1].NodeTimings
+			if timing.Execution == nil || timing.Execution.RevisionDigest == "" ||
+				!timing.Tasks[2].ReportConfirmed || timing.Tasks[1].NodeStates["GO_TEST"] != "FAILED" || timing.Tasks[1].NodeStates["GO_VET"] != "PASSED" {
+				t.Fatal("lost admitted graph evidence")
+			}
 			if len(nodes) != 2 {
 				t.Fatal("missing independent node clocks after takeover")
 			}

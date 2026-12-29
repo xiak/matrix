@@ -5203,10 +5203,70 @@ it("only reads MR timing on demand, preserving exact microseconds and changing c
   expect(count()).toBe(3);
 });
 
+const execution = { revision: 3, revisionDigest: digest, checkout, graph: sourceGraph() };
+const graphTiming = {
+  ...timing, execution,
+  tasks: [
+    { ...timing.tasks[0], checkout, snapshot: sourceReceipt },
+    { ...verify, verification: { ...passedSteps, waves: sourcePlan().waves }, nodeStates: { GO_TEST: "PASSED", GO_VET: "PASSED" } },
+    { ...timing.tasks[2], reportConfirmed: true }
+  ]
+};
+
+it("follows admitted graph nodes to the correct attempt without looking up the active pipeline", async () => {
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === timingPath ? Response.json({ ...graphTiming, coverage: "PARTIAL", taskUs: undefined, gapUs: undefined,
+      tasks: [graphTiming.tasks[0], { ...verify, elapsedUs: 0, completedAt: verify.startedAt },
+        { ...graphTiming.tasks[1], attempt: 2, reclaimed: true }, graphTiming.tasks[2]] }) : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(document.querySelector("[data-run-graph=parallel][data-graph-revision='3']")).toBeTruthy());
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-run-node]"));
+  expect(buttons.map(node => node.dataset.runNode)).toEqual(["CHECKOUT", "GO_TEST", "GO_VET", "REPORT"]);
+  expect(buttons.map(node => node.dataset.nodeState)).toEqual(["CONFIRMED", "PASSED", "PASSED", "CONFIRMED"]);
+  buttons[0]!.focus();
+  fireEvent.keyDown(buttons[0]!, { key: "End" });
+  expect(document.activeElement).toBe(buttons[3]!);
+  fireEvent.keyDown(buttons[3]!, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(buttons[2]!);
+  expect(document.querySelector("[data-timing-stage] details[open]")).toBeNull();
+  fireEvent.click(buttons[2]!);
+  expect(document.activeElement?.matches("[data-attempt='2'] details[open] [data-node-record=GO_VET]")).toBe(true);
+  expect(document.querySelector("[data-attempt='1'] details[open]")).toBeNull();
+  fireEvent.click(buttons[3]!);
+  expect(document.activeElement?.matches("[data-timing-stage=REPORT] details[open] summary")).toBe(true);
+  expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
+  expect(reads.mock.calls.some(([url]) => url.endsWith("pipelines/orders"))).toBe(false);
+});
+
+it("rejects altered graph identity, missing approvals, reversed dependencies and unsupported node states", async () => {
+  const read = (body: unknown) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(body)));
+    return changeTiming({ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }, "browser",
+      timed as Parameters<typeof changeTiming>[2], new AbortController().signal);
+  };
+  await expect(read(graphTiming)).resolves.toEqual(graphTiming);
+  const pending = { ...verify, nodeStates: { GO_VET: "PASSED", GO_TEST: "RESERVED" },
+    nodeTimings: { GO_TEST: { reservedAt: verify.startedAt }, GO_VET: {
+      reservedAt: verify.startedAt, settledAt: verify.completedAt, elapsedUs: 850000 } } };
+  for (const body of [
+    { ...graphTiming, execution: undefined },
+    ...[{ checkout: trialCheckout }, { revision: 0 }, { revisionDigest: sourceDigest }, { graph: sourceGraph(true) },
+      { graph: null }, { address: "unexpected" }, { graph: { nodes: sourceGraph().nodes.slice(1) } }
+    ].map(fields => ({ ...graphTiming, execution: { ...execution, ...fields } })),
+    ...[{ reportConfirmed: true }, { nodeStates: { GO_TEST: "PASSED" } }, { nodeStates: { OTHER: "PASSED" } },
+      { nodeStates: { GO_TEST: "RESERVED", GO_VET: "PASSED" } }, { nodeStates: { GO_VET: "FAILED", GO_TEST: "PASSED" } },
+      { nodeTimings: { GO_TEST: { reservedAt: verify.startedAt } } }
+    ].map(fields => ({ ...graphTiming, tasks: [graphTiming.tasks[0], { ...graphTiming.tasks[1], ...fields }, graphTiming.tasks[2]] })),
+    { ...graphTiming, execution: { ...execution, graph: sourceGraph(true) }, tasks: [graphTiming.tasks[0], pending, graphTiming.tasks[2]] }
+  ]) await expect(read(body)).rejects.toThrow();
+});
+
 it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries the selected detail explicitly", async status => {
   let denied = false;
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
-    path === timingPath ? denied ? Response.json({}, { status }) : Response.json(timing) : Response.json(timed));
+    path === timingPath ? denied ? Response.json({}, { status }) : Response.json(graphTiming) : Response.json(timed));
   render(changes());
   fireEvent.click(await changesButton());
   const show = await screen.findByRole("button", { name: /检查耗时|Check timing/ });
@@ -5214,10 +5274,12 @@ it.each([401, 403, 404, 409, 503])("clears old timings on %s and only retries th
   fireEvent.click(show);
   await waitFor(() => expect(document.querySelector("[data-timing-stage]")).toBeTruthy());
   expect(document.querySelector("[data-check-step=GO_VET]")).toBeTruthy();
+  expect(document.querySelector("[data-run-graph]")).toBeTruthy();
   denied = true;
   fireEvent.click(chainButton("refresh-timing")!);
   await screen.findByRole("alert");
   expect(document.querySelector("[data-timing-stage]")).toBeNull();
+  expect(document.querySelector("[data-run-graph]")).toBeNull();
   if (status === 503) {
     expect(selectedRun()).toBe(runId);
     expect(chainButton("refresh-timing")).toBeTruthy();
@@ -5238,14 +5300,19 @@ it("supports open checks with no artifact, never estimating a running task or fe
     stages: stages("RUNNING") }, delivery: undefined };
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([{ ...archiveRow, checkState: "VERIFYING" }]) :
     path === timingPath ? Response.json({ ...noTasks, coverage: "OPEN", completedAt: undefined, elapsedUs: undefined,
-      checkState: "VERIFYING", firstClaimUs: timing.firstClaimUs, tasks: [timing.tasks[0],
-        { ...verify, completedAt: undefined, elapsedUs: undefined, nodeTimings: { GO_VET: { reservedAt: verify.startedAt } } }] }) : Response.json(current));
+      checkState: "VERIFYING", execution: { ...execution, graph: sourceGraph(true) },
+      firstClaimUs: timing.firstClaimUs, tasks: [timing.tasks[0],
+        { ...verify, completedAt: undefined, elapsedUs: undefined, nodeStates: { GO_VET: "RESERVED" },
+          nodeTimings: { GO_VET: { reservedAt: verify.startedAt } } }] }) : Response.json(current));
   render(changes());
   fireEvent.click(await changesButton());
   fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
   await waitFor(() => expect(document.querySelector("[data-coverage=OPEN]")).toBeTruthy());
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/未记录结束时间|End time missing/);
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/尚未收到步骤回执|Waiting for the step receipt/);
+  expect(document.querySelector("[data-run-graph=vetFirst] button[data-run-node=GO_VET][data-node-state=RESERVED]")).toBeTruthy();
+  expect(document.querySelector("[data-run-node=GO_TEST][data-node-state=UNRECORDED]")?.tagName).toBe("DIV");
+  expect(document.querySelector("button[data-run-node=REPORT]")).toBeNull();
   const reservation = document.querySelector("[data-node-timing=GO_VET]")!;
   expect(reservation.textContent).toMatch(/等待终态确认|awaiting settlement/);
   expect(reservation.querySelectorAll("time")).toHaveLength(1);
