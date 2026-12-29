@@ -49,7 +49,7 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 	case p.Truncated:
 		md.WriteString(tr("- 部分输出已过保留期，记录不完整。\n", "- Some output has expired. The evidence is incomplete.\n"))
 	case len(p.Chunks) == 0 && p.NextSequence == 0:
-		md.WriteString(tr("- 尚无可读取的核验输出。\n", "- No verification output is available.\n"))
+		md.WriteString(tr("- 尚无已归档的核验输出。\n", "- No verification output has been archived yet.\n"))
 	}
 	if p.NextSequence > 0 {
 		fmt.Fprintf(&md, tr("- **已读至** 日志块 `%d`\n", "- **Read through** log chunk `%d`\n"), p.NextSequence)
@@ -68,7 +68,7 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 	case v1.PipelineRunQueued, v1.PipelineRunFetching:
 		md.WriteString(tr("\n核验尚未开始，可在检查耗时中核对排队和取源。", "\nVerification has not started. Check queue and source timings."))
 	case v1.PipelineRunVerifying:
-		md.WriteString(tr("\n输出按已确认的块更新，未封存的内容尚不可见。", "\nOnly confirmed chunks appear. Unsealed output is still pending."))
+		md.WriteString(tr("\n解读仅覆盖已归档的输出。", "\nOnly archived output is included in this summary."))
 	case v1.PipelineRunReporting:
 		md.WriteString(tr("\n正在向代码仓库回写检查结果。", "\nReporting the check result to the repository."))
 	case v1.PipelineRunFailed:
@@ -141,7 +141,11 @@ func (h *handler) pipelineRunLogStream(w http.ResponseWriter, r *http.Request) {
 		}
 		var pair bytes.Buffer
 		if err == nil {
-			err = encodeObservation(&pair, snapshot, id, cursor, lang)
+			var previews []v1.VerificationLogPreview
+			if snapshot.Status.State == v1.PipelineRunVerifying {
+				previews = h.config.Mainline.LogPreviews(ctx, log.TenantID, id, snapshot.Page.ReadAt)
+			}
+			err = encodeObservation(&pair, snapshot, id, cursor, lang, previews)
 		}
 		if err != nil {
 			switch {
@@ -206,16 +210,17 @@ func (h *handler) streamDecision(ctx context.Context, req port.AuthorizationRequ
 	return a, nil
 }
 
-func encodeObservation(dst *bytes.Buffer, s runcontrol.LogSnapshot, id v1.ResourceID, after uint64, lang string) error {
+func encodeObservation(dst *bytes.Buffer, s runcontrol.LogSnapshot, id v1.ResourceID, after uint64, lang string, previews []v1.VerificationLogPreview) error {
 	if s.Page.RunID != id || s.Page.AfterSequence != after || v1.ValidatePipelineRunLogPage(s.Page) != nil || v1.ValidatePipelineRunStatus(s.Status) != nil {
 		return errors.New("invalid log observation")
 	}
 	encoder := json.NewEncoder(dst)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(struct {
-		Type string                `json:"type"`
-		Page v1.PipelineRunLogPage `json:"page"`
-	}{"PAGE", s.Page}); err != nil || int64(dst.Len()) > v1.FixedMaxLogPageBytes+32 {
+		Type     string                      `json:"type"`
+		Page     v1.PipelineRunLogPage       `json:"page"`
+		Previews []v1.VerificationLogPreview `json:"previews,omitempty"`
+	}{"PAGE", s.Page, previews}); err != nil || int64(dst.Len()) > v1.FixedMaxLogPageBytes+32+int64(len(previews))*(6*v1.FixedMaxLogPreviewBytes+512) {
 		return errors.New("invalid log frame")
 	}
 	return encoder.Encode(verificationInsight(s, lang))

@@ -11,6 +11,50 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
+type previewLease struct {
+	VerificationStore
+	grant VerificationGrant
+}
+
+func (s *previewLease) LiveVerification(context.Context, domain.VerificationAccess) (VerificationGrant, error) {
+	return s.grant, nil
+}
+
+func TestLiveSamplesIsolateTenantsTasksAndWorkerHandover(t *testing.T) {
+	store := &previewLease{grant: VerificationGrant{Node: true, WorkerFence: 5}}
+	l := &Ledger{Verifications: store, Previews: &VerificationPreviews{}}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	v := domain.VerificationAccess{Tenant: "one", Run: "run", Command: "check", Fence: 1,
+		Preview: &devops.VerificationLogPreview{Node: devops.VerificationLogNode{Attempt: 1, Task: devops.VerificationStepGoTest},
+			ObservedAt: now, ExpiresAt: now.Add(8 * time.Second), Content: "[stdout] running\n", ThroughBytes: 18}}
+	read := func(tenant devops.TenantID, at time.Time) []devops.VerificationLogPreview {
+		return l.LogPreviews(t.Context(), tenant, v.Run, at)
+	}
+	if !l.Previews.record(v, store.grant) || l.Previews.record(v, store.grant) || len(read(v.Tenant, now)) != 1 ||
+		len(read("two", now)) != 0 || len(read(v.Tenant, now.Add(-time.Microsecond))) != 0 || len(read(v.Tenant, v.Preview.ExpiresAt)) != 0 {
+		t.Fatal("preview escaped scope or window")
+	}
+	v.Preview.ThroughBytes++
+	if !l.Previews.record(v, store.grant) || read(v.Tenant, now)[0].ThroughBytes != 19 {
+		t.Fatal("replacement")
+	}
+	old := v
+	v.Fence++
+	v.Preview.ThroughBytes = 18
+	if !l.Previews.record(v, store.grant) || l.Previews.record(old, store.grant) {
+		t.Fatal("slot takeover")
+	}
+	store.grant.Cancelling = true
+	if len(read(v.Tenant, now)) != 0 {
+		t.Fatal("cancelled task")
+	}
+	store.grant.Cancelling = false
+	store.grant.WorkerFence++
+	if len(read(v.Tenant, now)) != 0 {
+		t.Fatal("worker takeover")
+	}
+}
+
 func TestDeliveryRechecksAuthorizationAndConfirmsOriginalDigest(t *testing.T) {
 	a, s := approvedSource(t)
 	var writes, confirmed, builds int

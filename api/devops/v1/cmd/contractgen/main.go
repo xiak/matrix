@@ -150,6 +150,7 @@ func buildDocument() object {
 			"MergeTrial":                     openapi31.StructType[devopsv1.MergeTrial](),
 			"PipelineRun":                    openapi31.StructType[devopsv1.PipelineRun](),
 			"PipelineRunLogChunk":            openapi31.StructType[devopsv1.PipelineRunLogChunk](),
+			"VerificationLogPreview":         openapi31.StructType[devopsv1.VerificationLogPreview](),
 			"VerificationLogNode":            openapi31.StructType[devopsv1.VerificationLogNode](),
 			"PipelineRunLogPage":             openapi31.StructType[devopsv1.PipelineRunLogPage](),
 			"WorkspacePage":                  openapi31.StructType[devopsv1.WorkspacePage](),
@@ -461,9 +462,12 @@ func streamPipelineRunLogsOperation() object {
 		sort.Strings(names)
 		return object{"type": "object", "additionalProperties": false, "properties": fields, "required": names}
 	}
+	page := frame("PAGE", object{"page": openapi31.Ref("PipelineRunLogPage")})
+	page["properties"].(object)["previews"] = object{"type": "array", "minItems": 1, "maxItems": 2, "items": openapi31.Ref("VerificationLogPreview"),
+		"description": "Optional complete set of signed live VERIFY samples, one per task. Absence clears the set. Replace by node, expire locally, never append to confirmed output or advance the cursor."}
 	responses["200"] = object{"description": "UTF-8 NDJSON. One to four PAGE and INSIGHT pairs followed by END. Each LF-terminated line has the indicated schema. Discard an incomplete pair. A missing END is an interruption.",
 		"content": object{"application/x-ndjson": object{"schema": object{"oneOf": []any{
-			frame("PAGE", object{"page": openapi31.Ref("PipelineRunLogPage")}),
+			page,
 			frame("INSIGHT", object{"runId": id, "stage": object{"const": "VERIFY"}, "format": object{"const": "MARKDOWN"}, "source": object{"const": "MATRIX"},
 				"throughSequence": seq, "observedAt": openapi31.Ref("Timestamp"), "state": openapi31.Ref("PipelineRunState"),
 				"markdown": object{"type": "string", "minLength": 1, "maxLength": 8192, "description": "Bounded plain Markdown from verified fields. No HTML, actions or embedded resources."}}),
@@ -662,6 +666,9 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 			base["minimum"] = 1
 			base["maximum"] = 100
 		}
+	case "throughBytes":
+		base["minimum"] = 1
+		base["maximum"] = devopsv1.FixedMaxLogBytes
 	case "nodeSequence":
 		base["minimum"] = 1
 		base["maximum"] = devopsv1.FixedMaxLogChunksPerBatch
@@ -742,6 +749,10 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 		base["maxItems"] = 32
 		base["uniqueItems"] = true
 	case "content":
+		if owner == "VerificationLogPreview" {
+			base["minLength"] = 1
+			base["maxLength"] = devopsv1.FixedMaxLogPreviewBytes
+		}
 		if owner == "PipelineRunLogChunk" {
 			base["minLength"] = 1
 			base["maxLength"] = devopsv1.FixedMaxLogChunkBytes

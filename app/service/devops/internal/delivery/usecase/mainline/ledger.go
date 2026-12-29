@@ -84,6 +84,7 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Previews          *VerificationPreviews
 	IntegrationReader IntegrationReader
 	Installation      string
 	Effects           HostingEffectStore

@@ -361,7 +361,7 @@ func assertRealOversizedLogContained(
 	if err := sandbox.Start(ctx, reference); err != nil {
 		t.Fatalf("start real oversized-log sandbox: %v", err)
 	}
-	result, err := sandbox.Follow(ctx, reference, runnerlog.Progress{})
+	result, err := sandbox.Follow(ctx, reference, runnerlog.Progress{}, nil)
 	if !errors.Is(err, runnersandboxdocker.ErrLogLimit) ||
 		result.State != "" || len(result.Chunks) != 0 ||
 		result.LogProgress != (runnerlog.Progress{}) {

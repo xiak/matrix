@@ -75,6 +75,7 @@ func (sandbox *Sandbox) Follow(
 	ctx context.Context,
 	reference port.RunnerStepReference,
 	progress runnerlog.Progress,
+	tail *runnerlog.Tail,
 ) (port.RunnerSandboxResult, error) {
 	plan, err := sandbox.plan(reference)
 	if err != nil {
@@ -84,6 +85,7 @@ func (sandbox *Sandbox) Follow(
 	if err != nil {
 		return port.RunnerSandboxResult{}, err
 	}
+	budget.tail = tail
 	result, err := sandbox.client.FollowStep(ctx, plan, budget)
 	if err != nil {
 		return port.RunnerSandboxResult{}, err

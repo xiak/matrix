@@ -17,8 +17,9 @@ type Insight = {
   type: "INSIGHT"; stage: "VERIFY"; source: "MATRIX"; format: "MARKDOWN"; runId: string; throughSequence: number;
   state: ChangeFlow["checkState"]; observedAt: string; markdown: string;
 };
-export type LogPair = { page: LogPage; insight: Insight; bytes: number };
-type Frame = { type: "PAGE"; page: LogPage } | Insight |
+export type LogPreview = { node: LogNode; content: string; throughBytes: number; observedAt: string; expiresAt: string };
+export type LogPair = { page: LogPage; insight: Insight; bytes: number; previews: LogPreview[] };
+type Frame = { type: "PAGE"; page: LogPage; previews?: LogPreview[] } | Insight |
   { type: "END"; runId: string; nextSequence: number; reason: "COMPLETE" | "CONTINUE" | "DENIED" | "UNAVAILABLE" };
 type Request = {
   prefix: DeliveryRoutes["devops"]; credential: string; runId: string; cursor: number; locale: string;
@@ -77,6 +78,29 @@ export function checkLogPage(p: LogPage, id: string, cursor: number, node?: LogN
   return { page: p, bytes };
 }
 
+// Samples replace each other. Their byte offsets are local to a slot and
+// never participate in archive ordering, window size or resume positions.
+function checkPreviews(items: LogPreview[] | undefined, page: LogPage, state: Insight["state"]) {
+  if (items === undefined) return [];
+  if (state !== "VERIFYING" || !Array.isArray(items) || !items.length || items.length > 2) invalid();
+  const seen = new Set<string>();
+  for (const sample of items) {
+    const { node, content, throughBytes, observedAt, expiresAt } = sample;
+    if (!node || Object.keys(sample).length !== 5 || Object.keys(node).length !== 2 ||
+        (node.task !== "GO_TEST" && node.task !== "GO_VET") || seen.has(node.task) ||
+        !Number.isSafeInteger(node.attempt) || node.attempt < 1 || node.attempt > 100 ||
+        page.chunks.some(chunk => chunk.step.kind === node.task || chunk.nodeSequence === undefined) ||
+        !sequence(throughBytes) || !instant(observedAt) || !instant(expiresAt) ||
+        timestamp(observedAt) > timestamp(page.readAt) || timestamp(expiresAt) <= timestamp(page.readAt) ||
+        Date.parse(expiresAt) - Date.parse(observedAt) > 12000 ||
+        typeof content !== "string" || !content.endsWith("\n") || /[^\P{Cc}\t\n]/u.test(content) ||
+        encoder.encode(content).length > Math.min(4096, throughBytes) ||
+        !content.slice(0, -1).split("\n").every(line => /^\[std(?:out|err)\] /.test(line))) invalid();
+    seen.add(node.task);
+  }
+  return items;
+}
+
 // Split on LF bytes before decoding. An incomplete frame never advances the cursor.
 async function* frames(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
   const reader = body.getReader();
@@ -122,6 +146,7 @@ export async function followRunLog({ prefix, credential, runId, cursor, locale, 
     throw new HttpProblem(response.status, "INVALID_LOG_RESPONSE");
   }
   let pair: ReturnType<typeof checkLogPage> | undefined;
+  let previews: LogPreview[] | undefined;
   let result: "COMPLETE" | "CONTINUE" | undefined;
   let count = 0;
   let hasMore = false;
@@ -132,15 +157,17 @@ export async function followRunLog({ prefix, credential, runId, cursor, locale, 
     if (frame.type === "PAGE") {
       if (pair || ++count > 4) invalid();
       pair = checkLogPage(frame.page, runId, cursor);
+      previews = frame.previews;
     } else if (frame.type === "INSIGHT") {
       if (!pair || frame.runId !== runId || frame.stage !== "VERIFY" || frame.source !== "MATRIX" ||
           frame.format !== "MARKDOWN" || frame.observedAt !== pair.page.readAt || frame.throughSequence !== pair.page.nextSequence ||
           !states.includes(frame.state) || typeof frame.markdown !== "string" || !frame.markdown.trim() ||
           encoder.encode(frame.markdown).length > 8192) invalid();
-      receive({ ...pair, insight: frame });
+      receive({ ...pair, insight: frame, previews: checkPreviews(previews, pair.page, frame.state) });
       cursor = frame.throughSequence;
       hasMore = pair.page.hasMore;
       pair = undefined;
+      previews = undefined;
     } else if (frame.type === "END" && !pair && count && frame.runId === runId && frame.nextSequence === cursor &&
       (frame.reason === "CONTINUE" || (frame.reason === "COMPLETE" && !hasMore))) {
       result = frame.reason;

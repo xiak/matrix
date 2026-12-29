@@ -73,6 +73,20 @@ func pooledRunnerFixture(t *testing.T) (devopsbuildv1.Request, map[string]devops
 	return fixed, requests, archive
 }
 
+func TestRunnerSamplesAssignedNodeWithoutWaitingForPreviewService(t *testing.T) {
+	base, requests, archive := pooledRunnerFixture(t)
+	h := runnerForRequest(t, requests["GO_VET"], archive, base.RunnerSet, base.StartedAt.Add(time.Second))
+	live := make(chan string)
+	h.sandbox.live = live
+	h.logs.live = live
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	result, err := h.service.WorkOnce(ctx)
+	if err != nil || !result.Acknowledged || len(h.gateway.completions) != 1 || len(h.logs.snapshot()) != 1 {
+		t.Fatalf("sample affected completion: %+v %v", result, err)
+	}
+}
+
 func TestRunnerOnlyExecutesItsAssignedNode(t *testing.T) {
 	base, requests, archive := pooledRunnerFixture(t)
 	tasks := devopsv1.SourceTaskVersions()
@@ -634,6 +648,7 @@ func (gateway *fakeRunnerGateway) renewalCount() int {
 }
 
 type fakeRunnerSandbox struct {
+	live             chan string
 	mutex            sync.Mutex
 	states           map[uint32]port.RunnerSandboxState
 	calls            []string
@@ -708,10 +723,24 @@ func (sandbox *fakeRunnerSandbox) Follow(
 	ctx context.Context,
 	reference port.RunnerStepReference,
 	progress runnerlog.Progress,
+	tail *runnerlog.Tail,
 ) (port.RunnerSandboxResult, error) {
 	sandbox.mutex.Lock()
 	sandbox.call("follow", reference.Step.Ordinal)
 	block := sandbox.blockUntilCancel
+	if sandbox.live != nil {
+		tail.AppendLine([]byte("[stdout] step-2\n"))
+		select {
+		case value := <-sandbox.live:
+			if value != "GO_VET [stdout] step-2\n" {
+				sandbox.mutex.Unlock()
+				return port.RunnerSandboxResult{}, errors.New("wrong live node")
+			}
+		case <-ctx.Done():
+			sandbox.mutex.Unlock()
+			return port.RunnerSandboxResult{}, ctx.Err()
+		}
+	}
 	sandbox.followOnce.Do(func() { close(sandbox.following) })
 	sandbox.mutex.Unlock()
 	if block {
@@ -816,9 +845,21 @@ func (sandbox *fakeRunnerSandbox) cancelCount() int {
 }
 
 type fakeRunnerLogs struct {
+	live   chan string
 	mutex  sync.Mutex
 	chunks []runnerlog.Chunk
 	fail   bool
+}
+
+func (logs *fakeRunnerLogs) Preview(ctx context.Context, a devopsbuildv1.Assignment, through int64, text string) error {
+	if logs.live != nil && through == int64(len(text)) {
+		select {
+		case logs.live <- a.Request.Node.Task.ID + " " + text:
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+	}
+	return errors.New("sampling unavailable")
 }
 
 func (logs *fakeRunnerLogs) Publish(

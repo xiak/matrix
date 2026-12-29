@@ -678,6 +678,17 @@ func ValidateVerificationLogNode(node *VerificationLogNode) error {
 	return nil
 }
 
+func ValidateVerificationLogPreview(p VerificationLogPreview) error {
+	if ValidateVerificationLogNode(&p.Node) != nil ||
+		p.ThroughBytes < int64(len(p.Content)) || p.ThroughBytes > FixedMaxLogBytes ||
+		len(p.Content) > FixedMaxLogPreviewBytes || !strings.HasSuffix(p.Content, "\n") || validatePipelineRunLogContent(p.Content) != nil ||
+		validateContractTime("observedAt", p.ObservedAt) != nil || validateContractTime("expiresAt", p.ExpiresAt) != nil ||
+		!p.ObservedAt.Before(p.ExpiresAt) || p.ExpiresAt.Sub(p.ObservedAt) > FixedLogPreviewSeconds*time.Second {
+		return errors.New("invalid verification log preview")
+	}
+	return nil
+}
+
 func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "PipelineRunLogPage" {

@@ -136,13 +136,14 @@ type RunnerSandbox interface {
 	Start(context.Context, RunnerStepReference) error
 	Observe(context.Context, RunnerStepReference) (RunnerSandboxState, error)
 	Follow(
-		context.Context, RunnerStepReference, runnerlog.Progress,
+		context.Context, RunnerStepReference, runnerlog.Progress, *runnerlog.Tail,
 	) (RunnerSandboxResult, error)
 	Cancel(context.Context, RunnerStepReference) (RunnerSandboxState, error)
 	Delete(context.Context, RunnerStepReference) error
 }
 
 type RunnerLogPublisher interface {
+	Preview(context.Context, devopsbuildv1.Assignment, int64, string) error
 	// Publish durably accepts a tenant-leading sequence batch. An exact replay
 	// must succeed without duplication, while changed content for an existing
 	// sequence must fail closed.

@@ -183,7 +183,7 @@ func run(ctx context.Context) error {
 		}
 	}
 	ledger := &mainline.Ledger{Store: repository, Actors: authorizer, Reviews: authorizer, Delegations: authorizer, PoolReader: repository, RouteReader: repository, NodeReports: probes, SalesClosed: closed,
-		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Publisher: publishers, Publications: repository, Attestations: heartbeats, Verifications: repository, Windows: windows}
+		Heartbeats: heartbeats, Renewals: repository, Readiness: repository, Builder: builders, BuildRoutes: repository, Publisher: publishers, Publications: repository, Attestations: heartbeats, Verifications: repository, Previews: &mainline.VerificationPreviews{}, Windows: windows}
 	readers, readerPools, err := loadPoolRoutes("MATRIX_DEVOPS_INTEGRATION_READER_DIRECTORY", true)
 	if err != nil {
 		return err

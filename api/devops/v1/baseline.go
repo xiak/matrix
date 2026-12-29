@@ -14,6 +14,8 @@ const (
 	FixedProcessLimit         uint32 = 256
 	FixedMaxLogBytes          int64  = 8 * 1024 * 1024
 	FixedMaxLogLineBytes      int64  = 16 * 1024
+	FixedMaxLogPreviewBytes          = 4096
+	FixedLogPreviewSeconds           = 12
 	FixedMaxLogChunkBytes     int64  = 64 * 1024
 	FixedMaxLogChunksPerBatch        = 1024
 	FixedLogPageChunkCount           = 4

@@ -28,6 +28,7 @@ var (
 // LogBudget is shared by both fixed verification steps. It bounds native bytes
 // before normalization and normalized bytes after stream labels and markers.
 type LogBudget struct {
+	tail            *runnerlog.Tail
 	mutex           sync.Mutex
 	rawBytes        int64
 	normalizedBytes int64
@@ -236,6 +237,9 @@ func (decoder *logDecoder) emitLine(line *logLine, label string, newline bool) e
 		return ErrLogLimit
 	}
 	decoder.budget.normalizedBytes += int64(len(output))
+	if newline {
+		decoder.budget.tail.AppendLine(output)
+	}
 	if len(decoder.buffered) > 0 &&
 		int64(len(decoder.buffered)+len(output)) > devopsv1.FixedMaxLogChunkBytes {
 		if err := decoder.flushChunk(); err != nil {

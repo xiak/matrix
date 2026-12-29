@@ -617,6 +617,99 @@ func digestBytes(value []byte) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
+func TestPreviewIsBoundToTheSignedNodeAndLiveLease(t *testing.T) {
+	ctx := t.Context()
+	base, src := executionFixture(t, 'b', fixtureStart())
+	base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
+	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("1", 64)
+	tasks := devopsv1.SourceTaskVersions()
+	_, commands, err := devopsbuildv1.NodeRequests(base, devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []domain.VerificationAccess
+	spool, err := NewWithVerification(spoolRoot(t), func(_ context.Context, v domain.VerificationAccess) error {
+		if !v.Valid() {
+			t.Fatal("invalid slot decision")
+		}
+		seen = append(seen, v)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := commands["GO_TEST"]
+	if _, err = spool.Create(ctx, submissionFrame(t, q, src)); err != nil {
+		t.Fatal(err)
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := RunnerPeer{ID: base.RunnerSet, PublicKey: der, SupportsNodes: true}
+	at := q.StartedAt.Add(time.Second)
+	a, body, ok, err := spool.Claim(ctx, peer, at)
+	if !ok || err != nil {
+		t.Fatal("claim", err)
+	}
+	body.Close()
+	sample, err := devopsbuildv1.NewLogPreview(a, 24, "[stdout] live\n", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, sign, err := sample.SigningBytes(q, peer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := peer
+	signed.Signature = ed25519.Sign(key, sign)
+	if err := spool.Preview(ctx, signed, a.ExecutionID, doc, at); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[1].Effect != "PREVIEW" || *seen[1].Preview != sample.Sample {
+		t.Fatal("missing or changed preview")
+	}
+	if _, ok, err := spool.ReadLogs(ctx, q, 0); ok || err != nil {
+		t.Fatal("preview became durable", err)
+	}
+	for _, test := range []struct {
+		peer RunnerPeer
+		data []byte
+		when time.Time
+	}{
+		{peer, doc, at}, {signed, bytes.Replace(doc, []byte("live"), []byte("late"), 1), at},
+		{signed, doc, sample.Sample.ExpiresAt}, {signed, doc, at.Add(-time.Microsecond)},
+	} {
+		if spool.Preview(ctx, test.peer, a.ExecutionID, test.data, test.when) == nil {
+			t.Fatal("accepted unverified or stale sample")
+		}
+	}
+	if _, err = devopsbuildv1.VerifyLogPreview(commands["GO_VET"], peer.ID, der, signed.Signature, doc); err == nil {
+		t.Fatal("cross-node sample")
+	}
+	for _, text := range []string{"[stdout] partial", "unlabelled\n", "[stdout] a\nraw\n", "[stdout] \x1b\n"} {
+		if _, err = devopsbuildv1.NewLogPreview(a, 100, text, at); err == nil {
+			t.Fatal("invalid line")
+		}
+	}
+	sample.FencingToken++
+	doc, sign, err = sample.SigningBytes(q, peer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed.Signature = ed25519.Sign(key, sign)
+	if spool.Preview(ctx, signed, a.ExecutionID, doc, at) == nil || len(seen) != 2 {
+		t.Fatal("invalid preview reached the authority")
+	}
+}
+
 func TestPooledVerificationUsesFreshSlotAndFencesPreviousLogsAndResult(t *testing.T) {
 	ctx := t.Context()
 	root := spoolRoot(t)

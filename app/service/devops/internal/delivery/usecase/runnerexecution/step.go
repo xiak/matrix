@@ -197,6 +197,31 @@ func (service *Service) runStep(
 	return service.followStep(ctx, session, reference, index, state)
 }
 
+// Preview traffic never competes with renewal in the follow loop and has
+// no retries. Re-read the renewed assignment before every signature.
+func (service *Service) sampleOutput(ctx context.Context, session *leaseSession, tail *runnerlog.Tail) {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			through, content := tail.Take()
+			if content == "" {
+				continue
+			}
+			entry := session.current()
+			if entry.CancellationRequested || ctx.Err() != nil {
+				return
+			}
+			life, stop := context.WithTimeout(ctx, 2*time.Second)
+			_ = service.logs.Preview(life, entry.Assignment, through, content)
+			stop()
+		}
+	}
+}
+
 func (service *Service) followStep(
 	ctx context.Context,
 	session *leaseSession,
@@ -215,7 +240,14 @@ func (service *Service) followStep(
 	}
 	outcomes := make(chan followOutcome, 1)
 	go func(progress runnerlog.Progress) {
-		result, err := service.sandbox.Follow(session.ctx, reference, progress)
+		var tail *runnerlog.Tail
+		if entry.Assignment.Request.Node != (devopsbuildv1.Node{}) && entry.Assignment.Request.RunnerSet != "" {
+			tail = &runnerlog.Tail{}
+			active, stop := context.WithCancel(session.ctx)
+			defer stop()
+			go service.sampleOutput(active, session, tail)
+		}
+		result, err := service.sandbox.Follow(session.ctx, reference, progress, tail)
 		outcomes <- followOutcome{result: result, err: err}
 	}(entry.LogProgress)
 	timer := time.NewTimer(deadline.Sub(service.now()))
@@ -368,7 +400,7 @@ func (service *Service) collectTerminal(
 ) (port.RunnerSandboxResult, error) {
 	collectContext, cancel := context.WithTimeout(session.ctx, service.cancelGrace)
 	defer cancel()
-	return service.sandbox.Follow(collectContext, reference, progress)
+	return service.sandbox.Follow(collectContext, reference, progress, nil)
 }
 
 func (service *Service) cancelSandbox(

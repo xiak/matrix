@@ -7,7 +7,7 @@ import { Alert, Button, Dialog, Spinner } from "@ui/xiak";
 import { MarkdownSummary } from "@ui/xiak/markdown/MarkdownSummary";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeFlow, deliveryClient } from "../repositories/delivery";
-import { followsLogPosition, maxOutputBytes, type LogChunk, type LogPair, type LogPosition } from "../repositories/runLogStream";
+import { followsLogPosition, maxOutputBytes, type LogChunk, type LogPair, type LogPosition, type LogPreview } from "../repositories/runLogStream";
 import styles from "./RunLogDialog.module.css";
 
 type Reader = ReturnType<typeof deliveryClient>["log"]["follow"];
@@ -31,6 +31,7 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
   const locale = useLocale();
   const [status, setStatus] = useState<Status>("loading");
   const [output, setOutput] = useState(empty);
+  const [previews, setPreviews] = useState<LogPreview[]>([]);
   const position = useRef<{ sequence: number; last?: LogPosition; bytes: number }>({ sequence: 0, bytes: 0 });
   const [following, setFollowing] = useState(true);
   const request = useRef<AbortController | undefined>(undefined);
@@ -41,8 +42,20 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
     if (!following) return;
     let active = true;
     let renewal: ReturnType<typeof setTimeout> | undefined;
+    let expirations: ReturnType<typeof setTimeout>[] = [];
+    function replacePreviews(items: LogPreview[], readAt: string) {
+      expirations.forEach(clearTimeout);
+      const now = Math.max(Date.now(), Date.parse(readAt));
+      const live = items.filter(p => Date.parse(p.expiresAt) > now);
+      setPreviews(live);
+      expirations = live.map(p => setTimeout(() => {
+        setPreviews(current => current.filter(item => item !== p));
+      }, Date.parse(p.expiresAt) - now));
+    }
     function stop() {
       clearTimeout(renewal);
+      expirations.forEach(clearTimeout);
+      setPreviews([]);
       request.current?.abort();
       request.current = undefined;
     }
@@ -64,6 +77,10 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
           signal.throwIfAborted();
           const { chunks, nextSequence } = pair.page;
           const current = position.current;
+          if (pair.previews.some(p => current.last && (current.last.nodeSequence === undefined ||
+              current.last.step.kind === p.node.task || current.last.nodeSequence < current.last.sequence))) {
+            throw new Error("INVALID_LOG_PREVIEW");
+          }
           const bytes = current.bytes + pair.bytes;
           if (bytes > maxOutputBytes || (chunks[0] && current.last && !followsLogPosition(current.last, chunks[0]))) {
             throw new Error("INVALID_LOG_ORDER");
@@ -72,6 +89,7 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
           position.current = { sequence: nextSequence, bytes, last: last
             ? { sequence: last.sequence, step: last.step, nodeSequence: last.nodeSequence } : current.last };
           setOutput(prev => append(prev, pair));
+          replacePreviews(pair.previews, pair.page.readAt);
           setStatus(nextSequence ? "streaming" : "waiting");
         });
         if (signal.aborted) return;
@@ -113,17 +131,20 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void) {
     setStatus(following ? "paused" : "loading");
     setFollowing(!following);
   }
-  return { output, status, following, toggle };
+  // Never paint a stale sample in the render that announces a pause,
+  // interruption or completion, before effect cleanup cancels the timers.
+  const live = following && (status === "waiting" || status === "streaming") ? previews : [];
+  return { output, previews: live, status: status === "waiting" && live.length ? "streaming" : status, following, toggle };
 }
 
-function RawOutput({ output, showInsight }: { output: Output; showInsight(): void }) {
+function RawOutput({ output, previews, showInsight }: { output: Output; previews: LogPreview[]; showInsight(): void }) {
   const t = useTranslations("PipelineConsole.stream");
   const pane = useRef<HTMLDivElement>(null);
   const [pinned, pin] = useState(true);
   useLayoutEffect(() => {
     const node = pane.current;
     if (node && pinned) node.scrollTop = node.scrollHeight;
-  }, [output.chunks, pinned]);
+  }, [output.chunks, previews, pinned]);
   return <section className={styles.raw}>
     <div className={styles.row}>
       <h3>{t("output")}</h3>
@@ -135,12 +156,17 @@ function RawOutput({ output, showInsight }: { output: Output; showInsight(): voi
     {output.trimmed && <p>{t("window")}</p>}
     <div ref={pane} className={styles.terminal} role="region" aria-label={t("output")} tabIndex={0}
       onScroll={({ currentTarget: n }) => pin(n.scrollHeight - n.clientHeight - n.scrollTop < 12)}>
-      {!output.chunks.length && <p>{t("waiting")}</p>}
+      {!output.chunks.length && !previews.length && <p>{t("waiting")}</p>}
       {output.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={chunk.step.kind}
         data-log-node-sequence={chunk.nodeSequence}>
         <span>#{chunk.sequence} · {chunk.step.kind}{chunk.nodeSequence !== undefined &&
           " · " + t("nodeChunk", { sequence: chunk.nodeSequence })}</span>
         <pre>{chunk.content}</pre>
+      </div>)}
+      {previews.map(({ node, content, observedAt }) => <div key={node.task} data-log-preview={node.task} data-attempt={node.attempt}>
+        <span>{node.task} · {t("attempt", { attempt: node.attempt })} · <time dateTime={observedAt}>{observedAt.slice(11, 19)} UTC</time></span>
+        <p>{t("preview")}</p>
+        <pre>{content}</pre>
       </div>)}
     </div>
   </section>;
@@ -150,7 +176,7 @@ export default function RunLogDialog({ flow, reader, close, onExpired }: {
   flow: ChangeFlow; reader: Reader; close(): void; onExpired(): void;
 }) {
   const t = useTranslations("PipelineConsole");
-  const { output, status, following, toggle } = useLogStream(reader, flow.runId, onExpired);
+  const { output, previews, status, following, toggle } = useLogStream(reader, flow.runId, onExpired);
   const { insight } = output;
   const heading = useRef<HTMLHeadingElement>(null);
   return <Dialog open size="wide" title={t("logs") + " · #" + flow.changeNumber} closeLabel={t("stream.close")} onClose={close}
@@ -169,7 +195,7 @@ export default function RunLogDialog({ flow, reader, close, onExpired }: {
         </div>
         <p>{t("stream.scope")} · <code>{flow.headCommit.slice(0, 12)}</code></p>
         <div className={styles.columns}>
-          <RawOutput output={output} showInsight={() => {
+          <RawOutput output={output} previews={previews} showInsight={() => {
             heading.current?.focus({ preventScroll: true });
             heading.current?.scrollIntoView({ block: "start" });
           }} />
@@ -178,7 +204,7 @@ export default function RunLogDialog({ flow, reader, close, onExpired }: {
             {insight ? <div data-log-insight={insight.source} data-through-sequence={insight.throughSequence}>
               <MarkdownSummary markdown={insight.markdown} />
               <div className={styles.evidence}>
-                <span>{t("stream.through", { count: insight.throughSequence })}</span>
+                {insight.throughSequence > 0 && <span>{t("stream.through", { count: insight.throughSequence })}</span>}
                 <time dateTime={insight.observedAt}>{insight.observedAt.slice(0, 19).replace("T", " ")} UTC</time>
               </div>
             </div> : <p>{t("stream.pending")}</p>}

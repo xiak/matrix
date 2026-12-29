@@ -266,8 +266,71 @@ it("cancels a pending stream on pause or identity change and never invents a lin
   expect(document.querySelector("[data-log-insight]")).toBeNull();
 });
 
+const sample = (task = "GO_TEST", at = observedAt) => ({
+  node: { task, attempt: 1 }, throughBytes: 64, content: "[stdout] **live** <b>" + task + "</b>\n",
+  observedAt: at, expiresAt: new Date(Date.parse(at) + 12000).toISOString()
+});
+it("replaces live samples without advancing evidence and clears them on pause, sealing and loss of access", async () => {
+  let push!: (...frames: unknown[]) => void;
+  const pending = () => stream(new ReadableStream<Uint8Array>({
+    start(ctrl) { push = (...frames) => ctrl.enqueue(new TextEncoder().encode(frames.map(line).join(""))); }
+  }));
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockImplementation(async () => pending());
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const at = new Date().toISOString();
+  const first = { type: "PAGE", page: { ...chunks(0, 0).page, readAt: at }, previews: [sample("GO_TEST", at), sample("GO_VET", at)] };
+  const note = { ...insight(0), observedAt: at };
+  await act(async () => push(first));
+  expect(document.querySelector("[data-log-preview]")).toBeNull();
+  await act(async () => push(note));
+  expect(document.querySelectorAll("[data-log-preview]")).toHaveLength(2);
+  expect(document.querySelector("[data-log-preview] b")).toBeNull();
+  expect(document.querySelector("[data-through-sequence='0']")?.textContent).not.toContain("**live**");
+  expect(document.querySelector("[data-log-sequence]")).toBeNull();
+  fireEvent.click(logAction("pause"));
+  expect(document.querySelector("[data-log-preview]")).toBeNull();
+  fireEvent.click(logAction("resume"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  expect(fetcher.mock.calls[2]?.[0]).toContain("afterSequence=0&");
+  const final = nodeFrame(0, [2, 1]);
+  final.page.readAt = at;
+  final.page.chunks[0]!.expiresAt = new Date(Date.parse(at) + 3600000).toISOString();
+  await act(async () => push(first, note, { ...final, previews: [{ ...sample("GO_TEST", at), throughBytes: 80, content: "[stderr] next\n" }] },
+    { ...insight(1), observedAt: at }));
+  expect(document.querySelector("[data-log-preview='GO_TEST'] pre")?.textContent).toBe("[stderr] next\n");
+  expect(document.querySelector("[data-log-preview='GO_VET']")).toBeNull();
+  expect(document.querySelector("[data-log-sequence='1'][data-log-step='GO_VET']")).toBeTruthy();
+  await act(async () => push(endLog(1, "DENIED")));
+  expect(document.querySelector("[data-log-stream='denied']")).toBeTruthy();
+  expect(document.querySelector("[data-log-preview], [data-log-sequence]")).toBeNull();
+});
+
+it("discards a sample at its deadline while still waiting on the same stream", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state)).mockImplementation(async () => stream(new ReadableStream({
+    start(ctrl) {
+      const at = new Date().toISOString();
+      const brief = { ...sample("GO_TEST", at), expiresAt: new Date(Date.parse(at) + 500).toISOString() };
+      ctrl.enqueue(new TextEncoder().encode(line({ type: "PAGE", page: { ...chunks(0, 0).page, readAt: at }, previews: [brief] }) +
+        line({ ...insight(0), observedAt: at })));
+    }
+  }))));
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await screen.findByText(/实时预览 · 已验签/);
+  await waitFor(() => expect(document.querySelector("[data-log-preview]")).toBeNull());
+  expect(document.querySelector("[data-log-stream='waiting'] [data-through-sequence='0']")).toBeTruthy();
+});
+
 it.each([
   line(nodeFrame(0, [1, 1], [2, 1], [1, 1])) + line(insight(3)),
+  line({ ...chunks(0, 0), previews: [sample(), sample()] }) + line(insight(0)),
+  line({ ...chunks(0, 0), previews: [sample("OTHER")] }) + line(insight(0)),
+  line({ ...chunks(0, 0), previews: [sample()] }) + line({ ...insight(0), state: "FAILED" }),
+  line({ ...chunks(0, 0), previews: [{ ...sample(), throughBytes: 1 }] }) + line(insight(0)),
+  line({ ...chunks(0, 0), previews: [{ ...sample(), content: "[stdout] partial" }] }) + line(insight(0)),
+  line({ ...chunks(0, 0), previews: [{ ...sample(), expiresAt: observedAt }] }) + line(insight(0)),
+  line({ ...nodeFrame(0, [1, 1]), previews: [sample()] }) + line(insight(1)),
   line(nodeFrame(0, [2, 1], [2, 1])) + line(insight(2)),
   line(nodeFrame(0, [1, 0])) + line(insight(1)),
   line(chunks(0, 2)) + line(insight(2)),

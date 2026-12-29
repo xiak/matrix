@@ -5454,7 +5454,8 @@ CREATE OR REPLACE FUNCTION delivery.live_verification(
                SELECT FROM jsonb_each(k.verification_nodes) n
                 WHERE n.value->>'commandId'=requested_command
                   AND n.value->>'requestDigest'=requested_digest
-                  AND NOT n.value ? 'observation')
+                  AND NOT n.value ? 'observation'
+                  AND (requested_effect <> 'PREVIEW' OR NOT n.value ? 'approval'))
            ELSE false END
        AND k.lease_owner IS NOT NULL
        AND k.runner_set<>'' AND k.runner_set=requested_nodes AND p.runner_set=k.runner_set
@@ -5462,6 +5463,7 @@ CREATE OR REPLACE FUNCTION delivery.live_verification(
        AND ((v.cancellation_requested_at IS NOT NULL AND requested_effect IN ('RENEW','CANCELLED'))
          OR (v.cancellation_requested_at IS NULL AND k.lease_expires_at>statement_timestamp()
            AND (requested_effect IN ('RENEW','LOG','RECEIPT','CANCELLED') OR
+             (requested_effect='PREVIEW' AND revision.document#>>'{spec,verificationProfile}'='GO_1_26_OFFLINE_DAG_V1') OR
              (requested_effect='CLAIM' AND NOT a.paused AND NOT p.paused
                 AND c.seen_at>statement_timestamp()-interval '45 seconds'))))
     UNION ALL

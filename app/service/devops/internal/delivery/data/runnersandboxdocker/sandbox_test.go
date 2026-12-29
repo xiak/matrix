@@ -37,7 +37,7 @@ func TestSandboxHidesPlansAndRestoresLogProgress(t *testing.T) {
 	starting := runnerlog.Progress{
 		NativeBytes: 1, NormalizedBytes: 10, LastSequence: 1,
 	}
-	result, err := sandbox.Follow(context.Background(), reference, starting)
+	result, err := sandbox.Follow(context.Background(), reference, starting, nil)
 	if err != nil || result.State != port.RunnerSandboxPassed ||
 		len(result.Chunks) != 1 || result.Chunks[0].Sequence != 2 ||
 		result.LogProgress.NativeBytes <= starting.NativeBytes ||

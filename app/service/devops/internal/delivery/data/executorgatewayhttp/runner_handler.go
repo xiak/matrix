@@ -55,6 +55,7 @@ type RunnerSpool interface {
 		devopsbuildv1.Receipt,
 		time.Time,
 	) (devopsbuildv1.Observation, error)
+	Preview(context.Context, executorspoolfile.RunnerPeer, string, []byte, time.Time) error
 	AppendLogs(
 		context.Context,
 		executorspoolfile.RunnerPeer,
@@ -134,7 +135,7 @@ func (handler *runnerHandler) ServeHTTP(
 		}
 		peer.SupportsNodes = true
 	}
-	if pooled && strings.HasSuffix(request.URL.Path, "/complete") {
+	if pooled && (strings.HasSuffix(request.URL.Path, "/complete") || strings.HasSuffix(request.URL.Path, "/log-preview")) {
 		sig := request.Header.Get(runnerSignatureHeader)
 		if sig == "" || len(sig) > 1366 || len(request.Header.Values(runnerSignatureHeader)) != 1 {
 			writeEmpty(response, http.StatusBadRequest)
@@ -231,7 +232,7 @@ func (handler *runnerHandler) execution(
 	parts := strings.Split(remainder, "/")
 	if remainder == request.URL.Path || len(parts) != 2 ||
 		devopsv1.ValidateDigest("executionId", parts[0]) != nil ||
-		(parts[1] != "renew" && parts[1] != "complete" && parts[1] != "logs") {
+		(parts[1] != "renew" && parts[1] != "complete" && parts[1] != "logs" && parts[1] != "log-preview") {
 		writeEmpty(response, http.StatusNotFound)
 		return
 	}
@@ -248,6 +249,18 @@ func (handler *runnerHandler) execution(
 	content, ok := readSizedRequest(response, request, runnerContentType(mediaType, len(peer.PublicKey) != 0), maximumBytes)
 	if !ok {
 		writeEmpty(response, http.StatusBadRequest)
+		return
+	}
+	if parts[1] == "log-preview" {
+		if len(peer.Signature) == 0 {
+			writeEmpty(response, http.StatusForbidden)
+			return
+		}
+		if err := handler.spool.Preview(request.Context(), peer, parts[0], content, canonicalGatewayTime(handler.now())); err != nil {
+			writeSpoolError(response, err)
+			return
+		}
+		writeEmpty(response, http.StatusNoContent)
 		return
 	}
 	buildRequest, err := handler.spool.Request(request.Context(), parts[0])

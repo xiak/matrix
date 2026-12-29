@@ -1539,6 +1539,58 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 		if g := installation.signed; g.compete != nil {
 			verifyTenantViews(t, api, changeURL, root, other, g.competingChecks, call)
 		}
+		installation.signed.readLiveGraph = func(id devopsv1.ResourceID) {
+			t.Helper()
+			target := api + "/v1/runs/" + string(id)
+			stream := target + "/log-stream?afterSequence=0&lang=en"
+			reader := login(readerName, readerPassword, "preview-login")
+			defer call(http.MethodPost, iamAPI+"/v1/auth/logout", reader, map[string]string{"requestId": "preview-exit"}, 200)
+			call(http.MethodGet, stream, reader, nil, http.StatusForbidden)
+			access := grant("proof-live-output", iamv1.PolicyStatement{SID: "liveoutput", Effect: iamv1.PolicyAllow,
+				Actions:   []iamv1.Action{iamv1.ActionDevOpsLogRead, iamv1.ActionDevOpsRunRead},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(id)}}})
+			var page devopsv1.PipelineRunLogPage
+			if json.Unmarshal(call(http.MethodGet, target+"/logs?node=GO_TEST&attempt=1", reader, nil, 200), &page) != nil || len(page.Chunks) != 0 || page.NextSequence != 0 {
+				t.Fatal("sample became evidence")
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+reader)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			dec := json.NewDecoder(io.LimitReader(res.Body, 128<<10))
+			var frame struct {
+				Type     string
+				Page     devopsv1.PipelineRunLogPage
+				Previews []devopsv1.VerificationLogPreview
+			}
+			var note struct {
+				Type, Markdown, State string
+				ThroughSequence       uint64
+			}
+			if res.StatusCode != 200 || dec.Decode(&frame) != nil || dec.Decode(&note) != nil || frame.Type != "PAGE" ||
+				frame.Page.RunID != id || frame.Page.NextSequence != 0 || len(frame.Page.Chunks) != 0 || len(frame.Previews) != 2 ||
+				note.Type != "INSIGHT" || note.ThroughSequence != 0 || note.State != "VERIFYING" || strings.Contains(note.Markdown, "[stdout]") {
+				t.Fatalf("live stream status %d, %d previews", res.StatusCode, len(frame.Previews))
+			}
+			for i, p := range frame.Previews {
+				if devopsv1.ValidateVerificationLogPreview(p) != nil || p.Node.Attempt != 1 || p.Node.Task != devopsv1.FixedVerificationSteps()[i].Kind ||
+					p.Content != "[stdout] "+string(p.Node.Task)+" output\n" || p.ObservedAt.After(frame.Page.ReadAt) || !p.ExpiresAt.After(frame.Page.ReadAt) {
+					t.Fatal("wrong preview", i)
+				}
+			}
+			revoke(access, "revoke-preview")
+			var end struct{ Type, Reason string }
+			if dec.Decode(&end) != nil || end.Type != "END" || end.Reason != "DENIED" {
+				t.Fatal("live stream survived revocation")
+			}
+			t.Log("two live signed task samples, no archived output, stream revoked at cursor zero")
+		}
 		installation.signed.readGraphLogs = func(id devopsv1.ResourceID) {
 			t.Helper()
 			target := api + "/v1/runs/" + string(id)
@@ -1615,8 +1667,9 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			}
 			dec := json.NewDecoder(io.LimitReader(res.Body, 128<<10))
 			var frame struct {
-				Type string
-				Page devopsv1.PipelineRunLogPage
+				Type     string
+				Page     devopsv1.PipelineRunLogPage
+				Previews []devopsv1.VerificationLogPreview
 			}
 			var note struct {
 				Type, Source, Format, Markdown string
@@ -1625,7 +1678,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 			}
 			err = errors.Join(dec.Decode(&frame), dec.Decode(&note))
 			_ = res.Body.Close()
-			if err != nil || res.StatusCode != http.StatusOK || frame.Type != "PAGE" || frame.Page.RunID != id ||
+			if err != nil || res.StatusCode != http.StatusOK || frame.Type != "PAGE" || len(frame.Previews) != 0 || frame.Page.RunID != id ||
 				devopsv1.ValidatePipelineRunLogPage(frame.Page) != nil || len(frame.Page.Chunks) != 2 ||
 				frame.Page.Chunks[0].Step.Kind != devopsv1.VerificationStepGoVet ||
 				frame.Page.Chunks[0].Content != "[stdout] GO_VET output\n" || frame.Page.Chunks[0].Sequence != 1 ||

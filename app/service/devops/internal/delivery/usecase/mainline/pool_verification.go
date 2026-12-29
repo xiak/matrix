@@ -110,6 +110,11 @@ func (l *Ledger) VerifySlot(ctx context.Context, v domain.VerificationAccess) er
 			return port.ErrPermissionDenied
 		}
 	}
+	if v.Preview != nil {
+		if !current.Node || !l.Previews.record(v, current) {
+			return port.ErrPermissionDenied
+		}
+	}
 	if current.Node && action == iam.ActionDevOpsExecutorPoolReceipt {
 		return l.Verifications.ApproveVerificationNode(ctx, v, current)
 	}

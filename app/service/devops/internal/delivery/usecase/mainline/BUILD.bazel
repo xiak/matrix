@@ -17,6 +17,7 @@ matrix_go_library(
         "plan_policy.go",
         "pool_heartbeat.go",
         "pool_observer.go",
+        "verification_previews.go",
         "pool_verification.go",
         "registration.go",
         "release.go",

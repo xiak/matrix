@@ -75,7 +75,7 @@ func verificationHandler(verify func(context.Context, domain.VerificationAccess)
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		raw, ok := readSizedRequest(w, r, "application/json", 8192)
+		raw, ok := readSizedRequest(w, r, "application/json", 8192+6*devops.FixedMaxLogPreviewBytes)
 		var q domain.VerificationAccess
 		if !ok || devops.Decode(bytes.NewReader(raw), &q) != nil || !q.Valid() {
 			w.WriteHeader(http.StatusBadRequest)
