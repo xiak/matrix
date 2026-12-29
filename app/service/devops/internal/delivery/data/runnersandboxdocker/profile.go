@@ -5,6 +5,8 @@ package runnersandboxdocker
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"path"
@@ -110,6 +112,8 @@ func validateContainerPlan(plan ContainerPlan) error {
 		ordinal = "2"
 	} else if strings.HasSuffix(plan.name, "-step-3") {
 		ordinal = "3"
+	} else if strings.HasSuffix(plan.name, "-step-4") {
+		ordinal = "4"
 	}
 	effect := strings.TrimSuffix(plan.name, "-step-"+ordinal)
 	if plan.request.Labels["com.xiak.matrix.devops.effect"] != effect ||
@@ -137,6 +141,44 @@ func NewStepPlan(
 		return ContainerPlan{}, ErrInvalid
 	}
 	return stepPlan(effectID, strconv.FormatUint(uint64(step.Ordinal), 10), sourceRoot, command)
+}
+
+// The script is never read from the checkout. Count one byte per match
+// (bounded by MaximumSourcePathCount) and never copy paths into a log.
+// Arguments follow a fixed $0, separate from the shell program.
+const fileSizeScript = `set -euo pipefail
+case "$1" in
+  ALL) pattern='*' ;;
+  GO) pattern='*.go' ;;
+  *) exit 2 ;;
+esac
+bytes=$(($2 * 1024))
+if ! over=$(find . -type f -name "$pattern" -size "+${bytes}c" -print0 2>/dev/null | tr -cd '\000' | wc -c); then
+  echo 'source scan failed' >&2
+  exit 2
+fi
+printf 'scope=%s maxFileKiB=%s oversized=%s\n' "$1" "$2" "$over"
+test "$over" -eq 0
+`
+
+func fileSizeCommand(p devopsv1.FileSizeParameters) []string {
+	sum := sha256.Sum256([]byte(fileSizeScript))
+	if !p.Valid() || "sha256:"+hex.EncodeToString(sum[:]) != p.ScriptDigest {
+		return nil
+	}
+	return []string{"/bin/sh", "-c", fileSizeScript, "matrix-file-size", p.FileSet, strconv.FormatInt(p.MaxFileKiB, 10)}
+}
+
+func validFileSizeCommand(cmd []string) bool {
+	if len(cmd) != 6 {
+		return false
+	}
+	limit, err := strconv.ParseInt(cmd[5], 10, 64)
+	if err != nil {
+		return false
+	}
+	expected := fileSizeCommand(devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: cmd[4], MaxFileKiB: limit})
+	return equalStrings(expected, cmd)
 }
 
 func stepPlan(effectID, ordinal, sourceRoot string, command []string) (ContainerPlan, error) {
@@ -457,7 +499,8 @@ func validateContainerRequest(value containerCreateRequest) error {
 			(ordinal == "1" && !equalStrings(value.Cmd, []string{"go", "test", "-mod=vendor", "-count=1", "./..."})) ||
 			(ordinal == "2" && !equalStrings(value.Cmd, []string{"go", "vet", "-mod=vendor", "./..."})) ||
 			(ordinal == "3" && !validCompileCommand(value.Cmd)) ||
-			(ordinal != "1" && ordinal != "2" && ordinal != "3") {
+			(ordinal == "4" && !validFileSizeCommand(value.Cmd)) ||
+			(ordinal != "1" && ordinal != "2" && ordinal != "3" && ordinal != "4") {
 			return ErrInvalid
 		}
 	} else if value.WorkingDir != probeWorkingDir ||
@@ -534,6 +577,7 @@ func validContainerName(value string) bool {
 	return validProbeName(value) ||
 		(strings.HasSuffix(value, "-step-1") && validEffectID(strings.TrimSuffix(value, "-step-1"))) ||
 		(strings.HasSuffix(value, "-step-3") && validEffectID(strings.TrimSuffix(value, "-step-3"))) ||
+		(strings.HasSuffix(value, "-step-4") && validEffectID(strings.TrimSuffix(value, "-step-4"))) ||
 		(strings.HasSuffix(value, "-step-2") && validEffectID(strings.TrimSuffix(value, "-step-2")))
 }
 

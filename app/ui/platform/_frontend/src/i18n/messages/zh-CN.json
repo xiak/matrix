@@ -1042,6 +1042,36 @@
     "uncertain": "未能核实操作结果。请重读草稿，核对依赖和生效修订。"
   },
   "TaskMarket": {
+    "REVIEWED_SCRIPT": "已审核的 Shell 脚本",
+    "FILE_SIZE_RESULT": "超限文件数",
+    "script": {
+      "sourceChecks": "源码检查",
+      "only": "仅试排",
+      "arrange": "加入试排",
+      "boundary": "仅校验编排，不能执行、保存或启用。",
+      "allRule": "检查快照里的全部文件。等于上限时通过，只统计超限文件数，不列出文件名。",
+      "rules": "Go 文件包括所有目录下以小写 .go 结尾的文件，含 vendor。文件大小等于上限时通过，只统计超限文件数，不列出文件名。",
+      "declared": "声明的启用权限",
+      "fileSet": "检查范围",
+      "ALL": "全部文件",
+      "GO": "仅 Go 文件",
+      "limit": "单文件上限",
+      "interpreter": "解释器",
+      "digest": "脚本摘要",
+      "addFirst": "添加文件大小检查 · 仅试排",
+      "add": "添加文件大小检查",
+      "remove": "移除此项",
+      "nodes": "选择检查节点",
+      "needs": "前置任务",
+      "shared": "所有检查都读取同一份源码快照。未选前置任务时，取源后即可开始。",
+      "invalid": "单文件上限须为 1 至 524288 之间的整数。",
+      "cycle": "存在循环依赖，请取消相互等待的前置任务。",
+      "compiled": "试排完成 · 未执行",
+      "showGraph": "查看依赖图",
+      "hideGraph": "收起依赖图",
+      "loadingGraph": "正在加载依赖图",
+      "wave": "第 {count} 组"
+    },
     "team": {
       "title": "团队任务",
       "intro": "逐条检查需求关联的不同流水线数。在用版本可用于本项目的计划预检，也可加入发布流程。",
@@ -1122,6 +1152,7 @@
     "names": {
       "GO_TEST": "Go 单元测试",
       "GO_VET": "Go 静态检查",
+      "SOURCE_FILE_SIZE": "源码单文件大小检查",
       "PLAN_REVIEW": "需求评审",
       "PLAN_WINDOW": "发布窗口",
       "PLAN_CHANGES": "变更关联",
@@ -1130,6 +1161,7 @@
     "summary": {
       "GO_TEST": "用 go test 核验快照中的 Go 代码。",
       "GO_VET": "用 go vet 检查代码中可疑的用法。",
+      "SOURCE_FILE_SIZE": "统计源码快照里超过单文件大小上限的文件数量。",
       "PLAN_REVIEW": "检查每条需求是否处于已评审状态。",
       "PLAN_WINDOW": "检查排期是否在窗口内，含开始时间，不含结束时间。",
       "PLAN_CHANGES": "检查每条需求是否至少关联了一条变更。",

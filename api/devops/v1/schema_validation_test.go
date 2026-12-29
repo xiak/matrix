@@ -263,6 +263,11 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 			t.Fatalf("revision schema %v: %s", e, encoded)
 		}
 	}
+	script := VerificationNode{NodeID: "script-1", Task: FileSizeTask(), Script: &FileSizeParameters{
+		ScriptDigest: FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 1,
+	}, Needs: []string{}}
+	// The persisted profile cannot turn a preview into a runnable revision.
+	check(makeDraft(a, b, script), false)
 	parallel := makeDraft(a, b)
 	reversed := makeDraft(b, a)
 	serial := makeDraft(a, node(vet, test.ID))
@@ -322,6 +327,85 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 
 	if len(plans) != 3 || len(drafts) != 3 || !plans[p.PlanDigest] || !drafts[PipelineDraftSpecDigest(parallel)] || drafts[PipelineDraftSpecDigest(validDraftSpec())] {
 		t.Fatal("node order changed the digest or a dependency did not")
+	}
+}
+
+func TestReviewedScriptsCompileByInstance(t *testing.T) {
+	schema := compileDevOpsOpenAPISchema(t, loadDevOpsOpenAPI(t), "VerificationPreviewGraph")
+	script := func(id string, needs ...string) VerificationNode {
+		return VerificationNode{Task: FileSizeTask(), NodeID: id, Script: &FileSizeParameters{
+			ScriptDigest: FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: MaxFileKiB,
+		}, Needs: append([]string{}, needs...)}
+	}
+	tasks := SourceTaskVersions()
+	a := VerificationNode{Task: tasks[0], Needs: []string{"script-4", "script-2"}}
+	b := VerificationNode{Task: tasks[1], Needs: []string{"GO_TEST"}}
+	graph := VerificationGraph{Nodes: []VerificationNode{
+		script("script-4"), b, script("script-3"), a, script("script-1", "GO_VET"), script("script-2"),
+	}}
+	validate := func(g VerificationGraph) error {
+		t.Helper()
+		data, err := json.Marshal(g)
+		var raw any
+		if err != nil || json.Unmarshal(data, &raw) != nil {
+			t.Fatal("invalid graph encoding")
+		}
+		return schema.Validate(raw)
+	}
+	if err := validate(graph); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := CompileVerificationGraph(graph)
+	want := [][]string{{"script-2", "script-3", "script-4"}, {"GO_TEST"}, {"GO_VET"}, {"script-1"}}
+	if err != nil || !reflect.DeepEqual(plan.Waves, want) || plan.ReservationDigestV1() != "" {
+		t.Fatalf("incorrect mixed-graph schedule %v, %v", plan.Waves, err)
+	}
+	a.Needs[0], a.Needs[1] = a.Needs[1], a.Needs[0]
+	graph.Nodes[0], graph.Nodes[1] = graph.Nodes[1], graph.Nodes[0]
+	if reordered, err := CompileVerificationGraph(graph); err != nil || !reflect.DeepEqual(plan, reordered) {
+		t.Fatal("presentation order changed the plan")
+	}
+	graph.Nodes[1].Script.MaxFileKiB = 1
+	if next, err := CompileVerificationGraph(graph); err != nil || next.PlanDigest == plan.PlanDigest ||
+		plan.Graph.Nodes[5].Script.MaxFileKiB != MaxFileKiB {
+		t.Fatal("file limit must be frozen independently per instance")
+	}
+	graph.Nodes[1].Script.MaxFileKiB = MaxFileKiB
+	graph.Nodes[1].Script.FileSet = "ALL"
+	if next, err := CompileVerificationGraph(graph); err != nil || next.PlanDigest == plan.PlanDigest ||
+		plan.Graph.Nodes[5].Script.FileSet != "GO" {
+		t.Fatal("file selection must be part of the frozen plan")
+	}
+	for name, edit := range map[string]func(*VerificationNode){
+		"missing id":         func(n *VerificationNode) { n.NodeID = "" },
+		"bad id":             func(n *VerificationNode) { n.NodeID = "script-0" },
+		"reused id":          func(n *VerificationNode) { n.NodeID = "script-2" },
+		"unknown version":    func(n *VerificationNode) { n.Task.Version++ },
+		"missing parameters": func(n *VerificationNode) { n.Script = nil },
+		"other script":       func(n *VerificationNode) { n.Script.ScriptDigest = "sha256:" + strings.Repeat("1", 64) },
+		"unknown selector":   func(n *VerificationNode) { n.Script.FileSet = "*.go" },
+		"empty bound":        func(n *VerificationNode) { n.Script.MaxFileKiB = 0 },
+		"large bound":        func(n *VerificationNode) { n.Script.MaxFileKiB++ },
+		"duplicate edge":     func(n *VerificationNode) { n.Needs = []string{"script-2", "script-2"} },
+		"not a script":       func(n *VerificationNode) { n.Task = tasks[0] },
+	} {
+		n := script("script-4")
+		edit(&n)
+		graph.Nodes[1] = n
+		if _, err := CompileVerificationGraph(graph); err == nil || validate(graph) == nil {
+			t.Errorf("invalid preview accepted: %s", name)
+		}
+	}
+	for _, needs := range [][]string{{"GO_VET"}, {"script-4"}, {"script-1"}} {
+		graph.Nodes[1] = script("script-4", needs...)
+		if _, err := CompileVerificationGraph(graph); err == nil {
+			t.Errorf("cycle through %v", needs)
+		}
+	}
+	graph.Nodes = graph.Nodes[:5]
+	graph.Nodes[1] = script("script-4")
+	if _, err := CompileVerificationGraph(graph); err == nil {
+		t.Fatal("missing dependency")
 	}
 }
 

@@ -2,7 +2,8 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes, type TimingReference } from "./delivery";
 import { validCheckout, type CheckoutStep } from "./taskCatalog";
 import { isUTCInstant } from "./releaseImpact";
-import { graphOrder, stages as graphStages, type Graph, type SourceID, type Waves } from "./verificationGraph";
+import type { SourceID } from "../domain/verificationPreview";
+import { graphOrder, stages as graphStages, type Graph, type Waves } from "./verificationGraph";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };

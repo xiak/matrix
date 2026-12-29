@@ -13,6 +13,15 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
+type ScriptDefinition struct {
+	Interpreter  string   `json:"interpreter"`
+	ScriptDigest string   `json:"scriptDigest"`
+	FileSets     []string `json:"fileSets"`
+	MinKiB       int64    `json:"minKiB"`
+	MaxKiB       int64    `json:"maxKiB"`
+	Availability string   `json:"availability"`
+}
+
 type TaskDefinition struct {
 	devops.TaskVersion
 	DefinitionDigest string                     `json:"definitionDigest,omitempty"`
@@ -26,21 +35,26 @@ type TaskDefinition struct {
 	TimeoutSeconds   uint32                     `json:"timeoutSeconds,omitempty"`
 	ToolchainDigest  string                     `json:"toolchainDigest,omitempty"`
 	Limits           *devops.VerificationLimits `json:"limits,omitempty"`
+	Script           *ScriptDefinition          `json:"script,omitempty"`
 }
 
 type TaskCatalog struct {
-	Scope   devops.ResourceScope `json:"scope"`
-	Project devops.ResourceID    `json:"projectId"`
-	Items   []TaskDefinition     `json:"items"`
+	Scope       devops.ResourceScope `json:"scope"`
+	Project     devops.ResourceID    `json:"projectId"`
+	Items       []TaskDefinition     `json:"items"`
+	ScriptTasks []TaskDefinition     `json:"scriptTasks"`
 }
 
 // InputFrom names a data producer, not the last node in the previous wave.
-// Both offline tasks consume the same immutable checkout, in every order.
+// Each check consumes the same immutable checkout, in every order.
 type ResolvedTask struct {
+	NodeID     string         `json:"nodeId,omitempty"`
 	Task       TaskDefinition `json:"task"`
 	InputFrom  string         `json:"inputFrom"`
 	Parameters struct {
-		Mode string `json:"mode,omitempty"`
+		Mode       string `json:"mode,omitempty"`
+		FileSet    string `json:"fileSet,omitempty"`
+		MaxFileKiB int64  `json:"maxFileKiB,omitempty"`
 	} `json:"parameters"`
 }
 
@@ -49,6 +63,7 @@ type ProjectVerificationPlan struct {
 	Project devops.ResourceID    `json:"projectId"`
 	devops.VerificationPlan
 	ResolvedTasks []ResolvedTask `json:"resolvedTasks"`
+	PreviewOnly   bool           `json:"previewOnly,omitempty"`
 }
 
 func authorizeTaskRead(project devops.DevOpsProject, a port.Authorization) error {
@@ -68,8 +83,8 @@ func PreviewVerification(project devops.DevOpsProject, a port.Authorization, pla
 	if err != nil {
 		return ProjectVerificationPlan{}, err
 	}
-	byVersion := make(map[devops.TaskVersion]TaskDefinition, len(catalog.Items))
-	for _, task := range catalog.Items {
+	byVersion := make(map[devops.TaskVersion]TaskDefinition, len(catalog.Items)+len(catalog.ScriptTasks))
+	for _, task := range slices.Concat(catalog.Items, catalog.ScriptTasks) {
 		byVersion[task.TaskVersion] = task
 	}
 	source := byVersion[plan.Checkout.TaskVersion]
@@ -79,20 +94,33 @@ func PreviewVerification(project devops.DevOpsProject, a port.Authorization, pla
 	checkout := ResolvedTask{Task: source, InputFrom: "RUN_CHANGE"}
 	checkout.Parameters.Mode = plan.Checkout.Mode
 	resolved := []ResolvedTask{checkout}
+	previewOnly := false
 	for _, node := range plan.Graph.Nodes {
 		task := byVersion[node.Task]
-		if task.Input != source.Output || task.Execution != "FIXED_PIPELINE" || task.ToolchainDigest != plan.ToolchainImageDigest ||
+		if task.Input != source.Output || task.ToolchainDigest != plan.ToolchainImageDigest ||
 			task.Limits == nil || *task.Limits != plan.Limits {
 			return ProjectVerificationPlan{}, errors.New("compiled task does not match the registered source contract")
 		}
-		resolved = append(resolved, ResolvedTask{Task: task, InputFrom: source.ID})
+		item := ResolvedTask{Task: task, InputFrom: source.ID}
+		if params := node.Script; params != nil {
+			if task.Execution != "REVIEWED_SCRIPT" || task.Script == nil || !params.Valid() || params.ScriptDigest != task.Script.ScriptDigest || !devops.ValidScriptNodeID(node.NodeID) {
+				return ProjectVerificationPlan{}, errors.New("script definition does not match the registered version")
+			}
+			item.NodeID = node.NodeID
+			item.Parameters.FileSet = params.FileSet
+			item.Parameters.MaxFileKiB = params.MaxFileKiB
+			previewOnly = true
+		} else if task.Execution != "FIXED_PIPELINE" || node.NodeID != "" {
+			return ProjectVerificationPlan{}, errors.New("unregistered source check")
+		}
+		resolved = append(resolved, item)
 	}
-	return ProjectVerificationPlan{Scope: catalog.Scope, Project: catalog.Project, VerificationPlan: plan, ResolvedTasks: resolved}, nil
+	return ProjectVerificationPlan{Scope: catalog.Scope, Project: catalog.Project, VerificationPlan: plan, ResolvedTasks: resolved, PreviewOnly: previewOnly}, nil
 }
 
-// OfficialTasks lists the fixed steps that activation actually resolves
-// and the read-only checks selectable today. It does not probe credentials,
-// runner availability or any grant beyond this project's read decision.
+// OfficialTasks lists registered source, plan and preview-only tasks.
+// It does not probe credentials, runner availability or grants beyond
+// this project's read decision.
 func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCatalog, error) {
 	if err := authorizeTaskRead(project, a); err != nil {
 		return TaskCatalog{}, err
@@ -128,14 +156,23 @@ func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCata
 			RequiredActions: []iam.Action{iam.ActionDevOpsProjectRead, iam.ActionDevOpsRequirementRead},
 		})
 	}
+	limits := devops.FixedVerificationLimits()
+	out.ScriptTasks = []TaskDefinition{{
+		TaskVersion: devops.FileSizeTask(), Provider: "MATRIX", Input: "SOURCE_SNAPSHOT", Output: "FILE_SIZE_RESULT",
+		Execution: "REVIEWED_SCRIPT", Network: "NONE", RequiredActions: []iam.Action{iam.ActionDevOpsPipelineActivate},
+		ToolchainDigest: devops.Go126OfflineToolchainImageDigest, Limits: &limits,
+		Script: &ScriptDefinition{Interpreter: "/bin/sh", ScriptDigest: devops.FileSizeScriptDigest, FileSets: []string{"ALL", "GO"}, MinKiB: 1, MaxKiB: devops.MaxFileKiB, Availability: "PREVIEW_ONLY"},
+	}}
 	// The definition has no project, caller or plan parameters. Its digest
 	// covers the published contract, not an execution grant or signature.
-	for i := range out.Items {
-		raw, err := json.Marshal(out.Items[i])
-		if err != nil {
-			return TaskCatalog{}, err
+	for _, items := range [][]TaskDefinition{out.Items, out.ScriptTasks} {
+		for i := range items {
+			raw, err := json.Marshal(items[i])
+			if err != nil {
+				return TaskCatalog{}, err
+			}
+			items[i].DefinitionDigest = domain.ContentDigest(raw)
 		}
-		out.Items[i].DefinitionDigest = domain.ContentDigest(raw)
 	}
 	return out, nil
 }

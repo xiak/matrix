@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/runnerlog"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runnerexecution"
 )
 
@@ -64,47 +66,7 @@ func TestRealDockerRunscRunnerCompletesMTLSExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	journalRoot := privateRunnerIntegrationRoot(t)
-	journalOwnership, err := runnerjournalfile.AcquireOwnership(journalRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if closeErr := journalOwnership.Close(); closeErr != nil {
-			t.Errorf("close runner journal ownership: %v", closeErr)
-		}
-	})
-	journal, err := runnerjournalfile.New(journalRoot, runnerGateway.RunnerID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	workspaces, err := runnerworkspacefile.New(
-		privateRunnerIntegrationRoot(t), runnerGateway.RunnerID(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if closeErr := workspaces.Close(); closeErr != nil {
-			t.Errorf("close runner workspaces: %v", closeErr)
-		}
-	})
-	engine, err := runnersandboxdocker.New(
-		"/var/run/docker.sock", privateRunnerIntegrationRoot(t),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sandbox, err := runnersandboxdocker.NewSandbox(engine)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := runnerexecution.NewService(
-		runnerGateway, journal, workspaces, sandbox, runnerGateway,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner, journal, workspaces, sandbox, journalRoot := dedicatedRunner(t, runnerGateway)
 
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
@@ -191,6 +153,176 @@ func TestRealDockerRunscRunnerCompletesMTLSExecution(t *testing.T) {
 	}
 }
 
+// Exercise two instances on the actual sandbox, including their separate
+// lease, output and receipt. No project or pipeline is activated by the test.
+func TestRealDockerRunscReviewedScripts(t *testing.T) {
+	if os.Getenv(runnerDockerIntegrationEnvironment) != "1" {
+		t.Skip("set MATRIX_RUNNER_DOCKER_INTEGRATION=1 on a dedicated Linux runner")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	spool := gatewaySpool(t)
+	pki, _, clock, slot := startPoolSlots(t, spool)
+	server := startAdminServer(t, spool, pki)
+	admin, err := NewAdminClient(server.URL, gatewayServerName, pki.adminCertificate, pki.serverRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, _ := slot("another-tenant", "foreign", 61)
+	var receipts []devopsbuildv1.Receipt
+	for i, tenant := range []devopsv1.TenantID{"tenant-one", "tenant-two"} {
+		t.Run(string(tenant), func(t *testing.T) {
+			base, archive := gatewayFixtureWithFiles(t, 'a', []sourcearchive.File{
+				integrationSourceFile("exact.go", strings.Repeat("g", 1024+i)),
+				integrationSourceFile("sub/large file.GO", strings.Repeat("d", 1025)),
+			})
+			base.TenantID = tenant
+			left, _ := slot(tenant, "audio", int64(62+2*i))
+			right, _ := slot(tenant, "video", int64(63+2*i))
+			ids := []string{left.RunnerID(), right.RunnerID()}
+			sort.Strings(ids)
+			base.RunnerSet = strings.Join(ids, ",")
+			base.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+			base.Steps = devopsbuildv1.Steps[devopsv1.VerificationStep]{}
+			kinds := devopsv1.SourceTaskVersions()
+			both := []string{"script-1", "script-4"}
+			script := func(id, files string, limit int64) devopsv1.VerificationNode {
+				return devopsv1.VerificationNode{NodeID: id, Task: devopsv1.FileSizeTask(), Needs: []string{}, Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: files, MaxFileKiB: limit}}
+			}
+			graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+				{Task: kinds[0], Needs: both}, {Task: kinds[1], Needs: both},
+				script("script-4", "ALL", 1+int64(i)), script("script-1", "GO", 1),
+			}}
+			decision, err := buildexecution.ReconcileNodes(base, graph, nil, false)
+			if err != nil || len(decision.Ready) != 2 {
+				t.Fatal("expected two ready script instances", err)
+			}
+			clock.Store(time.Now().UnixMicro())
+			for _, q := range decision.Ready {
+				if _, err = admin.create(ctx, q, bytes.NewReader(archive)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, ok, err := foreign.Claim(ctx, func(devopsbuildv1.Assignment) (io.Writer, error) { t.Fatal("foreign source"); return io.Discard, nil }); err != nil || ok {
+				t.Fatal("foreign lease", err)
+			}
+			type outcome struct {
+				result runnerexecution.Result
+				err    error
+			}
+			completed := make(chan outcome, 2)
+			workspaces := make(map[string]*runnerworkspacefile.Store)
+			sandboxes := make(map[string]*runnersandboxdocker.Sandbox)
+			for _, client := range []*RunnerClient{left, right} {
+				runner, _, ws, sb, _ := dedicatedRunner(t, client)
+				workspaces[client.RunnerID()], sandboxes[client.RunnerID()] = ws, sb
+				go func() {
+					result, err := runner.WorkOnce(ctx)
+					completed <- outcome{result, err}
+				}()
+			}
+			seen := map[string]bool{}
+			for range 2 {
+				done := <-completed
+				if done.err != nil || !done.result.Acknowledged || seen[done.result.ExecutionID] {
+					t.Fatalf("execution %+v %v", done.result, done.err)
+				}
+				seen[done.result.ExecutionID] = true
+			}
+			var settled []buildexecution.NodeExecution
+			for j, q := range decision.Ready {
+				id, err := devopsbuildv1.ExecutionID(q)
+				if err != nil || !seen[id] {
+					t.Fatal("instance lost", err)
+				}
+				obs, err := admin.control(ctx, q, devopsbuildv1.ControlObserve)
+				if err != nil || obs.Receipt == nil || obs.Receipt.RunnerProof.FencingToken == 0 || devopsbuildv1.ValidateReceipt(q, *obs.Receipt) != nil {
+					t.Fatal("missing signed evidence", err)
+				}
+				if devopsbuildv1.ValidateReceipt(decision.Ready[1-j], *obs.Receipt) == nil {
+					t.Fatal("sibling accepted proof")
+				}
+				for _, prior := range receipts {
+					if devopsbuildv1.ValidateReceipt(q, prior) == nil {
+						t.Fatal("accepted another instance's proof")
+					}
+				}
+				receipts = append(receipts, *obs.Receipt)
+				expected := devopsbuildv1.ConclusionFailed
+				over := "1"
+				if j == i {
+					expected = devopsbuildv1.ConclusionPassed
+					over = "0"
+				}
+				output := readRealRunnerLogs(t, ctx, admin, q)
+				params := q.Node.Script
+				want := "scope=" + params.FileSet + " maxFileKiB=" + strconv.FormatInt(params.MaxFileKiB, 10) + " oversized=" + over
+				if obs.Receipt.Conclusion != expected || strings.TrimSpace(output) != "[stdout] "+want {
+					t.Fatalf("%s verdict=%s got %q want %q", q.Node.Key(), obs.Receipt.Conclusion, output, want)
+				}
+				replay, err := admin.create(ctx, q, bytes.NewReader(archive))
+				if err != nil || replay.Receipt == nil || *replay.Receipt != *obs.Receipt {
+					t.Fatal("replay changed receipt", err)
+				}
+				settled = append(settled, buildexecution.NodeExecution{Request: q, Observation: &obs})
+				assertRealRunnerContainersAbsent(t, ctx, workspaces[obs.Receipt.ExecutorID], sandboxes[obs.Receipt.ExecutorID], q, archive)
+				t.Log(tenant, q.Node.Key(), want, expected)
+			}
+			joined, err := buildexecution.ReconcileNodes(base, graph, settled, false)
+			if err != nil || joined.Conclusion != devopsbuildv1.ConclusionFailed || len(joined.Ready) != 0 {
+				t.Fatal("failed check released dependent tasks", err)
+			}
+		})
+	}
+}
+
+func dedicatedRunner(t *testing.T, runnerGateway *RunnerClient) (*runnerexecution.Service, *runnerjournalfile.Journal, *runnerworkspacefile.Store, *runnersandboxdocker.Sandbox, string) {
+	t.Helper()
+	journalRoot := privateRunnerIntegrationRoot(t)
+	journalOwnership, err := runnerjournalfile.AcquireOwnership(journalRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := journalOwnership.Close(); closeErr != nil {
+			t.Errorf("close runner journal ownership: %v", closeErr)
+		}
+	})
+	journal, err := runnerjournalfile.New(journalRoot, runnerGateway.RunnerID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaces, err := runnerworkspacefile.New(
+		privateRunnerIntegrationRoot(t), runnerGateway.RunnerID(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := workspaces.Close(); closeErr != nil {
+			t.Errorf("close runner workspaces: %v", closeErr)
+		}
+	})
+	engine, err := runnersandboxdocker.New(
+		"/var/run/docker.sock", privateRunnerIntegrationRoot(t),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox, err := runnersandboxdocker.NewSandbox(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := runnerexecution.NewService(
+		runnerGateway, journal, workspaces, sandbox, runnerGateway,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return runner, journal, workspaces, sandbox, journalRoot
+}
+
 func executeRealRunnerRequest(
 	t *testing.T,
 	ctx context.Context,
@@ -272,8 +404,10 @@ func assertRealRunnerContainersAbsent(
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range request.Steps {
-		state, observeErr := sandbox.Observe(ctx, realRunnerReference(executionID, workspace, step))
+	for _, step := range request.Steps[:request.Steps.Len()] {
+		ref := realRunnerReference(executionID, workspace, step)
+		ref.Script = request.Node.Script
+		state, observeErr := sandbox.Observe(ctx, ref)
 		if observeErr != nil || state != port.RunnerSandboxAbsent {
 			t.Fatalf(
 				"real runner residual step=%d state=%q err=%v",

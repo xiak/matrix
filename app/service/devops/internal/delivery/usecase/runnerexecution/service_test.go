@@ -55,7 +55,7 @@ func TestRunnerExecutesTwoStepsPublishesLogsAndAcknowledges(t *testing.T) {
 	}
 }
 
-func pooledRunnerFixture(t *testing.T) (devopsbuildv1.Request, map[string]devopsbuildv1.Request, []byte) {
+func pooledRunnerFixture(t *testing.T, optional ...devopsv1.VerificationNode) (devopsbuildv1.Request, map[string]devopsbuildv1.Request, []byte) {
 	t.Helper()
 	base, archive := runnerRequestFixture(t, '4', time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC))
 	base.RunnerSet = devopsv1.PoolRunnerPrefix(base.TenantID) + strings.Repeat("a", 64)
@@ -66,6 +66,7 @@ func pooledRunnerFixture(t *testing.T) (devopsbuildv1.Request, map[string]devops
 	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
 		{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}},
 	}}
+	graph.Nodes = append(graph.Nodes, optional...)
 	_, requests, err := devopsbuildv1.NodeRequests(base, graph)
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +152,49 @@ func TestRunnerOnlyExecutesItsAssignedNode(t *testing.T) {
 		} else if got != devopsbuildv1.ConclusionPassed || containsString(calls, "create:2") || !containsString(calls, "follow:2") {
 			t.Fatal("recovery repeated work", calls, got)
 		}
+	}
+}
+
+func TestRunnerRecoversExactScriptInstance(t *testing.T) {
+	left := devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: 1}
+	right := devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 2}
+	base, commands, archive := pooledRunnerFixture(t,
+		devopsv1.VerificationNode{NodeID: "script-1", Task: devopsv1.FileSizeTask(), Script: &left, Needs: []string{}},
+		devopsv1.VerificationNode{NodeID: "script-3", Task: devopsv1.FileSizeTask(), Script: &right, Needs: []string{}},
+	)
+	for _, id := range []string{"script-1", "script-3"} {
+		t.Run(id, func(t *testing.T) {
+			ctx := t.Context()
+			req := commands[id]
+			h := runnerForRequest(t, req, archive, base.RunnerSet, base.StartedAt.Add(time.Second))
+			commitRunnerAssignment(t, h.journal, h.assignment, archive)
+			if _, err := h.journal.MarkEffectStarted(ctx, h.assignment, h.now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.journal.MarkStepStarted(ctx, h.assignment, req.Steps[0], h.now); err != nil {
+				t.Fatal(err)
+			}
+			h.sandbox.setState(req.Steps[0].Ordinal, port.RunnerSandboxRunning)
+			h.sandbox.expectedScript = req.Node.Script
+			now := h.assignment.LeaseExpiresAt.Add(time.Microsecond)
+			next := h.assignment
+			next.Mode = devopsbuildv1.AssignmentObserve
+			next.FencingToken++
+			next.LeaseExpiresAt = now.Add(30 * time.Second)
+			h.gateway.queue = []gatewayAssignment{{assignment: next}}
+			h.service.now = func() time.Time { return now }
+			result, err := h.service.WorkOnce(ctx)
+			if err != nil || !result.Acknowledged || result.ExecutionID != h.assignment.ExecutionID || len(h.gateway.completions) != 1 {
+				t.Fatalf("recover %s: %+v %v", id, result, err)
+			}
+			receipt := h.gateway.completions[0]
+			if devopsbuildv1.ValidateReceipt(req, receipt) != nil || receipt.Conclusion != devopsbuildv1.ConclusionPassed || containsString(h.sandbox.callSnapshot(), "create:4") {
+				t.Fatal("wrong instance or reran effect")
+			}
+			if logs := h.logs.snapshot(); len(logs) != 1 || logs[0].Sequence != 1 {
+				t.Fatal("restored output", logs)
+			}
+		})
 	}
 }
 
@@ -376,10 +420,13 @@ func TestRunnerCancellationBeforeEffectTouchesNoSandbox(t *testing.T) {
 }
 
 func TestRunnerResumesCancellationRecordedBeforeReceipt(t *testing.T) {
-	base, requests, archive := pooledRunnerFixture(t)
+	base, requests, archive := pooledRunnerFixture(t, devopsv1.VerificationNode{
+		NodeID: "script-3", Task: devopsv1.FileSizeTask(), Needs: []string{},
+		Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 1},
+	})
 	tasks := devopsv1.SourceTaskVersions()
-	for _, request := range []devopsbuildv1.Request{base, requests[tasks[1].ID]} {
-		t.Run(string(request.VerificationProfile), func(t *testing.T) {
+	for _, request := range []devopsbuildv1.Request{base, requests[tasks[1].ID], requests["script-3"]} {
+		t.Run(string(request.VerificationProfile)+request.Node.Key(), func(t *testing.T) {
 			h := runnerForRequest(t, request, archive, base.RunnerSet, base.StartedAt.Add(time.Second))
 			commitRunnerAssignment(t, h.journal, h.assignment, archive)
 			cancel := h.assignment
@@ -648,6 +695,7 @@ func (gateway *fakeRunnerGateway) renewalCount() int {
 }
 
 type fakeRunnerSandbox struct {
+	expectedScript   devopsv1.FileSizeParameters
 	live             chan string
 	mutex            sync.Mutex
 	states           map[uint32]port.RunnerSandboxState
@@ -727,6 +775,10 @@ func (sandbox *fakeRunnerSandbox) Follow(
 ) (port.RunnerSandboxResult, error) {
 	sandbox.mutex.Lock()
 	sandbox.call("follow", reference.Step.Ordinal)
+	if reference.Script != sandbox.expectedScript || reference.Step.Kind == devopsv1.SourceFileSize && tail != nil {
+		sandbox.mutex.Unlock()
+		return port.RunnerSandboxResult{}, errors.New("unexpected instance parameters or unscoped live output")
+	}
 	block := sandbox.blockUntilCancel
 	if sandbox.live != nil {
 		tail.AppendLine([]byte("[stdout] step-2\n"))

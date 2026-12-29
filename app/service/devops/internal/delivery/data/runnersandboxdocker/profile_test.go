@@ -160,6 +160,33 @@ func TestContainerPlanRevalidatesBeforeSerialization(t *testing.T) {
 	}
 }
 
+func TestReviewedFileSizeProgramIsPinnedThroughContainerSerialization(t *testing.T) {
+	params := devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: 32}
+	cmd := fileSizeCommand(params)
+	if !equalStrings(cmd, []string{"/bin/sh", "-c", fileSizeScript, "matrix-file-size", "GO", "32"}) {
+		t.Fatal("mismatch between registered script and runner or mixed argument and program data")
+	}
+	params.ScriptDigest = "sha256:" + strings.Repeat("1", 64)
+	if fileSizeCommand(params) != nil {
+		t.Fatal("accepted other script")
+	}
+	plan, err := stepPlan("matrix-build-"+strings.Repeat("a", 48), "4", "/var/lib/matrix/runner/work/source", cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.MarshalJSON(); err != nil {
+		t.Fatal(err)
+	}
+	for i, value := range []string{"/bin/bash", "-e", fileSizeScript + " ", "other", "*.go", "+32"} {
+		bad := plan
+		bad.request.Cmd = append([]string(nil), cmd...)
+		bad.request.Cmd[i] = value
+		if _, err := bad.MarshalJSON(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("command alteration %d accepted", i)
+		}
+	}
+}
+
 func TestEngineAndDockerVersionsAreStrict(t *testing.T) {
 	for _, value := range []string{"29.0.0", "29.6.2", "29.1.0-rc.1", "29.1.0+matrix"} {
 		if !docker29(value) {

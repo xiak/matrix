@@ -2224,6 +2224,53 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 			}
 		}
 	}
+	if len(catalog.ScriptTasks) != 1 {
+		t.Fatal("missing script task")
+	}
+	def := catalog.ScriptTasks[0]
+	if def.TaskVersion != devopsv1.FileSizeTask() || def.Script == nil || def.Script.Availability != "PREVIEW_ONLY" ||
+		def.Script.Interpreter != "/bin/sh" || def.Script.ScriptDigest != devopsv1.FileSizeScriptDigest ||
+		!slices.Equal(def.Script.FileSets, []string{"ALL", "GO"}) || def.Script.MinKiB != 1 || def.Script.MaxKiB != devopsv1.MaxFileKiB ||
+		def.Network != "NONE" || def.ToolchainDigest != devopsv1.Go126OfflineToolchainImageDigest || def.Execution != "REVIEWED_SCRIPT" ||
+		def.Limits == nil || *def.Limits != devopsv1.FixedVerificationLimits() || devopsv1.ValidateDigest("definitionDigest", def.DefinitionDigest) != nil {
+		t.Fatal("script definition does not describe sandbox")
+	}
+	defBytes := def
+	defBytes.DefinitionDigest = ""
+	encoded, marshalErr := json.Marshal(defBytes)
+	if marshalErr != nil || domain.ContentDigest(encoded) != def.DefinitionDigest {
+		t.Fatal("script parameters and interpreter must be covered by the catalog digest")
+	}
+	script := func(id, files string) string {
+		return `{"nodeId":"` + id + `","task":{"id":"SOURCE_FILE_SIZE","version":1},"script":{"scriptDigest":"` + devopsv1.FileSizeScriptDigest + `","fileSet":"` + files + `","maxFileKiB":10},"needs":[]}`
+	}
+	mixed := strings.Replace(graph, `"needs":[]`, `"needs":["script-4","script-2"]`, 1)
+	mixed = mixed[:len(mixed)-2] + "," + script("script-4", "ALL") + "," + script("script-2", "GO") + "]}"
+	for _, bad := range []string{
+		strings.Replace(mixed, "script-4", "script-3", 1),
+		strings.ReplaceAll(mixed, "script-4", "script-2"),
+		strings.Replace(mixed, devopsv1.FileSizeScriptDigest, domain.ContentDigest([]byte("other")), 1),
+		strings.Replace(mixed, `"fileSet":"ALL"`, `"fileSet":"*.go"`, 1),
+		strings.Replace(mixed, `"maxFileKiB":10`, `"maxFileKiB":524289`, 1),
+		strings.Replace(mixed, `"maxFileKiB":10`, `"maxFileKiB":"10"`, 1),
+		strings.Replace(mixed, `"scriptDigest":`, `"command":"private","scriptDigest":`, 1),
+		strings.Replace(mixed, `"scriptDigest":`, `"interpreter":"private","scriptDigest":`, 1),
+		strings.Replace(mixed, `"scriptDigest":`, `"scope":"foreign","scriptDigest":`, 1),
+		strings.Replace(mixed, `"fileSet":"ALL"`, `"fileSet":"ALL","fileSet":"GO"`, 1),
+	} {
+		request(preview, bad, 400)
+	}
+	var trial mainline.ProjectVerificationPlan
+	if err := json.Unmarshal(request(preview, mixed, 200), &trial); err != nil || !trial.PreviewOnly || len(trial.ResolvedTasks) != 5 ||
+		!reflect.DeepEqual(trial.Waves, [][]string{{"GO_TEST", "script-2", "script-4"}, {"GO_VET"}}) || trial.Project != catalog.Project || trial.Scope != catalog.Scope {
+		t.Fatal("reviewed script preview", err, trial.Waves)
+	}
+	for i, item := range trial.ResolvedTasks[3:] {
+		if item.NodeID != []string{"script-2", "script-4"}[i] || item.InputFrom != "CHECKOUT" || !reflect.DeepEqual(item.Task, def) ||
+			item.Parameters.FileSet != []string{"GO", "ALL"}[i] || item.Parameters.MaxFileKiB != 10 || item.Parameters.Mode != "" {
+			t.Fatal("script instance was not resolved from the reviewed definition", i)
+		}
+	}
 	teamBody := body[:len(body)-1] + `,"teamTasks":[{"id":"team-00000000000000000000000000000001","version":1,"definitionDigest":"` + domain.ContentDigest([]byte("sample")) + `"}]}`
 	request(path, teamBody, 403)
 	request(path, strings.Replace(teamBody, `"definitionDigest"`, `"script":"private","definitionDigest"`, 1), 400)
@@ -2245,6 +2292,7 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	workflow.project.Metadata.Scope.TenantID = "another-tenant"
 	request("task-catalog", "", 403)
 	request(preview, graph, 403)
+	request(preview, mixed, 403)
 	workflow.err = pipelineconfiguration.ErrNotFound
 	request("task-catalog", "", 404)
 	request(preview, graph, 404)
