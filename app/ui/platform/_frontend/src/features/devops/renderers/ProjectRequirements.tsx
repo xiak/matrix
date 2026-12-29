@@ -22,6 +22,7 @@ import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { ReleaseBaseline } from "./ReleaseBaseline";
+import { WorkflowTrace } from "./WorkflowRun";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
@@ -33,6 +34,7 @@ type Selection = { id: string; version?: number; latest: number };
 type Client = ReturnType<typeof requirementsClient>;
 type Source = {
   delivery: ReturnType<typeof deliveryClient>; project: string; onExpired(): void; onDenied(): void;
+  routes: DeliveryRoutes; tenant: string; credential: string;
 };
 
 function State({ value }: { value: RequirementState }) {
@@ -54,7 +56,7 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   const client = useMemo(() => requirementsClient(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
   const delivery = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
   const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
-  const source = { delivery, project: project.id, onExpired, onDenied };
+  const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant };
   useEffect(() => { header.current?.focus(); }, [selection, denied]);
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
@@ -123,6 +125,7 @@ function Directory({ client, source, linked, revision, pages, browse, initial, r
       subjectId={subjectId} salesClosed={salesClosed} onExpired={source.onExpired} onDenied={source.onDenied}
       onClose={() => showDuty(false)} />}
     {inspecting && !linked && view.release && <ReleaseIntegrationDialog subjectId={subjectId} client={client} release={view.release} salesClosed={salesClosed}
+      workflow={report => <WorkflowTrace key={report.digest} {...source} members={report.items} />}
       onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
       openMember={({ id, version }) => open({ id, version, latest: version })} />}
     {view.calendar ? <ContentPage.Directory>
@@ -269,6 +272,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
       }}
       onSave={content => void submit({ action: "SAVE", expectedVersion: item?.version ?? 0, ...content })} /> :
       item && <>
+        {item.changes.length > 0 && !problem && !busy && !reviewing && !decision &&
+          <WorkflowTrace key={item.version} {...source} members={item.changes} />}
         <Details item={item} busy={busy} inspect={inspect}
           check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
         {reviewing && <IntegrationReviewDialog client={client} item={item} onExpired={source.onExpired}

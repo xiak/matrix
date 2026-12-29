@@ -16,6 +16,7 @@ import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 import ProjectCreation from "./ProjectCreation";
+import { WorkflowTrace } from "./WorkflowRun";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
@@ -5368,6 +5369,58 @@ const pendingTimeline = { ...state, checks: [{ ...state.checks[0], state: "VERIF
 const pendingDetail = { ...archive, flow: pendingFlow, delivery: undefined };
 const nodeURL = (id: string, sequence = 0) =>
   "runs/" + runId + "/log-stream?afterSequence=" + sequence + "&lang=zh-CN&node=" + id + "&attempt=1";
+
+it("opens one pinned workflow run, changes repositories without leaking the old stream and never resolves the latest branch", async () => {
+  let late!: (reply: Response) => void;
+  const incoming = new Promise<Response>(resolve => { late = resolve; });
+  const picks = [archiveRow, { ...archiveRow, pipelineId: "tax", runId: replayId }];
+  const reads = changesAPI(path => {
+    if (path === changePath + "?pipelineId=orders") return Response.json(pendingDetail);
+    if (path === timingPath) return Response.json(pendingGraph);
+    if (path === nodeURL("GO_TEST")) return incoming;
+    if (path === "projects/sales/changes/" + replayId + "?pipelineId=tax") {
+      return Response.json({ ...pendingDetail, pipelineId: "tax", flow: { ...pendingFlow, runId: replayId } });
+    }
+    if (path === "projects/sales/changes/" + replayId + "/timing?pipelineId=tax") {
+      return Response.json({ ...pendingGraph, pipelineId: "tax", runId: replayId });
+    }
+    return missing();
+  });
+  render(<LocaleProvider><WorkflowTrace tenant="tenant" project="sales" credential="browser"
+    routes={installedRoutes} members={picks} onExpired={expire} /></LocaleProvider>);
+  expect(reads).not.toHaveBeenCalled();
+  fireEvent.click(projectAction("show-workflow"));
+  const cells = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-workflow-stage=CHECK]"));
+  await waitFor(() => expect(cells()).toHaveLength(2));
+  expect(reads).toHaveBeenCalledTimes(2);
+  fireEvent.click(cells()[0]!);
+  await waitFor(() => expect(nodeButton("GO_TEST")).toBeTruthy());
+  fireEvent.click(nodeButton("GO_TEST"));
+  await waitFor(() => expect(reads.mock.calls.at(-1)?.[0]).toContain(nodeURL("GO_TEST")));
+  const signal = reads.mock.calls.at(-1)![1].signal!;
+  fireEvent.click(cells()[1]!);
+  expect(signal.aborted).toBe(true);
+  expect(document.querySelector("[data-node-stream]")).toBeNull();
+  await act(async () => late(Response.json({}, { status: 401 })));
+  await waitFor(() => expect(document.querySelector("[data-workflow-pipeline=tax] [data-run-node=GO_TEST]")).toBeTruthy());
+  expect(expire).not.toHaveBeenCalled();
+  fireEvent.click(document.querySelector("[data-workflow-stage=BUILD]")!);
+  expect(document.querySelector("[data-workflow-receipt=BUILD]")).toBeTruthy();
+  expect(document.querySelector("[data-run-graph],[data-node-stream]")).toBeNull();
+  expect(reads).toHaveBeenCalledTimes(5);
+});
+
+it("rejects a release member if either the source commit or the published artifact no longer matches", async () => {
+  const reads = changesAPI(() => Response.json(timed));
+  const client = deliveryClient("tenant", "browser", installedRoutes);
+  const member = { pipelineId: "orders", runId, mergeCommit: commit, manifestDigest: digest };
+  const signal = new AbortController().signal;
+  await expect(client.releaseEvidence("sales", member, signal)).resolves.toMatchObject({ flow: { runId } });
+  for (const changed of [{ mergeCommit: "1".repeat(40) }, { manifestDigest: "sha256:" + "e".repeat(64) }]) {
+    await expect(client.releaseEvidence("sales", { ...member, ...changed }, signal)).rejects.toMatchObject({ status: 409 });
+  }
+  expect(reads.mock.calls.every(([url]) => url.endsWith(changePath + "?pipelineId=orders"))).toBe(true);
+});
 
 it("opens a pipeline graph on demand and follows one reserved node at a time, even when the old request responds late", async () => {
   let late!: (response: Response) => void;

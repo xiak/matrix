@@ -2,12 +2,27 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, Clock3, Crosshair, GitBranch, GitCommitHorizontal,
-  GitPullRequest, Layers, List, Maximize2, Network, Route, SquareTerminal, UserRound, Workflow } from "lucide-react";
+  CircleCheck, CircleDashed, CircleMinus, CircleX, GitPullRequest, Layers, List, LoaderCircle, Maximize2, Network, Route,
+  SquareTerminal, UserRound, Workflow } from "lucide-react";
 import { Badge, Button, Dialog, NativeSelect, PageHeader } from "@ui/xiak";
-import { JobButton, Mark, PipelineJobGraph } from "./PipelineJobGraph";
-import { elapsed, jobsFor, names, outcome, repos, samples, shortTime, stages, statusName, trace,
-  type Job, type RunNumber } from "./pipelineRunExample";
-import styles from "./PipelineRunPreview.module.css";
+import { PipelineJobGraph, trace } from "./PipelineJobGraph";
+import { elapsed, jobsFor, names, outcome, repos, samples, shortTime, stages, statusName,
+  type Job, type Outcome, type RunNumber } from "./pipelineRunExample";
+import styles from "./PipelineRun.module.css";
+
+function Mark({ state }: { state: Outcome }) {
+  const Icon = { passed: CircleCheck, active: LoaderCircle, waiting: CircleDashed, blocked: CircleMinus, failed: CircleX }[state];
+  return <Icon data-mark={state} aria-label={statusName[state]} />;
+}
+
+function JobButton({ job, onOpen }: { job: Job; onOpen(job: Job): void }) {
+  const elapsed = job.state === "blocked" || job.state === "waiting" ? "—" : shortTime(job.seconds);
+  const title = [job.name, statusName[job.state], elapsed].join(" · ");
+  return <Button className={styles.job} variant="ghost" data-job={job.id} data-status-key={job.state}
+    title={title} aria-label={title} onClick={() => onOpen(job)}>
+    <Mark state={job.state} /><span>{job.name}</span><small>{elapsed}</small>
+  </Button>;
+}
 
 type Pick = { repo: number; step: number };
 const initial: Pick = { repo: 0, step: 1 };
@@ -180,7 +195,7 @@ function History({ sample }: { sample: typeof samples[number] }) {
   </section>;
 }
 
-export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
+export default function PipelineRunPreview({ onBack, backLabel = "返回流水线" }: { onBack(): void; backLabel?: string }) {
   const [number, setNumber] = useState<RunNumber>(() =>
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("diagram") === "130" ? 130 : 128);
   const [pick, setPick] = useState<Pick>(initial);
@@ -292,14 +307,15 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
         })}
       </div>}
       {/* The three CI runs share a topology. Only a filter or density change needs a new layout. */}
-      {diagram && <PipelineJobGraph key={[route, dense].join("-")} columns={showingList ? checks : visible}
-        hidden={showingList} dense={dense} open={open} />}
+      {diagram && <PipelineJobGraph key={[route, dense].join("-")} columns={(showingList ? checks : visible)
+        .map(c => ({ name: c.name, jobs: c.jobs.map(job => ({ ...job, content: <JobButton job={job} onOpen={open} /> })) }))}
+        hidden={showingList} dense={dense} />}
     </>}
   </section>;
 
   return <div className={styles.root} ref={frame} data-pipeline-sample={number}>
     <div className={styles.intro}>
-      <PageHeader title="订单满 50 元免运费" back={{ label: "返回流水线", onClick: onBack }}
+      <PageHeader title="订单满 50 元免运费" back={{ label: backLabel, onClick: onBack }}
         context={<Badge status={sample.state === "failed" ? "danger" : sample.state === "active" ? "info" : "success"}>
           {sample.state === "failed" ? "检查失败" : statusName[sample.state]}</Badge>}
         actions={<>

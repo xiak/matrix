@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
@@ -14,6 +14,7 @@ import {
   type Command, type ReleaseFlow, type ReleasePermissions, type ReleaseReview, type ReviewBatch, type ReviewLink
 } from "../repositories/releaseFlow";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
+import { DevelopmentScope, ReleaseRun } from "./WorkflowRun";
 import { ReleaseImpact } from "./ReleaseImpact";
 import { FrozenPlan, PlanStart, usePlanStatus } from "./ReleasePlan";
 import styles from "./ReleaseComposer.module.css";
@@ -83,9 +84,11 @@ function useApprovalDeadline(deadline: string | undefined, onExpire: () => void)
   }, [deadline, onExpire]);
 }
 
-export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, backLabel, onBack, onExpired, reviewLink, subjectId }:
-  Props & { tenant: string; reviewLink?: ReviewLink; subjectId?: string }) {
+export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, backLabel, onBack, onExpired, reviewLink, subjectId, example }:
+  Props & { tenant: string; reviewLink?: ReviewLink; subjectId?: string; example?: ReactNode }) {
   const t = useTranslations("ReleaseFlow");
+  const runs = useTranslations("PipelineRuns");
+  const [view, setView] = useState<"run" | "design" | "development">("run");
   const planText = useTranslations("ReleasePlan");
   const [flow, setFlow] = useState<ReleaseFlow>();
   const planStatus = usePlanStatus(flow);
@@ -171,6 +174,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const impact = flow?.candidates.find(c => c.pipelineId === impactPipeline);
   const graph = draft ?? flow?.graph ?? template(pipelines, false);
   const locked = pending || problem === "changed" || problem === "unavailable";
+  const development = view === "development";
   const editable = editing && !salesClosed;
   const issue = activationIssue(graph) ?? (graph.nodes.some((n) => n.pipelineId && !pipelines.some((p) => p.id === n.pipelineId))
     ? "bindings" : undefined);
@@ -226,10 +230,10 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     <PageHeader ref={header} className={styles.header} title={t("title")}
       back={{ label: reviewLink ? t("review.back") : backLabel ?? t("back"), disabled: pending && !!flow, onClick: () => replace("back") }}
       context={<><bdi>{project.name}</bdi>
-        {flow && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
+        {flow && !development && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
       </>}
       refresh={{ action: "refresh", label: t("refresh"), disabled: pending, refreshing: pending, onClick: () => replace("reload") }}
-      actions={<>
+      actions={!development && <>
         {saved && <span role="status"><CheckCircle2 aria-hidden />{t("saved")}</span>}
         {draft && <span>{t("unsaved")}</span>}
         {flow && <Button variant="ghost" size="small" data-action="preview-permissions" aria-haspopup="dialog"
@@ -249,7 +253,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     {problem && <Alert status="warning">{t(problem === "expired" ? "review.EXPIRED.description" :
       reviewLink && problem === "changed" ? "review.staleLink" : problem)}</Alert>}
     {flow && <>
-      {editing ? <div className={styles.templates}>
+      {!development && <>{editing ? <div className={styles.templates}>
         {editable && <div className={styles.line}>
           <span>{t("templates")}</span>
           <Button size="small" variant="secondary" data-template="parallel" disabled={locked} onClick={() => replace("parallel")}>
@@ -265,11 +269,30 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         t(flow.state === "ARMED" && ready ? "readyBatch" : `guidance.${flow.state}`)}</p>}
       {graph.planRequired && (editing || (flow.state === "ARMED" && !ready)) && <p>{planText("required")}</p>}
       {flow.plan && planStatus && <FrozenPlan plan={flow.plan} status={planStatus} />}
-      <div inert={locked || undefined}>
-        <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} onChange={edit}
-          pipelines={pipelines} steps={flow.steps} />
+      </>}
+      <div className={styles.runViews} role="group" aria-label={runs("views")}>
+        <Button variant="ghost" size="small" aria-pressed={development} data-action="development-run"
+          onClick={() => setView("development")}><ListChecks aria-hidden />{runs("title")}</Button>
+        {flow.digest && <Button variant="ghost" size="small" aria-pressed={view === "run"} data-action="workflow-run" onClick={() => setView("run")}>
+          <GitBranch aria-hidden />{runs("run")}
+        </Button>}
+        <Button variant="ghost" size="small" aria-pressed={view === "design" || (!flow.digest && !development)}
+          data-action="workflow-design" onClick={() => setView("design")}>
+          <Workflow aria-hidden />{runs("design")}
+        </Button>
+        {!draft && example}
       </div>
-      {!editing && <Batch flow={flow} onInspect={locked ? undefined : setImpactPipeline} />}
+      <div inert={locked || undefined}>
+        {development || (flow.digest && view === "run") ? locked ? pending && <Spinner /> :
+          development ? <DevelopmentScope key={flow.version} flow={flow}
+            tenant={tenant} pipelines={pipelines} routes={routes} credential={credential}
+            onExpired={() => deny(401)} /> :
+          <ReleaseRun key={flow.version + ":" + flow.digest} flow={flow} tenant={tenant} pipelines={pipelines}
+            routes={routes} credential={credential} onExpired={() => deny(401)} />
+          : <ReleaseCanvas key={flow.version} graph={graph} state={flow.state} editable={editable} onChange={edit}
+          pipelines={pipelines} steps={flow.steps} />}
+      </div>
+      {!development && !editing && <Batch flow={flow} onInspect={locked ? undefined : setImpactPipeline} />}
       {impact && !locked && <ReleaseImpact flow={flow} candidate={impact} tenant={tenant} routes={routes}
         credential={credential} onDenied={deny} close={() => setImpactPipeline(undefined)} />}
     </>}

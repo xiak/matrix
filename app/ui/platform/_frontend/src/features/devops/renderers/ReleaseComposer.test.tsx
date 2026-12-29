@@ -310,7 +310,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     await stage("WAITING_APPROVAL");
     expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/release-flow");
     expect(f.mock.calls[3]?.[1].headers).toEqual(expect.objectContaining({ Authorization: "Bearer session" }));
-    expect(screen.getByText("team/tax")).toBeTruthy();
+    expect(document.querySelector("[data-workflow]")?.textContent).toContain("team/tax");
+    expect(document.querySelector("details[data-pipeline-id=tax]")?.textContent).toContain("team/tax");
     fireEvent.click(action("preview-permissions"));
     await previewState("ready");
     rerender(app("other"));
@@ -964,6 +965,47 @@ it("rejects unrelated, duplicate or malformed actor data without resolving a dir
   }
 });
 
+it("keeps gate clicks local and reads only the selected frozen run, clearing it before the next selection", async () => {
+  const f = service(batch, 403, 404);
+  render(view());
+  await stage("WAITING_APPROVAL");
+  const step = (name: string) => document.querySelector<HTMLButtonElement>("[data-node-id=" + name + "]")!;
+  fireEvent.click(step("review"));
+  expect(document.querySelector("[data-selected-step=review]")).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(step("verify1"));
+  await waitFor(() => expect(document.querySelector("[data-workflow-pipeline=orders] [data-change-timing=denied]")).toBeTruthy());
+  fireEvent.click(step("verify2"));
+  expect(document.querySelector("[data-workflow-pipeline=orders]")).toBeNull();
+  await waitFor(() => expect(document.querySelector("[data-workflow-pipeline=tax] [data-change-timing=missing]")).toBeTruthy());
+  expect(f.mock.calls.slice(1).map(([url]) => url)).toEqual(batch.candidates.map(m =>
+    installedRoutes.devops + "projects/shop/changes/" + m.runId + "?pipelineId=" + m.pipelineId));
+  fireEvent.click(action("workflow-design"));
+  expect(document.querySelector("[name=selected-node]")).toBeTruthy();
+  expect(document.querySelector("[data-workflow]")).toBeNull();
+});
+
+it("supports requirement workflows before a release is armed and refuses a changed requirement", async () => {
+  const scope = { tenantId: "store" };
+  const entry = { id: "shipping", title: "Shipping", release: "June", updatedAt: "2026-06-01T00:00:00Z",
+    plannedAt: "2026-06-01T03:00:00Z", version: 1, state: "DRAFT" };
+  const f = service(empty, { scope, projectId: "shop", items: [entry] },
+    { scope, projectId: "shop", ...entry, action: "SAVE", actor: "alex", owner: "alex", version: 2,
+      design: "Design", criteria: "Test", risk: "LOW", changes: [] });
+  render(view());
+  await stage("EMPTY");
+  fireEvent.click(action("development-run"));
+  await waitFor(() => expect(document.querySelector("[name=workflow-requirement]")).toBeTruthy());
+  expect(action("SAVE")).toBeNull();
+  choose("workflow-requirement", "shipping");
+  await waitFor(() => expect(document.querySelector("[role=alert]")).toBeTruthy());
+  expect(f.mock.calls.slice(1).map(([url]) => url)).toEqual(["", "/shipping"].map(path =>
+    installedRoutes.devops + "projects/shop/requirements" + path));
+  expect(document.querySelector("[data-workflow-stage]")).toBeNull();
+  fireEvent.click(action("workflow-design"));
+  expect(action("SAVE")).toBeTruthy();
+});
+
 it("shows a review gate without a failed deployment and exposes the exact release scope before submitting", async () => {
   service({ ...approval, steps: graph.nodes.map((node) => ({ nodeId: node.id,
     state: node.kind === "RELEASE" ? "BLOCKED" : node.kind === "STOP" ? "SKIPPED" : "WAITING" })),
@@ -975,6 +1017,7 @@ it("shows a review gate without a failed deployment and exposes the exact releas
   expect(release.getAttribute("aria-label")).toMatch(/等待审批|Awaiting review/);
   expect(release.textContent).not.toMatch(/\brelease\b$/);
   expect(document.querySelector("[data-node-id=stop]")?.getAttribute("aria-label")).toMatch(/已跳过|Skipped/);
+  fireEvent.click(action("workflow-design"));
   expect(document.querySelector("[name=selected-node]")?.textContent).not.toMatch(/verify1|\bretry\b|\breview\b/);
   fireEvent.click(action("APPROVE"));
   const dialog = document.querySelector("[data-confirm=APPROVE]")!.closest("dialog")!;

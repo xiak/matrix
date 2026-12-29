@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
 import { Alert, Badge, Button, DelayedSpinner, Dialog, NativeSelect, Table } from "@ui/xiak";
@@ -11,11 +11,12 @@ import styles from "./ProjectRequirements.module.css";
 
 type Member = ReleaseIntegration["members"][number];
 type Props = {
+  workflow(report: ReleaseIntegration): ReactNode;
   release: string; subjectId?: string; salesClosed: boolean; client: ReturnType<typeof requirementsClient>; openMember(member: Member): void;
   onExpired(): void; onDenied(): void; onClose(): void;
 };
 
-export function ReleaseIntegrationDialog({ release, client, subjectId, salesClosed, openMember, onExpired, onDenied, onClose }: Props) {
+export function ReleaseIntegrationDialog({ release, client, subjectId, salesClosed, openMember, workflow, onExpired, onDenied, onClose }: Props) {
   const t = useTranslations("Requirements.releaseIntegration");
   const r = useTranslations("Requirements");
   const [revision, refresh] = useState(0);
@@ -100,6 +101,7 @@ export function ReleaseIntegrationDialog({ release, client, subjectId, salesClos
               onClick={() => reload(report?.digest)}>{t("compare.action")}</Button>}
         </div>
       </div>
+      {result && report && report.items.length > 0 && !busy && !confirm && !sealing && workflow(report)}
       {!result ? <div role="status" className={styles.summary}>{t(comparison ? "compare.loading" : "loading")}</div> :
         report ? <Overview report={report} openMember={openMember} salesClosed={salesClosed} busy={busy}
           confirm={confirm} ask={ask} submit={submit} /> :

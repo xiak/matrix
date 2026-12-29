@@ -151,6 +151,7 @@ function focusStage(flow: ChangeFlow) {
 
 type ProjectReview = {
   evidence: ChangeEvidence; stage?: Stage["key"];
+  inlineStage?: boolean;
   choose?: (stage: Stage["key"]) => void;
   openPipeline?: () => void;
   related?: () => void;
@@ -185,7 +186,7 @@ export function RunDetails(props: DetailProps) {
   const project = Boolean(review);
   useLayoutEffect(() => {
     const root = detail.current;
-    if (!project || !root || typeof ResizeObserver === "undefined") return;
+    if (!project || review?.inlineStage || !root || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([box]) => {
       if (!box) return;
       const narrow = box.contentRect.width < 800;
@@ -194,7 +195,7 @@ export function RunDetails(props: DetailProps) {
     });
     observer.observe(root);
     return () => observer.disconnect();
-  }, [project]);
+  }, [project, review?.inlineStage]);
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" });
@@ -268,11 +269,12 @@ export function RunDetails(props: DetailProps) {
           {artifact && <><dt>{t("version")}</dt><dd><code>{artifact.id}</code></dd></>}
         </dl>
       </details>
-      {!pending && <RunLog key={flow.runId + locale} flow={flow} readLog={readLog} onExpired={onExpired} />}
+      {!pending && !review?.inlineStage && <RunLog key={flow.runId + locale} flow={flow} readLog={readLog} onExpired={onExpired} />}
     </div>
     {review?.openPipeline && <Button data-action="open-pipeline" size="small" variant="secondary"
       onClick={review.openPipeline}>{changes("openPipeline")}</Button>}
   </>;
+  if (review?.inlineStage) return <div className={styles.detail} data-flow-id={flow.runId}>{evidence}</div>;
   return <section ref={detail} className={styles.detail} data-flow-id={flow.runId} aria-label={t("runDetails")}
     data-review={review ? compact ? "compact" : "wide" : undefined}>
     <div className={styles.heading}>

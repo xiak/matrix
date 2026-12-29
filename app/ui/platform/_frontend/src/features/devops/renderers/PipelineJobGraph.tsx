@@ -1,31 +1,31 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { CircleCheck, CircleDashed, CircleMinus, CircleX, LoaderCircle, Minus, Plus, Scan } from "lucide-react";
+import { Minus, Plus, Scan } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, WorkflowNodeRenderer, useClientContext, usePlaygroundTools,
   type WorkflowJSON, type WorkflowNodeProps, type WorkflowNodeRegistry } from "@flowgram.ai/free-layout-editor";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
-import { shortTime, statusName, trace, type Column, type Job, type Outcome } from "./pipelineRunExample";
-import styles from "./PipelineRunPreview.module.css";
+import styles from "./PipelineRun.module.css";
 
-export function Mark({ state }: { state: Outcome }) {
-  const Icon = { passed: CircleCheck, active: LoaderCircle, waiting: CircleDashed, blocked: CircleMinus, failed: CircleX }[state];
-  return <Icon data-mark={state} aria-label={statusName[state]} />;
-}
-
-type GraphProps = { columns: Column[]; dense: boolean; hidden: boolean; open(job: Job): void };
+type Job = { id: string; after: string[]; state: string; content: ReactNode };
+type Column = { name: string; jobs: Job[] };
+type Diagram = { columns: Column[]; dense: boolean; hidden: boolean; detailed?: boolean };
+type GraphProps = Diagram & { labels: { graph: string; zoom: string; out: string; reset: string; in: string; fit: string } };
 type View = GraphProps & { byId: Map<string, Job> };
 const Graph = createContext<View | null>(null);
 
-export function JobButton({ job, onOpen }: { job: Job; onOpen(job: Job): void }) {
-  const elapsed = job.state === "blocked" || job.state === "waiting" ? "—" : shortTime(job.seconds);
-  const title = [job.name, statusName[job.state], elapsed].join(" · ");
-  return <Button className={styles.job} variant="ghost" data-job={job.id} data-status-key={job.state}
-    title={title} aria-label={title} onClick={() => onOpen(job)}>
-    <Mark state={job.state} /><span>{job.name}</span><small>{elapsed}</small>
-  </Button>;
+// Include predecessors and descendants, without pulling in unrelated siblings.
+export function trace(jobs: Pick<Job, "id" | "after">[], focus: string) {
+  const path = new Set([focus]);
+  for (const job of jobs) if (job.after.some(id => path.has(id))) path.add(job.id);
+  const upstream = new Set([focus]);
+  for (const job of [...jobs].reverse()) {
+    if (upstream.has(job.id)) for (const parent of job.after) { upstream.add(parent); path.add(parent); }
+  }
+  return path;
 }
 
 const registry: WorkflowNodeRegistry[] = [
@@ -35,17 +35,18 @@ const registry: WorkflowNodeRegistry[] = [
   { type: "end", meta: { defaultPorts: [{ type: "input" }] } }
 ];
 
-function jobLayout(columns: Column[], dense: boolean): WorkflowJSON {
+function jobLayout({ columns, dense, detailed }: Diagram): WorkflowJSON {
   const nodes: NonNullable<WorkflowJSON["nodes"]> = [];
   const edges: NonNullable<WorkflowJSON["edges"]> = [];
   const height = Math.max(...columns.map(c => c.jobs.length));
+  const spacing = detailed ? 132 : 50;
   const parents = new Set(columns.flatMap(c => c.jobs.flatMap(j => j.after)));
   for (const [i, col] of columns.entries()) {
     const x = i * (dense ? 157 : 236);
     nodes.push({ type: "label", id: "column-" + i, meta: { position: { x, y: 0 } } });
     for (const [row, job] of col.jobs.entries()) {
       const type = !job.after.length ? "start" : parents.has(job.id) ? "work" : "end";
-      nodes.push({ id: job.id, type, meta: { position: { x, y: 38 + row * 50 + (height - col.jobs.length) * 25 } } });
+      nodes.push({ id: job.id, type, meta: { position: { x, y: 38 + (row + (height - col.jobs.length) / 2) * spacing } } });
       for (const parent of job.after) edges.push({ sourceNodeID: parent, targetNodeID: job.id });
     }
   }
@@ -61,7 +62,7 @@ function JobArrow({ id, pos, hide }: { id: string; pos: { x: number; y: number }
 }
 
 function GraphNode({ node }: WorkflowNodeProps) {
-  const { columns, byId, open, hidden } = useContext(Graph)!;
+  const { columns, byId, hidden } = useContext(Graph)!;
   const job = byId.get(node.id);
   if (!job) {
     const column = columns[Number(node.id.slice(7))];
@@ -70,13 +71,13 @@ function GraphNode({ node }: WorkflowNodeProps) {
     </WorkflowNodeRenderer>;
   }
   return <WorkflowNodeRenderer node={node} className={styles.jobFrame} portClassName={styles.pin}>
-    {!hidden && <JobButton job={job} onOpen={open} />}
+    {!hidden && job.content}
   </WorkflowNodeRenderer>;
 }
 
 function JobCanvas({ fitted }: { fitted: boolean }) {
   const ctx = useClientContext();
-  const { byId, hidden } = useContext(Graph)!;
+  const { byId, hidden, labels } = useContext(Graph)!;
   const { zoom, zoomin, zoomout } = usePlaygroundTools({ minZoom: .45, maxZoom: 1.6 });
   const [active, focus] = useState("");
   useLayoutEffect(() => {
@@ -109,23 +110,23 @@ function JobCanvas({ fitted }: { fitted: boolean }) {
   function point(target: EventTarget | null) {
     focus(target instanceof Element ? target.closest<HTMLElement>("[data-job]")?.dataset.job ?? "" : "");
   }
-  return <div className={styles.graph} role="region" aria-label="任务依赖图" aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
+  return <div className={styles.graph} role="region" aria-label={labels.graph} aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
     onPointerOver={e => point(e.target)} onPointerLeave={() => focus("")}
     onFocus={e => point(e.target)} onBlur={e => point(e.relatedTarget)}>
     <div className={styles.world}><EditorRenderer /></div>
-    <div className={styles.zoom} role="group" aria-label="图形缩放">
-      <Button variant="ghost" size="small" aria-label="缩小" disabled={zoom <= .45} onClick={() => zoomout(false)}><Minus /></Button>
-      <Button variant="ghost" size="small" aria-label="原始大小" onClick={() => ctx.playground.config.updateZoom(1, false)}>
+    <div className={styles.zoom} role="group" aria-label={labels.zoom}>
+      <Button variant="ghost" size="small" aria-label={labels.out} disabled={zoom <= .45} onClick={() => zoomout(false)}><Minus /></Button>
+      <Button variant="ghost" size="small" aria-label={labels.reset} onClick={() => ctx.playground.config.updateZoom(1, false)}>
         {Math.round(zoom * 100)}%
       </Button>
-      <Button variant="ghost" size="small" aria-label="放大" disabled={zoom >= 1.6} onClick={() => zoomin(false)}><Plus /></Button>
-      <Button variant="ghost" size="small" aria-label="适应窗口" title="适应窗口" onClick={() => void ctx.tools.fitView(false)}><Scan /></Button>
+      <Button variant="ghost" size="small" aria-label={labels.in} disabled={zoom >= 1.6} onClick={() => zoomin(false)}><Plus /></Button>
+      <Button variant="ghost" size="small" aria-label={labels.fit} title={labels.fit} onClick={() => void ctx.tools.fitView(false)}><Scan /></Button>
     </div>
   </div>;
 }
 
 function RunCanvas(props: GraphProps) {
-  const [initialData] = useState(() => jobLayout(props.columns, props.dense));
+  const [initialData] = useState(() => jobLayout(props));
   const [fitted, setFitted] = useState(false);
   const byId = new Map(props.columns.flatMap(c => c.jobs).map(job => [job.id, job]));
   return <Graph.Provider value={{ ...props, byId }}>
@@ -144,7 +145,8 @@ function RunCanvas(props: GraphProps) {
 }
 
 // Isolate the SDK's imperative service registrations from React StrictMode replays.
-export function PipelineJobGraph(props: GraphProps) {
+export function PipelineJobGraph(props: Diagram) {
+  const t = useTranslations("PipelineRuns");
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<Root | null>(null);
   useLayoutEffect(() => {
@@ -158,6 +160,9 @@ export function PipelineJobGraph(props: GraphProps) {
       queueMicrotask(() => root.unmount());
     };
   }, []);
-  useLayoutEffect(() => { renderer.current?.render(<RunCanvas {...props} />); });
-  return <div className={styles.diagram} data-dense={props.dense} inert={props.hidden} ref={viewport} />;
+  useLayoutEffect(() => {
+    const labels = { graph: t("graph"), zoom: t("zoom"), out: t("zoomOut"), reset: t("zoomReset"), in: t("zoomIn"), fit: t("fit") };
+    renderer.current?.render(<RunCanvas {...props} labels={labels} />);
+  });
+  return <div className={styles.diagram} data-dense={props.dense} data-detailed={props.detailed} inert={props.hidden} ref={viewport} />;
 }

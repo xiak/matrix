@@ -17,6 +17,15 @@
 }
 .templates, .palette, .info { justify-content: space-between; }
 .header { --xiak-dialog-width: 30rem; }
+.runViews { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; border-bottom: var(--xiak-border-subtle); }
+.runViews button { color: var(--xiak-color-text-muted); border-radius: 0; padding: .25rem .125rem .625rem; border: 0; border-bottom: 2px solid transparent; }
+.runViews button[aria-pressed=true] { color: var(--xiak-color-accent-text); border-bottom-color: currentColor; }
+.runViews button[data-action=workflow-example] { margin-inline-start: auto; }
+@container (max-width: 39rem) {
+  .runViews { gap: .5rem; }
+  .runViews button { font-size: 13px; padding-inline: 0; }
+  .runViews button svg { display: none; }
+}
 .batch svg, .templates svg, .palette svg, .remove svg { width: 1rem; height: 1rem; }
 .line > span, .templates, .info { min-width: 0; }
 .header [role=status], .people, .templates, .composer p, .tip, .candidate, .batch details {
