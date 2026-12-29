@@ -49,9 +49,9 @@
   .bar { column-gap: var(--xiak-space-8); }
   .search { flex-basis: min(8rem, 45%); max-width: none; }
   .bar:not(:has(.filterTrigger, .helpTrigger)) .search { flex-basis: min(9rem, 100%); }
-  .bar:not(:has(.filterTrigger, .helpTrigger)) .outcome { margin-inline-start: 0; }
+  .root[data-table-toolbar="inset"] .bar:not(:has(.filterTrigger, .helpTrigger)) .outcome { margin-inline-start: 0; }
   .actions { flex-basis: 100%; }
-  .bar:has(.filterTrigger, .helpTrigger) .outcome { order: 1; flex: 1 1 100%; margin-inline-start: 0; }
+  .bar:has(.search):has(.filterTrigger, .helpTrigger) .outcome { order: 1; flex: 1 1 100%; margin-inline-start: 0; }
   .bar:has(.helpTrigger) :is(.actions, .outcome) { padding-inline-end: var(--xiak-table-edge); }
   .tools { margin-inline-start: auto; }
   .field:only-child { max-width: none; }
@@ -60,8 +60,8 @@
   /* Keep a full touch target while aligning the visible icon with the
      last column. A filter count must not resize the search field. */
   .root > .bar:has(.filterTrigger) { margin-inline-end: 0; }
-  .bar:has(.filterTrigger) :is(.actions, .outcome) { padding-inline-end: var(--xiak-table-edge); }
-  .bar > :is(.filterTrigger, .helpTrigger) {
+  .bar:has(.search):has(.filterTrigger) :is(.actions, .outcome) { padding-inline-end: var(--xiak-table-edge); }
+  .bar:has(.search) > :is(.filterTrigger, .helpTrigger) {
     position: relative;
     flex: none;
     width: max(2rem, var(--xiak-control-height-small));
@@ -69,7 +69,7 @@
     border-width: 0;
   }
   .root .bar :is(.filterTrigger, .helpTrigger)[aria-expanded]:enabled { background: transparent; }
-  .bar > .helpTrigger, .bar > .filterTrigger:not(:has(~ .helpTrigger)) {
+  .bar > .helpTrigger, .bar:has(.search) > .filterTrigger:not(:has(~ .helpTrigger)) {
     justify-content: flex-end;
     padding-inline-end: calc(var(--xiak-table-edge) - var(--xiak-space-8));
   }
@@ -86,7 +86,7 @@
   .bar :is(.filterTrigger, .helpTrigger)[aria-expanded="true"] > svg { background: var(--xiak-color-accent-haze); }
   .bar :is(.filterTrigger, .helpTrigger):focus-visible { outline: none; }
   .bar :is(.filterTrigger, .helpTrigger):focus-visible > svg { outline: .1rem solid var(--xiak-color-button-focus); outline-offset: .05rem; }
-  .filterTrigger .count {
+  .bar:has(.search) .filterTrigger .count {
     position: absolute;
     inset-block-start: calc(50% - 1.1rem);
     inset-inline-end: .05rem;
@@ -97,6 +97,47 @@
     color: var(--xiak-color-button-primary-label);
     background: var(--xiak-color-button-primary);
   }
-  .filterTrigger > span:first-of-type { position: absolute; width: 0.0625rem; height: 0.0625rem; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .bar:has(.search) .filterTrigger > span:first-of-type { position: absolute; width: 0.0625rem; height: 0.0625rem; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+/* The surrounding page grid supplies spacing for a full-width toolbar. */
+.root[data-table-toolbar="plain"] { padding: 0; }
+.root[data-table-toolbar="plain"] > * { margin-inline: 0; }
+.root[data-table-toolbar="plain"] .bar { column-gap: var(--xiak-toolbar-gap); }
+.root[data-table-toolbar="plain"] .filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--xiak-space-16);
+}
+.root[data-table-toolbar="plain"] .field { flex: 1 1 12rem; max-width: var(--xiak-directory-search-width); }
+.controls, .controls > label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: var(--xiak-toolbar-gap);
+}
+.controls:has(> label) { column-gap: var(--xiak-space-16); }
+.controls > label { flex-wrap: nowrap; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.controls > label > select { flex: 1 1 auto; width: auto; min-width: 0; max-width: var(--xiak-directory-search-width); }
+.controls select { text-overflow: ellipsis; }
+.controls > select { width: min(100%, var(--xiak-directory-search-width)); }
+.controls:has(> select:only-child) { flex: 1 1 12rem; }
+.controls > *, .root[data-table-toolbar="plain"] .tools > * { min-width: 0; max-width: 100%; }
+@container xiak-toolbar (max-width: 34rem) {
+  .root[data-table-toolbar="plain"] .field { max-width: none; }
+  .controls > button { flex: 1 1 auto; }
+  .controls:has(> label) {
+    display: grid;
+    flex: 1 1 100%;
+    grid-template-columns: fit-content(42%) minmax(0, 1fr);
+    gap: var(--xiak-toolbar-gap);
+  }
+  .controls > label { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .controls > select, .controls > label > select { width: 100%; max-width: 100%; }
+}
+@container xiak-toolbar (max-width: 27rem) {
+  .bar:has(form.search) > :is(.outcome, .controls, .search),
+  .bar:has(form.search) .tools { flex-basis: 100%; }
 }
 }

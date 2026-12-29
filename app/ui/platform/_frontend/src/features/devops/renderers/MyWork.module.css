@@ -19,7 +19,7 @@
   border-inline-start: var(--xiak-border-subtle);
   padding-inline-start: var(--xiak-space-24);
 }
-.bar, .heading, .filters, .foot {
+.bar, .heading, .foot {
   display: flex;
   align-items: center;
   gap: var(--xiak-spacing-tight);
@@ -59,7 +59,6 @@
   font-variant-numeric: tabular-nums;
 }
 .filters { padding-block: var(--xiak-spacing-tight); border-block-end: var(--xiak-border-subtle); }
-.filters > button { flex: none; }
 .empty { display: block; padding-block: var(--xiak-space-24); }
 .row, .link {
   display: grid;

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CheckCheck, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
 import { VerificationPath } from "./VerificationPath";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -52,21 +52,16 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
   return <section className={styles.workspace} aria-label={t("title")} data-verification-graph={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="verification-graph" focus
       back={{ label: t("back"), onClick: () => navigate(onBack) }} />
-    <div className={styles.toolbar}>
-      <div className={styles.line}>
-        <label>{t("pipeline")}
-          <NativeSelect name="graph-pipeline" value={id ?? ""} disabled={saving}
-            onChange={e => { const next = e.currentTarget.value; navigate(() => reset(next)); }}>
-            <option value="">{t("sandbox")}</option>
-            {pipelines.map(item => <option key={item.id} value={item.id}>
-              {item.name === item.id ? item.id : item.name + " · " + item.id}
-            </option>)}
-          </NativeSelect>
-        </label>
-        <Button data-action="reload-graph" variant="secondary" size="small" disabled={saving || (!!id && !result)}
-          onClick={() => navigate(() => reset(id ?? ""))}>{t(id ? "reload" : "reset")}</Button>
-      </div>
-    </div>
+    <TableToolbar variant="plain" controls={<label>{t("pipeline")}
+      <NativeSelect name="graph-pipeline" value={id ?? ""} disabled={saving}
+        onChange={e => { const next = e.currentTarget.value; navigate(() => reset(next)); }}>
+        <option value="">{t("sandbox")}</option>
+        {pipelines.map(item => <option key={item.id} value={item.id}>
+          {item.name === item.id ? item.id : item.name + " · " + item.id}
+        </option>)}
+      </NativeSelect>
+    </label>} tools={<Button data-action="reload-graph" variant="secondary" disabled={saving || (!!id && !result)}
+      onClick={() => navigate(() => reset(id ?? ""))}>{t(id ? "reload" : "reset")}</Button>} />
     {selection && !pipeline ? <Alert status="warning"><span role="alert">{t("missing")}</span></Alert> :
       id && !result ? <Card.Loading label={t("loading")} /> :
         result?.error ? <Alert status="warning"><span role="alert">{t(result.error)}</span></Alert> :

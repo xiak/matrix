@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Search, Workflow, X } from "lucide-react";
-import { Badge, Button, Card, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import { Badge, Button, Card, TablePagination, TableToolbar, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
 import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
@@ -31,6 +32,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const [history, showHistory] = useState(false);
   const review = useTranslations("ReleaseFlow");
   const collection = useTranslations("Collection");
+  const toolbar = useTableToolbarLabels();
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
   const search = useRef<HTMLInputElement>(null);
@@ -122,17 +124,14 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
           {filtering ? <X aria-hidden /> : <Search aria-hidden />}
         </Button>}
       </div>
-      {filtering && <div className={styles.filters}>
-        <SearchInput name="work-search" aria-label={t("workSearch")} placeholder={t("workSearch")} ref={search}
-          value={view.query} autoComplete="off" maxLength={120}
-          clearAction={{ label: collection("clearSearch"), onClear: () => setView({ tab, reviewsOnly, query: "" }) }}
-          onChange={e => setView({ tab, reviewsOnly, query: e.currentTarget.value })}
-          onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing && !view.query) closeSearch(); }} />
-        {canFilterReviews && <Button data-action="project-review" variant={reviewsOnly ? "primary" : "secondary"}
+      {filtering && <TableToolbar variant="plain" className={styles.filters} labels={toolbar} searchRef={search}
+        search={{ name: "work-search", label: t("workSearch"), value: view.query ?? "", maxLength: 120,
+          onChange: query => setView({ tab, reviewsOnly, query }),
+          onKeyDown: e => { if (e.key === "Escape" && !e.nativeEvent.isComposing && !view.query) closeSearch(); } }}
+        tools={canFilterReviews && <Button data-action="project-review" variant={reviewsOnly ? "primary" : "secondary"}
           aria-pressed={!!reviewsOnly} onClick={() => setView({ tab, query: view.query, reviewsOnly: !reviewsOnly })}>
           {review("review.title")}
-        </Button>}
-      </div>}
+        </Button>} />}
       <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
         {loading && <Card.Loading label={t("loadingWork")} rows={3} />}
         {response?.error && <div role="alert" className={styles.empty}>{t("workUnavailable")}</div>}

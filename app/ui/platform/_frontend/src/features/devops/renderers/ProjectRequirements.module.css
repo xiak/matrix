@@ -7,7 +7,7 @@
   overflow-wrap: anywhere;
 }
 .workspace:focus, .header:focus { outline: none; }
-.tools, .releaseActions, .month {
+.month {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -15,29 +15,7 @@
   gap: var(--xiak-toolbar-gap);
 }
 .month { justify-content: space-between; }
-.tools form {
-  display: flex;
-  flex: 1 1 13rem;
-  max-width: var(--xiak-directory-search-width);
-  min-width: 0;
-  margin: 0;
-}
-.releaseField { flex: 1; min-width: 0; position: relative; }
-.releaseField input {
-  padding-inline-end: var(--xiak-control-height);
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-}
-.releaseField input::-webkit-search-cancel-button { display: none; }
-.releaseField button { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 1; color: var(--xiak-color-text-muted); }
-.tools form > button {
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  border-inline-start: var(--xiak-border-subtle);
-}
-.tools form > button:focus-visible, .releaseField:focus-within { position: relative; z-index: 1; }
-.tools p { flex-basis: 100%; }
-.tools [role=alert] { color: var(--xiak-color-status-danger); }
+.workspace .filterError { color: var(--xiak-color-status-danger); }
 .switcher {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -45,7 +23,7 @@
   background: var(--xiak-color-bg-control);
   border-radius: var(--xiak-radius-control);
 }
-.switcher button, .releaseActions button { padding-inline: var(--xiak-control-padding-inline); }
+.switcher button { padding-inline: var(--xiak-control-padding-inline); }
 .switcher [aria-pressed=false] { color: var(--xiak-color-text-muted); }
 .switcher [aria-pressed=true] { border-color: transparent; }
 .switcher [aria-pressed=true], .dates button {
@@ -112,16 +90,11 @@
   .agenda { border-inline: 0; border-top: var(--xiak-border-subtle); padding: .5rem 0 0; }
   .calendar > div:first-child { width: min(100%, 23rem); justify-self: center; }
 }
-@container (max-width: 52rem) {
-  .releaseActions { order: 1; flex-basis: 100%; }
-}
 @container (max-width: 34rem) {
-  .tools form { max-width: none; }
-  .releaseActions button { flex: 1 1 auto; }
   .dates { gap: .125rem; }
 }
 @container (max-width: 27rem) {
-  .tools form, .switcher { flex-basis: 100%; }
+  .switcher { flex-basis: 100%; }
   .switcher button { padding-inline: var(--xiak-space-8); }
 }
 @container (max-width: 24rem) {

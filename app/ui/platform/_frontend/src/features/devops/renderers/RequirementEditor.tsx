@@ -4,8 +4,9 @@ import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { GitPullRequest, Plus, X } from "lucide-react";
 import {
-  Alert, Button, Checkbox, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TextArea, Wizard
+  Alert, Button, Checkbox, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TableToolbar, TextArea, Wizard
 } from "@ui/xiak";
+import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, risks, validText } from "../domain/requirement";
 import { validSearch, type ChangeReference, type deliveryClient } from "../repositories/delivery";
 import type { Requirement, RequirementContent } from "../repositories/requirements";
@@ -22,6 +23,7 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
 }) {
   const t = useTranslations("Requirements");
   const labels = useTranslations("ProjectChanges");
+  const toolbar = useTableToolbarLabels();
   const { delivery, project } = source;
   const [picked, pick] = useState(selected);
   const [search, setSearch] = useState("");
@@ -42,18 +44,11 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
         {t("apply", { count: picked.length })}</Button></>}>
     <div className={styles.picker}>
       <p>{t("chooseHint")}</p>
-      <div className={styles.row}>
-        <Input type="search" aria-label={t("find")} name="requirement-search" value={search} placeholder={t("find")}
-          invalid={!validSearch(search)} onChange={(e) => setSearch(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              if (validSearch(search)) { setQuery(search); browse([]); reload(revision + 1); }
-            }
-          }} />
-        <Button variant="secondary" disabled={!validSearch(search)} data-action="search-changes"
-          onClick={() => { setQuery(search); browse([]); reload(revision + 1); }}>{t("search")}</Button>
-      </div>
+      <TableToolbar variant="plain" labels={toolbar}
+        search={{ name: "requirement-search", label: t("find"), value: search, onChange: setSearch, invalid: !validSearch(search),
+          submit: { label: t("search"), action: "search-changes", applied: query, onSubmit: value => {
+            setQuery(value); browse([]); reload(n => n + 1);
+          } } }} />
       {!validSearch(search) && <Alert status="warning">{t("searchFormat")}</Alert>}
       {!!picked.length && <div className={styles.row}>{picked.map((ref) =>
         <Button key={ref.runId} size="small" variant="secondary" title={ref.runId}
