@@ -3965,17 +3965,21 @@ func graphFixtureExec(t *testing.T, ctx context.Context, admin *pgx.Conn, query 
 	}
 }
 
-func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipeline devopsv1.Pipeline, revision devopsv1.PipelineRevision, number uint64, serial, trial bool) (devopsv1.Pipeline, devopsv1.PipelineRevision) {
-	t.Helper()
-	var err error
-	r := revision
-	r.Revision = number
+func goCheckGraph(serial bool) devopsv1.VerificationGraph {
 	tasks := devopsv1.SourceTaskVersions()
 	graph := devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{{Task: tasks[0], Needs: []string{}}, {Task: tasks[1], Needs: []string{}}}}
 	if serial {
 		graph.Nodes[0].Needs = []string{tasks[1].ID}
 	}
-	graph.MergeCandidate = trial
+	graph.MergeCandidate = serial
+	return graph
+}
+
+func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipeline devopsv1.Pipeline, revision devopsv1.PipelineRevision, number uint64, graph devopsv1.VerificationGraph) (devopsv1.Pipeline, devopsv1.PipelineRevision) {
+	t.Helper()
+	var err error
+	r := revision
+	r.Revision = number
 	r.Spec.VerificationGraph = &graph
 	r.Spec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
 	r.ContentDigest = devopsv1.PipelineRevisionSpecDigest(r.Spec)
@@ -3994,7 +3998,7 @@ func seedGraphRevision(t *testing.T, ctx context.Context, admin *pgx.Conn, pipel
 // The scheduling tests start from queued runs with prepared evidence.
 // The process gates exercise activation and admission through the API.
 func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
-	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(bool, bool) devopsv1.PipelineRun) {
+	tenant devopsv1.TenantID, pipelineID, sourceRun devopsv1.ResourceID) (domain.PoolWorkload, func(devopsv1.VerificationGraph) devopsv1.PipelineRun) {
 	t.Helper()
 	var pipeline devopsv1.Pipeline
 	var revision devopsv1.PipelineRevision
@@ -4020,17 +4024,17 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 	}
 	sequence := 100
 	configured := map[string]bool{}
-	start := func(serial, trial bool) devopsv1.PipelineRun {
+	start := func(graph devopsv1.VerificationGraph) devopsv1.PipelineRun {
 		t.Helper()
 		sequence++
-		p, r := seedGraphRevision(t, ctx, admin, pipeline, revision, uint64(sequence), serial, trial)
+		p, r := seedGraphRevision(t, ctx, admin, pipeline, revision, uint64(sequence), graph)
 		run, e := domain.NewPipelineRun(event, p, r)
 		if e != nil {
 			t.Fatal("admit graph", e)
 		}
 		// The process lane starts from a queued run. Only the repository-
 		// only tests synthesize a completed FETCH with no filesystem.
-		if sourceRun == "" && !trial {
+		if sourceRun == "" && !graph.MergeCandidate {
 			for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying} {
 				run, e = domain.AdvancePipelineRun(run, state, "", run.UpdatedAt.Add(time.Microsecond))
 				if e != nil {
@@ -4065,7 +4069,7 @@ func prepareGraphRuns(t *testing.T, ctx context.Context, admin *pgx.Conn,
 			tenant, run.ID, run.InputDigest, input.SourceEventID, input.SourceEventDigest, r.PipelineID, r.ProjectID, r.ID, r.ContentDigest,
 			input.RepositoryBindingID, input.RepositoryBindingDigest, run.Status.ResourceVersion, run.CreatedAt, run.UpdatedAt, run,
 			run.Status.State, run.Status.Stage, run.Status.Reason)
-		if sourceRun == "" && !trial {
+		if sourceRun == "" && !graph.MergeCandidate {
 			graphFixtureExec(t, ctx, admin, `INSERT INTO delivery.source_archives(tenant_id,run_id,command_id,input_digest,archive_digest,archive_bytes,expanded_bytes,
 			path_count,head_commit,trusted_base_commit,media_type,created_at)
 			VALUES ($1,$2,$3,$4,$5,1024,4096,2,$6,$7,$8,$9)`, tenant, run.ID, string(run.ID)+":fetch:1", run.InputDigest,
@@ -4085,7 +4089,7 @@ func assertDurableVerification(
 	const tenant devopsv1.TenantID = "tenant-one"
 	pool, admit := prepareGraphRuns(t, ctx, admin, tenant, pipelineID, "")
 	start := func(serial bool) buildexecution.Command {
-		run := admit(serial, serial)
+		run := admit(goCheckGraph(serial))
 		if serial {
 			cmd := claimExpectedSourceFetch(t, ctx, fetcher, run.ID)
 			receipt := sourceArchiveReceipt(cmd)
@@ -4175,7 +4179,7 @@ func assertDurableVerification(
 			t.Fatal(e)
 		}
 		r := *buildReceipt(c, result)
-		r.Node, r.CommandID, r.ExecutorID = q.Node, q.CommandID, strings.Split(roster, ",")[q.Steps[0].Ordinal-1]
+		r.Node, r.CommandID, r.ExecutorID = q.Node, q.CommandID, strings.Split(roster, ",")[(q.Steps[0].Ordinal-1)%3]
 		r.Steps = devopsbuildv1.Steps[devopsbuildv1.StepReceipt]{{Ordinal: q.Steps[0].Ordinal, Kind: q.Steps[0].Kind, Conclusion: devopsbuildv1.StepConclusion(result)}}
 		r.ContentDigest = devopsbuildv1.DigestReceipt(r)
 		completion := devopsbuildv1.Completion{APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.CompletionKind, ExecutionID: id, FencingToken: fence, Receipt: r}
@@ -4256,9 +4260,9 @@ func assertDurableVerification(
 	assertReceipt := func(w domain.CheckTaskTiming, node buildexecution.NodeExecution) {
 		t.Helper()
 		r := node.Observation.Receipt
-		want := domain.CheckNodeReceipt{Task: r.Node.Task, PlanDigest: r.Node.PlanDigest, ToolchainImageDigest: r.ToolchainImageDigest,
+		want := domain.CheckNodeReceipt{NodeID: r.Node.NodeID, Task: r.Node.Task, PlanDigest: r.Node.PlanDigest, ToolchainImageDigest: r.ToolchainImageDigest,
 			SourceArchiveDigest: r.SourceArchiveDigest, ContentDigest: r.ContentDigest}
-		if got := w.NodeReceipts[devopsv1.VerificationStepKind(r.Node.Task.ID)]; got != want {
+		if got := w.NodeReceipts[r.Node.Key()]; got != want {
 			t.Fatalf("node receipt does not match the accepted observation for %s", r.Node.Task.ID)
 		}
 	}
@@ -4442,18 +4446,20 @@ func assertDurableVerification(
 		}
 	}
 	reads := 0
-	selectNode := func(task devopsv1.VerificationStepKind, attempt uint32, cursor uint64) devopsv1.PipelineRunLogPage {
+	readNode := func(id devopsv1.ResourceID, node devopsv1.VerificationLogNode, cursor uint64) devopsv1.PipelineRunLogPage {
 		t.Helper()
-		id := recovered.Lease.Run.ID
 		grant := auth(iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, id)
 		reads++
 		grant.RequestID = fmt.Sprintf("read-node-%d", reads)
-		node := devopsv1.VerificationLogNode{Task: task, Attempt: attempt}
+
 		page, err := controller.Logs(ctx, runcontrol.LogQuery{Authorization: grant, RunID: id, AfterSequence: cursor, Node: &node})
 		if err != nil || page.Node == nil || *page.Node != node {
-			t.Fatal("scoped graph log", task, attempt, cursor, reads, err)
+			t.Fatal("scoped graph log", node, cursor, reads, err)
 		}
 		return page
+	}
+	selectNode := func(task devopsv1.VerificationStepKind, attempt uint32, cursor uint64) devopsv1.PipelineRunLogPage {
+		return readNode(recovered.Lease.Run.ID, devopsv1.VerificationLogNode{Task: task, Attempt: attempt}, cursor)
 	}
 	front := selectNode(devopsv1.VerificationStepGoTest, 1, 0)
 	rest := selectNode(devopsv1.VerificationStepGoTest, 1, front.NextSequence)
@@ -4542,7 +4548,7 @@ func assertDurableVerification(
 	}
 	report(c, devopsbuildv1.ConclusionFailed, "FAILED", "PASSED")
 	for _, conflict := range []bool{true, false} {
-		cmd := claimExpectedSourceFetch(t, ctx, fetcher, admit(true, true).ID)
+		cmd := claimExpectedSourceFetch(t, ctx, fetcher, admit(goCheckGraph(true)).ID)
 		complete := sourceacquisition.Completion{Command: cmd, State: devopsv1.PipelineRunFailed, Reason: devopsv1.PipelineRunReasonSourceUnavailable, TrialConflict: conflict}
 		stopped, err := fetcher.Complete(ctx, complete)
 		if err != nil || stopped.MergeTrial == nil || !stopped.MergeTrial.Equal(complete.Trial()) || (stopped.MergeTrial.Status == "CONFLICT") != conflict {
@@ -4616,13 +4622,100 @@ func assertDurableVerification(
 		t.Fatal("cancellation produced a report", e)
 	}
 
+	// The same script and parameters run in separate slots. Keep script-1
+	// pending while the other branch advances through its direct prerequisites.
+	resize(2)
+	for _, fail := range []bool{false, true} {
+		graph := goCheckGraph(false)
+		graph.Nodes[0].Needs = []string{"script-1"}
+		graph.Nodes[1].Needs = []string{"script-2"}
+		for i, needs := range [][]string{{}, {}, {"GO_TEST"}, {"GO_VET"}} {
+			graph.Nodes = append(graph.Nodes, devopsv1.VerificationNode{
+				NodeID: fmt.Sprintf("script-%d", i+1), Task: devopsv1.FileSizeTask(), Needs: needs,
+				Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: 32}})
+		}
+		run := admit(graph)
+		command := claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
+		initial := turn(command, nil)
+		if len(initial.Ready) != 2 || initial.Ready[0].Node.Key() != "script-1" || initial.Ready[1].Node.Key() != "script-2" || initial.Ready[0].CommandID == initial.Ready[1].CommandID {
+			t.Fatal("identical scripts need separate reservations")
+		}
+		evidence := []buildexecution.NodeExecution{}
+		settle := func(q devopsbuildv1.Request, result devopsbuildv1.Conclusion) buildexecution.NodeDecision {
+			t.Helper()
+			key := q.Node.Key()
+			out := postgresBuildLogBatch(t, q, q.Steps[0], devopsbuildv1.LogProgress{}, []string{"[stdout] " + key + "\n"})
+			for range 2 {
+				if e := worker.AppendLogs(ctx, command, out); e != nil {
+					t.Fatalf("append %s: %v", key, e)
+				}
+			}
+			signed, access := sign(command, q, result, 1)
+			approve(access)
+			evidence = append(evidence, signed)
+			return turn(command, &signed)
+		}
+		follow := func(d buildexecution.NodeDecision, key string) buildexecution.NodeDecision {
+			t.Helper()
+			if len(d.Ready) != 1 || d.Ready[0].Node.Key() != key {
+				t.Fatal("expected runnable direct successor", key)
+			}
+			return settle(d.Ready[0], devopsbuildv1.ConclusionPassed)
+		}
+		d := settle(initial.Ready[1], devopsbuildv1.ConclusionPassed)
+		d = follow(d, "GO_VET")
+		d = follow(d, "script-4")
+		if d.Joined || len(d.Observe) != 1 || d.Observe[0] != initial.Ready[0] || len(d.Ready) != 0 {
+			t.Fatal("lost pending sibling")
+		}
+		outcome, testState := devopsbuildv1.ConclusionPassed, "PASSED"
+		if fail {
+			outcome, testState = devopsbuildv1.ConclusionFailed, "NOT_RUN"
+		}
+		d = settle(initial.Ready[0], outcome)
+		if !fail {
+			d = follow(d, "GO_TEST")
+			d = follow(d, "script-3")
+		}
+		if !d.Joined || d.Conclusion != outcome || len(d.Ready) != 0 {
+			t.Fatal("wrong terminal decision", outcome)
+		}
+		report(command, outcome, testState, "PASSED")
+		task := nodeAttempt(command)
+		if len(task.NodeReceipts) != len(evidence) || len(task.NodeTimings) != len(evidence) || task.Verification == nil || len(task.Verification.Steps) != len(graph.Nodes) {
+			t.Fatal("missing or fabricated evidence for instance")
+		}
+		page := read(command, 0, fmt.Sprintf("script-page-%t", fail))
+		chunks := page.Chunks
+		if page.HasMore {
+			chunks = append(chunks, read(command, page.NextSequence, "script-tail").Chunks...)
+		}
+		if len(chunks) != len(evidence) {
+			t.Fatal("incorrect number of log chunks", len(chunks))
+		}
+		for i, node := range evidence {
+			assertReceipt(task, node)
+			key := node.Request.Node.Key()
+			chunk := chunks[i]
+			if chunk.Node().Key() != key || chunk.Sequence != uint64(i+1) || chunk.Attempt != 1 || chunk.Content != "[stdout] "+key+"\n" || chunk.NodeSequence == nil || *chunk.NodeSequence != 1 {
+				t.Fatal("mixed archive order or identity", i, key)
+			}
+			selected := readNode(run.ID, chunk.Node(), 0)
+			if !reflect.DeepEqual(selected.Chunks, []devopsv1.PipelineRunLogChunk{chunk}) {
+				t.Fatal("mixed instance logs", key)
+			}
+		}
+		if fail && (task.Verification.Steps[4].Conclusion != "NOT_RUN" || task.Verification.Steps[5].Conclusion != "PASSED") {
+			t.Fatal("failure propagated beyond direct dependencies")
+		}
+	}
 	resize(3)
-	firstGraph := admit(false, false)
+	firstGraph := admit(goCheckGraph(false))
 	fixed := seedSequential()
 	// The second tenant just claimed FETCH. After the first tenant gets
 	// one turn, its backlog must not take the next VERIFY as well.
 	left := claimExpectedBuild(t, ctx, worker, firstGraph.ID, runlifecycle.ClaimExecute)
-	nextGraph := admit(false, false)
+	nextGraph := admit(goCheckGraph(false))
 	if !nextGraph.UpdatedAt.Before(fixed.UpdatedAt) || fixed.Scope.TenantID == tenant {
 		t.Fatal("expected an older graph competing with a newer sequential run in another tenant")
 	}

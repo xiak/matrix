@@ -123,7 +123,7 @@ func followProcessNode(t *testing.T, ctx context.Context, api, reader string, id
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	path := api + "/v1/runs/" + string(id) + "/log-stream?afterSequence=" + strconv.FormatUint(after, 10) + "&lang=en&node=" + string(node.Task) + "&attempt=" + strconv.Itoa(int(node.Attempt))
+	path := api + "/v1/runs/" + string(id) + "/log-stream?afterSequence=" + strconv.FormatUint(after, 10) + "&lang=en&node=" + node.Key() + "&attempt=" + strconv.Itoa(int(node.Attempt))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func followProcessNode(t *testing.T, ctx context.Context, api, reader string, id
 	}
 	p := frame.Page
 	if frame.Type != "PAGE" || p.RunID != id || p.AfterSequence != after || p.Node == nil || *p.Node != node || devopsv1.ValidatePipelineRunLogPage(p) != nil ||
-		note.Type != "INSIGHT" || note.Node != node || note.RunID != id || note.ThroughSequence != p.NextSequence || !strings.Contains(note.Markdown, string(node.Task)) ||
+		note.Type != "INSIGHT" || note.Node != node || note.RunID != id || note.ThroughSequence != p.NextSequence || !strings.Contains(note.Markdown, node.Key()) ||
 		strings.Contains(note.Markdown, "[stdout]") || strings.Contains(note.Markdown, "GO_VET") && strings.Contains(note.Markdown, "GO_TEST") {
 		t.Fatal("wrong node scope on PAGE or INSIGHT", node)
 	}
@@ -843,7 +843,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			if sandbox {
 				expectedReceipts = 2
 				if graph {
-					expectedReceipts *= 2
+					expectedReceipts *= len(active.Revision.Spec.VerificationGraph.Nodes)
 				}
 				expectedRuns := 2
 				if rotation {
@@ -883,7 +883,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			t.Logf("unique slot decisions %d with %d distinct service sessions", decisions, sessions)
 			if environment == signedSlotDSN {
 				_, admit := prepareGraphRuns(t, ctx, admin, completed.Scope.TenantID, completed.PipelineID, completed.ID)
-				queued := admit(false, false)
+				queued := admit(goCheckGraph(false))
 				fetcher := start(fetcherBinary, secondFetcherEnvironment)
 				defer fetcher.stop()
 				checked := waitSourceProcessVerifying(t, ctx, runController, sourceProcessTenantID, queued.ID, fetcher)
@@ -1942,7 +1942,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 	u.verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, repository, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
 	if installation != nil && installation.signed != nil {
 		if g := installation.signed; g.compete != nil {
-			verifyTenantViews(t, api, changeURL, root, other, g.competingChecks, call)
+			verifyTenantViews(t, ctx, api, changeURL, root, other, g.competingChecks, call)
 		}
 		installation.signed.readSettledNode = func(id devopsv1.ResourceID) {
 			t.Helper()
@@ -2063,7 +2063,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 				t.Fatal("missing independent node clocks after takeover")
 			}
 			for _, step := range v.Steps {
-				clock, ok := nodes[step.Kind]
+				clock, ok := nodes[string(step.Kind)]
 				if !ok || clock.SettledAt == nil || clock.ElapsedUs == nil || *clock.ElapsedUs != clock.SettledAt.Sub(clock.ReservedAt).Microseconds() {
 					t.Fatal("invalid interval on reclaimed check", step.Kind)
 				}
@@ -4576,6 +4576,14 @@ func activateSourceProcessGraph(t *testing.T, u sourceProcessUsers, iam, api str
 	if serial {
 		graph.Nodes[1].Needs = []string{tasks[1].ID}
 	}
+	if trial {
+		// Both script instances consume the frozen archive independently of the test result.
+		graph.Nodes = append(graph.Nodes,
+			devopsv1.VerificationNode{NodeID: "script-1", Task: devopsv1.FileSizeTask(), Needs: []string{"GO_VET"},
+				Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: 256}},
+			devopsv1.VerificationNode{NodeID: "script-2", Task: devopsv1.FileSizeTask(), Needs: []string{"GO_VET"},
+				Script: &devopsv1.FileSizeParameters{ScriptDigest: devopsv1.FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 512}})
+	}
 	draft.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
 	draft.VerificationGraph = &graph
 	save := processMutation{command: devopsv1.UpdatePipelineDraftRequest{Draft: draft}, key: "save-graph", version: line.Metadata.ResourceVersion}
@@ -5092,7 +5100,7 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
         AND b.executor_id IS NULL AND b.conclusion=t.verification_verdict`, run.Scope.TenantID, run.ID, run.Input.PipelineRevisionID).Scan(
 		&revision, &base.SourceArchiveDigest, &base.SourceArchiveBytes, &base.SourceExpandedBytes, &base.SourcePathCount,
 		&base.CommandID, &base.StartedAt, &base.RunnerSet, &nodes, &join, &check, &output)
-	if err != nil || revision.Spec.VerificationGraph == nil || len(nodes) != 2 || len(join.Steps) != 2 || output == "" {
+	if err != nil || revision.Spec.VerificationGraph == nil || len(nodes) != len(revision.Spec.VerificationGraph.Nodes) || len(join.Steps) != len(nodes) || output == "" {
 		t.Fatal("missing graph or incomplete evidence", err)
 	}
 	base.TenantID, base.RunID, base.InputDigest = run.Scope.TenantID, run.ID, run.InputDigest
@@ -5102,7 +5110,7 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 	base.DependencyEgress, base.Limits = spec.DependencyEgress, spec.Limits
 	base.StartedAt = base.StartedAt.UTC()
 	base.DeadlineAt = base.StartedAt.Add(buildexecution.ExecutionDeadline)
-	_, commands, err := devopsbuildv1.NodeRequests(base, *spec.VerificationGraph)
+	plan, commands, err := devopsbuildv1.NodeRequests(base, *spec.VerificationGraph)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5117,6 +5125,9 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 	if len(spec.VerificationGraph.Nodes[0].Needs) > 0 {
 		waves = [][]string{{"GO_VET"}, {"GO_TEST"}}
 	}
+	if spec.VerificationGraph.MergeCandidate {
+		waves = [][]string{{"GO_VET"}, {"GO_TEST", "script-1", "script-2"}}
+	}
 	if join.Conclusion != want || join.SourceArchiveDigest != base.SourceArchiveDigest || !slices.EqualFunc(join.Waves, waves, slices.Equal[[]string]) {
 		t.Fatal("invalid graph conclusion or source")
 	}
@@ -5124,11 +5135,11 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 	if interrupted != nil && (!reflect.DeepEqual(nodes["GO_VET"], interrupted.vet) || nodes["GO_TEST"].RequestDigest != interrupted.testDigest) {
 		t.Fatal("machine recovery replaced the vet result or test request")
 	}
-	for i, task := range devopsv1.SourceTaskVersions() {
-		n, q := nodes[task.ID], commands[task.ID]
+	for i, task := range plan.Graph.Nodes {
+		n, q := nodes[task.Key()], commands[task.Key()]
 		owner, fence := winner, uint64(1)
 		if interrupted != nil {
-			if task.ID == "GO_VET" {
+			if task.Key() == "GO_VET" {
 				owner = interrupted.east
 			} else {
 				fence = 2
@@ -5136,7 +5147,7 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 		}
 		if n.Observation == nil || n.Observation.Receipt == nil || devopsbuildv1.ValidateObservation(q, *n.Observation) != nil ||
 			n.Approval == nil || !n.Approval.Valid() || n.Approval.Runner != owner || n.Approval.Request != n.RequestDigest {
-			t.Fatal("missing signed command and approval", task.ID)
+			t.Fatal("missing signed command and approval", task.Key())
 		}
 		r := n.Observation.Receipt
 		expected := devopsbuildv1.ConclusionPassed
@@ -5144,10 +5155,10 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 			expected = want
 		}
 		if r.Conclusion != expected || r.ExecutorID != owner || r.RunnerProof.FencingToken != fence || r.RunnerProof.RequestDigest != n.RequestDigest ||
-			join.Steps[i].ReceiptDigest != r.ContentDigest || join.Steps[i].Conclusion != string(expected) {
-			t.Fatal("unbound node evidence", task.ID)
+			join.Steps[i].NodeID != task.NodeID || join.Steps[i].ReceiptDigest != r.ContentDigest || join.Steps[i].Conclusion != string(expected) {
+			t.Fatal("unbound node evidence", task.Key())
 		}
-		t.Logf("%s -> %s (signed, fence %d, archive %.19s)", task.ID, expected, r.RunnerProof.FencingToken, r.SourceArchiveDigest)
+		t.Logf("%s -> %s (signed, fence %d, archive %.19s)", task.Key(), expected, r.RunnerProof.FencingToken, r.SourceArchiveDigest)
 	}
 	assertReportedChange(t, run, join.ContentDigest, status, check)
 }

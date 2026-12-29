@@ -424,7 +424,7 @@ func readProjectMetrics(t *testing.T, endpoint, credential string, run devops.Pi
 	return report
 }
 
-func verifyTenantViews(t *testing.T, api, changes, primary, peer string, checks []tenantCheck, call func(string, string, string, any, int) []byte) {
+func verifyTenantViews(t *testing.T, ctx context.Context, api, changes, primary, peer string, checks []tenantCheck, call func(string, string, string, any, int) []byte) {
 	t.Helper()
 	if len(checks) != 3 {
 		t.Fatal("missing competing checks")
@@ -470,6 +470,31 @@ func verifyTenantViews(t *testing.T, api, changes, primary, peer string, checks 
 				row.TaskUs != nil && *row.TaskUs != *timing.TaskUs {
 				t.Fatal("report differs from exact timing", err)
 			}
+			if tenant == sourceProcessTenantID {
+				if timing.Execution == nil || len(timing.Execution.Graph.Nodes) != 4 || len(timing.Tasks) != 3 {
+					t.Fatal("missing admitted mixed graph")
+				}
+				task := timing.Tasks[1]
+				if task.Stage != "VERIFY" || task.Attempt != 1 || len(task.NodeReceipts) != 4 || task.NodeReceipts["script-1"].ContentDigest == task.NodeReceipts["script-2"].ContentDigest {
+					t.Fatal("missing independent script proofs")
+				}
+				for key, want := range map[string]string{"script-1": "[stdout] scope=GO maxFileKiB=256 oversized=0\n", "script-2": "[stdout] scope=ALL maxFileKiB=512 oversized=0\n"} {
+					receipt := task.NodeReceipts[key]
+					if receipt.NodeID != key || receipt.Task != devops.FileSizeTask() || task.NodeStates[key] != "PASSED" || task.NodeTimings[key].SettledAt == nil {
+						t.Fatal("incorrect task receipt", key)
+					}
+					node := devops.VerificationLogNode{Task: devops.SourceFileSize, NodeID: key, Attempt: 1}
+					archived, _, _ := followProcessNode(t, ctx, api, owner, row.RunID, node, 0, true)
+					if len(archived.Chunks) != 1 || archived.Chunks[0].Content != want || archived.Chunks[0].Node() != node {
+						t.Fatal("script instance logs crossed", key)
+					}
+					path := api + "/v1/runs/" + string(row.RunID)
+					call(http.MethodGet, path+"/logs?node="+key+"&attempt=1", other, nil, http.StatusNotFound)
+					call(http.MethodGet, path+"/log-stream?afterSequence=0&lang=en&node="+key+"&attempt=1", other, nil, http.StatusNotFound)
+				}
+				t.Log("two separately signed script outputs confirmed via timing and log streams; foreign reads denied")
+			}
+
 		}
 		t.Logf("metrics %s: runs=%d passed=%d failed=%d attempts=%d reclaimed=%d complete=%d partial=%d elapsedP95Us=%d", tenant, len(want), s.Succeeded, s.Failed, s.Attempts, s.Reclaimed, s.Complete, s.Partial, *s.Elapsed.P95)
 		for _, item := range page.Items {

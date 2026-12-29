@@ -775,9 +775,9 @@ func (sandbox *fakeRunnerSandbox) Follow(
 ) (port.RunnerSandboxResult, error) {
 	sandbox.mutex.Lock()
 	sandbox.call("follow", reference.Step.Ordinal)
-	if reference.Script != sandbox.expectedScript || reference.Step.Kind == devopsv1.SourceFileSize && tail != nil {
+	if reference.Script != sandbox.expectedScript || reference.Step.Kind == devopsv1.SourceFileSize && tail == nil {
 		sandbox.mutex.Unlock()
-		return port.RunnerSandboxResult{}, errors.New("unexpected instance parameters or unscoped live output")
+		return port.RunnerSandboxResult{}, errors.New("unexpected instance parameters or missing node preview")
 	}
 	block := sandbox.blockUntilCancel
 	if sandbox.live != nil {

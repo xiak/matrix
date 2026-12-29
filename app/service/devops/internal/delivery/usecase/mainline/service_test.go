@@ -42,7 +42,23 @@ func TestLiveSamplesIsolateTenantsTasksAndWorkerHandover(t *testing.T) {
 	if !l.Previews.record(sibling, store.grant) || len(read(v.Tenant, now)) != 2 {
 		t.Fatal("parallel sample missing")
 	}
-	for _, sample := range []*devops.VerificationLogPreview{&vet, v.Preview} {
+	samples := []*devops.VerificationLogPreview{&vet, v.Preview}
+	for _, key := range []string{"script-1", "script-2", "script-3", "script-4"} {
+		event := *v.Preview
+		event.Node = devops.VerificationLogNode{Task: devops.SourceFileSize, NodeID: key, Attempt: 1}
+		event.Content = "[stdout] " + key + "\n"
+		event.ThroughBytes = int64(len(event.Content))
+		sibling.Preview = &event
+		sibling.Command = "check-" + key
+		if !l.Previews.record(sibling, store.grant) {
+			t.Fatal("missing instance preview", key)
+		}
+		samples = append(samples, &event)
+	}
+	if len(read(v.Tenant, now)) != len(samples) {
+		t.Fatal("lost a parallel task")
+	}
+	for _, sample := range samples {
 		selected := sample.Node
 		got := l.LogPreviews(t.Context(), v.Tenant, v.Run, now, &selected)
 		if len(got) != 1 || got[0] != *sample {

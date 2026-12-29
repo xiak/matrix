@@ -43,7 +43,7 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 	}
 	var md strings.Builder
 	if n := p.Node; n != nil {
-		fmt.Fprintf(&md, tr("### `%s` · 第 %d 次\n\n", "### `%s` · Attempt %d\n\n"), n.Task, n.Attempt)
+		fmt.Fprintf(&md, tr("### `%s` · 第 %d 次\n\n", "### `%s` · Attempt %d\n\n"), n.Key(), n.Attempt)
 	} else {
 		fmt.Fprintf(&md, tr("### MR 检查 · %s\n\n", "### MR check · %s\n\n"), "`"+string(s.Status.State)+"`")
 		if s.Status.Reason != "" {
@@ -62,10 +62,10 @@ func verificationInsight(s runcontrol.LogSnapshot, lang string) insightFrame {
 	if len(p.Chunks) > 0 {
 		for i := 0; i < len(p.Chunks); {
 			j := i + 1
-			for j < len(p.Chunks) && p.Chunks[j].Step == p.Chunks[i].Step {
+			for j < len(p.Chunks) && p.Chunks[j].Node() == p.Chunks[i].Node() {
 				j++
 			}
-			fmt.Fprintf(&md, tr("- 本页 `%s` 记录 %d 个日志块\n", "- `%s` on this page · %d chunks\n"), p.Chunks[i].Step.Kind, j-i)
+			fmt.Fprintf(&md, tr("- 本页 `%s` 记录 %d 个日志块\n", "- `%s` on this page · %d chunks\n"), p.Chunks[i].Node().Key(), j-i)
 			i = j
 		}
 	}
@@ -237,6 +237,16 @@ func encodeObservation(dst *bytes.Buffer, s runcontrol.LogSnapshot, id v1.Resour
 	}
 	if (node == nil) != (s.Page.Node == nil) || node != nil && *node != *s.Page.Node || node == nil && s.NodeClosed {
 		return errors.New("mismatched log selection")
+	}
+	if len(previews) > v1.MaxVerificationNodes {
+		return errors.New("too many log previews")
+	}
+	seen := map[string]bool{}
+	for _, p := range previews {
+		if v1.ValidateVerificationLogPreview(p) != nil || seen[p.Node.Key()] {
+			return errors.New("invalid node preview")
+		}
+		seen[p.Node.Key()] = true
 	}
 	if node != nil && len(previews) != 0 && (len(previews) != 1 || previews[0].Node != *node ||
 		len(s.Page.Chunks) > 0 || s.Page.Truncated || s.NodeClosed) {

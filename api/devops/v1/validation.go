@@ -256,11 +256,6 @@ func validateVerificationProfile(profile VerificationProfile, graph *Verificatio
 		if graph == nil {
 			return errors.New("verification graph is required")
 		}
-		// The persisted v1 scheduler and log ledger only admit the two original
-		// checks. A successful script preview is not an activation grant.
-		if len(graph.Nodes) != len(SourceTaskVersions()) {
-			return errors.New("this graph profile only schedules the mandatory checks")
-		}
 		_, err := CompileVerificationGraph(*graph)
 		return err
 	default:
@@ -658,15 +653,19 @@ func ValidatePipelineRun(value PipelineRun) error {
 
 func ValidatePipelineRunLogChunk(value PipelineRunLogChunk) error {
 	var problems []error
-	if !contains(FixedVerificationSteps(), value.Step) {
-		problems = append(problems, errors.New("PipelineRun log step is invalid"))
-	}
 	if value.Sequence == 0 || value.Sequence > uint64(FixedMaxLogBytes) {
 		problems = append(problems, errors.New("PipelineRun log sequence is invalid"))
 	}
-	if n := value.NodeSequence; n != nil && (*n < 1 || *n > FixedMaxLogChunksPerBatch ||
-		*n > value.Sequence || value.Sequence-*n > FixedMaxLogChunksPerBatch) {
-		problems = append(problems, errors.New("PipelineRun node log sequence is invalid"))
+	if n := value.NodeSequence; n != nil {
+		node := value.Node()
+		step, ok := VerificationStepForKey(node.Key())
+		if !ok || step != value.Step || ValidateVerificationLogNode(&node) != nil ||
+			*n < 1 || *n > FixedMaxLogChunksPerBatch || *n > value.Sequence ||
+			value.Sequence-*n > (MaxVerificationNodes-1)*FixedMaxLogChunksPerBatch {
+			problems = append(problems, errors.New("PipelineRun node log identity or sequence is invalid"))
+		}
+	} else if value.Attempt != 0 || value.NodeID != "" || !contains(FixedVerificationSteps(), value.Step) {
+		problems = append(problems, errors.New("PipelineRun sequential log step is invalid"))
 	}
 	problems = append(problems,
 		validatePipelineRunLogContent(value.Content),
@@ -676,8 +675,11 @@ func ValidatePipelineRunLogChunk(value PipelineRunLogChunk) error {
 }
 
 func ValidateVerificationLogNode(node *VerificationLogNode) error {
-	if node != nil && (node.Attempt < 1 || node.Attempt > 100 ||
-		(node.Task != VerificationStepGoTest && node.Task != VerificationStepGoVet)) {
+	if node == nil {
+		return nil
+	}
+	step, ok := VerificationStepForKey(node.Key())
+	if !ok || node.Attempt < 1 || node.Attempt > 100 || step.Kind != node.Task || (node.NodeID != "") != (node.Task == SourceFileSize) {
 		return errors.New("invalid verification log node")
 	}
 	return nil
@@ -716,6 +718,7 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 		return errors.New("an independent node log expires as one batch")
 	}
 	next := value.AfterSequence
+	sealed := make(map[VerificationLogNode]bool)
 	for index, chunk := range value.Chunks {
 		problems = append(problems, ValidatePipelineRunLogChunk(chunk))
 		if chunk.Sequence <= next {
@@ -725,7 +728,7 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 			problems = append(problems, errors.New("PipelineRun log chunk is expired"))
 		}
 		next = chunk.Sequence
-		if node := value.Node; node != nil && (chunk.NodeSequence == nil || chunk.Step.Kind != node.Task) {
+		if node := value.Node; node != nil && (chunk.NodeSequence == nil || chunk.Node() != *node) {
 			return errors.New("PipelineRun log chunk does not belong to the selected node")
 		}
 		if index == 0 {
@@ -747,14 +750,15 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 			}
 		case chunk.Sequence != prev.Sequence+1:
 			problems = append(problems, errors.New("PipelineRun node log cursor gap"))
-		case prev.Step == chunk.Step:
+		case prev.Node() == chunk.Node():
 			if *chunk.NodeSequence != *prev.NodeSequence+1 {
 				problems = append(problems, errors.New("PipelineRun node log is not consecutive"))
 			}
 		default:
-			// Each of the two nodes publishes one whole batch. The first
-			// observed batch may already be the second on a resumed page.
-			if *chunk.NodeSequence != 1 || *prev.NodeSequence != prev.Sequence {
+			// Each reservation seals exactly one batch. Different instances
+			// can have the same catalog step and unrelated local counters.
+			sealed[prev.Node()] = true
+			if *chunk.NodeSequence != 1 || sealed[chunk.Node()] || chunk.Attempt < prev.Attempt {
 				problems = append(problems, errors.New("PipelineRun node log boundary is invalid"))
 			}
 		}

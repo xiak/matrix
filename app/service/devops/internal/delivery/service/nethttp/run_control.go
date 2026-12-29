@@ -178,6 +178,9 @@ func pipelineRunLogQuery(raw string) (runcontrol.LogQuery, bool) {
 func parseLogNode(task, attempt string) (*devopsv1.VerificationLogNode, bool) {
 	n, ok := parseLogSequence(attempt)
 	node := &devopsv1.VerificationLogNode{Task: devopsv1.VerificationStepKind(task), Attempt: uint32(n)}
+	if devopsv1.ValidScriptNodeID(task) {
+		node.Task, node.NodeID = devopsv1.SourceFileSize, task
+	}
 	return node, ok && devopsv1.ValidateVerificationLogNode(node) == nil
 }
 

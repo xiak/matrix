@@ -200,7 +200,8 @@ func (n Node) steps() (Steps[devopsv1.VerificationStep], bool) {
 		if n.Task == devopsv1.FileSizeTask() && devopsv1.ValidScriptNodeID(n.NodeID) && n.Script.Valid() {
 			// Ordinal 3 belongs to the mainline compiler. Ordinals describe
 			// closed execution profiles, never instance IDs or execution order.
-			return Steps[devopsv1.VerificationStep]{{Ordinal: 4, Kind: devopsv1.SourceFileSize}}, true
+			step, ok := devopsv1.VerificationStepForKey(n.NodeID)
+			return Steps[devopsv1.VerificationStep]{step}, ok
 		}
 		if n.NodeID != "" || n.Script != (devopsv1.FileSizeParameters{}) {
 			return Steps[devopsv1.VerificationStep]{}, false

@@ -72,7 +72,7 @@ func TestPipelineRunLogEndpointIsFixedCursorAndPubliclySanitized(t *testing.T) {
 		}
 	}
 	if len(parameters) != 4 || len(queries) != 3 ||
-		queries["node"]["$ref"] != "#/components/schemas/VerificationStepKind" ||
+		queries["node"]["$ref"] != "#/components/schemas/VerificationNodeKey" ||
 		queries["attempt"]["minimum"] != float64(1) || queries["attempt"]["maximum"] != float64(100) {
 		t.Fatalf("PipelineRun log parameters = %#v", parameters)
 	}
@@ -87,13 +87,50 @@ func TestPipelineRunLogEndpointIsFixedCursorAndPubliclySanitized(t *testing.T) {
 		t.Fatalf("whole-run log page: %v", err)
 	}
 	chunk["nodeSequence"] = float64(1)
+	chunk["attempt"] = float64(2)
 	page["node"] = map[string]any{"task": "GO_TEST", "attempt": float64(2)}
 	if err := schema.Validate(page); err != nil {
 		t.Fatalf("independent log page: %v", err)
 	}
+	chunk["step"] = map[string]any{"kind": "SOURCE_FILE_SIZE", "ordinal": float64(4)}
+	chunk["nodeId"] = "script-2"
+	page["node"] = map[string]any{"task": "SOURCE_FILE_SIZE", "attempt": float64(2), "nodeId": "script-2"}
+	if err := schema.Validate(page); err != nil {
+		t.Fatal("independent script archive", err)
+	}
+	for _, field := range []string{"attempt", "nodeId", "nodeSequence"} {
+		before := chunk[field]
+		delete(chunk, field)
+		if schema.Validate(page) == nil {
+			t.Fatal("script archive omitted", field)
+		}
+		chunk[field] = before
+	}
 	chunk["executionId"] = "sha256:" + strings.Repeat("f", 64)
 	if err := schema.Validate(page); err == nil {
 		t.Fatal("executor identity crossed the public PipelineRun log schema")
+	}
+}
+
+func TestScriptReceiptIsKeyedByItsInstance(t *testing.T) {
+	s := compileDevOpsOpenAPISchema(t, loadDevOpsOpenAPI(t), "CheckTaskTiming")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	stamp := "2026-12-29T02:00:00Z"
+	proof := map[string]any{"task": map[string]any{"id": "SOURCE_FILE_SIZE", "version": 1}, "nodeId": "script-2",
+		"planDigest": digest, "toolchainImageDigest": Go126OfflineToolchainImageDigest, "sourceArchiveDigest": digest, "contentDigest": digest}
+	timing := map[string]any{"stage": "VERIFY", "attempt": 1, "reclaimed": false, "startedAt": stamp,
+		"nodeTimings": map[string]any{"script-2": map[string]any{"reservedAt": stamp, "settledAt": stamp, "elapsedUs": 0}},
+		"nodeStates":  map[string]any{"script-2": "PASSED"}, "nodeReceipts": map[string]any{"script-2": proof}}
+	if err := s.Validate(timing); err != nil {
+		t.Fatal("script confirmation", err)
+	}
+	proof["nodeId"] = "script-1"
+	if s.Validate(timing) == nil {
+		t.Fatal("accepted sibling proof")
+	}
+	delete(proof, "nodeId")
+	if s.Validate(timing) == nil {
+		t.Fatal("missing instance")
 	}
 }
 
@@ -266,8 +303,12 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 	script := VerificationNode{NodeID: "script-1", Task: FileSizeTask(), Script: &FileSizeParameters{
 		ScriptDigest: FileSizeScriptDigest, FileSet: "ALL", MaxFileKiB: 1,
 	}, Needs: []string{}}
-	// The persisted profile cannot turn a preview into a runnable revision.
-	check(makeDraft(a, b, script), false)
+	check(makeDraft(a, b, script), true)
+	check(makeDraft(node(test, "script-1", "GO_VET"), b, script), true)
+	check(makeDraft(a, b, script, script), false)
+	missingParams := script
+	missingParams.Script = nil
+	check(makeDraft(a, b, missingParams), false)
 	parallel := makeDraft(a, b)
 	reversed := makeDraft(b, a)
 	serial := makeDraft(a, node(vet, test.ID))
@@ -331,7 +372,7 @@ func TestVerificationGraphContractAndCompilerAgree(t *testing.T) {
 }
 
 func TestReviewedScriptsCompileByInstance(t *testing.T) {
-	schema := compileDevOpsOpenAPISchema(t, loadDevOpsOpenAPI(t), "VerificationPreviewGraph")
+	schema := compileDevOpsOpenAPISchema(t, loadDevOpsOpenAPI(t), "VerificationGraph")
 	script := func(id string, needs ...string) VerificationNode {
 		return VerificationNode{Task: FileSizeTask(), NodeID: id, Script: &FileSizeParameters{
 			ScriptDigest: FileSizeScriptDigest, FileSet: "GO", MaxFileKiB: MaxFileKiB,

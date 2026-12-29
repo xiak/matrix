@@ -241,10 +241,7 @@ func (service *Service) followStep(
 	outcomes := make(chan followOutcome, 1)
 	go func(progress runnerlog.Progress) {
 		var tail *runnerlog.Tail
-		// The current live preview identifies Go checks by kind. A script's
-		// output stays on its own execution log until the public ledger can
-		// attribute a preview to an exact instance.
-		if entry.Assignment.Request.Node != (devopsbuildv1.Node{}) && entry.Assignment.Request.Node.NodeID == "" && entry.Assignment.Request.RunnerSet != "" {
+		if entry.Assignment.Request.Node != (devopsbuildv1.Node{}) && entry.Assignment.Request.RunnerSet != "" {
 			tail = &runnerlog.Tail{}
 			active, stop := context.WithCancel(session.ctx)
 			defer stop()

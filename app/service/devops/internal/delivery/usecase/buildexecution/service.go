@@ -266,31 +266,42 @@ func (service *Service) runNodes(ctx context.Context, command Command, next Node
 		node NodeExecution
 		err  error
 	}
-	count := len(next.Ready) + len(next.Observe) + len(next.Cancel)
-	results := make(chan outcome, count)
+	// Each turn may reserve new nodes as soon as one slot is released.
+	// Observe contains the other in-flight requests from that turn. Only
+	// the initial observation set needs to be resumed by this worker.
+	results := make(chan outcome, devopsv1.MaxVerificationNodes)
 	work, stop := context.WithCancel(ctx)
 	var pending sync.WaitGroup
 	defer func() { stop(); pending.Wait() }()
-	for _, requests := range []struct {
-		items          []devopsbuildv1.Request
-		submit, cancel bool
-	}{
-		{next.Ready, true, stopping}, {next.Observe, false, stopping}, {next.Cancel, false, true},
-	} {
-		for _, q := range requests.items {
-			pending.Add(1)
-			go func() {
-				defer pending.Done()
-				node, err := service.runNode(work, command, q, requests.submit, requests.cancel)
-				results <- outcome{node, err}
-			}()
-		}
+	running := 0
+	launch := func(q devopsbuildv1.Request, submit, cancel bool) {
+		running++
+		pending.Go(func() {
+			node, err := service.runNode(work, command, q, submit, cancel)
+			select {
+			case results <- outcome{node, err}:
+			case <-work.Done():
+			}
+		})
 	}
-	for range count {
+	for _, q := range next.Observe {
+		launch(q, false, stopping)
+	}
+	for _, q := range next.Cancel {
+		launch(q, false, true)
+	}
+	for {
+		for _, q := range next.Ready {
+			launch(q, true, stopping)
+		}
+		if running == 0 {
+			return next, nil
+		}
 		select {
 		case <-ctx.Done():
 			return NodeDecision{}, ctx.Err()
 		case r := <-results:
+			running--
 			if r.err != nil {
 				return NodeDecision{}, r.err
 			}
@@ -301,7 +312,6 @@ func (service *Service) runNodes(ctx context.Context, command Command, next Node
 			}
 		}
 	}
-	return next, nil
 }
 
 func (service *Service) runNode(ctx context.Context, command Command, q devopsbuildv1.Request, submit, cancel bool) (NodeExecution, error) {

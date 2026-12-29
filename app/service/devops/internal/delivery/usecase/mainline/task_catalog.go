@@ -63,7 +63,6 @@ type ProjectVerificationPlan struct {
 	Project devops.ResourceID    `json:"projectId"`
 	devops.VerificationPlan
 	ResolvedTasks []ResolvedTask `json:"resolvedTasks"`
-	PreviewOnly   bool           `json:"previewOnly,omitempty"`
 }
 
 func authorizeTaskRead(project devops.DevOpsProject, a port.Authorization) error {
@@ -94,7 +93,7 @@ func PreviewVerification(project devops.DevOpsProject, a port.Authorization, pla
 	checkout := ResolvedTask{Task: source, InputFrom: "RUN_CHANGE"}
 	checkout.Parameters.Mode = plan.Checkout.Mode
 	resolved := []ResolvedTask{checkout}
-	previewOnly := false
+
 	for _, node := range plan.Graph.Nodes {
 		task := byVersion[node.Task]
 		if task.Input != source.Output || task.ToolchainDigest != plan.ToolchainImageDigest ||
@@ -109,16 +108,16 @@ func PreviewVerification(project devops.DevOpsProject, a port.Authorization, pla
 			item.NodeID = node.NodeID
 			item.Parameters.FileSet = params.FileSet
 			item.Parameters.MaxFileKiB = params.MaxFileKiB
-			previewOnly = true
+
 		} else if task.Execution != "FIXED_PIPELINE" || node.NodeID != "" {
 			return ProjectVerificationPlan{}, errors.New("unregistered source check")
 		}
 		resolved = append(resolved, item)
 	}
-	return ProjectVerificationPlan{Scope: catalog.Scope, Project: catalog.Project, VerificationPlan: plan, ResolvedTasks: resolved, PreviewOnly: previewOnly}, nil
+	return ProjectVerificationPlan{Scope: catalog.Scope, Project: catalog.Project, VerificationPlan: plan, ResolvedTasks: resolved}, nil
 }
 
-// OfficialTasks lists registered source, plan and preview-only tasks.
+// OfficialTasks lists registered source, plan and reviewed script tasks.
 // It does not probe credentials, runner availability or grants beyond
 // this project's read decision.
 func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCatalog, error) {
@@ -161,7 +160,7 @@ func OfficialTasks(project devops.DevOpsProject, a port.Authorization) (TaskCata
 		TaskVersion: devops.FileSizeTask(), Provider: "MATRIX", Input: "SOURCE_SNAPSHOT", Output: "FILE_SIZE_RESULT",
 		Execution: "REVIEWED_SCRIPT", Network: "NONE", RequiredActions: []iam.Action{iam.ActionDevOpsPipelineActivate},
 		ToolchainDigest: devops.Go126OfflineToolchainImageDigest, Limits: &limits,
-		Script: &ScriptDefinition{Interpreter: "/bin/sh", ScriptDigest: devops.FileSizeScriptDigest, FileSets: []string{"ALL", "GO"}, MinKiB: 1, MaxKiB: devops.MaxFileKiB, Availability: "PREVIEW_ONLY"},
+		Script: &ScriptDefinition{Interpreter: "/bin/sh", ScriptDigest: devops.FileSizeScriptDigest, FileSets: []string{"ALL", "GO"}, MinKiB: 1, MaxKiB: devops.MaxFileKiB, Availability: "EXECUTABLE"},
 	}}
 	// The definition has no project, caller or plan parameters. Its digest
 	// covers the published contract, not an execution grant or signature.
