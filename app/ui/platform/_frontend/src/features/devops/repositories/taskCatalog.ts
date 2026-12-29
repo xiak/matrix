@@ -3,17 +3,27 @@ import { pipelineID, type DeliveryRoutes } from "./delivery";
 
 export const planTaskIds = ["PLAN_REVIEW", "PLAN_WINDOW", "PLAN_CHANGES"] as const;
 export type PlanTaskId = typeof planTaskIds[number];
-const taskIds = ["GO_TEST", "GO_VET", ...planTaskIds] as const;
+export type CheckoutStep = { id: "CHECKOUT"; version: 1; mode: "HEAD" | "MERGE_CANDIDATE" };
+export function validCheckout(step: CheckoutStep | undefined): step is CheckoutStep {
+  return step?.id === "CHECKOUT" && step.version === 1 && Object.keys(step).length === 3 &&
+    (step.mode === "HEAD" || step.mode === "MERGE_CANDIDATE");
+}
+const taskIds = ["CHECKOUT", "GO_TEST", "GO_VET", ...planTaskIds] as const;
 export const sourceLimits = {
   stepTimeoutSeconds: 600, runTimeoutSeconds: 1200, cpuMillis: 2000, memoryBytes: 2147483648,
   writableBytes: 2147483648, processLimit: 256, maxLogBytes: 8388608
 } as const;
 export type CatalogTask = {
-  version: 1; provider: "MATRIX"; network: "NONE"; requiredActions: string[];
+  version: 1; provider: "MATRIX"; requiredActions: string[];
 } & ({
+  id: "CHECKOUT"; input: "CHANGE"; output: "SOURCE_SNAPSHOT"; execution: "FETCH"; network: "SOURCE_CONNECTION";
+  modes: ["HEAD", "MERGE_CANDIDATE"]; timeoutSeconds: 120;
+} | {
+  network: "NONE";
   id: "GO_TEST" | "GO_VET"; input: "SOURCE_SNAPSHOT"; output: "TEST_RESULT" | "VET_RESULT";
   execution: "FIXED_PIPELINE"; toolchainDigest: string; limits: typeof sourceLimits;
 } | {
+  network: "NONE";
   id: PlanTaskId; input: "RELEASE_PLAN"; output: "REQUIREMENT_BLOCKERS"; execution: "READ_ONLY";
 });
 type Catalog = { scope: { tenantId: string }; projectId: string; items: CatalogTask[] };
@@ -25,8 +35,15 @@ export function matchesSourceLimits(limits: typeof sourceLimits) {
 
 function registered(task: CatalogTask, index: number) {
   if (!task || task.id !== taskIds[index] || task.provider !== "MATRIX" || task.version !== 1 ||
-      task.network !== "NONE" || !Array.isArray(task.requiredActions)) return false;
+      !Array.isArray(task.requiredActions)) return false;
   const actions = task.requiredActions;
+  if (task.id === "CHECKOUT") {
+    return task.input === "CHANGE" && task.output === "SOURCE_SNAPSHOT" && task.execution === "FETCH" &&
+      task.network === "SOURCE_CONNECTION" && task.timeoutSeconds === 120 &&
+      Array.isArray(task.modes) && task.modes.length === 2 && task.modes[0] === "HEAD" && task.modes[1] === "MERGE_CANDIDATE" &&
+      actions.length === 1 && actions[0] === "devops.pipeline.activate" && Object.keys(task).length === 10;
+  }
+  if (task.network !== "NONE" || "modes" in task || "timeoutSeconds" in task) return false;
   if (task.id === "GO_TEST" || task.id === "GO_VET") {
     return task.input === "SOURCE_SNAPSHOT" && task.execution === "FIXED_PIPELINE" &&
       task.output === (task.id === "GO_TEST" ? "TEST_RESULT" : "VET_RESULT") &&

@@ -11,6 +11,31 @@ type TaskVersion struct {
 	Version uint64 `json:"version"`
 }
 
+// CheckoutStep is the mandatory acquisition step preceding every verification
+// wave. Both published Go profiles pin version 1. The event supplies the two
+// commit IDs; neither an arbitrary ref nor credentials are task parameters.
+type CheckoutStep struct {
+	TaskVersion
+	Mode string `json:"mode"`
+}
+
+const (
+	CheckoutHead           = "HEAD"
+	CheckoutMergeCandidate = "MERGE_CANDIDATE"
+)
+
+func ResolveCheckout(mergeCandidate bool) CheckoutStep {
+	mode := CheckoutHead
+	if mergeCandidate {
+		mode = CheckoutMergeCandidate
+	}
+	return CheckoutStep{TaskVersion: TaskVersion{ID: "CHECKOUT", Version: 1}, Mode: mode}
+}
+
+func (s PipelineRevisionSpec) Checkout() CheckoutStep {
+	return ResolveCheckout(s.VerificationGraph != nil && s.VerificationGraph.MergeCandidate)
+}
+
 // Each required source check occurs once. Needs names direct predecessors,
 // never shell fragments or references to a different source snapshot.
 type VerificationNode struct {
@@ -25,6 +50,7 @@ type VerificationGraph struct {
 }
 
 type VerificationPlan struct {
+	Checkout             CheckoutStep       `json:"checkout"`
 	Graph                VerificationGraph  `json:"graph"`
 	Waves                [][]string         `json:"waves"`
 	ToolchainImageDigest string             `json:"toolchainImageDigest"`
@@ -83,6 +109,7 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 	}
 	plan := VerificationPlan{ToolchainImageDigest: Go126OfflineToolchainImageDigest, Limits: FixedVerificationLimits()}
 	plan.Graph.MergeCandidate = graph.MergeCandidate
+	plan.Checkout = ResolveCheckout(graph.MergeCandidate)
 	for _, task := range required {
 		node := nodes[task.ID]
 		node.Needs = slices.Clone(node.Needs)
@@ -113,7 +140,12 @@ func CompileVerificationGraph(graph VerificationGraph) (VerificationPlan, error)
 			delete(nodes, id)
 		}
 	}
-	digest := newContractDigest("matrix-devops-verification-plan-v1")
+	// The preview covers the resolved task as well as the graph. The
+	// published draft and revision digests still use their v1 encoding.
+	digest := newContractDigest("matrix-devops-verification-plan-v2")
+	writeString(digest, plan.Checkout.ID)
+	writeUint64(digest, plan.Checkout.Version)
+	writeString(digest, plan.Checkout.Mode)
 	writeString(digest, string(VerificationGo126OfflineDAGV1))
 	writeVerificationGraph(digest, plan.Graph)
 	writeString(digest, plan.ToolchainImageDigest)

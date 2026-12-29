@@ -2035,6 +2035,8 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request(preview, "", 405)
 	request(preview+"?other=1", graph, 400)
 	request(preview, graph, 400, "key")
+	request(preview, strings.Replace(graph, "GO_TEST", "CHECKOUT", 1), 400)
+	request(preview, strings.Replace(graph, `"nodes"`, `"checkout":{"ref":"main"},"nodes"`, 1), 400)
 	request(preview, strings.Replace(graph, "GO_TEST", "GO_VET", 1), 400)
 	request(preview, strings.Replace(graph, `"needs":[]`, `"needs":["GO_VET"]`, 1), 400)
 	request(preview, strings.Replace(graph, `"needs":[]`, `"needs":[],"script":"private"`, 1), 400)
@@ -2076,11 +2078,16 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	}
 	var catalog mainline.TaskCatalog
 	raw := request("task-catalog", "", 200)
-	if err := json.Unmarshal(raw, &catalog); err != nil || catalog.Project != "project-one" || catalog.Scope.TenantID != "tenant-authorized" || len(catalog.Items) != 5 || viewer.calls != 1 || workflow.getProjectCalls != 1 {
+	if err := json.Unmarshal(raw, &catalog); err != nil || catalog.Project != "project-one" || catalog.Scope.TenantID != "tenant-authorized" || len(catalog.Items) != 6 || viewer.calls != 1 || workflow.getProjectCalls != 1 {
 		t.Fatal("catalog", err)
 	}
-	for i, item := range catalog.Items {
-		if item.Version != 1 || item.Network != "NONE" || item.Provider != "MATRIX" {
+	if first := catalog.Items[0]; first.TaskVersion != devopsv1.ResolveCheckout(false).TaskVersion || first.Provider != "MATRIX" || first.Execution != "FETCH" || first.Input != "CHANGE" ||
+		first.Output != "SOURCE_SNAPSHOT" || first.Network != "SOURCE_CONNECTION" || !slices.Equal(first.Modes, []string{"HEAD", "MERGE_CANDIDATE"}) ||
+		first.TimeoutSeconds != 120 || !slices.Equal(first.RequiredActions, []iamv1.Action{iamv1.ActionDevOpsPipelineActivate}) || first.ToolchainDigest != "" || first.Limits != nil {
+		t.Fatal("checkout task", first)
+	}
+	for i, item := range catalog.Items[1:] {
+		if item.Version != 1 || len(item.Modes) != 0 || item.TimeoutSeconds != 0 || item.Network != "NONE" || item.Provider != "MATRIX" {
 			t.Fatal("unexpected task definition")
 		}
 		if i < 2 {
@@ -2095,7 +2102,7 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	}
 	var compiled mainline.ProjectVerificationPlan
 	if e := json.Unmarshal(request(preview, graph, 200), &compiled); e != nil || compiled.Project != catalog.Project || compiled.Scope != catalog.Scope ||
-		len(compiled.Waves) != 1 || !slices.Equal(compiled.Waves[0], []string{"GO_TEST", "GO_VET"}) || compiled.PlanDigest == "" || compiled.ToolchainImageDigest != catalog.Items[0].ToolchainDigest || viewer.calls != 2 || workflow.getProjectCalls != 2 {
+		len(compiled.Waves) != 1 || !slices.Equal(compiled.Waves[0], []string{"GO_TEST", "GO_VET"}) || compiled.PlanDigest == "" || compiled.ToolchainImageDigest != catalog.Items[1].ToolchainDigest || compiled.Checkout != devopsv1.ResolveCheckout(false) || viewer.calls != 2 || workflow.getProjectCalls != 2 {
 		t.Fatalf("unexpected preview %v %#v", e, compiled)
 	}
 	request(path, body, 403)

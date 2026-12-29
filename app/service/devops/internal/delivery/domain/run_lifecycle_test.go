@@ -113,6 +113,44 @@ func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 		got.Tasks[1].Verification != nil || got.Tasks[2].Verification == nil || got.Tasks[2].Verification.Steps[1].Conclusion != "PASSED" {
 		t.Fatal("verification receipt attached to the wrong attempt")
 	}
+	if got, err := MeasureCheck(run, complete); err != nil || got.Tasks[0].Checkout != nil {
+		t.Fatal("invented checkout without an archive")
+	}
+	snapshot := CheckSourceSnapshot{HeadCommit: run.Input.Change.HeadCommit, TrustedBaseCommit: run.Input.Change.TrustedBaseCommit, ArchiveDigest: ContentDigest([]byte("archive")), ArchiveBytes: 17, ExpandedBytes: 3, PathCount: 1}
+	withSnapshot := func(w CheckTaskWindow, s CheckSourceSnapshot) CheckTaskWindow { w.Snapshot = &s; return w }
+	captured := withSnapshot(fetch, snapshot)
+	if got, err := MeasureCheck(run, []CheckTaskWindow{captured, verify, retry, report}); err != nil || got.Tasks[0].Checkout == nil || *got.Tasks[0].Checkout != devopsv1.ResolveCheckout(false) || *got.Tasks[0].Snapshot != snapshot {
+		t.Fatal("missing pinned checkout receipt", err)
+	}
+	for _, change := range []func(*CheckSourceSnapshot){
+		func(s *CheckSourceSnapshot) { s.HeadCommit = "" }, func(s *CheckSourceSnapshot) { s.TrustedBaseCommit = "stale" },
+		func(s *CheckSourceSnapshot) { s.MergeBase = s.HeadCommit }, func(s *CheckSourceSnapshot) { s.ArchiveDigest = "broken" },
+		func(s *CheckSourceSnapshot) { s.ArchiveBytes = 0 }, func(s *CheckSourceSnapshot) { s.ExpandedBytes = -1 }, func(s *CheckSourceSnapshot) { s.PathCount = devopsv1.MaximumSourcePathCount + 1 },
+	} {
+		bad := snapshot
+		change(&bad)
+		if _, err := MeasureCheck(run, []CheckTaskWindow{withSnapshot(fetch, bad), verify, retry, report}); err == nil {
+			t.Fatal("accepted mismatched checkout evidence", bad)
+		}
+	}
+	for _, windows := range [][]CheckTaskWindow{
+		{captured, task("FETCH", 2, 5, 7), report}, {fetch, withSnapshot(verify, snapshot), retry, report},
+		{withSnapshot(task("FETCH", 1, 2, 0), snapshot)},
+	} {
+		if _, err := MeasureCheck(run, windows); err == nil {
+			t.Fatal("accepted snapshot on wrong attempt")
+		}
+	}
+	trialRun := run
+	trialRun.MergeTrial = &devopsv1.MergeTrial{Status: "PREPARED", MergeBase: snapshot.TrustedBaseCommit, ArchiveDigest: snapshot.ArchiveDigest}
+	snapshot.MergeBase = trialRun.MergeTrial.MergeBase
+	if got, err := MeasureCheck(trialRun, []CheckTaskWindow{withSnapshot(fetch, snapshot), verify, retry, report}); err != nil || got.Tasks[0].Checkout == nil || *got.Tasks[0].Checkout != devopsv1.ResolveCheckout(true) {
+		t.Fatal("missing trial receipt", err)
+	}
+	trialRun.MergeTrial.ArchiveDigest = ContentDigest([]byte("different"))
+	if _, err := MeasureCheck(trialRun, []CheckTaskWindow{withSnapshot(fetch, snapshot), verify, retry, report}); err == nil {
+		t.Fatal("accepted mismatched trial archive")
+	}
 	wrong := receipt("PASSED", "PASSED", "PASSED")
 	wrong.Steps[1].Kind = devopsv1.VerificationStepGoTest
 	wrongOrdinal := receipt("PASSED", "PASSED", "PASSED")

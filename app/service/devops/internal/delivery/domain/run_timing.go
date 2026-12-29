@@ -32,6 +32,32 @@ func (v CheckVerification) valid() bool {
 	return devops.ValidFixedStepResults(v.Conclusion, v.Steps[0].Conclusion, v.Steps[1].Conclusion)
 }
 
+// CheckSourceSnapshot is the public part of a settled FETCH receipt. Never
+// expose the command, archive location, fetch identity or credentials.
+type CheckSourceSnapshot struct {
+	HeadCommit        string `json:"headCommit"`
+	TrustedBaseCommit string `json:"trustedBaseCommit"`
+	MergeBase         string `json:"mergeBase,omitempty"`
+	ArchiveDigest     string `json:"archiveDigest"`
+	ArchiveBytes      int64  `json:"archiveBytes"`
+	ExpandedBytes     int64  `json:"expandedBytes"`
+	PathCount         uint64 `json:"pathCount"`
+}
+
+func (s CheckSourceSnapshot) matches(run devops.PipelineRun) bool {
+	if s.HeadCommit != run.Input.Change.HeadCommit || s.TrustedBaseCommit != run.Input.Change.TrustedBaseCommit ||
+		devops.ValidateDigest("snapshot.archiveDigest", s.ArchiveDigest) != nil ||
+		s.ArchiveBytes < 1 || s.ArchiveBytes > devops.MaximumSourceArchiveBytes ||
+		s.ExpandedBytes < 0 || s.ExpandedBytes > devops.MaximumSourceExpandedBytes || s.PathCount > devops.MaximumSourcePathCount {
+		return false
+	}
+	trial := run.MergeTrial
+	if trial == nil {
+		return s.MergeBase == ""
+	}
+	return trial.Status == "PREPARED" && trial.MergeBase == s.MergeBase && trial.ArchiveDigest == s.ArchiveDigest
+}
+
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
@@ -40,12 +66,14 @@ type CheckTaskWindow struct {
 	StartedAt    time.Time               `json:"startedAt"`
 	CompletedAt  *time.Time              `json:"completedAt,omitempty"`
 	Reclaimed    bool                    `json:"reclaimed"`
+	Snapshot     *CheckSourceSnapshot    `json:"snapshot,omitempty"`
 	Verification *CheckVerification      `json:"verification,omitempty"`
 }
 
 type CheckTaskTiming struct {
 	CheckTaskWindow
-	ElapsedUs *int64 `json:"elapsedUs,omitempty"`
+	Checkout  *devops.CheckoutStep `json:"checkout,omitempty"`
+	ElapsedUs *int64               `json:"elapsedUs,omitempty"`
 }
 
 type CheckTiming struct {
@@ -129,6 +157,14 @@ func MeasureCheck(run devops.PipelineRun, windows []CheckTaskWindow) (CheckTimin
 		stage, attempt = next, window.Attempt
 
 		task := CheckTaskTiming{CheckTaskWindow: window}
+		if s := window.Snapshot; s != nil {
+			if window.Stage != devops.PipelineRunStageFetch || run.Status.Stage == devops.PipelineRunStageFetch || window.CompletedAt == nil ||
+				(i+1 < len(windows) && windows[i+1].Stage == window.Stage) || !s.matches(run) {
+				return CheckTiming{}, errCheckClock
+			}
+			checkout := devops.ResolveCheckout(run.MergeTrial != nil)
+			task.Checkout = &checkout
+		}
 		if window.CompletedAt != nil {
 			end = *window.CompletedAt
 			us, ok := checkInterval(window.StartedAt, end)

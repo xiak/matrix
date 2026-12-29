@@ -155,9 +155,14 @@ func (fetcher *Fetcher) Fetch(
 		gitconfig.RefSpec("+" + baseSource.String() + ":" + localBaseReference.String()),
 		gitconfig.RefSpec("+" + headSource.String() + ":" + localHeadReference.String()),
 	}
+	step := command.Revision.Spec.Checkout()
 	depth := 1
-	if command.MergeCandidate() {
+	switch step.Mode {
+	case devopsv1.CheckoutHead:
+	case devopsv1.CheckoutMergeCandidate:
 		depth = 64
+	default:
+		return sourceacquisition.ArchiveContent{}, sourceacquisition.ErrSourceUnavailable
 	}
 	repository, err := fetchReferences(ctx, providerClient, command.Connection.Spec.EndpointOrigin, repositoryURL, repositoryPath, credential.Current, refspecs, depth)
 	if err != nil {
@@ -177,7 +182,7 @@ func (fetcher *Fetcher) Fetch(
 	if err != nil || base.Hash != expectedBase {
 		return sourceacquisition.ArchiveContent{}, sourceacquisition.ErrSourceUnavailable
 	}
-	if command.MergeCandidate() {
+	if step.Mode == devopsv1.CheckoutMergeCandidate {
 		return archiveCandidate(ctx, repository, base, head, destination)
 	}
 	return archiveCommit(ctx, repository, head, destination)

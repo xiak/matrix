@@ -179,7 +179,7 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
       {orders.map(item => <Button key={item} variant="secondary" size="small" aria-pressed={order === item}
         data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
     </div>
-    {order ? <Drawing order={order} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
+    {order ? <Drawing order={order} trial={trial} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
     <details className={styles.text}>
       <summary>{t("edit")}</summary>
       <FormField label={t("dependency")} id={field} hint={t("syntax")}>
@@ -202,7 +202,9 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
     {plan?.data && <div className={styles.report} data-graph-plan="ready">
       <div className={styles.line} role="status">
         <Badge status="success">{t("compiled")}</Badge>
-        <span data-graph-source={trial ? "TRIAL" : "HEAD"}>{t(trial ? "trial" : "head")}</span>
+        <span data-graph-source={trial ? "TRIAL" : "HEAD"} data-checkout-mode={plan.data.checkout.mode}>
+          {plan.data.checkout.id}@{plan.data.checkout.version} · {t(trial ? "trial" : "head")}
+        </span>
         <span>{plan.data.waves.map(group => group.join(" + ")).join(" → ")}</span>
       </div>
       <details>
@@ -246,12 +248,15 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
   </div>;
 }
 
-function Drawing({ order }: { order: Order }) {
+function Drawing({ order, trial }: { order: Order; trial: boolean }) {
   const t = useTranslations("VerificationGraph");
   const task = useTranslations("TaskMarket");
   const waves = stages(order);
   return <div className={styles.drawing} role="group" aria-label={t(order)} data-graph-layout={order}>
-    <span className={styles.endpoint}><FileCode2 size={18} aria-hidden />{task("SOURCE_SNAPSHOT")}</span>
+    <div className={styles.node} data-checkout-mode={trial ? "MERGE_CANDIDATE" : "HEAD"}>
+      <FileCode2 size={19} aria-hidden />
+      <div><strong>{task(trial ? "MERGE_CANDIDATE" : "HEAD")}</strong><code>CHECKOUT@1</code></div>
+    </div>
     {waves.map((wave, index) => <Fragment key={index}>
       <ArrowRight className={styles.arrow} size={18} aria-hidden />
       <div className={styles.wave} data-graph-wave={index + 1}>

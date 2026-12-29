@@ -2454,6 +2454,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		during := time.Now()
 		measured := readCheckTiming(t, ctx, ledger, r)
+		if len(measured.Tasks) == 0 || measured.Tasks[0].Checkout == nil || *measured.Tasks[0].Checkout != devopsv1.ResolveCheckout(false) || measured.Tasks[0].Snapshot == nil || measured.Tasks[0].Snapshot.HeadCommit != r.Input.Change.HeadCommit {
+			t.Fatal("lost settled checkout on reclaim")
+		}
 		assertVerificationResult(t, measured, "PASSED", "PASSED", "PASSED")
 		if measured.Coverage != "PARTIAL" || len(measured.Tasks) != 3 || measured.TaskUs != nil || measured.GapUs != nil ||
 			measured.ElapsedUs == nil || *measured.ElapsedUs != r.Status.CompletedAt.Sub(r.CreatedAt).Microseconds() ||
@@ -3550,15 +3553,31 @@ func assertDurableVerification(
 			}
 		}
 		build := claimExpectedBuild(t, ctx, worker, run.ID, runlifecycle.ClaimExecute)
-		if serial {
-			if build.Lease.Run.MergeTrial == nil || build.Lease.Run.MergeTrial.MergeBase != build.Archive.MergeBase {
-				t.Fatal("claim lost trial evidence")
+		measured := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, build.Lease.Run)
+		if !serial {
+			// prepareGraphRuns creates these archives directly with no FETCH command.
+			for _, step := range measured.Tasks {
+				if step.Checkout != nil || step.Snapshot != nil {
+					t.Fatal("attributed an archive without a matching completed command")
+				}
 			}
-			forged := build
-			forged.Archive.ArchiveDigest = domain.ContentDigest([]byte("head"))
-			if buildexecution.ValidateCommand(forged) == nil {
-				t.Fatal("trial accepted another archive")
-			}
+			return build
+		}
+		if len(measured.Tasks) < 1 || measured.Tasks[0].Checkout == nil || *measured.Tasks[0].Checkout != devopsv1.ResolveCheckout(true) {
+			t.Fatal("checkout mode does not match activated plan")
+		}
+		if got := measured.Tasks[0].Snapshot; got == nil || got.ArchiveDigest != build.Archive.ArchiveDigest || got.MergeBase != build.Archive.MergeBase ||
+			got.HeadCommit != build.Archive.HeadCommit || got.TrustedBaseCommit != build.Archive.TrustedBaseCommit || got.ArchiveBytes != build.Archive.ArchiveBytes ||
+			got.ExpandedBytes != build.Archive.ExpandedBytes || got.PathCount != build.Archive.PathCount {
+			t.Fatal("checkout does not identify the snapshot supplied to the build")
+		}
+		if build.Lease.Run.MergeTrial == nil || build.Lease.Run.MergeTrial.MergeBase != build.Archive.MergeBase {
+			t.Fatal("claim lost trial evidence")
+		}
+		forged := build
+		forged.Archive.ArchiveDigest = domain.ContentDigest([]byte("head"))
+		if buildexecution.ValidateCommand(forged) == nil {
+			t.Fatal("trial accepted another archive")
 		}
 		return build
 	}

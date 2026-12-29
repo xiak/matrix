@@ -350,7 +350,16 @@
       "FETCH": "获取代码",
       "VERIFY": "执行检查",
       "REPORT": "回写结果"
-    }
+    },
+    "pendingSnapshot": "取源进行中，尚无快照回执。",
+    "missingSnapshot": "此次取源没有可核对的快照回执。",
+    "headCommit": "源提交",
+    "trustedBaseCommit": "目标基线提交",
+    "mergeBase": "共同祖先提交",
+    "archiveDigest": "快照归档摘要",
+    "archiveBytes": "归档大小",
+    "expandedBytes": "展开大小",
+    "pathCount": "路径数"
   },
   "SupplyChain": {
     "title": "质量与供应链",
@@ -900,14 +909,16 @@
       "GO_VET": "Go 静态检查",
       "PLAN_REVIEW": "需求评审",
       "PLAN_WINDOW": "发布窗口",
-      "PLAN_CHANGES": "变更关联"
+      "PLAN_CHANGES": "变更关联",
+      "CHECKOUT": "获取源码"
     },
     "summary": {
       "GO_TEST": "用 go test 核验快照中的 Go 代码。",
       "GO_VET": "用 go vet 检查代码中可疑的用法。",
       "PLAN_REVIEW": "检查每条需求是否处于已评审状态。",
       "PLAN_WINDOW": "检查排期是否在窗口内，含开始时间，不含结束时间。",
-      "PLAN_CHANGES": "检查每条需求是否至少关联了一条变更。"
+      "PLAN_CHANGES": "检查每条需求是否至少关联了一条变更。",
+      "CHECKOUT": "固定源提交，按需与目标基线试合，生成检查用的快照。"
     },
     "pipelineHint": "需要已绑定的源码和 Go 1.26 核验环境。所列权限仅用于激活流水线，任务不能单独运行。",
     "planHint": "只读项目和需求，无需连接 Git。预检不核实变更合入、覆盖或部署情况，也不会批准或发布。",
@@ -939,7 +950,18 @@
     "blockers": "未满足条件的需求",
     "versions": "本次需求版本",
     "digest": "输入摘要",
-    "scope": "结果仅限本次所选项。正式发起时仍会重新核验计划、关联变更和候选制品覆盖情况。"
+    "scope": "结果仅限本次所选项。正式发起时仍会重新核验计划、关联变更和候选制品覆盖情况。",
+    "CHANGE": "合并请求",
+    "FETCH": "检查前取源",
+    "connection": "仅访问绑定的源码连接",
+    "HEAD": "提取源提交",
+    "MERGE_CANDIDATE": "生成试合快照",
+    "checkoutTimeout": "{seconds} 秒",
+    "checkoutHint": "流水线启用后，新变更先按固定提交生成快照。后续检查共用这份快照，无法在此指定其他仓库或分支。",
+    "modes": {
+      "HEAD": "仅提取该变更的源提交。",
+      "MERGE_CANDIDATE": "将源提交与目标基线试合。遇到冲突时停止，仓库保持原样。"
+    }
   },
   "ModuleUsage": {
     "title": "Go 组件使用",
