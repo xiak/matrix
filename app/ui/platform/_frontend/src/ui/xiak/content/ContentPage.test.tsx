@@ -2,7 +2,7 @@ import { createContext, Profiler, useContext, useRef, useState } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ContentPage, useContentPageRecheck, type PageCommandsHandle } from "./ContentPage";
+import { ContentPage, PageHeader, useContentPageRecheck, type PageCommandsHandle } from "./ContentPage";
 
 afterEach(cleanup);
 
@@ -37,6 +37,39 @@ describe("ContentPage context heading", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
+  it("keeps the page title and local commands together without duplicating the frame heading", async () => {
+    const user = userEvent.setup();
+    const back = vi.fn(), refresh = vi.fn(), create = vi.fn();
+    const page = (readOnly: boolean) => <ContentPage>
+      <ContentPage.Header title="DevOps" moduleTitle="Repositories" />
+      <ContentPage.Body>
+        <PageHeader title="Repositories" scrollKey="repos" focus context="Shop"
+          back={{ label: "Back to workspace", onClick: back }}
+          refresh={{ label: "Refresh", onClick: refresh }}
+          actions={!readOnly && <button onClick={create}>Add repository</button>} />
+      </ContentPage.Body>
+    </ContentPage>;
+    const view = render(page(false));
+    const title = screen.getByRole("heading", { name: "Repositories", level: 1 });
+    expect(document.activeElement).toBe(title);
+    const row = within(screen.getByText("Shop").closest("header")!);
+    const parent = row.getByRole("button", { name: "Back to workspace" });
+    parent.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(row.getByRole("button", { name: "Refresh" }));
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(document.activeElement).toBe(row.getByRole("button", { name: "Add repository" }));
+    await user.keyboard("{Enter}");
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+    view.rerender(page(true));
+    expect(screen.queryByRole("button", { name: "Add repository" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toBe(title);
+    await user.click(parent);
+    expect(back).toHaveBeenCalledOnce();
+  });
+
   it("names the real return destination independently of the module and keeps it current after a refresh", async () => {
     const user = userEvent.setup();
     const original = vi.fn(), current = vi.fn(), refresh = vi.fn();
@@ -44,7 +77,7 @@ describe("ContentPage context heading", () => {
       <ContentPage.Header title="DevOps" moduleTitle="DevOps" />
       <ContentPage.Body>
         <ContentPage.Heading title="Repositories" focus
-          back={{ label: "Back to project workspace", placement: "above", onClick }}
+          back={{ label: "Back to project workspace", onClick }}
           refresh={{ label: "Refresh repositories", onClick: refresh }} />
       </ContentPage.Body>
     </ContentPage>;

@@ -8,7 +8,7 @@
 }
 .workspace {
   container-type: inline-size;
-  gap: var(--xiak-spacing-wide);
+  gap: var(--xiak-space-16);
 }
 .line, .toolbar, .toolbar label, .endpoint, .node {
   display: flex;

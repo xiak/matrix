@@ -4,7 +4,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 1rem;
+  gap: var(--xiak-space-16);
   overflow-wrap: anywhere;
 }
 .workspace:focus { outline: none; }
@@ -18,7 +18,7 @@
 .workspace h3 { font-size: var(--xiak-font-size-title); }
 .record h3, .stack > strong { text-wrap: balance; }
 .workspace h4, .stack h4 { font-size: var(--xiak-font-size-body); }
-.workspace svg, .stack svg, .picker svg { flex: none; width: 1rem; height: 1rem; }
+.workspace svg:not(button *), .stack svg, .picker svg { flex: none; width: 1rem; height: 1rem; }
 .bar, .line, .labels, .byline, .tag {
   display: flex;
   flex-wrap: wrap;
@@ -50,7 +50,6 @@
 @container (max-width: 36rem) {
   .toolbar { padding-inline: var(--xiak-table-edge); }
   .toolbar select { width: 100%; }
-  .toolbar .muted { display: none; }
   .releases :is(th, td):first-child { width: auto; }
 }
 .stack, .record, .asset, .picker {

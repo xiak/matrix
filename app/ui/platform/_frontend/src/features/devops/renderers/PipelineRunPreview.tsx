@@ -3,7 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, Clock3, Crosshair, GitBranch, GitCommitHorizontal,
   GitPullRequest, Layers, List, Maximize2, Network, Route, SquareTerminal, UserRound, Workflow } from "lucide-react";
-import { Badge, Button, ContentPage, Dialog, NativeSelect } from "@ui/xiak";
+import { Badge, Button, Dialog, NativeSelect, PageHeader } from "@ui/xiak";
 import { JobButton, Mark, PipelineJobGraph } from "./PipelineJobGraph";
 import { elapsed, jobsFor, names, outcome, repos, samples, shortTime, stages, statusName, trace,
   type Job, type RunNumber } from "./pipelineRunExample";
@@ -258,22 +258,19 @@ export default function PipelineRunPreview({ onBack }: { onBack(): void }) {
 
   return <div className={styles.root} ref={frame} data-pipeline-sample={number}>
     <div className={styles.intro}>
-      <div className={styles.run}>
-        <ContentPage.ReturnLink action="back" label="返回流水线" onClick={onBack} />
-        <h2>订单满 50 元免运费</h2>
-        <Badge status={sample.state === "failed" ? "danger" : sample.state === "active" ? "info" : "success"}>
-          {sample.state === "failed" ? "检查失败" : statusName[sample.state]}</Badge>
-      </div>
-      <div className={styles.actions}>
-        <div className={styles.runSelect}>
-          <NativeSelect value={number} name="example-run" aria-label="切换运行记录"
-            onChange={e => switchRun(Number(e.currentTarget.value) as RunNumber)}>
-            {samples.map(s => <option key={s.id} value={s.id}>运行 #{s.id} · {statusName[s.state]}</option>)}
-          </NativeSelect>
-          <ChevronDown aria-hidden />
-        </div>
-        {number === 128 && <Button data-action="locate-failure" size="small" onClick={locate}><Crosshair />定位失败</Button>}
-      </div>
+      <PageHeader title="订单满 50 元免运费" back={{ label: "返回流水线", onClick: onBack }}
+        context={<Badge status={sample.state === "failed" ? "danger" : sample.state === "active" ? "info" : "success"}>
+          {sample.state === "failed" ? "检查失败" : statusName[sample.state]}</Badge>}
+        actions={<>
+          <div className={styles.runSelect}>
+            <NativeSelect value={number} name="example-run" aria-label="切换运行记录"
+              onChange={e => switchRun(Number(e.currentTarget.value) as RunNumber)}>
+              {samples.map(s => <option key={s.id} value={s.id}>运行 #{s.id} · {statusName[s.state]}</option>)}
+            </NativeSelect>
+            <ChevronDown aria-hidden />
+          </div>
+          {number === 128 && <Button data-action="locate-failure" size="small" onClick={locate}><Crosshair />定位失败</Button>}
+        </>} />
       <div className={styles.meta}>
         <span><Layers />商城结算</span>
         <span><GitPullRequest />feature/free-shipping <ArrowRight /> main</span>

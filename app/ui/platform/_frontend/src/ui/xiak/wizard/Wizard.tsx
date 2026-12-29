@@ -4,9 +4,8 @@ import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type FormEventHandler, type ReactNode, type Ref } from "react";
 import { classNames } from "../utils";
 import { Button } from "../button/Button";
-import { ContentPage } from "../content/ContentPage";
+import { PageHeader } from "../content/ContentPage";
 import { Steps } from "../steps/Steps";
-import { Typography } from "../typography/Typography";
 import styles from "./Wizard.module.css";
 
 // A field can be in the scrollport but underneath the sticky action bar.
@@ -94,11 +93,7 @@ function Page({ title, back, context, compact, progress, busy, onSubmit, childre
     event.stopPropagation();
     back.onClick();
   }}>
-    {(back || context) && <header className={styles.editorHeader}>
-      {back && <ContentPage.ReturnLink action="back" {...back} disabled={busy} />}
-      <Typography.Title level={3} as="h2">{title}</Typography.Title>
-      {context}
-    </header>}
+    {(back || context) && <PageHeader title={title} back={back && { ...back, disabled: busy }} actions={context} />}
     <form data-compact={compact || undefined} noValidate aria-label={title} aria-busy={busy} onSubmit={event => {
       event.preventDefault();
       if (!busy) onSubmit?.();

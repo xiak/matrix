@@ -2,24 +2,24 @@
   container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: .85rem;
+  gap: var(--xiak-space-16);
   min-width: 0;
   color: var(--xiak-color-text-strong);
   font-size: var(--xiak-font-size-small);
   overflow-wrap: anywhere;
 }
-.header, .line, .line > span, .templates, .palette, .kinds, .zoom, .info, .tip {
+.line, .line > span, .templates, .palette, .kinds, .zoom, .info, .tip {
   display: flex;
   align-items: center;
   gap: .5rem;
   flex-wrap: wrap;
   min-width: 0;
 }
-.header, .templates, .palette, .info { justify-content: space-between; }
-.header { outline: none; gap: .75rem; --xiak-dialog-width: 30rem; }
-.header svg, .batch svg, .templates svg, .palette svg, .remove svg { width: 1rem; height: 1rem; }
-.line > span, .header, .templates, .info { min-width: 0; }
-.header .line > span, .people, .templates, .composer p, .tip, .candidate, .batch details {
+.templates, .palette, .info { justify-content: space-between; }
+.header { --xiak-dialog-width: 30rem; }
+.batch svg, .templates svg, .palette svg, .remove svg { width: 1rem; height: 1rem; }
+.line > span, .templates, .info { min-width: 0; }
+.header [role=status], .people, .templates, .composer p, .tip, .candidate, .batch details {
   color: var(--xiak-color-text-muted);
 }
 .composer p { margin: 0; line-height: 1.6; }
@@ -116,7 +116,7 @@
 .kinds[hidden] { display: none; }
 .palette > .kinds:not(:first-child) { order: 1; width: 100%; }
 .palette button[aria-expanded=true] { color: var(--xiak-color-accent-text); background: var(--xiak-color-accent-haze); }
-.palette, .header, .templates { --xiak-control-height-small: var(--xiak-control-height); }
+.palette, .templates { --xiak-control-height-small: var(--xiak-control-height); }
 .kinds button[draggable="true"] { cursor: grab; }
 .palette svg, .remove svg, .panelTitle svg { width: .9rem; height: .9rem; }
 .legend, .panelTitle { display: flex; align-items: center; gap: .4rem; font-weight: var(--xiak-font-weight-semibold); }
@@ -404,8 +404,6 @@
   .candidate > span:nth-child(2), .candidate > span:nth-child(3) { grid-column: 1 / -1; }
 }
 @container (max-width: 30rem) {
-  .composer[data-review-status] .header .line:last-child { width: 100%; justify-content: space-between; }
-  .composer[data-review-status] .header .line:last-child button:last-child { margin-inline-start: auto; }
   .reviewScope { gap: .375rem .625rem; padding-block-start: .75rem; }
   .reviewScope > span:not([data-status]) { font-size: var(--xiak-font-size-caption); margin-inline-start: 0; }
   .composer[data-review-status] .people { gap: .5rem; }
@@ -417,12 +415,10 @@
   .people > div { flex-direction: column; align-items: flex-start; gap: 0; }
   .reason { flex-direction: column; gap: .25rem; }
   .people > div > span, .reason > span { font-size: var(--xiak-font-size-caption); }
-  .header, .line { gap: .375rem; }
-  .header > .line:first-child > button { padding-inline-start: 0; }
-  .header > .line:first-child > span:not([data-status]) { margin-inline-start: auto; }
-  .header .line button, .templates .line button { padding-inline: .375rem; }
-  .header .line > button:is([data-action=preview-permissions], [data-action=refresh]) { min-width: 2.5rem; }
-  .header .line > button:is([data-action=preview-permissions], [data-action=refresh]) > span { display: none; }
+  .line { gap: .375rem; }
+  .templates .line button { padding-inline: .375rem; }
+  .header [data-action=preview-permissions] { width: var(--xiak-control-height); padding-inline: 0; }
+  .header [data-action=preview-permissions] > span { display: none; }
   .preview .info button { min-width: 2.25rem; }
   .preview .info button > span { display: none; }
   .composer .templates .line { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -444,7 +440,7 @@
   .palette button { padding-inline: .35rem; }
   .legend { padding-inline: .125rem; gap: .2rem; }
   .composer .templates .line > span { display: none; }
-  .header .line > span:has(svg) { font-size: var(--xiak-font-size-caption); }
+  .header [role=status]:has(svg) { font-size: var(--xiak-font-size-caption); }
   .tip { padding: .4rem .6rem; }
 }
 @media (forced-colors: active) {

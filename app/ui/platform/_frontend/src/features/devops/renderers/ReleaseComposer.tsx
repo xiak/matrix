@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { CheckCircle2, ClipboardCheck, GitBranch, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Checkbox, ContentPage, Dialog, EmptyState, FormField, Input, Skeleton, Spinner, Typography, UserReference } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, type Graph } from "../domain/releaseGraph";
 import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
@@ -20,7 +20,7 @@ import styles from "./ReleaseComposer.module.css";
 
 type Props = {
   project: ResourceChoice; pipelines: ResourceChoice[]; credential: string; routes: DeliveryRoutes;
-  salesClosed: boolean; onBack: () => void; onExpired: (credential: string) => void;
+  salesClosed: boolean; backLabel?: string; onBack: () => void; onExpired: (credential: string) => void;
 };
 type EnforcementIntent = { version: number; key: string };
 type Failure = "expired" | "denied" | "changed" | "invalid" | "unavailable";
@@ -83,7 +83,7 @@ function useApprovalDeadline(deadline: string | undefined, onExpire: () => void)
   }, [deadline, onExpire]);
 }
 
-export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, onBack, onExpired, reviewLink, subjectId }:
+export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, backLabel, onBack, onExpired, reviewLink, subjectId }:
   Props & { tenant: string; reviewLink?: ReviewLink; subjectId?: string }) {
   const t = useTranslations("ReleaseFlow");
   const planText = useTranslations("ReleasePlan");
@@ -223,15 +223,13 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const tone = flow?.state === "SUCCEEDED" || flow?.state === "APPROVED" ? "success" :
     flow && ["BLOCKED", "FAILED", "REJECTED", "EXPIRED"].includes(flow.state) ? "danger" : editing ? "neutral" : "info";
   return <section className={styles.composer} data-release-state={flow?.state} aria-label={t("title")} aria-busy={pending}>
-    <header ref={header} tabIndex={-1} className={styles.header}>
-      <div className={styles.line}>
-        <ContentPage.ReturnLink action="back" label={t(reviewLink ? "review.back" : "back")} disabled={pending && !!flow}
-          onClick={() => replace("back")} />
-        <Typography.Title level={3} as="h2">{t("title")}</Typography.Title>
-        <span>{project.name}</span>
+    <PageHeader ref={header} className={styles.header} title={t("title")}
+      back={{ label: reviewLink ? t("review.back") : backLabel ?? t("back"), disabled: pending && !!flow, onClick: () => replace("back") }}
+      context={<><bdi>{project.name}</bdi>
         {flow && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
-      </div>
-      <div className={styles.line}>
+      </>}
+      refresh={{ action: "refresh", label: t("refresh"), disabled: pending, refreshing: pending, onClick: () => replace("reload") }}
+      actions={<>
         {saved && <span role="status"><CheckCircle2 aria-hidden />{t("saved")}</span>}
         {draft && <span>{t("unsaved")}</span>}
         {flow && <Button variant="ghost" size="small" data-action="preview-permissions" aria-haspopup="dialog"
@@ -241,16 +239,12 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
           routes={routes} pending={pending} dirty={!!draft} editable={editable && !locked}
           retryKey={enforcement?.version === flow.version ? enforcement.key : undefined} onIntent={setEnforcement}
           header={header} onDenied={deny} onReload={() => replace("reload")} onClose={() => setPermissionsOpen(false)} />}
-        <Button variant="ghost" size="small" data-action="refresh" disabled={pending} title={t("refresh")}
-          aria-label={t("refresh")} onClick={() => replace("reload")}>
-          {pending ? <Spinner /> : <RefreshCw aria-hidden />}<span>{t("refresh")}</span></Button>
         {editable && <Button size="small" variant="secondary" data-action="SAVE"
           disabled={locked || !graph.nodes.length || (!!flow?.graph && !draft)} onClick={() => run("SAVE")}>{t("SAVE")}</Button>}
         {flow && commands(flow).map((action) => <Button key={action} size="small" data-action={action} disabled={!allowed(action)}
           variant={action === "REJECT" ? "danger" : ["CANCEL", "DEACTIVATE"].includes(action) ? "secondary" : "primary"}
           onClick={() => setIntent(action)}>{t(action)}</Button>)}
-      </div>
-    </header>
+      </>} />
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem === "expired" ? "review.EXPIRED.description" :
       reviewLink && problem === "changed" ? "review.staleLink" : problem)}</Alert>}
@@ -319,7 +313,7 @@ type ReviewDecision = "APPROVE" | "REJECT";
 type ReviewView = ReleaseReview | "loading" | "submitting" | "accessLost" | "unavailable" | "unknown" |
   "changed" | "EXPIRED" | "APPROVED" | "REJECTED";
 
-export function ProjectReview({ project, routes, credential, salesClosed, onExpired, onBack, onCompose, expected }:
+export function ProjectReview({ project, routes, credential, salesClosed, onExpired, backLabel, onBack, onCompose, expected }:
   Omit<Props, "pipelines"> & { onCompose?: (link: ReviewLink) => void; expected?: ReviewLink }) {
   const t = useTranslations("ReleaseFlow");
   const [view, setView] = useState<ReviewView>("loading");
@@ -401,20 +395,12 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
 
   return <section className={styles.composer} data-review-status={status} data-review-mode={task?.mode}
     aria-label={t("review.title")} aria-busy={pending}>
-    <header ref={header} tabIndex={-1} className={styles.header}>
-      <div className={styles.line}>
-        <ContentPage.ReturnLink action="back" label={t("back")} onClick={onBack} disabled={status === "submitting"} />
-        <Typography.Title level={3} as="h2">{t("review.title")}</Typography.Title>
-        <span>{project.name}</span>
-      </div>
-      <div className={styles.line}>
-        {batch && onCompose && <Button variant="ghost" size="small" data-action="review-compose"
-          onClick={() => expired(batch) ? expire() : onCompose({ projectId: batch.projectId, version: batch.version,
-            digest: batch.digest, expiresAt: batch.expiresAt })}><Workflow aria-hidden />{t("review.compose")}</Button>}
-        <Button variant="ghost" size="small" data-action="refresh-review" disabled={pending} onClick={refresh}>
-          <RefreshCw aria-hidden />{t("refresh")}</Button>
-      </div>
-    </header>
+    <PageHeader ref={header} title={t("review.title")} context={project.name}
+      back={{ label: backLabel ?? t("back"), onClick: onBack, disabled: status === "submitting" }}
+      refresh={{ action: "refresh-review", label: t("refresh"), disabled: pending, onClick: refresh }}
+      actions={batch && onCompose && <Button variant="ghost" data-action="review-compose"
+        onClick={() => expired(batch) ? expire() : onCompose({ projectId: batch.projectId, version: batch.version,
+          digest: batch.digest, expiresAt: batch.expiresAt })}><Workflow aria-hidden />{t("review.compose")}</Button>} />
     {batch && task && <>
       {batch.plan && planStatus && <FrozenPlan plan={batch.plan} status={planStatus} />}
       <Batch flow={batch} reviewMode={task.mode} />

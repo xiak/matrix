@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, CheckCheck, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, ContentPage, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
@@ -49,10 +49,9 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
     bump(n => n + 1);
   }
   return <section className={styles.workspace} aria-label={t("title")} data-verification-graph={project.id}>
-    <ContentPage.Heading title={t("title")} scrollKey="verification-graph" focus
-      back={{ action: "back", label: t("back"), placement: "above", onClick: () => navigate(onBack) }} />
+    <PageHeader title={t("title")} context={project.name} scrollKey="verification-graph" focus
+      back={{ label: t("back"), onClick: () => navigate(onBack) }} />
     <div className={styles.toolbar}>
-      <strong><bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
       <div className={styles.line}>
         <label>{t("pipeline")}
           <NativeSelect name="graph-pipeline" value={id ?? ""} disabled={saving}

@@ -2,8 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ChartNoAxesCombined, GitPullRequest, ListRestart, RefreshCw } from "lucide-react";
-import { Alert, Button, ContentPage, EmptyState, NativeSelect, SearchInput, Spinner, TablePagination } from "@ui/xiak";
+import { ChartNoAxesCombined, GitPullRequest, ListRestart } from "lucide-react";
+import { Alert, Button, EmptyState, NativeSelect, PageHeader, SearchInput, Spinner, TablePagination } from "@ui/xiak";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
 import { ChangeTimingDialog } from "./ChangeTiming";
@@ -20,12 +20,12 @@ import styles from "./DeliveryWorkbench.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
-  location: ChangeLocation; visit: Visit; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
+  location: ChangeLocation; visit: Visit; backLabel: string; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
   onCreateRelease?(source: ReleaseSource): void;
   fromWork?: boolean;
 };
 type Client = ReturnType<typeof deliveryClient>;
-export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
+export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
   const t = useTranslations("ProjectChanges");
   const labels = useTranslations("PipelineConsole");
   const locale = useLocale();
@@ -91,23 +91,18 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   };
   const invalid = !validSearch(q);
   const filtered = Boolean(q || pipelineId || status);
-  return <section className={styles.project} data-project-changes={project} aria-label={t("title")}>
-    <div className={styles.projectHeading} data-focused={focused || undefined}>
-      <ContentPage.ReturnLink action="back" label={focused ? labels("backToWork") : t("back")} onClick={onBack} />
-      <h2>{focused ? <>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</> : t("title")}</h2>
-      {!focused && <NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
-        onChange={(e) => visit(projectChanges(e.currentTarget.value), true)}>
-        {directory.projects.map((p) => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
-      </NativeSelect>}
-      <div className={styles.projectActions}>
-        {focused ? <Button variant="ghost" data-action="all-changes"
-          onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
-          : <Button variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
-            title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>}
-        <Button iconOnly data-action="refresh-changes" variant="ghost" onClick={refresh} disabled={!result || invalid}
-          aria-label={labels("refresh")} title={labels("refresh")}><RefreshCw aria-hidden /></Button>
-      </div>
-    </div>
+  return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={t("title")}>
+    <PageHeader title={t("title")} back={{ label: focused ? labels("backToWork") : backLabel, onClick: onBack }}
+      context={focused ? <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi> :
+        <NativeSelect className={styles.projectSelect} name="project" aria-label={labels("project")} value={project} title={project}
+          onChange={(e) => visit(projectChanges(e.currentTarget.value), true)}>
+          {directory.projects.map((p) => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
+        </NativeSelect>}
+      refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, disabled: !result || invalid }}
+      actions={focused ? <Button variant="ghost" data-action="all-changes"
+        onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
+        : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
+          title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>} />
     <div className={styles.board}>
       {!focused && <div className={styles.filters}>
         <SearchInput name="flow-search" aria-label={t("search")} title={t("search")} placeholder={t("placeholder")} value={q}

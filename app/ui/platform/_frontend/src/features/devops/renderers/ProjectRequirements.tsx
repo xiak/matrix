@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
 import {
-  Alert, Badge, Button, ContentPage, Dialog, EmptyState, FormField, Input, Spinner, Table, TablePagination, Typography, UserReference
+  Alert, Badge, Button, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, TablePagination, Typography, UserReference
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { decisions, validText, type Decision, type RequirementState } from "../domain/requirement";
@@ -25,7 +25,7 @@ import styles from "./ProjectRequirements.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: ChangeReference;
-  subjectId?: string; salesClosed: boolean; onBack(): void; onExpired(): void;
+  subjectId?: string; salesClosed: boolean; backLabel?: string; onBack(): void; onExpired(): void;
 };
 type Selection = { id: string; version?: number; latest: number };
 type Client = ReturnType<typeof requirementsClient>;
@@ -43,7 +43,7 @@ function State({ value }: { value: RequirementState }) {
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
-export default function ProjectRequirements({ routes, tenant, credential, project, subjectId, salesClosed, linked, onBack, onExpired }: Props) {
+export default function ProjectRequirements({ routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new">();
   const [pages, browse] = useState<string[]>([]);
@@ -59,19 +59,12 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
     aria-label={t("title")} className={styles.workspace}>
-    {!selection && <header className={`${styles.header} ${styles.directoryHeader}`}>
-      <div className={styles.row}>
-        <ContentPage.ReturnLink action="back" label={t(linked ? "backChanges" : "back")} onClick={onBack} />
-        <Typography.Title level={3} as="h2">{t("title")}</Typography.Title>
-        <span>{project.name}</span>
-      </div>
-      <div className={styles.row}>
-        <Button variant="ghost" iconOnly data-action="refresh-requirements" title={t("refresh")} aria-label={t("refresh")}
-          onClick={() => { deny(false); reload(revision + 1); }}><RefreshCw aria-hidden /></Button>
-        {!denied && !salesClosed && !linked && <Button data-action="new-requirement" onClick={() => open("new")}>
-          <Plus aria-hidden />{t("new")}</Button>}
-      </div>
-    </header>}
+    {!selection && <PageHeader title={t("title")} context={project.name}
+      back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
+      refresh={{ action: "refresh-requirements", label: t("refresh"), onClick: () => { deny(false); reload(revision + 1); } }}
+      actions={!denied && !salesClosed && !linked && <Button data-action="new-requirement" onClick={() => open("new")}>
+        <Plus aria-hidden />{t("new")}
+      </Button>} />}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
       !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} revision={revision} pages={pages}
         browse={browse} open={open} view={view} update={update} search={(release) => {
@@ -232,13 +225,10 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
   if (item && evidence) return <ChangeDetails source={source} reference={evidence} onBack={() => inspect(undefined)} />;
   return <article className={styles.record} data-requirement-state={item?.state} data-requirement-version={item?.version}
     data-history={history || undefined}>
-    <header className={styles.header} ref={header} tabIndex={-1}>
-      <div className={styles.row}>
-        <ContentPage.ReturnLink action="back" label={t("returnList")} disabled={busy} onClick={() => open()} />
-        <Typography.Title level={3} as="h2">{t(editable ? item ? "edit" : "new" : "details")}</Typography.Title>
-        {item && <><State value={item.state} /><span>{item.id} · v{item.version}</span></>}
-      </div>
-      {(!editable || (item && problem)) && <div className={styles.row}>
+    <PageHeader ref={header} title={t(editable ? item ? "edit" : "new" : "details")}
+      back={{ label: t("returnList"), disabled: busy, onClick: () => open() }}
+      context={item && <><State value={item.state} /><span>{item.id} · v{item.version}</span></>}
+      actions={(!editable || (item && problem)) && <>
         {item && latest && <>
           <Button size="small" disabled={busy || item.version <= 1} variant="ghost" data-action="previous-version"
             aria-label={t("previous")} title={t("previous")}
@@ -257,8 +247,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
           <Button data-action="edit-requirement" variant="secondary" size="small" disabled={busy}
             aria-label={t("edit")} title={t("edit")} onClick={() => edit(true)}>
             <Pencil aria-hidden /><span className={styles.editLabel}>{t("edit")}</span></Button>}
-      </div>}
-    </header>
+      </>} />
     {history && <p role="status">{t("history")}</p>}
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
@@ -373,8 +362,7 @@ function ChangeDetails({ source, reference, onBack }: { source: Source; referenc
     if (error === "denied") source.onDenied();
   });
   return <>
-    <div className={styles.row}><ContentPage.ReturnLink ref={back} action="back-evidence" label={t("returnDetails")} onClick={onBack} />
-      <strong>{reference.pipelineId}</strong></div>
+    <PageHeader title={reference.pipelineId} back={{ ref: back, action: "back-evidence", label: t("returnDetails"), onClick: onBack }} />
     {!result ? <Spinner /> : result.data ?
       <RunDetails pending={false} readLog={delivery.log} onExpired={source.onExpired} review={{ evidence: result.data }} /> :
       <Alert status="warning">{t(result.error)}</Alert>}

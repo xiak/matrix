@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FlaskConical, Link2, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, ContentPage, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
 import { limits, planTime, validText } from "../domain/requirement";
 import { checkPlan, type PlanCheck } from "../repositories/planCheck";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -16,12 +16,12 @@ import styles from "./TaskMarket.module.css";
 type Props = {
   pipelines: ResourceChoice[]; salesClosed: boolean;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  onBack(): void; onExpired(): void;
+  backLabel: string; onBack(): void; onExpired(): void;
 };
 const icons = { CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2 };
 const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
-export default function TaskMarket({ routes, tenant, project, credential, onBack, onExpired, pipelines, salesClosed }: Props) {
+export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed }: Props) {
   const t = useTranslations("TaskMarket");
   const [filter, setFilter] = useState("ALL");
   const checkout = useRef<HTMLButtonElement>(null);
@@ -42,15 +42,12 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
     toolchain={source.toolchainDigest} context={{ tenant, project: project.id, routes, credential }}
     onBack={() => { show(selected === "CHECKOUT" ? "checkout" : "returned"); select(undefined); }} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
-    <ContentPage.Heading title={t("title")} scrollKey="task-market" focus={view === "market"}
-      back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
+    <PageHeader title={t("title")} context={project.name} scrollKey="task-market" focus={view === "market"}
+      back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
         onClick: () => { select(undefined); reload(n => n + 1); } }} />
     <div className={styles.toolbar}>
-      <div className={styles.line}>
-        <strong><bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
-        {result?.data && <Badge status="info">{t("official")}</Badge>}
-      </div>
+      {result?.data && <Badge status="info">{t("official")}</Badge>}
       <label>{t("input")}
         <NativeSelect name="task-input" value={filter} disabled={!result?.data}
           onChange={e => setFilter(e.currentTarget.value)}>
@@ -89,7 +86,7 @@ export default function TaskMarket({ routes, tenant, project, credential, onBack
   </section>;
 }
 
-type Context = Omit<Props, "onBack" | "pipelines" | "salesClosed">;
+type Context = Omit<Props, "backLabel" | "onBack" | "pipelines" | "salesClosed">;
 function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: CatalogTask; onClose(): void; onArrange(): void }) {
   const t = useTranslations("TaskMarket");
   const [checking, setChecking] = useState(false);
