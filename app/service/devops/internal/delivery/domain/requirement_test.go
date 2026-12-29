@@ -302,6 +302,93 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 	if check("READY", at.Add(time.Hour)).Digest != baseline.Digest || check("BLOCKED", at.Add(24*time.Hour)).Members[1].Admission != "EXPIRED" {
 		t.Fatal("clock changed a stable digest or extended the approval")
 	}
+	t.Run("compare real merge to original joint inputs", func(t *testing.T) {
+		s := set
+		s.Inputs = append([]IntegrationInput(nil), set.Inputs...)
+		s.Decisions = append([]IntegrationDecision(nil), set.Decisions...)
+		observed := append([]MergeObservation(nil), current...)
+		prior := JointCheck{Host: cmd.Host, Digest: baseline.Digest, Attempt: 2, Status: "PASSED", Test: "PASSED", Vet: "PASSED",
+			RequestedAt: at.Add(time.Second), CompletedAt: at.Add(time.Minute), Archive: ContentDigest([]byte("test archive")), Receipt: ContentDigest([]byte("signed proof"))}
+		merge := func(i int) {
+			v := &s.Inputs[i]
+			v.Commit = strings.Repeat("d", 40)
+			v.MergeSeen, v.BaseMoved = true, true
+			v.FirstMergeEvent = at.Add(time.Duration(i+2) * time.Minute)
+			observed[i] = MergeObservation{Head: v.Head, Base: v.Base, State: "MERGED", Commit: v.Commit, Tip: v.Commit, ReviewsSatisfied: true, Archive: v.Trial.ArchiveDigest}
+		}
+		now := at.Add(10 * time.Minute)
+		compare := func(expected, reason string, proof *JointCheck) *ReleaseReconciliation {
+			t.Helper()
+			var items []IntegrationItem
+			for i, v := range s.Inputs {
+				items = append(items, v.Assess(observed[i]))
+			}
+			r, e := s.Assess(items, now)
+			if e != nil {
+				t.Fatal(e)
+			}
+			r.Reconciliation, e = s.Reconcile(r, observed)
+			if e != nil {
+				t.Fatal(e)
+			}
+			r.CompareJoint(proof)
+			out := r.Reconciliation
+			if out.Status != expected || out.Reason != reason || r.Joint != nil || r.Status == "READY" || r.Items[0].Status != "MERGED" || r.Items[0].Commit == "" ||
+				(out.Prior != nil) != (expected != "BLOCKED") {
+				t.Fatalf("%s/%s: %+v", expected, reason, out)
+			}
+			return out
+		}
+		merge(0)
+		v := compare("REMAINING", "", &prior)
+		if v.Items[0].Status != "MATCHED" || v.Items[1].Status != "REMAINING" || v.Prior.Digest != baseline.Digest {
+			t.Fatal(v)
+		}
+		compare("BLOCKED", "JOINT", nil)
+		for _, bad := range []func(*JointCheck){
+			func(j *JointCheck) { j.Digest = ContentDigest(nil) }, func(j *JointCheck) { j.CompletedAt = s.Inputs[0].FirstMergeEvent },
+			func(j *JointCheck) { j.Host = "unrelated" }, func(j *JointCheck) { j.Receipt = "" }, func(j *JointCheck) { j.Test = "FAILED" },
+			func(j *JointCheck) { j.Status = "UNAVAILABLE" }, func(j *JointCheck) { j.RequestedAt = at.Add(-time.Minute) },
+		} {
+			x := prior
+			bad(&x)
+			compare("BLOCKED", "JOINT", &x)
+		}
+		save := observed[0]
+		for name, bad := range map[string]func(*MergeObservation){
+			"DIFFERENT":  func(o *MergeObservation) { o.Archive = ContentDigest(nil) },
+			"MOVED":      func(o *MergeObservation) { o.Tip = strings.Repeat("e", 40) },
+			"UNVERIFIED": func(o *MergeObservation) { o.Base = o.Head },
+		} {
+			bad(&observed[0])
+			if compare("BLOCKED", "SOURCE", &prior).Items[0].Status != name {
+				t.Fatal(name)
+			}
+			observed[0] = save
+		}
+		s.Inputs[0].Ready = false
+		if compare("BLOCKED", "SOURCE", &prior).Items[0].Status != "UNVERIFIED" {
+			t.Fatal("lost the distinction between missing trial and unavailable source")
+		}
+		s.Inputs[0].Ready = true
+		s.Inputs[0].Diverged = true
+		compare("BLOCKED", "SOURCE", &prior)
+		s.Inputs[0].Diverged = false
+		s.Inputs[1].BaseMoved = true
+		compare("BLOCKED", "SOURCE", &prior)
+		s.Inputs[1].BaseMoved = false
+		merge(1)
+		merge(2)
+		compare("MATCHED", "", &prior)
+		s.Inputs[2].Probe.ConnectionDigest = ContentDigest(nil)
+		compare("BLOCKED", "ADMISSION", &prior)
+		s.Inputs[2].Probe.ConnectionDigest = set.Inputs[2].Probe.ConnectionDigest
+		s.Decisions[0].RecordedAt = s.Inputs[0].FirstMergeEvent
+		compare("BLOCKED", "ADMISSION", &prior)
+		s.Decisions[0] = set.Decisions[0]
+		now = at.Add(24 * time.Hour)
+		compare("BLOCKED", "ADMISSION", &prior)
+	})
 	// Different installations can both assign repository 1. An alias for
 	// the same installation and branch must not mask two different MRs.
 	old := set.Inputs[1]

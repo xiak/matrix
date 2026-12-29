@@ -47,7 +47,14 @@ func integrationSet(ctx context.Context, tx Transaction, tenant devops.TenantID,
 }
 
 func (l Ledger) ReleaseIntegration(ctx context.Context, project devops.ResourceID, release string, a port.Authorization, authorize ProjectAuthorization) (domain.ReleaseIntegration, error) {
-	return l.assessRelease(ctx, project, release, a, authorize, nil, "")
+	return l.assessRelease(ctx, project, release, a, authorize, nil, "", "")
+}
+
+func (l Ledger) ReconcileRelease(ctx context.Context, project devops.ResourceID, release, digest string, a port.Authorization, authorize ProjectAuthorization) (domain.ReleaseIntegration, error) {
+	if devops.ValidateDigest("reconcile", digest) != nil {
+		return domain.ReleaseIntegration{}, domain.ErrInvalidRequirement
+	}
+	return l.assessRelease(ctx, project, release, a, authorize, nil, "", digest)
 }
 
 func (l Ledger) StartJointCheck(ctx context.Context, project devops.ResourceID, a port.Authorization, authorize ProjectAuthorization, c domain.JointCommand, key string) (domain.ReleaseIntegration, error) {
@@ -57,10 +64,10 @@ func (l Ledger) StartJointCheck(ctx context.Context, project devops.ResourceID, 
 	if l.SalesClosed || a.Subject.Kind != devops.SubjectUser || devops.ValidateSubjectRef(a.Subject) != nil {
 		return domain.ReleaseIntegration{}, domain.ErrPublicationDenied
 	}
-	return l.assessRelease(ctx, project, c.Release, a, authorize, &c, domain.ContentDigest([]byte(key)))
+	return l.assessRelease(ctx, project, c.Release, a, authorize, &c, domain.ContentDigest([]byte(key)), "")
 }
 
-func (l Ledger) assessRelease(ctx context.Context, project devops.ResourceID, release string, a port.Authorization, authorize ProjectAuthorization, c *domain.JointCommand, key string) (domain.ReleaseIntegration, error) {
+func (l Ledger) assessRelease(ctx context.Context, project devops.ResourceID, release string, a port.Authorization, authorize ProjectAuthorization, c *domain.JointCommand, key, reconcile string) (domain.ReleaseIntegration, error) {
 	var none domain.ReleaseIntegration
 	if !domain.ValidRequirementRelease(release) {
 		return none, domain.ErrInvalidRequirement
@@ -84,7 +91,10 @@ func (l Ledger) assessRelease(ctx context.Context, project devops.ResourceID, re
 	if err := ids.check(a, access, project, authorize, set.Inputs, nil, c != nil); err != nil {
 		return none, err
 	}
-	items, _ := l.observeIntegration(ctx, set.Inputs, true)
+	if reconcile != "" && !slices.ContainsFunc(set.Inputs, func(v domain.IntegrationInput) bool { return v.Item().Status == "MERGED" }) {
+		return none, ErrStale
+	}
+	items, observed, _ := l.observeIntegration(ctx, set.Inputs, true, reconcile != "")
 	if ctx.Err() != nil {
 		return none, ctx.Err()
 	}
@@ -112,6 +122,21 @@ func (l Ledger) assessRelease(ctx context.Context, project devops.ResourceID, re
 		report, e = current.Assess(items, now)
 		if e != nil {
 			return e
+		}
+		if reconcile != "" {
+			if report.Digest != reconcile {
+				return ErrStale
+			}
+			report.Reconciliation, e = current.Reconcile(report, observed)
+			if e != nil || report.JointDigest() == "" {
+				return e
+			}
+			prior, e := tx.JointCheck(ctx, report, nil, "", ids)
+			if e != nil {
+				return e
+			}
+			report.CompareJoint(prior)
+			return nil
 		}
 		var plan *domain.JointPlan
 		if c != nil {

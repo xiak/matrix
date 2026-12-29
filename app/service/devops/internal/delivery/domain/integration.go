@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -10,6 +11,7 @@ import (
 // The installed reader never takes a URL, a branch choice or a credential
 // from a project. The connection must match the operator's own configuration.
 type MergeProbe struct {
+	VerifyCommit     string                       `json:"verifyCommit,omitempty"`
 	Scope            devops.ResourceScope         `json:"scope"`
 	ConnectionDigest string                       `json:"connectionDigest"`
 	Binding          devops.RepositoryBindingSpec `json:"binding"`
@@ -17,7 +19,8 @@ type MergeProbe struct {
 }
 
 func (q MergeProbe) Matches(scope devops.ResourceScope, id devops.ResourceID, source devops.SourceConnectionSpec) bool {
-	return q.Scope == scope && q.Binding.SourceConnectionID == id && devops.ValidateRepositoryBindingSpec(q.Binding) == nil &&
+	return (q.VerifyCommit == "" || gitCommit.MatchString(q.VerifyCommit) && q.VerifyCommit != strings.Repeat("0", 40)) &&
+		q.Scope == scope && q.Binding.SourceConnectionID == id && devops.ValidateRepositoryBindingSpec(q.Binding) == nil &&
 		devops.ValidateSourceConnectionSpec(source) == nil && q.ConnectionDigest == SourceSpecDigest(source) && q.Number > 0 && q.Number <= devops.MaximumContractInteger
 }
 
@@ -28,6 +31,9 @@ func SourceSpecDigest(s devops.SourceConnectionSpec) string {
 
 // A short-lived observation, never a lock, merge instruction or release vote.
 type MergeObservation struct {
+	Commit           string `json:"mergeCommit,omitempty"`
+	Tip              string `json:"targetTip,omitempty"`
+	Archive          string `json:"archiveDigest,omitempty"`
 	Head             string `json:"head"`
 	Base             string `json:"base"`
 	State            string `json:"state"`
@@ -38,6 +44,9 @@ type MergeObservation struct {
 // Facts captured together under a tenant transaction. A successful replay
 // can be viewed but cannot supersede an original MR check.
 type IntegrationInput struct {
+	// First receipt of either event in the confirmed merge/push pair.
+	FirstMergeEvent time.Time
+	Diverged        bool
 	// SourceOrigin identifies an installation across separately authorized connections.
 	// It is never sent to the client.
 	SourceOrigin                                 string

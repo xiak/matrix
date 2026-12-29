@@ -18,7 +18,9 @@ export function ReleaseIntegrationDialog({ release, client, salesClosed, openMem
   const t = useTranslations("Requirements.releaseIntegration");
   const r = useTranslations("Requirements");
   const [revision, refresh] = useState(0);
-  const read = useMemo(() => (signal: AbortSignal) => client.releaseIntegration(release, signal), [client, release]);
+  const [comparison, compare] = useState<string>();
+  const read = useMemo(() => (signal: AbortSignal) => client.releaseIntegration(release, signal, comparison),
+    [client, release, comparison]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
@@ -29,6 +31,12 @@ export function ReleaseIntegrationDialog({ release, client, salesClosed, openMem
   const key = useRef<{ intent: string; token: string }>(undefined);
   useEffect(() => () => request.current?.abort(), []);
   const report = typeof response === "string" ? undefined : response ?? result?.data;
+  function reload(digest?: string) {
+    if (!result || busy || confirm) return;
+    show(undefined);
+    compare(digest);
+    refresh(revision + 1);
+  }
   async function submit(host: string) {
     if (!report || salesClosed || !confirm || request.current || !canTestRelease(report)) return;
     const intent = JSON.stringify([release, report.digest, host, report.joint?.attempt]);
@@ -70,18 +78,23 @@ export function ReleaseIntegrationDialog({ release, client, salesClosed, openMem
     footer={<div className={styles.integrationTools}>
       <span>{t("boundary")}</span>
       <Button data-action="refresh-release-integration" variant="secondary" aria-disabled={!result || busy || confirm}
-        title={r("refresh")} aria-label={r("refresh")} onClick={() => { if (result && !busy && !confirm) { show(undefined); refresh(revision + 1); } }}>
+        title={r("refresh")} aria-label={r("refresh")} onClick={() => reload()}>
         {result ? <RefreshCw aria-hidden /> : <DelayedSpinner fallback={<RefreshCw aria-hidden />} />}
         <span className={styles.refreshLabel}>{r("refresh")}</span></Button>
     </div>}>
     <div className={styles.integration} aria-busy={!result || busy} data-release-integration={report?.status ?? failure ?? "loading"}>
       <div className={styles.header}>
-        <strong>{release}</strong>
-        {report && <time dateTime={report.observedAt} title={report.observedAt}>
-          {r("integration.asOf")} {report.observedAt.slice(0, 19).replace("T", " ")} UTC
-        </time>}
+        <div className={styles.row}>
+          <strong>{release}</strong>
+          {report && <time dateTime={report.observedAt} title={report.observedAt}>
+            {r("integration.asOf")} {report.observedAt.slice(0, 19).replace("T", " ")} UTC
+          </time>}
+        </div>
+        {((!result && comparison) || report?.status === "PARTIAL" || report?.status === "MERGED") &&
+          <Button variant="secondary" data-action="reconcile-release" aria-disabled={!result} title={t("compare.scope")}
+            onClick={() => reload(report?.digest)}>{t("compare.action")}</Button>}
       </div>
-      {!result ? <div role="status" className={styles.summary}>{t("loading")}</div> :
+      {!result ? <div role="status" className={styles.summary}>{t(comparison ? "compare.loading" : "loading")}</div> :
         report ? <Overview report={report} openMember={openMember} salesClosed={salesClosed} busy={busy}
           confirm={confirm} ask={ask} submit={submit} /> :
           <Alert status="warning">{failure === "changed" ? t("changed") :
@@ -107,6 +120,7 @@ function Overview(props: OverviewProps) {
       <Badge status={status === "READY" ? "success" : status === "MERGED" ? "info" : "warning"}>{t(status)}</Badge>
       <strong>{t("counts", { count: members.length, total: items.length })}</strong>
     </div>
+    {report.reconciliation && <Comparison result={report.reconciliation} changes={changes} />}
     {(report.joint || (!props.salesClosed && canTestRelease(report))) && <JointPanel {...props} changes={changes} />}
     {!!conflicts.length && <Alert status="warning">
       <strong>{t("conflict")}</strong>
@@ -140,6 +154,33 @@ function Overview(props: OverviewProps) {
         {m.decisionVersion && ` · ${t("decision")} v${m.decisionVersion}`} <code>{m.basisDigest}</code></div>)}
     </details>
   </>;
+}
+
+function Comparison({ result, changes }: { result: NonNullable<ReleaseIntegration["reconciliation"]>; changes: Map<string, string> }) {
+  const t = useTranslations("Requirements.releaseIntegration.compare");
+  const j = useTranslations("Requirements.releaseIntegration.joint");
+  const { status, reason, prior } = result;
+  return <section className={styles.admission} data-reconciliation={status} aria-label={t("action")}>
+    <div className={styles.summary} role="status">
+      <Badge status={status === "BLOCKED" ? "warning" : status === "MATCHED" ? "success" : "info"}>{t(status)}</Badge>
+      {reason && <span>{t(reason)}</span>}
+    </div>
+    {result.items.map(item => <div key={item.runId} className={styles.comparison}
+      data-merge-comparison={item.status} data-comparison-run={item.runId}>
+      <strong>{changes.get(item.runId)}</strong>
+      <span>{t(`row.${item.status}`)}</span>
+      {item.archiveDigest && <details className={styles.receipt}>
+        <summary>{t("archive")}</summary><code>{item.archiveDigest}</code>
+      </details>}
+    </div>)}
+    {prior && <details className={styles.receipt} data-prior-joint={prior.attempt}>
+      <summary>{t("prior")} · {changes.get(prior.hostRunId)} · {j("attempt", { attempt: prior.attempt })}</summary>
+      <div>{j("completed")} · <time dateTime={prior.completedAt}>{prior.completedAt?.slice(0, 19).replace("T", " ")} UTC</time></div>
+      <div>{t("basis")} <code>{prior.digest}</code></div>
+      <div>{j("workspace")} <code>{prior.archiveDigest}</code></div>
+      <div>{j("receipt")} <code>{prior.receiptDigest}</code></div>
+    </details>}
+  </section>;
 }
 
 function JointPanel({ report, busy, confirm, salesClosed, ask, submit, changes }: OverviewProps & { changes: Map<string, string> }) {

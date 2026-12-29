@@ -397,6 +397,72 @@ const queued = { attempt: 1, digest: releaseReview.digest, status: "QUEUED", req
 const passed = { ...queued, status: "PASSED", completedAt: row.updatedAt, archiveDigest: trial.archiveDigest,
   receiptDigest: "sha256:" + "6".repeat(64), test: "PASSED", vet: "PASSED" };
 
+const partMerged = { ...releaseReview, status: "PARTIAL", digest: ready.basisDigest,
+  members: [member, { ...shared, admission: "PARTIAL" }], items: [releaseReview.items[0], { ...merged, mergeTrial: trial }] };
+const remaining = { runId: change.runId, status: "REMAINING" };
+const sameTree = { runId: second.runId, status: "MATCHED", archiveDigest: trial.archiveDigest };
+const compared = { status: "REMAINING", items: [remaining, sameTree], prior: passed };
+
+it("compares target code only on request and never uses a prior check as the current attempt", async () => {
+  const proof = { ...partMerged, reconciliation: compared };
+  const f = service(list, list, partMerged, proof, partMerged, { ...partMerged, reconciliation: {
+    status: "BLOCKED", reason: "SOURCE", items: [remaining, { runId: second.runId, status: "MOVED" }] } }, 409, partMerged, 403);
+  await selectVersion();
+  click("release-integration");
+  await releaseState("PARTIAL");
+  expect(document.querySelector("[data-reconciliation]")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(3);
+  click("reconcile-release");
+  await waitFor(() => expect(document.querySelector("[data-reconciliation=REMAINING]")).toBeTruthy());
+  expect(document.querySelector("[data-merge-comparison=MATCHED]")?.textContent).toContain(trial.archiveDigest);
+  expect(document.querySelector("[data-prior-joint]")?.textContent).toContain(passed.receiptDigest);
+  expect(document.querySelector("[data-joint-check]")).toBeNull();
+  expect(btn("prepare-joint")).toBeNull();
+  const [url, init] = f.mock.calls[3]!;
+  expect(url).toBe(installedRoutes.devops + "projects/sales/release-integration?" +
+    new URLSearchParams({ release: row.release, reconcile: partMerged.digest }));
+  expect(init.method).toBe("GET");
+  click("refresh-release-integration");
+  await releaseState("PARTIAL");
+  expect(f.mock.calls[4]?.[0]).toBe(f.mock.calls[2]?.[0]);
+  expect(document.querySelector("[data-reconciliation]")).toBeNull();
+  click("reconcile-release");
+  await waitFor(() => expect(document.querySelector("[data-merge-comparison=MOVED]")).toBeTruthy());
+  expect(document.body.textContent).not.toContain(passed.receiptDigest);
+  click("reconcile-release");
+  await releaseState("changed");
+  expect(document.querySelector("[data-reconciliation]")).toBeNull();
+  expect(btn("reconcile-release")).toBeNull();
+  click("refresh-release-integration");
+  await releaseState("PARTIAL");
+  click("reconcile-release");
+  await waitFor(() => expect(document.querySelector("dialog[open]")).toBeNull());
+  expect(document.body.textContent).not.toContain(row.title);
+  expect(f).toHaveBeenCalledTimes(9);
+});
+
+it("rejects unsolicited or inconsistent evidence and requires a passing prior receipt for multiple runs", async () => {
+  const invalid = [null, undefined, { ...compared, prior: undefined }, { ...compared, prior: queued },
+    { ...compared, prior: { ...passed, digest: partMerged.digest } }, { ...compared, prior: { ...passed, hostRunId: "other" } },
+    { ...compared, items: [sameTree, remaining] }, { ...compared, items: [remaining] }, { ...compared, status: "MATCHED" },
+    { ...compared, items: [remaining, { ...sameTree, archiveDigest: change.inputDigest }] },
+    { ...compared, items: [remaining, { ...sameTree, status: "DIFFERENT" }] },
+    { ...compared, items: [remaining, { ...sameTree, status: "MOVED" }] },
+    { ...compared, status: "BLOCKED", reason: "ADMISSION" },
+    { ...compared, status: "BLOCKED", reason: "SOURCE", prior: undefined }];
+  const one = { ...partMerged, status: "MERGED", members: [{ ...member, admission: "MERGED", runIds: [second.runId] }],
+    items: [partMerged.items[1]], reconciliation: { status: "MATCHED", items: [sameTree] } };
+  service(one, { ...one, digest: trial.archiveDigest }, ...invalid.map(reconciliation => ({ ...partMerged, reconciliation })),
+    one, { ...partMerged, reconciliation: { status: "BLOCKED", reason: "JOINT", items: compared.items } });
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const read = () => client.releaseIntegration(row.release, new AbortController().signal, partMerged.digest);
+  await expect(client.releaseIntegration(row.release, new AbortController().signal)).rejects.toThrow();
+  await expect(read()).rejects.toThrow();
+  for (const proof of invalid) await expect(read(), JSON.stringify(proof)).rejects.toThrow();
+  expect((await read()).reconciliation?.status).toBe("MATCHED");
+  expect((await read()).reconciliation?.reason).toBe("JOINT");
+});
+
 async function openJoint() {
   await selectVersion();
   click("release-integration");

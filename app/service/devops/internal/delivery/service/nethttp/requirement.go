@@ -53,7 +53,7 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 			return
 		}
 		if id == "" {
-			if name != "after" && name != "release" && name != "pipelineId" && name != "runId" {
+			if name != "after" && name != "release" && name != "pipelineId" && name != "runId" && !(integration && name == "reconcile") {
 				invalid()
 				return
 			}
@@ -66,7 +66,16 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		}
 	}
 	wholeRelease := integration && id == ""
-	if wholeRelease && !write && (len(q) != 1 || !domain.ValidRequirementRelease(q.Get("release")) || len(r.Header.Values("Idempotency-Key")) != 0) ||
+	reconcile := q.Get("reconcile")
+	fields := 1
+	if reconcile != "" {
+		if devops.ValidateDigest("reconcile", reconcile) != nil {
+			invalid()
+			return
+		}
+		fields++
+	}
+	if wholeRelease && !write && (len(q) != fields || !domain.ValidRequirementRelease(q.Get("release")) || len(r.Header.Values("Idempotency-Key")) != 0) ||
 		integration && !wholeRelease && !write && version == 0 {
 		invalid()
 		return
@@ -122,6 +131,8 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 	var result any
 	if wholeRelease && write {
 		result, err = v.config.Mainline.StartJointCheck(r.Context(), project, a, check, joint, key)
+	} else if wholeRelease && reconcile != "" {
+		result, err = v.config.Mainline.ReconcileRelease(r.Context(), project, q.Get("release"), reconcile, a, check)
 	} else if wholeRelease {
 		result, err = v.config.Mainline.ReleaseIntegration(r.Context(), project, q.Get("release"), a, check)
 	} else if id == "" {

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -172,7 +173,12 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 	rows, err := t.tx.Query(ctx, `SELECT r.document,b.document,c.document,live.document#>>'{status,health}'='READY',
  coalesce(p.active_revision_id=r.pipeline_revision_id AND p.active_revision_digest=r.pipeline_revision_digest
  AND p.repository_binding_id=live.id AND live.content_digest=r.repository_binding_digest,false),
- coalesce(merged.commit_id,''),merged.seen,
+ coalesce(merged.commit_id,''),merged.seen,merged.first_event,
+ merged.commit_id IS NOT NULL AND EXISTS (
+   SELECT FROM delivery.mainline_events e WHERE e.tenant_id=r.tenant_id AND e.connection_id=src.source_connection_id
+     AND e.repository_id=src.external_repository_id AND e.branch=b.document#>>'{spec,trustedDefaultBranch}'
+     AND e.is_push AND e.received_at>=src.received_at AND
+       (e.prior_commit=merged.commit_id OR (e.prior_commit=r.document#>>'{input,change,trustedBaseCommit}' AND e.commit_id<>merged.commit_id))),
  EXISTS (SELECT FROM delivery.mainline_events e WHERE e.tenant_id=r.tenant_id AND e.connection_id=src.source_connection_id
      AND e.repository_id=src.external_repository_id AND e.branch=b.document#>>'{spec,trustedDefaultBranch}'
      AND e.is_push AND e.prior_commit=r.document#>>'{input,change,trustedBaseCommit}' AND e.received_at>=src.received_at)
@@ -186,14 +192,17 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
  JOIN delivery.repository_bindings live ON live.tenant_id=b.tenant_id AND live.id=b.binding_id AND live.project_id=b.project_id
  JOIN delivery.source_connections c ON c.tenant_id=b.tenant_id AND c.id=b.source_connection_id
  CROSS JOIN LATERAL (
-    SELECT count(*)>0 AS seen,
+    SELECT count(*)>0 AS seen, min(least(m.received_at,pushed.first_at)) AS first_event,
        CASE WHEN count(*)=1 AND bool_and(m.prior_commit=r.document#>>'{input,change,headCommit}'
-         AND r.completed_at<=m.received_at
-         AND EXISTS (SELECT FROM delivery.mainline_events push WHERE push.tenant_id=m.tenant_id AND push.connection_id=m.connection_id
-           AND push.repository_id=m.repository_id AND push.branch=m.branch AND push.commit_id=m.commit_id AND push.is_push
-           AND push.prior_commit=r.document#>>'{input,change,trustedBaseCommit}' AND push.received_at>=r.completed_at))
+         AND r.completed_at<=m.received_at AND pushed.first_at>=r.completed_at)
        THEN min(m.commit_id) END AS commit_id
     FROM delivery.mainline_events m
+    CROSS JOIN LATERAL (
+        SELECT min(push.received_at) AS first_at FROM delivery.mainline_events push
+        WHERE push.tenant_id=m.tenant_id AND push.connection_id=m.connection_id AND push.repository_id=m.repository_id
+          AND push.branch=m.branch AND push.commit_id=m.commit_id AND push.is_push
+          AND push.prior_commit=r.document#>>'{input,change,trustedBaseCommit}'
+    ) pushed
     WHERE m.tenant_id=r.tenant_id AND m.connection_id=src.source_connection_id AND m.repository_id=src.external_repository_id
        AND NOT m.is_push AND m.branch=b.document#>>'{spec,trustedDefaultBranch}' AND m.change_number=(r.document#>>'{input,change,number}')::bigint
  ) merged
@@ -206,7 +215,8 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 	for rows.Next() {
 		var v domain.IntegrationInput
 		var run, binding, connection []byte
-		if err := rows.Scan(&run, &binding, &connection, &v.Ready, &v.Current, &v.Commit, &v.MergeSeen, &v.BaseMoved); err != nil {
+		var event *time.Time
+		if err := rows.Scan(&run, &binding, &connection, &v.Ready, &v.Current, &v.Commit, &v.MergeSeen, &event, &v.Diverged, &v.BaseMoved); err != nil {
 			return nil, err
 		}
 		var r devops.PipelineRun
@@ -221,6 +231,9 @@ func (t mainlineTx) IntegrationInputs(ctx context.Context, links []domain.Requir
 		}
 		if r.MergeTrial != nil {
 			v.Trial = *r.MergeTrial
+		}
+		if event != nil && v.Commit != "" {
+			v.FirstMergeEvent = event.UTC()
 		}
 		v.Change = domain.RequirementChange{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}
 		if v.Change != links[len(out)] {

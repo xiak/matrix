@@ -48,10 +48,14 @@ type JointCheck = {
   status: "QUEUED" | "RUNNING" | "UNAVAILABLE" | "UNSUPPORTED" | "PASSED" | "FAILED";
   archiveDigest?: string; receiptDigest?: string; test?: "PASSED" | "FAILED"; vet?: "PASSED" | "FAILED" | "NOT_RUN";
 };
+type Reconciliation = {
+  status: "MATCHED" | "REMAINING" | "BLOCKED"; reason?: "SOURCE" | "ADMISSION" | "JOINT"; prior?: JointCheck;
+  items: { runId: string; status: "MATCHED" | "DIFFERENT" | "MOVED" | "UNVERIFIED" | "BLOCKED" | "REMAINING"; archiveDigest?: string }[];
+};
 export type ReleaseIntegration = ProjectScope & {
   release: string; observedAt: string; policy: Pick<PlanPolicy, "version" | "digest" | "limits">;
   status: "LIMIT" | "EMPTY" | "READY" | "BLOCKED" | "PARTIAL" | "MERGED"; digest?: string;
-  joint?: JointCheck; members: ReleaseMember[]; items: IntegrationItem[]; conflicts: { firstRunId: string; secondRunId: string }[];
+  joint?: JointCheck; reconciliation?: Reconciliation; members: ReleaseMember[]; items: IntegrationItem[]; conflicts: { firstRunId: string; secondRunId: string }[];
 };
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
@@ -200,7 +204,9 @@ function checkMember(member: ReleaseMember, rows: IntegrationItem[]) {
       (admission === "BLOCKED" && eligible) || (["CANCELLED", "RETURNED"].includes(admission) && decisionVersion < 2)) reject();
 }
 
-function checkRelease(report: ReleaseIntegration) {
+function checkRelease(report: ReleaseIntegration, reconcile?: string) {
+  if (reconcile === undefined ? report.reconciliation !== undefined :
+    report.digest !== reconcile || !report.reconciliation || (report.status !== "PARTIAL" && report.status !== "MERGED")) reject();
   const { policy, members, items, conflicts, status } = report;
   if (!isUTCInstant(report.observedAt) || !policy || (!positive(policy.version) && policy.version !== 0) ||
       !digest(policy.digest) || !validLimits(policy.limits) ||
@@ -247,22 +253,62 @@ function checkRelease(report: ReleaseIntegration) {
   const expected = merged ? (merged === items.length && members.every(m => m.runIds.length) ? "MERGED" : "PARTIAL") :
     ready ? "READY" : "BLOCKED";
   if (status !== expected) reject();
-  if (report.joint !== undefined) checkJoint(report);
+  if (report.joint !== undefined) {
+    if (status !== "READY" || !report.joint || report.joint.digest !== report.digest) reject();
+    checkJoint(report, report.joint);
+  }
+  if (report.reconciliation) checkReconciliation(report, report.reconciliation);
 }
 
-function hostAvailable({ items, status }: ReleaseIntegration) {
-  return status === "READY" && items.length >= 2 &&
+function checkReconciliation(report: ReleaseIntegration, result: Reconciliation) {
+  const { items, prior, status, reason } = result;
+  if (!Array.isArray(items) || items.length !== report.items.length) reject();
+  let sourceBlocked = false;
+  for (const [index, row] of report.items.entries()) {
+    const proof = items[index];
+    if (!proof || proof.runId !== row.runId) reject();
+    const prepared = row.mergeTrial?.status === "PREPARED" && row.mergeTrial;
+    if (proof.status === "MATCHED" || proof.status === "DIFFERENT") {
+      if (row.status !== "MERGED" || !prepared || !proof.archiveDigest || !digest(proof.archiveDigest) ||
+          (proof.archiveDigest === prepared.archiveDigest) !== (proof.status === "MATCHED")) reject();
+    } else {
+      if (proof.archiveDigest !== undefined) reject();
+      if (proof.status === "REMAINING") {
+        if (row.status !== "CHECKED" || !prepared) reject();
+      } else if (proof.status !== "BLOCKED" &&
+          (!(proof.status === "UNVERIFIED" || proof.status === "MOVED") || row.status !== "MERGED" || !prepared)) reject();
+    }
+    if (proof.status !== "MATCHED" && proof.status !== "REMAINING") sourceBlocked = true;
+  }
+  if (status === "BLOCKED") {
+    if (prior !== undefined || (sourceBlocked ? reason !== "SOURCE" :
+      !(reason === "ADMISSION" || (reason === "JOINT" && items.length >= 2)))) reject();
+    return;
+  }
+  if (sourceBlocked || reason !== undefined || status !== (report.status === "MERGED" ? "MATCHED" : "REMAINING") ||
+      report.conflicts.length || report.members.some(m => !m.decisionVersion || m.decisionVersion < 2 ||
+        !m.admission || !["APPROVED", "MERGED", "PARTIAL"].includes(m.admission))) reject();
+  // A pre-merge receipt belongs to the original batch. It can never be a current attempt.
+  if (items.length === 1) {
+    if (prior !== undefined) reject();
+  } else {
+    if (!prior || prior.status !== "PASSED" || !digest(prior.digest) || prior.digest === report.digest) reject();
+    checkJoint(report, prior);
+  }
+}
+
+function distinctHosts({ items }: ReleaseIntegration) {
+  return items.length >= 2 &&
     new Set(items.map(r => r.repositoryBindingId)).size === items.length &&
     new Set(items.map(r => r.pipelineId)).size === items.length;
 }
 
 export function canTestRelease(report: ReleaseIntegration) {
-  return hostAvailable(report) && report.joint?.status !== "QUEUED" && report.joint?.status !== "RUNNING";
+  return report.status === "READY" && distinctHosts(report) && report.joint?.status !== "QUEUED" && report.joint?.status !== "RUNNING";
 }
 
-function checkJoint(report: ReleaseIntegration) {
-  const j = report.joint;
-  if (!j || !hostAvailable(report) || j.digest !== report.digest || !positive(j.attempt) ||
+function checkJoint(report: ReleaseIntegration, j: JointCheck) {
+  if (!distinctHosts(report) || !positive(j.attempt) ||
       !report.items.some(r => r.runId === j.hostRunId) || !isUTCInstant(j.requestedAt) ||
       instant(j.requestedAt) > instant(report.observedAt) ||
       (j.archiveDigest !== undefined && !digest(j.archiveDigest))) reject();
@@ -503,13 +549,15 @@ export function requirementsClient(tenant: string, project: string, credential: 
       })) reject();
       return body;
     },
-    async releaseIntegration(release: string, signal: AbortSignal) {
+    async releaseIntegration(release: string, signal: AbortSignal, reconcile?: string) {
       checkProject();
-      if (!validText("release", release)) reject();
+      if (!validText("release", release) || (reconcile !== undefined && !digest(reconcile))) reject();
+      const query = new URLSearchParams({ release });
+      if (reconcile) query.set("reconcile", reconcile);
       const { body, status } = await requestJSONResponse<ReleaseIntegration>(
-        projectRoot + "/release-integration?" + new URLSearchParams({ release }), { method: "GET", headers, signal });
+        projectRoot + "/release-integration?" + query, { method: "GET", headers, signal });
       if (status !== 200 || !scoped(body) || body.release !== release) reject();
-      checkRelease(body);
+      checkRelease(body, reconcile);
       return body;
     },
     async integration(item: Requirement, signal: AbortSignal) {

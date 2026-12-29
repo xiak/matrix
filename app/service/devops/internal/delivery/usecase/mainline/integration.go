@@ -121,7 +121,7 @@ func (l Ledger) integration(ctx context.Context, project devops.ResourceID, id s
 		return none, prior.Decision, nil
 	}
 	observe := c == nil || c.Action == "SUBMIT" || c.Action == "APPROVE"
-	items, queried := l.observeIntegration(ctx, inputs, observe)
+	items, _, queried := l.observeIntegration(ctx, inputs, observe, false)
 	if ctx.Err() != nil {
 		return none, empty, ctx.Err()
 	}
@@ -252,8 +252,9 @@ func (decisions *integrationDecisions) check(a, access port.Authorization, proje
 	return nil
 }
 
-func (l Ledger) observeIntegration(ctx context.Context, inputs []domain.IntegrationInput, observe bool) ([]domain.IntegrationItem, bool) {
+func (l Ledger) observeIntegration(ctx context.Context, inputs []domain.IntegrationInput, observe, reconcile bool) ([]domain.IntegrationItem, []domain.MergeObservation, bool) {
 	items := make([]domain.IntegrationItem, len(inputs))
+	observations := make([]domain.MergeObservation, len(inputs))
 	// At most eight reads, no database connection held across an external
 	// call. Every worker owns one slot, including on timeout.
 	window, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -262,19 +263,24 @@ func (l Ledger) observeIntegration(ctx context.Context, inputs []domain.Integrat
 	queried := false
 	for n, v := range inputs {
 		item := v.Item()
-		if !observe || item.Status != "" || l.IntegrationReader == nil {
+		probe := v.Probe
+		if reconcile && item.Status == "MERGED" && v.Current && v.Ready && !v.Diverged && item.Trial != nil && item.Trial.Status == "PREPARED" {
+			probe.VerifyCommit = item.Commit
+		}
+		if !observe || (item.Status != "" && probe.VerifyCommit == "") || l.IntegrationReader == nil {
 			items[n] = v.Assess(domain.MergeObservation{})
 			continue
 		}
 		queried = true
 		wg.Go(func() {
-			current, e := l.IntegrationReader.ObserveMerge(window, v.Probe)
+			current, e := l.IntegrationReader.ObserveMerge(window, probe)
 			if e != nil || window.Err() != nil {
 				current = domain.MergeObservation{}
 			}
+			observations[n] = current
 			items[n] = v.Assess(current)
 		})
 	}
 	wg.Wait()
-	return items, queried
+	return items, observations, queried
 }
