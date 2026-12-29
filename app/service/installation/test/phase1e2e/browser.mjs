@@ -804,6 +804,7 @@ async function openDeliveryProduct(target) {
     }
     const baseline = positions();
     let moved;
+    let loadingStripe = false;
     let frame;
     function record() {
       if (!moved && !new URLSearchParams(location.search).has("service")) {
@@ -816,6 +817,14 @@ async function openDeliveryProduct(target) {
       const body = main?.querySelector("[data-page-scroll]");
       if (!body) return;
       const box = body.getBoundingClientRect();
+      // An overlay can flash above the scroll area without shifting any rows.
+      if (body.parentElement && !loadingStripe) {
+        loadingStripe = ["::before", "::after"].some(pseudo => {
+          const edge = getComputedStyle(body.parentElement, pseudo);
+          return edge.content !== "none" && edge.top === "0px" && Number(edge.opacity) > 0 &&
+            parseFloat(edge.width) >= box.width * 0.9 && parseFloat(edge.height) <= 4;
+        });
+      }
       const style = getComputedStyle(body);
       const x = box.left + parseFloat(style.paddingLeft);
       const y = box.top + parseFloat(style.paddingTop);
@@ -829,7 +838,7 @@ async function openDeliveryProduct(target) {
     return () => {
       cancelAnimationFrame(frame);
       record();
-      return { offsets, rows: baseline.length, moved };
+      return { offsets, rows: baseline.length, moved, loadingStripe };
     };
   });
   const home = target.locator('#console-product-navigation a[href="/console/"]:visible').first();
@@ -856,8 +865,9 @@ async function openDeliveryProduct(target) {
   await target.locator("[data-my-work], [data-project-directory=ready]").first().waitFor();
   target.off("request", trackRoute);
   assert.deepEqual(routeRequests, [], "Workspace selection must not fetch another document or server-component route");
-  const { offsets, rows, moved } = await capture.evaluate(finish => finish());
+  const { offsets, rows, moved, loadingStripe } = await capture.evaluate(finish => finish());
   await capture.dispose();
+  assert.equal(loadingStripe, false, "Navigation painted a loading stripe under the header");
   assert.ok(rows > 0, "Missing workspace navigation");
   assert.equal(moved, undefined, `Portal sidebar moved or remounted: ${JSON.stringify(moved)}`);
   for (const axis of ["x", "y"]) {
