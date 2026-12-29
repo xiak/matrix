@@ -203,3 +203,6 @@
     padding: var(--xiak-spacing-tight);
   }
 }
+.summary { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.summary > div { display: grid; gap: 4px; }
+.summary span { color: var(--xiak-color-text-muted); }

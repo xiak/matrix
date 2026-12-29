@@ -3,7 +3,7 @@
 export const goChecks = ["GO_TEST", "GO_VET"] as const;
 export const scriptIds = ["script-1", "script-2", "script-3", "script-4"] as const;
 export type SourceID = typeof goChecks[number];
-type ScriptID = typeof scriptIds[number];
+export type ScriptID = typeof scriptIds[number];
 export type CheckID = SourceID | ScriptID;
 export type FileSet = "ALL" | "GO";
 export type PreviewNode = { needs: CheckID[] } & (
@@ -11,6 +11,14 @@ export type PreviewNode = { needs: CheckID[] } & (
   { id: ScriptID; parameters: { fileSet: FileSet; maxFileKiB: string } }
 );
 const ids: readonly CheckID[] = [...goChecks, ...scriptIds];
+
+export function isScript(id: string): id is ScriptID {
+  return scriptIds.some(key => key === id);
+}
+
+export function isCheck(id: string): id is CheckID {
+  return ids.some(key => key === id);
+}
 
 export function nextScript(nodes: PreviewNode[]) {
   return scriptIds.find(id => !nodes.some(node => node.id === id));

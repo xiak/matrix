@@ -149,7 +149,7 @@ const line = (obj: unknown) => JSON.stringify(obj) + "\n";
 const nodeFrame = (after: number, ...nodes: [1 | 2, number][]) => {
   const frame = chunks(after, after + nodes.length);
   return { ...frame, page: { ...frame.page, chunks: nodes.map(([ordinal, nodeSequence], index) => ({
-    ...frame.page.chunks[0]!, sequence: after + index + 1, nodeSequence,
+    ...frame.page.chunks[0]!, sequence: after + index + 1, nodeSequence, attempt: 1,
     step: { ordinal, kind: ordinal === 1 ? "GO_TEST" : "GO_VET" }
   })) } };
 };
@@ -3944,8 +3944,8 @@ const catalogItems = [
 const sizeTask = {
   ...sourceTask, id: "SOURCE_FILE_SIZE", output: "FILE_SIZE_RESULT", execution: "REVIEWED_SCRIPT",
   definitionDigest: "sha256:" + "7".repeat(64), script: {
-    interpreter: "/bin/sh", scriptDigest: "sha256:cc629217e922ddb9566a00ec5b752ebed7953fa1c4beaa78ae793963b93605cf",
-    fileSets: ["ALL", "GO"], minKiB: 1, maxKiB: 524288, availability: "PREVIEW_ONLY"
+    interpreter: "/bin/sh", scriptDigest: "sha256:563d335264e7d02fb8146fb3553ac46154405daddce3b611db0f3d86a7ceffea",
+    fileSets: ["ALL", "GO"], minKiB: 1, maxKiB: 524288, availability: "EXECUTABLE"
   }
 };
 const catalogPage = (projectId = "sales", scriptTasks?: unknown[]) => page(catalogItems, { projectId, scriptTasks });
@@ -4063,7 +4063,7 @@ async function openSourceGraph(initial: ReturnType<typeof sourcePipeline>, plan:
   return openGraphTarget(initial, catalogPage(), Response.json(plan), ...replies);
 }
 
-async function openGraphTarget(initial: ReturnType<typeof sourcePipeline>, catalog: Response, ...replies: Response[]) {
+async function openGraphTarget(initial: unknown, catalog: Response, ...replies: Response[]) {
   const f = await openByIdPrompt([Response.json(projectRecord()),
     page([{ id: "dispatch", name: "Dispatch", projectId: "sales" }]), catalog,
     Response.json(initial), ...replies]);
@@ -4091,7 +4091,7 @@ const resolvedSize = ({ nodeId, script }: ReturnType<typeof sizeNode>) => ({
   nodeId, task: sizeTask, inputFrom: "CHECKOUT", parameters: { fileSet: script.fileSet, maxFileKiB: script.maxFileKiB }
 });
 const sizePlan = () => ({
-  ...sourcePlan(), previewOnly: true, graph: { nodes: [...sourceGraph().nodes, sizeNode()] },
+  ...sourcePlan(), graph: { nodes: [...sourceGraph().nodes, sizeNode()] },
   resolvedTasks: [...sourcePlan().resolvedTasks, resolvedSize(sizeNode())], waves: [["GO_TEST", "GO_VET", "script-1"]]
 });
 
@@ -4129,7 +4129,7 @@ it("previews repeated reviewed checks by instance, keeping their parameters and 
   const [test, vet] = sourceGraph().nodes;
   const graph = { mergeCandidate: true, nodes: [{ ...test, needs: ["GO_VET", "script-1", "script-2"] }, vet, first, second] };
   const plan = sourcePlan(false, trialCheckout);
-  const f = await visitMarket([Response.json({ ...plan, graph, previewOnly: true,
+  const f = await visitMarket([Response.json({ ...plan, graph,
     resolvedTasks: [...plan.resolvedTasks, resolvedSize(first), resolvedSize(second)],
     waves: [["GO_VET", "script-2"], ["script-1"], ["GO_TEST"]] }), refused()], [sizeTask]);
   fireEvent.click(marketTask(sizeTask.id));
@@ -4152,7 +4152,7 @@ it("previews repeated reviewed checks by instance, keeping their parameters and 
   needCheck("script-1");
   expect(f).toHaveBeenCalledTimes(3);
   fireEvent.click(projectAction("preview-graph"));
-  await waitFor(() => expect(document.querySelector('[data-graph-plan=ready][data-preview-only=true]')).toBeTruthy());
+  await waitFor(() => expect(document.querySelector('[data-graph-plan=ready][data-script-plan=true]')).toBeTruthy());
   const [path, request] = f.mock.calls[3]!;
   expect(path).toBe(installedRoutes.devops + "projects/sales/verification-plan");
   expect(request.method).toBe("POST");
@@ -4237,12 +4237,12 @@ it("limits the editor to four stable script IDs and rejects invalid values and c
   expect(f).toHaveBeenCalledTimes(3);
 });
 
-it("isolates reviewed previews from draft, restore and activation, rejecting altered definitions, instance data or schedules", async () => {
+it("requires an exact preview before saving script instances and rejects altered definitions, parameters and schedules", async () => {
   const plan = sizePlan();
   const item = resolvedSize(sizeNode());
   const changed = (partial: object) => ({ resolvedTasks: [...sourcePlan().resolvedTasks, { ...item, ...partial }] });
   const invalid = [
-    { previewOnly: undefined }, { previewOnly: false }, { waves: [["script-1", "GO_TEST", "GO_VET"]] },
+    { previewOnly: true }, { previewOnly: false }, { waves: [["script-1", "GO_TEST", "GO_VET"]] },
     ...[sizeNode("script-3"), sizeNode("script-1", "GO"), sizeNode("script-1", "ALL", 1), { ...sizeNode(), command: "text" },
       { ...sizeNode(), needs: ["GO_VET"] }].map(node => ({ graph: { nodes: [...sourceGraph().nodes, node] } })),
     changed({ nodeId: "script-2" }), changed({ task: { ...sizeTask, definitionDigest: digest } }),
@@ -4256,11 +4256,14 @@ it("isolates reviewed previews from draft, restore and activation, rejecting alt
   fireEvent.click(projectAction("add-script"));
   fireEvent.click(projectAction("preview-graph"));
   await waitFor(() => expect(document.querySelector("[data-graph-plan=ready]")).toBeTruthy());
-  expect(document.querySelector('[data-action="activate-graph"],[data-action="save-graph"],[data-action="restore-fixed"]')).toBeNull();
+  expect(projectAction("activate-graph").disabled).toBe(true);
+  expect(projectAction("save-graph").disabled).toBe(false);
   for (let i = 0; i < invalid.length; i++) {
     fireEvent.click(projectAction("preview-graph"));
     await waitFor(() => expect(document.querySelector("[data-graph-error=definition]")).toBeTruthy());
     expect(document.querySelector("[data-graph-plan], [data-resolved-task]")).toBeNull();
+    expect(projectAction("save-graph").disabled).toBe(true);
+    expect(projectAction("activate-graph").disabled).toBe(true);
   }
   needCheck("GO_TEST");
   selectCheck("GO_VET");
@@ -4377,6 +4380,70 @@ function sourceActivation(graph: boolean, resourceVersion = 5) {
 const savedDraft = (n: number) => [Response.json(sourcePipeline(n, n === 4)), Response.json(sourcePipeline(n, n === 4))];
 const activate = () => fireEvent.click(projectAction("activate-graph"));
 const confirmActivation = () => fireEvent.click(document.querySelector('[data-confirm="activate-graph"]')!);
+
+function scriptPipeline(version: number, graph: unknown) {
+  const pipeline = sourcePipeline(version, true);
+  return { ...pipeline, draft: { ...pipeline.draft, spec: { ...pipeline.draft.spec, verificationGraph: graph } } };
+}
+
+it("saves only the compiled instances, verifies the draft and activates it explicitly with both required Go steps", async () => {
+  const one = sizeNode("script-1", "GO", 8, ["script-2"]);
+  const two = sizeNode("script-2", "ALL", 1024);
+  const graph = { nodes: [...sourceGraph().nodes, one, two] };
+  const plan = { ...sourcePlan(), graph, waves: [["GO_TEST", "GO_VET", "script-2"], ["script-1"]],
+    resolvedTasks: [...sourcePlan().resolvedTasks, resolvedSize(one), resolvedSize(two)] };
+  const saved = scriptPipeline(4, graph);
+  const response = sourceActivation(true);
+  const active = { ...response, pipeline: { ...response.pipeline, draft: saved.draft },
+    revision: { ...response.revision, spec: { ...response.revision.spec, verificationGraph: graph } } };
+  const f = await openGraphTarget(sourcePipeline(3), catalogPage("sales", [sizeTask]), Response.json(plan),
+    Response.json(saved), Response.json(saved), Response.json(active, { status: 201 }), Response.json(active.pipeline));
+  fireEvent.click(projectAction("add-script"));
+  fireEvent.change(sizeLimit(), { target: { value: "8" } });
+  fireEvent.change(document.querySelector('[name="script-scope"]')!, { target: { value: "GO" } });
+  fireEvent.click(projectAction("add-script"));
+  selectCheck("script-1");
+  needCheck("script-2");
+  expect(projectAction("save-graph").disabled).toBe(true);
+  expect(projectAction("activate-graph").disabled).toBe(true);
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(projectAction("save-graph").disabled).toBe(false));
+  fireEvent.click(projectAction("save-graph"));
+  expect(document.querySelector("[data-confirm-node=script-1]")?.textContent).toContain("8 KiB");
+  expect(document.querySelector("[data-confirm-node=script-1]")?.textContent).toContain("script-2");
+  expect(f).toHaveBeenCalledTimes(6);
+  fireEvent.click(document.querySelector('[data-confirm="save-graph"]')!);
+  await waitFor(() => expect(document.querySelector('[data-graph-saved="4"]')).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[6]![1].body)).toEqual({ draft: saved.draft.spec });
+  expect(f.mock.calls[6]![1].headers).toMatchObject({ "If-Match": '"3"', "Idempotency-Key": expect.any(String) });
+  expect(projectAction("activate-graph").disabled).toBe(false);
+  expect(projectAction("save-graph").disabled).toBe(true);
+  fireEvent.change(sizeLimit(), { target: { value: "9" } });
+  expect(projectAction("activate-graph").disabled).toBe(true);
+  fireEvent.change(sizeLimit(), { target: { value: "8" } });
+  activate();
+  expect(document.querySelector("[data-confirm-node=script-2]")?.textContent).toContain("1024 KiB");
+  expect(f).toHaveBeenCalledTimes(8);
+  confirmActivation();
+  await waitFor(() => expect(document.querySelector("[data-graph-activated]")).toBeTruthy());
+  expect(f.mock.calls[8]![1].headers).toMatchObject({ "If-Match": '"4"', "Idempotency-Key": expect.any(String) });
+  expect(f).toHaveBeenCalledTimes(10);
+});
+
+it("reopens a saved script after a removed slot without renumbering or accepting a changed activation graph", async () => {
+  const graph = { nodes: [...sourceGraph().nodes, sizeNode("script-3", "GO", 128, ["GO_TEST"])] };
+  const pipeline = scriptPipeline(3, graph);
+  const forged = sourceActivation(true, 4);
+  await openGraphTarget(pipeline, catalogPage("sales", [sizeTask]), Response.json(forged, { status: 201 }));
+  expect(document.querySelector('[data-script-node="script-3"]')).toBeTruthy();
+  expect(sizeLimit().value).toBe("128");
+  expect(document.querySelector<HTMLInputElement>('[name=node-needs][value=GO_TEST]')?.checked).toBe(true);
+  expect(document.querySelector('[name=graph-text]')).toBeNull();
+  activate();
+  confirmActivation();
+  await waitFor(() => expect(document.querySelector("[data-graph-error]")).toBeTruthy());
+  expect(document.querySelector("[data-graph-activated]")).toBeNull();
+});
 
 it.each([true, false])("confirms the exact saved profile and verifies its new revision (graph %s)", async graph => {
   const version = graph ? 4 : 5;
@@ -5898,6 +5965,209 @@ const pendingDetail = { ...archive, flow: pendingFlow, delivery: undefined };
 const nodeURL = (id: string, sequence = 0) =>
   "runs/" + runId + "/log-stream?afterSequence=" + sequence + "&lang=zh-CN&node=" + id + "&attempt=1";
 
+const fileNode = <ID extends string>(nodeId: ID, attempt = 1) => ({ nodeId, task: "SOURCE_FILE_SIZE", attempt } as const);
+const fileBlock = (nodeId: string, sequence: number, attempt = 1, nodeSequence = 1) => ({
+  ...chunks(0, sequence).page.chunks[0]!, attempt, nodeId, nodeSequence,
+  step: { ordinal: 4, kind: "SOURCE_FILE_SIZE" }, content: "[stdout] " + nodeId + "/" + attempt + "\n"
+});
+const fileEvidence = (nodeId: string, key = "5") => ({ ...testProof, task: sizeNode().task, nodeId,
+  contentDigest: "sha256:" + key.repeat(64) });
+const scriptExecution = { ...execution, graph: { nodes: [...sourceGraph().nodes, sizeNode(),
+  sizeNode("script-2", "GO", 3, ["GO_TEST", "script-1"]), sizeNode("script-4", "ALL", 4, ["GO_VET"])] } };
+
+it("keeps six independent previews and archive batches separate by instance and retry across pages", async () => {
+  let push!: (...frames: unknown[]) => void;
+  const body = stream(new ReadableStream<Uint8Array>({
+    start(controller) { push = (...frames) => controller.enqueue(new TextEncoder().encode(frames.map(line).join(""))); }
+  }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(body));
+  render(view()); load();
+  fireEvent.click(await screen.findByRole("button", { name: /跟随输出|Follow output/ }));
+  const at = new Date().toISOString();
+  const preview = (id: string, attempt = 1) => ({ ...sample("SOURCE_FILE_SIZE", at),
+    node: fileNode(id, attempt), content: "[stdout] preview-" + id + "/" + attempt + "\n" });
+  const batch = (after: number, blocks: ReturnType<typeof fileBlock>[], previews?: unknown[]) => {
+    const seq = blocks.at(-1)?.sequence ?? after;
+    const frame = { type: "PAGE", page: { ...chunks(after, seq).page, readAt: at, chunks: blocks }, previews };
+    return [frame, { ...insight(seq), observedAt: at }];
+  };
+  await act(async () => push(...batch(0, [], [sample("GO_TEST", at), sample("GO_VET", at),
+    ...[1, 2, 3, 4].map(i => preview("script-" + i))])));
+  await waitFor(() => expect(document.querySelectorAll("[data-log-preview]")).toHaveLength(6));
+  expect(document.querySelector("[data-log-preview=script-1]")?.textContent).not.toContain("preview-script-2");
+  await act(async () => push(...batch(0, [fileBlock("script-2", 1)], [preview("script-1"), preview("script-2", 2)])));
+  expect(document.querySelector('[data-log-preview=script-2][data-attempt="2"]')?.textContent).toContain("preview-script-2/2");
+  expect(document.querySelector('[data-log-node=script-2][data-attempt="1"]')?.textContent).toContain("script-2/1");
+  await act(async () => push(...batch(1, [fileBlock("script-1", 2), fileBlock("script-2", 3, 2)])));
+  expect(document.querySelectorAll("[data-log-preview]")).toHaveLength(0);
+  const archived = () => [...document.querySelectorAll<HTMLElement>("[data-log-node]")].map(el =>
+    [el.dataset.logNode, el.dataset.attempt, el.closest("section")?.querySelector("pre")?.textContent]);
+  const expected = [["script-2", "1", "[stdout] script-2/1\n"], ["script-1", "1", "[stdout] script-1/1\n"],
+    ["script-2", "2", "[stdout] script-2/2\n"]];
+  expect(archived()).toEqual(expected);
+  await act(async () => push(...batch(3, [fileBlock("script-1", 4)])));
+  await waitFor(() => expect(document.querySelector('[data-log-stream=interrupted]')).toBeTruthy());
+  expect(archived()).toEqual(expected);
+});
+
+it("retains instance order across manual pages and stream reconnects without capping serial history at 6144", async () => {
+  const client = deliveryClient("tenant", "browser", installedRoutes).log;
+  const signal = new AbortController().signal;
+  const first = { ...chunks(0, 4).page, hasMore: true,
+    chunks: [fileBlock("script-1", 1), fileBlock("script-1", 2, 1, 2), fileBlock("script-1", 3, 1, 3), fileBlock("script-2", 4)] };
+  const duplicate = { ...chunks(4, 5).page, chunks: [fileBlock("script-1", 5)] };
+  const next = { ...duplicate, chunks: [fileBlock("script-1", 5, 2)] };
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json(first)).mockResolvedValueOnce(Response.json(duplicate))
+    .mockResolvedValueOnce(output({ type: "PAGE", page: duplicate }, insight(5), endLog(5)))
+    .mockResolvedValueOnce(Response.json(next))
+    .mockResolvedValueOnce(Response.json({ ...chunks(6143, 6144).page, chunks: [fileBlock("script-4", 6144, 1, 1024)] }))
+    .mockResolvedValueOnce(Response.json(chunks(6144, 6145).page)));
+  const { history } = await client.page(runId, 0, signal);
+  await expect(client.page(runId, 4, signal, history)).rejects.toThrow();
+  const receive = vi.fn();
+  await expect(client.follow(runId, 4, "en", signal, receive, undefined, history)).rejects.toThrow();
+  expect(receive).not.toHaveBeenCalled();
+  await expect(client.page(runId, 4, signal, history)).resolves.toMatchObject({ chunks: next.chunks });
+  await expect(client.page(runId, 6143, signal)).resolves.toMatchObject({ chunks: [{ sequence: 6144 }] });
+  await expect(client.page(runId, 6144, signal)).resolves.toMatchObject({ chunks: [{ sequence: 6145 }] });
+});
+
+it("matches node identity on every frame and archive chunk, including global and local sequence limits", async () => {
+  const selected = fileNode("script-2", 2);
+  const block = fileBlock("script-2", 5121, 2);
+  const page = { ...chunks(0, 5121).page, node: selected, chunks: [block] };
+  const signal = new AbortController().signal;
+  const read = (data: unknown) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(data)));
+    return readNodeLog(installedRoutes, "browser", runId, selected, undefined, signal);
+  };
+  await expect(read(page)).resolves.toMatchObject({ content: "[stdout] script-2/2\n" });
+  for (const change of [{ nodeId: "script-1" }, { attempt: undefined }, { attempt: 1 }, { nodeId: undefined },
+    { nodeSequence: undefined }, { step: { kind: "SOURCE_FILE_SIZE", ordinal: 3 } },
+    { step: { kind: "GO_TEST", ordinal: 1 } }, { sequence: 5122 }, { sequence: 6145 }, { nodeSequence: 1025 }]) {
+    await expect(read({ ...page, nextSequence: "sequence" in change ? change.sequence : 5121,
+      chunks: [{ ...block, ...change }] })).rejects.toThrow();
+  }
+  const other = fileNode("script-1", 2);
+  const head = { type: "PAGE", page };
+  const note = { ...insight(5121), node: selected };
+  const end = { ...endLog(5121), node: selected };
+  for (const frames of [
+    [{ ...head, page: { ...page, node: other } }, note, end],
+    [head, { ...note, node: other }, end], [head, note, { ...end, node: other }],
+    [{ ...chunks(0, 0), page: { ...chunks(0, 0).page, node: selected }, previews: [{ ...sample(), node: other }] },
+      { ...insight(0), node: selected }, { ...endLog(0), node: selected }]
+  ]) {
+    const received = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(output(...frames)));
+    await expect(deliveryClient("tenant", "browser", installedRoutes).log.follow(runId, 0, "en", signal, received, selected))
+      .rejects.toThrow();
+    expect(received).toHaveBeenCalledTimes(frames[0] === head && frames[1] === note ? 1 : 0);
+  }
+});
+
+it("checks the frozen instance order, direct parents, task versions and independent completion after failure", async () => {
+  const base = { ...timed, flow: { ...timed.flow, checkState: "FAILED" } };
+  const read = (body: unknown) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(body)));
+    return changeTiming(installedRoutes, "browser", base as Parameters<typeof changeTiming>[2], new AbortController().signal);
+  };
+  const waves = [["GO_TEST", "GO_VET", "script-1"], ["script-2", "script-4"]];
+  const steps = [...passedSteps.steps, ...["FAILED", "NOT_RUN", "PASSED"].map((conclusion, pos) => ({
+    ordinal: 4, kind: "SOURCE_FILE_SIZE", nodeId: "script-" + [1, 2, 4][pos], conclusion
+  }))];
+  const verification = { conclusion: "FAILED", steps, waves };
+  const nodeStates = { GO_TEST: "PASSED", GO_VET: "PASSED", "script-1": "FAILED", "script-4": "PASSED" };
+  const nodeReceipts = { "script-1": fileEvidence("script-1"), "script-4": fileEvidence("script-4", "6") };
+  const slow = { reservedAt: verify.startedAt, settledAt: verify.completedAt, elapsedUs: verify.elapsedUs };
+  const early = { reservedAt: verify.startedAt, settledAt: verify.startedAt, elapsedUs: 0 };
+  const nodeTimings = { GO_TEST: slow, GO_VET: early, "script-1": slow, "script-4": early };
+  const data = (patch = {}, execution: unknown = scriptExecution) => ({ ...graphTiming, checkState: "FAILED", execution,
+    tasks: [graphTiming.tasks[0], { ...verify, verification, nodeStates, nodeTimings, nodeReceipts, ...patch }, graphTiming.tasks[2]] });
+  await expect(read(data())).resolves.toEqual(data());
+  const first = steps[2]!;
+  for (const patch of [
+    { nodeStates: { ...nodeStates, "script-3": "PASSED" } },
+    { nodeTimings: { ...nodeTimings, GO_VET: slow } },
+    { nodeTimings: { ...nodeTimings, "script-4": undefined } }, { nodeReceipts: undefined },
+    { nodeTimings: { ...nodeTimings, "script-2": early } },
+    { nodeReceipts: { ...nodeReceipts, "script-1": fileEvidence("script-4") } },
+    { nodeReceipts: { ...nodeReceipts, "script-1": fileEvidence("script-1", "6") } },
+    { nodeReceipts: { ...nodeReceipts, "script-1": { ...fileEvidence("script-1"), nodeId: undefined } } },
+    { nodeReceipts: { ...nodeReceipts, GO_TEST: { ...testProof, nodeId: "GO_TEST" } } },
+    { verification: { ...verification, waves: [waves.flat()] } },
+    { verification: { ...verification, steps: [...steps.slice(0, 2), steps[3], first, steps[4]] } },
+    ...[{ ordinal: 3 }, { nodeId: undefined }, { nodeId: "script-4" }, { kind: "GO_TEST" }].map(change =>
+      ({ verification: { ...verification, steps: [...steps.slice(0, 2), { ...first, ...change }, ...steps.slice(3)] } })),
+    { verification: { ...verification, steps: steps.map((s, i) => i === 4 ? { ...s, conclusion: "NOT_RUN" } : s) },
+      nodeStates: { ...nodeStates, "script-4": undefined }, nodeTimings: undefined, nodeReceipts: undefined },
+    { verification: { ...verification, steps: steps.map((s, i) => i === 3 ? { ...s, conclusion: "PASSED" } : s) },
+      nodeStates: { ...nodeStates, "script-2": "PASSED" } }
+  ]) await expect(read(data(patch))).rejects.toThrow();
+  for (const bad of [{ nodeId: "script-8" }, { needs: ["script-2"] }, { command: "ignored" },
+    { script: { ...sizeNode().script, maxFileKiB: 0 } }, { task: { id: "SOURCE_FILE_SIZE", version: 2 } },
+    { script: { ...sizeNode().script, scriptDigest: digest } }]) {
+    const nodes = scriptExecution.graph.nodes.map((n, i) => i === 2 ? { ...n, ...bad } : n);
+    await expect(read(data({}, { ...execution, graph: { nodes } }))).rejects.toThrow();
+  }
+});
+
+it("keeps the exact attempt and instance when changing graph selection and expanding archived evidence", async () => {
+  const clock = { reservedAt: verify.startedAt, settledAt: verify.startedAt, elapsedUs: 0 };
+  const active = { ...pendingGraph, execution: scriptExecution, tasks: [pendingGraph.tasks[0],
+    { ...verify, elapsedUs: 0, completedAt: verify.startedAt, nodeStates: { "script-1": "FAILED" },
+      nodeTimings: { "script-1": clock }, nodeReceipts: { "script-1": fileEvidence("script-1") } },
+    { ...pendingGraph.tasks[1], attempt: 2, nodeStates: { GO_TEST: "PASSED", GO_VET: "PASSED", "script-1": "PASSED",
+      "script-2": "RESERVED", "script-4": "CANCELLED" },
+      nodeTimings: { "script-1": clock, "script-2": { reservedAt: verify.startedAt }, "script-4": clock }, nodeReceipts: { "script-1": fileEvidence("script-1", "7") } }] };
+  const calls: string[] = [];
+  let resume!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { resume = resolve; });
+  const reads = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([{ ...archiveRow, checkState: "VERIFYING" }]);
+    if (path === timingPath) return Response.json(active);
+    if (!path.startsWith("runs/")) return Response.json(pendingDetail);
+    calls.push(path);
+    if (path.includes("/logs?")) return Response.json({ ...chunks(0, 3001).page, node: fileNode("script-1"),
+      chunks: [fileBlock("script-1", 3001)] });
+    if (path.includes("node=script-1")) return late;
+    const node = fileNode("script-2", 2);
+    return output({ type: "PAGE", page: { ...chunks(0, 4097).page, node, chunks: [fileBlock("script-2", 4097, 2)] } },
+      { ...insight(4097), node }, { ...endLog(4097), node });
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(document.querySelector("[data-run-graph=custom]")).toBeTruthy());
+  expect(document.querySelector("[data-frozen-script] summary")?.getAttribute("aria-label")).toBe(sizeTask.script.scriptDigest);
+  expect(document.querySelector("[data-run-needs=script-2]")?.textContent).toContain("GO_TEST + script-1");
+  expect(document.querySelector("[data-run-needs=script-4]")?.textContent).toContain("GO_VET");
+  expect(document.querySelector("[data-run-needs=REPORT]")?.textContent).toContain("script-2 + script-4");
+  expect(calls).toHaveLength(0);
+  fireEvent.click(nodeButton("script-4"));
+  expect(calls).toHaveLength(0);
+  fireEvent.click(nodeButton("script-1"));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  const signal = reads.mock.calls.at(-1)![1].signal;
+  fireEvent.click(nodeButton("script-2"));
+  await waitFor(() => expect(document.querySelector('[data-node-stream="script-2"][data-attempt="2"] [data-log-node="script-2"]')).toBeTruthy());
+  expect(signal?.aborted).toBe(true);
+  expect(calls).toEqual(["script-1", "script-2"].map(id => nodeURL(id).replace("attempt=1", "attempt=2")));
+  await act(async () => resume(refused()));
+  expect(document.querySelector("[data-node-stream]")?.textContent).toContain("script-2/2");
+  expect(document.querySelector('[data-node-stream="script-1"]')).toBeNull();
+  const first = '[data-timing-stage=VERIFY][data-attempt="1"]';
+  fireEvent.click(document.querySelector(first + " > details > summary")!);
+  fireEvent.click(document.querySelector(first + " [data-node-receipt=script-1] > summary")!);
+  await waitFor(() => expect(document.querySelector(first + " [data-receipt-digest=contentDigest] summary")?.getAttribute("aria-label"))
+    .toBe(fileEvidence("script-1").contentDigest));
+  fireEvent.click(nodeLog("script-1", 1));
+  await waitFor(() => expect(document.querySelector("[data-node-log=ready]")?.textContent).toContain("script-1/1"));
+  expect(calls.at(-1)).toBe("runs/" + runId + "/logs?afterSequence=0&node=script-1&attempt=1");
+  expect(document.querySelector("[data-node-stream]")).toBeNull();
+});
+
 it("opens the exact task receipt in an unfinished attempt without loading a catalog, a sibling receipt or logs", async () => {
   const partial = { ...pendingGraph, tasks: [pendingGraph.tasks[0], {
     ...pendingGraph.tasks[1], nodeStates: { GO_VET: "RESERVED", GO_TEST: "FAILED" },
@@ -6176,7 +6446,7 @@ it("rejects a whole page, sibling, missing local blocks, another attempt and a r
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(page)));
     return readNodeLog(installedRoutes, "browser", runId, outputNode, previous, signal);
   };
-  const next = { sequence: 7, nodeSequence: 4, step: { ordinal: 1, kind: "GO_TEST" } } as const;
+  const next = { sequence: 7, nodeSequence: 4, attempt: 1, step: { ordinal: 1, kind: "GO_TEST" } } as const;
   const first = nodeHead.chunks[0]!;
   for (const page of [
     { ...nodeHead, node: undefined }, { ...nodeHead, node: { ...outputNode, attempt: 2 } },

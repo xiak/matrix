@@ -14,7 +14,7 @@ export function TaskDetail(props: { task: CatalogTask; resolved?: never } | { re
     </div>}
     {!resolved && <p>{t(`summary.${task.id}`)}</p>}
     {task.id === "SOURCE_FILE_SIZE" && <>
-      <div className={styles.line}><Badge status="info">{t("script.only")}</Badge>{t("script.boundary")}</div>
+      <div className={styles.line}><Badge status="info">{t("script.reviewed")}</Badge>{t("script.boundary")}</div>
       <p className={styles.hint}>{t("script.rules")}</p>
     </>}
     <dl className={styles.facts}>

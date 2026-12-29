@@ -2,25 +2,30 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRoutes, type TimingReference } from "./delivery";
 import { validCheckout, type CheckoutStep } from "./taskCatalog";
 import { isUTCInstant } from "./releaseImpact";
-import type { SourceID } from "../domain/verificationPreview";
-import { graphOrder, stages as graphStages, type Graph, type Waves } from "./verificationGraph";
+import { isCheck, isScript, type CheckID, type ScriptID } from "../domain/verificationPreview";
+import { inspectGraph, nodeKey, type Graph } from "./verificationGraph";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
 type Result = "PASSED" | "FAILED" | "CANCELLED";
 type NodeTiming = { reservedAt: string; settledAt?: string; elapsedUs?: number };
 export type NodeReceipt = {
-  task: Graph["nodes"][number]["task"];
+  task: Graph["nodes"][number]["task"]; nodeId?: ScriptID;
   planDigest: string; toolchainImageDigest: string; sourceArchiveDigest: string; contentDigest: string;
 };
-type Verification = {
-  waves?: Waves;
-  conclusion: Result;
-  steps: [
-    { ordinal: 1; kind: "GO_TEST"; conclusion: Result | "NOT_RUN" },
-    { ordinal: 2; kind: "GO_VET"; conclusion: Result | "NOT_RUN" }
-  ];
+type ResultStep = {
+  ordinal: 1 | 2 | 4; kind: NodeReceipt["task"]["id"]; nodeId?: ScriptID; conclusion: Result | "NOT_RUN";
 };
+export function stepID(step: ResultStep): CheckID {
+  if (step.kind === "SOURCE_FILE_SIZE") {
+    if (step.ordinal !== 4 || !step.nodeId || !isScript(step.nodeId)) invalid();
+    return step.nodeId;
+  }
+  if (step.nodeId !== undefined || !((step.ordinal === 1 && step.kind === "GO_TEST") ||
+    (step.ordinal === 2 && step.kind === "GO_VET"))) invalid();
+  return step.kind;
+}
+type Verification = { waves?: CheckID[][]; conclusion: Result; steps: ResultStep[] };
 type Snapshot = {
   headCommit: string; trustedBaseCommit: string; mergeBase?: string;
   archiveDigest: string; archiveBytes: number; expandedBytes: number; pathCount: number;
@@ -28,10 +33,10 @@ type Snapshot = {
 type Task = Span & {
   stage: typeof stages[number]; attempt: number; reclaimed: boolean;
   verification?: Verification; checkout?: CheckoutStep; snapshot?: Snapshot;
-  nodeStates?: Partial<Record<SourceID, "RESERVED" | Result>>;
+  nodeStates?: Partial<Record<CheckID, "RESERVED" | Result>>;
   reportConfirmed?: true;
-  nodeTimings?: Partial<Record<SourceID, NodeTiming>>;
-  nodeReceipts?: Partial<Record<SourceID, NodeReceipt>>;
+  nodeTimings?: Partial<Record<CheckID, NodeTiming>>;
+  nodeReceipts?: Partial<Record<CheckID, NodeReceipt>>;
 };
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
@@ -75,39 +80,50 @@ function validSnapshot({ checkout, snapshot }: Task, head?: string) {
     Number.isSafeInteger(snapshot.pathCount) && snapshot.pathCount >= 0 && snapshot.pathCount <= 20000;
 }
 
-function validVerification(value: Verification, next: Task | undefined, check: ChangeFlow["checkState"]) {
-  if (!value || !Array.isArray(value.steps) || value.steps.length !== 2 ||
+function validVerification(value: Verification, next: Task | undefined, check: ChangeFlow["checkState"], graph?: Graph) {
+  if (!value || !Array.isArray(value.steps) || value.steps.length !== (graph?.nodes.length ?? 2) ||
       !["PASSED", "FAILED", "CANCELLED"].includes(value.conclusion) || next?.stage === "VERIFY" ||
       (check === "SUCCEEDED" && value.conclusion !== "PASSED") || (next && value.conclusion === "CANCELLED")) return false;
-  const [test, vet] = value.steps;
-  if (test?.ordinal !== 1 || test.kind !== "GO_TEST" || vet?.ordinal !== 2 || vet.kind !== "GO_VET") return false;
+  const { waves, steps } = value;
+  if (graph) {
+    if (!waves || value.conclusion === "CANCELLED") return false;
+    const passed = new Set(steps.filter(step => step.conclusion === "PASSED").map(stepID));
+    if ((value.conclusion === "PASSED") !== (passed.size === steps.length)) return false;
+    return graph.nodes.every((node, index) => {
+      const step = steps[index]!;
+      if (stepID(step) !== nodeKey(node)) return false;
+      return node.needs.every(key => passed.has(key))
+        ? step.conclusion === "PASSED" || step.conclusion === "FAILED" : step.conclusion === "NOT_RUN";
+    });
+  }
+  const test = steps[0]!, vet = steps[1]!;
+  if (stepID(test) !== "GO_TEST" || stepID(vet) !== "GO_VET") return false;
   const sequential = (first: string, second: string) => first === "PASSED" ? second === value.conclusion :
     first === value.conclusion && second === "NOT_RUN";
-  const { waves } = value;
   if (waves === undefined) return sequential(test.conclusion, vet.conclusion);
   if (value.conclusion === "CANCELLED" || !Array.isArray(waves) || !waves.every(Array.isArray)) return false;
-  if (waves.length === 1 && waves[0].length === 2 && waves[0][0] === "GO_TEST" && waves[0][1] === "GO_VET") {
+  if (waves.length === 1 && waves[0]?.length === 2 && waves[0][0] === "GO_TEST" && waves[0][1] === "GO_VET") {
     return [test, vet].every(step => step.conclusion === "PASSED" || step.conclusion === "FAILED") &&
       (value.conclusion === "PASSED") === (test.conclusion === "PASSED" && vet.conclusion === "PASSED");
   }
-  if (waves.length !== 2 || waves[0].length !== 1 || waves[1].length !== 1) return false;
+  if (waves.length !== 2 || waves[0]?.length !== 1 || waves[1]?.length !== 1) return false;
   return (waves[0][0] === "GO_TEST" && waves[1][0] === "GO_VET" && sequential(test.conclusion, vet.conclusion)) ||
     (waves[0][0] === "GO_VET" && waves[1][0] === "GO_TEST" && sequential(vet.conclusion, test.conclusion));
 }
 
-function checkNodeTimings({ stage, nodeTimings: nodes, verification }: Task, start: bigint, end?: bigint) {
+function checkNodeTimings({ stage, nodeTimings: nodes, verification }: Task, start: bigint, end?: bigint, graph?: Graph) {
   if (nodes === undefined) return;
   if (!nodes || stage !== "VERIFY" || !Object.keys(nodes).length || (verification && !verification.waves)) invalid();
   for (const [kind, node] of Object.entries(nodes)) {
-    if ((kind !== "GO_TEST" && kind !== "GO_VET") || !node ||
+    if (!isCheck(kind) || (!graph && isScript(kind)) || !node ||
         Object.keys(node).some(key => !["reservedAt", "settledAt", "elapsedUs"].includes(key))) invalid();
     const times = checkSpan({ startedAt: node.reservedAt, completedAt: node.settledAt, elapsedUs: node.elapsedUs });
     if (times.start < start || (end !== undefined && (times.end ?? times.start) > end)) invalid();
-    if (verification && (times.end === undefined || verification.steps.some(step => step.kind === kind && step.conclusion === "NOT_RUN"))) invalid();
+    if (verification && (times.end === undefined || verification.steps.some(step => stepID(step) === kind && step.conclusion === "NOT_RUN"))) invalid();
   }
-  if (verification?.waves?.length === 2) {
+  if (!graph && verification?.waves?.length === 2) {
     const [before, after] = verification.waves;
-    const first = nodes[before[0]], second = nodes[after[0]];
+    const first = nodes[before![0]!], second = nodes[after![0]!];
     if (first && second && (!first.settledAt || micros(first.settledAt) > micros(second.reservedAt))) invalid();
   }
 }
@@ -122,10 +138,11 @@ function checkReceipts(tasks: Task[], graph: Graph) {
     // Plan encoding may change between attempts. Source and toolchain belong to the entire run.
     let plan: string | undefined;
     for (const [id, receipt] of Object.entries(nodeReceipts)) {
-      const frozen = graph.nodes.find(node => node.task.id === id)?.task;
-      if (!frozen || !receipt || Object.keys(receipt).length !== 5 || receipt.task?.id !== frozen.id ||
+      const frozen = graph.nodes.find(node => nodeKey(node) === id)?.task;
+      if (!isCheck(id) || !frozen || !receipt || Object.keys(receipt).length !== (isScript(id) ? 6 : 5) ||
+          receipt.nodeId !== (isScript(id) ? id : undefined) || receipt.task?.id !== frozen.id ||
           receipt.task.version !== frozen.version || Object.keys(receipt.task).length !== 2) invalid();
-      const state = nodeStates?.[frozen.id], clock = nodeTimings?.[frozen.id];
+      const state = nodeStates?.[id], clock = nodeTimings?.[id];
       if ((state !== "PASSED" && state !== "FAILED") || (clock && !clock.settledAt) ||
           !digest(receipt.planDigest) || !digest(receipt.toolchainImageDigest) ||
           !digest(receipt.sourceArchiveDigest) || !digest(receipt.contentDigest) || seen.has(receipt.contentDigest)) invalid();
@@ -148,28 +165,30 @@ function checkExecution(data: ChangeTiming, revisionDigest: string) {
   if (!execution || Object.keys(execution).length !== 4 || !Number.isSafeInteger(execution.revision) || execution.revision < 1 ||
       execution.revisionDigest !== revisionDigest || !digest(revisionDigest) ||
       !validCheckout(execution.checkout) || execution.checkout.mode !== (execution.graph?.mergeCandidate ? "MERGE_CANDIDATE" : "HEAD")) invalid();
-  const waves = graphStages(graphOrder(execution.graph));
+  const { nodes, waves } = inspectGraph(execution.graph);
+  const known = new Set(nodes.map(node => node.id));
   if (tasks.some(task => task.nodeReceipts !== undefined)) checkReceipts(tasks, execution.graph);
-  for (const { stage, nodeStates: states, nodeTimings: clocks, checkout, verification } of tasks) {
+  for (const { stage, nodeStates: states, nodeTimings: clocks, checkout, verification, nodeReceipts } of tasks) {
     if (checkout && checkout.mode !== execution.checkout.mode) invalid();
     if (states !== undefined) {
       if (stage !== "VERIFY" || !states || !Object.keys(states).length) invalid();
       for (const [key, state] of Object.entries(states)) {
-        if ((key !== "GO_VET" && key !== "GO_TEST") || !["RESERVED", "PASSED", "FAILED", "CANCELLED"].includes(state)) invalid();
+        if (!isCheck(key) || !known.has(key) || !["RESERVED", "PASSED", "FAILED", "CANCELLED"].includes(state)) invalid();
       }
     }
+    if (clocks && Object.keys(clocks).some(key => !isCheck(key) || !known.has(key))) invalid();
     if (verification && (JSON.stringify(verification.waves) !== JSON.stringify(waves) ||
-        verification.steps.some(step => states?.[step.kind] !== (step.conclusion === "NOT_RUN" ? undefined : step.conclusion)))) invalid();
-    for (const wave of waves) {
-      for (const id of wave) {
-        const clock = clocks?.[id], state = states?.[id];
-        if (clock && (!state || (clock.settledAt === undefined) !== (state === "RESERVED"))) invalid();
+        verification.steps.some(step => states?.[stepID(step)] !== (step.conclusion === "NOT_RUN" ? undefined : step.conclusion)))) invalid();
+    for (const { id, needs } of nodes) {
+      const clock = clocks?.[id], state = states?.[id];
+      if (clock && (!state || (clock.settledAt === undefined) !== (state === "RESERVED"))) invalid();
+      if (!state) continue;
+      if (isScript(id) && (!clock || !!nodeReceipts?.[id] !== (state === "PASSED" || state === "FAILED"))) invalid();
+      // Waves describe readiness, not barriers. Only direct parents must be settled.
+      for (const key of needs) {
+        const settled = clocks?.[key]?.settledAt;
+        if (states?.[key] !== "PASSED" || (settled && clock && micros(settled) > micros(clock.reservedAt))) invalid();
       }
-    }
-    if (waves.length === 2 && states?.[waves[1][0]]) {
-      const first = waves[0][0], second = waves[1][0];
-      const settled = clocks?.[first]?.settledAt, reserved = clocks?.[second]?.reservedAt;
-      if (states[first] !== "PASSED" || (settled && reserved && micros(settled) > micros(reserved))) invalid();
     }
   }
 }
@@ -209,10 +228,10 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
         (stage !== "FETCH" || times.end === undefined || tasks[index + 1]?.stage === "FETCH" ||
           !validSnapshot(task, flow.headCommit))) invalid();
     if (task.verification !== undefined && (stage !== "VERIFY" || times.end === undefined ||
-        !validVerification(task.verification, tasks[index + 1], data.checkState))) invalid();
+        !validVerification(task.verification, tasks[index + 1], data.checkState, data.execution?.graph))) invalid();
     if (task.reportConfirmed !== undefined &&
         (task.reportConfirmed !== true || stage !== "REPORT" || times.end === undefined || index !== tasks.length - 1)) invalid();
-    checkNodeTimings(task, times.start, times.end ?? end);
+    checkNodeTimings(task, times.start, times.end ?? end, data.execution?.graph);
     if (current < 0 || current < priorStage || !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
         (current === priorStage && attempt <= priorAttempt) || typeof reclaimed !== "boolean" || times.start < last ||
         (end !== undefined && (times.end ?? times.start) > end) ||

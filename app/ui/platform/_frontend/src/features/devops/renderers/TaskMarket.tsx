@@ -90,7 +90,7 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
                 <span className={styles.icon}><Icon size={20} aria-hidden /></span>
                 <span className={styles.copy}>
                   <span className={styles.line}><strong>{t(`names.${task.id}`)}</strong><Badge>v{task.version}</Badge>
-                    {task.execution === "REVIEWED_SCRIPT" && <Badge status="info">{t("script.only")}</Badge>}
+                    {task.execution === "REVIEWED_SCRIPT" && <Badge status="info">{t("script.reviewed")}</Badge>}
                   </span>
                   <span className={styles.hint}>{t(`summary.${task.id}`)}</span>
                 </span>

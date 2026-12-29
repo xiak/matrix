@@ -1,14 +1,14 @@
 "use client";
 
-import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { List, Network, RefreshCw, SquareTerminal } from "lucide-react";
 import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { deliveryClient, readNodeLog, type TimingReference, type WorkbenchRun, type DeliveryRoutes } from "../repositories/delivery";
-import type { LogNode, LogPosition } from "../repositories/runLogStream";
-import { changeTiming, type ChangeTiming, type CheckSnapshot, type NodeReceipt } from "../repositories/changeTiming";
-import type { SourceID } from "../domain/verificationPreview";
-import { graphOrder, stages } from "../repositories/verificationGraph";
+import { logID, logNode, type LogNode, type LogPosition } from "../repositories/runLogStream";
+import { changeTiming, stepID, type ChangeTiming, type CheckSnapshot, type NodeReceipt } from "../repositories/changeTiming";
+import { isScript, type CheckID } from "../domain/verificationPreview";
+import { inspectGraph } from "../repositories/verificationGraph";
 import { VerificationPath } from "./VerificationPath";
 import { moveSelection } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
@@ -57,10 +57,11 @@ function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
   </div>;
 }
 
+type Layout = ReturnType<typeof inspectGraph>;
 type Attempt = ChangeTiming["tasks"][number];
 type Access = { routes: DeliveryRoutes; credential: string; onExpired(): void };
 type Selection = { node: LogNode; mode: "graph" | "page" | "record" };
-function hasOutput(task: Attempt, id: SourceID) {
+function hasOutput(task: Attempt, id: CheckID) {
   const state = task.nodeStates?.[id];
   return state === "PASSED" || state === "FAILED" || state === "RESERVED";
 }
@@ -98,8 +99,8 @@ function ReceiptDetails({ receipt }: { receipt: NodeReceipt }) {
   const [open, expand] = useState(false);
   const { task } = receipt;
   return <dd className={styles.receipt}>
-    <details data-node-receipt={task.id} data-task-version={task.version} onToggle={event => expand(event.currentTarget.open)}>
-      <summary>{t("nodeReceipt")} <code>{task.id}@{task.version}</code></summary>
+    <details data-node-receipt={receipt.nodeId ?? task.id} data-task-version={task.version} onToggle={event => expand(event.currentTarget.open)}>
+      <summary>{t("nodeReceipt")} <code>{receipt.nodeId && receipt.nodeId + " · "}{task.id}@{task.version}</code></summary>
       {open && <dl className={styles.steps}>
         {(["planDigest", "toolchainImageDigest", "sourceArchiveDigest", "contentDigest"] as const).map(key =>
           <div key={key} className={styles.line} data-receipt-digest={key}>
@@ -110,47 +111,52 @@ function ReceiptDetails({ receipt }: { receipt: NodeReceipt }) {
   </dd>;
 }
 
-function VerificationResults({ task, vetFirst, output }: {
-  task: Attempt; vetFirst: boolean; output(node: LogNode, reserved: boolean): ReactNode;
+function VerificationResults({ task, layout, output }: {
+  task: Attempt; layout?: Layout; output(node: LogNode, reserved: boolean): ReactNode;
 }) {
   const t = useTranslations("ChangeTiming");
   const name = useTranslations("TaskMarket.names");
   const { verification: receipt, nodeTimings } = task;
-  const dependency = receipt?.waves && (receipt.waves.length === 1 ? "independent" : "sequential");
-  const kinds = ["GO_TEST", "GO_VET"] as const;
-  const order = vetFirst || receipt?.waves?.[0][0] === "GO_VET" ? [...kinds].reverse() : kinds;
+  const market = useTranslations("TaskMarket");
+  const dependency = receipt?.waves && (layout?.order === "custom" ? "custom" : receipt.waves.length === 1 ? "independent" : "sequential");
+  const order: CheckID[] = layout?.waves.flat() ?? receipt?.waves?.flat() ?? ["GO_TEST", "GO_VET"];
   return <>
     {!receipt && <p>{t(task.nodeReceipts ? "partialReceipts" : task.completedAt ? "missingSteps" : "pendingSteps")}</p>}
-    {dependency && <p data-check-dependency={dependency}>{t(dependency)}</p>}
+    {dependency && <p data-check-dependency={dependency}>{dependency === "custom" ? market("script.shared") : t(dependency)}</p>}
     {(receipt || nodeTimings || task.nodeStates) && <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt?.conclusion}>
       {order.map(kind => {
-        const step = receipt?.steps.find(item => item.kind === kind);
+        const step = receipt?.steps.find(item => stepID(item) === kind);
+        const spec = layout?.nodes.find(n => n.id === kind);
         const node = nodeTimings?.[kind];
         const proof = task.nodeReceipts?.[kind];
         const state = step?.conclusion ?? task.nodeStates?.[kind];
         if (!state && !node) return null;
-        return <div className={styles.line} key={kind} data-check-step={step?.kind} data-result={step?.conclusion}
+        return <div className={styles.line} key={kind} data-check-step={step && kind} data-result={step?.conclusion}
           data-node-record={kind} tabIndex={-1}>
-          <dt>{name(kind)}</dt>
+          <dt>{isScript(kind) ? <><bdi>{kind}</bdi> · {name("SOURCE_FILE_SIZE")}</> : name(kind)}</dt>
           {state && <dd><Badge status={resultTones[state]}>{t(`result.${state}`)}</Badge></dd>}
+          {spec && layout?.order === "custom" && <dd className={styles.interval}>
+            {spec.parameters && <span>{market(`script.${spec.parameters.fileSet}`)} · {spec.parameters.maxFileKiB} KiB</span>}
+            <span>{market("script.needs")} · {spec.needs.join(" + ") || "CHECKOUT"}</span>
+          </dd>}
           {node ? <dd className={styles.interval} data-node-timing={kind}>
             <span>{node.elapsedUs === undefined ? t(task.completedAt ? "unconfirmed" : "awaitingNode") :
               <>{t("nodeSpan")} <strong>{duration(node.elapsedUs)}</strong></>}</span>
             <TimeRange startedAt={node.reservedAt} completedAt={node.settledAt} />
           </dd> : (dependency || state) && state !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
           {proof && <ReceiptDetails receipt={proof} />}
-          {hasOutput(task, kind) && output({ task: kind, attempt: task.attempt }, state === "RESERVED")}
+          {hasOutput(task, kind) && output(logNode(kind, task.attempt), state === "RESERVED")}
         </div>;
       })}
     </dl>}
   </>;
 }
 
-function RunGraph({ execution, tasks, show, selected, follow, embedded, reportLabel, returned }: {
+function RunGraph({ execution, layout, tasks, show, selected, follow, embedded, reportLabel, returned }: {
   reportLabel: string; returned?: Attempt;
-  execution: NonNullable<ChangeTiming["execution"]>; tasks: Attempt[];
+  execution: NonNullable<ChangeTiming["execution"]>; layout: Layout; tasks: Attempt[];
   embedded?: boolean;
-  show(task: Attempt, id?: SourceID): void;
+  show(task: Attempt, id?: CheckID): void;
   selected?: LogNode; follow(node: LogNode, button: HTMLButtonElement): void;
 }) {
   const t = useTranslations("ChangeTiming");
@@ -160,21 +166,22 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded, reportLa
   const host = useRef<HTMLElement>(null);
   const [wide, setWide] = useState(false);
   const [list, setList] = useState(false);
+  const { nodes, waves, order } = layout;
+  const minWidth = Math.max(680, (waves.length + 2) * 138);
   useLayoutEffect(() => {
     if (!embedded || typeof ResizeObserver === "undefined") return;
     const element = host.current!;
-    const measure = () => setWide(element.clientWidth >= 680);
+    const measure = () => setWide(element.clientWidth >= minWidth);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [embedded]);
-  const order = graphOrder(execution.graph);
+  }, [embedded, minWidth]);
   const latest = (stage: Attempt["stage"]) => tasks.filter(item => item.stage === stage).at(-1);
   const fetch = latest("FETCH"), verify = latest("VERIFY"), report = latest("REPORT");
   const status = (item: Attempt | undefined, confirmed: boolean) =>
     confirmed ? "CONFIRMED" : !item ? "UNRECORDED" : item.completedAt ? "UNCONFIRMED" : "PENDING";
-  function card(id: SourceID | "CHECKOUT" | "REPORT", label: string, item: Attempt | undefined,
+  function card(id: CheckID | "CHECKOUT" | "REPORT", label: string, item: Attempt | undefined,
     state: keyof typeof resultTones | ReturnType<typeof status> | "RETURNED", us?: number) {
     const tones = { ...resultTones, RETURNED: "neutral", CONFIRMED: "success", UNRECORDED: "neutral", UNCONFIRMED: "warning", PENDING: "info" } as const;
     const content = <>
@@ -184,20 +191,37 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded, reportLa
         {us !== undefined && <> <span>{duration(us)}</span></>}</span>}
     </>;
     const check = id === "CHECKOUT" || id === "REPORT" ? undefined : id;
-    const node = item && check && hasOutput(item, check) ? { task: check, attempt: item.attempt } : undefined;
+    const node = item && check && hasOutput(item, check) ? logNode(check, item.attempt) : undefined;
     return item ? <button type="button" className={styles.job} data-run-node={id} data-node-state={state} data-job={id}
-      aria-expanded={node && selected?.task === id && selected.attempt === node.attempt}
+      aria-expanded={node && !!selected && logID(selected) === id && selected.attempt === node.attempt}
       onClick={event => node ? follow(node, event.currentTarget) : show(item, check)}>{content}</button> :
-      <div className={styles.job} data-run-node={id} data-node-state={state}>{content}</div>;
+      <div className={styles.job} data-run-node={id} data-node-state={state} data-job={id}>{content}</div>;
   }
   const start = card("CHECKOUT", market(execution.checkout.mode), fetch, status(fetch, !!fetch?.snapshot), fetch?.elapsedUs);
   const end = card("REPORT", reportLabel, report, returned ? "RETURNED" : status(report, !!report?.reportConfirmed), report?.elapsedUs);
-  function check(id: SourceID) {
-    const result = verify?.verification?.steps.find(step => step.kind === id)?.conclusion ?? verify?.nodeStates?.[id];
-    return card(id, market(`names.${id}`), result ? verify : undefined, result ?? "UNRECORDED", verify?.nodeTimings?.[id]?.elapsedUs);
+  const checked = (id: CheckID) =>
+    verify?.verification?.steps.find(step => stepID(step) === id)?.conclusion ?? verify?.nodeStates?.[id];
+  function check(id: CheckID) {
+    const result = checked(id);
+    const label = isScript(id) ? id + " · " + market("names.SOURCE_FILE_SIZE") : market(`names.${id}`);
+    return card(id, label, result ? verify : undefined, result ?? "UNRECORDED", verify?.nodeTimings?.[id]?.elapsedUs);
   }
-  const waves = stages(order);
-  return <section ref={host} className={styles.graph} data-run-graph={order} data-graph-revision={execution.revision}>
+  const leaves = nodes.filter(n => !nodes.some(other => other.needs.includes(n.id))).map(n => n.id);
+  const columns = [
+    { name: t("stage.FETCH"), jobs: [{ id: "CHECKOUT", state: "", after: [], content: start }] },
+    ...waves.map((wave, index) => ({
+      name: t("stage.VERIFY") + (waves.length > 1 ? " " + (index + 1) : ""),
+      jobs: wave.map(id => {
+        const needs = nodes.find(n => n.id === id)!.needs;
+        return { id, state: checked(id) === "NOT_RUN" ? "blocked" : "",
+          after: needs.length ? needs : ["CHECKOUT"], content: check(id) };
+      })
+    })),
+    { name: reportLabel, jobs: [{ id: "REPORT", state: "", after: leaves, content: end }] }
+  ];
+  const direct = selected && nodes.find(n => n.id === logID(selected));
+  return <section ref={host} className={styles.graph} data-run-graph={order} data-graph-revision={execution.revision}
+    data-run-rows={wide && !list ? Math.max(...waves.map(group => group.length)) : undefined}>
     <div className={styles.line}>
       <h3>{t("graph")} · {graph(order)}</h3>
       <span className={styles.revision}>{t("revision")} {execution.revision}</span>
@@ -207,17 +231,23 @@ function RunGraph({ execution, tasks, show, selected, follow, embedded, reportLa
     </div>
     <div onKeyDown={event => moveSelection(event, "focus")}>
       {wide && !list ? <Suspense fallback={<div className={styles.loadingGraph} role="status">{t("loading")}</div>}>
-        <JobGraph key={order} detailed dense={false} hidden={false} columns={[
-          { name: t("stage.FETCH"), jobs: [{ id: "CHECKOUT", state: "", after: [], content: start }] },
-          ...waves.map((wave, index) => ({
-            name: t("stage.VERIFY") + (waves.length > 1 ? " " + (index + 1) : ""),
-            jobs: wave.map(id => ({ id, state: verify?.verification?.steps.find(step => step.kind === id)?.conclusion === "NOT_RUN" ? "blocked" : "",
-              after: waves[index - 1] ?? ["CHECKOUT"], content: check(id) }))
-          })),
-          { name: reportLabel, jobs: [{ id: "REPORT", state: "", after: waves.at(-1)!, content: end }] }
-        ]} />
-      </Suspense> : <VerificationPath order={order} start={start} end={end}>{check}</VerificationPath>}
+        <JobGraph key={execution.revisionDigest} detailed dense={false} hidden={false}
+          columns={columns} directTo={order === "custom" ? direct?.id : undefined} />
+      </Suspense> : order === "custom" ? <div className={styles.compact} data-graph-layout={order}>
+        {columns.map(column => <div key={column.name}>
+          <strong>{column.name}</strong>
+          {column.jobs.map(job => <div key={job.id}>
+            {job.content}
+            {job.after.length > 0 && <p data-run-needs={job.id}>{market("script.needs")} · {job.after.join(" + ")}</p>}
+          </div>)}
+        </div>)}
+      </div> : <VerificationPath order={order} start={start} end={end}>{check}</VerificationPath>}
     </div>
+    {wide && !list && order === "custom" && direct &&
+      <p data-run-needs={direct.id}><strong>{direct.id}</strong> · {market("script.needs")} · {direct.needs.join(" + ") || "CHECKOUT"}</p>}
+    {layout.scriptDigest && <div className={styles.script} data-frozen-script="">
+      <span>{market("script.digest")}</span><Table.Identifier value={layout.scriptDigest} />
+    </div>}
     <p>{t("graphHint")}</p>
   </section>;
 }
@@ -229,6 +259,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
   const workflow = reportTo === "WORKFLOW";
   const reportLabel = t(workflow ? "workflowReport" : "stage.REPORT");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
+  const layout = useMemo(() => timing.execution && inspectGraph(timing.execution.graph), [timing.execution]);
   const last = tasks.at(-1);
   const returned = workflow && last?.stage === "REPORT" && last.completedAt &&
     (timing.checkState === "SUCCEEDED" || timing.checkState === "FAILED") ? last : undefined;
@@ -238,7 +269,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
   const name = useTranslations("TaskMarket.names");
   function toggle(node: LogNode, mode: Selection["mode"], button: HTMLButtonElement) {
     trigger.current = button;
-    select(current => current?.mode === mode && current.node.task === node.task &&
+    select(current => current?.mode === mode && logID(current.node) === logID(node) &&
       current.node.attempt === node.attempt ? undefined : { node, mode });
   }
   function follow(node: LogNode) {
@@ -250,18 +281,18 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
   }
   function output(node: LogNode, reserved: boolean) {
     const mode = reserved ? "record" : "page";
-    const active = selected?.mode === mode && selected.node.attempt === node.attempt && selected.node.task === node.task;
+    const active = selected?.mode === mode && selected.node.attempt === node.attempt && logID(selected.node) === logID(node);
     const label = t(active ? "output.hide" : reserved ? "output.follow" : "output.show");
     return <dd className={styles.logs}>
       <Button variant="ghost" size="small" data-action={reserved ? "follow-node-log" : "read-node-log"} aria-expanded={active}
-        aria-label={[label, name(node.task), t("attempt", { attempt: node.attempt })].join(" · ")}
+        aria-label={[label, node.nodeId, name(node.task), t("attempt", { attempt: node.attempt })].filter(Boolean).join(" · ")}
         onClick={event => toggle(node, mode, event.currentTarget)}>
         <SquareTerminal aria-hidden />{label}
       </Button>
       {active && (reserved ? follow(selected.node) : <NodeOutput {...access} runId={timing.runId} node={selected.node} />)}
     </dd>;
   }
-  function show(task: Attempt, id?: SourceID) {
+  function show(task: Attempt, id?: CheckID) {
     const entry = records.current?.querySelector<HTMLDetailsElement>(
       `[data-timing-stage="${task.stage}"][data-attempt="${task.attempt}"] > details`);
     if (!entry) return;
@@ -289,7 +320,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
     </section>;
   return <div className={styles.panel} data-embedded={embedded}>
     {!embedded && span}
-    {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show} embedded={embedded}
+    {timing.execution && layout && <RunGraph layout={layout} execution={timing.execution} tasks={tasks} show={show} embedded={embedded}
       reportLabel={reportLabel} returned={returned}
       selected={selected?.mode === "graph" ? selected.node : undefined}
       follow={(node, button) => toggle(node, "graph", button)} />}
@@ -315,7 +346,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
           <TimeRange {...task} />
           {task.stage === "FETCH" && <CheckoutResult task={task} />}
           {task.stage === "VERIFY" && <VerificationResults task={task} output={output}
-            vetFirst={!!timing.execution && graphOrder(timing.execution.graph) === "vetFirst"} />}
+            layout={layout} />}
           {task.stage === "REPORT" && <p>{workflow
             ? t(task === returned ? "workflowReturned" : "workflowUnconfirmed")
             : t(task.reportConfirmed ? "reportConfirmed" : "noReportReceipt")}</p>}

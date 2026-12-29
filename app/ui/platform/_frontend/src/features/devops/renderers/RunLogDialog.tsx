@@ -7,7 +7,8 @@ import { Alert, Brand, Button, Dialog, Spinner } from "@ui/xiak";
 import { MarkdownSummary } from "@ui/xiak/markdown/MarkdownSummary";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeFlow, deliveryClient } from "../repositories/delivery";
-import { followsLogPosition, maxOutputBytes, type LogChunk, type LogNode, type LogPair, type LogPosition, type LogPreview } from "../repositories/runLogStream";
+import { chunkID, logID,
+  type LogChunk, type LogHistory, type LogNode, type LogPair, type LogPreview } from "../repositories/runLogStream";
 import styles from "./RunLogDialog.module.css";
 
 type Reader = ReturnType<typeof deliveryClient>["log"]["follow"];
@@ -62,7 +63,7 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void, node?:
   const [status, setStatus] = useState<Status>("loading");
   const [output, setOutput] = useState(empty);
   const [previews, setPreviews] = useState<Preview[]>([]);
-  const position = useRef<{ sequence: number; last?: LogPosition; bytes: number }>({ sequence: 0, bytes: 0 });
+  const position = useRef<LogHistory | undefined>(undefined);
   const [following, setFollowing] = useState(true);
   const request = useRef<AbortController | undefined>(undefined);
   // Keep callbacks current without restarting an in-flight read on an unrelated render.
@@ -78,7 +79,7 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void, node?:
       const now = Math.max(Date.now(), Date.parse(readAt));
       const live = items.filter(p => Date.parse(p.expiresAt) > now);
       setPreviews(current => live.map(sample => nextPreview(sample, current.find(item =>
-        Date.parse(item.expiresAt) > now && item.node.task === sample.node.task && item.node.attempt === sample.node.attempt))));
+        Date.parse(item.expiresAt) > now && logID(item.node) === logID(sample.node) && item.node.attempt === sample.node.attempt))));
       expirations = live.map(p => setTimeout(() => {
         setPreviews(current => current.filter(item => item.node !== p.node));
       }, Date.parse(p.expiresAt) - now));
@@ -95,7 +96,7 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void, node?:
       const controller = new AbortController();
       request.current = controller;
       const { signal } = controller;
-      const cursor = position.current.sequence;
+      const cursor = position.current?.last?.sequence ?? 0;
       const timeout = setTimeout(() => {
         if (request.current !== controller) return;
         stop();
@@ -106,29 +107,17 @@ function useLogStream(reader: Reader, run: string, onExpired: () => void, node?:
       try {
         const end = await callbacks.current.reader(run, cursor, locale, signal, pair => {
           signal.throwIfAborted();
-          const { chunks, nextSequence } = pair.page;
-          const current = position.current;
-          if (pair.previews.some(p => current.last && (current.last.nodeSequence === undefined ||
-              current.last.step.kind === p.node.task || current.last.nodeSequence < current.last.sequence))) {
-            throw new Error("INVALID_LOG_PREVIEW");
-          }
-          const bytes = current.bytes + pair.bytes;
-          if (bytes > maxOutputBytes || (chunks[0] && current.last && !followsLogPosition(current.last, chunks[0]))) {
-            throw new Error("INVALID_LOG_ORDER");
-          }
-          const last = chunks.at(-1);
-          position.current = { sequence: nextSequence, bytes, last: last
-            ? { sequence: last.sequence, step: last.step, nodeSequence: last.nodeSequence } : current.last };
+          position.current = pair.history;
           setOutput(prev => append(prev, pair));
           replacePreviews(pair.previews, pair.page.readAt);
-          setStatus(nextSequence ? "streaming" : "waiting");
-        }, node);
+          setStatus(pair.page.nextSequence ? "streaming" : "waiting");
+        }, node, position.current);
         if (signal.aborted) return;
         if (end === "COMPLETE") {
           setStatus("complete");
           setFollowing(false);
         } else {
-          renewal = setTimeout(connect, position.current.sequence === cursor ? 1000 : 0);
+          renewal = setTimeout(connect, (position.current?.last?.sequence ?? 0) === cursor ? 1000 : 0);
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -218,13 +207,14 @@ export function CommandTail({ rows }: { rows: OutputLine[] }) {
   </div>;
 }
 
-type Batch = { task: LogNode["task"]; chunks: LogChunk[] };
+type Batch = { key: string; chunks: LogChunk[] };
 function byTask(chunks: LogChunk[]) {
   const groups: Batch[] = [];
   for (const chunk of chunks) {
     const last = groups.at(-1);
-    if (last?.task === chunk.step.kind) last.chunks.push(chunk);
-    else groups.push({ task: chunk.step.kind, chunks: [chunk] });
+    const key = chunkID(chunk) + "/" + (chunk.attempt ?? "legacy");
+    if (last?.key === key) last.chunks.push(chunk);
+    else groups.push({ key, chunks: [chunk] });
   }
   return groups;
 }
@@ -270,7 +260,7 @@ export function CommandOutput({ title, name = title, status, read, children, nod
   const id = useId();
   const viewLabel = t(raw ? "compactOutput" : "expandOutput", { name });
   return <section className={styles.command} data-view={raw ? "raw" : "activity"}
-    data-log-preview={node?.task} data-attempt={node?.attempt}>
+    data-log-preview={node && logID(node)} data-attempt={node?.attempt}>
     <div className={styles.entryHeader}>
       <button type="button" className={styles.disclosure} aria-expanded={expanded} aria-controls={id}
         onClick={() => { pin(true); setExpanded(!expanded); }}>
@@ -301,18 +291,23 @@ function TaskOutput({ batch, preview, single }: {
 } & ({ batch: Batch; preview?: never } | { batch?: never; preview: Preview })) {
   const t = useTranslations("PipelineConsole.stream");
   const name = useTranslations("TaskMarket.names");
-  const kind = preview ? preview.node.task : batch.task;
+  const first = batch?.chunks[0];
+  const kind = preview ? preview.node.task : first!.step.kind;
+  const id = preview ? logID(preview.node) : chunkID(first!);
+  const attempt = preview?.node.attempt ?? first?.attempt;
+  const label = (kind === "SOURCE_FILE_SIZE" ? id + " · " : "") + name(kind);
+  const full = label + (attempt ? " · " + t("attempt", { attempt }) : "");
   const read = () => preview ? preview.content : batch.chunks.map(chunk => chunk.content).join("");
-  return <CommandOutput title={single ? t("nodeOutput") : name(kind)} name={name(kind)} node={preview?.node} single={single}
+  return <CommandOutput title={single ? t("nodeOutput") : preview ? label : full} name={full} node={preview?.node} single={single}
     read={read} status={preview ? <span className={styles.preview} title={t("preview")}><span>{t("live")}</span></span> : t("archive")}>
     {raw => <>
       {preview && raw && <div className={styles.sequence}>
-        {kind} · {t("attempt", { attempt: preview.node.attempt })} · <time dateTime={preview.observedAt}>{preview.observedAt.slice(11, 19)} UTC</time>
+        {id} · {t("attempt", { attempt: preview.node.attempt })} · <time dateTime={preview.observedAt}>{preview.observedAt.slice(11, 19)} UTC</time>
       </div>}
       {preview ? (raw ? <LogText content={preview.content} /> : <CommandTail rows={preview.rows} />) :
         batch.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={kind}
-          data-log-node-sequence={chunk.nodeSequence}>
-          <div className={styles.sequence}>#{chunk.sequence} · {kind}{chunk.nodeSequence !== undefined &&
+          data-log-node-sequence={chunk.nodeSequence} data-log-node={chunk.nodeSequence && id} data-attempt={chunk.attempt}>
+          <div className={styles.sequence}>#{chunk.sequence} · {id}{chunk.nodeSequence !== undefined &&
             " · " + t("nodeChunk", { sequence: chunk.nodeSequence })}</div>
           <LogText content={chunk.content} />
         </div>)}
@@ -384,8 +379,8 @@ function LogFeed({ output, previews, status, single = false }: Pick<ReturnType<t
           <SquareTerminal aria-hidden />
           {t(status === "complete" ? "empty" : status === "streaming" ? "waiting" : status)}
         </div>}
-        {groups.map(batch => <TaskOutput key={batch.task} batch={batch} single={single} />)}
-        {previews.map(preview => <TaskOutput key={preview.node.task + "/" + preview.node.attempt} preview={preview} single={single} />)}
+        {groups.map(batch => <TaskOutput key={"archive/" + batch.key} batch={batch} single={single} />)}
+        {previews.map(preview => <TaskOutput key={"preview/" + logID(preview.node) + "/" + preview.node.attempt} preview={preview} single={single} />)}
       </div>
     </div>
     {!pinned && <Button size="small" variant="secondary" className={styles.latest} onClick={() => {
@@ -418,7 +413,7 @@ type NodeProps = { node: LogNode; runId: string; reader: Reader; close(): void; 
 // A different attempt must start with an empty terminal and its own archive cursor.
 export function NodeLogPanel(props: NodeProps) {
   const locale = useLocale();
-  return <NodeStream key={[props.runId, props.node.task, props.node.attempt, locale].join("/")} {...props} />;
+  return <NodeStream key={[props.runId, logID(props.node), props.node.attempt, locale].join("/")} {...props} />;
 }
 
 function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
@@ -430,9 +425,9 @@ function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
   useLayoutEffect(() => {
     if (ready) panel.current?.scrollIntoView?.({ block: "nearest", behavior: scrollBehavior() });
   }, [ready]);
-  return <div ref={panel} className={styles.panel} data-node-stream={node.task} data-attempt={node.attempt} data-log-stream={stream.status}>
+  return <div ref={panel} className={styles.panel} data-node-stream={logID(node)} data-attempt={node.attempt} data-log-stream={stream.status}>
     <div className={styles.row}>
-      <h3 className={styles.nodeName}><SquareTerminal aria-hidden />{name(node.task)} · {t("attempt", { attempt: node.attempt })}</h3>
+      <h3 className={styles.nodeName}><SquareTerminal aria-hidden />{node.nodeId && node.nodeId + " · "}{name(node.task)} · {t("attempt", { attempt: node.attempt })}</h3>
       <div className={styles.controls}>
         {stream.status !== "denied" && <StreamControl {...stream} />}
         <Button iconOnly size="small" variant="ghost" data-action="close-log" aria-label={t("closeNode")} title={t("closeNode")}
