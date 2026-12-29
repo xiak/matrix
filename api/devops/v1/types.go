@@ -107,7 +107,16 @@ type RepositoryBinding struct {
 	Status        RepositoryBindingStatus `json:"status"`
 }
 
-const RepositoryBindingPageSize = 24
+const RepositoryDirectoryPageSize = 24
+
+// RepositorySourcePage is a project-scoped choice of tenant connections.
+// Every item exposes only the approved connection's ID and name.
+type RepositorySourcePage struct {
+	Scope     ResourceScope       `json:"scope"`
+	ProjectID ResourceID          `json:"projectId"`
+	Items     []WorkspaceResource `json:"items"`
+	NextAfter ResourceID          `json:"nextAfter,omitempty"`
+}
 
 type RepositoryBindingPage struct {
 	Scope     ResourceScope       `json:"scope"`
