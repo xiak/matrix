@@ -250,7 +250,8 @@ func buildPaths() object {
 				},
 			},
 		},
-		"/v1/my-work": object{"get": personalWorkOperation()},
+		"/v1/check-history": object{"get": checkHistoryOperation()},
+		"/v1/my-work":       object{"get": personalWorkOperation()},
 		"/v1/projects": object{
 			"get": workspaceOperation("listDevOpsProjects", "List authorized projects"),
 			"post": createOperation(
@@ -860,6 +861,21 @@ func moduleUsageOperation() object {
 	responses["200"] = response("Up to eight readable signed publications by ledger time and artifact ID descending. Target is the enrolled destination, not a runtime observation.", "GoModuleUsagePage", nil)
 	return object{"operationId": "getProjectGoModuleUsage", "summary": "Inspect linked Go modules in authorized project artifacts",
 		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": object{"type": "string", "pattern": "^artifact-[a-f0-9]{64}$"}, "description": "Exclusive last visible artifact ID from this project. Access is rechecked."}}, "responses": responses}
+}
+
+func historyProjects() object {
+	return object{"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": openapi31.Ref("ResourceID")}
+}
+
+func checkHistoryOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
+	responses["200"] = response("Visible terminal MR checks in descending admission order. GAP reports contiguous progress only. Above 64 visible checks LIMIT requires a narrower window. No partial totals.", "CheckHistory", nil)
+	return object{"operationId": "getCheckHistory", "summary": "Reconcile archived terminal MR checks for authorized projects over up to 31 days",
+		"parameters": []any{
+			object{"name": "projectId", "in": "query", "required": true, "style": "form", "explode": true, "schema": historyProjects()},
+			object{"name": "from", "in": "query", "required": true, "schema": checkSecond(), "description": "Inclusive UTC admission time."},
+			object{"name": "until", "in": "query", "required": true, "schema": checkSecond(), "description": "Exclusive UTC admission time."}},
+		"responses": responses}
 }
 
 func checkMetricsOperation() object {
@@ -1473,6 +1489,21 @@ func deliverySchemas(s object) {
 	s["CheckMetrics"].(object)["oneOf"] = []any{
 		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "summary": false, "evidenceDigest": false}},
 		object{"properties": object{"status": object{"const": "READY"}}, "required": []string{"summary", "evidenceDigest"}},
+	}
+	closed("HistoryPosition", object{"startedAt": stamp, "runId": run})
+	historyCount := object{"type": "integer", "minimum": 0, "maximum": 64}
+	closed("HistoryProgress", object{"expected": historyCount, "indexed": historyCount, "conflicts": historyCount,
+		"through": ref("HistoryPosition"), "lastProcessedAt": stamp}, "through", "lastProcessedAt")
+	closed("HistoryItem", object{"projectId": id, "eventId": pattern("^audit-[0-9a-f]{64}$"), "version": positive, "receivedAt": stamp, "processedAt": stamp,
+		"check": object{"allOf": []any{ref("CheckSample"), object{"required": []string{"completedAt"}, "properties": object{"checkState": enum("SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION")}}}}})
+	closed("CheckHistory", object{
+		"scope": ref("ResourceScope"), "projectIds": historyProjects(), "window": object{"allOf": []any{ref("CheckWindow"), object{"properties": object{"pipelineId": false}}}},
+		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "evidenceDigest": digest,
+	}, "summary", "evidenceDigest", "progress")
+	s["CheckHistory"].(object)["oneOf"] = []any{
+		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "evidenceDigest": false}},
+		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "evidenceDigest": false}, "required": []string{"progress"}},
+		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "evidenceDigest", "progress"}},
 	}
 	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
 	label := object{"type": "string", "minLength": 1, "maxLength": 240}

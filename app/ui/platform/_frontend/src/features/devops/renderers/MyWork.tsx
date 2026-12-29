@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowRight, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Search, Workflow, X } from "lucide-react";
+import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Search, Workflow, X } from "lucide-react";
 import { Badge, Button, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
@@ -19,12 +19,16 @@ type Props = {
   openReview(project?: string, review?: WorkReview): void; openChange(project: string, change: WorkChange): void;
 };
 
+const HistoryDialog = lazy(async () => ({ default: (await import("./CheckMetrics")).CheckMetricsDialog }));
+
 const pageSize = 6;
 const releaseOrder = { FAILED: 0, BLOCKED: 1, APPROVED: 2, RELEASING: 3, WAITING_APPROVAL: 4, SUCCEEDED: 5, REJECTED: 6, EXPIRED: 7, CANCELLED: 8 };
 
 export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, openProject, openDirectory, openPage,
   view, setView, openReview, openChange, tenant, credential, routes, onExpired, refresh }: Props) {
   const t = useTranslations("PipelineConsole");
+  const metrics = useTranslations("CheckMetrics");
+  const [history, showHistory] = useState(false);
   const review = useTranslations("ReleaseFlow");
   const collection = useTranslations("Collection");
   const locale = useLocale();
@@ -196,6 +200,10 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
           data-work-project={id} onClick={() => openProject(id)}>
           <Folder aria-hidden /><span title={id}>{namedProjects.get(id)}</span><ChevronRight aria-hidden />
         </Button>)}
+        {!!projects.length && <Button variant="ghost" className={styles.link} data-action="check-history"
+          aria-haspopup="dialog" onClick={() => showHistory(true)}>
+          <ChartNoAxesCombined aria-hidden /><span>{metrics("history")}</span><ChevronRight aria-hidden />
+        </Button>}
       </section>
       {visits.length ? <section aria-label={t("recent")}>
         <div className={styles.heading}><Typography.Title as="h2" level={3}>{t("recent")}</Typography.Title></div>
@@ -212,5 +220,9 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
         </Button>)}
       </section> : null}
     </aside>
+    {history && !!projects.length && <Suspense fallback={<p role="status">{metrics("loading")}</p>}>
+      <HistoryDialog key={projects.map(p => p.id).join("/")} projects={projects} tenant={tenant} routes={routes}
+        credential={credential} onExpired={onExpired} close={() => showHistory(false)} />
+    </Suspense>}
   </div>;
 }
