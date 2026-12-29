@@ -168,21 +168,24 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
   const [decision, decide] = useState<Decision>();
   const [busy, pending] = useState(false);
   const [problem, fail] = useState<"changed" | "createConflict" | "unknown" | "invalid">();
+  const draftId = useRef<string>(undefined);
   const key = useRef<{ intent: string; token: string }>(undefined);
   const request = useRef<AbortController>(undefined);
   const header = useRef<HTMLElement>(null);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => { header.current?.focus(); }, [editing, evidence, receipt, problem]);
 
-  async function submit(id: string, command: RequirementCommand) {
+  async function submit(command: RequirementCommand) {
     if (salesClosed || history || request.current || problem === "changed" ||
-        command.expectedVersion !== (item?.version ?? 0) || (item && id !== item.id)) return;
+        command.expectedVersion !== (item?.version ?? 0) || (!item && selection !== "new")) return;
     if (command.action === "SAVE") {
       if (!editing || item?.state === "ACCEPTED") return;
     } else if (!item || !(decisions[item.state] as readonly Decision[]).includes(command.action) ||
         (command.action !== "DEFER" && subjectId === item.owner) || (command.action === "ACCEPT" && !item.changes.length)) return;
     const controller = new AbortController();
     request.current = controller;
+    // Keep the same resource for retries, including an unconfirmed first save.
+    const id = item?.id ?? (draftId.current ??= requestToken("req-"));
     const intent = JSON.stringify([id, command]);
     if (key.current?.intent !== intent) key.current = { intent, token: requestToken("console-") };
     const timer = setTimeout(() => {
@@ -266,7 +269,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
         edit(false);
         if (problem === "invalid") fail(undefined);
       }}
-      onSave={(id, content) => void submit(id, { action: "SAVE", expectedVersion: item?.version ?? 0, ...content })} /> :
+      onSave={content => void submit({ action: "SAVE", expectedVersion: item?.version ?? 0, ...content })} /> :
       item && <>
         <Details item={item} busy={busy} inspect={inspect}
           check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
@@ -284,7 +287,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
           </div>
         </div>}
         {decision && !salesClosed && !history && <DecisionPrompt action={decision} item={item} close={() => decide(undefined)}
-          onConfirm={(reason) => void submit(item.id, { action: decision, expectedVersion: item.version, reason })} />}
+          onConfirm={(reason) => void submit({ action: decision, expectedVersion: item.version, reason })} />}
       </>}
   </article>;
 }

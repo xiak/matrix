@@ -17,7 +17,7 @@
   gap: var(--xiak-space-24) var(--xiak-spacing-comfortable);
 }
 .grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
-@container xiak-fields (max-width: 26rem) {
+@container xiak-fields (width < 32rem) {
   .grid { grid-template-columns: minmax(0, 1fr); }
 }
 .field, .implicit { display: grid; align-content: start; min-width: 0; gap: var(--xiak-spacing-narrow); }

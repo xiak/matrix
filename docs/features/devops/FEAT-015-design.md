@@ -450,7 +450,7 @@ MATRIX 的流程定义保存节点、依赖、必经条件、允许的操作和�
 
 **职责**　用一项业务目标串起多仓开发、测试、交付与验收。
 
-**已有能力**　[需求领域](../../../app/service/devops/internal/delivery/domain/requirement.go)已有编辑、评审、退回、延期、验收和缺陷记录。[需求页](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRequirements.tsx)可从运行反查。已有[签名安装下的三仓验收](FEAT-015-delivery.md#临时签名安装与三仓结算)。
+**已有能力**　[需求领域](../../../app/service/devops/internal/delivery/domain/requirement.go)已有编辑、评审、退回、延期、验收和缺陷记录。[需求页](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRequirements.tsx)可从运行反查。新建时用户从标题开始填写。首次保存由控制台生成需求 ID，同一草稿的重试和后续编辑沿用该 ID。已有[签名安装下的三仓验收](FEAT-015-delivery.md#临时签名安装与三仓结算)。
 
 **待补工作**　补跨团队子项、按规则自动推进和外部事项同步。每个字段只指定一个权威来源，外部标识加来源范围与版本。回调去重，旧版本不覆盖新状态。写回超时先查外部版本，冲突交负责人处理。缺陷重开保留上次验收依据。
 
@@ -1381,16 +1381,16 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 | 操作 | 现有实现 | 尚缺的独立操作 |
 | --- | --- | --- |
-| 建项目 | [项目管理](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevOpsWorkspace.tsx)按名称或 ID 搜索，分栏显示名称、ID 与流水线数量。首次开通和后续新建都在独立表单页确认租户、填写显示名称与项目 ID。新建时隐藏列表和工具栏。通过返回、取消或 Esc 回到来源页，恢复项目管理的筛选、分页和按钮焦点。名称支持中文，限 1–63 个字符。允许同名，ID 重复时提示且保留输入。[创建](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)与按 ID 读取分别授权。创建成功后若读取失败，只重试读取。目录返回 403 时可按 ID 打开已获准项目。无权与不存在显示同一提示，离开后清空选择 | 成员与权限入口、归档和恢复 |
+| 建项目 | [项目管理](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevOpsWorkspace.tsx)按名称或 ID 搜索，分栏显示名称、ID 与流水线数量。首次开通和后续新建都在独立表单页确认租户并填写显示名称。控制台自动提供项目 ID，已有系统要求固定标识时可在高级设置指定。新建时隐藏列表和工具栏。通过返回、取消或 Esc 回到来源页，恢复项目管理的筛选、分页和按钮焦点。名称支持中文，限 1–63 个字符。允许同名，ID 重复时提示且保留输入。[创建](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)与按 ID 读取分别授权。创建成功后若读取失败，只重试读取。目录返回 403 时可按 ID 打开已获准项目。无权与不存在显示同一提示，离开后清空选择 | 成员与权限入口、归档和恢复 |
 | 配置连接 | [连接契约](../../../api/devops/v1/types.go)将适配器、端点与用途凭据引用分开。服务端支持创建、更新凭据引用、按 ID 重检。工作台选择已配置的连接 | 管理员独立配置与授权路径，按用途核验读、收事件、回写和条件合入，显式显示各项状态 |
-| 关联代码仓库 | [后端用例](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)已能单独创建、读取、更新、重检项目下的仓库绑定。[项目代码仓库](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRepositories.tsx)可独立列举和重检获准的绑定，未建流水线时也可进入。[添加仓库](../../../app/ui/platform/_frontend/src/features/devops/renderers/RepositoryPicker.tsx)进入独立的三步表单页。先输入已知连接 ID 或从已授权目录选择连接，再逐页查看并按页多选，最后核对并确认。[控制台向导](../../../app/ui/platform/_frontend/src/features/devops/renderers/PipelineSetup.tsx)在受管交付中选择已登记执行器，或从账号可用的 Gitea 仓库注册，并指定 Zot 去向。创建流水线时逐项核对项目、连接及绑定 | 连接自助配置、远端检索、改名确认与安全解联。现有接入范围不能代表 GitLab、GitHub 或所有可读 Git 仓库 |
+| 关联代码仓库 | [后端用例](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service.go)已能单独创建、读取、更新、重检项目下的仓库绑定。[项目代码仓库](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRepositories.tsx)可独立列举和重检获准的绑定，未建流水线时也可进入。[添加仓库](../../../app/ui/platform/_frontend/src/features/devops/renderers/RepositoryPicker.tsx)进入独立的三步表单页。先输入已知连接 ID 或从已授权目录选择连接，再逐页查看并按页多选，最后核对仓库和默认分支。默认自动填写绑定标识，需匹配已有授权时可在高级设置指定。[控制台向导](../../../app/ui/platform/_frontend/src/features/devops/renderers/PipelineSetup.tsx)在受管交付中选择已登记执行器，或从账号可用的 Gitea 仓库注册，并指定 Zot 去向。创建流水线时逐项核对项目、连接及绑定 | 连接自助配置、远端检索、改名确认与安全解联。现有接入范围不能代表 GitLab、GitHub 或所有可读 Git 仓库 |
 | 交付 | 流水线修订引用仓库绑定，可按项目把多条流水线编为一批。应用托管可选 | 从已接入仓库按需配置触发与执行，展示未满足的具体能力。无托管、无制品库、无在线执行器时仍可做已授权的非执行工作 |
 
 **设计边界**　租户由登录主体决定。项目持有业务范围，连接持有访问某个代码服务实例的方式，绑定声明项目使用哪一个远端仓库，并记录经核验的默认分支。一个项目可有零到多个绑定，一条连接可供多个仓库使用，每个绑定只指向一条连接下的一个远端仓库。多项目可复用连接，每次逐项目、逐仓授权。流水线引用绑定和配置修订。Zot 属于制品去向，应用部署属于托管目标。两者都不能充当源码仓库。项目和连接分别管理生命周期。
 
 | 目标入口 | 用户操作与回执 | 服务端约束与失败恢复 |
 | --- | --- | --- |
-| DevOps → 项目 | 搜索可见项目，按名称、ID、当前可用状态辨认。新建填写显示名称和项目 ID，预览所在租户。无 Git 时只给出可选的接入引导。成功进入该项目概览，显示「需求与计划」「代码仓库」「成员与权限」「流水线」 | 复用 `GET /v1/projects` 与 `POST /v1/projects` 的 `{id,name}`。服务端执行 `devops.project.create`、租户内 ID 唯一、配额和幂等校验。目标允许同名不同 ID。重复 ID 仅对可读项目提供打开入口，不隐式切换或覆盖。创建成功后按 `devops.project.read` 重读，缺权单独提示，重试读取不重复创建 |
+| DevOps → 项目 | 搜索可见项目，按名称、ID、当前可用状态辨认。新建填写显示名称，预览所在租户。无 Git 时只给出可选的接入引导。成功进入该项目概览，显示「需求与计划」「代码仓库」「成员与权限」「流水线」 | 复用 `GET /v1/projects` 与 `POST /v1/projects` 的 `{id,name}`。服务端执行 `devops.project.create`、租户内 ID 唯一、配额和幂等校验。目标允许同名不同 ID。重复 ID 仅对可读项目提供打开入口，不隐式切换或覆盖。创建成功后按 `devops.project.read` 重读，缺权单独提示，重试读取不重复创建 |
 | 项目 → 成员与权限 | 查看当前主体能做的事。从授权管理选择现有用户、组和项目范围，按需要分给项目维护人、需求评审人和版本负责人 | 复用 IAM 主体和授权决定，限定项目及所需资源。项目创建、管理连接、使用仓库、触发构建、批准、发布分别判断。指定负责人、邀请入组或读到项目均不代授上述动作。无目录权限不加载全租户名单 |
 | 项目 → 代码仓库 → 添加仓库 | 选已授权连接。没有时，获准的连接管理员可进入连接配置，其他人看到申请指引。托管方式选已开通实例，外部方式选已支持的适配器和获准端点。配置完成回到原项目 | 连接所有者按 `devops.source-connection.create/read/update/recheck` 配置与核验。服务端从受信存储解析凭据引用。前端不接收令牌或密钥。连接身份变更另建连接。Gitea 先验收，GitLab、GitHub 经 D14 分别开放 |
 | 选择已有仓库 | 在可见组织与仓库内按路径检索，逐项展示连接名、仓库路径、默认分支、可读性与上次核对时间。多选时逐仓确认可信分支。首期只关联已存在的远端仓库 | 远端发现按用途授权，分页之前限制主体、项目与连接。提交时服务端重新核对连接身份、远端稳定 ID、路径、分支和读权限。发现或重检不要求交付容量，不写 Webhook、不创建远端仓库 |

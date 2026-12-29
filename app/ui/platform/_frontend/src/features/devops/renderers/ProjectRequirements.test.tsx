@@ -216,14 +216,15 @@ it("does not display evidence with a mismatched input digest", async () => {
 });
 
 it("selects exact change references, excludes other runs of the same pipeline and saves only the chosen input", async () => {
-  const f = service({ ...base, items: [] }, catalog, draft);
+  const f = service({ ...base, items: [] }, catalog);
+  f.mockImplementationOnce((url: string) => Promise.resolve(Response.json({ ...draft, id: url.split("/").at(-1) })));
   render(entry("operator"));
   await screen.findByText(/项目暂无需求/);
   click("new-requirement");
   click("SAVE");
   expect(f).toHaveBeenCalledTimes(1);
   for (const [name, value] of Object.entries({
-    "requirement-id": row.id, title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),
+    title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),
     design: draft.design, criteria: draft.criteria, risk: draft.risk
   })) fill(name, value);
   click("choose-changes");
@@ -233,6 +234,7 @@ it("selects exact change references, excludes other runs of the same pipeline an
   click("apply-changes");
   click("SAVE");
   await state("DRAFT");
+  expect(f.mock.calls[2]?.[0]).toMatch(/\/requirements\/req-[a-f0-9]+$/);
   expect(JSON.parse(f.mock.calls[2]?.[1].body)).toEqual({ action: "SAVE", expectedVersion: 0, title: row.title,
     release: row.release, plannedAt: row.plannedAt, design: draft.design, criteria: draft.criteria, risk: draft.risk, changes: [change] });
   expect(btn("APPROVE").disabled).toBe(true);
@@ -241,25 +243,27 @@ it("selects exact change references, excludes other runs of the same pipeline an
   expect(f.mock.calls[2]?.[1].headers["Idempotency-Key"]).toMatch(/^console-[a-f0-9]{32}$/);
 });
 
-it("keeps the draft after a duplicate ID and requires a new explicit submission", async () => {
-  const f = service(list, 409, { ...draft, id: "free", changes: [] });
+it.each([409, 503])("keeps the draft and reuses its ID for an explicit retry after HTTP %i", async status => {
+  const f = service(list, status);
+  f.mockImplementationOnce((url: string) => Promise.resolve(Response.json({ ...draft, id: url.split("/").at(-1), changes: [] })));
   render(entry("operator"));
   await screen.findByText(row.title);
   click("new-requirement");
   for (const [name, value] of Object.entries({
-    "requirement-id": row.id, title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),
+    title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),
     design: draft.design, criteria: draft.criteria, risk: draft.risk
   })) fill(name, value);
   click("SAVE");
-  await screen.findByText(/已保留填写内容/);
+  await screen.findByText(status === 409 ? /已保留填写内容/ : /暂时无法确认/);
   expect(screen.getByDisplayValue(row.title)).toBeTruthy();
   expect(document.querySelector("fieldset:disabled")).toBeNull();
-  fill("requirement-id", "free");
+  expect(document.querySelector('[name="requirement-id"]')).toBeNull();
   expect(f).toHaveBeenCalledTimes(2);
   click("SAVE");
   await state("DRAFT");
-  expect(f.mock.calls[2]?.[0]).toBe(installedRoutes.devops + root + "/free");
-  expect(f.mock.calls[1]?.[1].headers["Idempotency-Key"]).not.toBe(f.mock.calls[2]?.[1].headers["Idempotency-Key"]);
+  expect(f.mock.calls[2]?.[0]).toBe(f.mock.calls[1]?.[0]);
+  expect(f.mock.calls[2]?.[1].body).toBe(f.mock.calls[1]?.[1].body);
+  expect(f.mock.calls[2]?.[1].headers["Idempotency-Key"]).toBe(f.mock.calls[1]?.[1].headers["Idempotency-Key"]);
 });
 
 it.each([["RETURN", "RETURNED"], ["DEFER", "DEFERRED"]])("requires another draft after %s", async (action, next) => {

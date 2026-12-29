@@ -3547,7 +3547,7 @@ it("opens a tenant from the signed product workspace and continues in the create
   vi.stubGlobal("fetch", f);
   render(product());
   fireEvent.change(await screen.findByRole("textbox", { name: /项目名称|Project name/ }), { target: { value: "Sales" } });
-  expect(byIdField().value).toBe("sales");
+  expect(byIdField()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /开通并创建项目|Enable and create project/ }));
   await screen.findByRole("option", { name: /Sales/ });
   const writes = f.mock.calls.filter(([, init]) => init.method === "POST");
@@ -3575,19 +3575,44 @@ async function newProject(...responses: (Response | Promise<Response>)[]) {
   fireEvent.click(trigger);
   const form = within(screen.getByRole("form", { name: /新建项目|New project/ }));
   const name = form.getByRole("textbox", { name: /项目名称|Project name/ });
-  const id = form.getByRole("textbox", { name: /项目 ID|Project ID/ });
+  expect(form.queryByRole("textbox", { name: /项目 ID|Project ID/ })).toBeNull();
   const create = form.getByRole("button", { name: /创建项目|Create project/ });
-  return { fetch, trigger, name, id, create, form };
+  return { fetch, trigger, name, create, form };
 }
 
+function projectOptions(form: ReturnType<typeof within>) {
+  fireEvent.click(form.getByRole("button", { name: /高级设置|Advanced settings/ }));
+  const id = form.getByRole("textbox", { name: /项目 ID|Project ID/ });
+  return id;
+}
+
+it.each(["商城结算", "Sales"])("creates %s by name alone and keeps its automatic ID for an unconfirmed retry", async title => {
+  const { fetch, name, create } = await newProject(refused(503), refused(503));
+  fireEvent.change(name, { target: { value: title } });
+  fireEvent.click(create);
+  await screen.findByRole("alert");
+  fireEvent.click(create);
+  await screen.findByRole("alert");
+  const writes = fetch.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(2);
+  const request = JSON.parse(writes[0]![1].body);
+  expect(request.name).toBe(title);
+  expect(request.id).toMatch(/^project-[a-f0-9]+$/);
+  expect(writes[1]![1].body).toBe(writes[0]![1].body);
+  expect(writes[1]![1].headers["Idempotency-Key"]).toBe(writes[0]![1].headers["Idempotency-Key"]);
+});
+
 it("validates project fields independently, rejects visible duplicate IDs and discards the cancelled draft", async () => {
-  const { fetch, trigger, name, id, create, form } = await newProject();
+  const { fetch, trigger, name, create, form } = await newProject();
   expect(trigger.isConnected).toBe(false);
   expect(document.querySelector("[data-project-list], select[name=project]")).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(name);
   fireEvent.change(name, { target: { value: "Sales" } });
-  expect(id).toHaveProperty("value", "sales");
+  expect(create).toHaveProperty("disabled", false);
+  const id = projectOptions(form);
+  expect(id).toHaveProperty("value", "");
+  fireEvent.change(id, { target: { value: "sales" } });
   expect(create).toHaveProperty("disabled", true);
   expect(form.getByRole("alert").textContent).toMatch(/已被使用|already in use/);
   fireEvent.change(id, { target: { value: "orders/api" } });
@@ -3604,8 +3629,8 @@ it("validates project fields independently, rejects visible duplicate IDs and di
   const reopen = () => screen.getByRole("button", { name: /新建项目|New project/ });
   expect(document.activeElement).toBe(reopen());
   fireEvent.click(reopen());
-  expect(byIdField().value).toBe("");
-  fireEvent.keyDown(byIdField(), { key: "Escape" });
+  expect(byIdField()).toBeNull();
+  fireEvent.keyDown(screen.getByRole("textbox", { name: /项目名称|Project name/ }), { key: "Escape" });
   expect(document.activeElement).toBe(reopen());
   expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
 });
@@ -3613,7 +3638,8 @@ it("validates project fields independently, rejects visible duplicate IDs and di
 it("creates by ID once, admits a duplicate display name and retries only the authorized read after creation", async () => {
   const order = projectRecord("sales-old", "Sales");
   const receipt = delayedDirectory();
-  const { fetch, name, id, create, form } = await newProject(receipt.promise, refused(), Response.json(order));
+  const { fetch, name, create, form } = await newProject(receipt.promise, refused(), Response.json(order));
+  const id = projectOptions(form);
   fireEvent.change(name, { target: { value: "Sales" } });
   fireEvent.change(id, { target: { value: "sales-old" } });
   fireEvent.click(create);
@@ -3635,7 +3661,8 @@ it("creates by ID once, admits a duplicate display name and retries only the aut
 it.each([[403, "FORBIDDEN", /权限|permission/], [403, "READ_ONLY_DEMO", /只读|read-only/],
   [409, "CONFLICT", /占用|taken/], [429, "RESOURCE_EXHAUSTED", /名额|limit/]] as const)(
   "keeps the project draft and current selection after HTTP %s %s", async (status, code, message) => {
-  const { fetch, name, id, create, form } = await newProject(Response.json({ code }, { status }));
+  const { fetch, name, create, form } = await newProject(Response.json({ code }, { status }));
+  const id = projectOptions(form);
   fireEvent.change(name, { target: { value: "商城结算" } });
   fireEvent.change(id, { target: { value: "checkout" } });
   fireEvent.click(create);
@@ -3672,9 +3699,10 @@ it.each(["FORBIDDEN", "READ_ONLY_DEMO"])("keeps local preview separate from serv
 
 it("reuses the same create intent after an uncertain outcome and rejects a different tenant's receipt", async () => {
   const record = projectRecord("checkout", "商城结算");
-  const { fetch, name, id, create, form } = await newProject(
+  const { fetch, name, create, form } = await newProject(
     Response.json({ ...record, metadata: { ...record.metadata, scope: { tenantId: "other" } } }, { status: 201 }),
     Response.json(record, { status: 201 }), Response.json(record));
+  const id = projectOptions(form);
   fireEvent.change(name, { target: { value: "商城结算" } });
   fireEvent.change(id, { target: { value: "checkout" } });
   fireEvent.click(create);
@@ -4380,6 +4408,9 @@ it("discovers repositories by exact source and retries only the unconfirmed bind
   expect(f.mock.calls[4]![0]).toBe(installedRoutes.devops + "projects/sales/source-connections/gitea-east/repositories?page=1");
   for (const field of selectedRepositories()) fireEvent.click(field);
   fireEvent.click(projectAction("review-repositories"));
+  expect(document.querySelector('input[name="binding-id"]')).toBeNull();
+  expect(projectAction("confirm-repositories").disabled).toBe(false);
+  fireEvent.click(projectAction("advanced-options"));
   const ids = document.querySelectorAll<HTMLInputElement>('input[name="binding-id"]');
   fireEvent.change(ids[1]!, { target: { value: ids[0]!.value } });
   expect(projectAction("confirm-repositories").disabled).toBe(true);
