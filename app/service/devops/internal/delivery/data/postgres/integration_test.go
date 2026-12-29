@@ -3476,11 +3476,30 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if e != nil || pendingDuty.Active.User != editor.Subject.ID || pendingDuty.Pending.User != reviewer.Subject.ID {
 				t.Fatal("lost duty", e)
 			}
+			originalQuery := mainline.VerificationQuery{Requirement: id, Version: approved.Version, Item: 1}
+			beforeMove, e := restored.WorkflowVerification(ctx, projectID, originalQuery, editor, fresh(editor))
+			if e != nil || !beforeMove.Eligible {
+				t.Fatal("reviewed workflow before rescheduling", e)
+			}
 			moved := save(approved.Version)
 			moved.Release = "next-window"
 			moved.Changes = draft.Changes
 			if _, e := restored.Requirement(ctx, "", projectID, id, 0, editor, &moved, "reschedule", permit(editor)); e != nil {
 				t.Fatal("reschedule", e)
+			}
+			history, e := restored.WorkflowVerification(ctx, projectID, originalQuery, editor, fresh(editor))
+			if e != nil || history.Eligible || history.WorkflowReceipt != beforeMove.WorkflowReceipt {
+				t.Fatal("rescheduled requirement lost or reopened an earlier invocation", e)
+			}
+			frozen := domain.WorkflowVerificationCommand{Version: originalQuery.Version, Item: originalQuery.Item, Basis: history.Basis, Expected: &history.Entry}
+			if _, e := restored.StartWorkflowVerification(ctx, projectID, id, editor, fresh(editor), frozen, "stale-workflow"); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("dispatched from a superseded requirement", e)
+			}
+			newQuery := originalQuery
+			newQuery.Version++
+			updated, e := restored.WorkflowVerification(ctx, projectID, newQuery, editor, fresh(editor))
+			if e != nil || updated.Eligible || updated.Basis == history.Basis || updated.Child != nil || updated.Entry != 0 {
+				t.Fatal("new draft inherited the old workflow", e)
 			}
 			previous, e := restored.ReleaseIntegration(ctx, projectID, draft.Release, reviewer, fresh(reviewer))
 			if e != nil || previous.Status != "EMPTY" || previous.Digest != "" || len(previous.Items)+len(previous.Members) != 0 {
