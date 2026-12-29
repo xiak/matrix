@@ -3,11 +3,11 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, RefreshCw, Server, X } from "lucide-react";
-import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, FormField, Input, Sider,
+import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider,
   SearchInput, Table, TablePagination, defaultTablePageSize, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { setupClient, type Directory } from "../repositories/provisioning";
+import { setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
 import { type ChangeReference, type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import type { ReleaseSource } from "../repositories/softwareReleases";
@@ -27,8 +27,8 @@ const ModuleUsage = lazy(() => import("./ModuleUsage"));
 const TaskMarket = lazy(() => import("./TaskMarket"));
 const PlanPolicyDialog = lazy(() => import("./PlanPolicy"));
 const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
-const RunExample = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_MATRIX_DEVOPS_RUN_PREVIEW === "1"
-  ? lazy(() => import("./PipelineRunPreview")) : null;
+const interactivePreview = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_MATRIX_DEVOPS_RUN_PREVIEW === "1";
+const RunExample = interactivePreview ? lazy(() => import("./PipelineRunPreview")) : null;
 type WorkspaceProps = {
   sessionId?: string; subjectId?: string;
   view?: DevOpsView; changeView?: (view: DevOpsView) => void;
@@ -106,6 +106,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const history = useTableHistory<string, Labels>(pipelinesSlot, true, partition);
   const visits = useTableHistory<VisitRecord[]>(recentSlot, true, partition);
   const [verified, setDirectory] = useState<Directory>();
+  // Browser-only samples never enter the authorized directory, history or project picker.
+  const [examples, setExamples] = useState<ResourceChoice[]>([]);
   const [direct, setDirect] = useState<DirectAccess>();
   const [lookup, setLookup] = useState("");
   const [switching, setSwitching] = useState(false);
@@ -151,6 +153,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     focusAfterBack.current = undefined;
   }
   function invalidate(error?: Failure) {
+    setExamples([]);
     stop(pending.current);
     clearSelection();
     visits.forget();
@@ -257,6 +260,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     read("projects", id);
   }
   function refresh() {
+    setExamples([]);
     setDirect(undefined);
     setLookup("");
     setSwitching(false);
@@ -615,7 +619,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
     {directory && <>
       {verified && !direct && !salesClosed && (!active || adding) &&
-        <ProjectCreation tenant={tenant} credential={credential} routes={routes} projects={verified.projects}
+        <ProjectCreation tenant={tenant} credential={credential} routes={routes}
+          projects={examples.length ? [...examples, ...verified.projects] : verified.projects}
+          onPreview={interactivePreview && active ? item => {
+            leavePage();
+            setProjectHome(false);
+            setManaging(true);
+            setExamples(previous => [item, ...previous]);
+          } : undefined}
           busy={opening} setBusy={setOpening} onClose={() => setAdding(false)}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onCreated={item => {
@@ -645,8 +656,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       })}
       {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
-      {managing && verified && active && <ProjectDirectory directory={verified} project={project} pipelinesReady={pipelinesReady} disabled={locked}
-        enter={enter} />}
+      {managing && verified && active && <ProjectDirectory key={examples.length} directory={verified} project={project}
+        pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter} />}
       {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={projectHome ? "overview" : view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
         initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
@@ -661,16 +672,18 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter }: {
+function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter, examples = [] }: {
   directory: Directory; project: string; pipelinesReady: boolean; disabled: boolean; enter(id: string): void;
+  examples?: ResourceChoice[];
 }) {
   const t = useTranslations("PipelineConsole");
   const collection = useTranslations("Collection");
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(1);
   const [size, setSize] = useState(defaultTablePageSize);
+  const [example, inspect] = useState<ResourceChoice>();
   const term = query.trim().toLowerCase();
-  const matches = directory.projects.filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
+  const matches = [...examples, ...directory.projects].filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
   const labels = [t("projectName"), t("projectId"), t("views.pipelines")];
@@ -685,22 +698,36 @@ function ProjectDirectory({ directory, project, pipelinesReady, disabled, enter 
     <Table data-project-list className={styles.projectTable} aria-label={t("manageProjects")} compact={["main", "summary", "value"]} mobileLayout="grid"
       empty={!matches.length && collection("noMatchingItems")}>
       <Table.Head labels={labels} />
-      <tbody>{matches.slice((page - 1) * size, page * size).map(item =>
-        <Table.Row key={item.id} data-project-id={item.id} onClick={event => {
-          if (!disabled && !(event.target as Element).closest("button") && window.getSelection()?.isCollapsed !== false) enter(item.id);
+      <tbody>{matches.slice((page - 1) * size, page * size).map(item => {
+        const local = examples.includes(item);
+        const open = () => local ? inspect(item) : enter(item.id);
+        return <Table.Row key={item.id} data-project-id={item.id} onClick={event => {
+          if (!disabled && !(event.target as Element).closest("button") && window.getSelection()?.isCollapsed !== false) open();
         }}>
           <td data-label={labels[0]}><div className={styles.directoryProject}>
-            <Button variant="ghost" size="small" data-enter-project={item.id} disabled={disabled}
-              aria-label={t("enterNamedProject", { name: item.name })} aria-description={item.id}
-              onClick={() => enter(item.id)}><FolderKanban aria-hidden /><bdi>{item.name}</bdi></Button>
+            <Button variant="ghost" size="small" data-enter-project={local ? undefined : item.id} disabled={disabled}
+              aria-haspopup={local ? "dialog" : undefined} aria-description={item.id}
+              aria-label={local ? t("localExample") + " · " + item.name : t("enterNamedProject", { name: item.name })}
+              onClick={open}><FolderKanban aria-hidden /><bdi>{item.name}</bdi></Button>
+            {local && <Badge status="neutral">{t("localExample")}</Badge>}
             {item.id === project && <Badge status="info">{t("currentProject")}</Badge>}
           </div></td>
           <td data-label={labels[1]}><bdi>{item.id}</bdi></td>
           <td data-label={labels[2]}>
-            {pipelinesReady ? t("pipelineCount", { count: counts.get(item.id) ?? 0 }) : t("unconfirmed")}
+            {local || pipelinesReady ? t("pipelineCount", { count: local ? 0 : counts.get(item.id) ?? 0 }) : t("unconfirmed")}
           </td>
-        </Table.Row>)}</tbody>
+        </Table.Row>;
+      })}</tbody>
     </Table>
+    {interactivePreview && example && <Dialog open title={t("localExample")} closeLabel={t("closeProjectForm")} onClose={() => inspect(undefined)}>
+      <div className={styles.projectForm}>
+        <Card.Facts>
+          <div><dt>{t("projectName")}</dt><dd><bdi>{example.name}</bdi></dd></div>
+          <div><dt>{t("projectId")}</dt><dd><bdi>{example.id}</bdi></dd></div>
+        </Card.Facts>
+        <Typography.Text tone="muted">{t("localExampleHint")}</Typography.Text>
+      </div>
+    </Dialog>}
     <Table.Footer><TablePagination page={page} pages={pages} pageSize={size} onPageChange={setIndex}
       onPageSizeChange={value => { setIndex(1); setSize(value); }}
       labels={{ summary: t("projectTotal", { count: matches.length }), pageSize: collection("pageSize"),

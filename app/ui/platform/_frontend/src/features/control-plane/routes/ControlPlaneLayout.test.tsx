@@ -16,6 +16,7 @@ import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepo
 import { controlPlaneInventory } from "../repositories/installedProducts";
 import { ConsoleFrame } from "../renderers/ConsoleFrame";
 import { consoleRouteHref } from "../domain/selection";
+import { installedWorkspaces } from "../scenes/serviceDirectory";
 import ControlPlaneLayout, { type CombinedProducts } from "./ControlPlaneLayout";
 
 const route = vi.hoisted(() => ({ user: "admin", id: "one", restoringRole: false, exit: vi.fn(), expire: vi.fn(), take: vi.fn(), push: vi.fn() }));
@@ -903,7 +904,7 @@ describe("live console authority and navigation", () => {
       identity("ROOT_IDENTITY", [ability("iam.user.list")]));
     const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions")
       .mockRejectedValue(new HttpProblem(403, "denied"));
-    const combined = { repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
+    const combined = { installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
     const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
     window.history.replaceState(null, "", "/console/access/users/");
     const page = render(shell());
@@ -936,7 +937,7 @@ describe("live console authority and navigation", () => {
     let deny!: () => void;
     const read = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions")
       .mockImplementation(() => new Promise((_, reject) => { deny = () => reject(new HttpProblem(403, "denied")); }));
-    const combined = { repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
+    const combined = { installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/", render: () => null };
     const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
     window.history.replaceState(null, "", "/console/access/users/");
     const page = render(shell());
@@ -1026,7 +1027,7 @@ describe("live console authority and navigation", () => {
       return <p>{id}</p>;
     }
     const combined: CombinedProducts = {
-      repository: httpControlPlaneRepository, href: consoleRouteHref,
+      installedWorkspaces, repository: httpControlPlaneRepository, href: consoleRouteHref,
       render: (_, frame) => <ConsoleFrame {...frame} productIcon={Boxes} productName="Product" items={[]}
         atHome={false} pageTitle="Product" transitionKey={frame.productId!}>
         <Product id={frame.productId!} />
@@ -1067,7 +1068,7 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
     const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions");
     const enter = vi.fn(() => <p>Application list</p>);
-    const combined = { repository: httpControlPlaneRepository, href: () => "/console/applications/", render: enter };
+    const combined = { installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/applications/", render: enter };
     const shell = () => <LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>;
     const app = { id: "application-paas", version: "v0.1.0", salesClosed: false };
     vi.mocked(controlPlaneInventory).mockResolvedValueOnce([{ ...app, health: "UNAVAILABLE" }])
@@ -2104,7 +2105,7 @@ describe("live console authority and navigation", () => {
     const enter = vi.fn(() => null);
     window.history.replaceState(null, "", "/console/devops/");
     render(<LocaleProvider><ControlPlaneLayout combined={{
-      repository: httpControlPlaneRepository, href: () => "/console/devops/", render: enter
+      installedWorkspaces, repository: httpControlPlaneRepository, href: () => "/console/devops/", render: enter
     }}>{null}</ControlPlaneLayout></LocaleProvider>);
     await screen.findByText("当前身份无法访问此页面");
     expect(enter).not.toHaveBeenCalled();

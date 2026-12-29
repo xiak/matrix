@@ -7,12 +7,12 @@ import { pipelineID, type DeliveryRoutes } from "../repositories/delivery";
 import { projectNamePattern, setupClient, type ResourceChoice } from "../repositories/provisioning";
 import styles from "./PipelineConsole.module.css";
 
-type Notice = "createDenied" | "createConflict" | "projectLimit" | "createUnconfirmed" | "createdNoRead" | "createdUnconfirmed";
+type Notice = "readOnlyDemo" | "createDenied" | "createConflict" | "projectLimit" | "createUnconfirmed" | "createdNoRead" | "createdUnconfirmed";
 
-export default function ProjectCreation({ tenant, credential, routes, projects, busy, setBusy, onClose, onCreated, onExpired }: {
+export default function ProjectCreation({ tenant, credential, routes, projects, busy, setBusy, onClose, onCreated, onExpired, onPreview }: {
   tenant: string; credential: string; routes: DeliveryRoutes; projects: ResourceChoice[];
   busy: boolean; setBusy(value: boolean): void; onClose(): void;
-  onCreated(project: ResourceChoice): void; onExpired(): void;
+  onCreated(project: ResourceChoice): void; onExpired(): void; onPreview?(project: ResourceChoice): void;
 }) {
   const t = useTranslations("PipelineConsole");
   const form = useId();
@@ -24,6 +24,7 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
   const [customId, setCustomId] = useState<string>();
   const [notice, setNotice] = useState<Notice>();
   const [created, setCreated] = useState(false);
+  const readOnly = notice === "readOnlyDemo";
   const title = name.trim();
   const id = customId ?? (/^[a-zA-Z0-9][a-zA-Z0-9 ._-]*$/.test(title) ? title.toLowerCase().replace(/ +/g, "-") : "");
   const invalidName = !projectNamePattern.test(title);
@@ -42,11 +43,11 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
 
   function edit() {
     key.current = undefined;
-    setNotice(undefined);
+    if (!readOnly) setNotice(undefined);
   }
 
   async function submit() {
-    if (invalid || busy || pending.current) return;
+    if (readOnly || invalid || busy || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
@@ -73,12 +74,12 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
       if (!controller.signal.aborted) onCreated(project);
     } catch (error) {
       if (controller.signal.aborted) return;
-      const status = error instanceof HttpProblem ? error.status : 0;
+      const { status, code } = error instanceof HttpProblem ? error : { status: 0, code: "" };
       if (status === 401) onExpired();
       else if (committed) setNotice(status === 403 ? "createdNoRead" : "createdUnconfirmed");
-      else if (status === 403) setNotice("createDenied");
-      else if (status === 409 && error instanceof HttpProblem && error.code !== "SETUP_CHANGED") setNotice("createConflict");
-      else if (status === 429 && error instanceof HttpProblem && error.code === "RESOURCE_EXHAUSTED") setNotice("projectLimit");
+      else if (status === 403) setNotice(code === "READ_ONLY_DEMO" ? "readOnlyDemo" : "createDenied");
+      else if (status === 409 && code !== "SETUP_CHANGED") setNotice("createConflict");
+      else if (status === 429 && code === "RESOURCE_EXHAUSTED") setNotice("projectLimit");
       else setNotice("createUnconfirmed");
     } finally {
       clearTimeout(timer);
@@ -89,9 +90,11 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
     }
   }
 
-  const submitButton = <Button type="submit" form={form} disabled={invalid} loading={busy}>
-    {t(created ? "recheckProject" : first ? "openProduct" : "createProject")}
-  </Button>;
+  const submitButton = readOnly && onPreview
+    ? <Button type="button" disabled={invalid} onClick={() => onPreview({ id, name: title })}>{t("previewProject")}</Button>
+    : <Button type="submit" form={form} disabled={invalid || readOnly} loading={busy}>
+      {t(created ? "recheckProject" : first ? "openProduct" : "createProject")}
+    </Button>;
   const nameError = name && invalidName ? t("projectNameRule") : undefined;
   const fields = <form id={form} className={styles.projectForm} onSubmit={event => { event.preventDefault(); void submit(); }}>
     <div className={styles.projectTenant}><Building2 aria-hidden />{t("projectTenant")}<bdi>{tenant}</bdi></div>
@@ -108,7 +111,9 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
         aria-describedby={form + (idError ? "-id-error" : "-id-hint")}
         onChange={e => { edit(); setCustomId(e.currentTarget.value); }} />
     </FormField>
-    {notice && <Alert status="warning"><span role="alert">{t(notice)}</span></Alert>}
+    {notice && <Alert status={readOnly ? "info" : "warning"}>
+      <span role="alert">{t(readOnly && onPreview ? "previewProjectHint" : notice)}</span>
+    </Alert>}
   </form>;
   if (first) return <section className={styles.firstProject}>
     <Typography.Title as="h3" level={3}>{t("activateProduct")}</Typography.Title>

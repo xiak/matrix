@@ -14,8 +14,10 @@ import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 import ControlPlaneLayout, { type CombinedProducts } from "./ControlPlaneLayout";
 import { httpControlPlaneRepository } from "../repositories/httpControlPlaneRepository";
 import { consoleRouteHref } from "../domain/selection";
+import { installedWorkspaces } from "../scenes/serviceDirectory";
 
 const combined: CombinedProducts = {
+  installedWorkspaces,
   repository: httpControlPlaneRepository,
   href: consoleRouteHref,
   render: (selection, scoped) => <ConsoleProviders selection={selection} scoped={scoped} header={ConsoleHeader} auditWorkspace={AuditWorkspace} />

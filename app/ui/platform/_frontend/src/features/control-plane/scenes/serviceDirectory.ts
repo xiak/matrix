@@ -19,6 +19,10 @@ export const serviceDirectory = [
 ] as const satisfies ReadonlyArray<{ id: string; category: ServiceCategory; group: string; icon: ExperienceIconKind; href: string; sections: readonly ConsoleSection[] } &
   ({ discovery: "application" | "installed"; installedId: string } | { discovery: "managed" | "preview" })>;
 
+// The combined entry owns these product URLs. The standalone control plane
+// can read the same installation inventory without shipping tenant routes.
+export const installedWorkspaces = serviceDirectory.filter(entry => "installedId" in entry);
+
 // Console administration has routes and navigation, but cannot be activated,
 // counted, searched or favorited as tenant products.
 export const administration = [

@@ -42,12 +42,12 @@ import { InstalledServices, useInstalledServices } from "../renderers/InstalledS
 import { PersonalInbox } from "../renderers/PersonalInbox";
 import { ScopeHeader } from "../renderers/ScopeHeader";
 import { managedProductIcons } from "../renderers/ProductMenu";
-import { serviceDirectory, serviceForSelection } from "../scenes/serviceDirectory";
 import { ConsoleLink, ConsoleNavigationProvider, DirectoryQueryProvider, useConsoleNavigation } from "./ConsoleNavigation";
 import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 
 // Only the combined entry point supplies product routes and their API clients.
 export type CombinedProducts = {
+  installedWorkspaces: readonly { installedId: string; href: string; sections: readonly ControlPlaneRouteSelection["section"][] }[];
   repository: ControlPlaneRepository;
   href(selection: ControlPlaneRouteSelection): string;
   render(selection: ControlPlaneRouteSelection, frame: PortalNavigation): ReactNode;
@@ -172,12 +172,12 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
     const registration = managedServiceProducts.find((entry) => entry.id === id);
     const label = known ? p(`products.${id}`) : registration ? directory(`services.${registration.id}.name`) : id;
     const details = listHref + "&item=" + encodeURIComponent(id);
-    const workspace = serviceDirectory.find(entry => "installedId" in entry && entry.installedId === id);
-    const destination = combined && workspace ? workspace.href : id === "devops" ? "/console/?service=devops" : details;
+    const workspace = combined?.installedWorkspaces.find(entry => entry.installedId === id);
+    const destination = workspace?.href ?? (id === "devops" ? "/console/?service=devops" : details);
     return { id, label, icon: id === "devops" ? GitBranch : id === "application-paas" ? AppWindow : Boxes, hint: service.version, version: service.version,
       status: paused ? "CHANGING" : service.health === "UNAVAILABLE" || service.health === "DEGRADED" ? service.health : service.salesClosed ? "CLOSED" : undefined,
       href: platform || paused || service.health === "UNAVAILABLE" ? details : destination,
-      selected: requestedService === id || detailId === id || workspace?.sections.some(key => key === section) };
+      selected: requestedService === id || detailId === id || workspace?.sections.includes(section) };
   });
   if (combined) for (const service of managed) {
     const entry = managedServiceProducts.find(({ id }) => id === service.id);
@@ -310,8 +310,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const retry = () => { inventory.reload(); if (combined && !platform) definitions.retry(); };
   // A product takes the shared menu slot only after matching its registered
   // workspace to the current identity's verified inventory or offering.
-  const registration = serviceForSelection(navigation.selection);
-  const productId = registration && "installedId" in registration ? registration.installedId : product;
+  const productId = product ?? combined?.installedWorkspaces.find(entry => entry.sections.includes(section))?.installedId;
   const admitted = platform ? section === "regions" && Boolean(regions.value?.length)
     : productId ? productNavigation.some(item => item.id === productId && (!product || item.offeringId))
     : business.some(link => link.id === section);
