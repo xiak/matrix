@@ -15,6 +15,7 @@ import { checkPlan } from "../repositories/planCheck";
 import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
+import ProjectCreation from "./ProjectCreation";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
@@ -3624,17 +3625,41 @@ it("creates by ID once, admits a duplicate display name and retries only the aut
   expect(writes[0]![1].headers["Idempotency-Key"]).toBeTruthy();
 });
 
-it.each([[403, "FORBIDDEN", /无权|permission/], [409, "CONFLICT", /占用|taken/],
-  [429, "RESOURCE_EXHAUSTED", /名额|limit/]] as const)("keeps the project draft and current selection after HTTP %s", async (status, code, message) => {
+it.each([[403, "FORBIDDEN", /权限|permission/], [403, "READ_ONLY_DEMO", /只读|read-only/],
+  [409, "CONFLICT", /占用|taken/], [429, "RESOURCE_EXHAUSTED", /名额|limit/]] as const)(
+  "keeps the project draft and current selection after HTTP %s %s", async (status, code, message) => {
   const { fetch, name, id, create, dialog } = await newProject(Response.json({ code }, { status }));
   fireEvent.change(name, { target: { value: "商城结算" } });
   fireEvent.change(id, { target: { value: "checkout" } });
   fireEvent.click(create);
   expect((await dialog.findByRole("alert")).textContent).toMatch(message);
+  expect(dialog.queryByRole("button", { name: /在本地试建|Preview locally/ })).toBeNull();
+  expect(create).toHaveProperty("disabled", code === "READ_ONLY_DEMO");
   expect(name).toHaveProperty("value", "商城结算");
   expect(id).toHaveProperty("value", "checkout");
   expect(document.querySelector("select[name=project]")).toHaveProperty("value", "sales");
   expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each(["FORBIDDEN", "READ_ONLY_DEMO"])("keeps local preview separate from server creation after %s", async code => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ code }, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  const preview = vi.fn(), created = vi.fn();
+  render(<LocaleProvider><ProjectCreation tenant="tenant" credential="browser" routes={installedRoutes}
+    projects={[{ id: "sales", name: "Sales" }]} busy={false} setBusy={vi.fn()} onClose={vi.fn()}
+    onExpired={vi.fn()} onPreview={preview} onCreated={created} /></LocaleProvider>);
+  fireEvent.change(screen.getByRole("textbox", { name: /项目名称|Project name/ }), { target: { value: "Orders" } });
+  fireEvent.click(screen.getByRole("button", { name: /创建项目|Create project/ }));
+  await screen.findByRole("alert");
+  expect(preview).not.toHaveBeenCalled();
+  const action = screen.queryByRole("button", { name: /在本地试建|Preview locally/ });
+  if (code === "FORBIDDEN") expect(action).toBeNull();
+  else {
+    fireEvent.click(action!);
+    expect(preview).toHaveBeenCalledWith({ id: "orders", name: "Orders" });
+  }
+  expect(created).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it("reuses the same create intent after an uncertain outcome and rejects a different tenant's receipt", async () => {
