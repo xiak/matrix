@@ -2248,7 +2248,10 @@ describe("live console authority and navigation", () => {
       if (path.endsWith("/projects")) return Response.json({ scope, items: [
         { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" }
       ] });
-      if (path.endsWith("/source-connections") || path.endsWith("/pipelines")) return Response.json({ scope, items: [] });
+      if (path.endsWith("/source-connections")) return Response.json({ scope, items: [] });
+      if (path.endsWith("/pipelines")) return Response.json({ scope, items: [
+        { id: "dispatch", name: "Dispatch", projectId: "sales" }, { id: "pack", name: "Packing", projectId: "orders" }
+      ] });
       if (path.endsWith("/projects/sales/requirements") || path.endsWith("/projects/sales/repository-bindings"))
         return Response.json({ scope, projectId: "sales", items: [] });
       if (path.endsWith("/projects/sales/release-review"))
@@ -2273,8 +2276,11 @@ describe("live console authority and navigation", () => {
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(2);
     fireEvent.change(document.querySelector("[name=project-search]")!, { target: { value: "sale" } });
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(1);
+    await waitFor(() => expect(document.querySelector('[data-directory="pipelines"][data-state="ready"]')).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "进入项目 Sales" }));
     expect(document.querySelector<HTMLSelectElement>("select[name=project]")?.value).toBe("sales");
+    expect(Array.from(document.querySelectorAll<HTMLOptionElement>('select[name=pipeline] option'), option => option.value))
+      .toEqual(["", "dispatch"]);
     expect(read.mock.calls.every(([path]) => !path.includes("/projects/"))).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "我的审批" }));
     await waitFor(() => expect(document.querySelector("[data-review-status=NONE]")).toBeTruthy());

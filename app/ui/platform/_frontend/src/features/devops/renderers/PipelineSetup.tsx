@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Steps, Typography } from "@ui/xiak";
+import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
 import { entryPattern, namePattern, setupClient, type Slot, type Stage, type ResourceChoice, type Location } from "../repositories/provisioning";
 import { canVerifyPoolResume, registrationClient, samePoolSettings, type Catalog, type PoolPolicy, type Registration } from "../repositories/registration";
-import { PoolDelegation } from "./ExecutorDelegation";
 import styles from "./PipelineConsole.module.css";
+
+const PoolDelegation = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.PoolDelegation })));
 
 type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; salesClosed: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
@@ -163,8 +164,10 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
           {saved?.version ? <Typography.Text tone="muted">
             {t("poolSummary", { count: catalog.members.length, limit: saved.parallelism, version: saved.version })}
           </Typography.Text> : null}
-          {manage && saved?.version ? <PoolDelegation key={JSON.stringify([alias, saved.id])} routes={routes}
-            tenant={tenant} credential={credential} catalog={catalog} salesClosed={salesClosed} /> : null}
+          {manage && saved?.version ? <Suspense fallback={<Spinner />}>
+            <PoolDelegation key={JSON.stringify([alias, saved.id])} routes={routes}
+              tenant={tenant} credential={credential} catalog={catalog} salesClosed={salesClosed} />
+          </Suspense> : null}
         </div>
         <FormField label={t("poolName")}><Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
           pattern={namePattern} maxLength={63} required autoComplete="off"
