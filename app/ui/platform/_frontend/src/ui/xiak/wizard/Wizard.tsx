@@ -1,8 +1,9 @@
 "use client";
 
-import { Check } from "lucide-react";
-import { useId, useLayoutEffect, useRef, type FocusEvent, type FormEventHandler, type ReactNode, type Ref } from "react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type FormEventHandler, type ReactNode, type Ref } from "react";
 import { classNames } from "../utils";
+import { Button } from "../button/Button";
 import { ContentPage } from "../content/ContentPage";
 import { Steps } from "../steps/Steps";
 import { Typography } from "../typography/Typography";
@@ -82,8 +83,8 @@ function Review({ children }: { children: ReactNode }) {
 }
 
 /** An editor replaces its parent list. Steps are present only for a multi-step task. */
-function Page({ title, back, context, progress, busy, onSubmit, children, hint, actions }: {
-  title: string; back?: { label: string; onClick(): void }; context?: ReactNode;
+function Page({ title, back, context, compact, progress, busy, onSubmit, children, hint, actions }: {
+  title: string; back?: { label: string; onClick(): void }; context?: ReactNode; compact?: boolean;
   progress?: { items: readonly { id: string; label: string }[]; current: number; onChange?(index: number): void };
   busy?: boolean; onSubmit?(): void; children: ReactNode; hint?: ReactNode; actions: ReactNode;
 }) {
@@ -98,7 +99,7 @@ function Page({ title, back, context, progress, busy, onSubmit, children, hint, 
       <Typography.Title level={3} as="h2">{title}</Typography.Title>
       {context}
     </header>}
-    <form noValidate aria-label={title} aria-busy={busy} onSubmit={event => {
+    <form data-compact={compact || undefined} noValidate aria-label={title} aria-busy={busy} onSubmit={event => {
       event.preventDefault();
       if (!busy) onSubmit?.();
     }}>
@@ -109,4 +110,20 @@ function Page({ title, back, context, progress, busy, onSubmit, children, hint, 
   </div>;
 }
 
-export const Wizard = Object.assign(Workflow, { Page, Footer, Preview, Review });
+function Options({ label, disabled, invalid, summary, children }: {
+  label: string; disabled?: boolean; invalid?: boolean; summary?: string; children: ReactNode;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const expanded = open || !!invalid;
+  return <div className={styles.options}>
+    <Button variant="ghost" disabled={disabled || invalid} aria-expanded={expanded} aria-controls={id}
+      data-action="advanced-options" onClick={() => setOpen(!open)}>
+      {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}{label}
+      {!expanded && summary && <bdi>{summary}</bdi>}
+    </Button>
+    <div id={id} hidden={!expanded}>{expanded && children}</div>
+  </div>;
+}
+
+export const Wizard = Object.assign(Workflow, { Page, Options, Footer, Preview, Review });

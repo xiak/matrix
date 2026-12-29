@@ -71,12 +71,19 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     setQuery(next);
   };
   function confirm(list: RepositoryCandidates) {
-    review(list.items.filter(spec => selected.includes(spec.externalRepositoryId))
-      .map(spec => ({ spec, binding: suggestedId(spec), key: requestToken("console-") })));
+    const bindings = new Set<string>();
+    review(list.items.filter(spec => selected.includes(spec.externalRepositoryId)).map(spec => {
+      const suggested = suggestedId(spec);
+      const binding = validName.test(suggested) && !bindings.has(suggested)
+        ? suggested : requestToken("repo-").slice(0, 21);
+      bindings.add(binding);
+      return { spec, binding, key: requestToken("console-") };
+    }));
   }
 
-  const valid = choices?.every((row, index) => validName.test(row.binding) &&
-    choices.findIndex(other => other.binding === row.binding) === index);
+  const invalid = (row: Choice) => !validName.test(row.binding) ||
+    choices?.some(other => other !== row && other.binding === row.binding);
+  const valid = !!choices?.length && !choices.some(invalid);
   const retry = choices?.some(row => row.state === "uncertain");
   async function save() {
     if (!page || !choices || !valid || active.current || (submitted && !retry)) return;
@@ -175,23 +182,23 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
           <Alert status="warning"><span role="alert">{t(result.error === "changed" ? "changedSource" : "discoveryFailed")}</span></Alert> :
           choices ? <>
             <div role="status">{submitted ? t(busy ? "saving" : "recorded") : t("confirmHint")}</div>
-            {choices.map(row => {
-              const invalid = !validName.test(row.binding) || choices.some(other => other !== row && other.binding === row.binding);
-              return <div className={styles.candidate} key={row.key} data-binding-result={row.state}>
-                <Identity spec={row.spec} />
-                {submitted ? <div className={styles.source}>
-                  <span>{t("binding")} · <bdi>{row.binding}</bdi></span>
-                  {row.state && <Badge status={row.state === "added" ? "success" : row.state === "sending" ? "info" : "warning"}>
-                    {t(row.state === "uncertain" ? "unknown" : row.state)}</Badge>}
-                </div> : <FormField label={t("binding")} error={invalid && t("invalidBinding")}>
-                  <Input name="binding-id" autoComplete="off" maxLength={63} value={row.binding} invalid={invalid}
-                    onChange={e => {
-                      const binding = e.currentTarget.value;
-                      review(choices.map(item => item === row ? { ...item, binding } : item));
-                    }} />
-                </FormField>}
-              </div>;
-            })}
+            {choices.map(row => <div className={styles.candidate} key={row.key} data-binding-result={row.state}>
+              <Identity spec={row.spec} />
+              {submitted && <div className={styles.source}>
+                <span>{t("binding")} · <bdi>{row.binding}</bdi></span>
+                {row.state && <Badge status={row.state === "added" ? "success" : row.state === "sending" ? "info" : "warning"}>
+                  {t(row.state === "uncertain" ? "unknown" : row.state)}</Badge>}
+              </div>}
+            </div>)}
+            {!submitted && <Wizard.Options label={t("bindingOptions")} invalid={!valid}>
+              {choices.map(row => <FormField key={row.key} label={row.spec.repositoryPath} error={invalid(row) && t("invalidBinding")}>
+                <Input name="binding-id" autoComplete="off" maxLength={63} value={row.binding} invalid={invalid(row)}
+                  onChange={e => {
+                    const binding = e.currentTarget.value;
+                    review(choices.map(item => item === row ? { ...item, binding } : item));
+                  }} />
+              </FormField>)}
+            </Wizard.Options>}
           </> : <>
             <span>{t("choosePage")}</span>
             {!page.items.length && <span role="status">{t("emptyPage")}</span>}
