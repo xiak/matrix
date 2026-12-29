@@ -1718,6 +1718,17 @@ flowchart LR
 
 只在能定位 FETCH 的第一次尝试时展示首次领取前等待。任务跨度从首次领取到回执，包含外部等待。计算执行器累计用时必须另有占用与释放记录，见[度量契约](#42-缓存与度量契约)。重放沿新的运行标识单独计时。日志读取仍受 [FEAT-009](../FEAT-009-repository-delivery.md#executor-control-and-runner-transport) 的独立授权和审计约束。
 
+#### 按节点查阅核验输出
+
+运行图只定位任务记录。项目变更与检查度量共用该详情。用户在有独立结果的验证节点选择“查看输出”才发起读取。未执行、仅预留、无可信归属的步骤不提供此入口。整次运行的[日志与解读](#跟随核验输出与-markdown-解读)继续使用原游标。
+
+| 边界 | 约束 |
+| --- | --- |
+| 请求 | `GET /v1/runs/{runId}/logs?afterSequence=0&node=GO_TEST&attempt=1`。`node` 只接受 `GO_TEST` 或 `GO_VET`，与编号 1 至 100 的 `attempt` 成对出现。尝试属于 VERIFY。执行器接管不改变尝试。每页单独校验[运行日志权限](../FEAT-009-repository-delivery.md#executor-control-and-runner-transport)，任务状态的读取权不能替代日志权限。 |
+| 归属 | 数据库在当前租户按运行、验证阶段和尝试找到原命令，限定独立节点和任务种类后再截断、分页、判断过期。不存在该批次时返回空页。只回显 `node.task` 与 `node.attempt`，不向客户端返回命令或执行器身份。审计请求摘要覆盖运行、游标与选择的任务和尝试，不保存日志正文。 |
+| 顺序 | `sequence` 仍是运行内编号，`nodeSequence` 是节点内编号。另一节点先完成时，本节点首块可从运行第 2 块或更晚开始。仅本节点余下的块决定 `hasMore` 和 `truncated`。下一页使用上页末块的运行内编号。节点整批确认、整批到期，过期与尚无已留存输出分开显示。 |
+| 阅读 | 一次只展开一个节点，按纯文本显示。切换节点、尝试或身份、收起阶段和刷新运行时中止旧请求并清除正文。失去日志权只清除日志，失去会话按控制台统一规则处理。响应对象、任务、序号或时效不符时拒绝展示。 |
+
 #### 跟随核验输出与 Markdown 解读
 
 - 继续支持按页回查。主动跟随调用 `GET /v1/runs/{runId}/log-stream?afterSequence=0&lang=zh-CN` 或英文 `en`。浏览器使用既有同源会话和 [Fetch 响应流](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch#streaming_the_response_body)，按 [NDJSON](https://github.com/ndjson/ndjson-spec) 逐行解码 UTF-8，不把网络分包当作消息边界。

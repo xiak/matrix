@@ -88,6 +88,28 @@ func TestIndependentLogsKeepStepIdentityAndRunOrder(t *testing.T) {
 			t.Errorf("accepted %s", name)
 		}
 	}
+	scoped := page
+	scoped.AfterSequence = 0
+	scoped.Node = &VerificationLogNode{Task: test.Kind, Attempt: 1}
+	scoped.Chunks = page.Chunks[1:]
+	if err := ValidatePipelineRunLogPage(scoped); err != nil {
+		t.Fatal("second batch retains run positions", err)
+	}
+	for name, change := range map[string]func(*PipelineRunLogPage){
+		"whole":                             func(p *PipelineRunLogPage) { p.Node = nil },
+		"missing first":                     func(p *PipelineRunLogPage) { p.Chunks = p.Chunks[1:] },
+		"other task":                        func(p *PipelineRunLogPage) { p.Node = &VerificationLogNode{Task: vet.Kind, Attempt: 1} },
+		"unscoped step":                     func(p *PipelineRunLogPage) { p.Chunks[0].NodeSequence = nil },
+		"expired batch mixed with retained": func(p *PipelineRunLogPage) { p.Truncated = true },
+		"invalid attempt":                   func(p *PipelineRunLogPage) { p.Node = &VerificationLogNode{Task: test.Kind, Attempt: 101} },
+	} {
+		v := scoped
+		v.Chunks = append([]PipelineRunLogChunk{}, scoped.Chunks...)
+		change(&v)
+		if ValidatePipelineRunLogPage(v) == nil {
+			t.Error("accepted invalid node page", name)
+		}
+	}
 	page.Truncated, page.AfterSequence, page.Chunks = true, 0, page.Chunks[1:]
 	if err := ValidatePipelineRunLogPage(page); err != nil {
 		t.Fatal("first node expired", err)

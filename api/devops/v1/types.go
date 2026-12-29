@@ -362,10 +362,18 @@ type PipelineRunLogChunk struct {
 	ExpiresAt    time.Time        `json:"expiresAt"`
 }
 
+// VerificationLogNode selects the independent output for one VERIFY attempt.
+// A change of worker lease does not change the attempt.
+type VerificationLogNode struct {
+	Task    VerificationStepKind `json:"task"`
+	Attempt uint32               `json:"attempt"`
+}
+
 // PipelineRunLogPage is an exact-cursor, fixed-size page. Truncated is true
 // when retained output after the requested cursor has already expired; an
 // empty page is therefore distinguishable from output that never existed.
 type PipelineRunLogPage struct {
+	Node          *VerificationLogNode  `json:"node,omitempty"`
 	APIVersion    string                `json:"apiVersion"`
 	Kind          string                `json:"kind"`
 	RunID         ResourceID            `json:"runId"`

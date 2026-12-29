@@ -808,15 +808,16 @@ conflicts, task completion closes the append authority, and every batch gets
 the fixed 14-day expiry. A failed or unproved drain retains the VERIFY intent
 for fenced observation instead of advancing with missing evidence.
 
-The public read surface is
-`GET /v1/runs/{runId}/logs[?afterSequence=<cursor>]`. IAM authorizes
+The public read surface is `GET /v1/runs/{runId}/logs`. The
+[verification node selector](devops/FEAT-015-design.md#按节点查阅核验输出)
+narrows the same audited page to one attempt. IAM authorizes
 `devops.log.read` against that exact `PipelineRun`; there is no separately
-addressable `PipelineLog` authority resource. The query is either absent or
-one canonical unsigned decimal cursor from zero through 8 MiB. Repeated,
+addressable `PipelineLog` authority resource. The optional
+`afterSequence` cursor is a canonical unsigned decimal from zero through 8 MiB. Repeated,
 empty, signed, zero-padded, unknown, or out-of-range query values fail before
 authorization. A successful response is `PipelineRunLogPage`, is bounded to
 four chunks and 640 KiB, carries `Cache-Control: no-store`, and exposes only
-the run and cursors, ordered step/sequence, normalized content, chunk expiry,
+the run, optional selection, cursors, ordered step/sequence, normalized content, chunk expiry,
 continuation, retention truncation, and database read time. Executor and
 container identities, native counters, commands, environment, paths, and
 integrity digests remain private. `hasMore` comes from one bounded lookahead;

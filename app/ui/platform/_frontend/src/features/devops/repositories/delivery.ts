@@ -1,5 +1,5 @@
-import { requestJSON } from "@/infrastructure/http/jsonRequest";
-import { checkLogPage, followRunLog, type LogPage, type LogPair } from "./runLogStream";
+import { requestJSON, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
+import { checkLogPage, followRunLog, followsLogPosition, type LogNode, type LogPage, type LogPair, type LogPosition } from "./runLogStream";
 
 export const pipelineID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const run = /^pipeline-run-[a-f0-9]{48}$/;
@@ -249,6 +249,27 @@ export function changeResource(routes: DeliveryRoutes, e: TimingReference | Chan
   }
   return routes.devops + "projects/" + e.projectId + "/changes/" + e.flow.runId + "/" + resource +
     "?pipelineId=" + encodeURIComponent(e.pipelineId);
+}
+
+export async function readNodeLog(routes: DeliveryRoutes, credential: string, runId: string, node: LogNode,
+  previous: LogPosition | undefined, signal: AbortSignal) {
+  if (!valid(run, runId) || !Number.isInteger(node.attempt) || node.attempt < 1 || node.attempt > 100 ||
+      (node.task !== "GO_TEST" && node.task !== "GO_VET")) reject();
+  const cursor = previous?.sequence ?? 0;
+  const { body, status } = await requestJSONResponse<LogPage>(
+    routes.devops + "runs/" + runId + "/logs?afterSequence=" + cursor + "&node=" + node.task + "&attempt=" + node.attempt,
+    { signal, headers: { Authorization: "Bearer " + credential } });
+  if (status !== 200) reject();
+  checkLogPage(body, runId, cursor, node);
+  const first = body.chunks[0];
+  if (previous ? !body.truncated && (!first || !followsLogPosition(previous, first)) :
+      first && first.nodeSequence !== 1) reject();
+  const last = body.chunks.at(-1);
+  return {
+    content: body.chunks.map(chunk => chunk.content).join(""),
+    expired: body.truncated,
+    next: body.hasMore && last ? { sequence: last.sequence, nodeSequence: last.nodeSequence, step: last.step } : undefined
+  };
 }
 
 export function deliveryClient(tenant: string, credential: string, routes: DeliveryRoutes) {

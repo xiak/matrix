@@ -94,22 +94,23 @@ type StoredReplay struct {
 }
 
 type LogReadOperation struct {
-	SchemaVersion string                  `json:"schemaVersion"`
-	ID            string                  `json:"id"`
-	TenantID      devopsv1.TenantID       `json:"tenantId"`
-	Kind          string                  `json:"kind"`
-	RunID         devopsv1.ResourceID     `json:"runId"`
-	RequestedBy   devopsv1.SubjectRef     `json:"requestedBy"`
-	IAMDecisionID string                  `json:"iamDecisionId"`
-	IAMAction     iamv1.Action            `json:"iamAction"`
-	IAMResource   iamv1.ResourceReference `json:"iamResource"`
-	AfterSequence uint64                  `json:"afterSequence"`
-	RequestDigest string                  `json:"requestDigest"`
-	Target        auditv1.TargetReference `json:"target"`
-	RequestID     string                  `json:"requestId"`
-	CorrelationID string                  `json:"correlationId"`
-	TraceParent   string                  `json:"traceparent,omitempty"`
-	CreatedAt     time.Time               `json:"createdAt"`
+	Node          *devopsv1.VerificationLogNode `json:"node,omitempty"`
+	SchemaVersion string                        `json:"schemaVersion"`
+	ID            string                        `json:"id"`
+	TenantID      devopsv1.TenantID             `json:"tenantId"`
+	Kind          string                        `json:"kind"`
+	RunID         devopsv1.ResourceID           `json:"runId"`
+	RequestedBy   devopsv1.SubjectRef           `json:"requestedBy"`
+	IAMDecisionID string                        `json:"iamDecisionId"`
+	IAMAction     iamv1.Action                  `json:"iamAction"`
+	IAMResource   iamv1.ResourceReference       `json:"iamResource"`
+	AfterSequence uint64                        `json:"afterSequence"`
+	RequestDigest string                        `json:"requestDigest"`
+	Target        auditv1.TargetReference       `json:"target"`
+	RequestID     string                        `json:"requestId"`
+	CorrelationID string                        `json:"correlationId"`
+	TraceParent   string                        `json:"traceparent,omitempty"`
+	CreatedAt     time.Time                     `json:"createdAt"`
 }
 
 type LogReadSubmission struct {
@@ -162,6 +163,7 @@ type GetQuery struct {
 }
 
 type LogQuery struct {
+	Node          *devopsv1.VerificationLogNode
 	Authorization port.Authorization
 	RunID         devopsv1.ResourceID
 	AfterSequence uint64
@@ -358,7 +360,8 @@ func ValidateLogReadOperation(value LogReadOperation) error {
 		problems = append(problems, errors.New("log read Operation authority is invalid"))
 	}
 	if value.AfterSequence > uint64(devopsv1.FixedMaxLogBytes) ||
-		value.RequestDigest != logReadRequestDigest(value.RunID, value.AfterSequence) ||
+		devopsv1.ValidateVerificationLogNode(value.Node) != nil ||
+		value.RequestDigest != logReadRequestDigest(value.RunID, value.AfterSequence, value.Node) ||
 		value.ID != logReadOperationID(value) {
 		problems = append(problems, errors.New("log read Operation cursor identity is invalid"))
 	}

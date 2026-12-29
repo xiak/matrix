@@ -336,6 +336,18 @@
     "awaitingNode": "已预留，等待终态确认",
     "unconfirmed": "已预留，未记录终态时间",
     "missingNodeTime": "未记录节点时间",
+    "output": {
+      "show": "查看输出",
+      "hide": "收起输出",
+      "label": "节点输出",
+      "loading": "正在读取输出…",
+      "next": "下一页",
+      "retry": "重试",
+      "empty": "此节点没有留存的输出。",
+      "expired": "此节点的输出已过期。",
+      "denied": "无权查看或记录已不可用。",
+      "unavailable": "暂时无法核实节点输出。"
+    },
     "pendingSteps": "尚未收到步骤回执。",
     "result": {
       "RESERVED": "已预留",

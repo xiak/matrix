@@ -47,6 +47,40 @@ func TestRunControlReadsAndCancelsAnEffectFreeRunAtomically(t *testing.T) {
 	}
 }
 
+func TestNodeOutputSelectionIsBoundToPageAndAudit(t *testing.T) {
+	run := controlRun(t)
+	now := run.UpdatedAt.Add(time.Second)
+	tx := &fakeTransaction{now: now, run: run, logFound: true, logPage: devopsv1.PipelineRunLogPage{
+		APIVersion: devopsv1.APIVersion, Kind: "PipelineRunLogPage", RunID: run.ID, ReadAt: now, Chunks: []devopsv1.PipelineRunLogChunk{},
+	}}
+	service := controlService(t, tx)
+	q := LogQuery{Authorization: controlAuthorization(iamv1.ActionDevOpsLogRead, run.ID), RunID: run.ID}
+	seen := map[string]bool{}
+	for _, node := range []*devopsv1.VerificationLogNode{nil, {Task: "GO_TEST", Attempt: 1}, {Task: "GO_VET", Attempt: 1}, {Task: "GO_VET", Attempt: 2}} {
+		q.Node = node
+		tx.logPage.Node = node
+		if _, err := service.Logs(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+		submitted := tx.logSubmission
+		digest := submitted.AuditEvent.RequestDigest
+		if seen[digest] || digest == "" {
+			t.Fatal("log scope reused a digest")
+		}
+		seen[digest] = true
+		submitted.Operation.Node = &devopsv1.VerificationLogNode{Task: "GO_TEST", Attempt: 3}
+		if ValidateLogReadSubmission(submitted) == nil {
+			t.Fatal("audit accepted changed attempt")
+		}
+	}
+	for _, mismatched := range []*devopsv1.VerificationLogNode{nil, {Task: "GO_VET", Attempt: 1}, {Task: "GO_TEST", Attempt: 2}} {
+		tx.logPage.Node = mismatched
+		if _, err := service.Logs(context.Background(), q); err == nil {
+			t.Fatal("accepted a different attempt")
+		}
+	}
+}
+
 func TestRunControlReadsBoundedNormalizedLogsAndCommitsSanitizedAudit(t *testing.T) {
 	run := controlRun(t)
 	readAt := run.UpdatedAt.Add(time.Second)

@@ -150,6 +150,7 @@ func buildDocument() object {
 			"MergeTrial":                     openapi31.StructType[devopsv1.MergeTrial](),
 			"PipelineRun":                    openapi31.StructType[devopsv1.PipelineRun](),
 			"PipelineRunLogChunk":            openapi31.StructType[devopsv1.PipelineRunLogChunk](),
+			"VerificationLogNode":            openapi31.StructType[devopsv1.VerificationLogNode](),
 			"PipelineRunLogPage":             openapi31.StructType[devopsv1.PipelineRunLogPage](),
 			"WorkspacePage":                  openapi31.StructType[devopsv1.WorkspacePage](),
 			"WorkspaceResource":              openapi31.StructType[devopsv1.WorkspaceResource](),
@@ -429,7 +430,7 @@ func readPipelineRunLogsOperation() object {
 	return object{
 		"operationId": "getPipelineRunLogs",
 		"summary":     "Read retained normalized PipelineRun logs",
-		"description": "Authorization is evaluated against the exact PipelineRun. The fixed page contains no executor identity, native output, command, environment, credential, digest, or host path; each successful read commits one sanitized Audit fact.",
+		"description": "Authorization is evaluated against the exact PipelineRun. Supply node and attempt together to read one independent VERIFY node. Paging and expiration apply only to its batch and retain the original run sequence. The fixed page contains no executor identity, native output, command, environment, credential, digest, or host path; each successful read commits one sanitized Audit fact.",
 		"parameters": []any{
 			pipelineRunIDParameter(),
 			object{
@@ -440,6 +441,8 @@ func readPipelineRunLogsOperation() object {
 					"maximum": devopsv1.FixedMaxLogBytes, "default": 0,
 				},
 			},
+			object{"name": "node", "in": "query", "required": false, "description": "Independent task. Requires attempt.", "schema": openapi31.Ref("VerificationStepKind")},
+			object{"name": "attempt", "in": "query", "required": false, "description": "VERIFY attempt. Requires node.", "schema": object{"type": "integer", "minimum": 1, "maximum": 100}},
 		},
 		"responses": responses,
 	}
@@ -654,6 +657,11 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	case "resourceVersion", "revision", "schemaVersion", "number":
 		base["minimum"] = 1
 		base["maximum"] = devopsv1.MaximumContractInteger
+	case "attempt":
+		if owner == "VerificationLogNode" {
+			base["minimum"] = 1
+			base["maximum"] = 100
+		}
 	case "nodeSequence":
 		base["minimum"] = 1
 		base["maximum"] = devopsv1.FixedMaxLogChunksPerBatch

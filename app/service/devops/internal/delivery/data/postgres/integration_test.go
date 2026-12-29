@@ -3844,7 +3844,9 @@ func assertDurableVerification(
 		}
 		return page
 	}
-	test, vet := testLog(a.Ready[0]), testLog(a.Ready[1])
+	test := postgresBuildLogBatch(t, a.Ready[0], a.Ready[0].Steps[0], devopsbuildv1.LogProgress{}, []string{
+		"[stdout] t1\n", "[stdout] t2\n", "[stderr] t3\n", "[stdout] t4\n", "[stdout] t5\n"})
+	vet := testLog(a.Ready[1])
 	if e := worker.AppendLogs(ctx, c, vet); !errors.Is(e, runlifecycle.ErrStaleLease) {
 		t.Fatal("stale lease wrote logs", e)
 	}
@@ -3865,26 +3867,64 @@ func assertDurableVerification(
 	}
 	head := read(recovered, 0, "node-log-first-page")
 	tail := read(recovered, head.NextSequence, "node-log-resume")
-	if !head.HasMore || head.NextSequence != 4 || tail.HasMore || tail.NextSequence != 6 || len(tail.Chunks) != 2 {
+	if !head.HasMore || head.NextSequence != 4 || tail.HasMore || tail.NextSequence != 8 || len(tail.Chunks) != 4 {
 		t.Fatal("public cursor did not span both node batches")
 	}
 	for i, chunk := range append(head.Chunks, tail.Chunks...) {
-		batch := []devopsbuildv1.LogBatch{vet, test}[i/3]
-		source := batch.Chunks[i%3]
+		batch, pos := vet, i
+		if i >= len(vet.Chunks) {
+			batch, pos = test, i-len(vet.Chunks)
+		}
+		source := batch.Chunks[pos]
 		if chunk.Sequence != uint64(i+1) || chunk.NodeSequence == nil || *chunk.NodeSequence != source.Sequence ||
 			chunk.Step != batch.Step || chunk.Content != source.Content {
 			t.Fatalf("damaged node log at cursor %d", i+1)
 		}
 	}
-	if _, err := controller.Logs(ctx, runcontrol.LogQuery{RunID: c.Lease.Run.ID,
-		Authorization: authForTenant("tenant-two", iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, c.Lease.Run.ID)}); !errors.Is(err, runcontrol.ErrNotFound) {
-		t.Fatal("cross-tenant node logs", err)
+	reads := 0
+	selectNode := func(task devopsv1.VerificationStepKind, attempt uint32, cursor uint64) devopsv1.PipelineRunLogPage {
+		t.Helper()
+		id := recovered.Lease.Run.ID
+		grant := auth(iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, id)
+		reads++
+		grant.RequestID = fmt.Sprintf("read-node-%d", reads)
+		node := devopsv1.VerificationLogNode{Task: task, Attempt: attempt}
+		page, err := controller.Logs(ctx, runcontrol.LogQuery{Authorization: grant, RunID: id, AfterSequence: cursor, Node: &node})
+		if err != nil || page.Node == nil || *page.Node != node {
+			t.Fatal("scoped graph log", task, attempt, cursor, reads, err)
+		}
+		return page
+	}
+	front := selectNode(devopsv1.VerificationStepGoTest, 1, 0)
+	rest := selectNode(devopsv1.VerificationStepGoTest, 1, front.NextSequence)
+	if len(front.Chunks) != 4 || !front.HasMore || front.Truncated || front.NextSequence != 7 ||
+		front.Chunks[0].Sequence != 4 || *front.Chunks[0].NodeSequence != 1 ||
+		len(rest.Chunks) != 1 || rest.HasMore || rest.NextSequence != 8 || *rest.Chunks[0].NodeSequence != 5 {
+		t.Fatal("lost the exact node across the page boundary")
+	}
+	if page := selectNode(devopsv1.VerificationStepGoVet, 1, 0); len(page.Chunks) != 3 || page.HasMore || page.Truncated || page.NextSequence != 3 {
+		t.Fatal("sibling output participated in the page")
+	}
+	if page := selectNode(devopsv1.VerificationStepGoTest, 2, 0); len(page.Chunks) != 0 || page.Truncated || page.HasMore {
+		t.Fatal("a lease takeover is not another attempt")
+	}
+	for _, node := range []*devopsv1.VerificationLogNode{nil, {Task: devopsv1.VerificationStepGoTest, Attempt: 1}} {
+		otherTenant := authForTenant("tenant-two", iamv1.ActionDevOpsLogRead, iamv1.ResourcePipelineRun, c.Lease.Run.ID)
+		if _, err := controller.Logs(ctx, runcontrol.LogQuery{RunID: c.Lease.Run.ID, Node: node, Authorization: otherTenant}); !errors.Is(err, runcontrol.ErrNotFound) {
+			t.Fatal("cross-tenant node logs", node, err)
+		}
 	}
 	graphFixtureExec(t, ctx, admin, `UPDATE delivery.pipeline_run_logs SET created_at=transaction_timestamp()-interval '15 days',
 		expires_at=transaction_timestamp()-interval '1 day' WHERE tenant_id=$1 AND run_id=$2 AND step_ordinal=2`, tenant, c.Lease.Run.ID)
-	if p := read(recovered, 0, "node-log-expired"); !p.Truncated || len(p.Chunks) != 3 || p.Chunks[0].Sequence != 4 ||
+	if p := read(recovered, 0, "node-log-expired"); !p.Truncated || !p.HasMore || len(p.Chunks) != 4 || p.Chunks[0].Sequence != 4 ||
 		p.Chunks[0].NodeSequence == nil || *p.Chunks[0].NodeSequence != 1 {
 		t.Fatal("expiry renumbered retained logs")
+	}
+	if page := selectNode(devopsv1.VerificationStepGoTest, 1, 0); page.Truncated || len(page.Chunks) != 4 || !page.HasMore {
+		t.Fatal("sibling expiry crossed the selection")
+	}
+	if page := selectNode(devopsv1.VerificationStepGoVet, 1, 0); !page.Truncated || len(page.Chunks) != 0 || page.HasMore {
+		t.Fatal("expired node returned sibling logs or hid expiration")
 	}
 	a, b = race(recovered, recovered, &first, &second)
 	if !a.Joined {

@@ -43,8 +43,9 @@ func (value *handler) pipelineRunLogs(response http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	afterSequence, ok := pipelineRunLogCursor(response, request)
+	query, ok := pipelineRunLogQuery(request.URL.RawQuery)
 	if !ok {
+		writeProblem(response, requestID(request), http.StatusBadRequest, devopsv1.ErrorInvalidArgument, "Invalid argument", "Invalid log cursor or node selection", false)
 		return
 	}
 	authorization, ok := value.authorize(
@@ -53,9 +54,8 @@ func (value *handler) pipelineRunLogs(response http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
-	page, err := value.runControl.Logs(request.Context(), runcontrol.LogQuery{
-		Authorization: authorization, RunID: id, AfterSequence: afterSequence,
-	})
+	query.Authorization, query.RunID = authorization, id
+	page, err := value.runControl.Logs(request.Context(), query)
 	writePipelineRunLogPage(response, request, page, err)
 }
 
@@ -140,27 +140,42 @@ func pipelineRunPathID(
 	return id, true
 }
 
-func pipelineRunLogCursor(
-	response http.ResponseWriter,
-	request *http.Request,
-) (uint64, bool) {
-	raw := request.URL.RawQuery
+// Keep the existing canonical decimal cursor. An optional task and VERIFY
+// attempt always travel together, regardless of query parameter order.
+func pipelineRunLogQuery(raw string) (runcontrol.LogQuery, bool) {
+	var q runcontrol.LogQuery
 	if raw == "" {
-		return 0, true
+		return q, true
 	}
-	value, found := strings.CutPrefix(raw, "afterSequence=")
-	if !found || value == "" || strings.ContainsAny(value, "&;+") {
-		writeProblem(response, requestID(request), http.StatusBadRequest,
-			devopsv1.ErrorInvalidArgument, "Invalid argument", "afterSequence is invalid", false)
-		return 0, false
+	if len(raw) > 64 {
+		return q, false
 	}
-	parsed, valid := parseLogSequence(value)
-	if !valid {
-		writeProblem(response, requestID(request), http.StatusBadRequest,
-			devopsv1.ErrorInvalidArgument, "Invalid argument", "afterSequence is invalid", false)
-		return 0, false
+	fields := map[string]string{}
+	for part := range strings.SplitSeq(raw, "&") {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok || value == "" || fields[key] != "" || (key != "afterSequence" && key != "node" && key != "attempt") {
+			return q, false
+		}
+		fields[key] = value
 	}
-	return parsed, true
+	if v := fields["afterSequence"]; v != "" {
+		n, ok := parseLogSequence(v)
+		if !ok {
+			return q, false
+		}
+		q.AfterSequence = n
+	}
+	if fields["node"] != "" || fields["attempt"] != "" {
+		n, ok := parseLogSequence(fields["attempt"])
+		if !ok {
+			return q, false
+		}
+		q.Node = &devopsv1.VerificationLogNode{Task: devopsv1.VerificationStepKind(fields["node"]), Attempt: uint32(n)}
+		if devopsv1.ValidateVerificationLogNode(q.Node) != nil {
+			return q, false
+		}
+	}
+	return q, true
 }
 
 func parseLogSequence(value string) (uint64, bool) {

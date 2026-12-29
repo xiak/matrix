@@ -670,6 +670,14 @@ func ValidatePipelineRunLogChunk(value PipelineRunLogChunk) error {
 	return errors.Join(problems...)
 }
 
+func ValidateVerificationLogNode(node *VerificationLogNode) error {
+	if node != nil && (node.Attempt < 1 || node.Attempt > 100 ||
+		(node.Task != VerificationStepGoTest && node.Task != VerificationStepGoVet)) {
+		return errors.New("invalid verification log node")
+	}
+	return nil
+}
+
 func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 	var problems []error
 	if value.APIVersion != APIVersion || value.Kind != "PipelineRunLogPage" {
@@ -678,6 +686,7 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 	problems = append(problems,
 		ValidatePipelineRunID("runId", value.RunID),
 		validateContractTime("readAt", value.ReadAt),
+		ValidateVerificationLogNode(value.Node),
 	)
 	if value.AfterSequence > uint64(FixedMaxLogBytes) ||
 		value.NextSequence > uint64(FixedMaxLogBytes) ||
@@ -686,6 +695,9 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 	}
 	if value.Chunks == nil || len(value.Chunks) > FixedLogPageChunkCount {
 		problems = append(problems, errors.New("PipelineRun log page size is invalid"))
+	}
+	if value.Node != nil && value.Truncated && len(value.Chunks) != 0 {
+		return errors.New("an independent node log expires as one batch")
 	}
 	next := value.AfterSequence
 	for index, chunk := range value.Chunks {
@@ -697,8 +709,14 @@ func ValidatePipelineRunLogPage(value PipelineRunLogPage) error {
 			problems = append(problems, errors.New("PipelineRun log chunk is expired"))
 		}
 		next = chunk.Sequence
+		if node := value.Node; node != nil && (chunk.NodeSequence == nil || chunk.Step.Kind != node.Task) {
+			return errors.New("PipelineRun log chunk does not belong to the selected node")
+		}
 		if index == 0 {
-			if chunk.NodeSequence != nil && !value.Truncated && chunk.Sequence != value.AfterSequence+1 {
+			// A different node may have completed first. Its sequences are
+			// outside the selected page, not expired or missing output.
+			firstInNode := value.Node != nil && chunk.NodeSequence != nil && *chunk.NodeSequence == 1
+			if chunk.NodeSequence != nil && !value.Truncated && !firstInNode && chunk.Sequence != value.AfterSequence+1 {
 				problems = append(problems, errors.New("PipelineRun node log cursor gap"))
 			}
 			continue

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { deliveryClient, installedRoutes } from "../repositories/delivery";
+import { deliveryClient, installedRoutes, readNodeLog } from "../repositories/delivery";
 import { moduleUsage } from "../repositories/moduleUsage";
 import { checkHistory, checkMetrics } from "../repositories/checkMetrics";
 import { changeTiming } from "../repositories/changeTiming";
@@ -5240,6 +5240,103 @@ it("follows admitted graph nodes to the correct attempt without looking up the a
   expect(reads.mock.calls.some(([url]) => url.endsWith("pipelines/orders"))).toBe(false);
 });
 
+const outputNode = { task: "GO_TEST", attempt: 1 } as const;
+const nodeHead = {
+  ...nodeFrame(3, [1, 1], [1, 2], [1, 3], [1, 4]).page, afterSequence: 0, node: outputNode, hasMore: true
+};
+const nodeTail = { ...nodeFrame(7, [1, 5]).page, node: outputNode };
+const nodeLog = (task: string, attempt = 1) => document.querySelector<HTMLButtonElement>(
+  `[data-timing-stage=VERIFY][data-attempt="${attempt}"] [data-node-record="${task}"] button[data-action=read-node-log]`)!;
+
+it("loads only the selected attempt on demand, advances by the run cursor and clears on log refusal", async () => {
+  const paths: string[] = [];
+  const start = "runs/" + runId + "/logs?afterSequence=";
+  const reads = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([archiveRow]);
+    if (path === timingPath) return Response.json({ ...graphTiming, coverage: "PARTIAL", taskUs: undefined, gapUs: undefined,
+      tasks: [graphTiming.tasks[0], { ...verify, elapsedUs: 0, completedAt: verify.startedAt, nodeStates: { GO_TEST: "FAILED" } },
+        { ...graphTiming.tasks[1], attempt: 2, reclaimed: true }, graphTiming.tasks[2]] });
+    if (!path.includes("/logs")) return Response.json(timed);
+    paths.push(path);
+    if (paths.length === 1) return Response.json(nodeHead);
+    if (paths.length === 2) return Response.json(nodeTail);
+    return Response.json({ ...nodeHead, node: { task: "GO_VET", attempt: 2 } }, { status: 403 });
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(nodeLog("GO_TEST", 2)).toBeTruthy());
+  fireEvent.click(document.querySelector("button[data-run-node=GO_TEST]")!);
+  fireEvent.click(document.querySelector("[data-timing-stage=VERIFY][data-attempt='1'] summary")!);
+  expect(paths).toEqual([]);
+  fireEvent.click(nodeLog("GO_TEST"));
+  const log = () => document.querySelector("[data-node-log=ready] pre");
+  await waitFor(() => expect(log()?.textContent).toContain("**纯文本** <b>trace 7</b>"));
+  expect(log()?.childElementCount).toBe(0);
+  fireEvent.click(chainButton("next-node-log")!);
+  expect(log()).toBeNull();
+  await waitFor(() => expect(log()?.textContent).toContain("trace 8"));
+  expect(chainButton("next-node-log")).toBeNull();
+  fireEvent.click(nodeLog("GO_VET", 2));
+  expect(log()).toBeNull();
+  await waitFor(() => expect(document.querySelector("[data-node-log=denied]")).toBeTruthy());
+  expect(document.querySelectorAll("[data-node-log]")).toHaveLength(1);
+  expect(document.querySelector("[data-run-graph]")).toBeTruthy();
+  expect(paths).toEqual([start + "0&node=GO_TEST&attempt=1", start + "7&node=GO_TEST&attempt=1", start + "0&node=GO_VET&attempt=2"]);
+  expect(reads.mock.calls.filter(([url]) => url.endsWith(timingPath))).toHaveLength(1);
+});
+
+it("aborts a collapsed node and separates expired, empty and unauthorised output from timing evidence", async () => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const empty = { ...chunks(0, 0).page, node: outputNode };
+  const responses = [pending, Response.json({ ...empty, truncated: true }), Response.json(empty), Response.json({}, { status: 404 })];
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === timingPath ? Response.json(graphTiming) : path.includes("/logs?") ? responses.shift()! : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  fireEvent.click(await screen.findByRole("button", { name: /检查耗时|Check timing/ }));
+  await waitFor(() => expect(nodeLog("GO_TEST")).toBeTruthy());
+  const toggle = () => fireEvent.click(document.querySelector("[data-timing-stage=VERIFY] summary")!);
+  toggle();
+  fireEvent.click(nodeLog("GO_TEST"));
+  const signal = () => reads.mock.calls.find(([url]) => url.includes("/logs?"))?.[1].signal;
+  await waitFor(() => expect(signal()?.aborted).toBe(false));
+  toggle();
+  await waitFor(() => expect(signal()?.aborted).toBe(true));
+  toggle();
+  for (const state of ["expired", "empty", "missing"]) {
+    fireEvent.click(nodeLog("GO_TEST"));
+    await waitFor(() => expect(document.querySelector(`[data-node-log="${state}"]`)).toBeTruthy());
+    fireEvent.click(nodeLog("GO_TEST"));
+  }
+  await act(async () => { finish(Response.json(nodeHead)); });
+  expect(document.querySelector("[data-node-log]")).toBeNull();
+  expect(document.querySelector("[data-run-graph]")).toBeTruthy();
+});
+
+it("rejects a whole page, sibling, missing local blocks, another attempt and a reset on continuation", async () => {
+  const signal = new AbortController().signal;
+  const read = (page: unknown, previous?: typeof next) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(page)));
+    return readNodeLog(installedRoutes, "browser", runId, outputNode, previous, signal);
+  };
+  const next = { sequence: 7, nodeSequence: 4, step: { ordinal: 1, kind: "GO_TEST" } } as const;
+  const first = nodeHead.chunks[0]!;
+  for (const page of [
+    { ...nodeHead, node: undefined }, { ...nodeHead, node: { ...outputNode, attempt: 2 } },
+    { ...nodeHead, node: { ...outputNode, task: "GO_VET" } }, { ...nodeHead, truncated: true },
+    { ...nodeHead, runId: replayId }, { ...nodeHead, readAt: first.expiresAt },
+    { ...nodeHead, chunks: [{ ...first, step: { ordinal: 2, kind: "GO_VET" } }, ...nodeHead.chunks.slice(1)] },
+    { ...nodeHead, chunks: [{ ...first, nodeSequence: undefined }, ...nodeHead.chunks.slice(1)] }
+  ]) await expect(read(page)).rejects.toThrow();
+  await expect(read({ ...nodeTail, chunks: [{ ...nodeTail.chunks[0], nodeSequence: 1 }] }, next)).rejects.toThrow();
+  await expect(read({ ...nodeTail, chunks: [], nextSequence: 7 }, next)).rejects.toThrow();
+  await expect(read({ ...nodeTail, chunks: [], nextSequence: 7, truncated: true }, next)).resolves.toMatchObject({ expired: true });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...chunks(0, 0).page, node: outputNode })));
+  await expect(deliveryClient("tenant", "browser", installedRoutes).log.page(runId, 0, signal)).rejects.toThrow();
+});
+
 it("rejects altered graph identity, missing approvals, reversed dependencies and unsupported node states", async () => {
   const read = (body: unknown) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(body)));
@@ -5311,6 +5408,7 @@ it("supports open checks with no artifact, never estimating a running task or fe
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/未记录结束时间|End time missing/);
   expect(document.querySelector("[data-timing-stage=VERIFY]")?.textContent).toMatch(/尚未收到步骤回执|Waiting for the step receipt/);
   expect(document.querySelector("[data-run-graph=vetFirst] button[data-run-node=GO_VET][data-node-state=RESERVED]")).toBeTruthy();
+  expect(chainButton("read-node-log")).toBeNull();
   expect(document.querySelector("[data-run-node=GO_TEST][data-node-state=UNRECORDED]")?.tagName).toBe("DIV");
   expect(document.querySelector("button[data-run-node=REPORT]")).toBeNull();
   const reservation = document.querySelector("[data-node-timing=GO_VET]")!;
