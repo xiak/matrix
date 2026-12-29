@@ -59,6 +59,12 @@
 .output:focus-visible, .output pre:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .steps details > code { display: block; word-break: break-all; text-wrap: balance; user-select: all; }
 .graph { container-type: inline-size; grid-template-columns: minmax(0, 1fr); }
+.loadingGraph { display: grid; place-items: center; height: 340px; color: var(--xiak-color-text-muted); }
+.panel[data-embedded=true] { grid-template-columns: minmax(0, 1fr); }
+.panel[data-embedded=true] > section { min-width: 0; }
+.panel[data-embedded=true] > .graph { padding-block-start: 0; border: none; }
+.panel[data-embedded=true] .graph h3 { margin-inline-end: auto; }
+.panel[data-embedded=true] .job { border-radius: 8px; }
 .revision, .measure { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .job {
   position: relative;

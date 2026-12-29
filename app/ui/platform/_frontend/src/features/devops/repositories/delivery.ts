@@ -1,4 +1,4 @@
-import { requestJSON, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
+import { HttpProblem, requestJSON, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { checkLogPage, followRunLog, followsLogPosition, type LogNode, type LogPage, type LogPair, type LogPosition } from "./runLogStream";
 
 export const pipelineID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -362,6 +362,16 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       if (row.scope.tenantId !== tenant) reject();
       const detail = await readChange(row.projectId, row.pipelineId, row.flow.runId, signal);
       if (!matchesRun(detail.flow, row.flow)) reject();
+      return detail;
+    },
+    async releaseEvidence(project: string, member: { pipelineId: string; runId?: string; mergeCommit?: string; manifestDigest?: string },
+      signal: AbortSignal) {
+      if (!member.runId || !member.mergeCommit || !member.manifestDigest) reject();
+      const detail = await readChange(project, member.pipelineId, member.runId, signal);
+      // The source repository and OCI destination are distinct. Match the
+      // pinned run, merge commit and artifact, never the pipeline's latest MR.
+      if (detail.delivery?.candidate.mergeCommit !== member.mergeCommit ||
+          detail.delivery.artifact?.manifestDigest !== member.manifestDigest) throw new HttpProblem(409, "RELEASE_MEMBER_CHANGED");
       return detail;
     },
     log: {

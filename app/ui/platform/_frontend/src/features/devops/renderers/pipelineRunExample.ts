@@ -102,14 +102,3 @@ export function jobsFor(run: RunNumber, repo: number, stage: number): Column[] {
     })
   }));
 }
-
-// Include predecessors and descendants, without pulling in unrelated siblings.
-export function trace(jobs: Job[], focus: string) {
-  const path = new Set([focus]);
-  for (const job of jobs) if (job.after.some(id => path.has(id))) path.add(job.id);
-  const upstream = new Set([focus]);
-  for (const job of [...jobs].reverse()) {
-    if (upstream.has(job.id)) for (const parent of job.after) { upstream.add(parent); path.add(parent); }
-  }
-  return path;
-}

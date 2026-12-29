@@ -72,6 +72,12 @@ type CanvasProps = {
   editable: boolean; onChange: (next: Graph) => void;
 };
 
+// The execution view and the editor describe the same review gate.
+export function stepProgress(node: ReleaseNode, state: ReleaseFlow["state"], steps: ReleaseFlow["steps"]) {
+  const status = steps.find(s => s.nodeId === node.id)?.state;
+  return node.kind === "RELEASE" && state === "WAITING_APPROVAL" && status === "BLOCKED" ? "AWAITING_REVIEW" : status;
+}
+
 export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipelines, editable, onChange }: CanvasProps) {
   const t = useTranslations("ReleaseFlow");
   const kindName = (kind: Kind) => t(kind === "RELEASE" ? "RELEASE_NODE" : kind);
@@ -116,9 +122,8 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
   };
   const label = (n: ReleaseNode) => [titleOf(n), detailOf(n)].filter(Boolean).join(" · ");
   function progress(n: ReleaseNode) {
-    const status = steps.find((s) => s.nodeId === n.id)?.state;
-    // A release gated by an outstanding review is expected to be blocked.
-    if (n.kind === "RELEASE" && batchState === "WAITING_APPROVAL" && status === "BLOCKED") {
+    const status = stepProgress(n, batchState, steps);
+    if (status === "AWAITING_REVIEW") {
       return { tone: "WAITING" as const, text: t("awaitReview") };
     }
     return status && { tone: status, text: t(`step.${status}`) };

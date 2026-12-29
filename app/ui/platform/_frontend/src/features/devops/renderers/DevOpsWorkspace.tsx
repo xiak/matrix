@@ -118,7 +118,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const projectInput = useRef<HTMLInputElement>(null);
   const projectSelect = useRef<HTMLSelectElement>(null);
   const [commandSlot, setCommandSlot] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (switching || direct === "denied" || direct === "unavailable") projectInput.current?.focus();
     else if (direct === "ready") projectSelect.current?.focus();
   }, [direct, switching]);
@@ -460,12 +460,19 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       </Suspense>;
     }
     if (releasePage && verified && selected && (releasePage === "review" || pipelinesReady)) {
+      if (RunExample && selected.id === "checkout" && showExample && releasePage === "compose") {
+        return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+          <RunExample backLabel={t("returnTo", { page: composer("title") })} onBack={() => showRun(false)} />
+        </Suspense>;
+      }
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         {releasePage === "review" ?
           <ProjectReview key={project} backLabel={backLabel} project={selected} routes={routes} credential={credential} salesClosed={salesClosed} expected={expectedReview}
             onExpired={expire} onBack={() => { focusAfterBack.current = "review"; setReleasePage(undefined); }}
             onCompose={pipelinesReady ? setReleasePage : undefined} /> :
           <ReleaseComposer key={project} backLabel={backLabel} subjectId={subjectId} routes={routes} credential={credential} project={selected} tenant={tenant}
+            example={RunExample && selected.id === "checkout" && releasePage === "compose" && <Button variant="ghost"
+              size="small" data-action="workflow-example" onClick={() => showRun(true)}>多仓样例</Button>}
             pipelines={verified.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
             reviewLink={releasePage === "compose" ? undefined : releasePage}
             onExpired={expire} onBack={() => releasePage === "compose" ? backToParent() : setReleasePage("review")} />}

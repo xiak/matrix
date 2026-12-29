@@ -1,19 +1,20 @@
 "use client";
 
-import { lazy, Suspense, useCallback, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshCw, SquareTerminal } from "lucide-react";
+import { List, Network, RefreshCw, SquareTerminal } from "lucide-react";
 import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { deliveryClient, readNodeLog, type TimingReference, type WorkbenchRun, type DeliveryRoutes } from "../repositories/delivery";
 import type { LogNode, LogPosition } from "../repositories/runLogStream";
 import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
-import { graphOrder, type SourceID } from "../repositories/verificationGraph";
+import { graphOrder, stages, type SourceID } from "../repositories/verificationGraph";
 import { VerificationPath } from "./VerificationPath";
 import { moveSelection } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ChangeTiming.module.css";
 
 const NodeLogPanel = lazy(() => import("./RunLogDialog").then(m => ({ default: m.NodeLogPanel })));
+const JobGraph = lazy(() => import("./PipelineJobGraph").then(m => ({ default: m.PipelineJobGraph })));
 
 export const duration = (us: number) => {
   if (us < 1000) return us + " µs";
@@ -125,14 +126,28 @@ function VerificationResults({ task, vetFirst, output }: {
   </>;
 }
 
-function RunGraph({ execution, tasks, show, selected, follow }: {
+function RunGraph({ execution, tasks, show, selected, follow, embedded }: {
   execution: NonNullable<ChangeTiming["execution"]>; tasks: Attempt[];
+  embedded?: boolean;
   show(task: Attempt, id?: SourceID): void;
   selected?: LogNode; follow(node: LogNode, button: HTMLButtonElement): void;
 }) {
   const t = useTranslations("ChangeTiming");
   const market = useTranslations("TaskMarket");
   const graph = useTranslations("VerificationGraph");
+  const runs = useTranslations("PipelineRuns");
+  const host = useRef<HTMLElement>(null);
+  const [wide, setWide] = useState(false);
+  const [list, setList] = useState(false);
+  useLayoutEffect(() => {
+    if (!embedded || typeof ResizeObserver === "undefined") return;
+    const element = host.current!;
+    const measure = () => setWide(element.clientWidth >= 680);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [embedded]);
   const order = graphOrder(execution.graph);
   const latest = (stage: Attempt["stage"]) => tasks.filter(item => item.stage === stage).at(-1);
   const fetch = latest("FETCH"), verify = latest("VERIFY"), report = latest("REPORT");
@@ -149,31 +164,44 @@ function RunGraph({ execution, tasks, show, selected, follow }: {
     </>;
     const check = id === "CHECKOUT" || id === "REPORT" ? undefined : id;
     const node = item && check && hasOutput(item, check) ? { task: check, attempt: item.attempt } : undefined;
-    return item ? <button type="button" className={styles.job} data-run-node={id} data-node-state={state}
+    return item ? <button type="button" className={styles.job} data-run-node={id} data-node-state={state} data-job={id}
       aria-expanded={node && selected?.task === id && selected.attempt === node.attempt}
       onClick={event => node ? follow(node, event.currentTarget) : show(item, check)}>{content}</button> :
       <div className={styles.job} data-run-node={id} data-node-state={state}>{content}</div>;
   }
-  return <section className={styles.graph} data-run-graph={order} data-graph-revision={execution.revision}>
+  const start = card("CHECKOUT", market(execution.checkout.mode), fetch, status(fetch, !!fetch?.snapshot), fetch?.elapsedUs);
+  const end = card("REPORT", t("stage.REPORT"), report, status(report, !!report?.reportConfirmed), report?.elapsedUs);
+  function check(id: SourceID) {
+    const result = verify?.verification?.steps.find(step => step.kind === id)?.conclusion ?? verify?.nodeStates?.[id];
+    return card(id, market(`names.${id}`), result ? verify : undefined, result ?? "UNRECORDED", verify?.nodeTimings?.[id]?.elapsedUs);
+  }
+  const waves = stages(order);
+  return <section ref={host} className={styles.graph} data-run-graph={order} data-graph-revision={execution.revision}>
     <div className={styles.line}>
       <h3>{t("graph")} · {graph(order)}</h3>
       <span className={styles.revision}>{t("revision")} {execution.revision}</span>
+      {wide && <Button size="small" variant="ghost" data-action="toggle-list" aria-pressed={list} onClick={() => setList(!list)}>
+        {list ? <Network aria-hidden /> : <List aria-hidden />}{runs(list ? "graph" : "tasks")}
+      </Button>}
     </div>
     <div onKeyDown={event => moveSelection(event, "focus")}>
-      <VerificationPath order={order}
-        start={card("CHECKOUT", market(execution.checkout.mode), fetch, status(fetch, !!fetch?.snapshot), fetch?.elapsedUs)}
-        end={card("REPORT", t("stage.REPORT"), report, status(report, !!report?.reportConfirmed), report?.elapsedUs)}>
-        {id => {
-          const result = verify?.verification?.steps.find(step => step.kind === id)?.conclusion ?? verify?.nodeStates?.[id];
-          return card(id, market(`names.${id}`), result ? verify : undefined, result ?? "UNRECORDED", verify?.nodeTimings?.[id]?.elapsedUs);
-        }}
-      </VerificationPath>
+      {wide && !list ? <Suspense fallback={<div className={styles.loadingGraph} role="status">{t("loading")}</div>}>
+        <JobGraph key={order} detailed dense={false} hidden={false} columns={[
+          { name: t("stage.FETCH"), jobs: [{ id: "CHECKOUT", state: "", after: [], content: start }] },
+          ...waves.map((wave, index) => ({
+            name: t("stage.VERIFY") + (waves.length > 1 ? " " + (index + 1) : ""),
+            jobs: wave.map(id => ({ id, state: verify?.verification?.steps.find(step => step.kind === id)?.conclusion === "NOT_RUN" ? "blocked" : "",
+              after: waves[index - 1] ?? ["CHECKOUT"], content: check(id) }))
+          })),
+          { name: t("stage.REPORT"), jobs: [{ id: "REPORT", state: "", after: waves.at(-1)!, content: end }] }
+        ]} />
+      </Suspense> : <VerificationPath order={order} start={start} end={end}>{check}</VerificationPath>}
     </div>
     <p>{t("graphHint")}</p>
   </section>;
 }
 
-function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
+export function TimingSummary({ timing, embedded, ...access }: Access & { timing: ChangeTiming; embedded?: boolean }) {
   const t = useTranslations("ChangeTiming");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
   const records = useRef<HTMLOListElement>(null);
@@ -216,8 +244,7 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
   }
-  return <>
-    <section>
+  const span = <section>
       <div className={styles.line}>
         <h3>{t("span")}{elapsedUs !== undefined && <strong> · {duration(elapsedUs)}</strong>}</h3>
         <Badge status={coverage === "OPEN" ? "info" : coverage === "COMPLETE" ? "neutral" : "warning"}>
@@ -231,11 +258,14 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
         {gapUs !== undefined && <div><dt>{t("gaps")}</dt><dd>{duration(gapUs)}</dd></div>}
       </dl>}
       <p>{t(`note.${coverage}`)}</p>
-    </section>
-    {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show}
+    </section>;
+  return <div className={styles.panel} data-embedded={embedded}>
+    {!embedded && span}
+    {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show} embedded={embedded}
       selected={selected?.mode === "graph" ? selected.node : undefined}
       follow={(node, button) => toggle(node, "graph", button)} />}
     {selected?.mode === "graph" && follow(selected.node)}
+    {embedded && span}
     {tasks.length > 0 && <section>
       <h3>{t("attempts", { count: tasks.length })}</h3>
       <p>{t("scope")}</p>
@@ -262,7 +292,7 @@ function Summary({ timing, ...access }: Access & { timing: ChangeTiming }) {
         </details>
       </li>)}</ol>
     </section>}
-  </>;
+  </div>;
 }
 
 export function ChangeTimingDialog({ routes, credential, evidence, expected, onExpired, close, invalidate }: {
@@ -289,7 +319,7 @@ export function ChangeTimingDialog({ routes, credential, evidence, expected, onE
     <div data-change-timing={result?.error ?? (timing ? "ready" : "loading")} data-coverage={timing?.coverage}
       className={styles.panel} aria-busy={!result}>
       <div><strong>MR #{evidence.flow.changeNumber}</strong> · {evidence.pipelineId}</div>
-      {timing ? <Summary timing={timing} routes={routes} credential={credential} onExpired={onExpired} /> : result?.error ? <p role="alert">{t(result.error)}</p> :
+      {timing ? <TimingSummary timing={timing} routes={routes} credential={credential} onExpired={onExpired} /> : result?.error ? <p role="alert">{t(result.error)}</p> :
         <p role="status">{t("loading")}</p>}
     </div>
   </Dialog></div>;
