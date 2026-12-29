@@ -530,7 +530,7 @@
 .accountOwner[aria-hidden] .accountOwnerMeta { min-height: var(--xiak-badge-height); }
 .accountOwner[aria-hidden] .userIdentity > :last-child { width: 5rem; }
 .accountOwner[aria-hidden] .accountOwnerMeta > :last-child { width: 7rem; }
-.accountOwnerIdentity { display: grid; min-width: 0; gap: var(--xiak-spacing-micro); }
+.accountOwnerIdentity { display: grid; flex: 1; min-width: 0; gap: var(--xiak-spacing-micro); }
 .accountOwnerLabel { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-control); }
 .accountOwnerMeta { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--xiak-spacing-tight); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); text-align: right; }
 .policyDirectoryIntro { display: grid; gap: var(--xiak-spacing-narrow); padding: 0 var(--xiak-panel-padding) var(--xiak-spacing-default); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); line-height: 1.65; }
@@ -808,7 +808,7 @@ details.statementRule > summary { padding-block: var(--xiak-spacing-tight); }
 .userSummary > div { overflow-wrap: anywhere; }
 
 @container account-access (max-width: 53.75rem) { .overviewGrid { grid-template-columns: minmax(0, 1fr); } }
-@container user-directory (max-width: 33.75rem) { .accountOwner { gap: var(--xiak-space-8); align-items: flex-start; flex-direction: column; } .accountOwnerMeta { justify-content: flex-start; text-align: left; } }
+@container user-directory (max-width: 33.75rem) { .accountOwner { gap: var(--xiak-space-8); align-items: stretch; flex-direction: column; } .accountOwnerIdentity { flex: none; } .accountOwnerMeta { justify-content: flex-start; text-align: left; } }
 .policyDraft:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--xiak-space-16); }
 .policyName { width: min(100%, 26rem); min-width: 0; }
 .policyIdentity { grid-template-columns: repeat(2, minmax(0, 1fr)); font-size: var(--xiak-font-size-small); }

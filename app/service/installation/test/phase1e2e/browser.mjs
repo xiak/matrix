@@ -761,6 +761,13 @@ async function jointRelease(action, phase) {
 async function openDeliveryProduct(target) {
   const directory = target.locator('#console-product-navigation a[href="/console/?view=products"]:visible').first();
   await directory.waitFor();
+  const routeRequests = [];
+  const trackRoute = request => {
+    const url = new URL(request.url());
+    if (url.origin === origin && url.pathname.startsWith("/console/") &&
+        (request.isNavigationRequest() || url.searchParams.has("_rsc"))) routeRequests.push(url.pathname);
+  };
+  target.on("request", trackRoute);
   // Layout shifts following a click are excluded from CLS. Sample the actual
   // workspace inset through both transitions, including intermediate frames.
   const capture = await target.evaluateHandle(() => {
@@ -832,6 +839,8 @@ async function openDeliveryProduct(target) {
   await product.click();
   await target.waitForURL((url) => url.searchParams.get("service") === "devops");
   await target.locator("[data-my-work], [data-project-directory=ready]").first().waitFor();
+  target.off("request", trackRoute);
+  assert.deepEqual(routeRequests, [], "Workspace selection must not fetch another document or server-component route");
   const { offsets, rows, moved } = await capture.evaluate(finish => finish());
   await capture.dispose();
   assert.ok(rows > 0, "Missing workspace navigation");

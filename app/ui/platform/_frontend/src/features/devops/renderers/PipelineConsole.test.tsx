@@ -3507,6 +3507,7 @@ it("restores only pipeline labels for the last project, then replaces or drops t
   const row = screen.getByRole<HTMLButtonElement>("button", { name: "Dispatch dispatch" });
   expect(row.disabled).toBe(true);
   expect(screen.queryByText("Orders")).toBeNull();
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
   finish(projects());
   await screen.findByText("Dispatch V2");
   expect(row.isConnected).toBe(true);

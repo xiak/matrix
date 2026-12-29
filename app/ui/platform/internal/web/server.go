@@ -185,6 +185,12 @@ func validStaticQuery(request *http.Request, assetName string) bool {
 func validOverviewQuery(values url.Values, count int) bool {
 	if values.Has("service") {
 		view := values.Get("view")
+		if values.Has("tab") {
+			if !directoryKey.MatchString(values.Get("tab")) {
+				return false
+			}
+			count--
+		}
 		return values.Get("service") == "devops" &&
 			(count == 1 || count == 2 && (view == "pipelines" || view == "environments"))
 	}

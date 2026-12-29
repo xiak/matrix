@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMessages, useTranslations } from "next-intl";
@@ -42,7 +42,7 @@ import { InstalledServices, useInstalledServices } from "../renderers/InstalledS
 import { PersonalInbox } from "../renderers/PersonalInbox";
 import { ScopeHeader } from "../renderers/ScopeHeader";
 import { managedProductIcons } from "../renderers/ProductMenu";
-import { ConsoleLink, ConsoleNavigationProvider, DirectoryQueryProvider, useConsoleNavigation } from "./ConsoleNavigation";
+import { ConsoleLink, ConsoleNavigationProvider, DirectoryQueryProvider, useConsoleRoute } from "./ConsoleNavigation";
 import { parseControlPlanePathname } from "./parseControlPlaneRoute";
 
 // Only the combined entry point supplies product routes and their API clients.
@@ -100,7 +100,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const role = useRoleSession();
   const session = useSession();
   const query = useSearchParams();
-  const navigation = useConsoleNavigation();
+  const navigation = useConsoleRoute();
   const { section, view, product } = navigation.selection;
   const iamView = accountAccessViews.find((v) => view === v) ?? "overview";
   const account = role.identity?.account ?? identity?.account;
@@ -316,7 +316,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
     : business.some(link => link.id === section);
   if (combined && combinedPage && admitted && role.mode !== "BLOCKED")
     return combined.render(navigation.selection, { header, rail, home, items, productId,
-      preparingMenu: productId === "devops" ? devOpsMenu(messages, view ?? "overview", false) : undefined });
+      preparingMenu: productId === "devops" ? devOpsMenu(messages, query.get("tab") ?? view ?? "overview", false) : undefined });
   if (combined && combinedPage && loading && role.mode !== "BLOCKED")
     return <PendingConsoleFrame header={header()} selection={navigation.selection} query={query} label={t("loading")} />;
 
@@ -343,7 +343,7 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
       !requestedService && (platform && requested === "enterprises" || page === "status" || page === "products" && !detail || page === "grants"))}
     productId={standaloneDevOps ? currentProduct.id : undefined} items={standaloneDevOps ? [currentProduct] : items} preparingGroups={preparingGroups}
     preparingMenu={standaloneDevOps && currentProduct.status !== "CHANGING"
-      ? devOpsMenu(messages, view ?? requested ?? "overview", true) : undefined}
+      ? devOpsMenu(messages, query.get("tab") ?? view ?? requested ?? "overview", true) : undefined}
     module={routeModule} pageTitle={pageTitle} rechecking={rechecking}
     productName={standaloneDevOps ? currentProduct.label : t(platform ? "platform" : "console")}
     productIcon={standaloneDevOps ? currentProduct.icon : LayoutDashboard}
@@ -414,10 +414,18 @@ function VerifiedConsole({ combined, selection, href }: { combined?: CombinedPro
     <Button variant="secondary" onClick={authority.retry}>{p("retry")}</Button>
     <Button variant="ghost" onClick={async () => { if (await session.logout()) router.replace("/"); }}>{p("logout")}</Button>
   </>} /></PendingConsoleFrame>;
-  const workspace = inbox ? href.split("?")[0] + (query.get("tab") === "subscriptions" ? "?tab=subscriptions" : "") : href;
+  // An in-product selection belongs to the mounted workspace. Its history
+  // must not remount the application and repeat the installation/ACL reads.
+  const ownsProductTab = selection.section === "devops" || selection.section === "overview" && query.get("service") === "devops";
+  let workspace = inbox ? href.split("?")[0] + (query.get("tab") === "subscriptions" ? "?tab=subscriptions" : "") : href;
+  if (ownsProductTab && query.has("tab")) {
+    const base = new URL(href, "https://matrix.invalid");
+    base.searchParams.delete("tab");
+    workspace = base.pathname + base.search;
+  }
   // Workspace selects the authorized renderer. An outgoing product cannot
   // construct the portal or a different product from the pending URL.
-  return <ConsoleNavigationProvider currentHref={workspace} selection={selection}>
+  return <ConsoleNavigationProvider clientRoutes currentHref={workspace} selection={selection}>
     <PersonalNotificationsProvider active={role.mode === "USER" && session.phase === "authenticated"}
       category={inbox ? query.get("category") : null}
       page={!inbox ? undefined : query.get("tab") === "subscriptions" ? "subscriptions" :
@@ -436,7 +444,7 @@ function PlatformRoute({ combined }: { combined?: CombinedProducts }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const auth = useTranslations("Auth");
-  const selection = parseControlPlanePathname(pathname);
+  const selection = useMemo(() => parseControlPlanePathname(pathname), [pathname]);
   if (session.phase === "restoring" || session.phase === "restoration-failed") {
     return <PendingConsoleFrame selection={selection} query={params} label={auth("restoringSession")}>
       {session.phase === "restoration-failed" && <SessionRestoreRetry />}

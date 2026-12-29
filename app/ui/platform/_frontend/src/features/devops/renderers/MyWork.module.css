@@ -9,6 +9,8 @@
   align-items: start;
 }
 .primary { min-width: 0; container-type: inline-size; }
+.deliveryPending { display: grid; min-width: 0; gap: var(--xiak-spacing-default); }
+.projectPending { width: min(100%, 20rem); }
 .secondary {
   display: grid;
   align-content: start;
