@@ -101,6 +101,10 @@
   background: color-mix(in srgb, var(--xiak-color-text-base) 5%, transparent);
 }
 .command .entryHeader .title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--xiak-font-size-small);
   font-weight: var(--xiak-font-weight-medium);
 }
@@ -112,7 +116,7 @@
 }
 .command .entryHeader > button:hover { color: var(--xiak-color-text-strong); }
 .command .entryHeader > button:not(.disclosure):hover { background: var(--edge); }
-.command .code { padding: var(--xiak-spacing-tight) var(--xiak-space-16); border-top: 1px solid var(--edge); }
+.command .code { max-height: min(15rem, 42dvh); overflow: auto; padding: var(--xiak-spacing-tight) var(--xiak-space-16); border-top: 1px solid var(--edge); }
 .status { margin-inline-start: auto; margin-inline-end: var(--xiak-space-8); flex: none; }
 .preview { display: inline-flex; align-items: center; gap: var(--xiak-space-8); }
 .preview::before {
@@ -215,7 +219,8 @@
   display: flex;
   flex-flow: column;
   justify-content: flex-end;
-  max-height: 4lh;
+  height: var(--command-lines, auto);
+  max-height: var(--command-lines, 4lh);
   overflow: clip;
 }
 .command[data-view="activity"] .tail:has(.sample:nth-child(5)) {
@@ -225,7 +230,8 @@
 .command[data-view="activity"] :is(.stdout, .sequence) { display: none; }
 .command[data-view="activity"] .sample { color: var(--xiak-color-text-muted); }
 .command[data-view="activity"] .sample:last-child { color: var(--xiak-color-text-strong); }
-.feed .latest {
+.command[data-view="activity"] .sample[data-fail] { color: var(--xiak-color-status-danger); background: var(--xiak-color-status-danger-bg); }
+.command .latest, .feed .latest {
   position: absolute;
   bottom: var(--xiak-space-8);
   left: 50%;

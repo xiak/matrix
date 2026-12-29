@@ -2,9 +2,10 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, Clock3, Crosshair, GitBranch, GitCommitHorizontal,
-  CircleCheck, CircleDashed, CircleMinus, CircleX, GitPullRequest, Layers, List, LoaderCircle, Maximize2, Network, Route,
+  CircleCheck, CircleDashed, CircleMinus, CircleX, GitPullRequest, Layers, List, LoaderCircle, Maximize2, Network, Pause, Play, RotateCcw, Route,
   SquareTerminal, UserRound, Workflow } from "lucide-react";
 import { Badge, Button, Dialog, NativeSelect, PageHeader } from "@ui/xiak";
+import { CommandOutput, CommandTail } from "./RunLogDialog";
 import { PipelineJobGraph, trace } from "./PipelineJobGraph";
 import { elapsed, jobsFor, names, outcome, repos, samples, shortTime, stages, statusName,
   type Job, type Outcome, type RunNumber } from "./pipelineRunExample";
@@ -81,34 +82,79 @@ const casesByJob: Record<string, string[]> = {
   refund: ["拆单 · 分摊运费", "部分退款 · 重算金额", "退回运费 · 核对明细"]
 };
 
-function SampleOutput({ task, jobs, open }: { task: Job; jobs: Job[]; open(job: Job): void }) {
+// Local playback only. The command, generated trace and result stay in this
+// example and never enter the verified run reader or a real job's evidence.
+const batchSize = 1024;
+const rates = {
+  mixed: { label: "变速", steps: [[90, 1], [290, 6], [100, 48], [100, 120], [240, 1], [130, 320], [100, 144], [540, 384]] },
+  fast: { label: "高速", steps: [[80, 32]] },
+  burst: { label: "突发 1,024 行", steps: [[350, batchSize]] }
+} as const;
+type Rate = keyof typeof rates;
+
+function SampleOutput({ task, jobs, open, excerpt }: {
+  task: Job; jobs: Job[]; open(job: Job): void; excerpt: string[];
+}) {
   const [paused, pause] = useState(false);
-  const [tick, advance] = useState(0);
-  const active = jobs.filter(job => job.state === "active");
-  const cases = casesByJob[task.id] ?? ["等待任务回执"];
+  const [rate, setRate] = useState<Rate>("mixed");
+  const [{ step, total }, advance] = useState({ step: 0, total: 0 });
+  const active = task.state === "active";
+  const replay = active || task.state === "failed";
+  const steps = rates[rate].steps;
+  const done = !active && total >= batchSize;
   useEffect(() => {
-    if (paused) return;
-    const timer = setInterval(() => { if (!document.hidden) advance(value => value + 1); }, 1200);
+    if (!replay || paused || done) return;
+    const [delay, size] = steps[step]!;
+    const timer = setInterval(() => {
+      if (!document.hidden) advance({ step: (step + 1) % steps.length, total: total + size });
+    }, delay);
     return () => clearInterval(timer);
-  }, [paused]);
-  return <>
-    <div className={styles.replay}>
-      <NativeSelect value={task.id} aria-label="切换并行任务" onChange={event => {
-        const target = active.find(item => item.id === event.currentTarget.value);
-        if (target) { pause(false); open(target); }
+  }, [replay, paused, done, total, step, steps]);
+
+  function reset(next: Rate) {
+    setRate(next);
+    advance({ step: 0, total: 0 });
+    pause(false);
+  }
+  const received = replay ? total : excerpt.length;
+  const start = Math.max(0, received - batchSize);
+  const cases = casesByJob[task.id] ?? ["等待任务回执"];
+  function line(index: number) {
+    if (!replay) return excerpt[index]!;
+    if (active) return String(index + 1).padStart(5, "0") + "  " + task.name + " · " + cases[index % cases.length];
+    if (!index) return excerpt[0]!;
+    if (index > batchSize - excerpt.length) return excerpt[index - batchSize + excerpt.length]!;
+    return "    shipping_test.go:36: subtotal=" + (4000 + index % 999) + " zone=" + (index % 8 + 1) + "  fee=650";
+  }
+  const visible = Math.min(16, received);
+  const rows = Array.from({ length: visible }, (_, i) => {
+    const index = received - visible + i;
+    const text = line(index) + "\n";
+    return { text, key: String(index), failed: /FAIL|want 0/.test(text) };
+  });
+  const read = () => Array.from({ length: received - start }, (_, i) => line(start + i) + "\n").join("");
+  return <div className={styles.sample} data-sample-output={task.id} data-rate={rate}>
+    {replay && <div className={styles.replay}>
+      {active && <NativeSelect value={task.id} aria-label="切换并行任务" onChange={event => {
+        const target = jobs.find(item => item.id === event.currentTarget.value && item.state === "active");
+        if (target) open(target);
       }}>
-        {active.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </NativeSelect>
-      <Button size="small" variant="secondary" onClick={() => pause(!paused)}>{paused ? "继续回放" : "暂停回放"}</Button>
-    </div>
-    <pre className={styles.output} tabIndex={0} aria-label="动态样例日志" data-sample-output={task.id}>
-      <span><b>#</b>本地演示 · {task.name} · 动态回放{"\n"}</span>
-      {Array.from({ length: 5 }, (_, i) => {
-        const line = tick + i;
-        return <span key={line}><b>{line + 1}</b>{task.name} · {cases[line % cases.length]}{"\n"}</span>;
-      })}
-    </pre>
-  </>;
+        {jobs.filter(item => item.state === "active").map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </NativeSelect>}
+      <div role="group" className={styles.rates} aria-label="日志回放速度">
+        {(Object.keys(rates) as Rate[]).map(id => <Button variant="ghost" size="small" key={id}
+          aria-pressed={rate === id} onClick={() => reset(id)}>{rates[id].label}</Button>)}
+      </div>
+      <Button size="small" variant="secondary" onClick={() => done ? reset(rate) : pause(!paused)}>
+        {done ? <RotateCcw aria-hidden /> : paused ? <Play aria-hidden /> : <Pause aria-hidden />}
+        {done ? "重新回放" : paused ? "继续回放" : "暂停回放"}
+      </Button>
+    </div>}
+    <CommandOutput title={task.state === "failed" ? excerpt[0]! : task.name} name={task.name}
+      status={"样例 · " + (start ? "最近 " : "") + (received - start).toLocaleString("en-US") + " 行"} read={read}>
+      {raw => raw ? <pre aria-label="样例日志">{read()}</pre> : <CommandTail rows={rows} />}
+    </CommandOutput>
+  </div>;
 }
 
 function Logs({ task, jobs, sample, pick, close, open, fixed }: {
@@ -161,9 +207,8 @@ function Logs({ task, jobs, sample, pick, close, open, fixed }: {
         <Button variant="ghost" size="small" aria-pressed={!log} onClick={() => setLog(false)}><Network />依赖关系</Button>
       </div>}
       {log && canRead ? (
-        task.state === "active" ? <SampleOutput task={task} jobs={jobs} open={open} /> :
-          <pre className={styles.output} aria-label="样例日志">{excerpt.map((line, i) =>
-            <span key={i} data-fail={/FAIL|want 0/.test(line)}><b>{i + 1}</b>{line}{"\n"}</span>)}</pre>
+        <SampleOutput key={[sample.id, pick.repo, pick.step, task.id].join("/")}
+          task={task} jobs={jobs} open={open} excerpt={excerpt} />
       ) : <>{links("上游任务", upstream)}{links("下游任务", downstream)}</>}
     </div>
   </Dialog>;

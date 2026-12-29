@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ArrowDown, Check, ChevronDown, Copy, GitCommitHorizontal, Maximize2, Minimize2, Pause, Play, SquareTerminal, Terminal, X } from "lucide-react";
 import { Alert, Brand, Button, Dialog, Spinner } from "@ui/xiak";
@@ -27,13 +27,14 @@ function append(output: Output, { page, insight }: LogPair): Output {
   return { chunks: chunks.slice(start), insight, missing: output.missing || page.truncated, trimmed: output.trimmed || start > 0 };
 }
 
-type Preview = LogPreview & { generation: number; rows: { text: string; key: string; order?: number }[] };
+type OutputLine = { text: string; key: string; order?: number; failed?: boolean };
+type Preview = LogPreview & { generation: number; rows: OutputLine[] };
 
 // A preview is a replacement window, not an append-only event. Reuse the
 // overlapping suffix so that only new lines enter. Never retain dropped text.
 function nextPreview(sample: LogPreview, previous?: Preview): Preview {
   if (previous?.content === sample.content) return { ...previous, ...sample };
-  const lines: string[] = sample.content.match(/[^\n]*\n/g) ?? [];
+  const lines = sample.content.match(/[^\n]*\n/g)?.slice(-8) ?? [];
   const generation = (previous?.generation ?? 0) + 1;
   const old = previous?.rows ?? [];
   // Repeated output (including identical adjacent lines) is meaningful.
@@ -51,7 +52,7 @@ function nextPreview(sample: LogPreview, previous?: Preview): Preview {
   const rows = lines.map((text, index) => {
     const distance = end - index;
     if (distance >= 0 && distance < overlap) return { text, key: old[old.length - 1 - distance]!.key };
-    return { text, key: generation + "/" + index, order: index >= first ? index - first : undefined };
+    return { text, key: generation + "/" + index, order: index >= first && (!previous || lines.length - end <= 4) ? index - first : undefined };
   });
   return { ...sample, generation, rows };
 }
@@ -176,32 +177,44 @@ const LogText = memo(function LogText({ content }: { content: string }) {
     : part)}</pre>;
 });
 
-function PreviewText({ preview }: { preview: Preview }) {
+// Render a bounded tail, even if an entire command arrives at once.
+// Raw output and copy always use the complete available text.
+export function CommandTail({ rows }: { rows: OutputLine[] }) {
+  const paintedAt = useRef(0);
   const track = useRef<HTMLPreElement>(null);
   const last = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const el = track.current!;
     const anchor = last.current;
     last.current = el.lastElementChild;
-    if (!anchor || anchor === last.current || !el.contains(anchor) || !el.animate ||
-        !el.closest('[data-pinned="true"] [data-view="activity"]') || scrollBehavior() === "instant") return;
-    // The latest verified window already contains the overlap. Start at the
-    // old bottom and move to the new one, counting wrapped lines by height.
-    const travel = Math.min(el.offsetHeight - el.parentElement!.clientHeight,
-      el.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom);
+    if (anchor === last.current) return;
+    const now = performance.now();
+    const interval = now - paintedAt.current;
+    paintedAt.current = now;
+    if (!anchor || !el.animate || el.closest('[data-pinned="false"]') || scrollBehavior() === "instant") return;
+    // Measure actual wrapped lines. A disjoint burst slides in from the new
+    // window only. Never queue stale samples or scroll through a backlog.
+    const viewport = el.parentElement!.clientHeight;
+    const distance = el.contains(anchor)
+      ? el.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom
+      : viewport;
+    const travel = Math.min(el.offsetHeight - viewport, distance, viewport);
     if (travel < 1) return;
-    const style = getComputedStyle(el);
-    const timing = style.getPropertyValue("--xiak-motion-dialog").trim();
-    const duration = parseFloat(timing) * (timing.endsWith("ms") ? 1 : 1000);
+    const timing = getComputedStyle(el).getPropertyValue("--xiak-motion-dialog").trim();
+    const beat = parseFloat(timing) * (timing.endsWith("ms") ? 1 : 1000);
+    const duration = Math.min(interval * .75, beat * (distance >= viewport ? 1.5 : 3));
+    if (duration < beat * .25) return;
     const roll = el.animate([{ transform: "translateY(" + travel + "px)" }, { transform: "none" }],
-      { duration: duration * 3, easing: "ease-in-out" });
+      { duration, easing: "ease-in-out" });
     return () => roll.cancel();
-  }, [preview.rows]);
+  }, [rows]);
   return <div className={styles.tail}>
-    <pre ref={track}>{preview.rows.map(({ text, key, order }) =>
-      <span key={key} className={styles.sample} data-incoming={order}>
-        <span className={text.startsWith("[stderr]") ? styles.stderr : styles.stdout}>{text.slice(0, 9)}</span>{text.slice(9)}
-      </span>)}</pre>
+    <pre ref={track}>{rows.map(({ text, key, order, failed }) => {
+      const prefix = text.match(/^\[std(?:out|err)\] /)?.[0];
+      return <span key={key} className={styles.sample} data-incoming={order} data-fail={failed || undefined}>
+        {prefix && <span className={prefix === "[stderr] " ? styles.stderr : styles.stdout}>{prefix}</span>}{text.slice(prefix?.length ?? 0)}
+      </span>;
+    })}</pre>
   </div>;
 }
 
@@ -241,49 +254,70 @@ function CopyOutput({ name, read }: { name: string; read(): string }) {
   </>;
 }
 
+export function CommandOutput({ title, name = title, status, read, children, node, single }: {
+  title: string; name?: string; status: ReactNode; read(): string; children(raw: boolean): ReactNode;
+  node?: LogNode; single?: boolean;
+}) {
+  const t = useTranslations("PipelineConsole.stream");
+  const [expanded, setExpanded] = useState(true);
+  const [raw, setRaw] = useState(false);
+  const pane = useRef<HTMLDivElement>(null);
+  const [pinned, pin] = useState(true);
+  useLayoutEffect(() => {
+    const body = pane.current;
+    if (pinned && body && body.scrollHeight > body.clientHeight) body.scrollTop = body.scrollHeight;
+  });
+  const id = useId();
+  const viewLabel = t(raw ? "compactOutput" : "expandOutput", { name });
+  return <section className={styles.command} data-view={raw ? "raw" : "activity"}
+    data-log-preview={node?.task} data-attempt={node?.attempt}>
+    <div className={styles.entryHeader}>
+      <button type="button" className={styles.disclosure} aria-expanded={expanded} aria-controls={id}
+        onClick={() => { pin(true); setExpanded(!expanded); }}>
+        <span className={styles.icon}><Terminal aria-hidden /></span>
+        <span className={styles.title} title={title}>{title}</span>
+        <ChevronDown aria-hidden />
+      </button>
+      {node && !single && <span className={styles.attempt}>{t("attempt", { attempt: node.attempt })}</span>}
+      <span className={styles.status}>{status}</span>
+      <Button iconOnly size="small" variant="ghost" data-action="raw-log" aria-label={viewLabel} title={viewLabel}
+        aria-controls={id} onClick={() => { pin(true); setExpanded(true); setRaw(!raw); }}>
+        {raw ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+      </Button>
+      <CopyOutput name={name} read={read} />
+    </div>
+    <div ref={pane} id={id} hidden={!expanded} className={styles.code} tabIndex={0} role="region" aria-label={name}
+      onScroll={({ currentTarget: el }) => pin(el.scrollHeight - el.clientHeight - el.scrollTop < 10)}>
+      {children(raw)}
+    </div>
+    {!pinned && expanded && <Button className={styles.latest} size="small" variant="secondary" onClick={() => pin(true)}>
+      <ArrowDown aria-hidden />{t("latest")}
+    </Button>}
+  </section>;
+}
+
 function TaskOutput({ batch, preview, single }: {
   single: boolean;
 } & ({ batch: Batch; preview?: never } | { batch?: never; preview: Preview })) {
   const t = useTranslations("PipelineConsole.stream");
   const name = useTranslations("TaskMarket.names");
-  const [expanded, setExpanded] = useState(true);
-  const [raw, setRaw] = useState(false);
-  const id = useId();
   const kind = preview ? preview.node.task : batch.task;
-  const viewLabel = t(raw ? "compactOutput" : "expandOutput", { name: name(kind) });
-  const title = single ? t("nodeOutput") : name(kind);
-  return <section className={styles.command} data-view={raw ? "raw" : "activity"}
-    data-log-preview={preview?.node.task} data-attempt={preview?.node.attempt}>
-    <div className={styles.entryHeader}>
-      <button type="button" className={styles.disclosure} aria-expanded={expanded} aria-controls={id}
-        onClick={() => setExpanded(!expanded)}>
-        <span className={styles.icon}><Terminal aria-hidden /></span>
-        <span className={styles.title}>{title}</span>
-        <ChevronDown aria-hidden />
-      </button>
-      {preview && !single && <span className={styles.attempt}>{t("attempt", { attempt: preview.node.attempt })}</span>}
-      <span className={styles.status}>
-        {preview ? <span className={styles.preview} title={t("preview")}><span>{t("live")}</span></span> : t("archive")}
-      </span>
-      <Button iconOnly size="small" variant="ghost" data-action="raw-log" aria-label={viewLabel} title={viewLabel}
-        aria-controls={id} onClick={() => { setExpanded(true); setRaw(!raw); }}>
-        {raw ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
-      </Button>
-      <CopyOutput name={name(kind)} read={() => preview ? preview.content : batch.chunks.map(chunk => chunk.content).join("")} />
-    </div>
-    <div id={id} hidden={!expanded} className={styles.code}>
+  const read = () => preview ? preview.content : batch.chunks.map(chunk => chunk.content).join("");
+  return <CommandOutput title={single ? t("nodeOutput") : name(kind)} name={name(kind)} node={preview?.node} single={single}
+    read={read} status={preview ? <span className={styles.preview} title={t("preview")}><span>{t("live")}</span></span> : t("archive")}>
+    {raw => <>
       {preview && raw && <div className={styles.sequence}>
         {kind} · {t("attempt", { attempt: preview.node.attempt })} · <time dateTime={preview.observedAt}>{preview.observedAt.slice(11, 19)} UTC</time>
       </div>}
-      {preview ? <PreviewText preview={preview} /> :
+      {preview ? (raw ? <LogText content={preview.content} /> : <CommandTail rows={preview.rows} />) :
         batch.chunks.map(chunk => <div key={chunk.sequence} data-log-sequence={chunk.sequence} data-log-step={kind}
           data-log-node-sequence={chunk.nodeSequence}>
           <div className={styles.sequence}>#{chunk.sequence} · {kind}{chunk.nodeSequence !== undefined &&
             " · " + t("nodeChunk", { sequence: chunk.nodeSequence })}</div>
           <LogText content={chunk.content} />
         </div>)}
-    </div>
-  </section>;
+    </>}
+  </CommandOutput>;
 }
 
 function Insight({ insight }: { insight: LogPair["insight"] }) {

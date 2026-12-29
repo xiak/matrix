@@ -352,6 +352,35 @@ it("keeps overlapping lines in place and shows repeated new lines once per occur
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+it("presents a bounded live tail and expands every received line of a disjoint burst without a new read", async () => {
+  let send!: (value: string) => void;
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(stream(new ReadableStream({
+    start(ctrl) { send = value => ctrl.enqueue(new TextEncoder().encode(value)); }
+  })));
+  vi.stubGlobal("fetch", fetcher);
+  render(view()); load(); await screen.findByRole("button", { name: /跟随输出|Follow output/ }); fireEvent.click(logAction("follow"));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  const sendWindow = (start: number) => {
+    const at = new Date().toISOString();
+    const content = Array.from({ length: 200 }, (_, i) => "[stdout] " + (start + i) + "\n").join("");
+    send(line({ type: "PAGE", page: { ...chunks(0, 0).page, readAt: at },
+      previews: [{ ...sample("GO_TEST", at), content, throughBytes: start * 16 + content.length }] }) +
+      line({ ...insight(0), observedAt: at }));
+    return content;
+  };
+  let latest = "";
+  await act(async () => { sendWindow(0); });
+  await act(async () => { sendWindow(200); latest = sendWindow(400); });
+  const panel = document.querySelector("[data-log-preview=GO_TEST]")!;
+  expect(panel.querySelector("pre")!.textContent).toContain("[stdout] 599\n");
+  expect(panel.querySelector("pre")!.textContent).not.toContain("[stdout] 400\n");
+  fireEvent.click(logAction("raw"));
+  expect(panel.querySelector("pre")!.textContent).toBe(latest);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(logAction("pause"));
+  expect(document.querySelector("[data-log-preview]")).toBeNull();
+});
+
 it("discards a sample at its deadline while still waiting on the same stream", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(state)).mockImplementation(async () => stream(new ReadableStream({
     start(ctrl) {
