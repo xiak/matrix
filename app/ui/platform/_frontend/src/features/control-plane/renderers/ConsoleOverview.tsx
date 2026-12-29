@@ -78,23 +78,23 @@ function ProductStatus({ status }: Pick<ConsoleProduct, "status">) {
   return <Badge status={status ? "warning" : "success"}>{t(status ?? "visible")}</Badge>;
 }
 
-function ControlPlaneStatus({ health, status, timestamp }: { health: Health; status: string; timestamp: string }) {
+function ControlPlaneStatus({ health, status, timestamp }: { health?: Health; status: string; timestamp?: string }) {
   const t = useTranslations("ConsoleScope");
   const [expanded, setExpanded] = useState(false);
   const facts = useId();
-  return <section className={styles.observation} aria-label={t("control")}>
+  return <section className={styles.observation} aria-label={health ? t("control") : undefined}>
     <div className={styles.statusHeading}>
       <Typography.Title as="h2" level={3}>{t("control")}</Typography.Title>
-      <Badge status={health.ready ? "success" : "warning"}>{status}</Badge>
-      <Button size="small" variant="ghost" className={styles.statusToggle} aria-controls={facts}
+      <Badge status={health ? health.ready ? "success" : "warning" : "neutral"}>{status}</Badge>
+      {health && <Button size="small" variant="ghost" className={styles.statusToggle} aria-controls={facts}
         aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         {t("statusDetails")}<ChevronDown aria-hidden="true" />
-      </Button>
+      </Button>}
     </div>
-    <Card.Facts id={facts} className={styles.statusFacts}>
+    {health && <Card.Facts id={facts} className={styles.statusFacts}>
       <div><dt>{t("release")}</dt><dd>{health.releaseId}</dd></div>
       <div><dt>{t("observed")}</dt><dd><time dateTime={health.checkedAt}>{timestamp}</time></dd></div>
-    </Card.Facts>
+    </Card.Facts>}
   </section>;
 }
 
@@ -194,7 +194,7 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   const productTitle = t(platform ? "installed" : "available");
   const statusText = health ? t(health.ready ? "healthy" : "degraded") : "–";
   const sources = identity?.policySources.filter(({ attachment }) => attachment.scope === "TENANT") ?? [];
-  const productContext = platform ? health && t("productRelease", { version: health.releaseId }) : accountName;
+  const productContext = platform ? t("productRelease", { version: health?.releaseId ?? "–" }) : accountName;
   const catalogTitle = t(platform ? "installed" : "catalog");
   const refreshLabel = t(page === "status" ? "refreshStatus" : "refreshInventory");
   const [manual, setManual] = useState(false);
@@ -221,8 +221,8 @@ export function ConsoleOverview({ platform, identity, products, inventoryMessage
   </>;
   if (page === "products" || page === "status") return <>
     <ContentPage.Heading title={page === "status" ? t("statusPage") : catalogTitle} scrollKey={page} refresh={refresh} />
-    {page === "status" && (health ? <ControlPlaneStatus health={health} status={statusText} timestamp={date(health.checkedAt)} /> :
-      healthRead.error === "denied" && <Typography.Text className={styles.observation} tone="muted">{t("statusDenied")}</Typography.Text>)}
+    {page === "status" && <ControlPlaneStatus health={health} timestamp={health && date(health.checkedAt)}
+      status={health ? statusText : healthRead.loading ? t("loading") : t(healthRead.error === "denied" ? "statusDenied" : "statusUnavailable")} />}
     {productTable}
   </>;
   if (page === "grants") return <ContentPage.Directory tools={<Typography.Text tone="muted">{accountName}</Typography.Text>}>

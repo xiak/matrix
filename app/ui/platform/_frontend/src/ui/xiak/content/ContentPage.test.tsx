@@ -65,6 +65,20 @@ describe("ContentPage context heading", () => {
     expect(screen.queryByRole("button", { name: "Back to project workspace" })).toBeNull();
   });
 
+  it("publishes late page commands in the module without adding another header row", () => {
+    const banner = document.createElement("div");
+    const page = (ready: boolean) => <ContentPage>
+      <ContentPage.Header title="Instances" moduleTitle="Instances" moduleTools={banner}
+        trailing={ready && <button>Install</button>} />
+    </ContentPage>;
+    const view = render(page(false));
+    const heading = screen.getByRole("heading");
+    view.rerender(page(true));
+    expect(within(banner).getByRole("button", { name: "Install" })).toBeTruthy();
+    expect(screen.getByRole("heading")).toBe(heading);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("uses the local filters for refresh, falling back to the module only when there is no toolbar", () => {
     const banner = document.createElement("div");
     const reload = vi.fn();

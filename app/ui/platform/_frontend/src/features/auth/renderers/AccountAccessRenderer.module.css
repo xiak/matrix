@@ -525,8 +525,9 @@
 .userDirectory { container: user-directory / inline-size; display: grid; gap: var(--xiak-spacing-comfortable); min-width: 0; }
 .accountOwner { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-space-16); min-width: 0; padding: var(--xiak-space-8) var(--xiak-space-16) var(--xiak-space-16); border-radius: var(--xiak-radius-panel); background: var(--xiak-color-bg-panel-hover); }
 .accountOwner[aria-hidden] { --xiak-color-bg-skeleton: var(--xiak-color-bg-skeleton-active); }
-.accountOwner[aria-hidden] .userIdentity { min-height: var(--xiak-control-height-small); align-items: center; }
-.accountOwner[aria-hidden] .userIdentifier { display: grid; align-items: center; min-height: var(--xiak-line-height-caption); width: min(100%, 10rem); }
+.accountOwner .userIdentity { min-height: var(--xiak-control-height-small); align-items: center; }
+.accountOwner[aria-hidden] .userIdentifier { display: grid; align-items: center; min-height: 1lh; width: min(100%, 10rem); }
+.accountOwner[aria-hidden] .accountOwnerMeta { min-height: var(--xiak-badge-height); }
 .accountOwner[aria-hidden] .userIdentity > :last-child { width: 5rem; }
 .accountOwner[aria-hidden] .accountOwnerMeta > :last-child { width: 7rem; }
 .accountOwnerIdentity { display: grid; min-width: 0; gap: var(--xiak-spacing-micro); }

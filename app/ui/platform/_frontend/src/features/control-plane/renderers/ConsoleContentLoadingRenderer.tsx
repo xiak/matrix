@@ -6,9 +6,9 @@ import type { ControlPlaneRouteSelection } from "../domain/selection";
 import type { ManagedServiceProductId } from "../domain/managedServiceProduct";
 import styles from "./ConsoleContentLoadingRenderer.module.css";
 
-function DataPanel({ description, label, title, rows = 3, labels, columns, chart }: {
+function DataPanel({ description, label, title, rows = 3, labels, columns, chart, count }: {
   description?: string; label?: string; title: string; rows?: number;
-  labels?: string[]; columns?: TableCellShape[]; chart?: boolean;
+  labels?: string[]; columns?: TableCellShape[]; chart?: boolean; count?: boolean;
 }) {
   return <Card variant="plain" aria-label={title}>
     <Card.Header>
@@ -16,6 +16,7 @@ function DataPanel({ description, label, title, rows = 3, labels, columns, chart
         <Typography.Title as="h2" level={3}>{title}</Typography.Title>
         {description ? <Typography.Text tone="muted">{description}</Typography.Text> : null}
       </div>
+      {count && <Skeleton shape="badge" className={styles.count} />}
     </Card.Header>
     {chart && label ? <LoadingFeedback label={label}><div className={styles.plot}><ChartSkeleton /></div></LoadingFeedback>
       : columns ? <TableSkeleton header={false} label={label} rows={rows} columns={columns} labels={labels} />
@@ -88,8 +89,14 @@ export function ConsoleContentLoadingRenderer({ experience = false, label, selec
   const navigation = useTranslations("ServiceNavigation");
   const { section, view, product } = selection;
 
-  if (product && view === "specifications") return <TableSkeleton header={false} label={label}
-    labels={[managed("specificationName"), "CPU", managed("memory"), managed("storage")]} columns={["identity", "number", "number", "number"]} />;
+  if (product && view === "specifications") return <Card variant="plain">
+    <Card.Header>
+      <Typography.Title as="h2" level={3}><Skeleton className={styles.offering} /></Typography.Title>
+      <Typography.Text tone="muted">{managed("engineVersion")}</Typography.Text>
+    </Card.Header>
+    <TableSkeleton header={false} label={label} labels={[managed("specificationName"), "CPU", managed("memory"), managed("storage")]}
+      columns={["identity", "number", "number", "number"]} />
+  </Card>;
   if (product && section === "catalog") return <ManagedProductLoading label={label} product={product} />;
 
   const instances = {
@@ -97,7 +104,7 @@ export function ConsoleContentLoadingRenderer({ experience = false, label, selec
     columns: ["identity", "status", "date", "text", "text"] as TableCellShape[]
   };
   if (section === "installations") {
-    return <DataPanel description={managed("installationStateHint")} label={label} title={managed("organizationInstances")} {...instances} rows={5} />;
+    return <DataPanel description={managed("installationProgressHint")} label={label} title={managed("organizationInstances")} {...instances} rows={5} count />;
   }
   if (section === "applications") {
     return <DataPanel description={cloud(experience ? "applicationDirectory.previewHint" : "applicationDirectory.liveHint")} label={label} title={cloud("applicationDirectory.title")}
@@ -143,7 +150,9 @@ export function ConsoleContentLoadingRenderer({ experience = false, label, selec
     labels={[audit("columns.action"), audit("columns.actor"), audit("columns.target"), audit("columns.result")]}
     columns={["identity", "identity", "identity", "status"]} rows={6} />;
   if (section === "quotas") return <section aria-label={navigation("items.quotas.label")}><CardGridSkeleton label={label} /></section>;
-  if (section === "catalog") return <section aria-label={navigation("items.catalog.label")}><TableSkeleton header={false} label={label} rows={5}
+  if (section === "catalog") return <section aria-label={navigation("items.catalog.label")}>
+    <div className={styles.catalogHelp}><Skeleton /></div>
+    <TableSkeleton header={false} label={label} rows={5}
     labels={[managed("product"), managed("engineVersion"), managed("status"), managed("availableShapes"), managed("catalogActions")]}
     columns={["identity", "text", "status", "number", "action"]} /></section>;
   if (section === "regions") return <section aria-label={navigation("items.regions.label")}><TableSkeleton header={false} label={label} rows={3}

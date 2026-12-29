@@ -16,7 +16,7 @@ import { AccountAccessProvider } from "@/features/auth/application/AccountAccess
 import { useEffectiveCredential, useRoleSession } from "@/features/auth/application/RoleSessionProvider";
 import { useSession } from "@/features/auth/application/SessionProvider";
 import { accountAccessViews, type AccountAccessView, type AccountIdentity } from "@/features/auth/domain/accounts";
-import { accountAccessTitle } from "@/features/auth/renderers/AccountAccessRenderer";
+import { accountAccessTitle, hasAccountCommandHeading } from "@/features/auth/renderers/AccountAccessRenderer";
 import { useUserVisit } from "@/features/auth/renderers/AccountUserDirectory";
 import { useKeyOwnerVisit } from "@/features/auth/renderers/AccessKeyOwnerDirectory";
 import { LivePersonalSecuritySettings } from "@/features/auth/renderers/LivePersonalSecuritySettings";
@@ -133,16 +133,18 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const checkedAccount = audit.value ? tenant : undefined;
   if (!audit.loading && auditLinkAccount !== checkedAccount) setAuditLinkAccount(checkedAccount);
   const health = useConsoleRead(readiness, platform, "retain");
-  // Only the read-only platform directories can keep the last observation.
-  // Product entry checks always wait for the current inventory request.
-  const platformDirectory = platform && section === "overview" && !requestedService && !detailId && (page === "status" || page === "products");
-  const inventory = useInstalledServices(role.mode !== "BLOCKED", combined ? "products" : "services", platformDirectory ? "retain" : "clear");
+  // A return to the catalog revalidates both sources of the same menu.
+  // Keep the last observation of this identity on read-only portal pages.
+  // Product entry, detail and activation must wait for the current read.
+  const productPage = !["overview", "access", "audit", "messages"].includes(section);
+  const catalogRefresh = productPage || requestedService || detailId ? "clear" : "retain";
+  const inventory = useInstalledServices(role.mode !== "BLOCKED", combined ? "products" : "services", catalogRefresh);
   const services = Array.isArray(inventory.state) ? inventory.state : [];
   const readDefinitions = useCallback(async (credential: string) => {
     if (!combined?.repository.listServiceDefinitions) throw new Error("NO_SERVICE_DIRECTORY");
     return combined.repository.listServiceDefinitions(credential);
   }, [combined]);
-  const definitions = useConsoleRead(readDefinitions, Boolean(combined && tenant && !platform && role.mode !== "BLOCKED" && showCatalog));
+  const definitions = useConsoleRead(readDefinitions, Boolean(combined && tenant && !platform && role.mode !== "BLOCKED" && showCatalog), catalogRefresh);
   const readRegions = useCallback(async (credential: string) =>
     (await combined!.repository.load(credential, ["regions"])).regions ?? [], [combined]);
   const regions = useConsoleRead(readRegions, Boolean(combined && platform));
@@ -221,6 +223,11 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   if (auditHref) { basics.push(auditItem); actions.push(auditItem); }
   if (director) userLinks.unshift(organization);
   const iam = !platform && section === "access" && !roleMode && manageAccount;
+  // The authorized product group precedes the personal links. Publish that
+  // part of the menu as a unit so an unresolved group cannot displace already
+  // clickable rows. The home link, banner and page do not wait for this read.
+  const preparingGroups = !platform && !iam && role.mode !== "BLOCKED" && !requestedService &&
+    (!inventory.state || definitions.initial);
   const rail = platform ? basics.filter(item => item.id !== "status") : [...productNavigation, ...basics.filter(item => item.id !== "sessions")];
   // Group only authorized links. Empty sections never produce a label.
   const items: FrameLink[] = [start];
@@ -288,15 +295,15 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   }, []);
   const selected = items.find((entry) => entry.selected);
   const pageTitle = section === "messages" ? messages.Notifications.title :
+    inAudit && !platform && (audit.loading || audit.value || audit.error === "unavailable") ? messages.AuditService.title :
     platform && requested === "enterprises" && !requestedService && query.get("id") ? enterpriseText("details") :
     platform && requested === "enterprises" && !requestedService && access?.provision && query.get("action") === "create" ? enterpriseText("open") :
     personal ? (iamView === "sessions" ? messages.OwnSessions.title : t("personal")) :
     section === "access" && iamView === "tenants" && access?.provision && query.get("action") === "create" ? messages.AccountAccess.openTenant :
-    section === "access" && allowedView && iamView !== "settings" ? accountAccessTitle(iamView, messages) :
+    section === "access" && (allowedView || hasAccountCommandHeading(iamView)) && iamView !== "settings" ? accountAccessTitle(iamView, messages) :
     detail ? detail.label : !platform && requestedService === "devops" ? p("products.devops") : selected?.label ??
-    (section === "audit" ? auditItem.label : page === "products" ? productList.label : title);
+    (inAudit ? auditItem.label : section === "access" ? accessItem.label : page === "products" ? productList.label : title);
   const retry = () => { inventory.reload(); if (combined && !platform) definitions.retry(); };
-  const productPage = !["overview", "access", "audit", "messages"].includes(section);
   const admitted = platform ? section === "regions" && Boolean(regions.value?.length)
     : product ? productNavigation.some(item => item.id === product && item.offeringId)
     : section === "applications" ? productNavigation.some(item => item.id === "application-paas")
@@ -311,6 +318,15 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const waiting = <RegionSpinner label={t("loading")} />;
   const currentProduct = productNavigation.find(item => item.id === requestedService);
   const standaloneDevOps = !platform && !combined && role.mode !== "BLOCKED" && currentProduct?.id === "devops";
+  // A public route label belongs to the banner even while its authorized
+  // shortcut is absent. This must never add a link to the navigation.
+  const routeModule = section === "messages" && !roleMode ? inbox
+    : inAudit ? auditItem
+    : page === "products" && !requestedService && !detailId ? productList
+    : section === "access" && !selected ? hasAccountCommandHeading(iamView) ? accessItem : { ...accessItem, label: pageTitle }
+    : productPage && !selected ? start
+    : !platform && requestedService === "devops" && !currentProduct ? { id: "devops", icon: GitBranch, label: pageTitle, href: navigation.currentHref }
+    : undefined;
   const refreshAction = section === "access" && !roleMode && !platform ? {
     id: "refresh-iam-permissions", icon: <RefreshCw aria-hidden="true" />, label: t("refresh"), onSelect: () => leave(refresh)
   } : undefined;
@@ -318,10 +334,10 @@ function Workspace({ combined, access, identity, platform, rechecking, refresh }
   const frame = (content: ReactNode, railOnly = false) => <ConsoleFrame header={header} home={home} atHome={atHome} rail={rail}
     railOnly={railOnly} continuous={Boolean(railOnly || inAudit ||
       !requestedService && (platform && requested === "enterprises" || page === "status" || page === "products" && !detail || page === "grants"))}
-    productMenu={standaloneDevOps} items={standaloneDevOps ? [currentProduct] : items}
+    productMenu={standaloneDevOps} items={standaloneDevOps ? [currentProduct] : items} preparingGroups={preparingGroups}
     preparingMenu={standaloneDevOps && currentProduct.status !== "CHANGING"
       ? devOpsMenu(messages, view ?? requested ?? "overview", true) : undefined}
-    module={section === "messages" && !roleMode ? inbox : undefined} pageTitle={pageTitle} rechecking={rechecking}
+    module={routeModule} pageTitle={pageTitle} rechecking={rechecking}
     productName={standaloneDevOps ? currentProduct.label : t(platform ? "platform" : iam ? "access" : "console")}
     productIcon={standaloneDevOps ? currentProduct.icon : iam ? ShieldCheck : LayoutDashboard}
     transitionKey={navigation.currentHref}

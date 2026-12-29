@@ -742,19 +742,23 @@ describe("live console authority and navigation", () => {
   });
 
   it.each([
-    ["/console/?view=enterprises", "企业管理"],
-    ["/console/?view=enterprises&action=create", "开通企业"],
-    ["/console/?view=organization", "组织架构"],
-    ["/console/access/users/", "用户"],
-    ["/console/access/tenants/", "租户管理"],
-    ["/console/messages/", "消息中心"],
-    ["/console/applications/", "应用服务"]
-  ])("shows only the public route title at %s while verifying access", (path, title) => {
+    ["/console/?view=enterprises", "企业管理", true],
+    ["/console/?view=enterprises&action=create", "开通企业", false],
+    ["/console/?view=organization", "组织架构", false],
+    ["/console/access/users/", "用户", true],
+    ["/console/access/tenants/", "租户管理", true],
+    ["/console/access/security-reports/", "账号安全报告", false],
+    ["/console/access/role-access/", "角色会话", false],
+    ["/console/messages/", "消息中心", true],
+    ["/console/applications/", "应用服务", true]
+  ])("shows only the public route title at %s while verifying access", (path, title, inBanner) => {
     window.history.replaceState(null, "", path);
     vi.spyOn(httpAccountRepository, "currentIdentity").mockReturnValue(new Promise(() => {}));
     render(app());
     const workspace = screen.getByRole("main");
-    expect(within(workspace).getByRole("heading", { level: 1 }).textContent).toBe(title);
+    const heading = within(workspace).getByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe(title);
+    expect(heading.closest("header")?.hasAttribute("data-module-heading")).toBe(inBanner);
     expect(within(workspace).getByRole("status")).toBeTruthy();
     expect(screen.getByLabelText("全局导航")).toBeTruthy();
     expect(screen.queryByRole("link")).toBeNull();
@@ -1467,6 +1471,76 @@ describe("live console authority and navigation", () => {
     expect(inventory).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the same sidebar rows while revisiting products and removes shortcuts on a denied read", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    const product = { id: "devops", version: "v1.0.0", salesClosed: false };
+    const inventory = vi.mocked(controlPlaneInventory).mockResolvedValue([product]);
+    const view = render(app());
+    await waitFor(() => expect(menu().getByRole("link", { name: "DevOps" })).toBeTruthy());
+    function visit(path: string) {
+      window.history.replaceState(null, "", path);
+      view.rerender(app());
+    }
+    const links = menu().getAllByRole("link");
+    function sameSidebar() {
+      const current = menu().getAllByRole("link");
+      expect(current).toHaveLength(links.length);
+      links.forEach((link, index) => expect(current[index]).toBe(link));
+    }
+    visit("/console/?view=products");
+    await screen.findByRole("searchbox");
+    for (const denied of [false, false, true]) {
+      visit("/console/");
+      sameSidebar();
+      let finish!: () => void;
+      inventory.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(denied ? "denied" : [product]);
+      }));
+      visit("/console/?view=products");
+      await waitFor(() => expect(finish).toBeTypeOf("function"));
+      sameSidebar();
+      await act(async () => finish());
+      if (!denied) sameSidebar();
+    }
+    expect(menu().queryByRole("link", { name: "DevOps" })).toBeNull();
+    expect(screen.queryByText(product.version)).toBeNull();
+  });
+
+  it("keeps the catalog heading in the banner before the authorized sidebar link exists and after a denied refresh", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    let complete!: () => void;
+    vi.mocked(controlPlaneInventory).mockImplementationOnce(() => new Promise(resolve => {
+      complete = () => resolve([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    })).mockResolvedValue("denied");
+    window.history.replaceState(null, "", "/console/?view=products");
+    render(app());
+    const search = await screen.findByRole("searchbox", { name: "搜索产品名称或 ID" });
+    const heading = screen.getByRole("heading", { level: 1, name: "产品目录" });
+    function checkFrame() {
+      expect(screen.getByRole("heading", { level: 1 })).toBe(heading);
+      expect(heading.closest("header")?.hasAttribute("data-module-heading")).toBe(true);
+      expect(within(screen.getByLabelText("全局导航")).getByText("产品目录")).toBeTruthy();
+      expect(screen.getByRole("searchbox")).toBe(search);
+      expect(screen.getByRole("button", { name: "刷新产品清单" }).closest("header")).toBeNull();
+    }
+    checkFrame();
+    const navigation = menu().getByRole("navigation");
+    const home = within(navigation).getByRole("link");
+    expect(navigation.getAttribute("aria-busy")).toBe("true");
+    expect(menu().queryByRole("link", { name: "我的权限" })).toBeNull();
+    expect(menu().queryByRole("link", { name: "DevOps" })).toBeNull();
+    await act(async () => complete());
+    await menu().findByRole("link", { name: "DevOps" });
+    expect(navigation.hasAttribute("aria-busy")).toBe(false);
+    expect(navigation.contains(home)).toBe(true);
+    expect(menu().getByRole("link", { name: "我的权限" })).toBeTruthy();
+    checkFrame();
+    fireEvent.click(screen.getByRole("button", { name: "刷新产品清单" }));
+    await screen.findByRole("heading", { name: "当前身份没有读取服务列表的权限。" });
+    expect(menu().queryByRole("link", { name: "DevOps" })).toBeNull();
+    checkFrame();
+  });
+
   it("returns a platform product detail to the directory and never treats denied inventory as empty", async () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", [
       ability("iam.account.read", "collection")
@@ -2019,6 +2093,8 @@ describe("live console authority and navigation", () => {
     const page = render(app());
     await waitFor(() => expect(resolveProjects).toBeTypeOf("function"));
     const sidebar = within(screen.getByRole("navigation", { name: "DevOps 导航" }));
+    const heading = screen.getByRole("heading", { name: "我的工作", level: 1 });
+    expect(heading.closest("header")?.hasAttribute("data-module-heading")).toBe(true);
     const controls = () => sidebar.getAllByRole("button");
     const initial = controls();
     const repositories = sidebar.getByRole<HTMLButtonElement>("button", { name: "代码仓库" });
@@ -2026,6 +2102,7 @@ describe("live console authority and navigation", () => {
     expect(repositories.disabled).toBe(true);
     await act(async () => resolveProjects(projects()));
     expect(repositories.disabled).toBe(false);
+    expect(screen.getByRole("heading", { name: "我的工作", level: 1 })).toBe(heading);
     fireEvent.click(repositories);
     expect(repositories.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: /选择项目 · 代码仓库/ })).toBeTruthy();

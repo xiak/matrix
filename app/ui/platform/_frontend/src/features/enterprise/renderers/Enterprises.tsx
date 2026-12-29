@@ -172,7 +172,7 @@ function Company({ id, canCreate, adding }: { id: string; canCreate: boolean; ad
   if (adding && canCreate && !full) return <ProvisionEnterprise enterprise={enterprise} />;
   return <>
     <ContentPage.Heading title={t("details")} back={back} scrollKey="enterprise-details"
-      actions={canCreate && <Button variant="secondary" onClick={() => setEditing(true)}>{t("limitTitle")}</Button>} />
+      actions={canCreate && <Button size="small" variant="secondary" onClick={() => setEditing(true)}>{t("limitTitle")}</Button>} />
     <Card variant="plain" className={styles.surface}>
       <div className={styles.profile}>
         <CompanyName name={enterprise.displayName} id={enterprise.id} />

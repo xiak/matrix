@@ -9,6 +9,7 @@
 .search { flex: 1 1 13.75rem; min-width: 0; max-width: 16rem; }
 .outcome { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; margin-inline-start: auto; gap: var(--xiak-space-8) var(--xiak-space-16); }
 .status > [aria-hidden] { width: 4.5rem; }
+.status[aria-busy="true"] { display: flex; min-height: 1lh; align-items: center; }
 .status { min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .tools { max-width: 100%; }
 .helpTrigger { flex: none; margin-inline-start: auto; }

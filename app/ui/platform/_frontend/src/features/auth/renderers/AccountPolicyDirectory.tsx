@@ -687,7 +687,7 @@ export function AccountPolicyDirectory({ scene, visit, prepareCreate, entityId, 
   const rows = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const change = (update: () => void) => { update(); setPage(1); };
   const reset = () => { setQuery(""); setManagement("all"); setScope("all"); setStatus("all"); setPage(1); search.current?.focus(); };
-  const partial = !source?.tenantPoliciesAvailable || !source.platformPoliciesAvailable;
+  const partial = source && (!source.tenantPoliciesAvailable || !source.platformPoliciesAvailable);
   const failedDirectory = scene?.directoryFailures?.tenantPolicies ? "tenantPolicies" : scene?.directoryFailures?.platformPolicies ? "platformPolicies" : null;
   const labels = useMemo(() => {
     if (!visit || !scene || entityId || failedDirectory || !scene.canViewPolicies) return;
@@ -722,20 +722,24 @@ export function AccountPolicyDirectory({ scene, visit, prepareCreate, entityId, 
         <Tabs.Trigger value="profiles" disabled={!scene}>{t("profilesTab")}</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="policies" className={styles.policyListPanel}>
-        {partial ? <Alert status="warning">{t(source?.tenantPoliciesAvailable ? "platformUnavailable" : "tenantUnavailable")}</Alert> : null}
-        <TableToolbar pageActions={<ContentPage.ActionSlot />} labels={toolbarLabels}
+        <TableToolbar pageActions={<ContentPage.ActionSlot />} labels={toolbarLabels} loading={!source}
           searchRef={search} search={{ label: t("search"), placeholder: collection("nameOrId"), description: t("searchPlaceholder"), value: query, onChange: (value) => change(() => setQuery(value)) }}
-          status={failedDirectory ? undefined : t("resultCount", { count: filtered.length })}
+          status={failedDirectory ? t("resultUnavailable") : source && t("resultCount", { count: filtered.length })}
           filters={[
             { id: "management", label: t("management"), value: management, onChange: (value) => change(() => setManagement(value)), options: [{ value: "all", label: t("all") }, { value: "SYSTEM", label: t("system") }, { value: "CUSTOMER", label: t("customer") }] },
             { id: "scope", label: t("scope"), value: scope, onChange: (value) => change(() => setScope(value)), options: [{ value: "all", label: t("all") }, { value: "TENANT", label: t("tenant") }, { value: "INSTALLATION", label: t("installation") }] },
             { id: "status", label: t("status"), value: status, onChange: (value) => change(() => setStatus(value)), options: [{ value: "all", label: t("all") }, { value: "ACTIVE", label: t("active") }, { value: "RETIRED", label: t("retired") }] }
           ]} />
         <Table compact={["main", "detail", "summary", "status", "detail"]} empty={failedDirectory ? <AccountDirectoryReadFailure kind={failedDirectory} /> :
-          !rows.length && <EmptyState title={t(policies.length ? "noResults" : "empty")} description={t(policies.length ? "noResultsHint" : "emptyHint")} action={policies.length ? <Button variant="secondary" onClick={reset}>{toolbarLabels.resetQuery}</Button> : undefined} />}
+          source && !rows.length && <EmptyState title={t(policies.length ? "noResults" : "empty")} description={t(policies.length ? "noResultsHint" : "emptyHint")} action={policies.length ? <Button variant="secondary" onClick={reset}>{toolbarLabels.resetQuery}</Button> : undefined} />}
           aria-label={t("table")} aria-busy={!scene || undefined} className={styles.policyMetadataTable} mobileLayout="grid">
           <thead><Table.Row header><th scope="col">{t("policy")}</th><th scope="col">{t("management")}</th><th scope="col">{t("scope")}</th><th scope="col">{t("status")}</th><th scope="col">{t("updated")}</th></Table.Row></thead>
-          <tbody inert={!scene || undefined}>{!failedDirectory && rows.map((policy) => <Table.Row key={policy.id} detailLabel={collection("rowDetails", { name: policy.displayName })}>
+          {partial && !failedDirectory ? <tbody><tr><td colSpan={5}>
+            <Alert status="warning">{t(source?.tenantPoliciesAvailable ? "platformUnavailable" : "tenantUnavailable")}</Alert>
+          </td></tr></tbody> : null}
+          <tbody inert={!scene || undefined}>{!source ? <Table.LoadingRows rows={5} columns={["text", "text", "text", "status", "date"]}
+            labels={[t("policy"), t("management"), t("scope"), t("status"), t("updated")]} /> :
+            !failedDirectory && rows.map((policy) => <Table.Row key={policy.id} detailLabel={collection("rowDetails", { name: policy.displayName })}>
             <td data-label={t("policy")}><Table.PrimaryAction onClick={() => onOpen(policy.id)} title={policy.id}>{policy.displayName}</Table.PrimaryAction></td>
             <td data-label={t("management")}>{t(policy.management === "SYSTEM" ? "system" : "customer")}</td>
             <td data-label={t("scope")}>{t(policy.scope === "TENANT" ? "tenant" : "installation")}</td>
@@ -743,7 +747,7 @@ export function AccountPolicyDirectory({ scene, visit, prepareCreate, entityId, 
             <td data-label={t("updated")}><WorkspaceTime compact value={policy.updatedAt} /></td>
           </Table.Row>)}</tbody>
         </Table>
-        {!failedDirectory ? <Table.Footer><TablePagination page={currentPage} pages={pages} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} labels={{ summary: filtered.length ? t("page", { page: currentPage, pages }) : "", pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /></Table.Footer> : null}
+        {!failedDirectory ? <Table.Footer><TablePagination loading={!source} page={currentPage} pages={pages} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} labels={{ summary: filtered.length ? t("page", { page: currentPage, pages }) : "", pageSize: t("pageSize"), previous: t("previous"), next: t("next") }} /></Table.Footer> : null}
       </Tabs.Content>
       <Tabs.Content forceMount={catalogMounted || undefined} value="profiles">{catalogMounted ? <AccountAuthorizationProfileCatalog /> : null}</Tabs.Content>
     </Tabs.Root>

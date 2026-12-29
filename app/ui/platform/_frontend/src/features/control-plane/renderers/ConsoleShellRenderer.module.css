@@ -35,17 +35,12 @@
 .workspaceBody {
   background: var(--xiak-color-bg-panel);
 }
-.waitingBody {
-  padding: 0;
-  background: var(--xiak-color-bg-panel);
-}
 .waitingMessage {
   display: grid;
   min-height: 100%;
   place-items: center;
   padding: var(--xiak-space-24);
 }
-.shellBase[data-prerender][data-optional-back]:not([data-show-back]) .pageHeader button:has(> [data-page-parent]) { display: none; }
 .shellBase[data-console-pending][data-single] .rail,
 .shellBase[data-console-pending][data-rail-only] :is(.contextMenu, .mobileMenuButton) { display: none; }
 .shellBase[data-console-pending] .mobileMenuButton {
@@ -59,7 +54,6 @@
   height: var(--xiak-icon-size);
 }
 .placeholderText { width: 56%; }
-.placeholderTitle { display: inline-block; width: 4.2rem; height: 0.75rem; vertical-align: middle; }
 
 .shellBase[data-rail-only] {
   --xiak-rail-target-size: var(--xiak-sider-target);

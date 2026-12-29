@@ -11,12 +11,14 @@ import { namePattern, setupClient, type Directory } from "../repositories/provis
 import { type ChangeReference, type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import type { ReleaseSource } from "../repositories/softwareReleases";
-import PipelineConsole from "./PipelineConsole";
 import { devOpsMenu, type DevOpsView } from "./devOpsMenu";
 import { MyWork, type VisitRecord, type WorkView } from "./MyWork";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
+// The personal inbox and project directory do not need the delivery workbench.
+// Keep the project selector and navigation mounted while that view loads.
+const PipelineConsole = lazy(() => import("./PipelineConsole"));
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
@@ -668,17 +670,19 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {removed && <Alert status="warning">{t("missing")}</Alert>}
       {managing && verified && active && <ProjectDirectory directory={verified} project={project} pipelinesReady={pipelinesReady} disabled={locked}
         enter={enter} />}
-      {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
-        view={projectHome ? "overview" : view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
-        initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
-        entry={pipelinesReady && !removed && location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
-        directory={directory} canCreate={!!verified && connected && (linked || git && zot) && !salesClosed && pipelinesReady} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}
-        onCreated={(item) => {
-          setDirectory(current => current && !current.pipelines.some(p => p.id === item.pipelineId)
-            ? { ...current, pipelines: [...current.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] } : current);
-        }} />}
+      {!managing && active && <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+        {project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
+          view={projectHome ? "overview" : view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
+          initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
+          entry={pipelinesReady && !removed && location?.mode === "pipeline" && view !== "environments" ? location.selection ?? undefined : undefined}
+          directory={directory} canCreate={!!verified && connected && (linked || git && zot) && !salesClosed && pipelinesReady} salesClosed={salesClosed} hosting={hosting} canProvision={canProvision}
+          onCreated={(item) => {
+            setDirectory(current => current && !current.pipelines.some(p => p.id === item.pipelineId)
+              ? { ...current, pipelines: [...current.pipelines, { name: item.pipelineId, id: item.pipelineId, projectId: item.projectId }] } : current);
+          }} />}
+        {(projectHome || view !== "pipelines") && resources}
+      </Suspense>}
     </>}
-    {!managing && active && (projectHome || view !== "pipelines") && resources}
   </div>;
 }
 

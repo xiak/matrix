@@ -6,7 +6,7 @@ import { useMessages, useTranslations, type Messages } from "next-intl";
 import { ChevronLeft, ChevronRight, LayoutDashboard, Menu, Settings2, Star, X, type LucideIcon } from "lucide-react";
 import { App, Button, ContentLoader, ContentPage, Drawer, Layout, Sider, Skeleton, useLeaveConfirmation, type SiderMenu } from "@ui/xiak";
 import { accountAccessViews, accountSettingsSection, accountSettingsSections, defaultAccountSettingsSection, type AccountSettingsSection } from "@/features/auth/domain/accounts";
-import { accountAccessTitle } from "@/features/auth/renderers/AccountAccessRenderer";
+import { accountAccessTitle, hasAccountCommandHeading } from "@/features/auth/renderers/AccountAccessRenderer";
 import { localeMessages, localeStorageKey } from "@/i18n/LocaleProvider";
 import { useConsoleUiStore } from "../application/consoleUiStore";
 import type { ControlPlaneRouteSelection } from "../domain/selection";
@@ -112,6 +112,9 @@ function ConsolePageHeader({ selection, pendingHref, title, ...props }: Omit<Com
   if (selection.section === "overview" && params.get("view") === "organization" && !params.get("service")) {
     return <ContentPage.Header {...props} title={title} back={{ label: scope("returnEnterpriseHome"), disabled: Boolean(pendingHref), onClick: () => navigate("/console/") }} />;
   }
+  if (selection.section === "overview" && params.get("view") === "products" && params.get("item") && !params.get("service")) {
+    return <ContentPage.Header {...props} title={title} back={{ label: w("back"), disabled: Boolean(pendingHref), onClick: () => navigate("/console/?view=products") }} />;
+  }
   return <ContentPage.Header {...props} title={title} back={parent ? { label: w("back"), disabled: Boolean(pendingHref), onClick: () => navigate(`/console/access/${parent}/`) } : undefined} />;
 }
 
@@ -146,12 +149,14 @@ const prepareStaticFrame = `(()=>{
   const create=q.get("action")==="create", add=company&&detail&&q.get("action")==="add";
   if(org){f.removeAttribute("data-single");f.dataset.railOnly="true"}
   if(org||company)f.dataset.continuous="true";
-  if(org||company&&(detail||create)||!d.overview&&(detail||d.createTenant&&create))f.dataset.showBack="true";
+  const product=view==="products"&&!!q.get("item");
+  const showBack=org||product||company&&(detail||create)||!d.overview&&(detail||d.createTenant&&create);
   const title=org?d.organization:company?(add?d.add:detail?d.details:create?d.open:d.companies)
     :view==="status"?d.status:view==="grants"?d.grants:d.createTenant&&create?d.createTenant:d.title;
   const heading=f.querySelector("h1"), parent=f.querySelector("[data-page-parent]");
+  if(showBack)parent?.closest("header")?.removeAttribute("hidden");
   if(heading&&title){heading.textContent=title;heading.title=title}
-  if(parent&&d.parent)parent.textContent=org?d.returnHome:add?d.returnDetails:d.parent;
+  if(parent&&d.parent)parent.textContent=org?d.returnHome:product?d.back:add?d.returnDetails:d.parent;
   try{if(f.hasAttribute("data-single")&&sessionStorage.getItem("${collapsePreference}")==="1")f.dataset.collapsed="true"}catch{}
 })()`;
 
@@ -169,7 +174,7 @@ function routeLabels(selection: ControlPlaneRouteSelection, messages: Messages, 
   const { ConsoleScope: scope, Enterprise: enterprise, ServiceNavigation: navigation } = messages;
   const products = messages.ServiceDirectory.title;
   if (section === "overview" && !preview) return {
-    products, overview: true, title: "", parent: enterprise.returnList,
+    products, overview: true, title: "", parent: enterprise.returnList, back: messages.IamWorkspace.back,
     returnHome: scope.returnEnterpriseHome, returnDetails: enterprise.returnDetails,
     organization: scope.organization, companies: scope.companies, status: scope.statusPage, grants: scope.grants,
     open: enterprise.open, details: enterprise.details, add: enterprise.addTenant
@@ -194,6 +199,7 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
   const labels = routeLabels(selection, messages, preview);
   const requested = labels.overview && !query?.get("service") ? query?.get("view") : null;
   const organization = requested === "organization";
+  const product = requested === "products" && Boolean(query?.get("item"));
   const companies = requested === "enterprises";
   const detail = Boolean(query?.get("id"));
   const create = query?.get("action") === "create";
@@ -203,13 +209,13 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
     : labels.createTenant && create ? labels.createTenant : labels.title;
   const workflow = accessParent(selection, false);
   const optionalBack = !query && Boolean(labels.parent && !workflow);
-  const showBack = !query || workflow || (labels.overview ? organization || companies && (detail || create) : detail || labels.createTenant && create);
-  const parentLabel = organization ? labels.returnHome : add ? labels.returnDetails : labels.parent;
+  const showBack = !query || workflow || (labels.overview ? organization || product || companies && (detail || create) : detail || labels.createTenant && create);
+  const parentLabel = organization ? labels.returnHome : product ? labels.back : add ? labels.returnDetails : labels.parent;
   const back = showBack && parentLabel ? { label: parentLabel, disabled: true, onClick: () => {} } : undefined;
-  const dual = preview || !selection.product && !["overview", "audit", "access", "messages", "devops", "applications"].includes(selection.section);
   const frame = <ConsoleFrame header={header ?? (persistent ? null : <PendingConsoleHeader />)} home="/console/" atHome={false} rail={[]} items={[]}
-    productName="" productIcon={LayoutDashboard} pageTitle={title ?? ""} transitionKey="" preview={dual}
-    railOnly={organization} continuous={organization || companies} restoring={{ back, initial: !query, optionalBack }}>
+    productName="" productIcon={LayoutDashboard} pageTitle={title ?? ""} transitionKey="" preview={preview}
+    railOnly={organization} continuous={organization || companies} restoring={{ back, initial: !query, optionalBack,
+      banner: !preview && !(selection.section === "access" && hasAccountCommandHeading(selection.view)) }}>
     {!query && typeof window === "undefined" && <script data-zh={JSON.stringify(labels)} data-en={JSON.stringify({ ...routeLabels(selection, localeMessages.en, preview), notifications: localeMessages.en.Notifications.label })}
       dangerouslySetInnerHTML={{ __html: prepareStaticFrame }} />}
     {children ? <div className={styles.waitingMessage}>{children}</div> :
@@ -220,13 +226,14 @@ export function PendingConsoleFrame({ selection, query, label, preview, header, 
 
 // Product reads rebuild the projection array. Compare only the visible
 // fields consumed by this menu so unrelated metrics do not repaint its links.
-const NavigationItems = memo(function NavigationItems({ items, closeSidebar, selectedSection, compact, home, workspace }: {
+const NavigationItems = memo(function NavigationItems({ items, closeSidebar, selectedSection, compact, home, workspace, preparingGroups }: {
   items: FrameLink[]; compact: boolean; closeSidebar(): void; selectedSection?: AccountSettingsSection;
-  home?: string; workspace?: SiderMenu | null;
+  home?: string; workspace?: SiderMenu | null; preparingGroups?: boolean;
 }) {
   const t = useTranslations("Console");
   const leave = useLeaveConfirmation();
   return <nav aria-label={workspace?.label ?? t("navigation")} className={styles.contextNavigation} data-product-menu={home ? "true" : undefined}
+    aria-busy={preparingGroups || undefined}
     onScroll={event => {
       // Fixed labels escape the scrolling column. Match its offset without
       // rerendering or reading layout for every individual icon.
@@ -254,7 +261,7 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, sel
           aria-current={item.selected ? "page" : undefined} aria-haspopup={item.dialog ? "dialog" : undefined}
           data-selected={item.selected || undefined} onClick={select}>{content}</button>}
       </Fragment>;
-    }) : items.map((item, index) => {
+    }) : (preparingGroups ? items.slice(0, 1) : items).map((item, index) => {
       const Icon = item.icon;
       return (
         <Fragment key={item.id}>
@@ -267,8 +274,9 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, sel
         </Fragment>
       );
     })}
+    {preparingGroups && <Sider.LoadingMenu />}
   </nav>;
-}, (a, b) => a.home === b.home && a.workspace === b.workspace && a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.selectedSection === b.selectedSection &&
+}, (a, b) => a.preparingGroups === b.preparingGroups && a.home === b.home && a.workspace === b.workspace && a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.selectedSection === b.selectedSection &&
   a.items.length === b.items.length && a.items.every((item, i) => {
     const other = b.items[i];
     return other && item.id === other.id && item.icon === other.icon && item.href === other.href &&
@@ -302,10 +310,11 @@ type ConsoleFrameProps = {
   items: FrameLink[];
   productMenu?: boolean;
   preparingMenu?: SiderMenu;
+  preparingGroups?: boolean;
   railOnly?: boolean;
   continuous?: boolean;
   pageTitle: string;
-  restoring?: { back?: ComponentProps<typeof ContentPage.Header>["back"]; initial: boolean; optionalBack: boolean };
+  restoring?: { back?: ComponentProps<typeof ContentPage.Header>["back"]; initial: boolean; optionalBack: boolean; banner: boolean };
   actions?: ReactNode;
   utility?: ComponentProps<typeof ContentPage>["utility"];
   rechecking?: boolean;
@@ -317,7 +326,7 @@ type ConsoleFrameProps = {
 };
 
 export function ConsoleFrame({ header, module, home, atHome, preview, rail, productIcon: ProductContextIcon, restoring,
-  productName, items, productMenu, preparingMenu, railOnly, continuous, pageTitle, actions, utility, rechecking, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
+  productName, items, productMenu, preparingMenu, preparingGroups, railOnly, continuous, pageTitle, actions, utility, rechecking, transitionKey, workspaceVisible, workspace, onDismissWorkspace, children }: ConsoleFrameProps) {
   const t = useTranslations("Console");
   const navigationText = useTranslations("ServiceNavigation");
   const navigation = useConsoleNavigation();
@@ -337,6 +346,9 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
   const current = selected && selectedSection && (selected.settings ?? accountSettingsSections).includes(selectedSection)
     ? { ...selected, label: accountText(settingsSectionMessages[selectedSection]) } : selected;
   const moduleTitle = typeof header === "function" ? current?.label : undefined;
+  // The selected product page is known before its lazy workspace mounts.
+  // Use that label for both surfaces until a more specific heading takes over.
+  const routeTitle = moduleTitle && (page || selectedSection) ? moduleTitle : pageTitle;
   // When the context already contains every shortcut, one navigation region
   // is sufficient. Keep the focused editor, favorites and cross-product rail.
   const single = !railOnly && !preview && (productMenu || rail.every(link => items.some(item => item.href === link.href)));
@@ -386,7 +398,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
 
   const menu = { "aria-controls": "console-product-navigation", "aria-expanded": sidebarOverlayOpen, "aria-label": t("openNavigation"), onClick: openSidebar };
   const body = <div className={styles.shellBase} data-single={single || undefined} data-collapsed={single && collapsed || undefined}
-    data-console-pending={restoring ? "true" : undefined} data-prerender={restoring?.initial || undefined} data-optional-back={restoring?.optionalBack || undefined}
+    data-console-pending={restoring ? "true" : undefined} data-prerender={restoring?.initial || undefined}
     data-rail-only={railOnly || undefined} data-continuous={continuous || undefined} data-sidebar-overlay-open={sidebarOverlayOpen ? "true" : "false"}>
     {typeof header === "function" ? header(current, !railOnly && sidebarIsDrawer ? menu : undefined, setModuleTools) : header}
 
@@ -431,7 +443,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
                 <Button aria-label={t("closeNavigation")} className={styles.contextCloseButton} onClick={closeSidebar} iconOnly size="small" variant="ghost"><X aria-hidden="true" /></Button>
               </div>
               <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} selectedSection={selectedSection}
-                home={productMenu ? home : undefined} workspace={workspaceMenu} />
+                home={productMenu ? home : undefined} workspace={workspaceMenu} preparingGroups={preparingGroups} />
               {single && <Sider.Toggle className={styles.collapseButton} controls="console-product-navigation"
                 collapsed={collapsed} label={t(collapsed ? "expandNavigation" : "collapseNavigation")} onChange={collapse} />}
             </Sider.ContextMenu>
@@ -442,13 +454,14 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
 
       <Layout.Content>
         <ContentPage utility={utility} rechecking={rechecking} pending={Boolean(pendingSelection)} data-navigating={pendingSelection ? "true" : undefined}>
-          {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle || <span aria-hidden="true" className={styles.placeholderTitle} />} back={restoring.back}
-            leading={<span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
-          <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={pageTitle} moduleTitle={moduleTitle} />}><ConsolePageHeader title={pageTitle} moduleTitle={moduleTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
+          {restoring ? <ContentPage.Header className={styles.pageHeader} title={pageTitle} back={restoring.back} hidden={restoring.optionalBack}
+            moduleTitle={restoring.banner && !restoring.back ? pageTitle : undefined}
+            leading={preview && <span className={styles.mobileMenuButton} aria-hidden="true"><Menu /></span>} /> :
+          <Suspense fallback={<ContentPage.Header className={styles.pageHeader} title={routeTitle} moduleTitle={moduleTitle} />}><ConsolePageHeader title={routeTitle} moduleTitle={moduleTitle} selection={pendingSelection ?? navigation.selection} pendingHref={navigation.pendingHref} navigationFocusKey={navigation.navigationFocusKey} className={styles.pageHeader}
             leading={typeof header !== "function" && !railOnly && <Button {...menu} title={t("openNavigation")} className={styles.mobileMenuButton}
               iconOnly size="small" variant="ghost"><Menu aria-hidden="true" /></Button>} moduleTools={moduleTools}
             trailing={actions} /></Suspense>}
-          <ContentPage.Body className={restoring && navigation.selection.section !== "messages" ? styles.waitingBody : continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={restoring ? undefined : transitionKey}>
+          <ContentPage.Body className={continuous ? styles.workspaceBody : undefined} inactive={Boolean(pendingSelection)} transitionKey={restoring ? undefined : transitionKey}>
             <Sider.MenuContext.Provider value={productMenu ? setContribution : null}>{children}</Sider.MenuContext.Provider>
           </ContentPage.Body>
         </ContentPage>
