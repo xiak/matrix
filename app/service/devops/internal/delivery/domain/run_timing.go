@@ -58,16 +58,25 @@ func (s CheckSourceSnapshot) matches(run devops.PipelineRun) bool {
 	return trial.Status == "PREPARED" && trial.MergeBase == s.MergeBase && trial.ArchiveDigest == s.ArchiveDigest
 }
 
+// CheckNodeTiming measures a reservation until durable settlement. It
+// includes remote waits and can overlap other nodes of the same command.
+type CheckNodeTiming struct {
+	ReservedAt time.Time  `json:"reservedAt"`
+	SettledAt  *time.Time `json:"settledAt,omitempty"`
+	ElapsedUs  *int64     `json:"elapsedUs,omitempty"`
+}
+
 // CheckTaskWindow spans a durable command, from its first claim to the
 // recorded result. Reclaiming a lease does not create a new attempt.
 type CheckTaskWindow struct {
-	Stage        devops.PipelineRunStage `json:"stage"`
-	Attempt      int                     `json:"attempt"`
-	StartedAt    time.Time               `json:"startedAt"`
-	CompletedAt  *time.Time              `json:"completedAt,omitempty"`
-	Reclaimed    bool                    `json:"reclaimed"`
-	Snapshot     *CheckSourceSnapshot    `json:"snapshot,omitempty"`
-	Verification *CheckVerification      `json:"verification,omitempty"`
+	Stage        devops.PipelineRunStage                         `json:"stage"`
+	Attempt      int                                             `json:"attempt"`
+	StartedAt    time.Time                                       `json:"startedAt"`
+	CompletedAt  *time.Time                                      `json:"completedAt,omitempty"`
+	Reclaimed    bool                                            `json:"reclaimed"`
+	Snapshot     *CheckSourceSnapshot                            `json:"snapshot,omitempty"`
+	Verification *CheckVerification                              `json:"verification,omitempty"`
+	NodeTimings  map[devops.VerificationStepKind]CheckNodeTiming `json:"nodeTimings,omitempty"`
 }
 
 type CheckTaskTiming struct {
@@ -157,6 +166,9 @@ func MeasureCheck(run devops.PipelineRun, windows []CheckTaskWindow) (CheckTimin
 		stage, attempt = next, window.Attempt
 
 		task := CheckTaskTiming{CheckTaskWindow: window}
+		if !task.measureNodes(out.CompletedAt) {
+			return CheckTiming{}, errCheckClock
+		}
 		if s := window.Snapshot; s != nil {
 			if window.Stage != devops.PipelineRunStageFetch || run.Status.Stage == devops.PipelineRunStageFetch || window.CompletedAt == nil ||
 				(i+1 < len(windows) && windows[i+1].Stage == window.Stage) || !s.matches(run) {
@@ -188,6 +200,54 @@ func MeasureCheck(run devops.PipelineRun, windows []CheckTaskWindow) (CheckTimin
 		out.GapUs = &gap
 	}
 	return out, nil
+}
+
+// measureNodes runs after step and wave validation. Nodes never contribute
+// a second time to the enclosing command's duration or coverage.
+func (task *CheckTaskTiming) measureNodes(runEnd *time.Time) bool {
+	nodes := task.NodeTimings
+	if nodes == nil {
+		return true
+	}
+	v := task.Verification
+	if task.Stage != devops.PipelineRunStageVerify || len(nodes) == 0 || len(nodes) > 2 || (v != nil && v.Waves == nil) {
+		return false
+	}
+	end := task.CompletedAt
+	if end == nil {
+		end = runEnd
+	}
+	task.NodeTimings = make(map[devops.VerificationStepKind]CheckNodeTiming, len(nodes))
+	for kind, node := range nodes {
+		if kind != devops.VerificationStepGoTest && kind != devops.VerificationStepGoVet {
+			return false
+		}
+		if _, ok := checkInterval(task.StartedAt, node.ReservedAt); !ok || (end != nil && node.ReservedAt.After(*end)) || node.ElapsedUs != nil {
+			return false
+		}
+		if node.SettledAt != nil {
+			us, ok := checkInterval(node.ReservedAt, *node.SettledAt)
+			if !ok || (end != nil && node.SettledAt.After(*end)) {
+				return false
+			}
+			node.ElapsedUs = &us
+		}
+		task.NodeTimings[kind] = node
+	}
+	if v == nil {
+		return true
+	}
+	for _, step := range v.Steps {
+		if n, ok := nodes[step.Kind]; ok && (n.SettledAt == nil || step.Conclusion == "NOT_RUN") {
+			return false
+		}
+	}
+	if len(v.Waves) == 2 && len(nodes) == 2 {
+		first := nodes[devops.VerificationStepKind(v.Waves[0][0])]
+		second := nodes[devops.VerificationStepKind(v.Waves[1][0])]
+		return !first.SettledAt.After(second.ReservedAt)
+	}
+	return true
 }
 
 func checkInterval(start, end time.Time) (int64, bool) {

@@ -5770,7 +5770,13 @@ BEGIN
               ELSE true END) THEN
                 RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='unapproved verification result';
             END IF;
+            -- Record the first accepted outcome in the same transaction.
+            -- A reservation predating node clocks has no measurable interval.
             nodes:=jsonb_set(nodes,ARRAY[id,'observation'],item);
+            IF slot ? 'reservedAt' THEN
+                nodes:=jsonb_set(nodes,ARRAY[id,'settledAt'],
+                    to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
+            END IF;
             UPDATE delivery.pipeline_run_tasks SET verification_nodes=nodes
              WHERE tenant_id=k.tenant_id AND command_id=k.command_id;
         END IF;
@@ -5804,7 +5810,8 @@ BEGIN
             END IF;
             EXIT WHEN nodes<>'{}'::jsonb AND NOT delivery.executor_room(k.tenant_id,p,rev,true);
             nodes:=nodes || jsonb_build_object(id,jsonb_build_object(
-                'commandId',k.command_id||':'||id||':1','requestDigest',item->>'requestDigest'));
+                'commandId',k.command_id||':'||id||':1','requestDigest',item->>'requestDigest',
+                'reservedAt',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
             added:=array_append(added,id);
             UPDATE delivery.pipeline_run_tasks SET verification_nodes=nodes
              WHERE tenant_id=k.tenant_id AND command_id=k.command_id;
@@ -6572,6 +6579,13 @@ AS $function$
                 'archiveDigest',a.archive_digest,'archiveBytes',a.archive_bytes,
                 'expandedBytes',a.expanded_bytes,'pathCount',a.path_count,
                 'mergeBase',r.document#>>'{mergeTrial,mergeBase}'
+            ) END,
+            'nodeTimings', CASE WHEN t.stage = 'VERIFY' THEN (
+                SELECT jsonb_object_agg(n.key, jsonb_build_object(
+                    'reservedAt',n.value->'reservedAt','settledAt',n.value->'settledAt'))
+                  FROM jsonb_each(t.verification_nodes) n
+                 WHERE n.value ? 'reservedAt'
+                   AND (n.value ? 'settledAt' OR NOT n.value ? 'observation')
             ) END,
             'verification', CASE WHEN b.command_id IS NOT NULL THEN jsonb_build_object(
                 'conclusion', b.conclusion,

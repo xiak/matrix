@@ -52,18 +52,29 @@ function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
 function VerificationResults({ task }: { task: ChangeTiming["tasks"][number] }) {
   const t = useTranslations("ChangeTiming");
   const name = useTranslations("TaskMarket.names");
-  const receipt = task.verification;
-  if (!receipt) return <p>{t(task.completedAt ? "missingSteps" : "pendingSteps")}</p>;
-  const steps = receipt.waves?.[0][0] === "GO_VET" ? [...receipt.steps].reverse() : receipt.steps;
-  const dependency = receipt.waves && (receipt.waves.length === 1 ? "independent" : "sequential");
+  const { verification: receipt, nodeTimings } = task;
+  const dependency = receipt?.waves && (receipt.waves.length === 1 ? "independent" : "sequential");
+  const kinds = ["GO_TEST", "GO_VET"] as const;
+  const order = receipt?.waves?.[0][0] === "GO_VET" ? [...kinds].reverse() : kinds;
   return <>
+    {!receipt && <p>{t(task.completedAt ? "missingSteps" : "pendingSteps")}</p>}
     {dependency && <p data-check-dependency={dependency}>{t(dependency)}</p>}
-    <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt.conclusion}>
-      {steps.map(step => <div className={styles.line} key={step.kind} data-check-step={step.kind} data-result={step.conclusion}>
-        <dt>{name(step.kind)}</dt>
-        <dd><Badge status={resultTones[step.conclusion]}>{t(`result.${step.conclusion}`)}</Badge></dd>
-      </div>)}
-    </dl>
+    {(receipt || nodeTimings) && <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt?.conclusion}>
+      {order.map(kind => {
+        const step = receipt?.steps.find(item => item.kind === kind);
+        const node = nodeTimings?.[kind];
+        if (!step && !node) return null;
+        return <div className={styles.line} key={kind} data-check-step={step?.kind} data-result={step?.conclusion}>
+          <dt>{name(kind)}</dt>
+          {step && <dd><Badge status={resultTones[step.conclusion]}>{t(`result.${step.conclusion}`)}</Badge></dd>}
+          {node ? <dd className={styles.interval} data-node-timing={kind}>
+            <span>{node.elapsedUs === undefined ? t(task.completedAt ? "unconfirmed" : "awaitingNode") :
+              <>{t("nodeSpan")} <strong>{duration(node.elapsedUs)}</strong></>}</span>
+            <TimeRange startedAt={node.reservedAt} completedAt={node.settledAt} />
+          </dd> : dependency && step?.conclusion !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
+        </div>;
+      })}
+    </dl>}
   </>;
 }
 

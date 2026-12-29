@@ -327,6 +327,10 @@
     "independent": "两项检查相互独立，可分别执行。",
     "sequential": "第一项通过后才执行第二项。",
     "missingSteps": "本次核验没有步骤回执。",
+    "nodeSpan": "预留至终态确认",
+    "awaitingNode": "已预留，等待终态确认",
+    "unconfirmed": "已预留，未记录终态时间",
+    "missingNodeTime": "未记录节点时间",
     "pendingSteps": "尚未收到步骤回执。",
     "result": {
       "PASSED": "通过",

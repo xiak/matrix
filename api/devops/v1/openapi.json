@@ -692,6 +692,35 @@
         ],
         "type": "object"
       },
+      "CheckNodeTiming": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "elapsedUs": [
+            "settledAt"
+          ],
+          "settledAt": [
+            "elapsedUs"
+          ]
+        },
+        "description": "Database time at first reservation and at first accepted terminal observation, in UTC. Includes waits. A pending reservation has no measured duration.",
+        "properties": {
+          "elapsedUs": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reservedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "settledAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "reservedAt"
+        ],
+        "type": "object"
+      },
       "CheckPercentiles": {
         "additionalProperties": false,
         "description": "Nearest rank, microseconds. Only runs with the corresponding evidence contribute.",
@@ -1050,6 +1079,28 @@
         "allOf": [
           {
             "if": {
+              "required": [
+                "nodeTimings"
+              ]
+            },
+            "then": {
+              "properties": {
+                "stage": {
+                  "enum": [
+                    "VERIFY"
+                  ],
+                  "type": "string"
+                },
+                "verification": {
+                  "required": [
+                    "waves"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
               "anyOf": [
                 {
                   "required": [
@@ -1144,6 +1195,19 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "nodeTimings": {
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "GO_TEST": {
+                "$ref": "#/components/schemas/CheckNodeTiming"
+              },
+              "GO_VET": {
+                "$ref": "#/components/schemas/CheckNodeTiming"
+              }
+            },
+            "type": "object"
           },
           "reclaimed": {
             "type": "boolean"

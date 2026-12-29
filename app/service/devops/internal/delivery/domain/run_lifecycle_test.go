@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -64,6 +65,62 @@ func TestCheckSummaryRanksEachObservedSpanAndBindsItsEvidence(t *testing.T) {
 	for _, bad := range [][]CheckSample{{rows[1], rows[0]}, {rows[0], rows[0]}, {{StartedAt: w.Until, State: "QUEUED", Coverage: "OPEN"}}} {
 		if _, e := SummarizeChecks(scope, "shop", w, w.Until, bad); e == nil {
 			t.Fatal("accepted duplicate, unordered or out of window admission")
+		}
+	}
+}
+
+func TestCheckNodeIntervalsStayInsideOneAttempt(t *testing.T) {
+	run := lifecycleRunAtState(t, devopsv1.PipelineRunReporting)
+	at := func(us int) time.Time { return run.CreatedAt.Add(time.Duration(us) * time.Microsecond) }
+	node := func(from, to int) CheckNodeTiming {
+		end := at(to)
+		return CheckNodeTiming{ReservedAt: at(from), SettledAt: &end}
+	}
+	steps := devopsv1.FixedVerificationSteps()
+	passed := CheckVerification{Waves: [][]string{{"GO_TEST", "GO_VET"}}, Conclusion: "PASSED", Steps: []CheckStep{{steps[0], "PASSED"}, {steps[1], "PASSED"}}}
+	end := at(20)
+	window := CheckTaskWindow{Stage: "VERIFY", Attempt: 1, StartedAt: at(10), CompletedAt: &end, Verification: &passed}
+	legacy, err := MeasureCheck(run, []CheckTaskWindow{window})
+	if err != nil || legacy.Tasks[0].NodeTimings != nil {
+		t.Fatal("inferred node clocks for an old graph", err)
+	}
+	window.NodeTimings = map[devopsv1.VerificationStepKind]CheckNodeTiming{"GO_TEST": node(11, 19), "GO_VET": node(11, 18)}
+	measured, err := MeasureCheck(run, []CheckTaskWindow{window})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := measured.Tasks[0]
+	if *task.ElapsedUs != 10 || *task.NodeTimings["GO_TEST"].ElapsedUs != 8 || *task.NodeTimings["GO_VET"].ElapsedUs != 7 || window.NodeTimings["GO_TEST"].ElapsedUs != nil {
+		t.Fatal("overlap affected the command span or the original observations")
+	}
+	passed.Waves = [][]string{{"GO_VET"}, {"GO_TEST"}}
+	if _, err := MeasureCheck(run, []CheckTaskWindow{window}); err == nil {
+		t.Fatal("started before dependency settled")
+	}
+	window.NodeTimings["GO_TEST"] = node(18, 18)
+	measured, err = MeasureCheck(run, []CheckTaskWindow{window})
+	if err != nil || *measured.Tasks[0].NodeTimings["GO_TEST"].ElapsedUs != 0 {
+		t.Fatal("lost zero length measurement", err)
+	}
+	for name, change := range map[string]func(*CheckTaskWindow){
+		"wrong stage":      func(w *CheckTaskWindow) { w.Stage = "FETCH"; w.Verification = nil },
+		"fixed steps":      func(w *CheckTaskWindow) { w.Verification.Waves = nil },
+		"missing end":      func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = CheckNodeTiming{ReservedAt: at(18)} },
+		"unknown":          func(w *CheckTaskWindow) { delete(w.NodeTimings, "GO_TEST"); w.NodeTimings["OTHER"] = node(18, 19) },
+		"before claim":     func(w *CheckTaskWindow) { w.NodeTimings["GO_VET"] = node(9, 18) },
+		"after completion": func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = node(18, 21) },
+		"reversed":         func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = node(19, 18) },
+		"not run": func(w *CheckTaskWindow) {
+			w.Verification.Conclusion = "FAILED"
+			w.Verification.Steps = []CheckStep{{steps[0], "NOT_RUN"}, {steps[1], "FAILED"}}
+		},
+	} {
+		bad, v := window, passed
+		bad.Verification = &v
+		bad.NodeTimings = maps.Clone(window.NodeTimings)
+		change(&bad)
+		if _, err := MeasureCheck(run, []CheckTaskWindow{bad}); err == nil {
+			t.Error("accepted invalid node evidence", name)
 		}
 	}
 }

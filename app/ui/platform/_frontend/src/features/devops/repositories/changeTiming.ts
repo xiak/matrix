@@ -7,6 +7,7 @@ const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
 type Result = "PASSED" | "FAILED" | "CANCELLED";
 type Waves = [["GO_TEST", "GO_VET"]] | [["GO_TEST"], ["GO_VET"]] | [["GO_VET"], ["GO_TEST"]];
+type NodeTiming = { reservedAt: string; settledAt?: string; elapsedUs?: number };
 type Verification = {
   waves?: Waves;
   conclusion: Result;
@@ -22,6 +23,7 @@ type Snapshot = {
 type Task = Span & {
   stage: typeof stages[number]; attempt: number; reclaimed: boolean;
   verification?: Verification; checkout?: CheckoutStep; snapshot?: Snapshot;
+  nodeTimings?: Partial<Record<"GO_TEST" | "GO_VET", NodeTiming>>;
 };
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
@@ -83,6 +85,23 @@ function validVerification(value: Verification, next: Task | undefined, check: C
     (waves[0][0] === "GO_VET" && waves[1][0] === "GO_TEST" && sequential(vet.conclusion, test.conclusion));
 }
 
+function checkNodeTimings({ stage, nodeTimings: nodes, verification }: Task, start: bigint, end?: bigint) {
+  if (nodes === undefined) return;
+  if (!nodes || stage !== "VERIFY" || !Object.keys(nodes).length || (verification && !verification.waves)) invalid();
+  for (const [kind, node] of Object.entries(nodes)) {
+    if ((kind !== "GO_TEST" && kind !== "GO_VET") || !node ||
+        Object.keys(node).some(key => !["reservedAt", "settledAt", "elapsedUs"].includes(key))) invalid();
+    const times = checkSpan({ startedAt: node.reservedAt, completedAt: node.settledAt, elapsedUs: node.elapsedUs });
+    if (times.start < start || (end !== undefined && (times.end ?? times.start) > end)) invalid();
+    if (verification && (times.end === undefined || verification.steps.some(step => step.kind === kind && step.conclusion === "NOT_RUN"))) invalid();
+  }
+  if (verification?.waves?.length === 2) {
+    const [before, after] = verification.waves;
+    const first = nodes[before[0]], second = nodes[after[0]];
+    if (first && second && (!first.settledAt || micros(first.settledAt) > micros(second.reservedAt))) invalid();
+  }
+}
+
 export type CheckSnapshot = Pick<ChangeTiming, "coverage" | "firstClaimUs" | "taskUs"> & {
   attempts: number; retriedAttempts: number; reclaimedAttempts: number;
 };
@@ -119,6 +138,7 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
           !validSnapshot(task, flow.headCommit))) invalid();
     if (task.verification !== undefined && (stage !== "VERIFY" || times.end === undefined ||
         !validVerification(task.verification, tasks[index + 1], data.checkState))) invalid();
+    checkNodeTimings(task, times.start, times.end ?? end);
     if (current < 0 || current < priorStage || !Number.isInteger(attempt) || attempt < 1 || attempt > 100 ||
         (current === priorStage && attempt <= priorAttempt) || typeof reclaimed !== "boolean" || times.start < last ||
         (end !== undefined && (times.end ?? times.start) > end) ||

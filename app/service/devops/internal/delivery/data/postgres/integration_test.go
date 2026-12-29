@@ -3689,6 +3689,17 @@ func assertDurableVerification(
 		}
 		return a.d, b.d
 	}
+	nodeTimes := func(c buildexecution.Command) map[devopsv1.VerificationStepKind]domain.CheckNodeTiming {
+		t.Helper()
+		m := readCheckTiming(t, ctx, mainline.Ledger{Store: api}, c.Lease.Run)
+		for _, w := range m.Tasks {
+			if w.Stage == "VERIFY" && w.Attempt == int(c.Lease.Intent.Attempt) {
+				return w.NodeTimings
+			}
+		}
+		t.Fatal("missing verification attempt")
+		return nil
+	}
 	report := func(c buildexecution.Command, expected devopsbuildv1.Conclusion, test, vet string) {
 		t.Helper()
 		run, e := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunReporting})
@@ -3750,6 +3761,16 @@ func assertDurableVerification(
 	if len(a.Ready) != 2 || len(b.Ready) != 0 || !reflect.DeepEqual(b.Observe, a.Ready) {
 		t.Fatal("reservation lost or dispatched twice")
 	}
+	pendingTimes := nodeTimes(c)
+	if len(pendingTimes) != 2 {
+		t.Fatal("missing node reservations", pendingTimes)
+	}
+	for _, n := range pendingTimes {
+		if n.SettledAt != nil || n.ElapsedUs != nil || n.ReservedAt.Before(c.StartedAt) {
+			t.Fatal("invented node settlement", n)
+		}
+	}
+
 	first, one := sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, 2)
 	for _, receipt := range []*devopsbuildv1.Receipt{nil, first.Observation.Receipt} {
 		if _, err := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunReporting, Receipt: receipt}); err == nil {
@@ -3861,11 +3882,21 @@ func assertDurableVerification(
 	if !a.Joined || a.Conclusion != devopsbuildv1.ConclusionPassed || a.JoinedAt.IsZero() || b.Joined || b.Conclusion != "" || len(b.Observe) != 1 {
 		t.Fatal("expected exactly one join")
 	}
+	settledTimes := nodeTimes(recovered)
+	for id, n := range pendingTimes {
+		s := settledTimes[id]
+		if !s.ReservedAt.Equal(n.ReservedAt) || s.SettledAt == nil || s.ElapsedUs == nil || *s.ElapsedUs != s.SettledAt.Sub(n.ReservedAt).Microseconds() {
+			t.Fatal("changed reservation or missing confirmation", id)
+		}
+	}
 	again = turn(recovered, &first)
 	if again.Joined || again.Conclusion != a.Conclusion || !again.JoinedAt.Equal(a.JoinedAt) || len(again.Ready) > 0 {
 		t.Fatal("replay produced a second join")
 	}
 	report(recovered, devopsbuildv1.ConclusionPassed, "PASSED", "PASSED")
+	if !reflect.DeepEqual(settledTimes, nodeTimes(recovered)) {
+		t.Fatal("replay or join reset node clocks")
+	}
 	deny(one)
 	deny(two)
 	resize(1)
@@ -3905,6 +3936,9 @@ func assertDurableVerification(
 		t.Fatal("failed predecessor released its dependent")
 	}
 	report(c, devopsbuildv1.ConclusionFailed, "NOT_RUN", "FAILED")
+	if times := nodeTimes(c); len(times) != 1 || times["GO_VET"].ElapsedUs == nil {
+		t.Fatal("clock for blocked successor", times)
+	}
 	c = start(true)
 	a = turn(c, nil)
 	first, one = sign(c, a.Ready[0], devopsbuildv1.ConclusionPassed, 1)
@@ -3932,6 +3966,10 @@ func assertDurableVerification(
 	if d := turn(c, &second); !d.Joined || d.Conclusion != devopsbuildv1.ConclusionCancelled {
 		t.Fatal("cancelled run joined as success")
 	}
+	if times := nodeTimes(c); len(times) != 2 || times["GO_VET"].SettledAt == nil || times["GO_TEST"].SettledAt == nil || times["GO_TEST"].ReservedAt.Before(*times["GO_VET"].SettledAt) {
+		t.Fatal("bad serial cancellation clocks", times)
+	}
+
 	if _, err := worker.Complete(ctx, buildexecution.Completion{Command: c, State: devopsv1.PipelineRunCancelled, Reason: devopsv1.PipelineRunReasonCancelled}); err != nil {
 		t.Fatal("cancel joined graph", err)
 	}
