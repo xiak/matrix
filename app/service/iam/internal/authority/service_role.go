@@ -3,6 +3,7 @@ package authority
 import (
 	"cmp"
 	"slices"
+	"sync"
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 )
@@ -65,6 +66,17 @@ func BuiltInServiceRoleTemplates() ([]iamv1.ServiceRoleTemplate, error) {
 // directory above exposes only its current head so new consent cannot silently
 // select a historical permission ceiling.
 func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
+	archive, err := compiledServiceRoleTemplates()
+	if err != nil {
+		return nil, err
+	}
+	return cloneServiceRoleTemplates(archive), nil
+}
+
+// Resolving retained versions on a fresh installation may consult the archive
+// once per reference. Only the executable's immutable declarations are shared.
+// Tenant bindings, signed product templates and decisions stay transaction-local.
+var compiledServiceRoleTemplates = sync.OnceValues(func() ([]iamv1.ServiceRoleTemplate, error) {
 	policies, profiles, err := builtInServiceRolePolicyVersions()
 	if err != nil || len(policies) != 3 || len(profiles) != 3 {
 		return nil, ErrInvalidPolicyState
@@ -163,8 +175,8 @@ func BuiltInServiceRoleTemplateArchive() ([]iamv1.ServiceRoleTemplate, error) {
 			result = append(result, item)
 		}
 	}
-	return cloneServiceRoleTemplates(result), nil
-}
+	return result, nil
+})
 
 // Each version is pinned to its original profile. A profile advance
 // must preserve the original ceiling for existing consent.
