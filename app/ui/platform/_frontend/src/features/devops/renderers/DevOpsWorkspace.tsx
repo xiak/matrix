@@ -424,7 +424,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "task-market" && selected) {
       return <Suspense fallback={<Card.Loading label={tasks("loading")} />}>
-        <TaskMarket key={project} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <TaskMarket key={project} subjectId={subjectId} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />

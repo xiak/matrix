@@ -116,6 +116,10 @@ func writeDelivery(w http.ResponseWriter, r *http.Request, result any, err error
 		writeJSON(w, http.StatusOK, result)
 	case errors.Is(err, domain.ErrPublicationDenied):
 		writeProblem(w, requestID(r), 403, devops.ErrorForbidden, "Delivery denied", "the requested delivery is not authorized", false)
+	case errors.Is(err, domain.ErrInvalidTeamTask):
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid team task", "check the project task action, parameters and revision", false)
+	case errors.Is(err, domain.ErrTeamTaskConflict):
+		writeProblem(w, requestID(r), 409, devops.ErrorConflict, "Team task changed", "reload project tasks and verify the selected versions", false)
 	case errors.Is(err, domain.ErrInvalidFlow):
 		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid release flow", "check the graph, pipeline bindings and command", false)
 	case errors.Is(err, mainline.ErrStale), errors.Is(err, domain.ErrFlowConflict):

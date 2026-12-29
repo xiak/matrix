@@ -1158,7 +1158,7 @@ func provisionSourceProcessUsers(t *testing.T, ctx context.Context, iamAPI strin
 		}
 		if data != nil {
 			req.Header.Set("Content-Type", "application/json")
-			if !strings.HasPrefix(path, iamAPI+"/") {
+			if _, preview := data.(domain.PlanCheckRequest); !preview && !strings.HasPrefix(path, iamAPI+"/") {
 				req.Header.Set("Idempotency-Key", domain.ContentDigest(raw))
 			}
 		}
@@ -1377,7 +1377,109 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	call(http.MethodGet, exact, u.credential, nil, 403)
 	call(http.MethodGet, flow, u.credential, nil, 403)
 	list(other, 1)
+	u.verifyTeamTasks(t, iamAPI, api, editor, other, string(member.ID))
 	t.Log("template history, explicit draft copy, two independent projects and current grants verified")
+}
+
+func (u sourceProcessUsers) verifyTeamTasks(t *testing.T, iamAPI, api, peerEditor, peerAdmin, peerID string) {
+	const project = "project-source-process"
+	base := api + "/v1/projects/" + project
+	path := base + "/team-tasks"
+	call := u.call
+	statement := func(actions ...iamv1.Action) iamv1.PolicyStatement {
+		return iamv1.PolicyStatement{SID: "task", Effect: iamv1.PolicyAllow, Actions: actions,
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsProject, Match: iamv1.PolicyResourceExact, ID: project}}}
+	}
+	zero := uint64(0)
+	create := domain.TeamTaskCommand{Action: "SUBMIT", Expected: &zero, Name: "跨服务联调", MinimumPipelines: 2, Reason: "运费与包装分别核验"}
+	post := func(credential string, cmd domain.TeamTaskCommand) domain.TeamTask {
+		t.Helper()
+		var result domain.TeamTask
+		if json.Unmarshal(call(http.MethodPost, path, credential, cmd, 200), &result) != nil {
+			t.Fatal("task receipt")
+		}
+		return result
+	}
+	call("POST", path, u.credential, create, 403)
+	author := u.grantTo(string(u.user.ID), "task-submitter", statement(iamv1.ActionDevOpsTeamTaskSubmit))
+	pending := post(u.credential, create)
+	if !pending.ValidFor(sourceProcessTenantID, project) || pending.Active != nil || pending.Latest.State != "PENDING" {
+		t.Fatal("unexpected task")
+	}
+	history := path + "?id=" + pending.ID + "&revision=1"
+	call("GET", history, peerEditor, nil, 403)
+	sourceProjectGrants(t, call, iamAPI, peerAdmin)(peerID, "task-peer", statement(iamv1.ActionDevOpsTeamTaskSubmit))
+	peer := post(peerEditor, create)
+	if peer.ID == pending.ID || !peer.ValidFor(peerTenant, project) || peer.Latest.DefinitionDigest == pending.Latest.DefinitionDigest {
+		t.Fatal("tenant task identity")
+	}
+	approve := domain.TeamTaskCommand{Action: "APPROVE", Expected: &pending.Revision, ID: pending.ID, Digest: pending.Latest.DefinitionDigest, Reason: "已核对预检范围"}
+	call("POST", path, u.credential, approve, 403)
+	u.grantTo(string(u.user.ID), "task-review-too", statement(iamv1.ActionDevOpsTeamTaskReview))
+	call("POST", path, u.credential, approve, 403)
+	var reviewer iamv1.User
+	initial := "Test-9!" + rand.Text()
+	if json.Unmarshal(call("POST", iamAPI+"/v1/users", u.root, map[string]any{
+		"loginName": "plan.reviewer", "displayName": "Team reviewer", "initialPassword": initial, "permissionBoundary": nil, "requestId": "task-reviewer-create",
+	}, 201), &reviewer) != nil {
+		t.Fatal("reviewer")
+	}
+	access := u.activate(reviewer.LoginName+"@"+string(reviewer.AccountID), initial, "task-reviewer", "Test-7!"+rand.Text())
+	u.grantTo(string(reviewer.ID), "task-reviewer", statement(iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsTeamTaskReview))
+	call("POST", path, access, create, 403)
+	start := time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)
+	q := domain.PlanCheckRequest{Release: "联调", OpensAt: start, ClosesAt: start.Add(time.Hour), Tasks: domain.PlanTaskVersions()[1:2], TeamTasks: []domain.TeamTaskRef{pending.Latest.TeamTaskRef}}
+	call("POST", base+"/plan-check", u.credential, q, 403)
+	u.grantTo(string(u.user.ID), "task-read", statement(iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsRequirementEdit))
+	call("POST", base+"/plan-check", u.credential, q, 409)
+	wrong := approve
+	wrong.Digest = peer.Latest.DefinitionDigest
+	call("POST", path, access, wrong, 409)
+	approved := post(access, approve)
+	if approved.Active == nil || approved.Active.Version != 1 || approved.Actor == pending.Actor || approved.Revision != 2 {
+		t.Fatal("approval")
+	}
+	if again := post(u.credential, create); !reflect.DeepEqual(again, pending) {
+		t.Fatal("retry changed decision")
+	}
+	call("POST", path, access, processMutation{command: approve, key: "other-approve"}, 409)
+	call("POST", path, u.credential, processMutation{command: create, key: "receipt"}, 409)
+	call("POST", base+"/requirements/packing-rate", u.credential, map[string]any{"action": "SAVE", "expectedVersion": 0, "title": "包装费规则", "release": q.Release, "plannedAt": start, "risk": "MEDIUM", "design": "阶梯收费", "criteria": "阶梯边界", "changes": []domain.RequirementChange{}}, 200)
+	run := func() string {
+		t.Helper()
+		var report domain.PlanCheckResult
+		if json.Unmarshal(call("POST", base+"/plan-check", u.credential, q, 200), &report) != nil || report.Status != "BLOCKED" || len(report.Checks) != 2 ||
+			report.Checks[0].Status != "PASSED" || report.Checks[1].DefinitionDigest != q.TeamTasks[0].DefinitionDigest || !reflect.DeepEqual(report.Checks[1].FailedIDs, []string{"packing-rate"}) || report.InputDigest == "" {
+			t.Fatal("composed project check")
+		}
+		return report.InputDigest
+	}
+	first := run()
+	next := post(u.credential, domain.TeamTaskCommand{Action: "SUBMIT", ID: pending.ID, Expected: &approved.Revision, MinimumPipelines: 1, Reason: "小版本"})
+	if next.Active == nil || next.Latest.Version != 2 || run() != first {
+		t.Fatal("pending revision displaced active")
+	}
+	approve.Digest, approve.Expected = next.Latest.DefinitionDigest, &next.Revision
+	second := post(access, approve)
+	call("POST", base+"/plan-check", u.credential, q, 409)
+	q.TeamTasks[0] = second.Latest.TeamTaskRef
+	if first == run() {
+		t.Fatal("changed definition not in input")
+	}
+	stop := domain.TeamTaskCommand{Action: "REVOKE", Expected: &second.Revision, ID: second.ID, Digest: second.Latest.DefinitionDigest, Reason: "停用本次联调"}
+	call("POST", path, access, stop, 403)
+	u.grantTo(string(reviewer.ID), "task-stop", statement(iamv1.ActionDevOpsTeamTaskRevoke))
+	if stopped := post(access, stop); stopped.Active != nil || stopped.Latest.State != "REVOKED" {
+		t.Fatal("retirement")
+	}
+	call("POST", base+"/plan-check", u.credential, q, 409)
+	var old domain.TeamTask
+	if json.Unmarshal(call("GET", history, u.credential, nil, 200), &old) != nil || !reflect.DeepEqual(old, pending) {
+		t.Fatal("immutable task history")
+	}
+	call("POST", iamAPI+"/v1/policy-attachments/"+string(author.ID)+":revoke", u.root, iamv1.RevokePolicyAttachmentRequest{ResourceVersion: author.ResourceVersion, RequestID: "task-remove-author"}, 200)
+	call("POST", path, u.credential, create, 403)
+	t.Log("project task versions: separate reviewer, two tenants, mixed checks, replacement, retirement and fresh retry permissions verified")
 }
 
 func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context.Context, iamAPI, api string, run devopsv1.PipelineRun, repository *devopspostgres.ControlPlaneRepository, installation *poolInstallation) {

@@ -12,27 +12,33 @@ import type { ResourceChoice } from "../repositories/provisioning";
 import { planTaskIds, taskCatalog, type CatalogTask, type PlanTaskId } from "../repositories/taskCatalog";
 import { useProjectRead } from "./useProjectRead";
 import VerificationGraph from "./VerificationGraph";
+import { TeamTasks } from "./TeamTasks";
+import type { TeamTask } from "../repositories/teamTasks";
 import { TaskDetail } from "./TaskDetail";
 import styles from "./TaskMarket.module.css";
 
 type Props = {
-  pipelines: ResourceChoice[]; salesClosed: boolean;
+  pipelines: ResourceChoice[]; salesClosed: boolean; subjectId?: string;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
   backLabel: string; onBack(): void; onExpired(): void;
 };
 const icons = { CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, PLAN_REVIEW: FileCheck2, PLAN_WINDOW: CalendarClock, PLAN_CHANGES: Link2 };
 const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
-export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed }: Props) {
+export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed, subjectId }: Props) {
   const t = useTranslations("TaskMarket");
   const toolbar = useTableToolbarLabels();
   const [filter, setFilter] = useState("ALL");
   const checkout = useRef<HTMLButtonElement>(null);
-  const [view, show] = useState<"market" | "graph" | "returned" | "checkout">("market");
+  const [view, show] = useState<"market" | "graph" | "returned" | "checkout" | "team" | "teamBack">("market");
+  const teamButton = useRef<HTMLButtonElement>(null);
+  const [team, chooseTeam] = useState<TeamTask[]>();
+  const [teamEpoch, resetTeam] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (view === "returned") trigger.current?.focus();
     if (view === "checkout") checkout.current?.focus();
+    if (view === "teamBack") teamButton.current?.focus();
   }, [view]);
   const [revision, reload] = useState(0);
   const [selected, select] = useState<CatalogTask["id"]>();
@@ -40,6 +46,12 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
     [routes, tenant, project.id, credential]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
   const detail = result?.data?.find(task => task.id === selected);
+  if (view === "team") return <>
+    <TeamTasks key={teamEpoch} {...{ routes, tenant, credential, project, subjectId, salesClosed, onExpired }}
+      onBack={() => show("teamBack")} onCheck={chooseTeam} />
+    {team && <TaskDialog {...{ routes, tenant, credential, project, onExpired }} team={team}
+      onClose={() => chooseTeam(undefined)} onStale={() => { chooseTeam(undefined); resetTeam(n => n + 1); }} />}
+  </>;
   if (view === "graph" && result?.data) return <VerificationGraph project={project} pipelines={pipelines} salesClosed={salesClosed}
     catalog={result.data} context={{ tenant, project: project.id, routes, credential }}
     onBack={() => { show(selected === "CHECKOUT" ? "checkout" : "returned"); select(undefined); }} onExpired={onExpired} />;
@@ -59,6 +71,8 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
           <div className={styles.line}>
             <h3>{t(input)}</h3>
             <span className={styles.hint}>{t(input === "CHANGE" ? "FETCH" : input === "SOURCE_SNAPSHOT" ? "FIXED_PIPELINE" : "READ_ONLY")}</span>
+            {input === "RELEASE_PLAN" && <Button ref={teamButton} data-action="team-tasks"
+              size="small" variant="secondary" onClick={() => show("team")}>{t("team.title")}</Button>}
             {input === "SOURCE_SNAPSHOT" && <Button ref={trigger} data-action="verification-graph"
               size="small" variant="secondary" onClick={() => show("graph")}>{t("arrange")}</Button>}
           </div>
@@ -83,9 +97,12 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
 }
 
 type Context = Omit<Props, "backLabel" | "onBack" | "pipelines" | "salesClosed">;
-function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: CatalogTask; onClose(): void; onArrange(): void }) {
+function TaskDialog({ task, team, onClose, onArrange, onStale, ...context }: Context & { onClose(): void } & (
+  { task: CatalogTask; team?: never; onArrange(): void; onStale?: never } |
+  { team: TeamTask[]; task?: never; onStale(): void; onArrange?: never }
+)) {
   const t = useTranslations("TaskMarket");
-  const [checking, setChecking] = useState(false);
+  const [checking, setChecking] = useState(!!team);
   const trigger = useRef<HTMLButtonElement>(null);
   const wasChecking = useRef(false);
   const form = useId();
@@ -94,7 +111,9 @@ function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: 
   const [release, setRelease] = useState("");
   const [from, setFrom] = useState("");
   const [until, setUntil] = useState("");
-  const [selected, select] = useState<PlanTaskId[]>(task.input === "RELEASE_PLAN" ? [task.id] : []);
+  const [selected, select] = useState<PlanTaskId[]>(task?.input === "RELEASE_PLAN" ? [task.id] : []);
+  const [chosen, pick] = useState<string[]>(team?.length === 1 ? [team[0]!.id] : []);
+  const stale = !!team && (result?.error === "changed" || result?.error === "denied" || result?.error === "missing");
   const releaseField = useRef<HTMLInputElement>(null);
   const report = useRef<HTMLDivElement>(null);
   const r = useTranslations("Requirements");
@@ -104,7 +123,7 @@ function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: 
   const closesAt = planTime(until.replace(/\.0+$/, ""));
   const inOrder = opensAt?.length === 20 && closesAt?.length === 20 && opensAt < closesAt;
   const pending = !!request && !result;
-  const ready = valid && inOrder && !!selected.length && !pending;
+  const ready = valid && inOrder && (!!selected.length || !!chosen.length) && !pending && !stale;
   useEffect(() => {
     if (checking) releaseField.current?.focus();
     else if (wasChecking.current) trigger.current?.focus();
@@ -115,24 +134,25 @@ function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: 
     report.current.focus({ preventScroll: true });
     report.current.scrollIntoView?.({ block: "start" });
   }, [result]);
-  return <Dialog open title={checking ? t("planCheck") : t(`names.${task.id}`)} closeLabel={t("close")} onClose={onClose}
-    footer={task.id === "CHECKOUT" ? <Button data-action="arrange-checkout" onClick={onArrange}>{t("arrange")}</Button> :
-      task.input === "RELEASE_PLAN" && (checking ? <>
+  return <Dialog open title={checking || !task ? t("planCheck") : t(`names.${task.id}`)} closeLabel={t("close")} onClose={stale ? onStale! : onClose}
+    footer={task?.id === "CHECKOUT" ? <Button data-action="arrange-checkout" onClick={onArrange}>{t("arrange")}</Button> :
+      (team || task?.input === "RELEASE_PLAN") && (checking ? <>
+      {team ? <Button variant="secondary" onClick={stale ? onStale : onClose}>{t(stale ? "refresh" : "close")}</Button> :
       <Button variant="secondary" data-action="task-details" onClick={() => { submit(undefined); setChecking(false); }}>
         {t("taskDetails")}
-      </Button>
+      </Button>}
       <Button type="submit" form={form} data-action="run-plan-check" disabled={!ready} loading={pending}>
         {t(pending ? "checking" : result ? "checkAgain" : "runCheck")}
       </Button>
     </> : <Button ref={trigger} data-action="plan-check" onClick={() => setChecking(true)}>{t("planCheck")}</Button>)}>
-    {!checking ? <TaskDetail task={task} /> :
-      <form id={form} className={styles.detail} data-plan-form={context.project.id} onChange={() => submit(undefined)}
+    {!checking && task ? <TaskDetail task={task} /> :
+      <form id={form} className={styles.detail} data-plan-form={context.project.id} onChange={() => { if (!stale) submit(undefined); }}
         onSubmit={event => {
           event.preventDefault();
           if (!ready || !opensAt || !closesAt) return;
           const tasks = planTaskIds.filter(id => selected.includes(id));
           submit(() => (signal: AbortSignal) => checkPlan(context.routes, context.tenant, context.project.id, context.credential,
-            { release, opensAt, closesAt }, tasks, signal));
+            { release, opensAt, closesAt }, tasks, signal, team?.filter(row => chosen.includes(row.id)).map(row => row.active!)));
         }}>
         <strong><bdi>{context.project.name}</bdi>{context.project.name !== context.project.id && <> · <bdi>{context.project.id}</bdi></>}</strong>
         <FormField label={r("release")} error={release && !valid && r("textError", { count: limits.release })}>
@@ -150,6 +170,15 @@ function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: 
           </FormField>
         </div>
         {from && until && !inOrder && <Alert status="warning"><span role="alert">{t("invalidTime")}</span></Alert>}
+        {team && !stale && <fieldset className={styles.selection}>
+          <legend>{t("team.choose")}</legend>
+          {team.map(row => <Checkbox key={row.id} name="check-team-task" value={row.id} checked={chosen.includes(row.id)}
+            disabled={!chosen.includes(row.id) && chosen.length >= 4}
+            onChange={e => pick(e.currentTarget.checked ? [...chosen, row.id] : chosen.filter(value => value !== row.id))}>
+            <span><bdi>{row.name}</bdi> <span className={styles.hint}>
+              {t("team.inUse", { version: row.active!.version, count: row.active!.minimumPipelines })}</span></span>
+          </Checkbox>)}
+        </fieldset>}
         <fieldset className={styles.selection}>
           <legend>{t("choose")}</legend>
           {planTaskIds.map(id => <Checkbox key={id} name="check-task" value={id} checked={selected.includes(id)}
@@ -159,30 +188,31 @@ function TaskDialog({ task, onClose, onArrange, ...context }: Context & { task: 
         </fieldset>
         <p className={styles.hint}>{t("planHint")}</p>
         {result && <div ref={report} tabIndex={-1} className={styles.report}>
-          {result.data ? <PlanReport data={result.data} /> : <Alert status="warning">
-            <span role="alert">{t(result.error === "denied" || result.error === "missing" ? "checkDenied" : "checkUnavailable")}</span>
+          {result.data ? <PlanReport data={result.data} team={team} /> : <Alert status="warning">
+            <span role="alert">{t(stale && result.error === "changed" ? "team.changed" : result.error === "denied" || result.error === "missing" ? "checkDenied" : "checkUnavailable")}</span>
           </Alert>}
         </div>}
       </form>}
   </Dialog>;
 }
 
-function PlanReport({ data }: { data: PlanCheck }) {
+function PlanReport({ data, team }: { data: PlanCheck; team?: TeamTask[] }) {
   const t = useTranslations("TaskMarket");
   const { status, policy, requirements, checks } = data;
   return <section data-plan-check={status} className={styles.outcome}>
     <div className={styles.line} role="status">
       <Badge status={status === "PASSED" ? "success" : "warning"}>{t(status)}</Badge>
-      {checks.length > 0 && <span>{t("coverage", { count: checks.length, total: planTaskIds.length })}</span>}
+      {checks.length > 0 && <span>{team ? t("team.coverage", { count: checks.length }) : t("coverage", { count: checks.length, total: planTaskIds.length })}</span>}
     </div>
     <p className={styles.hint} data-check-policy={policy.version}>{t("policy", {
       version: policy.version, count: policy.limits.maxRequirements, minutes: policy.limits.maxWindowMinutes
     })}</p>
     {checks.map(check => <div key={check.id} data-check-task={check.id} data-check-status={check.status} className={styles.check}>
       <div className={styles.line}>
-        <strong>{t(`names.${check.id}`)} · v{check.version}</strong>
+        <strong><bdi>{check.definitionDigest ? team?.find(row => row.id === check.id)?.name : t(`names.${check.id as PlanTaskId}`)}</bdi> · v{check.version}</strong>
         <Badge status={check.status === "PASSED" ? "success" : "warning"}>{t(check.status === "PASSED" ? "passed" : "failed")}</Badge>
       </div>
+      {check.definitionDigest && <details><summary>{t("definitionDigest")}</summary><code>{check.definitionDigest}</code></details>}
       {check.failedIds.length > 0 && <div className={styles.line}>
         <span className={styles.hint}>{t("blockers")}</span>
         {check.failedIds.map(id => <code key={id} data-failed-id={id}>{id}</code>)}

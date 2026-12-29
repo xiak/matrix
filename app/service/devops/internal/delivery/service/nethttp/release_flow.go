@@ -110,7 +110,7 @@ func releaseDocument(raw []byte, cmd *domain.ReleaseCommand) bool {
 		return false
 	}
 	if fields.Template != nil {
-		return cmd.Template != nil && exactGraphCommand(raw, cmd)
+		return cmd.Template != nil && matchesProjectDocument(raw, cmd)
 	}
 	if cmd.Plan == nil {
 		return fields.Plan == nil

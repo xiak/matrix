@@ -94,6 +94,47 @@
         ],
         "type": "object"
       },
+      "ActiveTeamTask": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "minimumPipelines": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "ACTIVE"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "author",
+          "definitionDigest",
+          "id",
+          "minimumPipelines",
+          "state",
+          "version"
+        ],
+        "type": "object"
+      },
       "AdmissionNode": {
         "additionalProperties": false,
         "oneOf": [
@@ -2373,6 +2414,44 @@
         ],
         "type": "object"
       },
+      "CreateTeamTask": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SUBMIT"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "const": 0,
+            "type": "integer"
+          },
+          "minimumPipelines": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedRevision",
+          "minimumPipelines",
+          "name",
+          "reason"
+        ],
+        "type": "object"
+      },
       "DecideRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -2398,6 +2477,45 @@
         "required": [
           "action",
           "expectedVersion",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "DecideTeamTask": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "APPROVE",
+              "REJECT",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedRevision": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "definitionDigest",
+          "expectedRevision",
+          "id",
           "reason"
         ],
         "type": "object"
@@ -4462,6 +4580,45 @@
         ],
         "type": "object"
       },
+      "OfficialPlanResult": {
+        "additionalProperties": false,
+        "properties": {
+          "failedIds": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementID"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "id": {
+            "enum": [
+              "PLAN_REVIEW",
+              "PLAN_WINDOW",
+              "PLAN_CHANGES"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "const": 1
+          }
+        },
+        "required": [
+          "failedIds",
+          "id",
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
       "OfficialTask": {
         "oneOf": [
           {
@@ -5474,6 +5631,25 @@
       },
       "PlanCheckRequest": {
         "additionalProperties": false,
+        "anyOf": [
+          {
+            "properties": {
+              "tasks": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanTaskVersion"
+                },
+                "maxItems": 3,
+                "minItems": 1,
+                "type": "array"
+              }
+            }
+          },
+          {
+            "required": [
+              "teamTasks"
+            ]
+          }
+        ],
         "properties": {
           "closesAt": {
             "format": "date-time",
@@ -5495,9 +5671,17 @@
               "$ref": "#/components/schemas/PlanTaskVersion"
             },
             "maxItems": 3,
-            "minItems": 1,
+            "minItems": 0,
             "type": "array",
             "uniqueItems": true
+          },
+          "teamTasks": {
+            "items": {
+              "$ref": "#/components/schemas/TeamTaskRef"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
@@ -5517,7 +5701,7 @@
               "items": {
                 "$ref": "#/components/schemas/PlanTaskResult"
               },
-              "maxItems": 3,
+              "maxItems": 7,
               "minItems": 1,
               "type": "array"
             },
@@ -5550,7 +5734,7 @@
             "items": {
               "$ref": "#/components/schemas/PlanTaskResult"
             },
-            "maxItems": 3,
+            "maxItems": 7,
             "minItems": 0,
             "type": "array"
           },
@@ -5812,43 +5996,14 @@
         "type": "object"
       },
       "PlanTaskResult": {
-        "additionalProperties": false,
-        "properties": {
-          "failedIds": {
-            "items": {
-              "$ref": "#/components/schemas/RequirementID"
-            },
-            "maxItems": 20,
-            "minItems": 0,
-            "type": "array",
-            "uniqueItems": true
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/OfficialPlanResult"
           },
-          "id": {
-            "enum": [
-              "PLAN_REVIEW",
-              "PLAN_WINDOW",
-              "PLAN_CHANGES"
-            ],
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "PASSED",
-              "BLOCKED"
-            ],
-            "type": "string"
-          },
-          "version": {
-            "const": 1
+          {
+            "$ref": "#/components/schemas/TeamPlanResult"
           }
-        },
-        "required": [
-          "failedIds",
-          "id",
-          "status",
-          "version"
-        ],
-        "type": "object"
+        ]
       },
       "PlanTaskVersion": {
         "additionalProperties": false,
@@ -9104,6 +9259,44 @@
         ],
         "type": "object"
       },
+      "ReviseTeamTask": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SUBMIT"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "minimumPipelines": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedRevision",
+          "id",
+          "minimumPipelines",
+          "reason"
+        ],
+        "type": "object"
+      },
       "RouteBuildClaimPlan": {
         "additionalProperties": false,
         "oneOf": [
@@ -12209,6 +12402,229 @@
         },
         "required": [
           "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "TeamPlanResult": {
+        "additionalProperties": false,
+        "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "failedIds": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementID"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "definitionDigest",
+          "failedIds",
+          "id",
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
+      "TeamTask": {
+        "additionalProperties": false,
+        "description": "Read-only RELEASE_PLAN to REQUIREMENT_BLOCKERS. Each requirement must reference at least minimumPipelines distinct pipelines. No external code, inputs or network. A pending or rejected latest version does not replace active.",
+        "properties": {
+          "action": {
+            "enum": [
+              "SUBMIT",
+              "APPROVE",
+              "REJECT",
+              "REVOKE"
+            ],
+            "type": "string"
+          },
+          "active": {
+            "$ref": "#/components/schemas/ActiveTeamTask"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "latest": {
+            "$ref": "#/components/schemas/TeamTaskVersion"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "action",
+          "actor",
+          "id",
+          "latest",
+          "name",
+          "projectId",
+          "reason",
+          "recordedAt",
+          "revision",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "TeamTaskCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CreateTeamTask"
+          },
+          {
+            "$ref": "#/components/schemas/ReviseTeamTask"
+          },
+          {
+            "$ref": "#/components/schemas/DecideTeamTask"
+          }
+        ]
+      },
+      "TeamTaskList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TeamTask"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "TeamTaskRead": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TeamTaskList"
+          },
+          {
+            "$ref": "#/components/schemas/TeamTask"
+          }
+        ]
+      },
+      "TeamTaskRef": {
+        "additionalProperties": false,
+        "properties": {
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "definitionDigest",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "TeamTaskVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "definitionDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^team-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "minimumPipelines": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "PENDING",
+              "ACTIVE",
+              "REJECTED",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "author",
+          "definitionDigest",
+          "id",
+          "minimumPipelines",
+          "state",
           "version"
         ],
         "type": "object"
@@ -15709,7 +16125,7 @@
     },
     "/v1/projects/{projectId}/plan-check": {
       "post": {
-        "description": "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Only selected checks run, in request order. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release.",
+        "description": "Read-only. Requires project and requirement read on the same project. No Idempotency-Key. Select at least one check. Official checks run first, then up to four distinct team tasks in request order. Stale, withdrawn or unapproved pins fail the whole request. LIMIT takes precedence over EMPTY. Passing a preview never grants approval or permission to release.",
         "operationId": "checkReleasePlan",
         "parameters": [
           {
@@ -17674,6 +18090,152 @@
           }
         },
         "summary": "Inspect official task versions without probing repositories or executors"
+      }
+    },
+    "/v1/projects/{projectId}/team-tasks": {
+      "get": {
+        "description": "Project read. Omit both query parameters for an ID-ordered directory, or supply both for a historical decision. A historical active version is not permission to use it.",
+        "operationId": "getTeamTasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "pattern": "^team-[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskRead"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List current team tasks or inspect an immutable project decision"
+      },
+      "post": {
+        "description": "Project read and exact project USER devops.team-task.submit, .review or .revoke. A reviewer cannot decide their own proposal. REVOKE targets the active version. Idempotency-Key is scoped to tenant, project and actor. A retry returns the original snapshot, not current eligibility. Reload before taking another action.",
+        "operationId": "decideTeamTask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamTaskCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTask"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Submit a plan predicate, review an exact version or retire the active version"
       }
     },
     "/v1/projects/{projectId}/verification-plan": {

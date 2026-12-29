@@ -15,17 +15,16 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
-func templateDocument(raw []byte, cmd *domain.SaveTemplate) bool {
-	if devops.Decode(bytes.NewReader(raw), cmd) != nil || !cmd.Valid() {
+func exactProjectDocument[T any](raw []byte, cmd *T) bool {
+	if devops.Decode(bytes.NewReader(raw), cmd) != nil {
 		return false
 	}
-	return exactGraphCommand(raw, cmd)
+	return matchesProjectDocument(raw, cmd)
 }
 
-func exactGraphCommand(raw []byte, cmd any) bool {
-	// This bounded graph is later copied into a release command. Omitted
-	// coordinates, nulls and explicit empty optional fields must not quietly
-	// become a different graph. Object member order is immaterial.
+func matchesProjectDocument(raw []byte, cmd any) bool {
+	// An omitted coordinate, explicit null or empty optional member must
+	// not quietly become a different command. Object order is immaterial.
 	encoded, err := json.Marshal(cmd)
 	var submitted, normalized any
 	return err == nil && json.Unmarshal(raw, &submitted) == nil &&
@@ -58,7 +57,7 @@ func (v *handler) releaseTemplates(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !templateDocument(raw, &cmd) {
+		if !exactProjectDocument(raw, &cmd) || !cmd.Valid() {
 			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
 			return
 		}

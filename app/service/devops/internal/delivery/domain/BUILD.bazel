@@ -28,6 +28,7 @@ matrix_go_library(
         "run_timing.go",
         "software_release.go",
         "source.go",
+        "team_task.go",
         "workflow_verification.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/domain",

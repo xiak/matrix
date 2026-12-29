@@ -2306,6 +2306,79 @@ CREATE OR REPLACE VIEW delivery.repository_checks WITH (security_invoker=true) A
 
 -- Template revisions are independent of release_flow_versions. Slot counts
 -- are checked in the same serializable transaction as the append.
+CREATE TABLE IF NOT EXISTS delivery.team_task_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    task_id text COLLATE "C" NOT NULL CHECK (task_id ~ '^team-[a-f0-9]{32}$'),
+    name text COLLATE "C" NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+    revision bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    actor_id text NOT NULL CHECK (actor_id <> ''),
+    key_digest text NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    read_decision text NOT NULL CHECK (read_decision <> ''),
+    write_decision text NOT NULL CHECK (write_decision <> '' AND write_decision <> read_decision),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,task_id,revision),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'id'=task_id AND document->>'name'=name AND document->>'actor'=actor_id
+        AND (document->>'revision')::bigint=revision AND (document->>'recordedAt')::timestamptz=recorded_at
+        AND length(document->>'reason') BETWEEN 1 AND 240
+        AND document#>>'{latest,id}'=task_id AND (document#>>'{latest,version}')::bigint BETWEEN 1 AND revision
+        AND document#>>'{latest,definitionDigest}' ~ '^sha256:[a-f0-9]{64}$'
+        AND (document#>>'{latest,minimumPipelines}')::integer BETWEEN 1 AND 8
+        AND document#>>'{latest,author}' <> '') IS TRUE)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS team_task_names ON delivery.team_task_revisions(tenant_id,project_id,name) WHERE revision=1;
+ALTER TABLE delivery.team_task_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.team_task_revisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_team_task_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior jsonb;
+    latest jsonb := NEW.document->'latest';
+    active jsonb := NEW.document->'active';
+    valid boolean;
+BEGIN
+    IF NEW.revision=1 THEN
+        IF (SELECT count(*) FROM delivery.team_task_revisions
+            WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND revision=1) >= 16 THEN
+            RAISE EXCEPTION 'task limit' USING ERRCODE='40001';
+        END IF;
+        prior := '{"latest":{"version":0,"state":"EMPTY"}}';
+    ELSE
+        SELECT document INTO prior FROM delivery.team_task_revisions
+        WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND task_id=NEW.task_id
+          AND revision=NEW.revision-1 AND name=NEW.name;
+    END IF;
+    -- Every decision refers to the exact preceding immutable definition.
+    CASE NEW.document->>'action'
+    WHEN 'SUBMIT' THEN
+        valid := prior#>>'{latest,state}' <> 'PENDING' AND latest->>'state'='PENDING'
+            AND latest->>'author'=NEW.actor_id AND (latest->>'version')::bigint=(prior#>>'{latest,version}')::bigint+1
+            AND active IS NOT DISTINCT FROM prior->'active';
+    WHEN 'APPROVE','REJECT' THEN
+        valid := prior#>>'{latest,state}'='PENDING' AND latest->>'author'<>NEW.actor_id
+            AND (latest - 'state')=((prior->'latest') - 'state') AND
+            CASE WHEN NEW.document->>'action'='APPROVE' THEN latest->>'state'='ACTIVE' AND active=latest
+                 ELSE latest->>'state'='REJECTED' AND active IS NOT DISTINCT FROM prior->'active' END;
+    WHEN 'REVOKE' THEN
+        valid := prior ? 'active' AND active IS NULL AND latest =
+            CASE WHEN prior->'latest'=prior->'active' THEN (prior->'latest') || '{"state":"REVOKED"}'::jsonb
+                 ELSE prior->'latest' END;
+    ELSE valid := false;
+    END CASE;
+    IF valid IS NOT TRUE THEN RAISE EXCEPTION 'task version conflict' USING ERRCODE='40001'; END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_team_task_revision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER team_task_revision BEFORE INSERT ON delivery.team_task_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_team_task_revision();
+
 CREATE TABLE IF NOT EXISTS delivery.release_template_revisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -2776,7 +2849,7 @@ BEGIN
         'repository_lookups',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -10854,6 +10927,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.team_task_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;

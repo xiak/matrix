@@ -35,6 +35,7 @@ matrix_go_library(
         "service.go",
         "software_release.go",
         "task_catalog.go",
+        "team_task.go",
         "verification_previews.go",
         "workbench.go",
         "workflow_verification.go",

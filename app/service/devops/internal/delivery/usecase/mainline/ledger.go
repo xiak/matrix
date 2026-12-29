@@ -62,6 +62,9 @@ type Transaction interface {
 	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)
 	HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error)
 	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)
+	TeamTasks(ctx context.Context, id string, revision uint64) ([]domain.TeamTask, error)
+	PriorTeamTask(ctx context.Context, keyDigest, requestDigest string) (*domain.TeamTask, error)
+	AppendTeamTask(ctx context.Context, task domain.TeamTask, keyDigest, requestDigest, decision string) error
 	ReleaseTemplates(context.Context, devops.ResourceID, uint64) ([]domain.ReleaseTemplate, error)
 	RecordTemplate(ctx context.Context, revision domain.ReleaseTemplate, keyDigest, requestDigest string, decisions []string) (domain.ReleaseTemplate, error)
 	ReleaseFlow(context.Context, devops.ResourceID, string) (domain.ReleaseFlow, string, error)

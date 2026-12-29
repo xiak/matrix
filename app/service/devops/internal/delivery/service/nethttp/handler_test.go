@@ -2224,6 +2224,11 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 			}
 		}
 	}
+	teamBody := body[:len(body)-1] + `,"teamTasks":[{"id":"team-00000000000000000000000000000001","version":1,"definitionDigest":"` + domain.ContentDigest([]byte("sample")) + `"}]}`
+	request(path, teamBody, 403)
+	request(path, strings.Replace(teamBody, `"definitionDigest"`, `"script":"private","definitionDigest"`, 1), 400)
+	request(path, strings.Replace(teamBody, `"version":1,"definitionDigest"`, `"version":0,"definitionDigest"`, 1), 400)
+	request(path, strings.Replace(teamBody, `"teamTasks"`, `"scope":null,"teamTasks"`, 1), 400)
 	request(path, body, 403)
 	allowed = true
 	var report domain.PlanCheckResult
