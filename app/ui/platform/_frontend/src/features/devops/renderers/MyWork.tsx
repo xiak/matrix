@@ -102,27 +102,30 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
     if (filtering && focusSearch.current) search.current?.focus();
     focusSearch.current = false;
   }, [filtering]);
+  const showSearch = items.length > 1 || filtering;
   const canOpenFlow = menu.some(item => item.id === "compose" && !item.disabled);
 
   return <div className={styles.desk} data-my-work data-inbox={complete ? "ready" : response?.error ?? (loading ? "loading" : "project")}>
     <Tabs.Root className={styles.primary} value={tab} onValueChange={changeTab}>
       <div className={styles.bar}>
-        {sections.length > 1 ? <Tabs.List variant="underline" className={styles.tabs} aria-label={t("myWork")}>
+        {sections.length > 1 ? <Tabs.List variant="highlight" className={styles.tabs} aria-label={t("myWork")}>
           {sections.map(key => <Tabs.Trigger key={key} value={key} data-work-tab={key}>
             {names[key]}{key === "pending" && count}
           </Tabs.Trigger>)}
         </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>}
-        {request && <Button variant="ghost" iconOnly size="small" aria-label={t("refresh")} data-action="refresh-my-work"
-          onClick={refresh}><RefreshCw aria-hidden /></Button>}
-        {(items.length > 1 || filtering) && <Button ref={toggle} variant="ghost" iconOnly size="small"
-          aria-label={filtering ? collection("clearFilters") : t("workSearch")} aria-expanded={filtering}
-          data-action="filter-work" onClick={() => {
-            if (filtering) return closeSearch();
-            focusSearch.current = true;
-            setView({ tab, query: "" });
-          }}>
-          {filtering ? <X aria-hidden /> : <Search aria-hidden />}
-        </Button>}
+        {(request || showSearch) && <div className={styles.actions}>
+          {request && <Button variant="ghost" iconOnly size="small" aria-label={t("refresh")} data-action="refresh-my-work"
+            onClick={refresh}><RefreshCw aria-hidden /></Button>}
+          {showSearch && <Button ref={toggle} variant="ghost" iconOnly size="small"
+            aria-label={filtering ? collection("clearFilters") : t("workSearch")} aria-expanded={filtering}
+            data-action="filter-work" onClick={() => {
+              if (filtering) return closeSearch();
+              focusSearch.current = true;
+              setView({ tab, query: "" });
+            }}>
+            {filtering ? <X aria-hidden /> : <Search aria-hidden />}
+          </Button>}
+        </div>}
       </div>
       {filtering && <TableToolbar variant="plain" className={styles.filters} labels={toolbar} searchRef={search}
         search={{ name: "work-search", label: t("workSearch"), value: view.query ?? "", maxLength: 120,

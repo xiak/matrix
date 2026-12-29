@@ -6,7 +6,7 @@ import { classNames } from "../utils";
 import styles from "./Tabs.module.css";
 
 type TabListProps = Omit<ComponentProps<typeof Primitive.List>, "asChild" | "style"> & {
-  variant?: "compact" | "underline";
+  variant?: "compact" | "underline" | "highlight";
 };
 
 // Radix supplies mount-animation and roving-focus styles. Their visual rules
@@ -26,7 +26,7 @@ export const Tabs = {
   },
   List: function TabList({ children, className, variant = "compact", ...props }: TabListProps) {
     return <Primitive.List {...props} asChild>
-      <StaticSurface className={classNames(styles.list, variant === "underline" && styles.underline, className)}>{children}</StaticSurface>
+      <StaticSurface className={classNames(styles.list, variant !== "compact" && styles[variant], className)}>{children}</StaticSurface>
     </Primitive.List>;
   },
   Trigger: function TabTrigger({ className, ...props }: ComponentProps<typeof Primitive.Trigger>) {

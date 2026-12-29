@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, Clock3, Crosshair, GitBranch, GitCommitHorizontal,
   CircleCheck, CircleDashed, CircleMinus, CircleX, GitPullRequest, Layers, List, LoaderCircle, Maximize2, Network, Pause, Play, RotateCcw, Route,
   SquareTerminal, UserRound, Workflow } from "lucide-react";
-import { Badge, Button, Dialog, NativeSelect, PageHeader } from "@ui/xiak";
+import { Badge, Button, Dialog, NativeSelect, PageHeader, Tabs } from "@ui/xiak";
 import { CommandOutput, CommandTail } from "./RunLogDialog";
 import { PipelineJobGraph, trace } from "./PipelineJobGraph";
 import { elapsed, jobsFor, names, outcome, repos, samples, shortTime, stages, statusName,
@@ -160,7 +160,6 @@ function SampleOutput({ task, jobs, open, excerpt }: {
 function Logs({ task, jobs, sample, pick, close, open, fixed }: {
   task: Job; jobs: Job[]; sample: typeof samples[number]; pick: Pick; close(): void; open(job: Job): void; fixed(): void;
 }) {
-  const [log, setLog] = useState(true);
   const canRead = !["waiting", "blocked"].includes(task.state);
   const hasFailed = task.state === "failed";
   const boundary = pick.repo === 0 && task.id === "boundary";
@@ -182,8 +181,12 @@ function Logs({ task, jobs, sample, pick, close, open, fixed }: {
     "完成 · 用时 " + shortTime(task.seconds)];
   const links = (name: string, group: Job[]) => <div className={styles.jobLinks}>
     <strong>{name}</strong>
-    {group.length ? group.map(j => <Button size="small" variant="ghost" key={j.id} onClick={() => { setLog(true); open(j); }}>
+    {group.length ? group.map(j => <Button size="small" variant="ghost" key={j.id} onClick={() => open(j)}>
       <Mark state={j.state} />{j.name}<ChevronRight aria-hidden /></Button>) : <span>无</span>}
+  </div>;
+  const dependencies = <div className={styles.dependencies}>
+    {links("上游任务", upstream)}
+    {links("下游任务", downstream)}
   </div>;
   return <Dialog open title={task.name} onClose={close} closeLabel="关闭任务详情" footer={<>
     <Button variant="secondary" onClick={close}>返回流水线图</Button>
@@ -202,14 +205,16 @@ function Logs({ task, jobs, sample, pick, close, open, fixed }: {
         提交 4d2c4b7 修正了免运费门槛。49.99、50.00、50.01 元三个用例均已通过。
       </div>}
       {!canRead && <span>{task.state === "blocked" ? "前置条件未满足，任务未执行。" : "正在等待前置任务完成。"}当前没有执行日志。</span>}
-      {canRead && <div className={styles.tabs}>
-        <Button variant="ghost" size="small" aria-pressed={log} onClick={() => setLog(true)}><SquareTerminal />任务日志</Button>
-        <Button variant="ghost" size="small" aria-pressed={!log} onClick={() => setLog(false)}><Network />依赖关系</Button>
-      </div>}
-      {log && canRead ? (
-        <SampleOutput key={[sample.id, pick.repo, pick.step, task.id].join("/")}
-          task={task} jobs={jobs} open={open} excerpt={excerpt} />
-      ) : <>{links("上游任务", upstream)}{links("下游任务", downstream)}</>}
+      {canRead ? <Tabs.Root key={[sample.id, pick.repo, pick.step, task.id].join("/")} defaultValue="log">
+        <Tabs.List variant="highlight" aria-label="任务详情">
+          <Tabs.Trigger value="log"><SquareTerminal aria-hidden />任务日志</Tabs.Trigger>
+          <Tabs.Trigger value="dependencies"><Network aria-hidden />依赖关系</Tabs.Trigger>
+        </Tabs.List>
+        <Tabs.Content value="log" className={styles.taskPanel}>
+          <SampleOutput task={task} jobs={jobs} open={open} excerpt={excerpt} />
+        </Tabs.Content>
+        <Tabs.Content value="dependencies" className={styles.taskPanel}>{dependencies}</Tabs.Content>
+      </Tabs.Root> : dependencies}
     </div>
   </Dialog>;
 }
@@ -219,7 +224,6 @@ function commitFor(repo: number, run: RunNumber) {
 }
 
 function History({ sample }: { sample: typeof samples[number] }) {
-  const [tab, setTab] = useState(0);
   const notes = [
     sample.state === "failed" ? "运费服务的免运费边界检查失败，多仓联测未执行" :
       sample.state === "active" ? "运费服务正在执行三项业务测试" : "三个仓库已合入主干，制品构建完成",
@@ -227,16 +231,22 @@ function History({ sample }: { sample: typeof samples[number] }) {
     "基于三个合并请求创建影子分支，开始并行核验"
   ];
   return <section className={styles.history} aria-label="运行记录">
-    <div className={styles.tabs}>
-      {["时间线", "关联提交"].map((label, index) => <Button variant="ghost" size="small" key={label} aria-pressed={tab === index}
-        onClick={() => setTab(index)}>{label}{index === 1 && <small>{repos.length}</small>}</Button>)}
-    </div>
-    {tab === 0 ? notes.map((text, i) => <div className={styles.entry} key={text}>
-      <Mark state={i ? "passed" : sample.state} />{text}</div>) :
-      repos.map((r, i) => <div className={styles.entry} key={r.id}>
-        <GitCommitHorizontal aria-hidden /><code>{commitFor(i, sample.id)}</code>{r.name} · !{r.number}
-        <span>{i === 0 ? sample.id === 128 ? "调整免运费门槛" : "修正满额判断" : i === 1 ? "调整包装计价" : "调整税费舍入"}</span>
-      </div>)}
+    <Tabs.Root defaultValue="timeline">
+      <Tabs.List variant="highlight" aria-label="运行记录">
+        <Tabs.Trigger value="timeline">时间线</Tabs.Trigger>
+        <Tabs.Trigger value="commits">关联提交<small>{repos.length}</small></Tabs.Trigger>
+      </Tabs.List>
+      <Tabs.Content value="timeline" className={styles.records}>
+        {notes.map((text, i) => <div className={styles.entry} key={text}>
+          <Mark state={i ? "passed" : sample.state} />{text}</div>)}
+      </Tabs.Content>
+      <Tabs.Content value="commits" className={styles.records}>
+        {repos.map((r, i) => <div className={styles.entry} key={r.id}>
+          <GitCommitHorizontal aria-hidden /><code>{commitFor(i, sample.id)}</code>{r.name} · !{r.number}
+          <span>{i === 0 ? sample.id === 128 ? "调整免运费门槛" : "修正满额判断" : i === 1 ? "调整包装计价" : "调整税费舍入"}</span>
+        </div>)}
+      </Tabs.Content>
+    </Tabs.Root>
   </section>;
 }
 
