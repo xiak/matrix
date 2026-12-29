@@ -16,14 +16,15 @@
 .avatar { border-radius: var(--xiak-radius-pill); width: var(--xiak-control-height); }
 .control { min-height: var(--xiak-control-height); border-radius: var(--xiak-radius-control); }
 
-/* Reserve space now. One quiet reveal, no per-cell shimmer loops. */
+/* Give the first frame a visible shape. Delay only the subtle change in
+   contrast so quick reads never present an empty panel. */
 .skeleton:not([data-static]) {
   animation: reveal var(--xiak-motion-fast) var(--xiak-ease-enter) var(--xiak-motion-loading-delay) backwards;
 }
-@keyframes reveal { from { opacity: 0; } }
+@keyframes reveal { from { opacity: 0.7; } }
 @media (prefers-reduced-motion: reduce) {
   @layer base {
-    .skeleton:not([data-static]) { animation: reveal 0s var(--xiak-motion-loading-delay) backwards !important; }
+    .skeleton:not([data-static]) { animation: none !important; }
   }
 }
 }

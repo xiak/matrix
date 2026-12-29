@@ -31,8 +31,10 @@
 }
 
 .headerContent { display: flex; min-width: 0; flex: 1; align-items: center; gap: var(--xiak-spacing-default); }
-/* A local title shares its baseline with the compact commands once authorized. */
-.header:not([data-module-heading]) .headerContent { min-height: var(--xiak-control-height); }
+/* A verified title can move to the banner. A remaining return link still
+   occupies the same row as it did while waiting for the display name. */
+.header:not([data-module-heading]) .headerContent,
+.header:has(.returnLink) .headerContent { min-height: var(--xiak-control-height); }
 .headerControls { display: flex; min-width: 0; max-width: 100%; flex: none; align-items: center; gap: var(--xiak-toolbar-gap); }
 .headerControls, .directoryToolbar { --xiak-control-height-small: var(--xiak-control-height); }
 .headerControls:not(:has(> .refresh, > .utilityCommand, > .headerActions:not([hidden], :empty))) { display: none; }
@@ -172,6 +174,26 @@ button.returnLink > svg {
 .body:has([data-page-wizard]) { container-type: size; --xiak-scroll-inset: 0rem; }
 
 .stage { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
+/* Feedback belongs to the viewport, above the scroll surface. Keep the last
+   frame still during routing. Local placeholders take over after commit. */
+.stage::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(2 * var(--xiak-border-width));
+  background: linear-gradient(to right, var(--xiak-color-accent-primary), transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--xiak-motion-exit) var(--xiak-ease-exit);
+}
+.page[data-navigating] > .stage::after {
+  opacity: 1;
+  transition: none;
+}
+.page[data-navigating] > .stage .content { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .stage::after { transition: none; }
+}
 .content { min-width: 0; }
 .content:has(> [data-empty-page]) { display: flex; flex-direction: column; min-height: 100%; }
 
@@ -270,10 +292,22 @@ button.returnLink > svg {
 }
 @container matrix-content-frame (max-width: 22rem) {
   .header, .headerContent, .headerControls { column-gap: var(--xiak-spacing-narrow); }
+  /* A late primary action shares one line with the local title and refresh.
+     Retain the full touch target and the label in the accessibility tree. */
+  .header .headerControls .directCommand[data-button-variant="primary"]:has(> svg + span) {
+    width: var(--xiak-control-height);
+    padding-inline: 0;
+  }
+  .header .headerControls .directCommand[data-button-variant="primary"] > svg + span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
 }
 @container matrix-content-frame (max-width: 18.5rem) {
   .identity:has(> .returnLink) { --xiak-font-size-control: var(--xiak-font-size-small); column-gap: var(--xiak-spacing-narrow); }
   .headerActions [data-button-variant="primary"]:has(> svg + span) { padding-inline: var(--xiak-spacing-compact); }
-  .headerActions [data-button-variant="primary"]:not([data-loading]):has(> span) > svg[aria-hidden="true"] { display: none; }
+  .headerActions [data-button-variant="primary"]:not([data-loading], .directCommand):has(> span) > svg[aria-hidden="true"] { display: none; }
 }
 }

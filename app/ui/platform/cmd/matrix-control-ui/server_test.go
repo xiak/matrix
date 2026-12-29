@@ -36,6 +36,8 @@ func TestControlPlaneRoutes(t *testing.T) {
 		"/console/?service=devops",
 		"/console/?service=devops&view=pipelines",
 		"/console/?service=devops&view=environments",
+		"/console/?service=devops&tab=projects",
+		"/console/?service=devops&view=pipelines&tab=task-market",
 		"/console/access/user-sso/?provider=oidc",
 		"/console/access/user-sso/?provider=saml",
 	} {

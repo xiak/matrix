@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import { pipelineID, stages, states, validCursor, validSearch, type ChangeFilters } from "../repositories/delivery";
 
 export type ChangeSelection = { pipelineId: string; runId: string; stage?: typeof stages[number] };
@@ -35,23 +35,68 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
   return value;
 }
 
-export function useChangeNavigation(owner: string | undefined) {
-  const [location, setLocation] = useState(() => restore(owner));
+// Only the registered page id is shareable. A project choice and change
+// filters are scoped to this tab, tenant and session, and confer no access.
+type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean };
+type Entry = { position: Position; location?: ChangeLocation };
+const tabOf = (position: Position) => position.policy ? "plan-policy" : position.tab;
+function readEntry(owner: string | undefined, pages?: ReadonlySet<string>): Entry {
+  if (typeof window === "undefined") return { position: {} };
+  const location = restore(owner);
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  if (!pages || !tab || !pages.has(tab)) return { position: {}, location };
+  const saved = window.history.state?.matrixWorkspace;
+  const value: Position | undefined = owner && saved?.owner === owner ? saved.position : undefined;
+  if (value && tabOf(value) === tab && (!value.tab || pages.has(value.tab)) &&
+      (!value.project || typeof value.project === "string" && pipelineID.test(value.project))) {
+    return { position: value, location: value.tab === "project-changes" ? location : undefined };
+  }
+  return { position: { tab } };
+}
+
+function workspaceAddress() {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  url.searchParams.delete("tab");
+  return url.pathname + url.search;
+}
+
+export function useChangeNavigation(owner: string | undefined, pages: ReadonlySet<string> | undefined, onRestore: () => void) {
+  const [entry, setEntry] = useState(() => readEntry(owner, pages));
+  const [workspace] = useState(workspaceAddress);
+  const restored = useEffectEvent(onRestore);
   useEffect(() => {
-    if (!owner) return;
-    const read = () => setLocation(restore(owner));
+    if (!owner && !pages) return;
+    const read = () => {
+      if (workspaceAddress() !== workspace) return;
+      restored();
+      setEntry(readEntry(owner, pages));
+    };
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
-  }, [owner]);
-  const visit = useCallback<Visit>((next, push = false) => {
-    if (owner) {
-      const state = { ...window.history.state };
-      if (next) state.matrixChanges = { owner, location: next };
-      else delete state.matrixChanges;
-      if (push) window.history.pushState(state, "");
-      else window.history.replaceState(state, "");
+  }, [owner, pages, workspace]);
+  const write = useCallback((position: Position, push = true, location?: ChangeLocation) => {
+    if ((owner || pages) && workspaceAddress() === workspace) {
+      const url = new URL(window.location.href);
+      const tab = tabOf(position);
+      if (pages) {
+        if (tab && pages.has(tab)) url.searchParams.set("tab", tab);
+        else url.searchParams.delete("tab");
+      }
+      const state = {
+        ...(owner && location ? { matrixChanges: { owner, location } } : {}),
+        ...(owner && pages && tab ? { matrixWorkspace: { owner, position } } : {}),
+      };
+      // Give Next the public history API. Copying its private state into a
+      // new URL bypasses search-param updates.
+      if (push) window.history.pushState(state, "", url);
+      else window.history.replaceState(state, "", url);
     }
-    setLocation(next);
-  }, [owner]);
-  return { location, visit };
+    setEntry({ position, location });
+  }, [owner, pages, workspace]);
+  const visit = useCallback<Visit>((next, push = false) => {
+    write(next ? { project: next.project, tab: next.mode === "changes" ? "project-changes" : undefined,
+      home: entry.position.home } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
+  }, [entry.position.home, entry.position.project, write]);
+  return { ...entry, visit, write };
 }

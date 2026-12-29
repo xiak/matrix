@@ -218,6 +218,26 @@ sidebar, banner and inactive content together. A product must never project
 the portal or another product from its own menu definitions. A return to the
 portal must replace the menu once, including on a delayed route or Back.
 
+In an authenticated console, the persistent layout renders the registered
+workspace. Use [Next's native history integration](https://nextjs.org/docs/app/getting-started/linking-and-navigating#native-history-api)
+for these client-owned routes. An accepted selection updates the address
+without waiting for a server component request. Preserve browser gestures
+and guard unsaved edits before changing history. Keep pending feedback
+outside the document flow and independent of data subscriptions.
+Following the [Ant Design](https://ant.design/components/skeleton/) and
+[Semi Design](https://semi.design/zh-CN/feedback/skeleton) skeleton patterns,
+show the destination's stable structure on first load. Reserve the space
+for known controls and announce pending optional reads without inserting
+rows. Keep authorized content in place during same-scope refreshes.
+
+An installed product can own a nested selection in the same sidebar slot.
+DevOps records its registered page in `tab` on both entry points. A page
+change within a workspace keeps the authorized directory mounted. Only
+scoped history can hint at the chosen project or change. Resolve the
+project again on reload, ask for a choice on an ambiguous shared link and
+check each protected read. Back and Forward restore the corresponding
+selection. Verify that a new identity cannot inherit a project choice.
+
 Keep MATRIX typography, icons, colors and the shared sidebar component.
 Use [GitLab's workspace navigation](https://docs.gitlab.com/tutorials/left_sidebar/),
 [Ant Design's separate selection and expansion state](https://ant.design/components/menu/)
