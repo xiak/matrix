@@ -342,3 +342,100 @@ func TestReleaseIntegrationNeverEvaluatesAPrefix(t *testing.T) {
 	s.Policy = NewPlanPolicy("tenant", "p", 3, PlanLimits{MaxRequirements: 1, MaxWindowMinutes: 15})
 	check("LIMIT")
 }
+
+func TestIntegrationDutyRequiresIndependentAssignmentAndExplicitTakeover(t *testing.T) {
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	key := DutyKey{Scope: devops.ResourceScope{TenantID: "tenant"}, Project: "web", Release: "R1", Channel: "NORMAL"}
+	heads := []RequirementSummary{{ID: "a", Title: "Design", Release: "R1", Version: 1, State: "DRAFT"}, {ID: "b", Title: "Check", Release: "R1", Version: 2, State: "REVIEWED"}}
+	b, err := key.Basis(heads, 2)
+	if err != nil || b.Coverage != "CURRENT" || len(b.Members) != 2 {
+		t.Fatal(b, err)
+	}
+	alt := key
+	alt.Channel = "HOTFIX"
+	other, _ := alt.Basis(heads, 2)
+	limit, _ := key.Basis(heads, 1)
+	empty, _ := key.Basis(nil, 2)
+	if b.Digest == other.Digest || limit.Coverage != "LIMIT" || limit.Digest != "" || len(limit.Members) != 0 || empty.Coverage != "EMPTY" {
+		t.Fatal("lane and limit separation lost")
+	}
+	if _, err := key.Basis([]RequirementSummary{heads[1], heads[0]}, 2); !errors.Is(err, ErrPublicationDenied) {
+		t.Fatal(err)
+	}
+	d := DutyDecision{DutyKey: key}
+	do := func(user, action string, scope DutyBasis, want error) {
+		t.Helper()
+		v := d.Version
+		cmd := DutyCommand{Release: "R1", Channel: key.Channel, Action: action, Reason: "scheduled cover", Expected: &v}
+		if cmd.NeedsBasis() {
+			cmd.Digest = scope.Digest
+		}
+		if action == "REQUEST" {
+			cmd.ExpiresAt = now.Add(time.Hour)
+		}
+		actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: user}
+		next, e := d.Apply(actor, cmd, scope, now)
+		if !errors.Is(e, want) {
+			t.Fatalf("%s %s: %v, want %v", user, action, e, want)
+		}
+		if e != nil {
+			return
+		}
+		if _, e := next.Apply(actor, cmd, scope, now); !errors.Is(e, ErrRequirementConflict) {
+			t.Fatalf("stale: %v", e)
+		}
+		if next.Version != d.Version+1 || next.Actor != user || next.Action != action {
+			t.Fatalf("receipt %+v", next)
+		}
+		d = next
+	}
+	do("first", "REQUEST", b, nil)
+	request := d
+	do("second", "REQUEST", b, ErrRequirementConflict)
+	do("first", "ASSIGN", b, ErrPublicationDenied)
+	do("first", "ACCEPT", b, ErrRequirementConflict)
+	do("lead", "ASSIGN", b, nil)
+	if request.Pending.AssignedBy != "" {
+		t.Fatal("request changed")
+	}
+	do("lead", "ACCEPT", b, ErrPublicationDenied)
+	do("first", "ACCEPT", b, nil)
+	do("second", "REQUEST", b, nil)
+	do("lead", "WITHDRAW", b, ErrPublicationDenied)
+	do("lead", "ASSIGN", b, nil)
+	if a, p := d.Status(now, b); a != "ACTIVE" || p != "ASSIGNED" || d.Active.User != "first" {
+		t.Fatal(a, p)
+	}
+	heads[0].Version++
+	newer, _ := key.Basis(heads, 2)
+	if a, p := d.Status(now, newer); a != "CHANGED" || p != "CHANGED" {
+		t.Fatal(a, p)
+	}
+	do("second", "ACCEPT", newer, ErrRequirementConflict)
+	do("second", "WITHDRAW", limit, nil)
+	do("second", "REQUEST", newer, nil)
+	do("lead", "ASSIGN", newer, nil)
+	do("second", "ACCEPT", newer, nil)
+	if d.Active.User != "second" || d.Pending != nil {
+		t.Fatal("did not hand over")
+	}
+	do("third", "REQUEST", newer, nil)
+	do("lead", "END", empty, nil)
+	if d.Pending.User != "third" || d.Active != nil {
+		t.Fatal("forced takeover")
+	}
+	do("lead", "CANCEL", empty, nil)
+	do("second", "REQUEST", newer, nil)
+	do("lead", "ASSIGN", newer, nil)
+	do("second", "ACCEPT", newer, nil)
+	do("third", "REQUEST", newer, nil)
+	now = now.Add(time.Hour)
+	if a, p := d.Status(now, newer); a != "EXPIRED" || p != "EXPIRED" {
+		t.Fatal(a, p)
+	}
+	do("lead", "ASSIGN", newer, ErrRequirementConflict)
+	do("second", "REQUEST", newer, nil)
+	if d.Active != nil {
+		t.Fatal("resurrected predecessor")
+	}
+}

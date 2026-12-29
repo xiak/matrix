@@ -244,6 +244,105 @@ function checkRelease(report: ReleaseIntegration) {
   if (status !== expected) reject();
 }
 
+export type DutyChannel = "NORMAL" | "HOTFIX";
+const dutyActions = ["REQUEST", "ASSIGN", "ACCEPT", "WITHDRAW", "CANCEL", "END"] as const;
+export type DutyAction = typeof dutyActions[number];
+type DutyTerm = { user: string; assignedBy?: string; requestVersion: number; basisDigest: string; expiresAt: string };
+type Lane = ProjectScope & { release: string; channel: DutyChannel; version: number };
+export type DutyDecision = Lane & {
+  action: DutyAction; actor: string; recordedAt: string; reason: string; active?: DutyTerm; pending?: DutyTerm;
+};
+export type DutyView = Lane & {
+  observedAt: string; coverage: "CURRENT" | "EMPTY" | "LIMIT"; basisDigest?: string;
+  activeStatus: "VACANT" | "ACTIVE" | "CHANGED" | "EXPIRED";
+  pendingStatus: "NONE" | "REQUESTED" | "ASSIGNED" | "CHANGED" | "EXPIRED";
+  members: Pick<RequirementSummary, "id" | "version" | "title" | "state">[];
+  decision?: DutyDecision; actors?: Requirement["actors"];
+};
+function sameTerm(a?: DutyTerm, b?: DutyTerm) {
+  return a?.user === b?.user && a?.assignedBy === b?.assignedBy && a?.expiresAt === b?.expiresAt &&
+    a?.basisDigest === b?.basisDigest && a?.requestVersion === b?.requestVersion;
+}
+export function sameDuty(d: DutyDecision, saved?: DutyDecision) {
+  return !!saved && d.version === saved.version && d.actor === saved.actor && d.action === saved.action &&
+    d.reason === saved.reason && d.recordedAt === saved.recordedAt && d.release === saved.release && d.channel === saved.channel &&
+    sameTerm(d.active, saved.active) && sameTerm(d.pending, saved.pending);
+}
+function expiry(s?: string): s is string {
+  return !!s && s.length === 20 && isUTCInstant(s) && planTime(s.slice(0, 19)) === s;
+}
+function checkDutyDecision(d: DutyDecision, lane: Lane) {
+  if (!d || d.scope?.tenantId !== lane.scope.tenantId || d.projectId !== lane.projectId ||
+      d.release !== lane.release || d.channel !== lane.channel || d.version !== lane.version || !positive(d.version) ||
+      !dutyActions.includes(d.action) || !principal(d.actor) || !isUTCInstant(d.recordedAt) || !validText("reason", d.reason)) reject();
+  for (const term of [d.active, d.pending]) {
+    if (term === undefined) continue;
+    if (!term || !principal(term.user) || !digest(term.basisDigest) || !positive(term.requestVersion) ||
+        term.requestVersion > d.version || !expiry(term.expiresAt) || instant(term.expiresAt) <= instant(d.recordedAt) ||
+        (term.assignedBy !== undefined && (!principal(term.assignedBy) || term.assignedBy === term.user))) reject();
+  }
+  const { active, pending } = d;
+  if (active && (!active.assignedBy || active.requestVersion + 2 > d.version ||
+      (pending && pending.requestVersion <= active.requestVersion + 1))) reject();
+  switch (d.action) {
+    case "REQUEST":
+      if (!pending || pending.user !== d.actor || pending.assignedBy || pending.requestVersion !== d.version) reject();
+      break;
+    case "ASSIGN":
+      if (!pending || pending.assignedBy !== d.actor || pending.requestVersion >= d.version) reject();
+      break;
+    case "ACCEPT":
+      if (!active || active.user !== d.actor || pending) reject();
+      break;
+    case "END": if (active || (pending && pending.requestVersion >= d.version)) reject(); break;
+    default: if (pending) reject();
+  }
+}
+
+function checkDuty(view: DutyView) {
+  const { members, decision, basisDigest, observedAt, version } = view;
+  if (!isUTCInstant(observedAt) || !Array.isArray(members) || members.length > 20 ||
+      (view.coverage === "CURRENT" ? !members.length || !basisDigest || !digest(basisDigest) :
+        !["EMPTY", "LIMIT"].includes(view.coverage) || !!members.length || basisDigest !== undefined)) reject();
+  let last = "";
+  for (const m of members) {
+    if (!m || !validRequirementId(m.id) || m.id <= last || !positive(m.version) ||
+        !validText("title", m.title) || typeof m.state !== "string" || !Object.hasOwn(decisions, m.state)) reject();
+    last = m.id;
+  }
+  if (version === 0) {
+    if (decision !== undefined) reject();
+  } else {
+    if (!decision) reject();
+    checkDutyDecision(decision, view);
+    if (instant(decision.recordedAt) > instant(observedAt)) reject();
+  }
+  const a = decision?.active, p = decision?.pending;
+  const status = (term: DutyTerm | undefined, empty: string, valid: string) => !term ? empty :
+    instant(term.expiresAt) <= instant(observedAt) ? "EXPIRED" : term.basisDigest !== basisDigest ? "CHANGED" : valid;
+  if (view.activeStatus !== status(a, "VACANT", "ACTIVE") ||
+      view.pendingStatus !== status(p, "NONE", p?.assignedBy ? "ASSIGNED" : "REQUESTED")) reject();
+  const ids = new Set([decision?.actor, a?.user, a?.assignedBy, p?.user, p?.assignedBy]);
+  if (view.actors !== undefined && (!Array.isArray(view.actors) || !view.actors.length || view.actors.length > 4 ||
+      view.actors.some(x => !x || !principal(x.id) || !ids.delete(x.id) ||
+        typeof x.username !== "string" || !/^[a-z][a-z0-9._-]{2,63}$/.test(x.username)))) reject();
+}
+
+export function dutyOptions(view: DutyView, actor: string, closed: boolean) {
+  const actions: DutyAction[] = [];
+  if (!principal(actor)) return actions;
+  const mine = view.decision?.pending?.user === actor;
+  const pending = !["NONE", "EXPIRED"].includes(view.pendingStatus);
+  if (!closed && view.coverage === "CURRENT") {
+    if (!pending) actions.push("REQUEST");
+    if (!mine && view.pendingStatus === "REQUESTED") actions.push("ASSIGN");
+    if (mine && view.pendingStatus === "ASSIGNED") actions.push("ACCEPT");
+  }
+  if (pending) actions.push(mine ? "WITHDRAW" : "CANCEL");
+  if (["ACTIVE", "CHANGED"].includes(view.activeStatus)) actions.push("END");
+  return actions;
+}
+
 export function requirementsClient(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
   const projectRoot = routes.devops + "projects/" + project;
   const root = projectRoot + "/requirements";
@@ -309,6 +408,43 @@ export function requirementsClient(tenant: string, project: string, credential: 
         root + "/" + id + (version === undefined ? "" : "?version=" + version), { method: "GET", headers, signal });
       if (status !== 200) reject();
       return detail(body, id, version);
+    },
+    async duty(release: string, channel: DutyChannel, version: number | undefined, signal: AbortSignal) {
+      checkProject();
+      if (!validText("release", release) || !["NORMAL", "HOTFIX"].includes(channel) ||
+          (version !== undefined && !positive(version))) reject();
+      const q = new URLSearchParams({ release, channel });
+      if (version !== undefined) q.set("version", String(version));
+      const { body, status } = await requestJSONResponse<DutyView>(projectRoot + "/release-duty?" + q, { method: "GET", headers, signal });
+      if (status !== 200 || !scoped(body) || body.release !== release || body.channel !== channel ||
+          (version !== undefined && (body.version !== version || body.decision?.recordedAt !== body.observedAt))) reject();
+      checkDuty(body);
+      return body;
+    },
+    async decideDuty(view: DutyView, actor: string, action: DutyAction, reason: string, expiresAt: string | undefined,
+      key: string, signal: AbortSignal) {
+      checkProject();
+      checkDuty(view);
+      if (!scoped(view) || !key || !dutyOptions(view, actor, false).includes(action) || !validText("reason", reason) ||
+          (action === "REQUEST" ? !expiry(expiresAt) || instant(expiresAt) <= instant(view.observedAt) : expiresAt !== undefined)) reject();
+      const basisDigest = ["REQUEST", "ASSIGN", "ACCEPT"].includes(action) ? view.basisDigest : undefined;
+      const { body, status } = await requestJSONResponse<DutyDecision>(projectRoot + "/release-duty", {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ release: view.release, channel: view.channel, action, expectedVersion: view.version, reason, basisDigest, expiresAt })
+      });
+      checkDutyDecision(body, { ...view, version: view.version + 1 });
+      if (status !== 200 || body.actor !== actor || body.action !== action || body.reason !== reason ||
+          instant(body.recordedAt) < instant(view.observedAt)) reject();
+      const live = (term?: DutyTerm) => term && instant(term.expiresAt) > instant(body.recordedAt) ? term : undefined;
+      const prior = live(view.decision?.pending);
+      if (action === "REQUEST") {
+        if (body.pending?.expiresAt !== expiresAt || body.pending?.basisDigest !== basisDigest) reject();
+      } else if (action === "END") {
+        if (!live(view.decision?.active) || !sameTerm(body.pending, prior)) reject();
+      } else if (!prior || (action === "ASSIGN" && !sameTerm(body.pending, { ...prior, assignedBy: actor })) ||
+          (action === "ACCEPT" && !sameTerm(body.active, prior))) reject();
+      if (action !== "ACCEPT" && action !== "END" && !sameTerm(body.active, live(view.decision?.active))) reject();
+      return body;
     },
     async releaseIntegration(release: string, signal: AbortSignal) {
       checkProject();

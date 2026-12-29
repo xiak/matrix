@@ -33,6 +33,8 @@ type Timeline struct {
 }
 
 type Transaction interface {
+	DutyRecord(context.Context, domain.DutyKey, uint64, string) (DutyRecord, error)
+	SaveDutyRecord(context.Context, DutyRecord) error
 	IntegrationMembers(context.Context, string, int) ([]domain.Requirement, []domain.IntegrationDecision, error)
 	IntegrationInputs(context.Context, []domain.RequirementChange) ([]domain.IntegrationInput, error)
 	IntegrationRecord(context.Context, domain.Requirement, string) (IntegrationRecord, error)

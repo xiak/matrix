@@ -1006,6 +1006,62 @@
     "unconfirmed": "Save acknowledged. Refresh to verify the active version."
   },
   "Requirements": {
+    "duty": {
+      "title": "Integration duty",
+      "close": "Close integration duty",
+      "loading": "Loading assignments…",
+      "boundary": "Duty covers coordination only. Merge, review and release rights are separate.",
+      "channel": "Delivery channel",
+      "NORMAL": "Regular",
+      "HOTFIX": "Hotfix",
+      "recorded": "Decision recorded and verified.",
+      "active": "Coordinator",
+      "pending": "Candidate",
+      "dispatcher": "Assigned by",
+      "until": "Until",
+      "current": "Show current",
+      "revision": "Decision",
+      "scope": "Requirements in scope · {count}",
+      "deadline": "Duty ends (UTC)",
+      "future": "Choose a future time in UTC. Duty expires automatically.",
+      "ACTIVE": "On duty",
+      "VACANT": "Vacant",
+      "NONE": "No request",
+      "ASSIGNED": "Awaiting acceptance",
+      "REQUESTED": "Awaiting assignment",
+      "CHANGED": "Scope changed",
+      "EXPIRED": "Expired",
+      "EMPTY": "This release has no requirements. New assignments are unavailable.",
+      "LIMIT": "The project plan limit was exceeded. New assignments are unavailable.",
+      "changed": "The assignment or scope has changed. Refresh and review it again.",
+      "readBack": "Decision received. Refresh to verify the current assignment.",
+      "verifyScope": "The coordinator remains on duty. Review the updated requirements.",
+      "reviewAgain": "The request covers an older scope. Withdraw or cancel it and apply again.",
+      "action": {
+        "REQUEST": "Request duty",
+        "ASSIGN": "Assign",
+        "ACCEPT": "Take over",
+        "WITHDRAW": "Withdraw",
+        "CANCEL": "Cancel request",
+        "END": "End duty"
+      },
+      "event": {
+        "REQUEST": "Requested duty",
+        "ASSIGN": "Assigned",
+        "ACCEPT": "Took over",
+        "WITHDRAW": "Withdrew",
+        "CANCEL": "Cancelled request",
+        "END": "Ended duty"
+      },
+      "confirm": {
+        "REQUEST": "Volunteer to coordinate this scope. Someone else must assign you before you can take over.",
+        "ASSIGN": "Assign this scope to the candidate. Current duty continues until the candidate accepts.",
+        "ACCEPT": "Take responsibility for all requirements in scope. This ends the previous assignment.",
+        "WITHDRAW": "Withdraw your own request. The current assignment stays in place.",
+        "CANCEL": "Cancel the pending request. The current assignment stays in place.",
+        "END": "End the current assignment. The candidate still needs to accept separately."
+      }
+    },
     "releaseIntegration": {
       "title": "Review release",
       "close": "Close release review",

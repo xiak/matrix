@@ -15,6 +15,7 @@ import {
 } from "../repositories/requirements";
 import { RunDetails } from "./DeliveryWorkbench";
 import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
+import { ReleaseDutyDialog } from "./ReleaseDutyDialog";
 import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
@@ -71,7 +72,7 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
       </div>
     </header>}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
-      !selection ? <Directory client={client} source={source} linked={linked} revision={revision} pages={pages}
+      !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} revision={revision} pages={pages}
         browse={browse} open={open} view={view} update={update} search={(release) => {
           update({ calendar: view.calendar, release });
           browse([]);
@@ -82,7 +83,8 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   </section>;
 }
 
-function Directory({ client, source, linked, revision, pages, browse, open, view, update, search }: {
+function Directory({ client, source, linked, revision, pages, browse, open, view, update, search, subjectId, salesClosed }: {
+  subjectId?: string; salesClosed: boolean;
   client: Client; source: Source; linked?: ChangeReference; revision: number; pages: string[];
   view: ScheduleView; update(view: ScheduleView): void; search(release?: string): void;
   browse(pages: string[]): void; open(selection: Selection): void;
@@ -91,6 +93,7 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
   const labels = useTranslations("ProjectChanges");
   const after = pages.at(-1);
   const [inspecting, inspect] = useState(false);
+  const [duty, showDuty] = useState(false);
   const read = useMemo(() => (signal: AbortSignal) => client.list(after, linked, signal, view.release),
     [client, after, linked, view.release]);
   const result = useProjectRead<RequirementPage>(read, source.onExpired, ({ error }) => {
@@ -106,7 +109,11 @@ function Directory({ client, source, linked, revision, pages, browse, open, view
     {linked && <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
       <Table.Identifier value={linked.runId} /></div>}
     <ScheduleTools view={view} update={update} search={search}
+      duty={!linked && result?.data ? () => showDuty(true) : undefined}
       inspect={!linked && result?.data ? () => inspect(true) : undefined} />
+    {duty && !linked && view.release && <ReleaseDutyDialog client={client} release={view.release}
+      subjectId={subjectId} salesClosed={salesClosed} onExpired={source.onExpired} onDenied={source.onDenied}
+      onClose={() => showDuty(false)} />}
     {inspecting && !linked && view.release && <ReleaseIntegrationDialog client={client} release={view.release}
       onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
       openMember={({ id, version }) => open({ id, version, latest: version })} />}

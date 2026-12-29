@@ -1904,6 +1904,98 @@ REVOKE ALL ON FUNCTION delivery.check_requirement_revision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER requirement_revision BEFORE INSERT ON delivery.requirement_revisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_requirement_revision();
 
+CREATE TABLE IF NOT EXISTS delivery.release_duty_decisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    release_name text COLLATE "C" NOT NULL CHECK (char_length(release_name) BETWEEN 1 AND 64),
+    channel text NOT NULL CHECK (channel IN ('NORMAL','HOTFIX')),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('REQUEST','ASSIGN','ACCEPT','WITHDRAW','CANCEL','END')),
+    authority text NOT NULL,
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) = 3
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    basis jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,release_name,channel,version),
+    UNIQUE (tenant_id,project_id,release_name,channel,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'release'=release_name AND document->>'channel'=channel
+        AND (document->>'version')::bigint=version AND document->>'actor'=actor_id AND document->>'action'=action
+        AND char_length(document->>'reason') BETWEEN 1 AND 240
+        AND (document->>'recordedAt')::timestamptz=recorded_at
+        AND authority=CASE WHEN action IN ('REQUEST','ACCEPT','WITHDRAW') THEN 'devops.integration.duty'
+                           ELSE 'devops.integration.assign' END) IS TRUE),
+    CHECK ((CASE WHEN basis->>'coverage'='CURRENT' THEN
+        jsonb_array_length(basis->'members') BETWEEN 1 AND 20 AND basis->>'basisDigest' ~ '^sha256:[a-f0-9]{64}$'
+        ELSE basis->>'coverage' IN ('EMPTY','LIMIT') AND basis->'members'='[]'::jsonb AND NOT basis ? 'basisDigest' END) IS TRUE)
+);
+ALTER TABLE delivery.release_duty_decisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.release_duty_decisions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_release_duty_decision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior delivery.release_duty_decisions%ROWTYPE;
+    active jsonb;
+    pending jsonb;
+BEGIN
+    SELECT * INTO prior FROM delivery.release_duty_decisions
+     WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND release_name=NEW.release_name
+       AND channel=NEW.channel ORDER BY version DESC LIMIT 1;
+    IF NEW.recorded_at<>transaction_timestamp() OR NEW.version<>COALESCE(prior.version,0)+1
+       OR NEW.recorded_at<prior.recorded_at THEN
+        RAISE EXCEPTION 'duty changed' USING ERRCODE='40001';
+    END IF;
+    IF (SELECT count(DISTINCT id) FROM unnest(NEW.decision_ids) auth(id))<>3 THEN
+        RAISE EXCEPTION 'reused duty authority' USING ERRCODE='42501';
+    END IF;
+    IF (prior.document#>>'{active,expiresAt}')::timestamptz>NEW.recorded_at THEN active:=prior.document->'active'; END IF;
+    IF (prior.document#>>'{pending,expiresAt}')::timestamptz>NEW.recorded_at THEN pending:=prior.document->'pending'; END IF;
+    IF NEW.action='REQUEST' THEN
+        IF pending IS NOT NULL OR (NEW.document#>>'{pending,user}'=NEW.actor_id
+           AND (NEW.document#>>'{pending,requestVersion}')::bigint=NEW.version
+           AND (NEW.document#>>'{pending,expiresAt}')::timestamptz>NEW.recorded_at
+           AND NEW.document#>>'{pending,basisDigest}'=NEW.basis->>'basisDigest'
+           AND NOT (NEW.document->'pending' ? 'assignedBy')) IS NOT TRUE THEN
+            RAISE EXCEPTION 'invalid duty request' USING ERRCODE='42501';
+        END IF;
+        pending:=NEW.document->'pending';
+    ELSIF NEW.action='END' THEN
+        IF active IS NULL THEN RAISE EXCEPTION 'vacant duty' USING ERRCODE='40001'; END IF;
+        active:=NULL;
+    ELSIF pending IS NULL OR (NEW.action IN ('ASSIGN','ACCEPT')
+          AND pending->>'basisDigest' IS DISTINCT FROM NEW.basis->>'basisDigest') THEN
+        RAISE EXCEPTION 'stale duty request' USING ERRCODE='40001';
+    ELSIF NEW.action='ASSIGN' THEN
+        IF pending ? 'assignedBy' OR NEW.actor_id=pending->>'user' THEN
+            RAISE EXCEPTION 'invalid duty assignment' USING ERRCODE='42501';
+        END IF;
+        pending:=pending||jsonb_build_object('assignedBy',NEW.actor_id);
+    ELSE
+        IF NEW.action IN ('WITHDRAW','ACCEPT') AND NEW.actor_id IS DISTINCT FROM pending->>'user' THEN
+            RAISE EXCEPTION 'not duty candidate' USING ERRCODE='42501';
+        END IF;
+        IF NEW.action='ACCEPT' THEN
+            IF NOT pending ? 'assignedBy' THEN RAISE EXCEPTION 'unassigned duty' USING ERRCODE='42501'; END IF;
+            active:=pending;
+        END IF;
+        pending:=NULL;
+    END IF;
+    IF active IS DISTINCT FROM NEW.document->'active' OR pending IS DISTINCT FROM NEW.document->'pending' THEN
+        RAISE EXCEPTION 'inconsistent duty handover' USING ERRCODE='42501';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_release_duty_decision() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER release_duty_decision BEFORE INSERT ON delivery.release_duty_decisions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_release_duty_decision();
+
 CREATE TABLE IF NOT EXISTS delivery.integration_decisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -2375,7 +2467,7 @@ BEGIN
         'mutations', 'audit_operations',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'release_duty_decisions', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -9858,6 +9950,7 @@ GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,de
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.release_duty_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.integration_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.executor_capacity, delivery.executor_registrations, delivery.rollback_requests, delivery.release_flow_versions, delivery.release_permission_policies TO matrix_devops_api;

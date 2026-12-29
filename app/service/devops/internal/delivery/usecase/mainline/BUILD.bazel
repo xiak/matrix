@@ -17,6 +17,7 @@ matrix_go_library(
         "pool_verification.go",
         "registration.go",
         "release.go",
+        "release_duty.go",
         "release_flow.go",
         "release_integration.go",
         "requirement.go",

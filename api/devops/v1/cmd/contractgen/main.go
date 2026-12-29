@@ -218,6 +218,10 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/verification-plan": object{"post": deliveryOperation("previewVerificationGraph", "Compile official checks and their dependencies without starting any tasks", "VerificationGraph", "ProjectVerificationPlan")},
 		"/v1/projects/{projectId}/task-catalog":      object{"get": deliveryOperation("listProjectTasks", "Inspect official task versions without probing repositories or executors", "", "TaskCatalog")},
 		"/v1/projects/{projectId}/plan-check":        object{"post": deliveryOperation("checkReleasePlan", "Evaluate selected task versions on a single project requirement snapshot", "PlanCheckRequest", "PlanCheckResult")},
+		"/v1/projects/{projectId}/release-duty": object{
+			"get":  deliveryOperation("getReleaseDuty", "Inspect integration duty for an exact release and channel, optionally at a past revision", "", "DutyView"),
+			"post": deliveryOperation("decideReleaseDuty", "Request, assign, accept or close integration duty", "DutyCommand", "DutyDecision"),
+		},
 		"/v1/projects/{projectId}/plan-policy": object{
 			"get":  deliveryOperation("getPlanPolicy", "Read release plan limits for an authorized project or a specific revision", "", "PlanPolicyRevision"),
 			"post": deliveryOperation("revisePlanPolicy", "Activate or restore the project's release plan limits", "PlanPolicyCommand", "PlanPolicyRevision"),
@@ -882,6 +886,15 @@ func deliveryOperation(name, summary, input, output string) object {
 	if output == "TaskCatalog" || output == "ProjectVerificationPlan" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
+	if output == "DutyView" || output == "DutyDecision" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+		if input == "" {
+			responses["404"] = openapi31.ProblemResponses("404")["404"]
+			params = append(params, object{"name": "release", "in": "query", "required": true, "schema": object{"type": "string", "minLength": 1, "maxLength": 64}},
+				object{"name": "channel", "in": "query", "required": true, "schema": openapi31.ComponentRef("#/components/schemas/DutyChannel")},
+				object{"name": "version", "in": "query", "schema": openapi31.ComponentRef("#/components/schemas/RequirementVersion"), "description": "Omit for current membership and time. A positive revision returns the snapshot at the decision."})
+		}
+	}
 	if output == "PlanPolicyRevision" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 		if input == "" {
@@ -926,6 +939,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PoolDelegationCommand" {
 		op["description"] = "Use an Idempotency-Key per command. Confirm the exact workload and template digest for BIND. For REVOKE send the binding ID instead of the digest. A failed verification does not undo consent."
+	}
+	if input == "DutyCommand" {
+		op["description"] = "Requires project and requirement read plus integration duty for REQUEST, ACCEPT or WITHDRAW, or integration assign for ASSIGN, CANCEL or END. Separate the candidate from the dispatcher. One Idempotency-Key per intent. No repository, review or release rights are conferred."
 	}
 	if input == "PlanPolicyCommand" {
 		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
@@ -1266,6 +1282,22 @@ func deliverySchemas(s object) {
 	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
 	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
 	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": enum("DRAFT", "REVIEWED", "RETURNED", "DEFERRED", "ACCEPTED", "DEFECT")}
+	s["DutyChannel"] = enum("NORMAL", "HOTFIX")
+	lane := ref("DutyChannel")
+	rev := ref("RequirementVersion")
+	closed("RequestDuty", object{"action": enum("REQUEST"), "release": release, "channel": lane, "expectedVersion": n, "reason": reason, "basisDigest": digest, "expiresAt": second})
+	closed("ConfirmDuty", object{"action": enum("ASSIGN", "ACCEPT"), "release": release, "channel": lane, "expectedVersion": rev, "reason": reason, "basisDigest": digest})
+	closed("CloseDuty", object{"action": enum("WITHDRAW", "CANCEL", "END"), "release": release, "channel": lane, "expectedVersion": rev, "reason": reason})
+	s["DutyCommand"] = object{"oneOf": []any{ref("RequestDuty"), ref("ConfirmDuty"), ref("CloseDuty")}}
+	closed("DutyTerm", object{"user": id, "assignedBy": id, "requestVersion": rev, "basisDigest": digest, "expiresAt": second}, "assignedBy")
+	closed("DutyMember", object{"id": ref("RequirementID"), "version": rev, "title": title, "state": summary["state"]})
+	closed("DutyDecision", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "channel": lane, "version": rev,
+		"actor": id, "action": enum("REQUEST", "ASSIGN", "ACCEPT", "WITHDRAW", "CANCEL", "END"), "reason": reason, "recordedAt": stamp,
+		"active": ref("DutyTerm"), "pending": ref("DutyTerm")}, "active", "pending")
+	closed("DutyView", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "channel": lane, "version": n, "observedAt": stamp,
+		"coverage": enum("CURRENT", "EMPTY", "LIMIT"), "members": list("DutyMember", 0, 20), "basisDigest": digest,
+		"activeStatus": enum("VACANT", "ACTIVE", "CHANGED", "EXPIRED"), "pendingStatus": enum("NONE", "REQUESTED", "ASSIGNED", "CHANGED", "EXPIRED"),
+		"decision": ref("DutyDecision"), "actors": list("ReleaseActor", 1, 4)}, "decision", "basisDigest", "actors")
 	closed("IntegrationMember", object{"id": ref("RequirementID"), "version": ref("RequirementVersion"), "title": title, "state": summary["state"],
 		"runIds":    object{"type": "array", "minItems": 0, "maxItems": 8, "uniqueItems": true, "items": run},
 		"admission": admissionStatus, "basisDigest": digest, "decisionVersion": ref("RequirementVersion")}, "admission", "basisDigest", "decisionVersion")

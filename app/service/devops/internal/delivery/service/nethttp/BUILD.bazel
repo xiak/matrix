@@ -10,6 +10,7 @@ matrix_go_library(
         "log_stream.go",
         "plan_policy.go",
         "protocol.go",
+        "release_duty.go",
         "release_flow.go",
         "requirement.go",
         "run_control.go",
