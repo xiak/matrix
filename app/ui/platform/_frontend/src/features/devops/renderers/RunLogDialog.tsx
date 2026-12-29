@@ -32,6 +32,7 @@ type Preview = LogPreview & { generation: number; rows: { text: string; key: str
 // A preview is a replacement window, not an append-only event. Reuse the
 // overlapping suffix so that only new lines enter. Never retain dropped text.
 function nextPreview(sample: LogPreview, previous?: Preview): Preview {
+  if (previous?.content === sample.content) return { ...previous, ...sample };
   const lines: string[] = sample.content.match(/[^\n]*\n/g) ?? [];
   const generation = (previous?.generation ?? 0) + 1;
   const old = previous?.rows ?? [];
@@ -46,7 +47,7 @@ function nextPreview(sample: LogPreview, previous?: Preview): Preview {
       overlap = count;
     }
   }
-  const first = Math.max(end + 1, lines.length - 5);
+  const first = Math.max(end + 1, lines.length - 4);
   const rows = lines.map((text, index) => {
     const distance = end - index;
     if (distance >= 0 && distance < overlap) return { text, key: old[old.length - 1 - distance]!.key };
@@ -176,10 +177,32 @@ const LogText = memo(function LogText({ content }: { content: string }) {
 });
 
 function PreviewText({ preview }: { preview: Preview }) {
-  return <pre>{preview.rows.map(({ text, key, order }) =>
-    <span key={key} className={styles.sample} data-incoming={order}>
-      <span className={text.startsWith("[stderr]") ? styles.stderr : styles.stdout}>{text.slice(0, 9)}</span>{text.slice(9, -1)}<i aria-hidden />{"\n"}
-    </span>)}</pre>;
+  const track = useRef<HTMLPreElement>(null);
+  const last = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const el = track.current!;
+    const anchor = last.current;
+    last.current = el.lastElementChild;
+    if (!anchor || anchor === last.current || !el.contains(anchor) || !el.animate ||
+        !el.closest('[data-view="activity"][data-pinned="true"]') || scrollBehavior() === "instant") return;
+    // The latest verified window already contains the overlap. Start at the
+    // old bottom and move to the new one, counting wrapped lines by height.
+    const travel = Math.min(el.offsetHeight - el.parentElement!.clientHeight,
+      el.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom);
+    if (travel < 1) return;
+    const style = getComputedStyle(el);
+    const timing = style.getPropertyValue("--xiak-motion-dialog").trim();
+    const duration = parseFloat(timing) * (timing.endsWith("ms") ? 1 : 1000);
+    const roll = el.animate([{ transform: "translateY(" + travel + "px)" }, { transform: "none" }],
+      { duration: duration * 3, easing: "ease-in-out" });
+    return () => roll.cancel();
+  }, [preview.rows]);
+  return <div className={styles.tail}>
+    <pre ref={track}>{preview.rows.map(({ text, key, order }) =>
+      <span key={key} className={styles.sample} data-incoming={order}>
+        <span className={text.startsWith("[stderr]") ? styles.stderr : styles.stdout}>{text.slice(0, 9)}</span>{text.slice(9)}
+      </span>)}</pre>
+  </div>;
 }
 
 type Batch = { task: LogNode["task"]; chunks: LogChunk[] };
@@ -282,11 +305,17 @@ function ViewSwitch({ raw, toggle, compact }: { raw: boolean; toggle(): void; co
   </Button>;
 }
 
-function LogFeed({ output, previews, status, raw, single = false }: Pick<ReturnType<typeof useLogStream>, "output" | "previews" | "status"> &
-  { raw: boolean; single?: boolean }) {
+function scrollBehavior(): ScrollBehavior {
+  return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+}
+
+function LogFeed({ output, previews, status, raw, flow }: Pick<ReturnType<typeof useLogStream>, "output" | "previews" | "status"> &
+  { raw: boolean; flow?: ChangeFlow }) {
+  const single = !flow;
   const t = useTranslations("PipelineConsole.stream");
   const pane = useRef<HTMLDivElement>(null);
   const [pinned, pin] = useState(true);
+  const lastScroll = useRef(0);
   const groups = byTask(output.chunks);
   const insight = !single && !raw && output.insight;
   const blank = !groups.length && !previews.length && !output.missing;
@@ -294,18 +323,31 @@ function LogFeed({ output, previews, status, raw, single = false }: Pick<ReturnT
   useLayoutEffect(() => {
     const region = pane.current;
     if (!region || !pinned) return;
-    const follow = () => { region.scrollTop = region.scrollHeight; };
-    follow();
+    region.scrollTop = region.scrollHeight;
+    lastScroll.current = region.scrollTop;
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(follow);
+    const observer = new ResizeObserver(() => {
+      if (region.scrollHeight - region.clientHeight - region.scrollTop < 1) return;
+      region.scrollTo({ top: region.scrollHeight, behavior: scrollBehavior() });
+    });
     observer.observe(region);
     observer.observe(region.firstElementChild!);
     return () => observer.disconnect();
   }, [pinned]);
   return <div className={styles.feed} data-pinned={pinned} data-view={raw ? "raw" : "activity"}>
     <div ref={pane} className={styles.scroll} role="region" aria-label={t(raw ? "output" : "activity")} tabIndex={0}
-      onScroll={({ currentTarget: el }) => pin(el.scrollHeight - el.clientHeight - el.scrollTop < 12)}>
+      onScroll={({ currentTarget: el }) => {
+        if (el.scrollHeight - el.clientHeight - el.scrollTop < 12) pin(true);
+        else if (el.scrollTop < lastScroll.current) pin(false);
+        lastScroll.current = el.scrollTop;
+      }}>
       <div className={styles.entries}>
+        {flow && !raw && <div className={styles.request}>
+          <span>MR #{flow.changeNumber}</span>
+          <span className={styles.commit} title={flow.headCommit}>
+            <GitCommitHorizontal aria-hidden /><code>{flow.headCommit.slice(0, 12)}</code>
+          </span>
+        </div>}
         {output.missing && <p className={styles.notice}>{t("missing")}</p>}
         {output.trimmed && <p className={styles.notice}>{t("window")}</p>}
         {insight && <Insight insight={insight} />}
@@ -318,7 +360,10 @@ function LogFeed({ output, previews, status, raw, single = false }: Pick<ReturnT
       </div>
     </div>
     {!pinned && <Button size="small" variant="secondary" className={styles.latest} onClick={() => {
-      pane.current?.focus({ preventScroll: true }); pin(true);
+      const region = pane.current;
+      if (!region) return;
+      region.focus({ preventScroll: true });
+      region.scrollTo({ top: region.scrollHeight, behavior: scrollBehavior() });
     }}><ArrowDown aria-hidden />{t("latest")}</Button>}
   </div>;
 }
@@ -357,7 +402,7 @@ function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
   const [raw, setRaw] = useState(false);
   const ready = !!stream.output.insight || stream.status === "denied" || stream.status === "interrupted";
   useLayoutEffect(() => {
-    if (ready) panel.current?.scrollIntoView?.({ block: "nearest" });
+    if (ready) panel.current?.scrollIntoView?.({ block: "nearest", behavior: scrollBehavior() });
   }, [ready]);
   return <div ref={panel} className={styles.panel} data-node-stream={node.task} data-attempt={node.attempt} data-log-stream={stream.status}>
     <div className={styles.row}>
@@ -371,7 +416,7 @@ function NodeStream({ node, runId, reader, close, onExpired }: NodeProps) {
           onClick={close}><X aria-hidden /></Button>
       </div>
     </div>
-    {stream.status === "denied" ? <Alert status="warning">{t("denied")}</Alert> : <LogFeed {...stream} raw={raw} single />}
+    {stream.status === "denied" ? <Alert status="warning">{t("denied")}</Alert> : <LogFeed {...stream} raw={raw} />}
   </div>;
 }
 
@@ -384,15 +429,10 @@ export default function RunLogDialog({ flow, reader, close, onExpired }: {
   const [raw, setRaw] = useState(false);
   return <div className={styles.dialog}>
     <Dialog open size="wide" title={t("logs") + " · #" + flow.changeNumber} closeLabel={t("stream.close")} onClose={close}
-      headerActions={active && <>
-        <span className={styles.commit} title={flow.headCommit}>
-          <GitCommitHorizontal aria-hidden /><code>{flow.headCommit.slice(0, 12)}</code>
-        </span>
-        <ViewSwitch raw={raw} toggle={() => setRaw(!raw)} />
-      </>}
+      headerActions={active && <ViewSwitch raw={raw} toggle={() => setRaw(!raw)} />}
       footer={active && <div className={styles.footer}><StreamControl {...stream} scope /></div>}>
       <div className={styles.panel} data-log-stream={stream.status}>
-        {active ? <LogFeed {...stream} raw={raw} /> : <Alert status="warning">{t("stream.denied")}</Alert>}
+        {active ? <LogFeed {...stream} raw={raw} flow={flow} /> : <Alert status="warning">{t("stream.denied")}</Alert>}
       </div>
     </Dialog>
   </div>;
