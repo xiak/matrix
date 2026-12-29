@@ -1,9 +1,10 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, CheckCheck, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
+import { CheckCheck, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
 import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { VerificationPath } from "./VerificationPath";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
@@ -250,25 +251,18 @@ function Editor({ context, initial, onExpired, toolchain, salesClosed, changed, 
 function Drawing({ order, trial }: { order: Order; trial: boolean }) {
   const t = useTranslations("VerificationGraph");
   const task = useTranslations("TaskMarket");
-  const waves = stages(order);
-  return <div className={styles.drawing} role="group" aria-label={t(order)} data-graph-layout={order}>
+  return <VerificationPath order={order} start={
     <div className={styles.node} data-checkout-mode={trial ? "MERGE_CANDIDATE" : "HEAD"}>
       <FileCode2 size={19} aria-hidden />
       <div><strong>{task(trial ? "MERGE_CANDIDATE" : "HEAD")}</strong><code>CHECKOUT@1</code></div>
     </div>
-    {waves.map((wave, index) => <Fragment key={index}>
-      <ArrowRight className={styles.arrow} size={18} aria-hidden />
-      <div className={styles.wave} data-graph-wave={index + 1}>
-        {wave.map(id => {
-          const Icon = id === "GO_TEST" ? FlaskConical : ScanSearch;
-          return <div key={id} className={styles.node} data-graph-task={id}>
-            <Icon size={19} aria-hidden />
-            <div><strong>{task(`names.${id}`)}</strong><code>{id}@1</code></div>
-          </div>;
-        })}
-      </div>
-    </Fragment>)}
-    <ArrowRight className={styles.arrow} size={18} aria-hidden />
-    <span className={styles.endpoint}><CheckCheck size={18} aria-hidden />{t("gate")}</span>
-  </div>;
+  } end={<span className={styles.endpoint}><CheckCheck size={18} aria-hidden />{t("gate")}</span>}>
+    {id => {
+      const Icon = id === "GO_TEST" ? FlaskConical : ScanSearch;
+      return <div className={styles.node} data-graph-task={id}>
+        <Icon size={19} aria-hidden />
+        <div><strong>{task(`names.${id}`)}</strong><code>{id}@1</code></div>
+      </div>;
+    }}
+  </VerificationPath>;
 }

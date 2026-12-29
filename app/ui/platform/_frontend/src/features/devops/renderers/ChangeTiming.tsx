@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import type { TimingReference, DeliveryRoutes } from "../repositories/delivery";
 import { changeTiming, type ChangeTiming, type CheckSnapshot } from "../repositories/changeTiming";
+import { graphOrder, type SourceID } from "../repositories/verificationGraph";
+import { VerificationPath } from "./VerificationPath";
+import { moveSelection } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ChangeTiming.module.css";
 
@@ -24,7 +27,7 @@ function TimeRange({ startedAt, completedAt }: Pick<ChangeTiming, "startedAt" | 
   </div>;
 }
 
-const resultTones = { PASSED: "success", FAILED: "danger", CANCELLED: "warning", NOT_RUN: "neutral" } as const;
+const resultTones = { RESERVED: "info", PASSED: "success", FAILED: "danger", CANCELLED: "warning", NOT_RUN: "neutral" } as const;
 
 function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
   const t = useTranslations("ChangeTiming");
@@ -49,38 +52,96 @@ function CheckoutResult({ task }: { task: ChangeTiming["tasks"][number] }) {
   </div>;
 }
 
-function VerificationResults({ task }: { task: ChangeTiming["tasks"][number] }) {
+type Attempt = ChangeTiming["tasks"][number];
+function VerificationResults({ task, vetFirst }: { task: Attempt; vetFirst: boolean }) {
   const t = useTranslations("ChangeTiming");
   const name = useTranslations("TaskMarket.names");
   const { verification: receipt, nodeTimings } = task;
   const dependency = receipt?.waves && (receipt.waves.length === 1 ? "independent" : "sequential");
   const kinds = ["GO_TEST", "GO_VET"] as const;
-  const order = receipt?.waves?.[0][0] === "GO_VET" ? [...kinds].reverse() : kinds;
+  const order = vetFirst || receipt?.waves?.[0][0] === "GO_VET" ? [...kinds].reverse() : kinds;
   return <>
     {!receipt && <p>{t(task.completedAt ? "missingSteps" : "pendingSteps")}</p>}
     {dependency && <p data-check-dependency={dependency}>{t(dependency)}</p>}
-    {(receipt || nodeTimings) && <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt?.conclusion}>
+    {(receipt || nodeTimings || task.nodeStates) && <dl className={styles.steps} aria-label={t("steps")} data-verification-result={receipt?.conclusion}>
       {order.map(kind => {
         const step = receipt?.steps.find(item => item.kind === kind);
         const node = nodeTimings?.[kind];
-        if (!step && !node) return null;
-        return <div className={styles.line} key={kind} data-check-step={step?.kind} data-result={step?.conclusion}>
+        const state = step?.conclusion ?? task.nodeStates?.[kind];
+        if (!state && !node) return null;
+        return <div className={styles.line} key={kind} data-check-step={step?.kind} data-result={step?.conclusion}
+          data-node-record={kind} tabIndex={-1}>
           <dt>{name(kind)}</dt>
-          {step && <dd><Badge status={resultTones[step.conclusion]}>{t(`result.${step.conclusion}`)}</Badge></dd>}
+          {state && <dd><Badge status={resultTones[state]}>{t(`result.${state}`)}</Badge></dd>}
           {node ? <dd className={styles.interval} data-node-timing={kind}>
             <span>{node.elapsedUs === undefined ? t(task.completedAt ? "unconfirmed" : "awaitingNode") :
               <>{t("nodeSpan")} <strong>{duration(node.elapsedUs)}</strong></>}</span>
             <TimeRange startedAt={node.reservedAt} completedAt={node.settledAt} />
-          </dd> : dependency && step?.conclusion !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
+          </dd> : (dependency || state) && state !== "NOT_RUN" && <dd className={styles.interval}>{t("missingNodeTime")}</dd>}
         </div>;
       })}
     </dl>}
   </>;
 }
 
+function RunGraph({ execution, tasks, show }: {
+  execution: NonNullable<ChangeTiming["execution"]>; tasks: Attempt[];
+  show(task: Attempt, id?: SourceID): void;
+}) {
+  const t = useTranslations("ChangeTiming");
+  const market = useTranslations("TaskMarket");
+  const graph = useTranslations("VerificationGraph");
+  const order = graphOrder(execution.graph);
+  const latest = (stage: Attempt["stage"]) => tasks.filter(item => item.stage === stage).at(-1);
+  const fetch = latest("FETCH"), verify = latest("VERIFY"), report = latest("REPORT");
+  const status = (item: Attempt | undefined, confirmed: boolean) =>
+    confirmed ? "CONFIRMED" : !item ? "UNRECORDED" : item.completedAt ? "UNCONFIRMED" : "PENDING";
+  function card(id: SourceID | "CHECKOUT" | "REPORT", label: string, item: Attempt | undefined,
+    state: keyof typeof resultTones | ReturnType<typeof status>, us?: number) {
+    const tones = { ...resultTones, CONFIRMED: "success", UNRECORDED: "neutral", UNCONFIRMED: "warning", PENDING: "info" } as const;
+    const content = <>
+      <strong>{label}</strong>
+      <Badge status={tones[state]}>{t(`result.${state}`)}</Badge>
+      {item && <span className={styles.measure}>{t("attempt", { attempt: item.attempt })}
+        {us !== undefined && <> <span>{duration(us)}</span></>}</span>}
+    </>;
+    return item ? <button type="button" className={styles.job} data-run-node={id} data-node-state={state}
+      onClick={() => show(item, id === "CHECKOUT" || id === "REPORT" ? undefined : id)}>{content}</button> :
+      <div className={styles.job} data-run-node={id} data-node-state={state}>{content}</div>;
+  }
+  return <section className={styles.graph} data-run-graph={order} data-graph-revision={execution.revision}>
+    <div className={styles.line}>
+      <h3>{t("graph")} · {graph(order)}</h3>
+      <span className={styles.revision}>{t("revision")} {execution.revision}</span>
+    </div>
+    <div onKeyDown={event => moveSelection(event, "focus")}>
+      <VerificationPath order={order}
+        start={card("CHECKOUT", market(execution.checkout.mode), fetch, status(fetch, !!fetch?.snapshot), fetch?.elapsedUs)}
+        end={card("REPORT", t("stage.REPORT"), report, status(report, !!report?.reportConfirmed), report?.elapsedUs)}>
+        {id => {
+          const result = verify?.verification?.steps.find(step => step.kind === id)?.conclusion ?? verify?.nodeStates?.[id];
+          return card(id, market(`names.${id}`), result ? verify : undefined, result ?? "UNRECORDED", verify?.nodeTimings?.[id]?.elapsedUs);
+        }}
+      </VerificationPath>
+    </div>
+    <p>{t("graphHint")}</p>
+  </section>;
+}
+
 function Summary({ timing }: { timing: ChangeTiming }) {
   const t = useTranslations("ChangeTiming");
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
+  const records = useRef<HTMLOListElement>(null);
+  function show(task: Attempt, id?: SourceID) {
+    const entry = records.current?.querySelector<HTMLDetailsElement>(
+      `[data-timing-stage="${task.stage}"][data-attempt="${task.attempt}"] > details`);
+    if (!entry) return;
+    entry.open = true;
+    const node = id && entry.querySelector<HTMLElement>(`[data-node-record="${id}"]`);
+    const target = node || entry.querySelector("summary");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+  }
   return <>
     <section>
       <div className={styles.line}>
@@ -97,10 +158,11 @@ function Summary({ timing }: { timing: ChangeTiming }) {
       </dl>}
       <p>{t(`note.${coverage}`)}</p>
     </section>
+    {timing.execution && <RunGraph execution={timing.execution} tasks={tasks} show={show} />}
     {tasks.length > 0 && <section>
       <h3>{t("attempts", { count: tasks.length })}</h3>
       <p>{t("scope")}</p>
-      <ol>{tasks.map(task => <li data-timing-stage={task.stage} data-attempt={task.attempt}
+      <ol ref={records}>{tasks.map(task => <li data-timing-stage={task.stage} data-attempt={task.attempt}
         key={task.stage + task.attempt}>
         <details>
           <summary>
@@ -112,7 +174,9 @@ function Summary({ timing }: { timing: ChangeTiming }) {
           </summary>
           <TimeRange {...task} />
           {task.stage === "FETCH" && <CheckoutResult task={task} />}
-          {task.stage === "VERIFY" && <VerificationResults task={task} />}
+          {task.stage === "VERIFY" && <VerificationResults task={task}
+            vetFirst={!!timing.execution && graphOrder(timing.execution.graph) === "vetFirst"} />}
+          {task.stage === "REPORT" && <p>{t(task.reportConfirmed ? "reportConfirmed" : "noReportReceipt")}</p>}
           {task.reclaimed && <p>{t("recovery")}</p>}
         </details>
       </li>)}</ol>
@@ -132,7 +196,7 @@ export function ChangeTimingDialog({ routes, credential, evidence, expected, onE
     if (error && error !== "unavailable") invalidate(error);
   }, 0, revision);
   const timing = result?.data;
-  return <div className={styles.dialog}><Dialog open onClose={close} title={t("title")} closeLabel={t("close")}
+  return <div className={styles.dialog} data-has-graph={!!timing?.execution}><Dialog open onClose={close} title={t("title")} closeLabel={t("close")}
     headerActions={<Button variant="ghost" iconOnly data-action="refresh-timing" aria-label={t("refresh")} title={t("refresh")}
       aria-disabled={!result} onClick={() => { if (result) refresh(v => v + 1); }}>
       {result ? <RefreshCw aria-hidden /> : <Spinner />}

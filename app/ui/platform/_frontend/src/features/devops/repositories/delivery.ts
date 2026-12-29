@@ -238,7 +238,7 @@ export type DeliveryRoutes =
 export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v1/", hosting: "/api/platform/paas/v1/" };
 
 export type TimingReference = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> & {
-  flow: Pick<ChangeFlow, "runId" | "changeNumber" | "checkState" | "startedAt" | "completedAt"> & Partial<Pick<ChangeFlow, "headCommit">>;
+  flow: Pick<ChangeFlow, "runId" | "changeNumber" | "checkState" | "startedAt" | "completedAt" | "revisionDigest"> & Partial<Pick<ChangeFlow, "headCommit">>;
 };
 export function changeResource(routes: DeliveryRoutes, e: TimingReference, resource: "timing"): string;
 export function changeResource(routes: DeliveryRoutes, e: ChangeEvidence, resource: "supply-chain" | "sbom"): string;

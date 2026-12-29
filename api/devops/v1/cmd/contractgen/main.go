@@ -1462,17 +1462,27 @@ func deliverySchemas(s object) {
 	nodeTiming["dependentRequired"] = object{"settledAt": []string{"elapsedUs"}, "elapsedUs": []string{"settledAt"}}
 	nodeTiming["description"] = "Database time at first reservation and at first accepted terminal observation, in UTC. Includes waits. A pending reservation has no measured duration."
 	nodeTimings := object{"type": "object", "minProperties": 1, "additionalProperties": false, "properties": object{"GO_TEST": ref("CheckNodeTiming"), "GO_VET": ref("CheckNodeTiming")}}
+	closed("CheckExecution", object{"revision": positive, "revisionDigest": digest, "checkout": ref("CheckoutStep"), "graph": ref("VerificationGraph")})
+	s["CheckExecution"].(object)["description"] = "Exact admitted verification graph. Requires an immutable revision with explicit dependencies. A fixed job has no execution graph."
+	nodeState := enum("RESERVED", "PASSED", "FAILED", "CANCELLED")
+	nodeStates := object{"type": "object", "minProperties": 1, "additionalProperties": false,
+		"properties":  object{"GO_TEST": nodeState, "GO_VET": nodeState},
+		"description": "Durable reservations and accepted observations for this attempt. A single node outcome does not settle the check."}
 	closed("CheckTaskTiming", object{
 		"stage": enum("FETCH", "VERIFY", "REPORT"), "attempt": object{"type": "integer", "minimum": 1, "maximum": 100},
 		"startedAt": stamp, "completedAt": stamp, "elapsedUs": micros, "reclaimed": b, "verification": ref("CheckVerification"),
 		"checkout": ref("CheckoutStep"), "snapshot": ref("CheckSourceSnapshot"), "nodeTimings": nodeTimings,
-	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot", "nodeTimings")
+		"nodeStates": nodeStates, "reportConfirmed": object{"const": true},
+	}, "completedAt", "elapsedUs", "verification", "checkout", "snapshot", "nodeTimings", "nodeStates", "reportConfirmed")
 	taskTiming := s["CheckTaskTiming"].(object)
 	taskTiming["dependentRequired"] = timestamps
 	taskTiming["if"] = object{"required": []string{"verification"}}
 	taskTiming["then"] = object{"properties": object{"stage": object{"const": "VERIFY"}}, "required": []string{"completedAt"}}
 	taskTiming["allOf"] = []any{object{
-		"if":   object{"required": []string{"nodeTimings"}},
+		"if":   object{"required": []string{"reportConfirmed"}},
+		"then": object{"properties": object{"stage": enum("REPORT")}, "required": []string{"completedAt"}},
+	}, object{
+		"if":   object{"anyOf": []any{object{"required": []string{"nodeTimings"}}, object{"required": []string{"nodeStates"}}}},
 		"then": object{"properties": object{"stage": enum("VERIFY"), "verification": object{"required": []string{"waves"}}}},
 	}, object{
 		"if": object{"anyOf": []any{object{"required": []string{"snapshot"}}, object{"required": []string{"checkout"}}}},
@@ -1488,7 +1498,8 @@ func deliverySchemas(s object) {
 		"checkState": ref("PipelineRunState"), "startedAt": stamp, "completedAt": stamp, "elapsedUs": micros,
 		"firstClaimUs": micros, "taskUs": micros, "gapUs": micros,
 		"coverage": enum("COMPLETE", "PARTIAL", "MISSING", "OPEN"), "tasks": list("CheckTaskTiming", 0, 300),
-	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs")
+		"execution": ref("CheckExecution"),
+	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs", "execution")
 	timing := s["ChangeTiming"].(object)
 	timing["dependentRequired"] = timestamps
 	timing["description"] = "Admission to check completion. firstClaimUs requires FETCH 1. Only COMPLETE accounts for the whole interval as firstClaimUs + taskUs + gapUs. An open check has no final duration."

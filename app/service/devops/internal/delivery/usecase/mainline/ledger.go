@@ -56,7 +56,7 @@ type Transaction interface {
 	CheckIndex(context.Context, CheckSelection, CheckKey, int) ([]CheckKey, error)
 	CheckHistory(context.Context, []devops.ResourceID) ([]CheckRecord, error)
 	CheckEvidence(context.Context, []devops.ResourceID) ([]CheckRecord, error)
-	CheckWindows(context.Context, devops.ResourceID, devops.ResourceID) (devops.PipelineRun, []domain.CheckTaskWindow, error)
+	CheckWindows(context.Context, devops.ResourceID, devops.ResourceID) (devops.PipelineRun, devops.PipelineRevision, []domain.CheckTaskWindow, error)
 	ChangeSnapshot(context.Context, devops.ResourceID) (Timeline, error)
 	HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error)
 	ReleaseActorDecisions(context.Context, ReleaseView) (map[string]string, error)

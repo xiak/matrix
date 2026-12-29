@@ -6,9 +6,9 @@ const fixed = "GO_1_26_OFFLINE_V1";
 const dag = "GO_1_26_OFFLINE_DAG_V1";
 export const orders = ["parallel", "testFirst", "vetFirst"] as const;
 export type Order = typeof orders[number];
-type SourceID = "GO_TEST" | "GO_VET";
-const tasks: SourceID[] = ["GO_TEST", "GO_VET"];
-type Graph = { mergeCandidate?: true; nodes: { task: { id: SourceID; version: 1 }; needs: SourceID[] }[] };
+export type SourceID = "GO_TEST" | "GO_VET";
+const tasks: ["GO_TEST", "GO_VET"] = ["GO_TEST", "GO_VET"];
+export type Graph = { mergeCandidate?: true; nodes: { task: { id: SourceID; version: 1 }; needs: SourceID[] }[] };
 type Plan = {
   checkout: CheckoutStep;
   scope: { tenantId: string }; projectId: string; graph: Graph; waves: SourceID[][];
@@ -45,7 +45,8 @@ function graph(order: Order, trial = false): Graph {
   })) };
 }
 
-export function stages(order: Order): SourceID[][] {
+export type Waves = [["GO_TEST", "GO_VET"]] | [["GO_TEST"], ["GO_VET"]] | [["GO_VET"], ["GO_TEST"]];
+export function stages(order: Order): Waves {
   return order === "parallel" ? [tasks] : order === "testFirst" ? [["GO_TEST"], ["GO_VET"]] : [["GO_VET"], ["GO_TEST"]];
 }
 
@@ -75,6 +76,12 @@ function sameGraph(value: Graph | undefined, order: Order, trial = value?.mergeC
         node.needs.length === needs.length && node.needs[0] === needs[0];
     });
 }
+export function graphOrder(value: Graph | undefined) {
+  const order = orders.find(item => sameGraph(value, item));
+  if (!order) invalid();
+  return order;
+}
+
 function headers(context: Context) {
   if (!context.tenant || !id(context.project) || !context.credential) invalid();
   return { Authorization: "Bearer " + context.credential };
@@ -109,9 +116,8 @@ function target(context: Context, pipeline: string, response: { status: number; 
       spec.dependencyEgress !== "NONE" || spec.reporterPolicy !== "CHANGE_CHECK_V1" ||
       (active !== undefined && (!active || !id(active.id) || !/^pipeline-revision-[a-f0-9]{48}$/.test(active.id) || !valid(active.revision) || !digest(active.contentDigest)))) invalid();
   if (spec.verificationProfile === fixed && spec.verificationGraph === undefined) return { ...body, order: undefined };
-  const order = orders.find(item => sameGraph(spec.verificationGraph, item));
-  if (spec.verificationProfile !== dag || !order) invalid();
-  return { ...body, order };
+  if (spec.verificationProfile !== dag) invalid();
+  return { ...body, order: graphOrder(spec.verificationGraph) };
 }
 
 export async function readGraph(context: Context, pipeline: string, signal: AbortSignal) {

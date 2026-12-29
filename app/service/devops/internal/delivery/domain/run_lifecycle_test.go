@@ -69,6 +69,83 @@ func TestCheckSummaryRanksEachObservedSpanAndBindsItsEvidence(t *testing.T) {
 	}
 }
 
+func TestObserveCheckUsesAdmittedGraphBeforeSettlement(t *testing.T) {
+	connection, binding := readySource(t)
+	p := mustNewPipeline(t)
+	spec := p.Draft.Spec
+	spec.VerificationProfile = devopsv1.VerificationGo126OfflineDAGV1
+	tasks := devopsv1.SourceTaskVersions()
+	spec.VerificationGraph = &devopsv1.VerificationGraph{Nodes: []devopsv1.VerificationNode{
+		{Task: tasks[0], Needs: []string{"GO_VET"}}, {Task: tasks[1], Needs: []string{}},
+	}}
+	p, err := UpdatePipelineDraft(p, 1, devopsv1.UpdatePipelineDraftRequest{Draft: spec}, binding, domainTime().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: "user-alice"}
+	a, err := ActivatePipeline(p, 2, actor, binding, domainTime().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := NewSourceEvent(normalizedChange(), connection, binding, domainTime().Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := NewPipelineRun(event, a.Pipeline, a.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := ObserveCheck(run, a.Revision, nil)
+	if err != nil || queued.Execution == nil || queued.Execution.Graph.Nodes[0].Needs[0] != "GO_VET" || len(queued.Tasks) != 0 {
+		t.Fatal("queued graph must not imply any task was reserved", err)
+	}
+	queued.Execution.Graph.Nodes[0].Needs[0] = "other"
+	if a.Revision.Spec.VerificationGraph.Nodes[0].Needs[0] != "GO_VET" {
+		t.Fatal("aliased immutable revision")
+	}
+	for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying} {
+		run, err = AdvancePipelineRun(run, state, "", run.UpdatedAt.Add(time.Microsecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t0 := run.UpdatedAt
+	t1 := t0.Add(time.Microsecond)
+	window := CheckTaskWindow{Stage: "VERIFY", Attempt: 1, StartedAt: t0,
+		NodeStates:  map[devopsv1.VerificationStepKind]string{"GO_VET": "PASSED", "GO_TEST": "RESERVED"},
+		NodeTimings: map[devopsv1.VerificationStepKind]CheckNodeTiming{"GO_VET": {ReservedAt: t0, SettledAt: &t1}, "GO_TEST": {ReservedAt: t1}},
+	}
+	observed, err := ObserveCheck(run, a.Revision, []CheckTaskWindow{window})
+	if err != nil || observed.Tasks[0].Verification != nil || observed.Tasks[0].NodeStates["GO_TEST"] != "RESERVED" {
+		t.Fatal("premature settlement", err)
+	}
+	for name, mutate := range map[string]func(*CheckTaskWindow){
+		"failed predecessor":    func(w *CheckTaskWindow) { w.NodeStates["GO_VET"] = "FAILED" },
+		"unsettled predecessor": func(w *CheckTaskWindow) { w.NodeStates["GO_VET"] = "RESERVED"; w.NodeTimings = nil },
+		"reversed":              func(w *CheckTaskWindow) { w.NodeTimings["GO_TEST"] = CheckNodeTiming{ReservedAt: t0} },
+		"unknown":               func(w *CheckTaskWindow) { w.NodeStates["OTHER"] = "PASSED" },
+		"no reservation":        func(w *CheckTaskWindow) { delete(w.NodeStates, "GO_TEST") },
+		"unknown state":         func(w *CheckTaskWindow) { w.NodeStates["GO_TEST"] = "ACTIVE" },
+		"unsigned status":       func(w *CheckTaskWindow) { w.NodeStates["GO_TEST"] = "PASSED" },
+		"wrong report":          func(w *CheckTaskWindow) { w.ReportConfirmed = true },
+	} {
+		bad := window
+		bad.NodeStates = maps.Clone(window.NodeStates)
+		bad.NodeTimings = maps.Clone(window.NodeTimings)
+		mutate(&bad)
+		if _, err := ObserveCheck(run, a.Revision, []CheckTaskWindow{bad}); err == nil {
+			t.Error(name)
+		}
+	}
+	other, err := ActivatePipeline(mustNewPipeline(t), 1, actor, binding, domainTime().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ObserveCheck(run, other.Revision, nil); err == nil {
+		t.Error("accepted different active revision")
+	}
+}
+
 func TestCheckNodeIntervalsStayInsideOneAttempt(t *testing.T) {
 	run := lifecycleRunAtState(t, devopsv1.PipelineRunReporting)
 	at := func(us int) time.Time { return run.CreatedAt.Add(time.Duration(us) * time.Microsecond) }

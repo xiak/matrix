@@ -224,18 +224,29 @@ func (t mainlineTx) snapshot(ctx context.Context, candidatesOnly bool, focus dev
 	return state, err
 }
 
-func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.ResourceID) (devops.PipelineRun, []domain.CheckTaskWindow, error) {
+func (t mainlineTx) CheckWindows(ctx context.Context, project, id devops.ResourceID) (devops.PipelineRun, devops.PipelineRevision, []domain.CheckTaskWindow, error) {
 	var r devops.PipelineRun
-	var run, tasks []byte
-	err := t.tx.QueryRow(ctx, `SELECT run_document, task_windows FROM delivery.read_check_windows($1,$2,$3)`,
-		project, t.auth.Resource.ID, id).Scan(&run, &tasks)
+	var revision devops.PipelineRevision
+	var run, spec, tasks []byte
+	// Follow the admission reference in the same snapshot as the attempts.
+	// A newer active revision may already have different edges.
+	err := t.tx.QueryRow(ctx, `SELECT w.run_document, v.document, w.task_windows
+		FROM delivery.read_check_windows($1,$2,$3) w
+		JOIN delivery.pipeline_revisions v ON v.tenant_id = $4 AND v.project_id = $1 AND v.pipeline_id = $2
+		 AND v.id = w.run_document#>>'{input,pipelineRevisionId}'
+		 AND v.content_digest = w.run_document#>>'{input,pipelineRevisionDigest}'`,
+		project, t.auth.Resource.ID, id, t.auth.TenantID).Scan(&run, &spec, &tasks)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return r, nil, domain.ErrPublicationDenied
+		return r, revision, nil, domain.ErrPublicationDenied
 	}
 	if err != nil {
-		return r, nil, err
+		return r, revision, nil, err
 	}
-	return decodeCheckEvidence(run, tasks)
+	if err := decodeDocument("PipelineRevision", spec, &revision); err != nil {
+		return r, revision, nil, err
+	}
+	r, windows, err := decodeCheckEvidence(run, tasks)
+	return r, revision, windows, err
 }
 
 func decodeCheckEvidence(run, tasks []byte) (devops.PipelineRun, []domain.CheckTaskWindow, error) {
