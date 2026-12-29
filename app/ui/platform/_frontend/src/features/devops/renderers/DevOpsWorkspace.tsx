@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, RefreshCw, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider,
@@ -38,6 +38,7 @@ type WorkspaceProps = {
 
 const pipelinesSlot = Symbol("project pipelines");
 const recentSlot = Symbol("devops navigation");
+const initialProjectList = { query: "", index: 1, size: defaultTablePageSize };
 type Labels = Pick<Directory, "projects" | "pipelines">;
 const optional = ["source-connections", "pipelines"] as const;
 type OptionalDirectory = typeof optional[number];
@@ -123,7 +124,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const [status, setStatus] = useState<Record<OptionalDirectory, ReadState>>(loading);
   const [currentProject, setProject] = useState(history.position);
   const project = location?.project ?? currentProject ?? "";
-  const addTrigger = useRef<HTMLButtonElement>(null);
+  const restoreAdd = useRef(false);
+  const [addTrigger, setAddTrigger] = useState<HTMLButtonElement | null>(null);
+  // The project toolbar can move into the directory slot as the list mounts.
+  useEffect(() => {
+    if (!restoreAdd.current || !addTrigger?.isConnected) return;
+    restoreAdd.current = false;
+    addTrigger.focus({ preventScroll: true });
+  }, [addTrigger]);
+  const [projectList, setProjectList] = useState(initialProjectList);
   const [adding, setAdding] = useState(false);
   const [managing, setManaging] = useState(false);
   const [showExample, showRun] = useState(() => !!RunExample && typeof window !== "undefined" &&
@@ -155,6 +164,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   }
   function invalidate(error?: Failure) {
     setExamples([]);
+    setProjectList(initialProjectList);
     stop(pending.current);
     clearSelection();
     visits.forget();
@@ -309,6 +319,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   // pipeline selection, but do not reopen a previous editor on the way back.
   const leavePage = useCallback(() => {
     showRun(false);
+    setProjectList(initialProjectList);
     if (location) { setProject(project); visit(undefined); }
     setManaging(false);
     setDestination(undefined);
@@ -356,7 +367,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     const page = destination && destination !== "project-review" ? destination : currentPage;
     return devOpsMenu(messages, page, !!changeView, {
       view: id => ({
-        nested: currentPage === id && (!!releasePage || !!destination),
+        nested: currentPage === id && (!!releasePage || !!destination || adding),
         onSelect() {
           // A different route replaces this workspace. Closing the detail
           // first would highlight its parent for one frame before the switch.
@@ -366,7 +377,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         }
       }),
       projects: {
-        nested: projectHome,
+        nested: projectHome || adding,
         onSelect() { leavePage(); setProjectHome(false); setManaging(true); }
       },
       project(id) {
@@ -383,7 +394,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       }
     });
   }, [messages, currentPage, changeView, leavePage, view, managing, active, project, locked, selected, projectPending,
-    status.pipelines, canLoadPipelines, destination, personal, projectHome, releasePage, openPage]);
+    status.pipelines, canLoadPipelines, destination, personal, projectHome, adding, releasePage, openPage]);
   useLayoutEffect(() => {
     if (!publishMenu) return;
     publishMenu(menu);
@@ -422,10 +433,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (repositoryProject === project && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         <ProjectRepositories key={project} project={selected} routes={routes} tenant={tenant} credential={credential}
-          sourceDirectory={{ connections: connectionsReady ? verified?.connections : undefined,
-            loading: status["source-connections"] === "loading",
-            failed: !connectionsReady && !["idle", "loading"].includes(status["source-connections"]),
-            load: () => retry("source-connections") }}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "repositories"; showRepositories(undefined); }} />
       </Suspense>;
@@ -530,7 +537,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {destination && label ? <>
         <div className={styles.line}><ContentPage.ReturnLink action="back" label={t("backToWork")} onClick={() => setDestination(undefined)} />
           <Typography.Title as="h2" level={3}>{t("chooseFor", { label })}</Typography.Title></div>
-        <ProjectDirectory directory={verified} project="" pipelinesReady={pipelinesReady}
+        <ProjectDirectory list={projectList} update={setProjectList} directory={verified} project="" pipelinesReady={pipelinesReady}
           disabled={locked || (destination === "compose" || destination === "software-releases") && !canLoadPipelines}
           enter={id => openPage(destination, id)} />
       </> : <MyWork projects={verified.projects} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
@@ -550,32 +557,39 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     </div>;
   }
   function closeCreation() {
+    if (!active) { setManaging(false); return; }
+    restoreAdd.current = true;
     setAdding(false);
-    addTrigger.current?.focus();
   }
-  const creation = verified && !direct && !salesClosed && (!active || adding) &&
-    <ProjectCreation tenant={tenant} credential={credential} routes={routes}
-      projects={examples.length ? [...examples, ...verified.projects] : verified.projects}
-      onPreview={interactivePreview && active ? item => {
-        leavePage();
-        setProjectHome(false);
-        setManaging(true);
-        setExamples(previous => [item, ...previous]);
-      } : undefined}
-      busy={opening} setBusy={setOpening} onClose={closeCreation}
-      onExpired={() => { invalidate("denied"); expire(credential); }}
-      onCreated={item => {
-        selectProject(item.id);
-        setDirectory(current => current && { ...current, projects: [item, ...current.projects] });
-        if (managing) { setManaging(false); setProjectHome(true); }
-      }} />;
+  if (verified && !direct && !salesClosed && (!active || adding)) {
+    const origin = managing ? t("manageProjects") : projectHome ? t("projectWorkspace") : t(`views.${view}`);
+    const backLabel = active ? managing ? t("backToProjects") : t("returnTo", { page: origin })
+      : managing && personal ? t("backToWork") : undefined;
+    return <div className={styles.workspace} data-project-directory={projectState}>
+      <ContentPage.Heading title={origin} scrollKey="create-project" />
+      <ProjectCreation backLabel={backLabel} tenant={tenant} credential={credential} routes={routes}
+        projects={examples.length ? [...examples, ...verified.projects] : verified.projects}
+        onPreview={interactivePreview && active ? item => {
+          leavePage();
+          setProjectHome(false);
+          setManaging(true);
+          setExamples(previous => [item, ...previous]);
+        } : undefined}
+        busy={opening} setBusy={setOpening} onClose={closeCreation}
+        onExpired={() => { invalidate("denied"); expire(credential); }}
+        onCreated={item => {
+          selectProject(item.id);
+          setDirectory(current => current && { ...current, projects: [item, ...current.projects] });
+          if (managing) { setManaging(false); setProjectHome(true); }
+        }} />
+    </div>;
+  }
   const projectAction = direct ? <Button variant="ghost" data-action="switch-project-id" aria-expanded={switching}
     aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
     <ArrowLeftRight aria-hidden />{managing && t("switchProject")}
-  </Button> : !salesClosed && <Button variant={managing && !adding ? "primary" : "ghost"} ref={addTrigger}
-    disabled={locked} aria-expanded={adding} aria-label={t(adding ? "closeProjectForm" : "addProject")}
-    title={t(adding ? "closeProjectForm" : "addProject")} onClick={() => setAdding(!adding)}>
-    {adding ? <X aria-hidden /> : <Plus aria-hidden />}<span>{t(adding ? "closeProjectForm" : "addProject")}</span></Button>;
+  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} ref={setAddTrigger}
+    disabled={locked} aria-label={t("addProject")} title={t("addProject")} onClick={() => setAdding(true)}>
+    <Plus aria-hidden /><span>{t("addProject")}</span></Button>;
   return <div className={styles.workspace} data-project-directory={projectState} data-project-home={projectHome || undefined}>
     {RunExample && sampleAvailable &&
       <Button variant="secondary" size="small" data-action="run-example" onClick={() => showRun(true)}>
@@ -640,7 +654,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
     {directory && <>
-      {(!managing || !active) && creation}
       {recheck && optional.some(kind => status[kind] === "idle") && <div className={styles.line}>
         {optional.map(kind => status[kind] === "idle" && <Button key={kind} variant="ghost" size="small"
           data-directory={kind} data-state="idle" data-retry-directory={kind} onClick={() => retry(kind)}>
@@ -663,8 +676,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       })}
       {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
-      {managing && verified && active && <ProjectDirectory key={examples.length} directory={verified} project={project}
-        pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter}>{creation}</ProjectDirectory>}
+      {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} directory={verified} project={project}
+        pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter} />}
       {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={projectHome ? "overview" : view} routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
         initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}
@@ -679,23 +692,21 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ children, directory, project, pipelinesReady, disabled, enter, examples = [] }: {
+function ProjectDirectory({ list, update, directory, project, pipelinesReady, disabled, enter, examples = [] }: {
   directory: Directory; project: string; pipelinesReady: boolean; disabled: boolean; enter(id: string): void;
-  children?: ReactNode;
+  list: typeof initialProjectList; update(list: typeof initialProjectList): void;
   examples?: ResourceChoice[];
 }) {
   const t = useTranslations("PipelineConsole");
   const collection = useTranslations("Collection");
-  const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(1);
-  const [size, setSize] = useState(defaultTablePageSize);
+  const { query, index, size } = list;
   const [example, inspect] = useState<ResourceChoice>();
   const term = query.trim().toLowerCase();
   const matches = [...examples, ...directory.projects].filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
   const labels = [t("projectName"), t("projectId"), t("views.pipelines")];
-  const search = (value: string) => { setQuery(value); setIndex(1); };
+  const search = (query: string) => update({ ...list, query, index: 1 });
   const counts = new Map<string, number>();
   if (pipelinesReady) for (const pipeline of directory.pipelines) {
     if (pipeline.projectId) counts.set(pipeline.projectId, (counts.get(pipeline.projectId) ?? 0) + 1);
@@ -703,7 +714,6 @@ function ProjectDirectory({ children, directory, project, pipelinesReady, disabl
   return <ContentPage.Directory search={<SearchInput name="project-search" aria-label={t("searchProjects")} placeholder={t("searchProjects")}
     value={query} onChange={event => search(event.target.value)}
     clearAction={query ? { label: collection("clearSearch"), onClear: () => search("") } : undefined} />}>
-    {children}
     <Table data-project-list className={styles.projectTable} aria-label={t("manageProjects")} compact={["main", "summary", "value"]} mobileLayout="grid"
       empty={!matches.length && collection("noMatchingItems")}>
       <Table.Head labels={labels} />
@@ -737,8 +747,8 @@ function ProjectDirectory({ children, directory, project, pipelinesReady, disabl
         <Typography.Text tone="muted">{t("localExampleHint")}</Typography.Text>
       </div>
     </Dialog>}
-    <Table.Footer><TablePagination page={page} pages={pages} pageSize={size} onPageChange={setIndex}
-      onPageSizeChange={value => { setIndex(1); setSize(value); }}
+    <Table.Footer><TablePagination page={page} pages={pages} pageSize={size} onPageChange={index => update({ ...list, index })}
+      onPageSizeChange={size => update({ ...list, size, index: 1 })}
       labels={{ summary: t("projectTotal", { count: matches.length }), pageSize: collection("pageSize"),
         previous: collection("previous"), next: collection("next") }} /></Table.Footer>
   </ContentPage.Directory>;

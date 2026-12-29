@@ -275,6 +275,10 @@ with a return action, user expansion or scroll restoration has its own layout.
    empty and loading layouts. Compose the existing public controls in
    `@ui/xiak`. A spinner indicates the submitting action only. A disabled
    sibling or an unavailable permission is not an in-flight operation.
+   Use `Wizard.Page` for dedicated single-step and multi-step forms. Replace
+   the list and its toolbar while editing. Share the return link, heading,
+   form layout and actions. Supply progress only for multi-step forms.
+   The feature owns the active step, validation and return destination.
 3. Business components own terms, permissions, requests, navigation, command
    recovery and cancellation in their feature. Keep API calls and domain
    decisions out of shared controls. Use the same table actions and choices

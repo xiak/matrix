@@ -388,25 +388,15 @@
 .resources dd { margin: 0; }
 
 .resources svg { width: var(--xiak-control-icon-size); height: var(--xiak-control-icon-size); color: var(--xiak-color-accent-text); }
-.activation, form.projectForm {
+.activation {
   border: var(--xiak-border-subtle);
   border-radius: var(--xiak-radius-panel);
   background: var(--xiak-color-bg-panel);
   padding: var(--xiak-panel-padding);
   gap: var(--xiak-spacing-comfortable);
 }
-.activation h3, .projectForm h3 { margin: 0; }
+.activation h3 { margin: 0; }
 .activation .lookup { max-width: 32rem; }
-form.projectForm { padding: var(--xiak-space-16); gap: var(--xiak-space-16); }
-form.projectForm:not(:last-child) { margin-block-end: var(--xiak-space-16); }
-.projectTitle, .projectSubmit {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--xiak-toolbar-gap);
-}
-.projectTitle { justify-content: space-between; }
-.projectSubmit { justify-content: flex-end; }
 .workspace dialog:has(.projectForm) { --xiak-dialog-width: 26rem; }
 .workspace dialog:has(.projectForm) > header { padding-block: var(--xiak-space-8); }
 .workspace dialog:has(.projectForm) > footer { padding-block: var(--xiak-spacing-tight); }
@@ -416,15 +406,13 @@ form.projectForm:not(:last-child) { margin-block-end: var(--xiak-space-16); }
   gap: var(--xiak-space-16);
   min-width: 0;
 }
-.projectForm input:not(:focus-visible, [aria-invalid="true"]) { border-color: var(--xiak-color-border-control); }
 .nameLength, .projectTenant { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); }
 .nameLength { font-variant-numeric: tabular-nums; }
-.projectTenant { display: flex; align-items: center; gap: var(--xiak-space-8); }
+.projectTenant { margin-inline-start: auto; display: flex; align-items: center; gap: var(--xiak-space-8); }
 .projectTenant svg { flex: none; width: var(--xiak-control-icon-size); height: var(--xiak-control-icon-size); }
 .projectTenant bdi { color: var(--xiak-color-text-strong); overflow-wrap: anywhere; }
 @container (max-width: 25rem) {
   .activation .lookup button { width: 100%; }
-  .projectSubmit button { flex: 1 1 auto; }
 }
 .select { max-width: min(100%, 28rem); }
 .workspace .header > *, .workspace .lookup > * { max-width: 100%; min-width: 0; }

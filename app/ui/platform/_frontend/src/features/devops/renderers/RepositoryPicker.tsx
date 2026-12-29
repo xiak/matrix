@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID } from "../repositories/delivery";
 import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
@@ -8,17 +8,9 @@ import type { RepositoryCandidates, repositoryBindingsClient } from "../reposito
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
-export type SourceDirectory = {
-  connections?: ResourceChoice[];
-  loading: boolean;
-  failed: boolean;
-  load(): void;
-};
-
 type Props = {
   client: ReturnType<typeof repositoryBindingsClient>;
   project: ResourceChoice;
-  sourceDirectory: SourceDirectory;
   onExpired(): void;
   onDenied(): void;
   onClose(submitted: boolean): void;
@@ -36,11 +28,11 @@ function suggestedId(spec: RepositoryBindingSpec) {
   return part(spec.sourceConnectionId).slice(0, 62 - suffix.length).replace(/-$/, "") + "-" + suffix;
 }
 
-export function RepositoryPicker({ client, project, sourceDirectory, onExpired, onDenied, onClose }: Props) {
+export function RepositoryPicker({ client, project, onExpired, onDenied, onClose }: Props) {
   const t = useTranslations("ProjectRepositories");
-  const { connections, loading, failed } = sourceDirectory;
   const [source, setSource] = useState("");
-  const [manual, setManual] = useState(!connections?.length);
+  const [manual, setManual] = useState(false);
+  const [cursors, browse] = useState<string[]>([]);
   const [query, setQuery] = useState<Selection>();
   const [selected, setSelected] = useState<string[]>([]);
   const [choices, review] = useState<Choice[]>();
@@ -49,17 +41,30 @@ export function RepositoryPicker({ client, project, sourceDirectory, onExpired, 
   const active = useRef<AbortController>(undefined);
   const region = useRef<HTMLDivElement>(null);
   const request = useMemo(() => query && ((signal: AbortSignal) => client.discover(query.source, query.page, signal)), [client, query]);
-  const result = useProjectRead(request, onExpired, ({ error }) => {
+  const checkAccess = ({ error }: { error?: string }) => {
     if (error === "denied" || error === "missing") onDenied();
-  });
+  };
+  const loadSources = useMemo(() => manual || query ? undefined :
+    (signal: AbortSignal) => client.sources(cursors.at(-1), signal), [client, cursors, manual, query]);
+  const directory = useProjectRead(loadSources, onExpired, checkAccess);
+  const connections = directory?.data?.items;
+  const next = directory?.data?.nextAfter;
+  const ready = manual ? pipelineID.test(source) : connections?.some(item => item.id === source);
+  const result = useProjectRead(request, onExpired, checkAccess);
   const page = result?.data;
   const close = () => onClose(submitted);
   const focus = useCallback(() => {
     region.current?.focus({ preventScroll: true });
-    region.current?.scrollIntoView?.({ block: "start" });
+    region.current?.closest("form")?.scrollIntoView?.({ block: "nearest" });
   }, []);
   const confirming = !!choices;
-  useEffect(() => { if (query || confirming) focus(); }, [focus, query, confirming, result]);
+  function changeSources(anchors: string[], byId = false) {
+    setSource("");
+    setManual(byId);
+    browse(anchors);
+    focus();
+  }
+  useEffect(() => { focus(); }, [focus, query, confirming, result]);
   useLayoutEffect(() => () => active.current?.abort(), []);
   const changePage = (next?: Selection) => {
     setSelected([]);
@@ -110,37 +115,56 @@ export function RepositoryPicker({ client, project, sourceDirectory, onExpired, 
     {(!submitted || busy || retry) && <Button disabled={busy || !valid} loading={busy} data-action="confirm-repositories"
       onClick={save}>{t(busy ? "saving" : submitted ? "retryRows" : "confirm")}</Button>}
   </> : query ? <>
-    <Button variant="secondary" data-action="change-source" onClick={() => changePage()}>{t("switchSource")}</Button>
+    <Button variant="secondary" data-action="change-source" onClick={() => { setSource(""); changePage(); focus(); }}>{t("switchSource")}</Button>
     {result?.error ? <Button data-action="retry-discovery" onClick={() => changePage({ ...query })}>{t("retry")}</Button> :
       <Button data-action="review-repositories" disabled={!page || !selected.length}
         onClick={() => page && confirm(page)}>{t("next")}</Button>}
   </> : <>
     <Button variant="secondary" onClick={close}>{t("cancel")}</Button>
-    <Button disabled={!pipelineID.test(source)} data-action="discover-repositories"
-      onClick={() => changePage({ source, page: 1 })}>{t("discover")}</Button>
+    <Button disabled={!ready} data-action="discover-repositories"
+      onClick={() => ready && changePage({ source, page: 1 })}>{t("discover")}</Button>
   </>;
-  return <Dialog open title={t(choices ? "review" : "add")} onClose={close} busy={busy} closeLabel={t("close")} footer={footer}>
+  return <Wizard.Page title={t("add")} back={{ label: t("returnList"), onClick: close }}
+    busy={busy} actions={footer} progress={{
+      items: [
+        { id: "source", label: t("choose") },
+        { id: "repositories", label: t("discover") },
+        { id: "review", label: t("review") }
+      ],
+      current: choices ? 2 : query ? 1 : 0,
+      onChange: submitted ? undefined : index => {
+        review(undefined);
+        if (index === 0) changePage();
+      }
+    }}>
     <div ref={region} className={styles.picker} tabIndex={-1} data-repository-picker={project.id}>
       <strong>{t("project")} <bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
       {!query ? <>
-        {manual || !connections?.length ?
-          <FormField label={t("connectionId")}>
-            <Input name="source-connection-id" autoComplete="off" value={source} maxLength={128}
-              onChange={e => { setManual(true); setSource(e.currentTarget.value); }} />
-          </FormField> :
-          <FormField label={t("connection")}>
-            <NativeSelect name="repository-source" value={source} onChange={e => setSource(e.currentTarget.value)}>
-              <option value="">{t("choose")}</option>
-              {connections.map(item => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id && " · " + item.id}</option>)}
-            </NativeSelect>
-          </FormField>}
-        {!!connections?.length ? <Button variant="secondary" className={styles.mode} data-action="toggle-source"
-          onClick={() => { setManual(!manual); setSource(""); }}>{t(manual ? "useDirectory" : "useId")}</Button> :
-          !connections && <Button variant="secondary" className={styles.mode} data-action="load-sources"
-            disabled={loading} loading={loading} onClick={() => { setManual(false); setSource(""); sourceDirectory.load(); }}>
-            {t("useDirectory")}
-          </Button>}
-        {(failed || connections?.length === 0) && <span role="status">{t("noDirectory")}</span>}
+        {manual ? <FormField label={t("connectionId")}>
+          <Input name="source-connection-id" autoComplete="off" value={source} maxLength={128}
+            onChange={e => setSource(e.currentTarget.value)} />
+        </FormField> : !directory ? <span role="status">{t("loadingSources")}</span> :
+          directory.error ? <>
+            <Alert status="warning"><span role="alert">{t(directory.error === "changed" ? "sourcesChanged" : "sourceUnavailable")}</span></Alert>
+            <Button variant="secondary" className={styles.mode} data-action="load-sources"
+              onClick={() => changeSources([])}>{t("retry")}</Button>
+          </> : <>
+            {connections?.length ? <FormField label={t("connection")}>
+              <NativeSelect name="repository-source" value={source} onChange={e => setSource(e.currentTarget.value)}>
+                <option value="">{t("choose")}</option>
+                {connections.map(item => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id && " · " + item.id}</option>)}
+              </NativeSelect>
+            </FormField> : <span role="status">{t("noDirectory")}</span>}
+            {(cursors.length > 0 || next) && <div className={styles.source}>
+              <Button variant="secondary" disabled={!cursors.length} data-action="previous-sources"
+                onClick={() => changeSources(cursors.slice(0, -1))}>{t("previousPage")}</Button>
+              <span>{cursors.length + 1}</span>
+              <Button variant="secondary" disabled={!next} data-action="next-sources"
+                onClick={() => next && changeSources([...cursors, next])}>{t("nextPage")}</Button>
+            </div>}
+          </>}
+        <Button variant="secondary" className={styles.mode} data-action="toggle-source"
+          onClick={() => changeSources([], !manual)}>{t(manual ? "useDirectory" : "useId")}</Button>
         <span>{t("notice")}</span>
       </> : <>
         <div className={styles.source}>
@@ -188,7 +212,7 @@ export function RepositoryPicker({ client, project, sourceDirectory, onExpired, 
           </>}
       </>}
     </div>
-  </Dialog>;
+  </Wizard.Page>;
 }
 
 function Identity({ spec }: { spec: RepositoryBindingSpec }) {

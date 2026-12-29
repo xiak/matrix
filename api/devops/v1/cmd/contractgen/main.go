@@ -122,6 +122,7 @@ func buildDocument() object {
 			"RepositoryBindingStatus":        openapi31.StructType[devopsv1.RepositoryBindingStatus](),
 			"RepositoryBinding":              openapi31.StructType[devopsv1.RepositoryBinding](),
 			"RepositoryCandidates":           openapi31.StructType[devopsv1.RepositoryCandidates](),
+			"RepositorySourcePage":           openapi31.StructType[devopsv1.RepositorySourcePage](),
 			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
 			"UpdateRepositoryBindingRequest": openapi31.StructType[devopsv1.UpdateRepositoryBindingRequest](),
@@ -169,8 +170,9 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/release-integration":                                  object{"get": releaseIntegrationOperation(), "post": jointOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration":             object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":                         object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/source-connections":                                   object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
 		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories": object{"get": repositoryCandidatesOperation()},
-		"/v1/projects/{projectId}/repository-bindings":                                  object{"get": projectBindingsOperation()},
+		"/v1/projects/{projectId}/repository-bindings":                                  object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
 		"/v1/projects/{projectId}/go-module-usage":                                      object{"get": moduleUsageOperation()},
 		"/v1/projects/{projectId}/check-metrics":                                        object{"get": checkMetricsOperation()},
 		"/v1/projects/{projectId}/changes":                                              object{"get": projectChangesOperation(false)},
@@ -839,11 +841,11 @@ func repositoryCandidatesOperation() object {
 	return object{"operationId": "discoverRepositories", "summary": "Discover readable sources within one authorized project and connection", "parameters": []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("sourceConnectionId"), object{"name": "page", "in": "query", "required": true, "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}}}, "responses": responses}
 }
 
-func projectBindingsOperation() object {
+func repositoryDirectoryOperation(id, summary, schema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
-	responses["200"] = response("Readable repository bindings in ascending binding ID order.", "RepositoryBindingPage", nil)
-	return object{"operationId": "listProjectRepositoryBindings", "summary": "List authorized repository bindings independently of pipelines and executors",
-		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible binding ID from the previous page of this project. Restart on 409."}}, "responses": responses}
+	responses["200"] = response("Resources visible to the caller in ascending ID order.", schema, nil)
+	return object{"operationId": id, "summary": summary,
+		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible ID from this directory in the selected project. Restart on 409."}}, "responses": responses}
 }
 
 func projectChangesOperation(detail bool) object {
@@ -1564,8 +1566,10 @@ func applySemanticOverlays(schemas object) {
 	candidates["page"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}
 	candidates["sourceConnectionVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
 	schemas["CreateRepositoryBindingRequest"].(object)["properties"].(object)["sourceConnectionVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger, "description": "Confirm this connection version and a fresh remote repository read before creating the binding. Omit only for a pending declarative configuration."}
-	bindings := schemas["RepositoryBindingPage"].(object)["properties"].(object)
-	bindings["items"].(object)["maxItems"] = devopsv1.RepositoryBindingPageSize
+	for _, page := range []string{"RepositorySourcePage", "RepositoryBindingPage"} {
+		fields := schemas[page].(object)["properties"].(object)
+		fields["items"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize
+	}
 	for owner, kind := range map[string]string{
 		"DevOpsProject":      "DevOpsProject",
 		"SourceConnection":   "SourceConnection",

@@ -2722,6 +2722,24 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		query := pipelineconfiguration.RepositoryDirectoryQuery{
+			ProjectID:   projectID,
+			ProjectRead: auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID),
+			Directory:   auth(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, projectID),
+			Authorize: func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if kind == iamv1.ResourceDevOpsProject && id == projectID || kind == iamv1.ResourceSourceConnection && id == otherID {
+					return auth(action, kind, id), nil
+				}
+				if id != "freight-a" && id != "packing-a" && id != "freight-b" {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				return auth(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), nil
+			},
+		}
+		choices, err := usecase.ListRepositorySources(ctx, query)
+		if err != nil || choices.NextAfter != "" || choices.ProjectID != projectID || len(choices.Items) != 1 || choices.Items[0] != (devopsv1.WorkspaceResource{ID: otherID, Name: string(otherID)}) {
+			t.Fatalf("new source missing before first binding: %v %+v", err, choices.Items)
+		}
 		bind := func(id, source, external devopsv1.ResourceID, path string) (devopsv1.RepositoryBinding, error) {
 			req := bindingRequest(id, projectID, source, path)
 			req.Spec.ExternalRepositoryID = external
@@ -2746,17 +2764,6 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			records = append(records, record)
 		}
-		query := pipelineconfiguration.ListRepositoryBindingsQuery{
-			ProjectID:   projectID,
-			ProjectRead: auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID),
-			Directory:   auth(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, projectID),
-			AuthorizeRead: func(id devopsv1.ResourceID) (port.Authorization, error) {
-				if id != "freight-a" && id != "packing-a" && id != "freight-b" {
-					return port.Authorization{}, port.ErrPermissionDenied
-				}
-				return auth(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), nil
-			},
-		}
 		page, err := usecase.ListRepositoryBindings(ctx, query)
 		if err != nil || page.NextAfter != "" || len(page.Items) != 3 || page.Items[0].Spec != records[0].Spec || page.Items[1].Spec != records[2].Spec || page.Items[2].Spec != records[1].Spec {
 			t.Fatalf("independent repository directory did not preserve both sources: %v (items=%d)", err, len(page.Items))
@@ -2770,6 +2777,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		query.Directory.TenantID = query.ProjectRead.TenantID
 		if other, err := usecase.ListRepositoryBindings(ctx, query); !errors.Is(err, pipelineconfiguration.ErrNotFound) || len(other.Items) != 0 {
 			t.Fatalf("foreign tenant directory: %v", err)
+		}
+		if sources, err := usecase.ListRepositorySources(ctx, query); !errors.Is(err, pipelineconfiguration.ErrNotFound) || len(sources.Items) != 0 {
+			t.Fatal("foreign tenant saw available sources", err)
 		}
 		if records[0].ContentDigest == records[2].ContentDigest {
 			t.Fatal("colliding source identity")

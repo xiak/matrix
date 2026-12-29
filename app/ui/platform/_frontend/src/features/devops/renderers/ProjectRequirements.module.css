@@ -151,7 +151,7 @@
 .table th:nth-child(4) { width: 15%; }
 .table small { display: block; }
 .workspace .table .narrow { display: none; }
-.record, .content, .form, .picker {
+.record, .content, .picker {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
@@ -320,13 +320,11 @@
   .integrationRow dd + dt { padding-block-start: .5rem; }
   .mr { max-width: 6rem; }
 }
-.form { max-width: 58rem; width: 100%; justify-self: center; }
 .formGrid {
   margin: 0;
-  padding: 1rem 0 0;
+  padding: 0;
   min-width: 0;
   border: none;
-  border-top: var(--xiak-border-subtle);
   display: grid;
   gap: 1rem 1.25rem;
   grid-template-columns: repeat(6, minmax(0, 1fr));

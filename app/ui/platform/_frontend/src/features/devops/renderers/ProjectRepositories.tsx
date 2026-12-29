@@ -8,19 +8,18 @@ import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
-import { RepositoryPicker, type SourceDirectory } from "./RepositoryPicker";
+import { RepositoryPicker } from "./RepositoryPicker";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  sourceDirectory: SourceDirectory;
   salesClosed: boolean; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, sourceDirectory, onBack, onExpired, salesClosed }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, onBack, onExpired, salesClosed }: Props) {
   const t = useTranslations("ProjectRepositories");
   const pager = useTranslations("ProjectChanges");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
@@ -65,6 +64,15 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     if (!signal.aborted) attempts.current.delete(identity);
   }
 
+  if (adding && page && !salesClosed) return <section className={styles.workspace} data-project-repositories={project.id}>
+    <ContentPage.Heading title={t("title")} scrollKey="add-repository" />
+    <RepositoryPicker client={client} project={project}
+      onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
+      onClose={submitted => {
+        setAdding(false);
+        if (submitted) { browse([]); refresh(); }
+      }} />
+  </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
     <ContentPage.Heading title={t("title")} scrollKey="project-repositories" focus
       back={{ action: "back", label: t("back"), placement: "above", onClick: onBack }}
@@ -72,7 +80,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     <div className={styles.summary}>
       <span>{t("project")} <strong><bdi>{project.name}</bdi>{project.id !== project.name && <> · <bdi>{project.id}</bdi></>}</strong></span>
       <span>{t(salesClosed ? "closed" : "scope")}</span>
-      {!salesClosed && page && <Button className={styles.add} data-action="add-repository" aria-haspopup="dialog"
+      {!salesClosed && page && <Button className={styles.add} data-action="add-repository"
         onClick={() => setAdding(true)}><Plus aria-hidden="true" />{t("add")}</Button>}
     </div>
     <ContentPage.Directory>
@@ -120,12 +128,6 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
           next={next ? () => turn([...cursors, next]) : undefined} />
       </Table.Footer>}
     </ContentPage.Directory>
-    {adding && page && !salesClosed && <RepositoryPicker client={client} project={project} sourceDirectory={sourceDirectory}
-      onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
-      onClose={submitted => {
-        setAdding(false);
-        if (submitted) { browse([]); refresh(); }
-      }} />}
   </section>;
 }
 

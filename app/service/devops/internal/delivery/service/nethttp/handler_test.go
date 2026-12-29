@@ -237,7 +237,7 @@ func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T)
 	}{
 		{"", 0, nil, 200},
 		{"?after=binding-one", 0, nil, 200},
-		{"?after=missing", 0, pipelineconfiguration.ErrBindingCursor, 409},
+		{"?after=missing", 0, pipelineconfiguration.ErrRepositoryCursor, 409},
 		{"?after=", 0, nil, 400}, {"?after=bad%2fid", 0, nil, 400}, {"?after=a&after=b", 0, nil, 400},
 		{"?projectId=other", 0, nil, 400}, {"?after=a&", 0, nil, 400}, {"?tenant=other", 0, nil, 400},
 		{"", 1, nil, 403}, {"", 2, nil, 403}, {"", 0, port.ErrUnauthenticated, 401}, {"", 0, port.ErrAuthorizationUnavailable, 503},
@@ -264,6 +264,42 @@ func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T)
 			page.Items == nil || (tc.query == "" && (len(page.Items) != 1 || page.Items[0].ContentDigest != f.binding.ContentDigest)) ||
 			(tc.query != "" && len(page.Items) != 0) {
 			t.Fatal("incorrect project, authorization or page")
+		}
+	}
+}
+
+func TestRepositorySourceDirectoryIsProjectScopedAndReturnsOnlyLabels(t *testing.T) {
+	const path = "/v1/projects/project-one/source-connections"
+	for _, tc := range []struct {
+		query  string
+		deny   int
+		err    error
+		status int
+	}{
+		{"", 0, nil, 200}, {"?after=connection-one", 0, nil, 200}, {"?after=gone", 0, pipelineconfiguration.ErrRepositoryCursor, 409},
+		{"?after=", 0, nil, 400}, {"?after=a&after=b", 0, nil, 400}, {"?tenantId=another", 0, nil, 400}, {"?after=x%2Fy", 0, nil, 400},
+		{"", 1, nil, 403}, {"", 2, nil, 403}, {"", 0, port.ErrUnauthenticated, 401}, {"", 0, port.ErrAuthorizationUnavailable, 503},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		f := newFakeWorkflow(t)
+		f.err = tc.err
+		req := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, f).ServeHTTP(res, req)
+		body := res.Body.String()
+		if res.Code != tc.status || strings.Contains(body, "secret-") || strings.Contains(body, "git.example.com") || strings.Contains(body, "adapter") || strings.Contains(body, "resourceVersion") {
+			t.Fatalf("source directory %q status=%d", tc.query, res.Code)
+		}
+		if tc.status != 200 {
+			if strings.Contains(body, "connection-one") || tc.status == 400 && a.calls != 0 {
+				t.Fatal("invalid query or denial leaked source")
+			}
+			continue
+		}
+		var p devopsv1.RepositorySourcePage
+		if json.Unmarshal(res.Body.Bytes(), &p) != nil || p.Scope != f.connection.Metadata.Scope || p.ProjectID != "project-one" || a.request.Action != iamv1.ActionDevOpsSourceConnectionRead || a.request.Resource.ID != "connection-one" || a.request.List || p.Items == nil || tc.query == "" && (len(p.Items) != 1 || p.Items[0].Name != "connection-one" || p.Items[0].ID != "connection-one") || tc.query != "" && len(p.Items) != 0 {
+			t.Fatal("wrong scope, directory, or labels")
 		}
 	}
 }
@@ -1022,14 +1058,30 @@ func (workflow *fakeWorkflow) DiscoverRepositories(_ context.Context, q pipeline
 	return devopsv1.RepositoryCandidates{Scope: workflow.binding.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, SourceConnectionVersion: 1, ObservedAt: workflow.binding.Metadata.CreatedAt, Page: q.Page, Items: []devopsv1.RepositoryBindingSpec{workflow.binding.Spec}}, workflow.err
 }
 
-func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipelineconfiguration.ListRepositoryBindingsQuery) (devopsv1.RepositoryBindingPage, error) {
+func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error) {
+	c := workflow.connection.Metadata
+	out := devopsv1.RepositorySourcePage{Scope: c.Scope, ProjectID: q.ProjectID, Items: []devopsv1.WorkspaceResource{}}
+	if q.ProjectRead.Action != iamv1.ActionDevOpsProjectRead || q.Directory.Action != iamv1.ActionDevOpsRepositoryBindingList || q.Directory.Resource.ID != string(q.ProjectID) || q.ProjectRead.Resource.ID != string(q.ProjectID) {
+		return out, port.ErrAuthorizationUnavailable
+	}
+	for _, action := range []iamv1.Action{iamv1.ActionDevOpsSourceConnectionDiscover, iamv1.ActionDevOpsSourceConnectionRead} {
+		if _, err := q.Authorize(action, iamv1.ResourceSourceConnection, c.ID); err != nil {
+			return out, err
+		}
+	}
+	if q.After == "" {
+		out.Items = append(out.Items, devopsv1.WorkspaceResource{ID: c.ID, Name: c.Name})
+	}
+	return out, workflow.err
+}
+func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error) {
 	b := workflow.binding
 	page := devopsv1.RepositoryBindingPage{ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
 	if q.Directory.Action != iamv1.ActionDevOpsRepositoryBindingList || q.ProjectRead.Action != iamv1.ActionDevOpsProjectRead ||
 		q.ProjectID != b.ProjectID || q.Directory.Resource.ID != string(q.ProjectID) || q.ProjectRead.Resource.ID != string(q.ProjectID) {
 		return page, port.ErrAuthorizationUnavailable
 	}
-	if _, err := q.AuthorizeRead(b.Metadata.ID); err != nil {
+	if _, err := q.Authorize(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, b.Metadata.ID); err != nil {
 		return page, err
 	}
 	if q.After == "" {

@@ -65,12 +65,12 @@
 .chart foreignObject { overflow: visible; }
 .lines, .path { fill: none; stroke: color-mix(in srgb,var(--soft) 40%, transparent); stroke-width: 1.4; stroke-linecap: round; }
 .path { stroke: color-mix(in srgb,var(--xiak-color-accent-primary) 55%, transparent); stroke-width: 1.6; }
-.node, .fold {
+.node {
   background: var(--paper); border: var(--edge); border-radius: 8px; color: var(--ink);
   display: flex; align-items: center; text-align: left; gap: 10px; padding: 0 13px;
   width: 100%; height: 100%; font: inherit; box-shadow: 0 1px 2px color-mix(in srgb,var(--ink) 4%,transparent);
 }
-.node:hover, .fold:hover { border-color: var(--xiak-color-border-focus); }
+.node:hover, .fold:hover svg { border-color: var(--xiak-color-border-focus); }
 .node i, .avatar {
   display: grid; place-items: center; flex: none; width: 28px; height: 28px; color: var(--accent); border-radius: 7px;
   background: var(--xiak-color-accent-haze);
@@ -99,8 +99,17 @@
 .node[aria-pressed=true] i { background: color-mix(in srgb,currentColor 14%,transparent); color: inherit; }
 .node[aria-pressed=true] small { color: inherit; }
 .chart[data-dense=true] .node:not([data-kind=leaf]) i { width: 24px; height: 24px; }
-.fold { border-radius: 50%; width: 18px; height: 18px; margin: 1px 2px; padding: 0; color: var(--soft); justify-content: center; }
-.fold svg { width: 11px; height: 11px; }
+.fold {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 1px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--soft);
+}
+.fold svg { width: 20px; height: 20px; padding: 3px; background: var(--paper); border: var(--edge); border-radius: 50%; }
 .search, .zoom, .fit {
   position: absolute; display: flex; align-items: center; z-index: 1;
   background: var(--paper); border: var(--edge); border-radius: 7px; box-shadow: var(--xiak-shadow-panel);
@@ -110,7 +119,7 @@
 .search kbd { pointer-events: none; position: absolute; right: 9px; padding-inline: 4px; color: var(--soft); font: inherit; font-size: 11px; border: var(--edge); border-radius: 3px; }
 .zoom { right: 16px; bottom: 16px; }
 .fit { left: 16px; bottom: 16px; }
-.zoom button, .fit button { height: 30px; min-width: 30px; padding-inline: 6px; font-size: 12px; }
+.zoom button, .fit button { min-width: var(--xiak-control-height-small); padding-inline: var(--xiak-control-gap); font-size: var(--xiak-font-size-small); }
 .zoom button svg, .fit button svg { width: 14px; height: 14px; }
 .pendingView {
   position: absolute;
@@ -125,9 +134,9 @@
 .outline button[data-department], .outline button:last-child, .section > button, .barToggle, .table button:where(:not([aria-expanded])) {
   background: transparent; border: 0; font: inherit; color: inherit; text-align: start; padding: 0; min-width: 0;
 }
-.outline button:last-child { display: flex; align-items: center; gap: 10px; flex: 1; height: 40px; font-size: 14px; }
+.outline button:last-child { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); flex: 1; min-height: max(2rem, var(--xiak-control-height)); font-size: var(--xiak-font-size-control); }
 .outline button:last-child svg { width: 16px; height: 16px; flex: none; }
-.outline > div > span, .outline button:first-of-type:not(:last-child) { width: 30px; flex: none; }
+.outline > div > span, .outline button:first-of-type:not(:last-child) { width: var(--xiak-control-height); min-height: var(--xiak-control-height); flex: none; }
 .outline > div > button:first-of-type:not(:last-child) svg { width: 14px; }
 .studio .blank {
   display: flex; align-items: center; justify-content: center; flex-direction: column; min-height: 100%; margin: 0;
@@ -138,13 +147,12 @@
 .grab { width: 96px; height: 14px; display: grid; place-items: center; position: absolute; top: 0; left: calc(50% - 48px); cursor: row-resize; touch-action: none; }
 .grab::before { content: ""; width: 42px; height: 4px; border-radius: 4px; background: var(--console-divider); }
 .grab:hover::before, .grab:focus-visible::before { background: var(--xiak-color-accent-primary); }
-.bar { height: 49px; padding: 4px var(--inset) 0; flex: none; gap: 10px; }
-.barToggle { font-size: 14px; }
+.bar { min-height: max(49px, var(--xiak-control-height)); padding: 4px var(--inset) 0; flex: none; gap: var(--xiak-toolbar-gap); }
+.barToggle { min-height: var(--xiak-control-height); font-size: var(--xiak-font-size-small); }
 .barToggle svg, .section > button svg { width: 13px; height: 13px; fill: currentColor; stroke: transparent; }
 .barToggle small { font-size: 12px; text-align: center; background: var(--fill); min-width: 20px; line-height: 19px; color: var(--soft); padding-inline: 4px; border-radius: 4px; }
 .bar h2 { font-size: 13px; color: var(--soft); font-weight: 450; margin: 0; }
-.bar > button:last-child { color: var(--accent); margin-left: auto; padding-inline: 4px; }
-.bar > button:last-child svg { width: 14px; }
+.bar > button:last-child { min-width: var(--xiak-control-height); color: var(--accent); margin-inline-start: auto; padding-inline: var(--xiak-control-gap); }
 .filters { padding: 0 var(--inset) 12px; gap: var(--xiak-toolbar-gap); flex: none; }
 .filters > div { max-width: 218px; min-width: 92px; flex: 1 1 186px; }
 .filters label, .select { display: flex; align-items: center; position: relative; min-width: 0; }
@@ -179,7 +187,7 @@
 .table tbody tr { cursor: pointer; }
 .table tbody tr[aria-selected=true] { background: var(--xiak-color-bg-item-selected); }
 .table tbody tr[aria-selected=true] td:first-child { box-shadow: inset 2px 0 var(--xiak-color-accent-primary); }
-.table button:where(:not([aria-expanded])) { display: block; width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.table button:where(:not([aria-expanded])) { display: block; min-height: var(--xiak-control-height-small); width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .table button:hover { color: var(--accent); }
 .table .person { display: flex; align-items: center; color: var(--ink); font-weight: 500; gap: 10px; }
 @container xiak-table (max-width: 35rem) {
@@ -280,7 +288,7 @@
 @media (max-height:620px) {
   .search { width: 156px; top: 12px; }
   .fit, .zoom { bottom: 12px; }
-  .bar { height: 42px; }
+  .bar { min-height: max(42px, var(--xiak-control-height)); }
   .filters { padding-bottom: 10px; }
   .table { --xiak-table-header-height: 31px; --xiak-table-row-height: 38px; }
 }

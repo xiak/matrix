@@ -1,6 +1,6 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
-import { namePattern, type RepositoryBindingSpec } from "./provisioning";
+import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "./provisioning";
 import { isUTCInstant } from "./releaseImpact";
 
 const reasons = {
@@ -21,7 +21,7 @@ export type RepositoryCandidates = {
   scope: Scope; projectId: string; sourceConnectionId: string; sourceConnectionVersion: number;
   observedAt: string; page: number; hasMore: boolean; items: RepositoryBindingSpec[];
 };
-type Page = { scope: Scope; projectId: string; items: RepositoryBinding[]; nextAfter?: string };
+type Page<T> = { scope: Scope; projectId: string; items: T[]; nextAfter?: string };
 
 const name = new RegExp("^" + namePattern + "$");
 const segment = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$/;
@@ -83,21 +83,33 @@ function sameBinding(a: RepositoryBinding, b: RepositoryBinding) {
 
 export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string, project: string, credential: string) {
   const headers = { Authorization: "Bearer " + credential };
+  async function directory<T>(kind: "repository-bindings" | "source-connections", after: string | undefined,
+    signal: AbortSignal, verifiedId: (item: T) => string) {
+    if (!tenant || !credential || !id(project) || (after !== undefined && !id(after))) reject();
+    const path = routes.devops + "projects/" + encodeURIComponent(project) + "/" + kind;
+    const { body, status } = await requestJSONResponse<Page<T>>(path + (after ? "?after=" + encodeURIComponent(after) : ""),
+      { method: "GET", headers, signal });
+    if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
+        !Array.isArray(body.items) || body.items.length > 24) reject();
+    let previous = after ?? "";
+    for (const item of body.items) {
+      const current = verifiedId(item);
+      if (current <= previous) reject();
+      previous = current;
+    }
+    if (body.nextAfter !== undefined && (!body.items.length || body.nextAfter !== previous)) reject();
+    return body;
+  }
   return {
-    async list(after: string | undefined, signal: AbortSignal) {
-      if (!tenant || !credential || !id(project) || (after !== undefined && !id(after))) reject();
-      const path = routes.devops + "projects/" + encodeURIComponent(project) + "/repository-bindings";
-      const { body, status } = await requestJSONResponse<Page>(path + (after ? "?after=" + encodeURIComponent(after) : ""),
-        { method: "GET", headers, signal });
-      if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
-          !Array.isArray(body.items) || body.items.length > 24) reject();
-      let previous = after ?? "";
-      for (const item of body.items) {
-        if (!validBinding(item, tenant, project) || item.metadata.id <= previous) reject();
-        previous = item.metadata.id;
-      }
-      if (body.nextAfter !== undefined && (!body.items.length || body.nextAfter !== previous)) reject();
-      return body;
+    list(after: string | undefined, signal: AbortSignal) {
+      return directory<RepositoryBinding>("repository-bindings", after, signal, item =>
+        validBinding(item, tenant, project) ? item.metadata.id : reject());
+    },
+    sources(after: string | undefined, signal: AbortSignal) {
+      return directory<ResourceChoice>("source-connections", after, signal, item => {
+        if (!id(item?.id) || typeof item.name !== "string" || !name.test(item.name) || Object.keys(item).length !== 2) reject();
+        return item.id;
+      });
     },
     async discover(source: string, number: number, signal: AbortSignal) {
       if (!credential || !tenant || !id(project) || !id(source) || !Number.isSafeInteger(number) || number < 1 || number > 10000) reject();

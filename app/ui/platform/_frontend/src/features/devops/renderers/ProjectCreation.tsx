@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Building2 } from "lucide-react";
-import { Alert, Button, FormField, Input, Typography } from "@ui/xiak";
+import { Alert, Button, FormField, Input, Typography, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "../repositories/delivery";
 import { projectNamePattern, setupClient, type ResourceChoice } from "../repositories/provisioning";
@@ -9,9 +9,9 @@ import styles from "./PipelineConsole.module.css";
 
 type Notice = "readOnlyDemo" | "createDenied" | "createConflict" | "projectLimit" | "createUnconfirmed" | "createdNoRead" | "createdUnconfirmed";
 
-export default function ProjectCreation({ tenant, credential, routes, projects, busy, setBusy, onClose, onCreated, onExpired, onPreview }: {
+export default function ProjectCreation({ tenant, credential, routes, projects, busy, setBusy, backLabel, onClose, onCreated, onExpired, onPreview }: {
   tenant: string; credential: string; routes: DeliveryRoutes; projects: ResourceChoice[];
-  busy: boolean; setBusy(value: boolean): void; onClose(): void;
+  backLabel?: string; busy: boolean; setBusy(value: boolean): void; onClose(): void;
   onCreated(project: ResourceChoice): void; onExpired(): void; onPreview?(project: ResourceChoice): void;
 }) {
   const t = useTranslations("PipelineConsole");
@@ -96,18 +96,15 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
       {t(created ? "recheckProject" : first ? "openProduct" : "createProject")}
     </Button>;
   const nameError = name && invalidName ? t("projectNameRule") : undefined;
-  return <form className={styles.projectForm} aria-labelledby={form + "-title"}
-    onSubmit={event => { event.preventDefault(); void submit(); }}
-    onKeyDown={event => {
-      if (first || busy || event.key !== "Escape" || event.nativeEvent.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    }}>
-    <div className={styles.projectTitle}>
-      <Typography.Title as="h3" id={form + "-title"} level={3}>{t(first ? "activateProduct" : "addProject")}</Typography.Title>
-      <div className={styles.projectTenant}><Building2 aria-hidden />{t("projectTenant")}<bdi>{tenant}</bdi></div>
-    </div>
+  return <Wizard.Page title={t(first ? "activateProduct" : "addProject")}
+    back={backLabel ? { label: backLabel, onClick: onClose } : undefined}
+    context={<div className={styles.projectTenant}><Building2 aria-hidden />{t("projectTenant")}<bdi>{tenant}</bdi></div>}
+    busy={busy} onSubmit={() => void submit()} actions={<>
+      {!first && <Button variant="secondary" type="button" disabled={busy} onClick={onClose}>
+        {t(created ? "closeProjectForm" : "cancelProject")}
+      </Button>}
+      {submitButton}
+    </>}>
     {first && <Typography.Text tone="muted">{t("activateHint")}</Typography.Text>}
     <FormField.Group>
       <FormField id={form + "-name"} label={t("projectName")} error={nameError}
@@ -127,11 +124,5 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
     {notice && <Alert status={readOnly ? "info" : "warning"}>
       <span role="alert">{t(readOnly && onPreview ? "previewProjectHint" : notice)}</span>
     </Alert>}
-    <div className={styles.projectSubmit}>
-      {!first && <Button variant="secondary" type="button" disabled={busy} onClick={onClose}>
-        {t(created ? "closeProjectForm" : "cancelProject")}
-      </Button>}
-      {submitButton}
-    </div>
-  </form>;
+  </Wizard.Page>;
 }

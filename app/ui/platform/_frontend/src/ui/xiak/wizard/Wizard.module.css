@@ -145,4 +145,43 @@ form:has(> .footer) :is(input, textarea, select, [role="combobox"]),
   .actions > button { padding-inline: var(--xiak-spacing-tight); }
   .actions > button:last-child { min-width: min(4.5rem, 32cqi); }
 }
+
+.editor {
+  container: xiak-wizard / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-spacing-comfortable);
+  min-width: 0;
+  width: 100%;
+}
+.editorHeader {
+  --xiak-control-height-small: var(--xiak-control-height);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--xiak-toolbar-gap) var(--xiak-space-16);
+}
+.editorHeader h2 { margin: 0; }
+.editor > form {
+  width: 100%;
+  min-width: 0;
+  max-width: 58rem;
+  justify-self: center;
+  border-block-start: var(--xiak-border-subtle);
+}
+.editor > form > nav { margin-block-start: var(--xiak-space-16); }
+.editor .body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-16);
+  padding-block: var(--xiak-spacing-comfortable);
+}
+.editor .footer { position: static; padding-block: var(--xiak-spacing-comfortable) 0; flex-wrap: wrap; gap: var(--xiak-space-16); background: transparent; }
+.editor .hint { display: flex; flex: 1 1 16rem; }
+.editor .actions { flex-wrap: wrap; }
+.editor .actions > button:last-child { min-width: 0; }
+@container xiak-wizard (max-width: 36rem) {
+  .editor .actions { width: 100%; }
+  .editor .actions > button { flex: 1 1 auto; }
+}
 }
