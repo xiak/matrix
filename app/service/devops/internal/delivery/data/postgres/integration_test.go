@@ -3487,6 +3487,41 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if _, e := issue(stale, "changed"); !errors.Is(e, mainline.ErrStale) {
 					t.Fatal("basis substituted", e)
 				}
+				type dispatchCounts struct{ runs, commands, events int }
+				effects := func() dispatchCounts {
+					t.Helper()
+					var n dispatchCounts
+					err := admin.QueryRow(ctx, `SELECT
+    (SELECT count(*) FROM delivery.pipeline_runs WHERE tenant_id=$1 AND replay_of_run_id=$2),
+    (SELECT count(*) FROM delivery.mutations WHERE tenant_id=$1 AND mutation_kind='REPLAY_PIPELINE_RUN' AND command_target_id=$2),
+    (SELECT count(*) FROM delivery.audit_outbox a JOIN delivery.audit_operations o
+        ON o.tenant_id=a.tenant_id AND o.id=a.operation_id
+        WHERE o.tenant_id=$1 AND o.operation_kind='PIPELINE_RUN_REPLAY')`,
+						editor.TenantID, r.ID).Scan(&n.runs, &n.commands, &n.events)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+				// Reject only new return addresses in the disposable database.
+				// No part of the replay may survive that failed write.
+				baseline := effects()
+				if _, e := admin.Exec(ctx, `ALTER TABLE delivery.workflow_verifications
+    ADD CONSTRAINT reject_test_dispatch CHECK (false) NOT VALID`); e != nil {
+					t.Fatal(e)
+				}
+				lost, dispatchErr := issue(start, "first-a")
+				if _, e := admin.Exec(ctx, `ALTER TABLE delivery.workflow_verifications DROP CONSTRAINT reject_test_dispatch`); e != nil {
+					t.Fatal(e)
+				}
+				var cause *pgconn.PgError
+				if !errors.As(dispatchErr, &cause) || cause.ConstraintName != "reject_test_dispatch" || lost != (domain.WorkflowReceipt{}) {
+					t.Fatal("expected rejected workflow receipt", dispatchErr)
+				}
+				if v := get(0); v.Entry != 0 || v.Child != nil || v.Basis != empty.Basis || !v.Eligible || effects() != baseline {
+					t.Fatal("failed workflow left an invocation, replay, command or audit event")
+				}
+
 				type answer struct {
 					key     string
 					receipt domain.WorkflowReceipt
@@ -3502,6 +3537,26 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 				if first.err != nil || first.receipt.Entry != 1 || !errors.Is(second.err, mainline.ErrStale) {
 					t.Fatal("one atomic dispatch", first.err, second.err)
+				}
+				// Lose the first response. Retry from a fresh pool while the child
+				// is still waiting for source, without claiming another entry.
+				freshPool, e := pgxpool.NewWithConfig(ctx, pool.Config())
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer freshPool.Close()
+				reopened, e := devopspostgres.NewControlPlaneRepository(freshPool)
+				if e != nil {
+					t.Fatal(e)
+				}
+				recovered := mainline.Ledger{Store: reopened, IntegrationReader: probe}
+				retry, e := recovered.StartWorkflowVerification(ctx, projectID, id, editor, fresh(editor), start, first.key)
+				if e != nil || retry != first.receipt {
+					t.Fatal("lost receipt on retry before source acquisition", e)
+				}
+				want := dispatchCounts{runs: baseline.runs + 1, commands: baseline.commands + 1, events: baseline.events + 1}
+				if got := effects(); got != want {
+					t.Fatal("duplicate dispatch after retry", got, want)
 				}
 				if _, e := initial.StartWorkflowVerification(ctx, projectID, id, editor, disallow(iamv1.ActionDevOpsRunReplay, r.ID), start, first.key); e == nil {
 					t.Fatal("revoked replay authority still returned receipt")
