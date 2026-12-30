@@ -11,6 +11,13 @@
   align-content: start;
   gap: var(--xiak-space-16);
 }
+.official { flex-shrink: 0; white-space: nowrap; }
+@container xiak-search (width < 42rem) {
+  [data-expandable-search][data-open] .official { display: none; }
+}
+@container xiak-search (width < 23rem) {
+  .official { display: none; }
+}
 .line, .icon {
   display: flex;
   flex-wrap: wrap;

@@ -6,7 +6,7 @@ import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
   Minus, Radio, RotateCcw, SquareTerminal
 } from "lucide-react";
-import { Alert, Badge, Button, Dialog, EmptyState, Spinner, Table, TableToolbar } from "@ui/xiak";
+import { Alert, Badge, Button, Dialog, EmptyState, ExpandableFilters, Spinner, Table, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
@@ -111,11 +111,11 @@ export function DeliveryWorkbench(props: Props) {
     description={selection ? changes("choose") : t(enrollment ? "awaitChange" : "disabled")} />;
 
   return <section className={styles.board} aria-label={t("workbench")}>
-    <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar}
+    <TableToolbar variant="plain" className={styles.queryBar}
       expandableSearch={{ name: "flow-search", label: t("search"), value: query, onChange: setQuery, labels: toolbar, focusRef: searchRef }}
-      filters={[{ id: "status", label: t("filterStatus"), value: filter, defaultValue: "",
+      pageActions={<ExpandableFilters label={toolbar.filters} filter={{ id: "status", label: t("filterStatus"), value: filter, defaultValue: "",
         onChange: value => setFilter(value as typeof filter),
-        options: [{ value: "", label: t("allStates") }, ...[...statuses].map(status => ({ value: status, label: t(status) }))] }]}
+        options: [{ value: "", label: t("allStates") }, ...[...statuses].map(status => ({ value: status, label: t(status) }))] }} />}
       status={<span className={styles.caption}>
         <GitPullRequest aria-hidden /><strong>{t("changes")}</strong>
         <span>{matches.length} / {flows.length}</span>

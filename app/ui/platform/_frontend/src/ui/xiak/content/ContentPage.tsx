@@ -165,30 +165,33 @@ function Heading({ title, back, actions, refresh, focus = false, scrollKey, inCo
 }
 
 /** An in-flow page heading. A scroll key also registers the route title with the surrounding content frame. */
-export function PageHeader({ title, back, context, search, refresh, actions, ref, className, focus, scrollKey }: Omit<PageHeading, "refresh" | "back"> & {
+export function PageHeader({ title, back, context, search, filters, refresh, actions, ref, className, focus, scrollKey }: Omit<PageHeading, "refresh" | "back"> & {
   back?: BackAction & { ref?: Ref<HTMLButtonElement> };
   context?: ReactNode; actions?: ReactNode; ref?: Ref<HTMLElement>; className?: string;
   refresh?: PageRefresh & { disabled?: boolean };
   search?: ExpandableSearchProps;
+  filters?: ReactNode;
 }) {
   const registered = Boolean(useContext(HeadingSlotContext) && scrollKey);
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => { if (focus && !registered) heading.current?.focus({ preventScroll: true }); }, [focus, registered, scrollKey]);
   const Title = registered ? "span" : scrollKey ? "h1" : "h2";
+  const hasTools = !!(search || filters);
   const identity = <div className={styles.pageIdentity}>
     {back && <ReturnLink action="back" {...back} />}
-    <Title className={styles.pageTitle} title={search ? title : undefined} aria-hidden={registered || undefined}
+    <Title className={styles.pageTitle} title={hasTools ? title : undefined} aria-hidden={registered || undefined}
       ref={heading} tabIndex={focus && !registered ? -1 : undefined}>{title}</Title>
     {typeof context === "string" ? <bdi title={context}>{context}</bdi> : context}
   </div>;
   return <header ref={ref} tabIndex={ref ? -1 : undefined} className={classNames(styles.pageHeader, className)} data-page-header="">
     {registered && <Heading title={title} scrollKey={scrollKey} focus={focus} inContent />}
-    {search ? <div className={styles.pageSearch}>
-      <ExpandableSearch {...search}>{identity}</ExpandableSearch>
+    {hasTools ? <div className={styles.pageSearch}>
+      {search ? <ExpandableSearch {...search}>{identity}</ExpandableSearch> : identity}
+      {filters}
       {refresh && <Refresh {...refresh} />}
     </div> : identity}
-    {((!search && refresh) || actions) && <div className={styles.pageActions}>
-      {!search && refresh && <Refresh {...refresh} />}
+    {((!hasTools && refresh) || actions) && <div className={styles.pageActions}>
+      {!hasTools && refresh && <Refresh {...refresh} />}
       {actions}
     </div>}
   </header>;

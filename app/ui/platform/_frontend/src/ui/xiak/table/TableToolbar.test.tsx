@@ -2,7 +2,7 @@ import { useState } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TableToolbar, type TableToolbarLabels } from "./TableToolbar";
+import { ExpandableFilters, TableToolbar, type TableToolbarLabels } from "./TableToolbar";
 
 afterEach(cleanup);
 const labels: TableToolbarLabels = { filters: "Filters", clearSearch: "Clear search", clearFilters: "Clear filters", removeFilter: (label) => "Remove " + label };
@@ -17,6 +17,43 @@ function Collection() {
 }
 
 describe("TableToolbar collection search", () => {
+  it("stages a filter set until apply and dismisses the innermost menu first", async () => {
+    const user = userEvent.setup();
+    const apply = vi.fn();
+    const options = [{ value: "", label: "All" }, { value: "live", label: "Live" }];
+    render(<>
+      <ExpandableFilters label="Filters" applyLabel="Apply" clearLabel="Clear" onApply={apply}
+        fields={[{ id: "state", label: "State", value: "", defaultValue: "", options },
+          { id: "type", label: "Type", value: "", defaultValue: "", options }]} />
+      <button>Outside</button>
+    </>);
+    const trigger = screen.getByRole("button", { name: "Filters" });
+    const state = () => screen.getByRole("combobox", { name: "State" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(trigger);
+    expect(document.activeElement).toBe(state());
+    await user.click(state());
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(state());
+    await user.click(state());
+    await user.click(screen.getByRole("option", { name: "Live" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    await user.click(trigger);
+    expect(state().textContent).toBe("All");
+    await user.click(screen.getByRole("button", { name: "Outside" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(apply).not.toHaveBeenCalled();
+    await user.click(trigger);
+    for (const select of screen.getAllByRole("combobox")) {
+      await user.click(select);
+      await user.click(screen.getByRole("option", { name: "Live" }));
+    }
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(apply.mock.calls).toEqual([[{ state: "live", type: "live" }]]);
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("submits only valid exact queries and clears the applied value even if its draft is empty", async () => {
     const user = userEvent.setup();
     const run = vi.fn();
