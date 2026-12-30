@@ -1086,12 +1086,17 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		t.Run("frozen task receipts survive database replay and reject incomplete writers", func(t *testing.T) {
 			task := rows[0]
 			done := errors.New("discard release probe")
-			for _, probe := range []string{"pass", "blocked", "omit", "wrong-node", "wrong-definition", "fail-open", "drop-on-review", "blocked-review", "change-on-repin"} {
+			for _, probe := range []string{"pass", "blocked", "omit", "wrong-node", "wrong-definition", "fail-open", "drop-on-review", "blocked-review", "change-on-repin", "invent-publications", "drop-inventory-gate"} {
 				err := ledger.Store.WithinMainline(ctx, a, func(tx mainline.Transaction, now time.Time) error {
 					g := domain.ReleaseGraph{PlanRequired: true,
 						Nodes: []domain.ReleaseNode{{ID: "one", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "two", Kind: "VERIFY", Pipeline: secondaryPipelineID},
 							{ID: "plan", Kind: "PLAN_CHECK", Task: &task.Active.TeamTaskRef}, {ID: "review", Kind: "APPROVAL"}, {ID: "ship", Kind: "RELEASE"}},
 						Edges: []domain.ReleaseEdge{{From: "one", To: "review"}, {From: "two", To: "review"}, {From: "plan", To: "review"}, {From: "review", To: "ship"}}}
+					inventory := probe == "invent-publications" || probe == "drop-inventory-gate"
+					if inventory {
+						g.Nodes = append(g.Nodes, domain.ReleaseNode{ID: "inventory", Kind: "INVENTORY_CHECK", InventoryPolicy: "REQUIRE_INVENTORY_V1"})
+						g.Edges = append(g.Edges, domain.ReleaseEdge{From: "inventory", To: "review"})
+					}
 					f := domain.ReleaseFlow{Project: projectID, Version: 1, Graph: &g, State: "DRAFT", Author: a.Subject.ID}
 					record := func(action string) error {
 						return tx.SaveRelease(ctx, f, action, domain.ContentDigest([]byte(action)), domain.ContentDigest([]byte(probe)), []string{a.DecisionID, "activate", "edit", "primary", "other"})
@@ -1131,6 +1136,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						heads = append(heads, domain.Requirement{Scope: task.Scope, Project: projectID, RequirementSummary: domain.RequirementSummary{ID: name, Version: 1, Release: plan.Release, State: "REVIEWED", PlannedAt: opens}, Changes: []domain.RequirementChange{{Pipeline: id, Run: run, InputDigest: key}}})
 						plan.Requirements = append(plan.Requirements, domain.PlannedRequirement{ID: name, Version: 1})
 					}
+					if inventory {
+						for i := range members {
+							members[i].SignatureDigest = domain.ContentDigest([]byte(members[i].Run))
+							members[i].InventoryPresent = true
+						}
+					}
 					blocked := probe == "blocked" || probe == "blocked-review" || probe == "fail-open"
 					if !blocked {
 						links := append(heads[0].Changes, heads[1].Changes...)
@@ -1143,6 +1154,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					switch probe {
 					case "omit":
 						f.PlanChecks = nil
+					case "drop-inventory-gate":
+						f.Graph.Nodes = f.Graph.Nodes[:len(f.Graph.Nodes)-1]
+						f.Graph.Edges = f.Graph.Edges[:len(f.Graph.Edges)-1]
 					case "wrong-node":
 						f.PlanChecks[0].NodeID = "other"
 					case "wrong-definition":

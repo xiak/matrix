@@ -8959,7 +8959,7 @@
       },
       "ReleaseGraph": {
         "additionalProperties": false,
-        "description": "PLAN_CHECK pins distinct active project tasks on a scheduled release. All plan and verification roots must feed the same gate before activation.",
+        "description": "PLAN_CHECK pins distinct active project tasks on a scheduled release. At most one INVENTORY_CHECK applies its versioned policy to every signed Go publication, with or without a schedule. All checks and verification roots must join before approval.",
         "if": {
           "properties": {
             "nodes": {
@@ -8989,10 +8989,25 @@
             "type": "array"
           },
           "nodes": {
+            "contains": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "INVENTORY_CHECK"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
             "items": {
               "$ref": "#/components/schemas/ReleaseNode"
             },
-            "maxItems": 16,
+            "maxContains": 1,
+            "maxItems": 17,
+            "minContains": 0,
             "minItems": 1,
             "type": "array"
           },
@@ -9126,8 +9141,187 @@
         ],
         "type": "object"
       },
+      "ReleaseInventoryCheck": {
+        "additionalProperties": false,
+        "description": "Frozen candidate order. signatureDigest is SHA-256 of the verified PUBLISHED signature bytes. Only absent inventories omit the local replacement count. This gate does not assess vulnerabilities or licenses.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseInventoryItem"
+            },
+            "maxItems": 8,
+            "minItems": 2,
+            "type": "array"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "policy": {
+            "enum": [
+              "REQUIRE_INVENTORY_V1",
+              "NO_LOCAL_REPLACEMENTS_V1"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "nodeId",
+          "policy",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ReleaseInventoryItem": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "localReplacements": false,
+              "reason": {
+                "enum": [
+                  "NO_INVENTORY"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "BLOCKED"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "localReplacements": {
+                "minimum": 1
+              },
+              "reason": {
+                "enum": [
+                  "LOCAL_REPLACEMENT"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "BLOCKED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "localReplacements"
+            ]
+          },
+          {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "VERIFIED"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PASSED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "localReplacements"
+            ]
+          }
+        ],
+        "properties": {
+          "localReplacements": {
+            "maximum": 256,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "reason": {
+            "enum": [
+              "VERIFIED",
+              "NO_INVENTORY",
+              "LOCAL_REPLACEMENT"
+            ],
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "signatureDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASSED",
+              "BLOCKED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "manifestDigest",
+          "pipelineId",
+          "reason",
+          "runId",
+          "signatureDigest",
+          "status"
+        ],
+        "type": "object"
+      },
       "ReleaseNode": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "inventoryPolicy": false
+              }
+            },
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "INVENTORY_CHECK"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "properties": {
+                "condition": false,
+                "pipelineId": false
+              },
+              "required": [
+                "inventoryPolicy"
+              ]
+            }
+          }
+        ],
         "else": {
           "properties": {
             "task": false
@@ -9158,10 +9352,18 @@
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
             "type": "string"
           },
+          "inventoryPolicy": {
+            "enum": [
+              "REQUIRE_INVENTORY_V1",
+              "NO_LOCAL_REPLACEMENTS_V1"
+            ],
+            "type": "string"
+          },
           "kind": {
             "enum": [
               "VERIFY",
               "PLAN_CHECK",
+              "INVENTORY_CHECK",
               "CONDITION",
               "APPROVAL",
               "STOP",
@@ -9258,7 +9460,7 @@
             "type": "array"
           },
           "pipelineCount": {
-            "maximum": 16,
+            "maximum": 17,
             "minimum": 0,
             "type": "integer"
           },
@@ -9675,6 +9877,10 @@
       "ReleaseView": {
         "additionalProperties": false,
         "dependentRequired": {
+          "inventoryCheck": [
+            "graph",
+            "digest"
+          ],
           "planChecks": [
             "graph",
             "digest",
@@ -9682,6 +9888,38 @@
             "planPolicy"
           ],
           "template": [
+            "graph"
+          ]
+        },
+        "else": {
+          "properties": {
+            "inventoryCheck": false
+          }
+        },
+        "if": {
+          "properties": {
+            "graph": {
+              "properties": {
+                "nodes": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "INVENTORY_CHECK"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "digest",
             "graph"
           ]
         },
@@ -9707,7 +9945,7 @@
             "items": {
               "$ref": "#/components/schemas/ReleaseCandidate"
             },
-            "maxItems": 16,
+            "maxItems": 17,
             "minItems": 0,
             "type": "array"
           },
@@ -9720,6 +9958,9 @@
           },
           "graph": {
             "$ref": "#/components/schemas/ReleaseGraph"
+          },
+          "inventoryCheck": {
+            "$ref": "#/components/schemas/ReleaseInventoryCheck"
           },
           "plan": {
             "$ref": "#/components/schemas/ReleasePlan"
@@ -9777,7 +10018,7 @@
             "items": {
               "$ref": "#/components/schemas/ReleaseStep"
             },
-            "maxItems": 16,
+            "maxItems": 17,
             "minItems": 0,
             "type": "array"
           },
@@ -9797,6 +10038,11 @@
           "steps",
           "version"
         ],
+        "then": {
+          "required": [
+            "inventoryCheck"
+          ]
+        },
         "type": "object"
       },
       "ReporterPolicy": {

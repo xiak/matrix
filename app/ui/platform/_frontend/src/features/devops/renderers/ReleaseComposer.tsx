@@ -16,6 +16,7 @@ import {
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
 import ReleaseTemplates from "./ReleaseTemplates";
 import { DevelopmentScope, ReleaseRun } from "./WorkflowRun";
+import { InventoryEvidence } from "./ReleaseInventory";
 import { ReleaseImpact } from "./ReleaseImpact";
 import { FrozenPlan, PlanStart, usePlanStatus } from "./ReleasePlan";
 import { RepinTasks, TaskSelection, TaskWarning, usePlanTasks } from "./ReleasePlanTasks";
@@ -327,7 +328,9 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
               { nodes: graph.nodes, edges: graph.edges })}>{planText("title")}</Checkbox>
         </div>}
         <span role="status">{issue ? t(issue) : pinned ? t("tasks.locked") : t(flow.state === "EMPTY" || draft ? "saveFirst" : "ready")}</span>
-      </div> : <p role="status">{flow.planChecks?.some(row => row.status === "BLOCKED") ? t("tasks.blocked") :
+      </div> : <p role="status">{flow.inventoryCheck?.status === "BLOCKED" ?
+        t(flow.planChecks?.some(row => row.status === "BLOCKED") ? "inventory.bothBlocked" : "inventory.blocked") :
+        flow.planChecks?.some(row => row.status === "BLOCKED") ? t("tasks.blocked") :
         flow.state === "ARMED" && ready ? tasks.issue ? t("tasks.checking") : graph.planRequired ? planText("armed") : t("readyBatch") :
           t(`guidance.${flow.state}`)}</p>}
       {!locked && (canRepin || editable && tasks.issue) && <div className={styles.line}>
@@ -436,7 +439,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
         if (submission) {
           const { batch, action, reason } = submission;
           await releaseFlow(routes, project.id, credential, signal,
-            { ...command(batch, action, reason), expectedVersion: batch.version });
+            { ...command(batch, action, reason), expectedVersion: batch.version }, batch);
           return action === "APPROVE" ? "APPROVED" : "REJECTED";
         }
         const result = await read();
@@ -490,6 +493,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
           digest: batch.digest, expiresAt: batch.expiresAt })}><Workflow aria-hidden />{t("review.compose")}</Button>} />
     {batch && task && <>
       {batch.plan && planStatus && <FrozenPlan plan={batch.plan} status={planStatus} state={batch.state} checks={batch.planChecks} />}
+      <InventoryEvidence flow={batch} />
       <Batch flow={batch} reviewMode={task.mode} />
       <div className={styles.reviewActions}>
         <p>{t("review.hint")}</p>
@@ -700,7 +704,8 @@ function Impact({ flow, tasks }: { flow: ReleaseFlow; tasks?: ReturnType<typeof 
   return <section className={styles.impact} aria-label={t("scope")}>
     {flow.template && <TemplateSource origin={flow.template} />}
     {flow.plan && status && <FrozenPlan plan={flow.plan} status={status} state={flow.state} checks={flow.planChecks} />}
-    {tasks && flow.graph && <TaskSelection graph={flow.graph} tasks={tasks} />}
+    <InventoryEvidence flow={flow} />
+    {flow.state === "ARMED" && flow.graph && <TaskSelection graph={flow.graph} tasks={tasks} />}
     <strong>{t("scope")} · {flow.candidates.length}</strong>
     {flow.candidates.map((item) => <div key={item.pipelineId} className={styles.impactRow}>
       <strong>{item.repository}</strong>

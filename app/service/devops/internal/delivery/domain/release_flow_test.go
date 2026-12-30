@@ -119,6 +119,117 @@ func releaseWave(graph ReleaseGraph) ([]ReleaseMember, []ReleaseInput) {
 	return members, inputs
 }
 
+func TestInventoryGateFreezesEachPublishedCandidateBeforeApproval(t *testing.T) {
+	g := releaseGraph()
+	gate := ReleaseNode{ID: "modules", Kind: "INVENTORY_CHECK", InventoryPolicy: noLocalReplacements}
+	g.Nodes = append(g.Nodes, gate)
+	g.Edges = append(g.Edges, ReleaseEdge{From: gate.ID, To: "retry"})
+	if g.Validate(true) != nil {
+		t.Fatal("inventory requires no scheduled plan")
+	}
+	for label, breakGraph := range map[string]func(*ReleaseGraph){
+		"unknown":       func(x *ReleaseGraph) { x.Nodes[6].InventoryPolicy = "custom" },
+		"unversioned":   func(x *ReleaseGraph) { x.Nodes[6].InventoryPolicy = "" },
+		"misplaced":     func(x *ReleaseGraph) { x.Nodes[0].InventoryPolicy = requireInventory },
+		"duplicate":     func(x *ReleaseGraph) { copy := gate; copy.ID = "dup"; x.Nodes = append(x.Nodes, copy) },
+		"single source": func(x *ReleaseGraph) { x.Nodes[6].Pipeline = "freight" },
+		"skipped join":  func(x *ReleaseGraph) { x.Edges[5].To = "human" },
+		"downstream":    func(x *ReleaseGraph) { x.Edges[0].To = gate.ID },
+	} {
+		bad := g.clone()
+		breakGraph(&bad)
+		if bad.Validate(true) == nil {
+			t.Fatal("accepted invalid inventory node", label)
+		}
+		if bad.Validate(false) == nil && label != "skipped join" && label != "downstream" {
+			t.Fatal("untyped draft", label)
+		}
+	}
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	members, inputs := releaseWave(g)
+	for i := range members {
+		members[i].SignatureDigest = ContentDigest([]byte(members[i].Run))
+	}
+	members[0].InventoryPresent = true
+	members[0].LocalReplacements = 1
+	armed := ReleaseFlow{State: "ARMED", Project: "shop", Version: 2, Author: "editor", ActivatedBy: "owner", Graph: &g}
+	apply := func(f ReleaseFlow, actor, action string) (ReleaseFlow, error) {
+		cmd := ReleaseCommand{Action: action, Expected: &f.Version}
+		switch action {
+		case "START":
+			cmd.Inputs = inputs
+		case "APPROVE":
+			cmd.Digest = f.Digest
+			cmd.Reason = "inspected"
+		case "RELEASE":
+			cmd.Digest = f.Digest
+		}
+		return f.Apply("tenant", devops.SubjectRef{Kind: devops.SubjectUser, ID: actor}, cmd, now, members, nil, nil)
+	}
+	if armed.InventoryCheck() != nil {
+		t.Fatal("reported before start")
+	}
+	blocked, err := apply(armed, "starter", "START")
+	if err != nil || blocked.State != "BLOCKED" || !blocked.ValidInventory() {
+		t.Fatal("missing block", err)
+	}
+	report := blocked.InventoryCheck()
+	if report == nil || report.NodeID != gate.ID || report.Status != "BLOCKED" || len(report.Items) != 2 ||
+		report.Items[0].Reason != "LOCAL_REPLACEMENT" || *report.Items[0].LocalReplacements != 1 ||
+		report.Items[1].Reason != "NO_INVENTORY" || report.Items[1].LocalReplacements != nil {
+		t.Fatal("incorrect evidence", report)
+	}
+	if _, err = apply(blocked, "reviewer", "APPROVE"); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("blocked approval", err)
+	}
+	members[1].InventoryPresent = true
+	if blocked.InventoryCheck().Items[1].Reason != "NO_INVENTORY" {
+		t.Fatal("retroactive substitution")
+	}
+	strict, err := apply(armed, "starter", "START")
+	if err != nil || strict.State != "BLOCKED" || *strict.InventoryCheck().Items[1].LocalReplacements != 0 {
+		t.Fatal("local replacement alone must block", err)
+	}
+	relaxed := g.clone()
+	relaxed.Nodes[6].InventoryPolicy = requireInventory
+	armed.Graph = &relaxed
+	approved, err := apply(armed, "starter", "START")
+	if err != nil || approved.State != "WAITING_APPROVAL" || !approved.FrozenBatchMatches("tenant") || approved.InventoryCheck().Status != "PASSED" {
+		t.Fatal("a valid empty list and a disclosed local replacement are present", err)
+	}
+	if _, err = apply(approved, "starter", "APPROVE"); !errors.Is(err, ErrPublicationDenied) {
+		t.Fatal("self approval", err)
+	}
+	reviewed, err := apply(approved, "reviewer", "APPROVE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := members[1].SignatureDigest
+	members[1].SignatureDigest = members[0].SignatureDigest
+	if _, err = apply(reviewed, "shipper", "RELEASE"); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("replaced signature", err)
+	}
+	members[1].SignatureDigest = original
+	released, err := apply(reviewed, "shipper", "RELEASE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := members[0]
+	e := Enrollment{Destination: Destination{Scope: devops.ResourceScope{TenantID: "tenant"}, ProjectID: "shop", PipelineID: m.Pipeline, RevisionDigest: m.Revision}, Target: m.Target}
+	d := Delivery{Candidate: Candidate{RunID: m.Run, Commit: m.Commit}, Artifact: &ArtifactVersion{ID: m.ArtifactID, ManifestDigest: m.Manifest}}
+	if !released.AllowsDeployment(e, d, Handoff{}, now) {
+		t.Fatal("valid release refused")
+	}
+	released.Members[1].LocalReplacements = 1
+	if released.AllowsDeployment(e, d, Handoff{}, now) {
+		t.Fatal("other member changed after release")
+	}
+	members[0].SignatureDigest = ""
+	if _, err = apply(armed, "starter", "START"); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("missing signature accepted", err)
+	}
+}
+
 func TestPlanPolicyRevisionsAreScopedAndBounded(t *testing.T) {
 	p := NewPlanPolicy("tenant", "shop", 0, PlatformPlanLimits())
 	if !p.ValidFor("tenant", "shop") || p.ValidFor("other", "shop") || p.ValidFor("tenant", "other") {
@@ -361,6 +472,30 @@ func TestScheduledReleaseBindsProjectChecksToEveryApprovalPath(t *testing.T) {
 	if err := g.Validate(true); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("template fits all supported roots with a conditional review", func(t *testing.T) {
+		full := g.clone()
+		attach := func(n ReleaseNode) {
+			full.Nodes = append(full.Nodes, n)
+			full.Edges = append(full.Edges, ReleaseEdge{From: n.ID, To: "retry"})
+		}
+		for _, id := range []string{"cart", "offer", "pay", "app", "order", "api"} {
+			attach(ReleaseNode{ID: id, Kind: "VERIFY", Pipeline: devops.ResourceID(id)})
+		}
+		for _, name := range []string{"pair", "wave"} {
+			task := publish(TeamTask{}, name, 2)
+			attach(ReleaseNode{ID: name, Kind: "PLAN_CHECK", Task: &task.Active.TeamTaskRef})
+		}
+		attach(ReleaseNode{ID: "modules", Kind: "INVENTORY_CHECK", InventoryPolicy: noLocalReplacements})
+		zero := uint64(0)
+		template, err := (SaveTemplate{Expected: &zero, Name: "Full release", Graph: full}).Revision("tenant", "shop", now)
+		if err != nil || !template.ValidFor("tenant", "shop") {
+			t.Fatal("full template", err)
+		}
+		full.Nodes = append(full.Nodes, ReleaseNode{ID: "extra", Kind: "STOP"})
+		if full.Validate(false) == nil {
+			t.Fatal("overfull draft")
+		}
+	})
 	for desc, breakGraph := range map[string]func(*ReleaseGraph){
 		"without scheduled plan":   func(g *ReleaseGraph) { g.PlanRequired = false },
 		"forged input":             func(g *ReleaseGraph) { g.Nodes[6].Pipeline = "tax" },
@@ -395,6 +530,34 @@ func TestScheduledReleaseBindsProjectChecksToEveryApprovalPath(t *testing.T) {
 		f.PlanPolicy = &policy
 		return f.Apply("tenant", user("starter"), ReleaseCommand{Action: "START", Expected: &f.Version, Inputs: inputs, Plan: &plan}, now, members, heads, nil, a, b)
 	}
+	t.Run("all checks settle before a blocked join", func(t *testing.T) {
+		both := armed
+		graph := g.clone()
+		graph.Nodes = append(graph.Nodes, ReleaseNode{ID: "inventory", Kind: "INVENTORY_CHECK", InventoryPolicy: requireInventory})
+		graph.Edges = append(graph.Edges, ReleaseEdge{From: "inventory", To: "retry"})
+		both.Graph = &graph
+		current := slices.Clone(members)
+		for i := range current {
+			current[i].SignatureDigest = ContentDigest([]byte(current[i].Run))
+		}
+		both.PlanPolicy = &policy
+		frozen, err := both.Apply("tenant", user("starter"), ReleaseCommand{Action: "START", Expected: &both.Version, Inputs: inputs, Plan: &plan}, now, current, heads, nil, required, linked)
+		if err != nil || frozen.State != "BLOCKED" || frozen.InventoryCheck().Status != "BLOCKED" || len(frozen.PlanChecks) != 2 {
+			t.Fatal("incomplete join", err)
+		}
+		for _, s := range frozen.Steps(frozen.State) {
+			want := "SKIPPED"
+			switch s.ID {
+			case "a", "b", "linked":
+				want = "SUCCEEDED"
+			case "inventory", "both":
+				want = "BLOCKED"
+			}
+			if s.State != want {
+				t.Fatal(s)
+			}
+		}
+	})
 	blocked, err := start(armed, required, linked)
 	if err != nil || blocked.State != "BLOCKED" || !blocked.ValidPlanChecks("tenant") || len(blocked.PlanChecks) != 2 {
 		t.Fatal("blocked batch", err)

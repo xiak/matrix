@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { CalendarCheck2, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, RefreshCw } from "lucide-react";
+import { CalendarCheck2, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, PackageCheck, RefreshCw } from "lucide-react";
 import { Button, NativeSelect, Spinner } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Edge } from "../domain/releaseGraph";
@@ -13,6 +13,7 @@ import { deliveryClient, stages, type ChangeEvidence, type ChangeReference, type
 import { changeTiming } from "../repositories/changeTiming";
 import { moveSelection, RunDetails } from "./DeliveryWorkbench";
 import { stepProgress } from "./ReleaseCanvas";
+import { InventoryEvidence } from "./ReleaseInventory";
 import { PlanEvidence } from "./ReleasePlan";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./PipelineRun.module.css";
@@ -24,7 +25,7 @@ type Stage = typeof stages[number];
 type Progress = ChangeEvidence["flow"]["stages"][number]["state"] | "REJECTED" | "AWAITING_REVIEW" | "UNKNOWN";
 type Point = { key: string; label: string; state: Progress; status: string; pipeline?: string; stage?: Stage; branch?: string };
 type Column = { title: string; short: string; nodes: Point[] };
-type Row = { id: string; name: string; source: string; planNode?: string };
+type Row = { id: string; name: string; source: string; check?: { id: string; kind: "PLAN_CHECK" | "INVENTORY_CHECK" } };
 const marks = { SUCCEEDED: CircleCheck, WAITING: CircleDashed, RUNNING: LoaderCircle, SKIPPED: CircleMinus,
   FAILED: CircleX, REJECTED: CircleX, CANCELLED: CircleMinus, BLOCKED: CircleStop, AWAITING_REVIEW: CircleDashed,
   UNKNOWN: CircleDashed };
@@ -48,7 +49,7 @@ function Board({ rows, columns, edges, selected, choose, children }: {
   return <div className={styles.root} data-workflow>
     <section className={styles.scroller} aria-label={t("title")} onKeyDown={e => moveSelection(e, "focus")}>
       <div className={styles.flowLanes} data-columns={columns.length}>
-        <div className={styles.repoHeading}>{t(rows.some(row => row.planNode) ? "inputs" : "repositories")} <small>{rows.length}</small></div>
+        <div className={styles.repoHeading}>{t(rows.some(row => row.check) ? "inputs" : "repositories")} <small>{rows.length}</small></div>
         <div className={styles.flowHeaders}>
           {columns.map(({ title, short, nodes }, index) => {
             const tones = nodes.map(n => tone(n.state));
@@ -61,8 +62,10 @@ function Board({ rows, columns, edges, selected, choose, children }: {
         </div>
         <div className={styles.sources}>
           {rows.map(row => <div key={row.id} className={styles.repo}
-            data-current={!!current && (row.planNode ? row.planNode === current.key : row.id === current.pipeline)}>
-            {row.planNode ? <CalendarCheck2 aria-hidden /> : <GitBranch aria-hidden />}<div><strong title={row.name}>{row.name}</strong>
+            data-current={!!current && (row.check ? row.check.id === current.key : row.id === current.pipeline)}>
+            {row.check?.kind === "INVENTORY_CHECK" ? <PackageCheck aria-hidden /> :
+              row.check ? <CalendarCheck2 aria-hidden /> : <GitBranch aria-hidden />}
+            <div><strong title={row.name}>{row.name}</strong>
               <small title={row.source}>{row.source}</small></div>
           </div>)}
         </div>
@@ -159,7 +162,9 @@ export function PipelineEvidence({ project, source, observation, name, verificat
 export function ReleaseRun({ flow, pipelines, ...access }: Runtime) {
   const t = useTranslations("ReleaseFlow");
   const runs = useTranslations("PipelineRuns");
-  const [selected, select] = useState(() => flow.planChecks?.find(c => c.status === "BLOCKED")?.nodeId);
+  const inventory = flow.inventoryCheck;
+  const [selected, select] = useState(() => flow.planChecks?.find(c => c.status === "BLOCKED")?.nodeId ??
+    (inventory?.status === "BLOCKED" ? inventory.nodeId : undefined));
   const { nodes, edges } = flow.graph!;
   const sources = nodes.filter(n => n.kind === "VERIFY");
   const rows: Row[] = sources.map(n => {
@@ -168,13 +173,17 @@ export function ReleaseRun({ flow, pipelines, ...access }: Runtime) {
       source: flow.candidates.find(m => m.pipelineId === id)!.repository };
   });
   for (const check of flow.planChecks ?? []) {
-    rows.push({ id: "plan:" + check.nodeId, planNode: check.nodeId, name: check.name, source: t("PLAN_CHECK") + " · v" + check.version });
+    rows.push({ id: "plan:" + check.nodeId, check: { id: check.nodeId, kind: "PLAN_CHECK" },
+      name: check.name, source: t("PLAN_CHECK") + " · v" + check.version });
   }
-  const groups = [[...sources, ...nodes.filter(n => n.kind === "PLAN_CHECK")], nodes.filter(n => n.kind === "CONDITION"),
+  if (inventory) rows.push({ id: "inventory:" + inventory.nodeId, check: { id: inventory.nodeId, kind: "INVENTORY_CHECK" },
+    name: t("INVENTORY_CHECK"), source: t(`inventory.${inventory.policy}`) });
+  const checks = [...sources, ...nodes.filter(n => n.kind === "PLAN_CHECK"), ...nodes.filter(n => n.kind === "INVENTORY_CHECK")];
+  const groups = [checks, nodes.filter(n => n.kind === "CONDITION"),
     nodes.filter(n => n.kind === "APPROVAL" || n.kind === "STOP"), nodes.filter(n => n.kind === "RELEASE")];
   const headings = ["verify", "condition", "approval", "release"] as const;
   const columns = groups.map((group, i): Column => ({
-    title: i === 0 && flow.planChecks ? runs("checks") : runs(headings[i]!), short: runs(`short.${headings[i]!}`),
+    title: i === 0 && (inventory || flow.planChecks) ? runs("checks") : runs(headings[i]!), short: runs(`short.${headings[i]!}`),
     nodes: group.map(n => {
       const state = stepProgress(n, flow.state, flow.steps);
       const branch = edges.find(e => e.to === n.id)?.on;
@@ -188,7 +197,8 @@ export function ReleaseRun({ flow, pipelines, ...access }: Runtime) {
   const result = flow.planChecks?.find(c => c.nodeId === selected);
   const picked = columns.flatMap(c => c.nodes).find(n => n.key === selected);
   return <Board rows={rows} columns={columns} edges={edges} selected={selected} choose={select}>
-    {result && flow.plan ? <PlanEvidence check={result} plan={flow.plan} /> :
+    {inventory && selected === inventory.nodeId ? <InventoryEvidence flow={flow} /> :
+      result && flow.plan ? <PlanEvidence check={result} plan={flow.plan} /> :
       member ? <PipelineEvidence key={member.pipelineId} project={flow.projectId} source={member}
       name={rows.find(row => row.id === member.pipelineId)!.name} {...access} /> :
       <div className={styles.bar} role="status">{node && picked ? <div className={styles.caption}>

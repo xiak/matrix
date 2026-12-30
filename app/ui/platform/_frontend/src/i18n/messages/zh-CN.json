@@ -638,6 +638,22 @@
       "locked": "删除所有计划检查节点后才能取消按计划发布。"
     },
     "PLAN_CHECK": "计划检查",
+    "INVENTORY_CHECK": "依赖清单检查",
+    "inventoryBindings": "每个流程最多添加一个清单检查，须选择核对策略。",
+    "inventory": {
+      "policy": "清单策略",
+      "REQUIRE_INVENTORY_V1": "要求已核实的清单",
+      "NO_LOCAL_REPLACEMENTS_V1": "要求清单且禁止本地替换",
+      "scope": "仅核对本批 Go 可执行文件的依赖清单，检查范围不含漏洞和许可证。",
+      "NO_INVENTORY": "缺少清单",
+      "VERIFIED": "清单已核实",
+      "LOCAL_REPLACEMENT": "含本地替换",
+      "count": "本地替换 {count} 项",
+      "receipt": "查看发布回执",
+      "signature": "发布回执签名摘要",
+      "blocked": "依赖清单检查未通过，已跳过审批和发布。选择清单节点查看各仓原因。",
+      "bothBlocked": "计划和依赖清单检查均未通过，已跳过审批和发布。选择相应节点查看原因。"
+    },
     "REPIN": "更新任务版本",
     "taskBindings": "按计划发布最多支持 4 个不同的团队任务。",
     "review": {
@@ -799,6 +815,7 @@
     "hint": {
       "VERIFY": "核对该流水线的主干合并记录、签名和制品。",
       "PLAN_CHECK": "按所选版本检查计划中的每项需求。所有检查通过后才会继续。",
+      "INVENTORY_CHECK": "发起时按各仓已验签的发布回执核对 Go 依赖清单。缺少清单会阻断发布。",
       "CONDITION": "按所有制品的实际构建尝试次数选择分支。",
       "APPROVAL": "由另一名有权限的成员审核整批制品。",
       "STOP": "终止此批次，保留制品和核验结果。",

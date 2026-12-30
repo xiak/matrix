@@ -1284,6 +1284,43 @@ func publishedCompanion(t *testing.T) ReleaseSource {
 	return ReleaseSource{Timeline: Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: r.Input.PipelineRevisionDigest, Enrollment: &e, Deliveries: []domain.Delivery{d}}, Evidence: []RunEvidence{evidence}, SourceID: "two", Repository: "team/packing"}
 }
 
+func TestReleaseInventoryUsesOnlyTheVerifiedPublication(t *testing.T) {
+	src := publishedCompanion(t)
+	gate := &domain.ReleaseGraph{Nodes: []domain.ReleaseNode{{ID: "modules", Kind: "INVENTORY_CHECK", InventoryPolicy: "NO_LOCAL_REPLACEMENTS_V1"}}}
+	enrollment := *src.Timeline.Enrollment
+	read := func(g *domain.ReleaseGraph) (domain.ReleaseMember, error) {
+		result, err := verifyBatch(t.Context(), enrollment.Destination.Scope.TenantID, []ReleaseSource{src}, g, false)
+		if err != nil {
+			return domain.ReleaseMember{}, err
+		}
+		return result[0], nil
+	}
+	m, err := read(gate)
+	if err != nil || m.InventoryPresent || m.SignatureDigest == "" {
+		t.Fatal("legacy publication", err)
+	}
+	records := src.Evidence[0].Records
+	last := &records[len(records)-1].Receipt
+	last.Change.Inventory = &domain.GoInventory{Module: "example.org/packing", GoVersion: "go1.26.8", BinaryDigest: domain.ContentDigest([]byte("packing")), Modules: []domain.LinkedModule{
+		{Path: "example.org/box", Version: "v1.0.0", Local: true},
+		{Path: "example.org/label", Version: "v1.0.0", Replacement: &domain.ModuleVersion{Path: "example.org/label", Version: "v1.2.0"}},
+	}}
+	if _, err := read(gate); !errors.Is(err, errEvidence) {
+		t.Fatal("accepted unsigned inventory", err)
+	}
+	key := ed25519.NewKeyFromSeed([]byte(strings.Repeat("2", ed25519.SeedSize)))
+	sig := ed25519.Sign(key, last.Change.SigningBytes(enrollment))
+	last.Signature = hex.EncodeToString(sig)
+	m, err = read(gate)
+	if err != nil || !m.InventoryPresent || m.LocalReplacements != 1 || m.SignatureDigest != domain.ContentDigest(sig) {
+		t.Fatal("wrong receipt", m, err)
+	}
+	m, err = read(nil)
+	if err != nil || m.InventoryPresent || m.LocalReplacements != 0 || m.SignatureDigest != "" {
+		t.Fatal("changed ordinary batch", err)
+	}
+}
+
 func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key ed25519.PrivateKey, handoff domain.Handoff) {
 	t.Helper()
 	s := source.Timeline

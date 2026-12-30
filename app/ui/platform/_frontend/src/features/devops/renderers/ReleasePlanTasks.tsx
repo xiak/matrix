@@ -7,6 +7,7 @@ import { planNodes, type Graph } from "../domain/releaseGraph";
 import { samePin, teamPin, validReason, type TeamPin } from "../domain/teamTask";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { teamClient } from "../repositories/teamTasks";
+import { InventoryRule } from "./ReleaseInventory";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ReleaseComposer.module.css";
 
@@ -59,7 +60,7 @@ export function TaskProof({ pin }: { pin: TeamPin }) {
 
 export function TaskSelection({ graph, tasks, compare = false }: { graph: Graph; tasks?: PlanTasks; compare?: boolean }) {
   const t = useTranslations("ReleaseFlow.tasks");
-  return planNodes(graph).map(({ id, task }) => {
+  const plans = planNodes(graph).map(({ id, task }) => {
     const active = tasks?.active?.find(a => a.id === task.id);
     const current = active && samePin(task, active);
     return <div className={styles.pinnedTask} key={id} data-pinned-task={task.id}>
@@ -70,6 +71,7 @@ export function TaskSelection({ graph, tasks, compare = false }: { graph: Graph;
       {compare && !current && active && <TaskProof pin={active} />}
     </div>;
   });
+  return <>{plans}<InventoryRule graph={graph} /></>;
 }
 
 export function ChooseTask({ graph, tasks, replace, close, choose }: {

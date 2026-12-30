@@ -3,16 +3,20 @@
 import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Ban, CalendarCheck2, CheckCircle2, ChevronRight, CircleDashed, CircleStop, CircleX, GitBranch, GitPullRequest,
-  LayoutGrid, ListTree, LoaderCircle, PanelRight, Plus, Rocket, SkipForward, SlidersHorizontal, Trash2, UserCheck, Workflow } from "lucide-react";
+  LayoutGrid, ListTree, LoaderCircle, PackageCheck, PanelRight, Plus, Rocket, SkipForward, SlidersHorizontal, Trash2, UserCheck, Workflow } from "lucide-react";
 import { Button, FormField, NativeSelect } from "@ui/xiak";
-import { connect, coordinate, isRoot, kinds, outputs, planNodes, targets, type Branch, type Graph, type Kind, type ReleaseNode } from "../domain/releaseGraph";
+import {
+  connect, coordinate, inventoryPolicies, isRoot, kinds, outputs, planNodes, releaseNodeLimit, targets,
+  type Branch, type Graph, type InventoryPolicy, type Kind, type ReleaseNode
+} from "../domain/releaseGraph";
 import { samePin, type TeamPin } from "../domain/teamTask";
 import { ChooseTask, TaskProof, type PlanTasks } from "./ReleasePlanTasks";
 import type { ResourceChoice } from "../repositories/provisioning";
 import type { ReleaseFlow } from "../repositories/releaseFlow";
 import styles from "./ReleaseComposer.module.css";
 
-const icons = { VERIFY: GitPullRequest, PLAN_CHECK: CalendarCheck2, CONDITION: GitBranch, APPROVAL: UserCheck, STOP: CircleStop, RELEASE: Rocket };
+const icons = { VERIFY: GitPullRequest, PLAN_CHECK: CalendarCheck2, INVENTORY_CHECK: PackageCheck,
+  CONDITION: GitBranch, APPROVAL: UserCheck, STOP: CircleStop, RELEASE: Rocket };
 const statusIcons = { WAITING: CircleDashed, SUCCEEDED: CheckCircle2, SKIPPED: SkipForward,
   RUNNING: LoaderCircle, REJECTED: Ban, FAILED: CircleX, BLOCKED: CircleStop };
 const ReleaseDiagram = lazy(() => import("./ReleaseDiagram"));
@@ -39,11 +43,12 @@ export function template(pipelines: ResourceChoice[], branch: boolean): Graph {
   return graph;
 }
 
+const columns: Kind[][] = [kinds.filter(isRoot), ["CONDITION"], ["STOP", "APPROVAL"], ["RELEASE"]];
+
 // API-created flows may have no layout. Keep the frozen graph intact, and
 // always respect a saved placement, including individual nodes at the origin.
 export function canvasLayout(graph: Graph): Graph {
   if (graph.nodes.length < 2 || graph.nodes.some(n => n.x !== 0 || n.y !== 0)) return graph;
-  const columns: Kind[][] = [["VERIFY", "PLAN_CHECK"], ["CONDITION"], ["STOP", "APPROVAL"], ["RELEASE"]];
   const groups = columns.map(kinds => kinds.flatMap(kind => graph.nodes.filter(n => n.kind === kind)))
     .filter(group => group.length);
   const height = Math.max(...groups.map(group => group.length));
@@ -94,7 +99,9 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
   });
   const [wire, setWire] = useState<Link>();
   const [picker, pick] = useState<{ position: Point; replace?: string }>();
-  const canAddTask = graph.planRequired && planNodes(graph).length < 4 && graph.nodes.length < 16;
+  const canAdd = (kind: Kind) => graph.nodes.length < releaseNodeLimit &&
+    (kind !== "PLAN_CHECK" || (graph.planRequired && planNodes(graph).length < 4)) &&
+    (kind !== "INVENTORY_CHECK" || !graph.nodes.some(n => n.kind === kind));
   const [focus, setFocus] = useState<{ id: string }>();
   const [free, setFree] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -125,6 +132,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
       const task = results?.find(row => row.nodeId === n.id) ?? tasks.active?.find(a => a.id === n.task?.id);
       return (task?.name ?? n.task.id.slice(0, 11)) + " · v" + n.task.version;
     }
+    if (n.inventoryPolicy) return t(`inventory.${n.inventoryPolicy}`);
     if (n.kind === "VERIFY") return n.pipelineId
       ? pipelines.find((p) => p.id === n.pipelineId)?.name ?? n.pipelineId : t("choose");
     return n.condition ? t(n.condition) : "";
@@ -147,7 +155,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
     });
   }
   function chooseTask(position: Point, replace?: string) {
-    if (!editable || (!replace && !canAddTask)) return;
+    if (!editable || (!replace && !canAdd("PLAN_CHECK"))) return;
     setWire(undefined);
     tasks.setChoosing(true);
     tasks.refresh();
@@ -158,19 +166,20 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
     pick(undefined);
   }
   function add(kind: Kind, position = freePosition(graph, kind), task?: TeamPin) {
-    if (!editable || !kinds.includes(kind) || graph.nodes.length >= 16) return;
+    if (!editable || !kinds.includes(kind) || !canAdd(kind)) return;
     if (kind === "PLAN_CHECK" && !task) return chooseTask(position);
     let i = 1;
     while (graph.nodes.some((n) => n.id === kind.toLowerCase() + i)) i++;
     const next: ReleaseNode = { id: kind.toLowerCase() + i, kind, x: coordinate(position.x), y: coordinate(position.y) };
     if (kind === "CONDITION") next.condition = "HAS_RETRY";
+    if (kind === "INVENTORY_CHECK") next.inventoryPolicy = "REQUIRE_INVENTORY_V1";
     if (task) next.task = task;
     setWire(undefined);
     setToolsOpen(false);
     setInspecting(true);
     const added = { ...graph, nodes: [...graph.nodes, next] };
     const join = graph.nodes.find(n => n.kind === "CONDITION") ?? graph.nodes.find(n => n.kind === "APPROVAL");
-    onChange(task && join ? connect(added, next.id, join.id) : added);
+    onChange((task || next.inventoryPolicy) && join ? connect(added, next.id, join.id) : added);
     reveal(next.id);
   }
   function update(key: string, patch: Partial<ReleaseNode>) {
@@ -197,7 +206,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
     const Icon = icons[n.kind], StateIcon = status && statusIcons[status.tone];
     const name = label(n) + (status ? " · " + status.text : "");
     const bound = n.pipelineId || n.task;
-    const hint = bound ? kindName(n.kind) : n.kind === "VERIFY" || n.kind === "PLAN_CHECK" || n.kind === "CONDITION" ? detailOf(n)
+    const hint = bound ? kindName(n.kind) : isRoot(n.kind) || n.kind === "CONDITION" ? detailOf(n)
       : status ? status.text : t(`description.${n.kind}`);
     return <div className={styles.tile} data-kind={n.kind} data-skipped={status && status.tone === "SKIPPED" || undefined}>
       <Button variant="ghost" className={styles.node} data-node-id={n.id} data-kind={n.kind}
@@ -244,7 +253,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
         {editable && <div className={styles.kinds} hidden={narrow && !toolsOpen} role="group" aria-label={t("nodes")}>
           {kinds.map(kind => {
             const Icon = icons[kind];
-            const disabled = kind === "PLAN_CHECK" ? !canAddTask : graph.nodes.length >= 16;
+            const disabled = !canAdd(kind);
             return <Button key={kind} data-add={kind} size="small" variant="ghost" draggable={!column && !disabled}
               disabled={disabled} title={kind === "PLAN_CHECK" ? t("tasks.gate") : undefined} onDragStart={e => {
                 e.dataTransfer.setData(nodeFormat, kind);
@@ -259,7 +268,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
             onClick={() => setInspecting(!inspecting)}><PanelRight aria-hidden /></Button>}
       </div>
       {column ? <div role="region" aria-label={t("canvas")} className={styles.compact} data-canvas="vertical">
-        {(["VERIFY", "PLAN_CHECK", "CONDITION", "STOP", "APPROVAL", "RELEASE"] as const).map(kind => {
+        {columns.flat().map(kind => {
           const group = graph.nodes.filter(n => n.kind === kind);
           return group.length > 0 && <div className={styles.stack} key={kind}>
             {group.map(n => <div key={n.id}>{renderNode(n.id)}</div>)}
@@ -299,6 +308,12 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
             <option value="HAS_RETRY">{t("HAS_RETRY")}</option>
             <option value="ALL_FIRST_PASS">{t("ALL_FIRST_PASS")}</option>
           </NativeSelect></FormField>}
+        {node.inventoryPolicy && (editable ? <FormField label={t("inventory.policy")}>
+          <NativeSelect name="inventory-policy" value={node.inventoryPolicy}
+            onChange={e => update(node.id, { inventoryPolicy: e.currentTarget.value as InventoryPolicy })}>
+            {inventoryPolicies.map(policy => <option key={policy} value={policy}>{t(`inventory.${policy}`)}</option>)}
+          </NativeSelect>
+        </FormField> : <strong>{t(`inventory.${node.inventoryPolicy}`)}</strong>)}
         {node.task && <div className={styles.pinnedTask}>
           {pinned && <><strong><bdi>{pinned.name}</bdi> · v{pinned.version}</strong>
             <span>{t("tasks.limit", { count: pinned.minimumPipelines })}</span></>}
@@ -339,7 +354,7 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
       choose={pin => {
         closePicker();
         if (picker.replace) update(picker.replace, { task: pin });
-        else if (canAddTask) add("PLAN_CHECK", picker.position, pin);
+        else if (canAdd("PLAN_CHECK")) add("PLAN_CHECK", picker.position, pin);
       }} />}
   </div>;
 }

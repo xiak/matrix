@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { activationIssue, connect, templateName } from "../domain/releaseGraph";
+import { activationIssue, connect, templateName, type Graph, type InventoryPolicy } from "../domain/releaseGraph";
 import { preparePlan, planStatusAt, validPlan } from "../domain/releasePlan";
 import { installedRoutes } from "../repositories/delivery";
 import { releaseFlow, releasePermissions, releaseReview } from "../repositories/releaseFlow";
@@ -1437,6 +1437,250 @@ it("fails closed on foreign or mismatched plan evidence, incoherent steps and ea
   for (let i = 0; i < malformed.length; i++) {
     await expect(releaseFlow(installedRoutes, project.id, "subject", new AbortController().signal)).rejects.toThrow();
   }
+});
+
+const requireInventory = "REQUIRE_INVENTORY_V1", noLocal = "NO_LOCAL_REPLACEMENTS_V1";
+const inventoryId = "inventory_check1";
+function inventoryGraph(source = graph, policy: InventoryPolicy = noLocal): Graph {
+  const gate = source.nodes.find(n => n.kind === "CONDITION") ?? source.nodes.find(n => n.kind === "APPROVAL")!;
+  const node = { id: inventoryId, kind: "INVENTORY_CHECK" as const, x: 24, y: 297, inventoryPolicy: policy };
+  return { ...source, nodes: [...source.nodes, node], edges: [...source.edges, { from: node.id, to: gate.id }] };
+}
+const strictGraph = inventoryGraph();
+const receiptSignature = "sha256:" + "f".repeat(64);
+const inventoryResults = (policy: InventoryPolicy = noLocal, local: number | null = 0) => {
+  const reason = local === null ? "NO_INVENTORY" : policy === noLocal && local > 0 ? "LOCAL_REPLACEMENT" : "VERIFIED";
+  const status = reason === "VERIFIED" ? "PASSED" : "BLOCKED";
+  const items = batch.candidates.map(({ pipelineId, runId, manifestDigest }, i) => ({
+    pipelineId, runId, manifestDigest, signatureDigest: i ? receiptSignature : digest,
+    status: i ? status : "PASSED", reason: i ? reason : "VERIFIED",
+    ...(!i || local !== null ? { localReplacements: i ? local : 0 } : {})
+  }));
+  return { nodeId: inventoryId, policy, status, items };
+};
+
+function inventoryBatch(local: number | null = 0, policy: InventoryPolicy = noLocal, planBlocked?: boolean) {
+  const input = planBlocked === undefined ? batch : freeze(planBlocked);
+  const graph = inventoryGraph(input.graph, policy);
+  const inventoryCheck = inventoryResults(policy, local);
+  const blocked = inventoryCheck.status === "BLOCKED" || planBlocked;
+  const steps = graph.nodes.map(n => ({ nodeId: n.id, state:
+    n.kind === "VERIFY" ? "SUCCEEDED" : n.kind === "INVENTORY_CHECK" ?
+      inventoryCheck.status === "PASSED" ? "SUCCEEDED" : "BLOCKED" :
+    n.kind === "PLAN_CHECK" ? n.id === "plan_check1" && planBlocked ? "BLOCKED" : "SUCCEEDED" :
+    blocked ? "SKIPPED" : n.kind === "CONDITION" ? "SUCCEEDED" : n.kind === "STOP" ? "SKIPPED" : "WAITING"
+  }));
+  return { ...input, graph, inventoryCheck, state: blocked ? "BLOCKED" : "WAITING_APPROVAL", steps };
+}
+
+it("adds a single inventory root without a plan, edits the policy and starts only on explicit confirmation", async () => {
+  const strict = { graph: strictGraph, steps: waiting(strictGraph) };
+  const f = service(draft, { ...draft, ...strict, version: 2 }, { ...armed, ...strict, version: 3 },
+    { ...inventoryBatch(1), version: 4 });
+  render(view());
+  await stage("DRAFT");
+  const add = document.querySelector<HTMLButtonElement>("[data-add=INVENTORY_CHECK]")!;
+  if (add.closest("[hidden]")) fireEvent.click(screen.getByRole("button", { name: /添加节点|Add node/ }));
+  fireEvent.click(add);
+  expect(add.disabled).toBe(true);
+  expect(document.querySelector<HTMLInputElement>("[name=plan-required]")!.checked).toBe(false);
+  expect(document.querySelector<HTMLSelectElement>("[name=next-node]")!.value).toBe("retry");
+  expect(document.querySelector<HTMLSelectElement>("[name=inventory-policy]")!.value).toBe(requireInventory);
+  choose("inventory-policy", noLocal);
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(action("ACTIVATE").disabled).toBe(false));
+  expect(JSON.parse(f.mock.calls[1]![1].body)).toEqual({ action: "SAVE", expectedVersion: 1, graph: strictGraph });
+  for (const key of ["ACTIVATE", "START"]) {
+    fireEvent.click(action(key));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("[data-inventory-policy]")?.getAttribute("data-inventory-policy")).toBe(noLocal);
+    expect(dialog.querySelector("[data-inventory-check]")).toBeNull();
+    fireEvent.click(dialog.querySelector(`[data-confirm="${key}"]`)!);
+    await stage(key === "ACTIVATE" ? "ARMED" : "BLOCKED");
+  }
+  expect(JSON.parse(f.mock.calls[3]![1].body)).toEqual({ action: "START", expectedVersion: 3,
+    inputs: armed.candidates.map(({ pipelineId, runId }) => ({ pipelineId, runId })) });
+  expect(document.querySelector("[data-inventory-check=inventory_check1][data-inventory-status=BLOCKED]")).toBeTruthy();
+  expect(document.querySelector("[data-inventory-pipeline=tax][data-inventory-reason=LOCAL_REPLACEMENT]")).toBeTruthy();
+  expect(document.querySelectorAll("[data-step-state=SKIPPED]")).toHaveLength(4);
+  expect(action("APPROVE")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
+it("loads the inventory policy from the exact historical template and makes a changed policy a custom graph", async () => {
+  const old = inventoryGraph(graph, requireInventory);
+  const f = service(draft, templates, { ...revision, graph: strictGraph },
+    { ...revision, version: 1, graph: old, digest: origin.contentDigest },
+    { ...draft, version: 2, graph: strictGraph, steps: waiting(strictGraph) });
+  render(view());
+  await stage("DRAFT");
+  await pickTemplate("workflow-templates");
+  await pickTemplate("open-template");
+  await pickTemplate("older-template");
+  await waitFor(() => expect(document.querySelector("[data-template-version='1']")).toBeTruthy());
+  fireEvent.click(action("apply-template"));
+  expect(screen.getByRole("dialog").querySelector("[data-inventory-policy]")?.getAttribute("data-inventory-policy")).toBe(requireInventory);
+  fireEvent.click(document.querySelector("[data-confirm=apply-template]")!);
+  expect(document.querySelector("[data-loaded-template='1']")).toBeTruthy();
+  choose("selected-node", inventoryId);
+  expect(document.querySelector<HTMLSelectElement>("[name=inventory-policy]")!.value).toBe(requireInventory);
+  choose("inventory-policy", noLocal);
+  expect(document.querySelector("[data-loaded-template]")).toBeNull();
+  expect(document.querySelector("[data-custom-draft]")).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.click(action("SAVE"));
+  await waitFor(() => expect(action("ACTIVATE").disabled).toBe(false));
+  expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ action: "SAVE", expectedVersion: 1, graph: strictGraph });
+});
+
+it.each([[null, false], [0, true], [2, true]] as const)(
+  "settles plan and inventory roots independently (local count %s, plan blocked %s)", async (local, planBlocked) => {
+    const f = service(inventoryBatch(local, noLocal, planBlocked));
+    render(view());
+    await stage("BLOCKED");
+    const inventory = document.querySelector<HTMLButtonElement>("[data-node-id=inventory_check1]")!;
+    expect(inventory.dataset.stepState).toBe(local === 0 ? "SUCCEEDED" : "BLOCKED");
+    expect(document.querySelector("[data-node-id=plan_check1]")?.getAttribute("data-step-state")).toBe(planBlocked ? "BLOCKED" : "SUCCEEDED");
+    expect(document.querySelectorAll("[data-step-state=SKIPPED]")).toHaveLength(4);
+    expect(document.querySelectorAll("[data-workflow] [data-pipeline]")).toHaveLength(2);
+    fireEvent.click(inventory);
+    const item = document.querySelector("[data-inventory-pipeline=tax]")!;
+    expect(item.getAttribute("data-inventory-reason")).toBe(local === null ? "NO_INVENTORY" : local ? "LOCAL_REPLACEMENT" : "VERIFIED");
+    fireEvent.click(item.querySelector("summary")!);
+    expect(item.querySelector("[data-inventory-signature]")?.textContent).toBe(receiptSignature);
+    expect(item.textContent).toContain(armed.candidates[1]!.runId);
+    fireEvent.click(document.querySelector("[data-node-id=plan_check1]")!);
+    expect(document.querySelector("[data-inventory-check]")).toBeNull();
+    expect(document.querySelector("[data-plan-node=plan_check1]")).toBeTruthy();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+it("shows frozen publication proof in review and confirmation even without a release plan, clearing on access loss", async () => {
+  const f = service({ ...task, flow: inventoryBatch(256, requireInventory) }, 403);
+  render(review());
+  await reviewStatus("READY");
+  expect(document.querySelector("[data-inventory-pipeline=tax][data-inventory-reason=VERIFIED]")?.textContent).toContain("256");
+  fireEvent.click(action("APPROVE"));
+  expect(screen.getByRole("dialog").querySelector("[data-inventory-pipeline=tax] [data-inventory-signature]")?.textContent).toBe(receiptSignature);
+  expect(f).toHaveBeenCalledTimes(1);
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(action("refresh-review"));
+  await reviewStatus("accessLost");
+  expect(document.querySelector("[data-inventory-check]")).toBeNull();
+  expect(document.body.textContent).not.toContain(receiptSignature);
+  expect(action("APPROVE")).toBeNull();
+});
+
+it("keeps the 17th node for an independent inventory root, without relaxing the plan or repository limits", async () => {
+  const base = inventoryGraph(gating(pair, solo, taskPin("c"), taskPin("d")));
+  const extra = Array.from({ length: 6 }, (_, i) => ({ id: "repo" + i, kind: "VERIFY" as const,
+    pipelineId: "other-" + i, x: 24, y: 700 + 124 * i }));
+  const full = { ...base, nodes: [...base.nodes, ...extra], edges: [...base.edges, ...extra.map(n => ({ from: n.id, to: "retry" }))] };
+  expect(full.nodes).toHaveLength(17);
+  expect(activationIssue(full)).toBeUndefined();
+  expect(activationIssue(connect(full, inventoryId, "review"))).toBe("join");
+  expect(connect(full, inventoryId, "release")).toBe(full);
+  expect(connect(full, "verify1", inventoryId)).toBe(full);
+  const flat = canvasLayout({ ...full, nodes: full.nodes.map(n => ({ ...n, x: 0, y: 0 })) });
+  expect(new Set(flat.nodes.map(n => n.x + "/" + n.y)).size).toBe(17);
+  const api = releaseTemplates("store", project.id, "subject", installedRoutes);
+  const signal = new AbortController().signal;
+  const f = service({ ...revision, graph: full });
+  await expect(api.read(snapshot, 2, signal)).resolves.toMatchObject({ graph: full });
+  const malformed = [{ ...full, nodes: [...full.nodes, { id: "last", kind: "STOP", x: 0, y: 0 }] },
+    { ...strictGraph, nodes: [...strictGraph.nodes, { ...strictGraph.nodes.at(-1), id: "second" }] },
+    { ...graph, nodes: graph.nodes.map(n => ({ ...n, inventoryPolicy: noLocal })) },
+    ...[{ inventoryPolicy: undefined }, { inventoryPolicy: "CUSTOM" }, { task: pair }, { pipelineId: "orders" },
+      { condition: "HAS_RETRY" }, { path: "hidden" }].map(fields => ({
+      ...strictGraph, nodes: strictGraph.nodes.map(n => n.id === inventoryId ? { ...n, ...fields } : n)
+    }))];
+  for (const bad of malformed) {
+    await expect(releaseFlow(installedRoutes, project.id, "subject", signal,
+      { action: "SAVE", graph: bad as Graph, expectedVersion: 1 })).rejects.toThrow();
+  }
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
+it("requires complete ordered inventory receipts with the exact policy, candidate, verdict and step for this batch", async () => {
+  const ok = inventoryBatch(), blocked = inventoryBatch(null, requireInventory);
+  const proof = ok.inventoryCheck;
+  const [first, second] = proof.items;
+  const wrong = [
+    { ...ok, inventoryCheck: undefined }, { ...batch, inventoryCheck: proof }, { ...empty, inventoryCheck: proof },
+    { ...armed, graph: strictGraph, inventoryCheck: proof, steps: waiting(strictGraph) },
+    { ...ok, steps: ok.steps.slice(0, -1) }, { ...blocked, state: "WAITING_APPROVAL" },
+    ...["verify2", "stop", "review", inventoryId].map(id => ({ ...blocked, steps: blocked.steps.map(s =>
+      s.nodeId === id ? { ...s, state: "WAITING" } : s) })),
+    ...[{ policy: requireInventory }, { nodeId: "verify1" }, { status: "BLOCKED" }, { items: [first] },
+      { items: [second, first] }, { items: [first, first] }].map(fields => ({ ...ok, inventoryCheck: { ...proof, ...fields } })),
+    ...[{ pipelineId: "other" }, { runId: first!.runId }, { manifestDigest: receiptSignature },
+      { signatureDigest: undefined }, { signatureDigest: "bad" }, { status: "BLOCKED" }, { reason: "UNKNOWN" },
+      { localReplacements: undefined }, { localReplacements: 1 }, { localReplacements: -1 }, { localReplacements: .5 },
+      { path: "hidden" }].map(fields => ({ ...ok, inventoryCheck: { ...proof, items: [first, { ...second, ...fields }] } })),
+    inventoryBatch(257, requireInventory),
+    { ...blocked, inventoryCheck: { ...blocked.inventoryCheck, items: [first, { ...blocked.inventoryCheck.items[1], localReplacements: 0 }] } },
+    { ...blocked, inventoryCheck: { ...inventoryResults(noLocal, 1), policy: requireInventory } }
+  ];
+  const signal = new AbortController().signal;
+  service(...wrong);
+  for (let i = 0; i < wrong.length; i++) await expect(releaseFlow(installedRoutes, project.id, "subject", signal)).rejects.toThrow();
+  service({ ...task, flow: { ...ok, inventoryCheck: undefined } });
+  await expect(releaseReview(installedRoutes, project.id, "subject", signal)).rejects.toThrow();
+});
+
+it("binds both new and updated templates to the saved inventory policy", async () => {
+  const api = releaseTemplates("store", project.id, "subject", installedRoutes);
+  const signal = new AbortController().signal;
+  const original = inventoryGraph(graph, requireInventory);
+  const created = { ...revision, graph: original, version: 1 };
+  const updated = { ...revision, graph: strictGraph };
+  const f = service(created, updated, { ...updated, graph: original });
+  await expect(api.save({ name: created.name, graph: original, expectedVersion: 0 }, "new", signal)).resolves.toEqual(created);
+  const payload = { templateId: created.templateId, name: created.name, graph: strictGraph, expectedVersion: 1 };
+  await expect(api.save(payload, "update", signal)).resolves.toEqual(updated);
+  await expect(api.save(payload, "conflict", signal)).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("binds the inventory gate to the chosen runs and clears the frozen proof on reset", async () => {
+  const waitingFlow = { ...armed, graph: strictGraph, steps: waiting(strictGraph) };
+  const blocked = inventoryBatch(null);
+  const reset = { ...waitingFlow, version: blocked.version + 1 };
+  service(waitingFlow, blocked, blocked, { ...blocked, version: reset.version }, reset);
+  const read = (change?: Parameters<typeof releaseFlow>[4], current?: Parameters<typeof releaseFlow>[5]) =>
+    releaseFlow(installedRoutes, project.id, "subject", new AbortController().signal, change, current);
+  const current = await read();
+  await expect(read({ action: "START", expectedVersion: current.version,
+    inputs: armed.candidates.map(c => ({ pipelineId: c.pipelineId, runId: "unrelated" })) }, current)).rejects.toThrow();
+  const frozen = await read();
+  const command = { action: "RESET" as const, expectedVersion: frozen.version };
+  await expect(read(command, frozen)).rejects.toThrow();
+  const next = await read(command, frozen);
+  expect(next.state).toBe("ARMED");
+  expect(next.inventoryCheck).toBeUndefined();
+  expect(next.graph).toEqual(strictGraph);
+});
+
+it("does not accept changed inventory evidence in a review or change policy when repinning team tasks", async () => {
+  const original = inventoryBatch(1, requireInventory);
+  const approved = { ...original, version: 4, state: "APPROVED", approvedBy: "decider" };
+  const withTeam = inventoryGraph(withTasks);
+  const changed = inventoryGraph(pinnedUpdate.graph);
+  const update = { ...pinnedUpdate, graph: changed, steps: waiting(changed) };
+  const f = service(original, { ...approved, inventoryCheck: inventoryResults(requireInventory, 2) },
+    { ...update, graph: inventoryGraph(pinnedUpdate.graph, requireInventory) }, update);
+  const read = (change?: Parameters<typeof releaseFlow>[4], current?: Parameters<typeof releaseFlow>[5]) =>
+    releaseFlow(installedRoutes, project.id, "subject", new AbortController().signal, change, current);
+  const saved = await read();
+  await expect(read({ action: "APPROVE", digest, reason: "checked", expectedVersion: saved.version }, saved)).rejects.toThrow();
+  const before = { ...taskFlow, state: "ARMED" as const, graph: withTeam, candidates: [], steps: [] };
+  await expect(read(repin, before)).rejects.toThrow();
+  const response = await read(repin, before);
+  expect(response).toEqual(update);
+  expect(response).not.toHaveProperty("template");
+  expect(f).toHaveBeenCalledTimes(4);
 });
 
 it("keeps gate clicks local and reads only the selected frozen run, clearing it before the next selection", async () => {

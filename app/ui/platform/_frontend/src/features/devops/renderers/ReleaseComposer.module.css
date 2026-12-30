@@ -148,6 +148,7 @@
 }
 .legend > svg { color: var(--xiak-color-product-devops); }
 .editor :is([data-add="VERIFY"], [data-kind="VERIFY"]) { --kind-tone: var(--xiak-color-accent-text); }
+.editor :is([data-add="INVENTORY_CHECK"], [data-kind="INVENTORY_CHECK"]) { --kind-tone: var(--xiak-color-product-devops); }
 .editor :is([data-add="PLAN_CHECK"], [data-kind="PLAN_CHECK"]) { --kind-tone: var(--xiak-color-product-devops); }
 .editor :is([data-add="CONDITION"], [data-kind="CONDITION"]) { --kind-tone: var(--xiak-color-product-devops); }
 .editor :is([data-add="STOP"], [data-kind="STOP"]) { --kind-tone: var(--xiak-color-status-danger); }
@@ -374,6 +375,11 @@
 .pinnedTask summary { padding-block: .25rem; }
 .pinnedTask details[open] { width: 100%; }
 .inspector .pinnedTask { padding: .5rem; }
+.inventory li { border-top: var(--xiak-border-subtle); padding-block-start: .5rem; }
+.inventory li + li { margin-block-start: .375rem; }
+.inventory .line > * { min-width: 0; max-width: 100%; }
+.inventory .proof dd { margin: 0; }
+.inventory .proof summary { padding-block: .5rem; }
 .planLayout { min-width: 0; }
 @media (min-width: 68rem) {
   .planLayout { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }

@@ -466,6 +466,16 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 | 批次与部署 | PostgreSQL 18.4 在回滚事务中保存通过、阻断两种领域批次并重新读取。拒绝漏回执、错版本、错节点、阻断后送审、审批时删改结果和换版时变更流水线。[签名交付用例](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go)单独验证两个仓库的签名历史、人工审批及部署约束，篡改冻结阈值后不能交付。该用例使用测试托管回执 |
 | 控制台实测 | 两套生产内嵌接入隔离的 IAM、DevOps 与 Gitea 服务，安装产品目录使用样本。独立入口 1440、320 像素中文和组合入口 1024、360 像素英文均以键盘或触控载入历史模板、加入检查、另存模板、保存并启用双仓编排。另一身份审核新任务版本后，未填写原因不能提交换版。确认后只更新同一检查、保留连线、清除模板来源，停用流程回到草稿仍保留新版。浏览器验收到草稿回读，未部署应用。 |
 
+**Go 制品依赖清单检查。** [策略与证据边界](FEAT-015-design.md#go-制品依赖清单检查) · [流程验证](../../../app/service/devops/internal/delivery/domain/release_flow_test.go) · [签名回执核对](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go) · [数据库验证](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)
+
+| 验收维度 | 已核对的结果 |
+| --- | --- |
+| 图与存储 | 八仓、四项计划检查、一项清单检查及四个后续节点共 17 个节点可组成模板。拒绝重复清单检查、绕过审批、伪造发布依据及删去已启用的检查。计划和清单同时阻断时两项理由都保留。PostgreSQL 18.4 从原有 16 节点上限连续升级两次，库内 17 份模板修订的完整内容摘要保持一致。 |
+| 双租户与策略 | 在隔离的 Gitea、IAM、DevOps 和 PostgreSQL 上核验两仓，与另一租户的同名项目隔离。实际编译的两个 Linux Go 程序分别无外部模块、有一项本地替换。只要求清单时两仓均通过，禁止本地替换时仅后者阻断。单独使用缺清单的历史签名回执得到 `NO_INVENTORY`，替换数留空。 |
+| 重试和审批 | 同键重试发起、重启 DevOps 后，批次摘要与逐仓依据不变。发起人自批返回 403。受阻批次无可审批项，另一名审批人强行提交返回 409。重置后清空旧依据，再发起得到新批次摘要。撤销发起人的项目读取授权后，该身份回读返回 403，仍获授权的审批人回读返回 200。 |
+| 控制台 | 两套生产内嵌连接真实 IAM 和 DevOps。独立入口 1440、320 像素中文与组合入口 1024、360 像素英文均可切换策略、重新载入模板并核对冻结依据。载入模板不写草稿，显式保存、启用和发起后，审批人通过另一会话核对逐仓发布签名摘要并批准，操作人再放行。 |
+| 联调范围 | 安装产品目录使用样本。测试执行器签发发布和托管回执。心跳过期时拒绝开始部署，恢复签名心跳后接收两仓模拟托管回执。两套入口均读到成功终态，批次摘要和清单依据不变。真实 Zot 推送、应用部署及签名安装仍按上表单独验收。 |
+
 **具名流程模板。** [模板规则](FEAT-015-design.md#19-研发流程系统) · [接口与权限](../../../app/service/devops/internal/delivery/service/nethttp/handler_test.go) · [模板与执行隔离](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) · [真实双租户](../../../app/service/devops/internal/delivery/data/postgres/source_process_integration_test.go)
 
 | 验收 | 已核对的结果 |
