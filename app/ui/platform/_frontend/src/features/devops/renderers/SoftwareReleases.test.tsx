@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { installedRoutes } from "../repositories/delivery";
@@ -67,6 +68,12 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     click("select-release-asset");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.querySelector("input[name=manifestDigest]")).toBeNull();
+    const user = userEvent.setup();
+    button("cancel-release").focus();
+    await user.tab();
+    expect(document.activeElement).toBe(button("save-release"));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(button("cancel-release"));
     fill("tag", "a..b"); fill("title", fields.title); fill("notes", fields.notes);
     fireEvent.click(field("prerelease"));
     click("save-release");

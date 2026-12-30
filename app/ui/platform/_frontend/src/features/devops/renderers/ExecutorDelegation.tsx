@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Activity, Cable, CheckCircle2, GitPullRequest, Hammer, Link2, PackageCheck, Shield, TriangleAlert } from "lucide-react";
-import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { RefreshButton, Badge, Button, Dialog, FormActions, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -469,11 +469,11 @@ function GrantRow({ prefix, purpose, grant, locked, readOnly }: {
       {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{common(state)}
     </p> : state && <>
       {state.retry && !closed(action) && <p role="status">{common("retry", { action: t(action) })}</p>}
-      {confirm ? <div className={styles.verificationButtons}>
+      {confirm ? <FormActions layout="inline">
         <Button ref={cancel} variant="secondary" onClick={() => setConfirm(undefined)}>{common("cancel")}</Button>
         <Button {...data("confirm", action)} aria-describedby={titleId} variant={action === "REVOKE" ? "danger" : "primary"} disabled={closed(action)}
           onClick={() => { restore.current = "refresh"; void run(action); }}>{t(`confirm.${action}`)}</Button>
-      </div> : <div className={styles.verificationActions}>
+      </FormActions> : <div className={styles.verificationActions}>
         <GrantDetails plan={state.plan} title={common("details")} />
         <Button ref={trigger} {...data("action", action)} aria-describedby={titleId} variant="secondary" disabled={locked || closed(action)}
           loading={posting === action} onClick={() => setConfirm(action)}>{t(action)}</Button>
@@ -580,14 +580,14 @@ function RoutePermitRow({ props, purpose, grant, locked, hidden }: {
       </dl>}
       {state.retry && (!state.retryTarget || state.retryTarget === target?.bindingId) && !disabled &&
         <p role="status">{common("retry", { action: t(action) })}</p>}
-      {confirm ? <div className={styles.verificationButtons}>
+      {confirm ? <FormActions layout="inline">
         <Button variant="secondary" onClick={() => setConfirm(undefined)}>{common("cancel")}</Button>
         <Button data-pair-confirm={action} aria-describedby={titleId} variant={action === "REVOKE" ? "danger" : "primary"}
           disabled={locked || disabled} onClick={() => {
             restore.current = "refresh";
             void run(action, action === "BIND" ? target ?? undefined : undefined);
           }}>{action === "BIND" ? t("confirmBind") : common("confirm.REVOKE")}</Button>
-      </div> : <div className={styles.verificationActions}>
+      </FormActions> : <div className={styles.verificationActions}>
         <GrantDetails plan={plan} title={common("details")} />
         <Button variant="secondary" ref={trigger} data-pair-action={action} aria-describedby={titleId}
           loading={posting === action} disabled={locked || disabled} onClick={() => setConfirm(action)}>{t(action)}</Button>

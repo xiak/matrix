@@ -101,7 +101,7 @@
   .event { column-gap: .25rem; }
   .event time { font-size: var(--xiak-font-size-caption); }
 }
-.row, .header, .footer {
+.row, .header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -109,7 +109,7 @@
   min-width: 0;
 }
 .row > * { min-width: 0; max-width: 100%; }
-.header, .footer { justify-content: space-between; gap: .75rem; }
+.header { justify-content: space-between; gap: .75rem; }
 .row > span:not([data-status]), .linked, .workspace p, .picker p, .choices small {
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
@@ -130,6 +130,9 @@
   min-width: 0;
 }
 .picker { gap: .75rem; overflow-wrap: anywhere; }
+@media (width < 48em) {
+  .record:has(> [data-page-header] + [data-page-editor]) { row-gap: 0; }
+}
 .picker .row > input { flex: 1 1 10rem; }
 .picker .row > button { overflow-wrap: anywhere; white-space: normal; }
 .choices { padding: 0; list-style: none; max-height: min(42dvh, 25rem); overflow: auto; }
@@ -138,9 +141,9 @@
 .choices label > span { min-width: 0; display: grid; gap: .125rem; }
 .choices small { display: block; }
 .choices [data-workflow-run] { white-space: nowrap; }
-.footer, .split { border-top: var(--xiak-border-subtle); padding-block-start: 1rem; }
-.footer p { flex: 1 1 16rem; line-height: 1.65; }
 .split {
+  border-top: var(--xiak-border-subtle);
+  padding-block-start: 1rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(16rem, 29%, 22rem);
   align-items: start;
@@ -401,7 +404,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   min-width: 0;
   border: none;
   display: grid;
-  gap: var(--xiak-space-16);
+  gap: var(--xiak-form-gap, var(--xiak-space-16));
   grid-template-columns: minmax(0, 1fr);
 }
 .formGrid > * { min-width: 0; }
@@ -423,8 +426,6 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   .header .row:first-child button { padding-inline-start: 0; }
   .workspace button:not([data-action=open-requirement]) { white-space: normal; }
   .risk { width: 100%; }
-  .footer .row { width: 100%; }
-  .footer button { flex: 1 1 auto; }
   .reference { gap: .375rem; grid-template-columns: minmax(0, 1fr) auto; }
   .reference > svg { display: none; }
   .reference button { max-width: 8rem; }

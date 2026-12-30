@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { KeyRound, TriangleAlert } from "lucide-react";
-import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { RefreshButton, Badge, Button, Dialog, FormActions, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -232,7 +232,7 @@ export function HostingPermissions(props: Props) {
           <strong ref={question} tabIndex={-1}>{t(command.action === "BIND" ? "confirmBind" : "confirmRevoke", { name: t(review.purpose) })}</strong>
           <Scope grant={grant} scope={command.action === "BIND" ? command.scope : grant.scope} tenant={props.tenant} full />
           {invalid && <p role="alert">{props.salesClosed ? h("closed") : h("expiryError")}</p>}
-          <div className={styles.verificationButtons}>
+          <FormActions layout="inline">
             <Button variant="secondary" onClick={dismiss}>{h("cancel")}</Button>
             <Button data-permit-confirm={command.action} disabled={locked || invalid}
               variant={command.action === "BIND" ? "primary" : "danger"} onClick={() => {
@@ -240,7 +240,7 @@ export function HostingPermissions(props: Props) {
                 void selected.load(command);
                 finish(true);
               }}>{command.action === "BIND" ? h("confirmBind") : h("confirmRevoke")}</Button>
-          </div>
+          </FormActions>
         </section> : <>
           {mismatch && <div role="status" className={styles.delegationNotice}><TriangleAlert aria-hidden />{t("mismatch")}</div>}
           {current && !mismatch && <div className={styles.poolHeading}>

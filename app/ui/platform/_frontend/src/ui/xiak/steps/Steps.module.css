@@ -42,7 +42,7 @@
 .compactHeading { display: flex; justify-content: space-between; align-items: center; gap: var(--xiak-space-16); font-size: var(--xiak-font-size-small); }
 .compactHeading strong { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .compactHeading > span { flex: none; font-family: var(--xiak-font-numeric); color: var(--xiak-color-text-muted); font-variant-numeric: tabular-nums; }
-.progress { display: flex; gap: var(--xiak-spacing-narrow); margin-top: var(--xiak-spacing-default); }
+.progress { display: flex; gap: var(--xiak-spacing-narrow); margin-top: var(--xiak-form-gap, var(--xiak-spacing-default)); }
 .progress > span { flex: 1; height: 0.1875rem; border-radius: var(--xiak-radius-pill); background: var(--xiak-color-border-subtle); }
 .progress > span[data-complete] { background: var(--xiak-color-accent-primary); }
 .steps li[aria-current="step"] button { color: var(--xiak-color-accent-text); }

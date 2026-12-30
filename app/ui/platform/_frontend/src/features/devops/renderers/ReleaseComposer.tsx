@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { CheckCircle2, ClipboardCheck, GitBranch, LayoutTemplate, ListChecks, LockKeyhole, ShieldCheck, Workflow } from "lucide-react";
-import { RefreshButton, Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
+import { RefreshButton, Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormActions, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, sameGraph, type Graph, type TemplateOrigin } from "../domain/releaseGraph";
 import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
@@ -496,14 +496,11 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
       {batch.plan && planStatus && <FrozenPlan plan={batch.plan} status={planStatus} state={batch.state} checks={batch.planChecks} />}
       <InventoryEvidence flow={batch} />
       <Batch flow={batch} reviewMode={task.mode} />
-      <div className={styles.reviewActions}>
-        <p>{t("review.hint")}</p>
-        <div className={styles.line}>
-          {(["REJECT", "APPROVE"] as const).map((action) => <Button key={action} data-action={action}
-            aria-haspopup="dialog" variant={action === "REJECT" ? "secondary" : "primary"}
-            onClick={() => expired(batch) ? expire() : setDecision(action)}>{t(action)}</Button>)}
-        </div>
-      </div>
+      <FormActions layout="inline" hint={t("review.hint")}>
+        {(["REJECT", "APPROVE"] as const).map((action) => <Button key={action} data-action={action}
+          aria-haspopup="dialog" variant={action === "REJECT" ? "secondary" : "primary"}
+          onClick={() => expired(batch) ? expire() : setDecision(action)}>{t(action)}</Button>)}
+      </FormActions>
       {decision && <ActionConfirmation intent={decision} flow={batch} header={header}
         onClose={() => setDecision(undefined)} onConfirm={confirm} />}
     </>}

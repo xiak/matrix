@@ -2636,7 +2636,6 @@
     "rollbackQueued": "Rollback requested",
     "previous": "Restore to",
     "create": "Create pipeline",
-    "closeSetup": "Close",
     "pickSource": "Repository and executor",
     "buildTarget": "Build and deploy",
     "activate": "Activate pipeline",

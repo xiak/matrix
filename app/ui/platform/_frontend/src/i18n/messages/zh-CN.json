@@ -2636,7 +2636,6 @@
     "rollbackQueued": "回滚已提交",
     "previous": "将恢复至",
     "create": "创建流水线",
-    "closeSetup": "关闭",
     "pickSource": "代码仓库与执行器",
     "buildTarget": "构建与部署",
     "activate": "激活流水线",

@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 import { Button } from "../button/Button";
+import { FormActions } from "../form/FormActions";
 import { Skeleton } from "../skeleton/Skeleton";
 import styles from "./Dialog.module.css";
 
@@ -133,7 +134,7 @@ export function Dialog({ open, title, closeLabel, onClose, busy = false, loading
           <span>{loading}</span><Skeleton /><Skeleton /><Skeleton />
         </div> : children}
       </div>
-      {!loading && footer ? <footer className={styles.footer}>{footer}</footer> : null}
+      {!loading && footer ? <FormActions layout="dialog">{footer}</FormActions> : null}
     </> : null}
   </dialog>;
 }

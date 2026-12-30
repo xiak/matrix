@@ -1,21 +1,13 @@
 "use client";
 
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type FormEventHandler, type ReactNode, type Ref } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FormEventHandler, type ReactNode, type Ref } from "react";
 import { classNames } from "../utils";
 import { Button } from "../button/Button";
 import { PageHeader } from "../content/ContentPage";
+import { FormActions } from "../form/FormActions";
 import { Steps } from "../steps/Steps";
 import styles from "./Wizard.module.css";
-
-// A field can be in the scrollport but underneath the sticky action bar.
-function revealField({ currentTarget, target }: FocusEvent<HTMLFieldSetElement>) {
-  if (!currentTarget.contains(target) || !target.matches('input, textarea, select, button, summary, a[href], [role="combobox"]')) return;
-  const footer = currentTarget.form?.lastElementChild;
-  if (footer && target.getBoundingClientRect().bottom > footer.getBoundingClientRect().top) {
-    target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }
-}
 
 /** Page-level workflow chrome. Drafts, validation, permissions and persistence belong to the feature. */
 function Workflow({ className, embedded, label, steps, currentStep, onStepChange, title, description, progressLabel, busy, completed, formRef, onSubmit, children, actions, hint, aside }: {
@@ -41,7 +33,7 @@ function Workflow({ className, embedded, label, steps, currentStep, onStepChange
     {!split && stepsBar}
     <form ref={formRef} noValidate onSubmit={onSubmit} aria-label={label} aria-describedby={description ? descriptionId : undefined} aria-busy={busy} data-split={split || undefined}>
       {split && stepsBar}
-      <fieldset className={styles.body} disabled={busy} onFocus={revealField}>
+      <fieldset className={styles.body} disabled={busy} onFocus={FormActions.revealField}>
         <div className={styles.heading} data-repeated={!completed && title === steps[currentStep]?.label || undefined}>
           {completed && <span className={styles.mark} aria-hidden="true"><Check /></span>}
           <Heading ref={heading} tabIndex={-1} aria-description={completed ? undefined : progressLabel}>{title}</Heading>
@@ -85,9 +77,9 @@ function Review({ children }: { children: ReactNode }) {
 function Page({ title, back, context, compact, progress, busy, onSubmit, children, hint, actions }: {
   title: string; back?: { label: string; onClick(): void }; context?: ReactNode; compact?: boolean;
   progress?: { items: readonly { id: string; label: string }[]; current: number; onChange?(index: number): void };
-  busy?: boolean; onSubmit?(): void; children: ReactNode; hint?: ReactNode; actions: ReactNode;
+  busy?: boolean; onSubmit?(form: HTMLFormElement): void; children: ReactNode; hint?: ReactNode; actions: ReactNode;
 }) {
-  return <div className={styles.editor} onKeyDown={event => {
+  return <div className={styles.editor} data-page-editor="" onKeyDown={event => {
     if (!back || busy || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
@@ -96,11 +88,11 @@ function Page({ title, back, context, compact, progress, busy, onSubmit, childre
     {(back || context) && <PageHeader title={title} back={back && { ...back, disabled: busy }} actions={context} />}
     <form data-compact={compact || undefined} noValidate aria-label={title} aria-busy={busy} onSubmit={event => {
       event.preventDefault();
-      if (!busy) onSubmit?.();
+      if (!busy) onSubmit?.(event.currentTarget);
     }}>
       {progress && <Steps label={title} {...progress} disabled={busy} />}
-      <fieldset className={styles.body} disabled={busy} onFocus={revealField}>{children}</fieldset>
-      <Footer hint={hint}>{actions}</Footer>
+      <fieldset className={styles.body} disabled={busy} onFocus={FormActions.revealField}>{children}</fieldset>
+      <FormActions hint={hint}>{actions}</FormActions>
     </form>
   </div>;
 }

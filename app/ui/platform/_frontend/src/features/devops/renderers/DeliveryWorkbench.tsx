@@ -6,7 +6,7 @@ import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
   Minus, Radio, RotateCcw, SquareTerminal
 } from "lucide-react";
-import { Alert, Badge, Button, Dialog, EmptyState, ExpandableFilters, Spinner, Table, TableToolbar } from "@ui/xiak";
+import { Alert, Badge, Button, Dialog, EmptyState, ExpandableFilters, FormActions, Spinner, Table, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
@@ -392,10 +392,10 @@ function Rollback({ handoff, target, online, confirm }: {
     <strong>{target.deploymentId} / {target.component} · {t("generation")} {handoff.generation}</strong>
     <p>{t("previous")} <code>{handoff.previousRevisionId}</code> · {t("generation")} {handoff.sourceGeneration}</p>
     <p>{t("restoreHint")}</p>
-    <div className={styles.caption}>
+    <FormActions layout="inline">
+      <Button variant="secondary" onClick={() => setConfirming(false)}>{t("noRollback")}</Button>
       <Button variant="danger" disabled={!online} onClick={confirm}>{t("confirmRollback")}</Button>
-      <Button variant="ghost" onClick={() => setConfirming(false)}>{t("noRollback")}</Button>
-    </div>
+    </FormActions>
   </div>;
 }
 

@@ -55,7 +55,7 @@
 
   /* A collapsed heading leaves the scrollable content against the banner. */
   & + .stage > .body, & + .body {
-    padding-block-start: max(var(--xiak-space-16), var(--xiak-scroll-inset));
+    padding-block-start: var(--xiak-content-start, max(var(--xiak-space-16), var(--xiak-scroll-inset)));
   }
 }
 .header[data-module-heading]:not(:has(.returnLink)) .headerContent { flex: none; }
@@ -278,6 +278,20 @@ button.returnLink {
 /* The full-page wizard measures this scrollport, including when a business
    wrapper sits between the wizard and the content frame. */
 .body:has([data-page-wizard]) { container-type: size; --xiak-scroll-inset: 0rem; }
+@media (width < 48em) {
+  /* Editor headings and action bars already include their own touch space. */
+  .body:has([data-page-editor]) {
+    --xiak-content-start: 0rem;
+    --xiak-scroll-inset: 0rem;
+    padding-block: 0;
+  }
+  .body [data-page-editor] {
+    --xiak-form-gap: var(--xiak-spacing-tight);
+    --xiak-form-label-gap: .2rem;
+    --xiak-form-label-size: var(--xiak-font-size-small);
+    --xiak-form-control-height: 1.8rem;
+  }
+}
 
 .stage { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
 .page[data-navigating] > .stage .content { pointer-events: none; }

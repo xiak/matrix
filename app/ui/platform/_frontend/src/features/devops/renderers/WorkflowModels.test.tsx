@@ -345,6 +345,31 @@ it("connects across stages, rejects invalid connections and confirms removal of 
   expect(checked()).toEqual(["n1", "n3"]);
 });
 
+it("returns through the page heading from details and protects unsaved work on the way back", async () => {
+  const api = service([first], catalog, [{ ...first, graph }]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready("copy-model");
+  const back = () => screen.getByRole("button", { name: "返回模型库" });
+  fireEvent.click(back());
+  await ready("open-model");
+  await waitFor(() => expect(document.activeElement).toBe(action("open-model")));
+  expect(props.onBack).not.toHaveBeenCalled();
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=blank]"));
+  fill("model-name", "Emergency");
+  fireEvent.click(back());
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(field("model-name").value).toBe("Emergency");
+  fireEvent.click(back());
+  fireEvent.click(query("[data-confirm=discard-model]"));
+  await ready("open-model");
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  click("back");
+  expect(props.onBack).toHaveBeenCalledTimes(1);
+});
+
 it("keeps filter and focus, pins separate save and activation commands and only copies historical definitions", async () => {
   const api = service([first, { ...first, id: "flow-" + "b".repeat(32), name: "Tools" }], catalog,
     [{ ...first, graph }, { ...active, graph }, { ...first, graph }]);
@@ -372,6 +397,7 @@ it("keeps filter and focus, pins separate save and activation commands and only 
   expect(field("node-name").disabled).toBe(true);
   expect(action("activate-model")).toBeNull();
   expect(action("save-model")).toBeNull();
+  expect(action("back").title).toBe("返回模型库");
   expect(fireEvent.contextMenu(query("[data-model-node=n1]"))).toBe(true);
   expect(api.mock.calls.filter(([url]) => url.endsWith("?id=" + id + "&revision=1"))).toHaveLength(2);
   click("copy-model");
@@ -381,7 +407,7 @@ it("keeps filter and focus, pins separate save and activation commands and only 
   fireEvent.click(query("[data-confirm=discard-model]"));
   await ready("open-model");
   expect(field("model-search").value).toBe("Media");
-  expect(document.activeElement).toBe(action("open-model"));
+  await waitFor(() => expect(document.activeElement).toBe(action("open-model")));
   expect(api.mock.calls.filter(([url]) => url.endsWith("workflow-node-types"))).toHaveLength(1);
 });
 

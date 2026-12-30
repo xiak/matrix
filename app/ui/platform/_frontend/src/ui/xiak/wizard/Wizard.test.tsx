@@ -6,6 +6,34 @@ import { Button, Wizard } from "../index";
 
 afterEach(cleanup);
 
+it("keeps cancel separate from submit and blocks repeat submits while the editor is busy", async () => {
+  const cancel = vi.fn();
+  const submit = vi.fn();
+  const user = userEvent.setup();
+  function Editor({ busy = false }) {
+    return <Wizard.Page title="Draft" busy={busy} onSubmit={submit} hint="Review required" actions={<>
+      <Button variant="secondary" disabled={busy} onClick={cancel}>Cancel</Button>
+      <Button type="submit" loading={busy}>Save</Button>
+    </>}>
+      <input aria-label="Title" />
+    </Wizard.Page>;
+  }
+  const { rerender } = render(<Editor />);
+  const form = screen.getByRole("form", { name: "Draft" });
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Title"), "Draft{Enter}");
+  expect(submit).toHaveBeenCalledWith(form);
+  rerender(<Editor busy />);
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save.getAttribute("aria-busy")).toBe("true");
+  await user.click(save);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(submit).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])("focuses the current heading and separates step navigation from submission (preview=%s)", async (withPreview) => {
   const submitted = vi.fn();
   function Example() {

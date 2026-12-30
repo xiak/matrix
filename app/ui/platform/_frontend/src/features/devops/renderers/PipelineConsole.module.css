@@ -37,15 +37,20 @@
   .lookup { width: 100%; }
 }
 
+/* The list owns the command portal, including the trigger to refocus on return. */
+.workspace:has(> .setup) > :is([data-page-header], .projectActions) { display: none; }
 .setup {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  padding: 1.25rem;
-  margin-block: 1rem;
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-small);
+  gap: var(--xiak-form-gap, var(--xiak-space-16));
+  min-width: 0;
+  margin: 0;
+  color: var(--xiak-color-text-base);
 }
+.setup > [data-page-header] { border-block-end: var(--xiak-border-subtle); }
+.setup > :not([data-page-header]) { width: min(100%, 58rem); justify-self: center; }
+.setup[data-compact] > :not([data-page-header]) { max-width: 34rem; }
 .setup h3, .setup p { margin: 0; }
 .fields, .route {
   display: grid;
@@ -85,11 +90,12 @@
   font-weight: 600;
   border-bottom: 2px solid currentColor;
 }
-.panel .setup .line { border-top: none; padding: 0; }
+.setup .line { border-top: none; padding: 0; }
 @container (max-width: 46rem) {
-  .fields, .route { grid-template-columns: minmax(0, 1fr); }
-  .setup { padding: 0.75rem; }
-  .setup .lookup > :first-child { min-width: 0; flex-basis: 100%; }
+  .fields, .route { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-form-gap, 1rem); }
+  .setup .fields > div { gap: var(--xiak-form-label-gap, var(--xiak-spacing-narrow)); }
+  .setup .choices { padding: var(--xiak-spacing-tight); gap: var(--xiak-space-8); }
+  .workspace .setup .header, .workspace .setup .actions { gap: var(--xiak-space-8); }
 }
 
 .choices {
@@ -145,19 +151,17 @@
 .delegationDetails summary { color: var(--xiak-color-text-muted); cursor: pointer; padding-block: .4rem; }
 .delegationDetails summary:hover { color: var(--xiak-color-accent-text); }
 .delegationDetails code { user-select: all; font-size: var(--xiak-font-size-small); }
-.verificationHeading, .verificationButtons { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+.verificationHeading { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
 .delegationScope:is([data-pool-purpose], [data-build-purpose], [data-publication-purpose]) > [role="status"].delegationNotice { min-height: 2.25rem; align-items: center; }
-.verificationButtons { justify-content: flex-end; }
 .verificationActions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .verificationActions details { grid-area: 1 / 1 / 2 / -1; border: 0; padding: 0; }
 .verificationActions summary { width: fit-content; max-width: 60%; }
 .verificationActions > button { grid-area: 1 / 2; }
-.verificationActions button, .verificationButtons button { min-height: 2.25rem; }
+.verificationActions button { min-height: 2.25rem; }
 @media (max-width: 32rem) {
   .delegation > button { justify-content: flex-start; padding-inline: 0; gap: .2rem; }
   .delegation > button > svg { width: 1rem; height: 1rem; }
   .observation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .delegation footer button { min-height: 2.25rem; padding-inline: .65rem; }
   .delegation > button, .delegationDetails summary { min-height: 2.25rem; }
 }
 .executor {
@@ -195,14 +199,13 @@
 .hostingObserver input[type=datetime-local] { width: 100%; min-width: 0; }
 .hostingActions .verificationActions summary { min-height: 2.25rem; }
 .hostingActions .verificationActions button { align-self: start; }
-.hostingActions .verificationButtons { margin-top: .5rem; }
 .hostingActions [data-route-permit]:only-child { border-top: 0; padding-top: 0; }
 .hostingObserver .delegationBody { scroll-margin-block-start: var(--xiak-panel-padding); }
 .hostingActions :is([data-hosting-purpose], [data-route-permit]) > .deliveryScope { margin-top: .25rem; gap: .3rem; line-height: 1.4; }
 .hostingActions :is([data-hosting-purpose], [data-route-permit]) > .deliveryScope code { font-size: var(--xiak-font-size-caption); user-select: all; }
 @media (max-width: 32rem) {
-  .hostingActions :is(.verificationActions, .verificationButtons) :is(button, summary) { min-height: 44px; }
-  .hostingActions .delegation > button, .hostingActions footer button { min-height: 44px; }
+  .hostingActions .verificationActions :is(button, summary) { min-height: 44px; }
+  .hostingActions .delegation > button { min-height: 44px; }
   .hostingActions .deliveryScope > div { grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: .375rem; }
   .hostingActions .delegationDetails .deliveryScope > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .hostingActions .deliveryScope { margin-top: .25rem; }
@@ -380,7 +383,6 @@
 .activation .lookup { max-width: 32rem; }
 .workspace dialog:has(.projectForm) { --xiak-dialog-width: 26rem; }
 .workspace dialog:has(.projectForm) > header { padding-block: var(--xiak-space-8); }
-.workspace dialog:has(.projectForm) > footer { padding-block: var(--xiak-spacing-tight); }
 .projectForm {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

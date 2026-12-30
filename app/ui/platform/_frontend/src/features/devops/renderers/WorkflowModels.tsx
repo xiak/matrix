@@ -149,7 +149,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
   const error = problem && <Alert status="warning"><span role="alert">{t(problem)}</span></Alert>;
   return <section data-workflow-models={project.id} className={styles.page} aria-label={t("title")}>
     <PageHeader ref={header} title={directory ? t("library") : current?.name ?? t(selected ? "details" : "new")}
-      context={project.name} back={!value ? { label: directory ? backLabel : t("back"), disabled: busy, onClick: leave } : undefined}
+      context={project.name} back={{ label: directory ? backLabel : t("back"), disabled: busy, onClick: leave }}
       refresh={directory ? { action: "refresh-models", label: t("refresh"), disabled: waiting, refreshing: waiting,
         onClick: () => { retainTools(tools); reset(); remember(undefined); navigate(); } } : undefined}
       search={directory && tools.search ? { ...search, disabled: waiting } : undefined}
