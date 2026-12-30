@@ -28,6 +28,7 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
   const [cursors, setCursors] = useState(() => new Map<string, string | undefined>());
   const [revision, reload] = useState(0);
   const [verify, setVerify] = useState(false);
+  const [keepVersionFilter, setKeepVersionFilter] = useState(false);
   const [path, choose] = useState("");
   const [version, select] = useState("");
   const second = projects.find(p => p.id === compare && p.id !== project.id);
@@ -36,6 +37,7 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
     [project.id, ...(other ? [other] : [])].map(id => ({ project: id, after: cursors.get(id) })), verify, signal),
   [routes, tenant, credential, project.id, other, cursors, verify]);
   const result = useProjectRead(read, onExpired, response => {
+    setKeepVersionFilter(false);
     if (response.error) { choose(""); select(""); }
   }, 0, revision);
   const pages = result?.data;
@@ -54,6 +56,7 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
   const versions = Array.from(new Set(modules.map(actual).flatMap(m => m?.path === current ? [m.version] : []))).sort();
   const selected = versions.includes(version) ? version : "";
   function refresh(check: boolean) {
+    setKeepVersionFilter(versions.length > 0);
     if (result?.error) setCursors(new Map());
     setVerify(check);
     reload(n => n + 1);
@@ -64,8 +67,8 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
   }
   return <section className={styles.workspace} data-module-usage={project.id} aria-label={t("title")}>
     <PageHeader title={t("title")} context={project.name} scrollKey="module-usage" focus
-      filters={versions.length > 0 && <ExpandableFilters label={collection("filters")} filter={{
-        id: "module-version", label: t("version"), value: selected, defaultValue: "", onChange: select,
+      filters={(versions.length > 0 || keepVersionFilter) && <ExpandableFilters label={collection("filters")} filter={{
+        id: "module-version", label: t("version"), value: selected, defaultValue: "", onChange: select, disabled: !result,
         options: [{ value: "", label: t("all") }, ...versions.map(value => ({ value, label: value }))]
       }} />}
       back={{ label: backLabel, onClick: onBack }}

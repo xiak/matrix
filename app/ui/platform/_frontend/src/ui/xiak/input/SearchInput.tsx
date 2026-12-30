@@ -55,8 +55,8 @@ export type ExpandableSearchProps = {
 } & ({ expanded: boolean; onExpandedChange(open: boolean): void } | { expanded?: never; onExpandedChange?: never });
 
 /** The leading content and search share one row. Only an explicit open moves focus. */
-export function ExpandableSearch({ children, available = true, name, label, labels, placeholder, maxLength, invalid, value, onChange,
-  focusRef, toggleAction, expanded, onExpandedChange }: ExpandableSearchProps & { children?: ReactNode; available?: boolean }) {
+export function ExpandableSearch({ children, available = true, disabled, name, label, labels, placeholder, maxLength, invalid, value, onChange,
+  focusRef, toggleAction, expanded, onExpandedChange }: ExpandableSearchProps & { children?: ReactNode; available?: boolean; disabled?: boolean }) {
   const [opened, setOpened] = useState(!!value);
   const open = available && (expanded ?? (opened || !!value));
   const panel = useId();
@@ -91,12 +91,12 @@ export function ExpandableSearch({ children, available = true, name, label, labe
       }
     }}>
       <div id={panel} className={styles.reveal} hidden={!open} inert={!open}>
-        <SearchInput ref={input} className={styles.field} name={open ? name : undefined} autoComplete="off"
+        <SearchInput ref={input} className={styles.field} name={open ? name : undefined} autoComplete="off" disabled={disabled}
           aria-label={label} placeholder={placeholder ?? label} maxLength={maxLength} invalid={invalid}
           value={value} onChange={event => change(event.currentTarget.value)}
           clearAction={value ? { label: labels.clearSearch, onClear: () => change("") } : undefined} />
       </div>
-      <Button ref={toggle} variant="ghost" iconOnly size="small" aria-controls={panel} aria-expanded={open}
+      <Button ref={toggle} variant="ghost" iconOnly size="small" disabled={disabled} aria-controls={panel} aria-expanded={open}
         aria-label={action} title={action} data-action={toggleAction} data-search-toggle={name}
         onClick={() => {
           if (open) return close();

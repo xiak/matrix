@@ -124,6 +124,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   }, [direct, switching]);
   const [preview, setPreview] = useState(history.display);
   const [refreshing, setRefreshing] = useState(false);
+  const [keepProjectFilter, setKeepProjectFilter] = useState(false);
   const [problem, setProblem] = useState<Failure>();
   const [status, setStatus] = useState<Record<OptionalDirectory, ReadState>>(loading);
   const [currentProject, setProject] = useState(history.position);
@@ -284,6 +285,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     read("projects", id);
   }
   function refresh() {
+    setKeepProjectFilter(!!showProjectFilter);
     setExamples([]);
     setDirect(undefined);
     setLookup("");
@@ -307,10 +309,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     return counts;
   }, [countedPipelines]);
-  const projectFilters = pipelineCounts && verified && (projectList.pipelines ||
-    (pipelineCounts.size && pipelineCounts.size < verified.projects.length + (managing ? examples.length : 0))) ?
+  const readingPipelines = needPipelines && (status.pipelines === "idle" || status.pipelines === "loading");
+  const showProjectFilter = refreshing || readingPipelines ? keepProjectFilter : pipelineCounts && verified && (projectList.pipelines ||
+    (pipelineCounts.size && pipelineCounts.size < verified.projects.length + (managing ? examples.length : 0)));
+  const projectFilters = showProjectFilter ?
     <ExpandableFilters label={projectSearch.labels.filters} filter={{
-      id: "project-pipelines", label: t("views.pipelines"), value: projectList.pipelines, defaultValue: "",
+      id: "project-pipelines", label: t("views.pipelines"), value: projectList.pipelines, defaultValue: "", disabled: !pipelinesReady,
       options: [{ value: "", label: t("allProjects") }, { value: "with", label: t("withPipelines") },
         { value: "without", label: t("withoutPipelines") }],
       onChange: pipelines => setProjectList(current => ({ ...current, pipelines, index: 1 }))
@@ -539,9 +543,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const reloadLabel = t(recheck ? "recheckProject" : "reloadResources");
   const projectState = verified ? "ready" : direct === "prompt" ? "denied" : direct ?? problem ?? "loading";
   const work = personal && !managing;
-  const readingResources = refreshing || direct === "loading" || (!!verified && !direct && (
-    (needPipelines && (status.pipelines === "idle" || status.pipelines === "loading")) ||
-    (showDelivery && (status["source-connections"] === "idle" || status["source-connections"] === "loading"))));
+  const readingResources = refreshing || direct === "loading" || readingPipelines ||
+    (showDelivery && (status["source-connections"] === "idle" || status["source-connections"] === "loading"));
   if (publishMenu && projectPending && !refreshing && (!directory || tab) && !projectHome) {
     return <DevOpsWorkspaceLoading view={view} />;
   }
@@ -655,7 +658,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
       context={!managing && pageView === "environments" ? version : projectPicker}
       search={managing && ((verified && active) || refreshing) ? projectSearch : undefined}
-      filters={managing && active && projectFilters}
+      filters={managing && (active || refreshing) && projectFilters}
       refresh={{ label: reloadLabel, action: recheck ? "recheck-project" : undefined, refreshing: readingResources,
         disabled: opening || projectState === "loading", onClick: () => recheck ? readById(recheck.id) : refresh() }}
       actions={<>

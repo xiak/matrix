@@ -5932,7 +5932,10 @@ it("counts linked versions per visible project and follows an older digest after
   expect(currentUsage()).toBe("0");
   authorized = false;
   fireEvent.click(projectAction("refresh-usage"));
+  expect(document.querySelector("[data-filter-toggle=module-version]:disabled")).toBeTruthy();
+  expect(document.querySelector("[data-module-artifact]")).toBeNull();
   await waitFor(() => expect(document.querySelector("[data-module-usage] [role=alert]")).toBeTruthy());
+  expect(document.querySelector("[data-filter-toggle=module-version]")).toBeNull();
   expect(builds()).toBeUndefined();
   expect(currentUsage()).toBeUndefined();
   expect(document.querySelector("[data-module-artifact]")).toBeNull();
