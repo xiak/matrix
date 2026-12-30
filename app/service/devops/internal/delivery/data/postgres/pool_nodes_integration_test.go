@@ -8,12 +8,16 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -88,6 +92,10 @@ func TestDelegatedPoolHeartbeatWithGiteaAndIAM(t *testing.T) {
 }
 
 type poolInstallation struct {
+	// A single installation can have two accounts with independent pool
+	// signers and endpoints. Only the tenant node issuer is shared.
+	nodeRoots          []byte
+	issueNode          func(int64, string) ([]byte, []byte)
 	signed             *signedSlotGate
 	plain              string
 	start              func(*nodeProbeProcesses) string
@@ -97,6 +105,7 @@ type poolInstallation struct {
 // The takeover gate drives two wire clients for a cancellation. The
 // business gates run the actual node process with a dedicated sandbox.
 type signedSlotGate struct {
+	twoOrigins                  bool
 	adminAddress, runnerAddress string
 	snapshot                    []byte
 	publication                 *publicationFault
@@ -183,6 +192,20 @@ func (g *signedSlotGate) launch(t *testing.T, ctx context.Context) string {
 	spool := makeExecutionProcessDirectory(t, tmp, "spool", 0700)
 	gatewayEnv, workerEnv, admin, address, ready, workerReady := configureExecutionGateway(t, tmp, spool, g.workerDSN, g.archiveRoot, g.pki)
 	g.adminAddress, g.runnerAddress = admin, address
+	if g.twoOrigins {
+		// Each pool listens on 18448 at its own gateway IP. Only the shared
+		// runner endpoint listens on both, within a loopback-only guest.
+		interfaces, err := net.Interfaces()
+		if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 {
+			t.Fatal("dual pool test requires a disconnected Linux guest")
+		}
+		for i, option := range gatewayEnv {
+			const name = "MATRIX_DEVOPS_EXECUTOR_GATEWAY_RUNNER_LISTEN_ADDRESS="
+			if option == name+address {
+				gatewayEnv[i] = name + strings.Replace(address, "127.0.0.1:", "0.0.0.0:", 1)
+			}
+		}
+	}
 	gatewayEnv = append(gatewayEnv, "MATRIX_DEVOPS_MR_GATEWAY_DIRECTORY="+g.verificationRoute)
 	launch := func(env string, config []string, probe string) *executionProcessChild {
 		binary := requiredExecutionProcessBinary(t, env)
@@ -539,20 +562,21 @@ type nodeProbeProcesses struct {
 	provisionRoute func(domain.ExecutorProfile, domain.Enrollment)
 	// In the fault exercise the east wire client stops after obtaining the
 	// exact archive. Only the west runner may execute the replacement lease.
-	lost              *executorgatewayhttp.RunnerClient
-	backup, runnerSet string
-	schedule          string
-	renewal           *executorgatewayhttp.PoolRoutes
-	afterSignature    func()
-	heartbeats        string
-	api               *executionProcessChild
-	afterReport       func(domain.NodeChallenge, domain.NodeReport)
-	probes            *executorgatewayhttp.PoolRoutes
-	routes            string
-	gateway, runner   *executionProcessChild
-	startGateway      func() *executionProcessChild
-	startRunner       func(int) *executionProcessChild
-	ready             [2]string
+	lost                       *executorgatewayhttp.RunnerClient
+	primary, backup, runnerSet string
+	primaryKey                 string
+	schedule                   string
+	renewal                    *executorgatewayhttp.PoolRoutes
+	afterSignature             func()
+	heartbeats                 string
+	api                        *executionProcessChild
+	afterReport                func(domain.NodeChallenge, domain.NodeReport)
+	probes                     *executorgatewayhttp.PoolRoutes
+	routes                     string
+	gateway, runner            *executionProcessChild
+	startGateway               func() *executionProcessChild
+	startRunner                func(int) *executionProcessChild
+	ready                      [2]string
 }
 
 func (r *nodeProbeProcesses) Configured(id string) bool { return r.renewal.Configured(id) }
@@ -612,15 +636,30 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 		t.Fatal(err)
 	}
 	rig := &nodeProbeProcesses{routes: dir(root, "routes"), probes: &executorgatewayhttp.PoolRoutes{}}
+	host, names, leaf := "127.0.0.1", []string{"east", "west"}, int64(90)
+	secondary := slot != nil && slot.twoOrigins && slot.runnerAddress != ""
+	if secondary {
+		host, names, leaf = "127.0.0.2", []string{"north", "south"}, 190
+	}
 	const observer = "spiffe://matrix.test/devops/pool-observer"
 	now := time.Now()
 	serverCA, serverKey, serverRoots := executionProcessCA(t, "pool-gateway", 80, now)
-	crt, k := executionProcessLeaf(t, serverCA, serverKey, 81, now, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, []string{"127.0.0.1"}, "")
-	nodeCA, nodeKey, nodeRoots := executionProcessCA(t, "pool-nodes", 82, now)
+	crt, k := executionProcessLeaf(t, serverCA, serverKey, 81, now, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, slices.Compact([]string{"127.0.0.1", host}), "")
+	if installation.issueNode == nil {
+		nodeCA, nodeKey, roots := executionProcessCA(t, "pool-nodes", 82, now)
+		installation.nodeRoots = roots
+		installation.issueNode = func(serial int64, id string) ([]byte, []byte) {
+			return executionProcessLeaf(t, nodeCA, nodeKey, serial, now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, id)
+		}
+	}
+	nodeRoots := installation.nodeRoots
 	runnerAddress, serverName, runnerRoots := "127.0.0.1:18447", "127.0.0.1", serverRoots
-	if slot != nil {
+	if secondary {
+		runnerAddress = strings.Replace(slot.runnerAddress, "127.0.0.1:", host+":", 1)
+		serverName, runnerRoots = executionProcessGatewayName, slot.pki.serverCA
+	} else if slot != nil {
 		slot.pki = newExecutionProcessPKI(t)
-		if slot.compete != nil {
+		if slot.compete != nil || slot.twoOrigins {
 			// Accept both a standard runner and the explicitly enrolled pool
 			// at one gateway. Their work must remain disjoint.
 			slot.pki.runnerCA = append(slot.pki.runnerCA, nodeRoots...)
@@ -662,7 +701,7 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	var slots []map[string]string
 	var ids []string
 	var envs [2][]string
-	for i, name := range []string{"east", "west"} {
+	for i, name := range names {
 		tenant := strings.TrimSuffix(strings.TrimPrefix(devops.PoolRunnerPrefix(pool.Tenant), "pool-"), "-")
 		uri := executionProcessRunnerNamespace + "/nodes/mxp-" + tenant + "-" + name + "/slots/1"
 		id, e := executorgatewayhttp.RunnerID(uri)
@@ -672,7 +711,10 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 		slots = append(slots, map[string]string{"name": name, "identity": uri})
 		if slot != nil {
 			if i == 0 {
-				slot.winner = id
+				rig.primary = id
+				if !secondary {
+					slot.winner = id
+				}
 			} else {
 				rig.backup = id
 			}
@@ -680,7 +722,18 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 		capacity.Nodes = append(capacity.Nodes, domain.PoolNode{ID: id, Name: name, State: "OFFLINE"})
 		ids = append(ids, id)
 		creds := dir(root, name+"-credentials")
-		cert, priv := executionProcessLeaf(t, nodeCA, nodeKey, int64(90+i), now, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, uri)
+		cert, priv := installation.issueNode(leaf+int64(i), uri)
+		if slot != nil && i == 0 {
+			block, _ := pem.Decode(cert)
+			if block == nil {
+				t.Fatal("missing runner certificate")
+			}
+			client, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.primaryKey = base64.RawURLEncoding.EncodeToString(client.RawSubjectPublicKeyInfo)
+		}
 		if slot != nil && slot.loseFirst && i == 0 {
 			roots := x509.NewCertPool()
 			credential, e := tls.X509KeyPair(cert, priv)
@@ -708,7 +761,7 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 			"MATRIX_DEVOPS_RUNNER_LISTEN_ADDRESS=" + rig.ready[i],
 			"MATRIX_DEVOPS_RUNNER_GATEWAY_ORIGIN=https://" + runnerAddress,
 			"MATRIX_DEVOPS_RUNNER_GATEWAY_SERVER_NAME=" + serverName,
-			"MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://127.0.0.1:18448",
+			"MATRIX_DEVOPS_RUNNER_POOL_ORIGIN=https://" + host + ":18448",
 			"MATRIX_DEVOPS_RUNNER_CLIENT_IDENTITY=" + uri,
 			"MATRIX_DEVOPS_RUNNER_NAMESPACE=" + executionProcessRunnerNamespace,
 			"MATRIX_DEVOPS_RUNNER_REPORT_PRESENCE=1",
@@ -719,7 +772,7 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	slices.SortFunc(capacity.Nodes, func(a, b domain.PoolNode) int { return strings.Compare(a.ID, b.ID) })
 	policy.Nodes, policy.MinNodes = strings.Join(ids, ","), 1
 	rig.runnerSet = policy.Nodes
-	workers := map[string]any{"address": "127.0.0.1:18448", "namespace": executionProcessRunnerNamespace, "nodes": slots,
+	workers := map[string]any{"address": host + ":18448", "namespace": executionProcessRunnerNamespace, "nodes": slots,
 		"observation": map[string]any{"address": address, "clientIdentity": observer, "ownerId": pool.Owner.ID, "poolId": pool.Pool}}
 	if len(installation.readToken) > 0 {
 		installClient := func(dirName, identity string, serial int64) (string, string, []byte, tls.Certificate) {
@@ -779,11 +832,17 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	// Preinstall the exact approved registration in the isolated test
 	// gateway. Neither gateway-token nor hosting-token is provisioned.
 	rig.provisionRoute = func(profile domain.ExecutorProfile, enrollment domain.Enrollment) {
+		root := gatewayRoot
+		if _, err := os.Stat(filepath.Join(root, "pool.json")); err == nil {
+			root = dir(root, "route-"+strings.TrimPrefix(profile.Digest(), "sha256:"))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
 		profile.PublicKey = ""
 		const gateway = "https://127.0.0.1:18445"
 		const registry = "https://127.0.0.1:28446"
-		save(gatewayRoot, "pool.json", map[string]any{"profile": profile, "gateway": gateway, "registry": registry, "runnerSocket": socket})
-		save(gatewayRoot, "request.json", map[string]any{"destination": enrollment.Destination, "gateway": gateway, "registry": registry, "runnerSocket": socket})
+		save(root, "pool.json", map[string]any{"profile": profile, "gateway": gateway, "registry": registry, "runnerSocket": socket})
+		save(root, "request.json", map[string]any{"destination": enrollment.Destination, "gateway": gateway, "registry": registry, "runnerSocket": socket})
 	}
 	save(gatewayRoot, "environment.json", map[string]any{
 		"scope": capacity.Scope, "sourceConnectionId": pool.Connection, "source": capacity.Source,
@@ -838,6 +897,41 @@ func startPoolNodes(t *testing.T, ctx context.Context, pool domain.PoolWorkload,
 	rig.runner = rig.startRunner(0)
 	rig.waitIneligible(t, ctx, 0)
 	return rig
+}
+
+// Install both private client entries before starting the real API. Keep
+// each workload's mTLS material in its own directory.
+func joinPoolClients(t *testing.T, dirs ...string) string {
+	t.Helper()
+	dst := t.TempDir()
+	chmodExact(t, dst, 0700)
+	type catalog struct {
+		Routes []json.RawMessage `json:"routes"`
+	}
+	var out catalog
+	for _, dir := range dirs {
+		raw, err := os.ReadFile(filepath.Join(dir, "routes.json"))
+		var c catalog
+		if err != nil || json.Unmarshal(raw, &c) != nil || len(c.Routes) != 1 {
+			t.Fatal("expected one workload per installation")
+		}
+		var r struct {
+			Workload string `json:"workloadId"`
+		}
+		if json.Unmarshal(c.Routes[0], &r) != nil || !filepath.IsLocal(r.Workload) || filepath.Base(r.Workload) != r.Workload {
+			t.Fatal("invalid workload")
+		}
+		if err := os.Rename(filepath.Join(dir, r.Workload), filepath.Join(dst, r.Workload)); err != nil {
+			t.Fatal(err)
+		}
+		out.Routes = append(out.Routes, c.Routes[0])
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeExecutionProcessFile(t, dst, "routes.json", raw, 0400)
+	return dst
 }
 
 func (r *nodeProbeProcesses) waitIneligible(t *testing.T, ctx context.Context, i int) {
