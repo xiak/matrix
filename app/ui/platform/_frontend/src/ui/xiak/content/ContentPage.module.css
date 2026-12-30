@@ -193,7 +193,8 @@ button.returnLink > svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pageSearch .pageIdentity:not(:has(> bdi)) { flex-wrap: nowrap; }
+.pageSearch .pageIdentity:not(:has(> bdi)), .pageSearch:has([data-filter-toggle]) .pageIdentity { flex-wrap: nowrap; }
+.pageSearch:has([data-filter-toggle]) > .pageIdentity { flex: 1 1 0; }
 @container xiak-search (width > 32rem) {
   .pageSearch .pageIdentity { flex-wrap: nowrap; }
 }
@@ -201,13 +202,23 @@ button.returnLink > svg {
   .pageSearch .returnLink { width: var(--xiak-control-height); justify-content: center; }
   .pageSearch .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
 }
+@container xiak-search (width < 12rem) {
+  .pageSearch:has([data-filter-toggle]) .pageIdentity > bdi { display: none; }
+}
 @container matrix-page-content (width < 38rem) {
   .pageIdentity:has(> select) { display: contents; }
+  .pageSearch > .pageIdentity .returnLink { width: var(--xiak-control-height); justify-content: center; }
+  .pageSearch > .pageIdentity .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
 }
 @container matrix-page-content (width < 26rem) {
   .pageHeader { column-gap: var(--xiak-toolbar-gap); }
   /* The command portal stays mounted while a wizard replaces the directory. */
   .pageHeader:has(.pageActions > .refresh:only-child, .pageActions > .refresh:first-child + div:empty:last-child) .pageIdentity { flex-basis: 0; }
+}
+@container matrix-page-content (width < 16rem) {
+  .pageHeader:has([data-filter-toggle]) { --xiak-toolbar-gap: 0rem; }
+  .pageSearch:has([data-filter-toggle]) .pageTitle { font-size: var(--xiak-font-size-body); }
+  .pageSearch > .pageIdentity > bdi { display: none; }
 }
 
 .body {

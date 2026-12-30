@@ -18,6 +18,7 @@
 .item[data-disabled] { color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 .check { position: absolute; inset-inline-end: var(--xiak-spacing-default); display: flex; }
 .separator { height: 0.0625rem; margin-block: var(--xiak-spacing-narrow); background: var(--xiak-color-border-subtle); }
+.popup [role="menuitemradio"] { overflow-wrap: anywhere; }
 .reason { max-width: 16.25rem; margin: 0; padding: var(--xiak-spacing-tight) var(--xiak-spacing-default); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); line-height: 1.5; overflow-wrap: anywhere; }
 .item[data-danger="true"]:not([data-disabled]) { color: var(--xiak-color-danger-text); }
 

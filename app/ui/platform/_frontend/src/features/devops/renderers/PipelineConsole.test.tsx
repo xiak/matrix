@@ -519,9 +519,9 @@ const buildResult = {
 };
 const builtDelivery = { candidate: { ...candidate, inputDigest: digest }, phase: "BUILT", attempt: 1, version: 2, observedAt, build: buildResult };
 const filterName = /^(筛选|Filters)$/;
-async function openFilters() {
-  fireEvent.click(await screen.findByRole("button", { name: filterName }));
-  return within(screen.getByRole("group", { name: filterName }));
+function chooseOption(trigger: HTMLElement, label: RegExp) {
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(screen.getByRole("menuitemradio", { name: label }));
 }
 function chooseFilter(control: HTMLElement, label: RegExp) {
   fireEvent.click(control);
@@ -546,13 +546,13 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     vi.stubGlobal("fetch", fetch);
     render(view("tenant", false, routes));
     load();
-    const filter = (await openFilters()).getByRole("combobox", { name: /运行状态|Run status/ });
+    const filter = await screen.findByRole("button", { name: filterName });
     expect(document.querySelector('[data-stage=PUBLISH][data-state=BLOCKED]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector("[data-publication-authorization=required]")?.textContent).toMatch(/尚未发布|not been published/);
     expect(document.querySelector("[data-phase=BUILT]")?.textContent).toMatch(/构建完成|Build complete/);
     expect(screen.queryByText(/已启用自动发布|已发布|Automatic publication enabled|^Published$/)).toBeNull();
     expect(screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ })).toBeNull();
-    chooseFilter(filter, /待核验发布授权|Awaiting grant check/);
+    chooseOption(filter, /待核验发布授权|Awaiting grant check/);
     fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
     const search = screen.getByRole("searchbox");
     fireEvent.change(search, { target: { value: buildResult.binaryDigest } });
@@ -563,7 +563,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
       expect(document.querySelector(`[data-step=${stage}]`)?.textContent).not.toMatch(/暂无回执|No receipt/);
     }
     expect(fetch).toHaveBeenCalledTimes(1);
-    chooseFilter(filter, /全部状态|All statuses/);
+    chooseOption(filter, /全部状态|All statuses/);
     fireEvent.change(search, { target: { value: "" } });
     load();
     await waitFor(() => expect(document.querySelector("[data-publication-verification=pending]")).toBeTruthy());
@@ -626,8 +626,8 @@ it("distinguishes published artifacts held for a joint release in the status fil
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...state, deploymentHeld: true, flows: [held] })));
   render(view());
   load();
-  const filter = (await openFilters()).getByRole("combobox", { name: /运行状态|Run status/ });
-  chooseFilter(filter, /待联合发布|Joint release pending/);
+  const filter = await screen.findByRole("button", { name: filterName });
+  chooseOption(filter, /待联合发布|Joint release pending/);
   expect(screen.getByRole("button", { name: /MR #23/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /部署 受阻|Deploy Blocked/ }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByText(/已启用自动发布|Automatic delivery enabled/)).toBeNull();
@@ -771,9 +771,9 @@ it("keeps the selected immutable run and filters across refresh and isolates a r
   fireEvent.click(second!);
   fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
   const search = screen.getByRole("searchbox");
-  const filter = (await openFilters()).getByRole("combobox", { name: /运行状态|Run status/ });
+  const filter = await screen.findByRole("button", { name: filterName });
   fireEvent.change(search, { target: { value: "MR #23" } });
-  chooseFilter(filter, /已部署|Deployed/);
+  chooseOption(filter, /已部署|Deployed/);
   expect(list.getAllByRole("button")).toHaveLength(1);
   const stages = inspect().getByRole("list", { name: /交付阶段|Delivery stages/ });
   const nodes = within(stages).getAllByRole("button");
@@ -783,8 +783,8 @@ it("keeps the selected immutable run and filters across refresh and isolates a r
   fireEvent.click(screen.getByRole("button", { name: /^刷新$|^Refresh$/ }));
   await waitFor(() => expect(rollback()).toBeTruthy());
   expect((search as HTMLInputElement).value).toBe("MR #23");
-  expect(filter.textContent).toMatch(/已部署|Deployed/);
-  chooseFilter(filter, /全部状态|All statuses/);
+  expect(filter.title).toMatch(/已部署|Deployed/);
+  chooseOption(filter, /全部状态|All statuses/);
   expect(inspect().getByText("team/orders")).toBeTruthy();
   fireEvent.change(search, { target: { value: "no match" } });
   expect(screen.getByText(/没有匹配的运行|No matching runs/)).toBeTruthy();
@@ -4728,7 +4728,7 @@ it.each([403,409,412,503,200])("withdraws draft and plan after write uncertainty
 
 it("opens the required checkout from the change filter without a connection and returns to the same task", async () => {
   const f = await visitMarket();
-  chooseFilter((await openFilters()).getByRole("combobox", { name: /输入类型|Input type/ }), /合并请求|Merge request/);
+  chooseOption(await screen.findByRole("button", { name: filterName }), /合并请求|Merge request/);
   expect(taskCount()).toBe(1);
   fireEvent.click(marketTask("CHECKOUT"));
   const details = screen.getByRole("dialog").querySelector("[data-task-detail=CHECKOUT]")!;
@@ -4747,8 +4747,8 @@ it("opens the required checkout from the change filter without a connection and 
 
 it("browses only registered task versions on demand by exact project, with local input filters and focus return", async () => {
   const f = await visitMarket();
-  const filter = (await openFilters()).getByRole("combobox", { name: /输入类型|Input type/ });
-  chooseFilter(filter, /源码快照|Source snapshot/);
+  const filter = await screen.findByRole("button", { name: filterName });
+  chooseOption(filter, /源码快照|Source snapshot/);
   expect(taskCount()).toBe(2);
   const toggle = document.querySelector('[data-search-toggle="task-search"]')!;
   fireEvent.click(toggle);
@@ -4775,14 +4775,14 @@ it("browses only registered task versions on demand by exact project, with local
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(document.activeElement).toBe(button);
   }
-  chooseFilter(filter, /版本计划|Release plan/);
+  chooseOption(filter, /版本计划|Release plan/);
   expect(taskCount()).toBe(3);
   fireEvent.click(marketTask("PLAN_WINDOW"));
   const detail = screen.getByRole("dialog");
   expect(detail.textContent).toContain("devops.requirement.read");
   expect(detail.textContent).not.toContain(digest);
   fireEvent(detail, new Event("cancel", { cancelable: true }));
-  chooseFilter(filter, /全部类型|All types/);
+  chooseOption(filter, /全部类型|All types/);
   expect(taskCount()).toBe(6);
   fireEvent.click(projectAction("back"));
   expect(document.activeElement).toBe(projectAction("task-market"));
@@ -4890,6 +4890,24 @@ const teamAction = (decision: string, confirm = false) =>
   document.querySelector<HTMLButtonElement>(`button[data-team-${confirm ? "confirm" : "action"}="${decision}"]`)!;
 const teamInput = (name: string, value: string) =>
   fireEvent.change(document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!, { target: { value } });
+
+it("combines team task filters with the local keyword without changing the active check set", async () => {
+  const otherId = "team-" + "2".repeat(32);
+  const pending = { ...submittedTask, id: otherId, name: "预审", latest: { ...proposal, id: otherId } };
+  const reads = await visitMarket([teamPage(approvedTask, pending)]);
+  fireEvent.click(projectAction("team-tasks"));
+  await waitFor(() => expect(teamCard()).toBeTruthy());
+  const filter = screen.getByRole("button", { name: filterName });
+  chooseOption(filter, /待审|Pending/);
+  expect(teamCard().dataset.teamTask).toBe(otherId);
+  expect(projectAction("check-team-tasks")).toBeTruthy();
+  fireEvent.click(document.querySelector('[data-search-toggle="team-task-search"]')!);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "联调" } });
+  expect(teamCard()).toBeNull();
+  chooseOption(filter, /全部状态|All statuses/);
+  expect(teamCard().dataset.teamTask).toBe(teamId);
+  expect(reads).toHaveBeenCalledTimes(4);
+});
 
 it("submits only project parameters, retries one unknown result with the same key and reads current membership", async () => {
   const f = await visitMarket([teamPage(), Response.json({}, { status: 503 }), Response.json(submittedTask), teamPage(submittedTask)]);
@@ -5725,9 +5743,14 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
   const f = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(page([
     { metadata: { id: "live", scope, resourceVersion: 9 }, generation: 2, spec: {
       applicationRevisionId: "app-v2", components: [{ name: "web", replicas: 1 }, { name: "jobs", replicas: 1 }, { name: "sleeping", replicas: 0 }]
-    }, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "app-v2" } }
+    }, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "app-v2" } },
+    { metadata: { id: "staging", scope, resourceVersion: 3 }, generation: 1, spec: {
+      applicationRevisionId: "stock-v1", components: [{ name: "jobs", replicas: 1 }]
+    }, status: { phase: "READY", observedGeneration: 1, observedApplicationRevisionId: "stock-v1" } }
   ])).mockResolvedValueOnce(Response.json({ metadata: { id: "app-v2", scope },
-    spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "jobs" }, { name: "sleeping" }] } }));
+    spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "jobs" }, { name: "sleeping" }] } }))
+    .mockResolvedValueOnce(Response.json({ metadata: { id: "stock-v1", scope },
+      spec: { applicationId: "stock-app", components: [{ name: "jobs" }] } }));
   vi.stubGlobal("fetch", f);
   const section = (tab: "environments" | "pipelines") => <LocaleProvider><PipelineConsole key={tab} view={tab}
     tenant="tenant" credential="browser" routes={installedRoutes} salesClosed={false} canProvision canCreate hosting project="sales" onCreated={() => {}}
@@ -5745,11 +5768,16 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
   fireEvent.change(field, { target: { value: "JOB" } });
   expect(screen.queryByText("live / web")).toBeNull();
   expect(screen.getByText("live / jobs")).toBeTruthy();
+  expect(screen.getByText("staging / jobs")).toBeTruthy();
+  chooseOption(screen.getByRole("button", { name: filterName }), /orders-app/);
+  expect(screen.queryByText("staging / jobs")).toBeNull();
+  expect(screen.getByText("live / jobs")).toBeTruthy();
   fireEvent.change(field, { target: { value: "orders-app" } });
   expect(screen.getByText("live / web")).toBeTruthy();
   expect(screen.queryByText(/sleeping/)).toBeNull();
   expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery?view=workbench",
-    "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
+    "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2",
+    "/api/platform/paas/v1/application-revisions/stock-v1"]);
 });
 
 const archiveRow = {
@@ -5880,7 +5908,7 @@ it("counts linked versions per visible project and follows an older digest after
   await waitFor(() => expect(currentUsage()).toBe("2"));
   expect(contacts).toBe(1);
   expect(document.querySelectorAll('[data-module-target="unknown"]')).toHaveLength(1);
-  filterUsage("module-version", "v1.0.0");
+  chooseOption(screen.getByRole("button", { name: filterName }), /v1\.0\.0/);
   expect(builds()).toBe("2");
   expect(currentUsage()).toBe("1");
   current = 1;
@@ -5888,7 +5916,7 @@ it("counts linked versions per visible project and follows an older digest after
   expect(currentUsage()).toBeUndefined();
   await waitFor(() => expect(currentUsage()).toBe("2"));
   expect(contacts).toBe(2);
-  filterUsage("module-version", "v1.2.0");
+  chooseOption(screen.getByRole("button", { name: /^(筛选|Filters) 1$/ }), /v1\.2\.0/);
   expect(builds()).toBe("1");
   expect(currentUsage()).toBe("0");
   authorized = false;
@@ -5908,13 +5936,13 @@ it("attributes a replacement to its effective coordinates without inferring loca
   await changesButton();
   fireEvent.click(projectAction("module-usage"));
   await waitFor(() => expect(builds()).toBe("1"));
-  const version = () => document.querySelector<HTMLSelectElement>('[name="module-version"]')!;
-  expect(version().options[1]?.value).toBe("v2.1.0");
+  chooseOption(screen.getByRole("button", { name: filterName }), /v2\.1\.0/);
+  expect(screen.getByRole("button", { name: /^(筛选|Filters) 1$/ }).title).toContain("v2.1.0");
   filterUsage("go-module", "example.test/pack");
   expect(builds()).toBe("0");
   filterUsage("go-module", "example.test/money");
   expect(builds()).toBe("0");
-  expect(version().disabled).toBe(true);
+  expect(document.querySelector('[data-filter-toggle="module-version"]')).toBeNull();
   expect(calls.mock.calls.filter(([url]) => url.includes("go-module-usage"))).toHaveLength(1);
   fireEvent.click(projectAction("verify-module-usage"));
   await waitFor(() => expect(usageStatus()).toBe("checked"));
@@ -7306,9 +7334,15 @@ it("never replaces a filtered or missing selection and discards a stale cursor w
   await screen.findByText(/记录已更新|Records changed/);
   await waitFor(() => expect(count).toBe(2));
   expect(selectedRun()).toBeUndefined();
-  const panel = await openFilters();
+  const reads = calls.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: filterName }));
+  const panel = within(screen.getByRole("dialog", { name: filterName }));
   chooseFilter(panel.getByRole("combobox", { name: /流水线|Pipeline/ }), /Orders/);
   chooseFilter(panel.getByRole("combobox", { name: /检查状态|Check status/ }), /已通过|Passed/);
+  expect(calls.mock.calls.length).toBe(reads);
+  fireEvent.click(panel.getByRole("button", { name: /应用筛选|Apply filters/ }));
+  await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/changes\?pipelineId=orders&status=SUCCEEDED$/));
+  expect(calls.mock.calls.length).toBe(reads + 1);
   fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "  MR #23 " } });
   await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/changes\?pipelineId=orders&q=MR\+%2323&status=SUCCEEDED$/));
@@ -7316,7 +7350,7 @@ it("never replaces a filtered or missing selection and discards a stale cursor w
   expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
   const toggle = screen.getByRole("button", { name: /^(筛选|Filters) 2$/ });
   fireEvent.click(toggle);
-  expect(screen.getAllByRole("button", { name: /移除筛选|Remove filter/ })).toHaveLength(2);
+  expect(screen.getByRole("combobox", { name: /检查状态|Check status/ }).textContent).toMatch(/已通过|Passed/);
   fireEvent.click(screen.getByRole("button", { name: /清除筛选|Clear filters/ }));
   expect(document.activeElement).toBe(toggle);
   await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/changes\?q=MR\+%2323$/));

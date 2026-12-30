@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FileSearch, FlaskConical, Link2, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, EmptyState, FormField, Input, TableToolbar } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, EmptyState, ExpandableFilters, FormField, Input } from "@ui/xiak";
 import { useDirectorySearch } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, validText } from "../domain/requirement";
@@ -64,15 +64,16 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
       select(undefined);
     }} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
-    <PageHeader title={t("title")} context={project.name} scrollKey="task-market" focus={view === "market"}
+    <PageHeader title={t("title")} context={<><bdi title={project.name}>{project.name}</bdi>
+      {result?.data && <Badge className={styles.official} status="info">{t("official")}</Badge>}</>} scrollKey="task-market" focus={view === "market"}
       search={search.value || (result?.data?.length ?? 0) > 1 ? search : undefined}
+      filters={result?.data && <ExpandableFilters label={toolbar.filters} filter={{
+        id: "input", label: t("input"), value: filter, defaultValue: "ALL", onChange: setFilter,
+        options: [{ value: "ALL", label: t("ALL") }, ...inputs.map(input => ({ value: input, label: t(input) }))]
+      }} />}
       back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
         onClick: () => { select(undefined); reload(n => n + 1); } }} />
-    {result?.data && <TableToolbar variant="plain" labels={toolbar}
-      filters={[{ id: "input", label: t("input"), value: filter, defaultValue: "ALL", onChange: setFilter,
-        options: [{ value: "ALL", label: t("ALL") }, ...inputs.map(input => ({ value: input, label: t(input) }))] }]}
-      status={<Badge status="info">{t("official")}</Badge>} />}
     {!result ? <Card.Loading label={t("loading")} /> : result.error ?
       <Alert status="warning"><span role="alert">{t(result.error === "denied" || result.error === "missing" ? "denied" : "unavailable")}</span></Alert> :
       search.value.trim() && !visible.length ? <EmptyState compact {...empty} /> :

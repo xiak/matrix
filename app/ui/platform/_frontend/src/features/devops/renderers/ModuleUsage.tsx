@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Card, NativeSelect, PageHeader, Table, TableToolbar } from "@ui/xiak";
+import { Alert, Badge, Button, Card, ExpandableFilters, NativeSelect, PageHeader, Table, TableToolbar } from "@ui/xiak";
 import { moduleUsage } from "../repositories/moduleUsage";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -23,6 +23,7 @@ const utc = (s: string) => <time dateTime={s}>{s.slice(0, 10)} {s.slice(11, 19)}
 
 export default function ModuleUsage({ routes, tenant, credential, project, projects, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("ModuleUsage");
+  const collection = useTranslations("Collection");
   const [compare, setCompare] = useState("");
   const [cursors, setCursors] = useState(() => new Map<string, string | undefined>());
   const [revision, reload] = useState(0);
@@ -63,6 +64,10 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
   }
   return <section className={styles.workspace} data-module-usage={project.id} aria-label={t("title")}>
     <PageHeader title={t("title")} context={project.name} scrollKey="module-usage" focus
+      filters={versions.length > 0 && <ExpandableFilters label={collection("filters")} filter={{
+        id: "module-version", label: t("version"), value: selected, defaultValue: "", onChange: select,
+        options: [{ value: "", label: t("all") }, ...versions.map(value => ({ value, label: value }))]
+      }} />}
       back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-usage", label: t("refresh"), refreshing: !result, onClick: () => refresh(false) }} />
     {(projects.length > 1 || result?.data) && <TableToolbar variant="plain" controls={<>
@@ -74,7 +79,7 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
           {projects.filter(p => p.id !== project.id).map(p => <option key={p.id} value={p.id}>{describe(p)}</option>)}
         </NativeSelect>
       </label>}
-      {result?.data && <>
+      {result?.data &&
         <label>{t("module")}
           <NativeSelect name="go-module" title={current || undefined} disabled={!current} value={current} onChange={e => {
             choose(e.currentTarget.value); select("");
@@ -82,14 +87,7 @@ export default function ModuleUsage({ routes, tenant, credential, project, proje
             {!current && <option value="">{t("empty")}</option>}
             {paths.map(p => <option key={p} value={p}>{p}</option>)}
           </NativeSelect>
-        </label>
-        <label>{t("version")}
-          <NativeSelect name="module-version" disabled={!versions.length} value={selected} onChange={e => select(e.currentTarget.value)}>
-            <option value="">{t("all")}</option>
-            {versions.map(v => <option key={v} value={v}>{v}</option>)}
-          </NativeSelect>
-        </label>
-      </>}
+        </label>}
     </>} tools={result?.data && all.some(row => row.target) && <Button data-action="verify-module-usage" onClick={() => refresh(true)}>
       {t(verify ? "recheck" : "check")}</Button>} />}
     {!result ? <Card.Loading label={t(verify ? "checking" : "loading")} /> :

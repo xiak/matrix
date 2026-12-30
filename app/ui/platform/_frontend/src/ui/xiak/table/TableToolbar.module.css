@@ -33,6 +33,30 @@
 .field { display: grid; align-content: end; min-width: 0; gap: var(--xiak-spacing-narrow); }
 .field:only-child { max-width: 24rem; }
 .field > span { color: var(--xiak-color-text-base); font-size: var(--xiak-font-size-small); font-weight: var(--xiak-font-weight-medium); }
+.filterButton { position: relative; color: var(--xiak-color-text-muted); }
+.filterButton:is([data-active], [aria-expanded="true"]):enabled {
+  color: var(--xiak-color-accent-text);
+  background-color: var(--xiak-color-accent-haze);
+}
+.filterButton > span {
+  position: absolute;
+  inset-block-start: calc(50% - 1.1rem);
+  inset-inline-end: calc(50% - 1.1rem);
+  width: var(--xiak-space-16);
+  line-height: var(--xiak-space-16);
+  font-size: .6rem;
+  border-radius: var(--xiak-radius-pill);
+  color: var(--xiak-color-button-primary-label);
+  background: var(--xiak-color-button-primary);
+}
+.filterPanel {
+  display: grid;
+  gap: var(--xiak-space-16);
+  width: min(19rem, var(--radix-popper-available-width));
+  max-height: var(--radix-popper-available-height);
+  padding: var(--xiak-space-16);
+}
+.filterActions { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-toolbar-gap); }
 .conditions { margin-top: var(--xiak-space-8); gap: var(--xiak-space-8); }
 /* Measure the same full width as the rows, including in a plain card. */
 .root > * { margin-inline: var(--xiak-toolbar-inset, var(--xiak-table-cell-padding-inline)); }

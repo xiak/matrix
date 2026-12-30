@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronRight, GitPullRequest } from "lucide-react";
-import { Alert, Badge, Button, Card, Dialog, EmptyState, FormField, Input, PageHeader, Table } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Dialog, EmptyState, ExpandableFilters, FormField, Input, PageHeader, Table } from "@ui/xiak";
 import { useDirectorySearch } from "./DirectoryTable";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -22,6 +22,7 @@ type Client = ReturnType<typeof teamClient>;
 export function TeamTasks({ routes, tenant, credential, project, subjectId, salesClosed, onBack, onExpired, renderCheck }: Props) {
   const t = useTranslations("TaskMarket.team");
   const m = useTranslations("TaskMarket");
+  const collection = useTranslations("Collection");
   const client = useMemo(() => teamClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [selected, select] = useState<TeamTask | "new" | "check">();
   const [refresh, setRefresh] = useState<{ n: number; saved?: TeamTask }>({ n: 0 });
@@ -29,7 +30,10 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const result = useProjectRead(issue ? undefined : client.list, onExpired, undefined, 0, refresh.n);
   const rows = result?.data;
   const { search, matches, empty } = useDirectorySearch("team-task-search", m("search"));
-  const visible = rows?.filter(row => matches(row.name, row.id));
+  const [status, setStatus] = useState("");
+  const states = [...new Set(rows?.map(row => row.latest.state))];
+  const filter = states.length > 1 && states.some(state => state === status) ? status : "";
+  const visible = rows?.filter(row => (!filter || filter === row.latest.state) && matches(row.name, row.id));
   const failure = issue ?? result?.error;
   const saved = refresh.saved;
   const found = saved && rows?.find(row => row.id === saved.id);
@@ -38,7 +42,7 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
     setIssue(problem);
   }
   function reload(saved?: TeamTask) {
-    if (saved) search.onChange("");
+    if (saved) { search.onChange(""); setStatus(""); }
     select(undefined);
     setIssue(undefined);
     setRefresh({ n: refresh.n + 1, saved });
@@ -46,6 +50,10 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   return <section className={styles.workspace} data-team-tasks={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="team-tasks" focus
       search={search.value || (rows?.length ?? 0) > 1 ? search : undefined}
+      filters={states.length > 1 && <ExpandableFilters label={collection("filters")} filter={{
+        id: "task-state", label: collection("status"), value: filter, defaultValue: "", onChange: setStatus,
+        options: [{ value: "", label: collection("allStatuses") }, ...states.map(value => ({ value, label: t(value) }))]
+      }} />}
       back={{ label: m("title"), onClick: onBack }}
       refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: !failure && !result, onClick: () => reload() }} />
     {failure ? <Alert status="warning"><span role="alert">{t(failure === "missing" ? "denied" : failure)}</span></Alert> :
