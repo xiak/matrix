@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FileSearch, FlaskConical, Link2, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, FormField, Input, TableToolbar } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, EmptyState, FormField, Input, TableToolbar } from "@ui/xiak";
+import { useDirectorySearch } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, validText } from "../domain/requirement";
 import { checkPlan, type PlanCheck } from "../repositories/planCheck";
@@ -32,6 +33,7 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
   const t = useTranslations("TaskMarket");
   const toolbar = useTableToolbarLabels();
   const [filter, setFilter] = useState("ALL");
+  const { search, matches, empty } = useDirectorySearch("task-search", t("search"));
   const checkout = useRef<HTMLButtonElement>(null);
   const scriptButton = useRef<HTMLButtonElement>(null);
   const [view, show] = useState<"market" | "graph" | "returned" | "checkout" | "script" | "team" | "teamBack">("market");
@@ -49,6 +51,8 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
     [routes, tenant, project.id, credential]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
   const detail = result?.data?.find(task => task.id === selected);
+  const visible = result?.data?.filter(task => (filter === "ALL" || task.input === filter)
+    && matches(task.id, t(`names.${task.id}`))) ?? [];
   const hasScript = result?.data?.some(task => task.execution === "REVIEWED_SCRIPT");
   if (view === "team") return <TeamTasks {...{ routes, tenant, credential, project, subjectId, salesClosed, onExpired }}
     onBack={() => show("teamBack")}
@@ -61,6 +65,7 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
     }} onExpired={onExpired} />;
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="task-market" focus={view === "market"}
+      search={search.value || (result?.data?.length ?? 0) > 1 ? search : undefined}
       back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
         onClick: () => { select(undefined); reload(n => n + 1); } }} />
@@ -70,7 +75,9 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
       status={<Badge status="info">{t("official")}</Badge>} />}
     {!result ? <Card.Loading label={t("loading")} /> : result.error ?
       <Alert status="warning"><span role="alert">{t(result.error === "denied" || result.error === "missing" ? "denied" : "unavailable")}</span></Alert> :
-      inputs.filter(input => filter === "ALL" || filter === input).map(input =>
+      search.value.trim() && !visible.length ? <EmptyState compact {...empty} /> :
+      inputs.filter(input => (filter === "ALL" || filter === input) &&
+        (!search.value.trim() || visible.some(task => task.input === input))).map(input =>
         <section key={input} className={styles.group} aria-label={t(input)}>
           <div className={styles.line}>
             <h3>{t(input)}</h3>
@@ -82,7 +89,7 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
               size="small" variant="secondary" onClick={() => show("graph")}>{t("arrange")}</Button>}
           </div>
           <div className={styles.grid}>
-            {result.data.filter(task => task.input === input).map(task => {
+            {visible.filter(task => task.input === input).map(task => {
               const Icon = icons[task.id];
               return <Button key={task.id} variant="secondary" className={styles.task} aria-haspopup="dialog"
                 ref={task.id === "CHECKOUT" ? checkout : task.id === "SOURCE_FILE_SIZE" ? scriptButton : undefined}

@@ -237,7 +237,6 @@
 .wait, .check { display: flex; align-items: center; gap: .5rem; }
 .project[data-focused] .board .detail { border-block-start: none; padding-inline: 0; }
 .check svg { width: 1rem; height: 1rem; }
-.projectSelect { width: 18rem; }
 .project select { min-width: 0; max-width: 100%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .wait { padding: 1.25rem; justify-content: center; color: var(--xiak-color-text-muted); }
 .selector { min-width: 0; border-inline-end: var(--xiak-border-subtle); }
@@ -319,7 +318,6 @@
 @container changes (max-width: 38rem) {
   .metrics span { display: none; }
   button.metrics { width: var(--xiak-control-height); padding-inline: 0; }
-  .projectSelect { flex: 1 1 min(13rem, calc(100% - 2 * var(--xiak-control-height) - 2 * var(--xiak-toolbar-gap))); }
   .project .selector .runs { max-height: 10rem; }
   .selector .row { padding: .5rem .625rem; }
 }

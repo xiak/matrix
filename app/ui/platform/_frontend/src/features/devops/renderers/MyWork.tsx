@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowRight, ChartNoAxesCombined, ChevronRight, ChevronsRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Search, Workflow } from "lucide-react";
-import { Badge, Button, Card, SearchInput, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Workflow } from "lucide-react";
+import { Badge, Button, Card, ExpandableSearch, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
 import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
@@ -33,8 +33,6 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const collection = useTranslations("Collection");
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
-  const search = useRef<HTMLInputElement>(null);
-  const toggle = useRef<HTMLButtonElement>(null);
   const origin = useRef<HTMLButtonElement>(null);
   const request = useMemo(() => subjectId ? (signal: AbortSignal) =>
     personalWork(routes, tenant, credential, subjectId, projects, signal) : undefined, [routes, tenant, credential, subjectId, projects]);
@@ -95,60 +93,29 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const namedProjects = new Map(projects.map(p => [p.id, p.name]));
   const ordered = Array.from(new Set([...visits.map(record => record.project.id), ...namedProjects.keys()]));
   const changeTab = (key: string) => setView({ tab: sections.find(section => section === key) });
-  const closeSearch = () => {
-    setView({ tab, page: term || reviewsOnly ? 1 : page });
-    toggle.current?.focus({ preventScroll: true });
-  };
   const count = complete && pending.length > 0 && <span className={styles.count}>{pending.length}</span>;
-  const focusSearch = useRef(false);
-  useLayoutEffect(() => {
-    if (filtering && focusSearch.current) search.current?.focus({ preventScroll: true });
-    focusSearch.current = false;
-  }, [filtering]);
   const showSearch = items.length > 1 || filtering;
-  const searchLabel = filtering ? t("collapseWorkSearch") : t("workSearch");
+  const navigation = sections.length > 1 ? <Tabs.List variant="highlight" className={styles.tabs} aria-label={t("myWork")}>
+    {sections.map(key => <Tabs.Trigger key={key} value={key} data-work-tab={key}>
+      {names[key]}{key === "pending" && count}
+    </Tabs.Trigger>)}
+  </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>;
   const canOpenFlow = menu.some(item => item.id === "compose" && !item.disabled);
 
   return <div className={styles.desk} data-my-work data-inbox={complete ? "ready" : response?.error ?? (loading ? "loading" : "project")}>
     <Tabs.Root className={styles.primary} value={tab} onValueChange={changeTab}>
-      <div className={styles.bar} data-searching={filtering || undefined}>
-        {sections.length > 1 ? <Tabs.List variant="highlight" className={styles.tabs} aria-label={t("myWork")}>
-          {sections.map(key => <Tabs.Trigger key={key} value={key} data-work-tab={key}>
-            {names[key]}{key === "pending" && count}
-          </Tabs.Trigger>)}
-        </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>}
-        {(request || showSearch) && <div className={styles.actions} onKeyDown={event => {
-          if (filtering && event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
-            event.preventDefault();
-            event.stopPropagation();
-            closeSearch();
-          }
-        }}>
-          {showSearch && <div className={styles.filters} hidden={!filtering} inert={!filtering}>
-            {canFilterReviews && <Button data-action="project-review" variant="ghost" className={styles.reviews}
-              aria-label={review("review.title")} title={review("review.title")} aria-pressed={!!reviewsOnly}
-              onClick={() => setView({ tab, query: view.query, reviewsOnly: !reviewsOnly })}>
-              <ClipboardCheck aria-hidden /><span>{review("review.title")}</span>
-            </Button>}
-            <SearchInput ref={search} className={styles.search} name={filtering ? "work-search" : undefined} autoComplete="off"
-              aria-label={t("workSearch")} placeholder={t("workSearch")} value={filtering ? view.query : ""} maxLength={120}
-              onChange={event => setView({ tab, reviewsOnly, query: event.target.value })}
-              clearAction={filtering && view.query ? {
-                label: collection("clearSearch"), onClear: () => setView({ tab, reviewsOnly, query: "" })
-              } : undefined} />
-          </div>}
-          {showSearch && <Button ref={toggle} variant="ghost" iconOnly size="small"
-            aria-label={searchLabel} title={searchLabel} aria-expanded={filtering}
-            data-action="filter-work" onClick={() => {
-              if (filtering) return closeSearch();
-              focusSearch.current = true;
-              setView({ tab, page, query: "" });
-            }}>
-            {filtering ? <ChevronsRight aria-hidden /> : <Search aria-hidden />}
-          </Button>}
-          {request && <Button variant="ghost" iconOnly size="small" aria-label={t("refresh")} data-action="refresh-my-work"
-            onClick={refresh}><RefreshCw aria-hidden /></Button>}
-        </div>}
+      <div className={styles.bar}>
+        <ExpandableSearch available={showSearch} name="work-search" toggleAction="filter-work" label={t("workSearch")}
+          labels={{ clearSearch: collection("clearSearch"), collapseSearch: collection("collapseSearch") }}
+          expanded={filtering} onExpandedChange={open => setView(open ? { tab, page, query: "" } : { tab, page: term || reviewsOnly ? 1 : page })}
+          maxLength={120} value={filtering ? view.query ?? "" : ""} onChange={query => setView({ tab, reviewsOnly, query })}
+          filters={canFilterReviews && <Button data-action="project-review" variant="ghost" className={styles.reviews}
+            aria-label={review("review.title")} title={review("review.title")} aria-pressed={!!reviewsOnly}
+            onClick={() => setView({ tab, query: view.query, reviewsOnly: !reviewsOnly })}>
+            <ClipboardCheck aria-hidden /><span>{review("review.title")}</span>
+          </Button>}>{navigation}</ExpandableSearch>
+        {request && <Button variant="ghost" iconOnly size="small" aria-label={t("refresh")} data-action="refresh-my-work"
+          onClick={refresh}><RefreshCw aria-hidden /></Button>}
       </div>
       <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
         {loading && <Card.Loading label={t("loadingWork")} rows={3} />}

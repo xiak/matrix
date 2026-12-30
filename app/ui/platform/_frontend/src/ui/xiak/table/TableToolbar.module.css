@@ -12,6 +12,12 @@
 .status[aria-busy="true"] { display: flex; min-height: 1lh; align-items: center; }
 .status { min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .tools { max-width: 100%; }
+.bar [data-expandable-search] .outcome { margin-inline-start: 0; }
+@container xiak-search (width > 32rem) {
+  .bar [data-expandable-search] .outcome { flex-wrap: nowrap; }
+  .bar [data-expandable-search] .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar [data-expandable-search] .tools { flex: none; }
+}
 .helpTrigger { flex: none; margin-inline-start: auto; }
 .outcome + .helpTrigger { margin-inline-start: 0; }
 .helpText { margin: var(--xiak-spacing-default) 0 0; border-top: var(--xiak-border-subtle); padding-block-start: var(--xiak-spacing-default); color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); line-height: var(--xiak-line-height-body); }
@@ -123,8 +129,10 @@
 .controls select { text-overflow: ellipsis; }
 .controls > select { width: min(100%, var(--xiak-directory-search-width)); }
 .controls:has(> select:only-child) { flex: 1 1 12rem; }
+.bar:has(> .filterTrigger) .controls:has(> select:only-child) { flex: 0 1 var(--xiak-directory-search-width); }
 .controls > *, .root[data-table-toolbar="plain"] .tools > * { min-width: 0; max-width: 100%; }
 @container xiak-toolbar (max-width: 34rem) {
+  .bar:has(> .filterTrigger) .controls:has(> select:only-child) { flex: 1; }
   .root[data-table-toolbar="plain"] .field { max-width: none; }
   .controls > button { flex: 1 1 auto; }
   .controls:has(> label) {

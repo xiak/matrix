@@ -7,6 +7,40 @@ import { ContentPage, PageHeader, useContentPageRecheck, type PageCommandsHandle
 afterEach(cleanup);
 
 describe("ContentPage context heading", () => {
+  it("keeps optional search local until typing and restores active criteria without taking focus", async () => {
+    const user = userEvent.setup();
+    const changed = vi.fn();
+    const refresh = vi.fn();
+    function Directory({ restored = "" }: { restored?: string }) {
+      const [query, setQuery] = useState(restored);
+      return <PageHeader title="Projects" refresh={{ label: "Refresh", onClick: refresh }}
+        search={{ name: "project-search", label: "Find projects", value: query,
+          labels: { clearSearch: "Clear", collapseSearch: "Collapse" },
+          onChange: value => { changed(value); setQuery(value); } }} />;
+    }
+    const view = render(<Directory />);
+    const toggle = screen.getByRole("button", { name: "Find projects" });
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    await user.click(toggle);
+    const field = screen.getByRole("searchbox");
+    expect(document.activeElement).toBe(field);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("searchbox")).toBe(field);
+    await user.click(toggle);
+    expect(changed).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(toggle);
+    view.rerender(<Directory key="restored" restored="Shop" />);
+    const restored = screen.getByRole("searchbox");
+    expect(restored).toHaveProperty("value", "Shop");
+    expect(document.activeElement).not.toBe(restored);
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    expect(document.activeElement).toBe(restored);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(changed.mock.calls).toEqual([[""]]);
+  });
+
   it("shares a module toolbar with search, keeping a stable focus target and a distinct detail title", () => {
     const page = (detail: boolean, rechecking = false) => <ContentPage rechecking={rechecking}>
       <ContentPage.Header title="Projects" moduleTitle="Projects" navigationFocusKey={detail ? "entry" : "list"} />

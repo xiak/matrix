@@ -4,7 +4,7 @@ import { useId, useRef, useState, type ReactNode, type Ref } from "react";
 import { Filter, Info, X } from "lucide-react";
 import { Button } from "../button/Button";
 import type { InputProps } from "../input/Input";
-import { SearchInput } from "../input/SearchInput";
+import { ExpandableSearch, SearchInput, type ExpandableSearchProps } from "../input/SearchInput";
 import { Select, type SelectOption } from "../select/Select";
 import { Skeleton } from "../skeleton/Skeleton";
 import { classNames } from "../utils";
@@ -28,13 +28,14 @@ type ToolbarProps = {
   variant?: "inset" | "plain"; className?: string;
   controls?: ReactNode; actions?: ReactNode; loading?: boolean; status?: ReactNode; tools?: ReactNode; pageActions?: ReactNode;
   help?: { label: string; description: string };
+  expandableSearch?: ExpandableSearchProps;
 } & ({
   labels: TableToolbarLabels; search?: ToolbarSearch; searchRef?: Ref<HTMLInputElement>;
   filters?: TableFilter[]; onClearFilters?(): void;
 } | { labels?: never; search?: never; searchRef?: never; filters?: never; onClearFilters?: never });
 
 /** Persistent scope controls stay visible. Optional filters can collapse independently of the keyword. */
-export function TableToolbar({ variant = "inset", className, controls, search, searchRef, filters = [], onClearFilters,
+export function TableToolbar({ variant = "inset", className, controls, search, searchRef, expandableSearch, filters = [], onClearFilters,
   labels, actions, status, tools, help, loading, pageActions }: ToolbarProps) {
   const [expanded, setExpanded] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -50,6 +51,10 @@ export function TableToolbar({ variant = "inset", className, controls, search, s
     toggle.current?.focus();
   };
   const submit = search?.submit;
+  const outcome = loading || status || tools ? <div className={styles.outcome}>
+    {loading || status ? <span className={styles.status} role="status" aria-busy={loading || undefined}>{loading ? <Skeleton /> : status}</span> : null}
+    {tools ? <div className={styles.tools}>{tools}</div> : null}
+  </div> : null;
   return <div className={classNames(styles.root, className)} data-table-toolbar={variant} onKeyDown={(event) => {
     if (!open || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
     event.stopPropagation();
@@ -71,10 +76,7 @@ export function TableToolbar({ variant = "inset", className, controls, search, s
       {controls && <div className={styles.controls}>{controls}</div>}
       {labels && filters.length ? <Button ref={toggle} variant="ghost" className={styles.filterTrigger} aria-controls={open ? panelId : undefined} aria-expanded={open}
         onClick={() => setExpanded((current) => !current)}><Filter aria-hidden="true" /><span>{labels.filters}</span>{active.length ? <> <span className={styles.count}>{active.length}</span></> : null}</Button> : null}
-      {loading || status || tools ? <div className={styles.outcome}>
-        {loading || status ? <span className={styles.status} role="status" aria-busy={loading || undefined}>{loading ? <Skeleton /> : status}</span> : null}
-        {tools ? <div className={styles.tools}>{tools}</div> : null}
-      </div> : null}
+      {expandableSearch ? <ExpandableSearch {...expandableSearch}>{outcome}</ExpandableSearch> : outcome}
       {help ? <Button variant="ghost" size="small" className={styles.helpTrigger} aria-label={help.label} title={help.label}
         aria-expanded={helpOpen} aria-controls={helpId} onClick={() => setHelpOpen((open) => !open)}>
         <Info aria-hidden="true" /><span>{help.label}</span>

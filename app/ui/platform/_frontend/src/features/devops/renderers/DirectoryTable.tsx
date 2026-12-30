@@ -1,11 +1,31 @@
 "use client";
 
-import type { ComponentProps, ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import {
-  ContentPage, EmptyState, Table, TablePagination, useCursorPagination,
+  Button, ContentPage, EmptyState, Table, TablePagination, useCursorPagination,
   type CursorPageControls, type CursorPosition, type TablePaginationProps
 } from "@ui/xiak";
+
+/** Only for complete local collections. Cursor-backed directories must search at the source. */
+export function useDirectorySearch(name: string, label: string, resetPage?: () => void) {
+  const collection = useTranslations("Collection");
+  const labels = { clearSearch: collection("clearSearch"), collapseSearch: collection("collapseSearch") };
+  const [value, setValue] = useState("");
+  const focusRef = useRef<HTMLInputElement | HTMLButtonElement>(null);
+  const term = value.trim().toLowerCase();
+  const onChange = (text: string) => { setValue(text); resetPage?.(); };
+  return {
+    search: { name, label, labels, value, onChange, focusRef },
+    matches: (...fields: string[]) => !term || fields.some(field => field.toLowerCase().includes(term)),
+    empty: {
+      title: collection("noMatchingItems"),
+      action: <Button size="small" variant="secondary" onClick={() => {
+        onChange(""); focusRef.current?.focus({ preventScroll: true });
+      }}>{collection("resetQuery")}</Button>
+    }
+  };
+}
 
 type DirectoryPage<T> = { rows: readonly T[] } & (
   { page: number; controls: CursorPageControls } |

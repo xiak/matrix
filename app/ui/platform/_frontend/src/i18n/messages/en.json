@@ -17,6 +17,7 @@
     "resetQuery": "Reset query",
     "filters": "Filters",
     "clearSearch": "Clear search",
+    "collapseSearch": "Collapse search",
     "clearFilters": "Clear filters",
     "removeFilter": "Remove filter: {label}",
     "rowDetails": "Details for {name}",
@@ -331,6 +332,7 @@
     "resolve": "Ask an administrator to verify the source."
   },
   "ReleaseTemplates": {
+    "search": "Template name",
     "title": "Workflow templates",
     "back": "Back to workflows",
     "return": "Back to templates",
@@ -1087,6 +1089,7 @@
     "uncertain": "Result unknown. Reload the draft and check dependencies and the active revision."
   },
   "TaskMarket": {
+    "search": "Task name or ID",
     "REVIEWED_SCRIPT": "Reviewed shell script",
     "FILE_SIZE_RESULT": "Oversized file count",
     "script": {
@@ -2265,7 +2268,6 @@
     "myChanges": "My reruns",
     "workReleases": "Releases",
     "workSearch": "Title, project or MR",
-    "collapseWorkSearch": "Collapse search",
     "workDeadline": "Due {time}",
     "workResults": "Page {page} of {pages}",
     "myProjects": "My projects",
@@ -2288,6 +2290,8 @@
     "changeRef": "MR #{number}",
     "projectWorkspace": "Project workspace",
     "searchProjects": "Project or ID",
+    "searchPipelines": "Pipeline name or ID",
+    "searchTargets": "Application, deployment or component",
     "currentProject": "Current",
     "enterNamedProject": "Open project {name}",
     "projectTotal": "{count, plural, one {# project} other {# projects}}",

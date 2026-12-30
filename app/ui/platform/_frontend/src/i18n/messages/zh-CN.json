@@ -17,6 +17,7 @@
     "resetQuery": "重置查询",
     "filters": "筛选",
     "clearSearch": "清空搜索",
+    "collapseSearch": "收起搜索",
     "clearFilters": "清除筛选",
     "removeFilter": "移除筛选：{label}",
     "rowDetails": "{name} 的详细信息",
@@ -331,6 +332,7 @@
     "resolve": "请联系管理员核对来源。"
   },
   "ReleaseTemplates": {
+    "search": "搜索模板名称",
     "title": "流程模板",
     "back": "返回流程编排",
     "return": "返回模板列表",
@@ -1087,6 +1089,7 @@
     "uncertain": "未能核实操作结果。请重读草稿，核对依赖和生效修订。"
   },
   "TaskMarket": {
+    "search": "搜索任务名称或 ID",
     "REVIEWED_SCRIPT": "已审核的 Shell 脚本",
     "FILE_SIZE_RESULT": "超限文件数",
     "script": {
@@ -2265,7 +2268,6 @@
     "myChanges": "我的重跑",
     "workReleases": "我的发布",
     "workSearch": "搜索标题、项目或 MR",
-    "collapseWorkSearch": "收起搜索",
     "workDeadline": "{time} 截止",
     "workResults": "{page} / {pages} 页",
     "myProjects": "我的项目",
@@ -2288,6 +2290,8 @@
     "changeRef": "MR #{number}",
     "projectWorkspace": "项目工作台",
     "searchProjects": "搜索项目名称或 ID",
+    "searchPipelines": "搜索流水线名称或 ID",
+    "searchTargets": "搜索应用、部署或组件",
     "currentProject": "当前",
     "enterNamedProject": "进入项目 {name}",
     "projectTotal": "共 {count} 个项目",

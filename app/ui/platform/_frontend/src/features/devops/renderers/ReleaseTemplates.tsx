@@ -11,7 +11,7 @@ import type { ResourceChoice } from "../repositories/provisioning";
 import {
   releaseTemplates, type ReleaseTemplate, type TemplateSave, type TemplateSummary
 } from "../repositories/releaseTemplates";
-import { DirectoryTable, UtcTimestamp } from "./DirectoryTable";
+import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { ReleaseCanvas, template } from "./ReleaseCanvas";
 import { TaskSelection, TaskWarning, usePlanTasks } from "./ReleasePlanTasks";
 import { useProjectRead } from "./useProjectRead";
@@ -44,6 +44,7 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
   const retry = useRef<{ intent: string; key: string }>(undefined);
   useEffect(() => () => { write.current?.abort(); }, []);
   const { paginate, reset } = useCursorPagination({ index: 0, first() {} });
+  const { search, matches, empty } = useDirectorySearch("template-search", t("search"), reset);
   const directory = !selected && !edit;
   const list = useProjectRead(directory && !failure ? api.list : undefined, onExpired, undefined, 0, revision);
   const read = useMemo(() => selected && !edit && !saved ?
@@ -107,6 +108,7 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
     try {
       const item = await api.save(payload, retry.current.key, controller.signal);
       if (controller.signal.aborted) return;
+      search.onChange("");
       open(item);
       show(item);
     } catch (error) {
@@ -139,6 +141,7 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
   return <section className={styles.composer} data-workflow-templates={project.id} aria-label={t("title")}>
     <PageHeader ref={header} title={edit ? t(edit.original ? "edit" : "new") : t("title")}
       context={project.name} back={{ label: directory ? t("back") : t("return"), disabled: saving, onClick: leave }}
+      search={directory && (search.value || (list?.data?.length ?? 0) > 1) ? search : undefined}
       refresh={edit ? undefined : { action: "refresh-templates", label: t("refresh"), refreshing: waiting,
         disabled: waiting, onClick: () => { if (directory) reset(); reload(); } }}
       actions={!salesClosed && (directory ? !problem && list?.data && !full && <>
@@ -156,8 +159,8 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
             onClick={() => confirm("apply-template")}>{t("apply")}</Button>}
         </>)} />
     {directory ? <DirectoryTable aria-label={t("title")} columns={columns} className={styles.templateTable}
-      page={paginate(list?.data ?? [])} loading={waiting} note={t(full ? "full" : "scope")} error={error}
-      empty={{ title: t("empty"), description: t("scope"), icon: <Workflow /> }}>
+      page={paginate(list?.data?.filter(item => matches(item.name)) ?? [])} loading={waiting} note={t(full ? "full" : "scope")} error={error}
+      empty={search.value.trim() ? empty : { title: t("empty"), description: t("scope"), icon: <Workflow /> }}>
       {row => <Table.Row key={row.templateId} data-template-id={row.templateId}
         detailLabel={collection("rowDetails", { name: row.name })}>
         <td {...columns.cell("name")}><Table.PrimaryAction data-action="open-template"

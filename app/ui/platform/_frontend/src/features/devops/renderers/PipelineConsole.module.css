@@ -439,6 +439,8 @@
 }
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }
+  .workspace button.createProject { width: var(--xiak-control-height); padding-inline: 0; }
+  .createProject span { display: none; }
   .panel > .header .lookup button { min-width: var(--xiak-touch-target); }
   .compact { display: inline; }
   .executor { gap: .25rem; }
