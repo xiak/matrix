@@ -516,6 +516,28 @@ describe("shared themed controls", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
+  it("searches descriptions without selecting disabled items or committing a filter on dismissal", async () => {
+    const user = userEvent.setup();
+    const commit = vi.fn();
+    render(<Select aria-label="Choice" onValueChange={commit} defaultValue="a"
+      filter={{ label: "Find", clear: "Clear", empty: "No matches" }}
+      options={[{ value: "a", label: "First" }, { value: "b", label: "Second", description: "ref-42", disabled: true },
+        { value: "c", label: "Third", description: "ref-43", shortLabel: "43" }]} />);
+    const trigger = screen.getByRole("combobox", { name: "Choice" });
+    await user.click(trigger);
+    const input = screen.getByRole("combobox", { name: "Find" });
+    expect(document.activeElement).toBe(input);
+    await user.type(input, "none{Enter}");
+    expect(screen.getByRole("status").textContent).toBe("No matches");
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    await user.keyboard("ref{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    expect(commit).not.toHaveBeenCalled();
+    await user.click(trigger);
+    await user.keyboard("REF-{Enter}");
+    expect(commit).toHaveBeenCalledWith("c");
+    expect(trigger.textContent).toBe("43");
+  });
   it("keeps a dropdown inside a native dialog and dismisses only that dropdown", async () => {
     const user = userEvent.setup();
     const close = vi.fn();

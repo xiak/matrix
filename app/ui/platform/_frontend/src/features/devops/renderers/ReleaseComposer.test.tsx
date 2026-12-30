@@ -300,7 +300,8 @@ it("requires a single join, distinct checks and an approval on every path to rel
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "reads only the chosen project on demand via $devops and clears it on identity change", async (routes) => {
     const page = (items: unknown[]) => ({ scope: { tenantId: "tenant" }, items });
-    const f = service(page([{ id: "other", name: "Other" }, project]), page([]), page(pipelines), approval, preview, 403);
+    const f = service(page([{ id: "other", name: "Other" }, project]), page([]), page(pipelines),
+      { ...page([]), projectId: project.id }, approval, preview, 403);
     const app = (token: string) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential={token}
       routes={routes} git zot hosting canProvision salesClosed={false} version="1" /></LocaleProvider>;
     const { rerender } = render(app("session"));
@@ -308,9 +309,12 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(f).toHaveBeenCalledTimes(3);
     choose("project", "shop");
     fireEvent.click(action("compose"));
+    await waitFor(() => expect(action("new-model")).toBeTruthy());
+    expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/workflow-models");
+    fireEvent.click(action("joint-release"));
     await stage("WAITING_APPROVAL");
-    expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/release-flow");
-    expect(f.mock.calls[3]?.[1].headers).toEqual(expect.objectContaining({ Authorization: "Bearer session" }));
+    expect(f.mock.calls[4]?.[0]).toBe(routes.devops + "projects/shop/release-flow");
+    expect(f.mock.calls[4]?.[1].headers).toEqual(expect.objectContaining({ Authorization: "Bearer session" }));
     expect(document.querySelector("[data-workflow]")?.textContent).toContain("team/tax");
     expect(document.querySelector("details[data-pipeline-id=tax]")?.textContent).toContain("team/tax");
     fireEvent.click(action("preview-permissions"));
@@ -318,7 +322,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     rerender(app("other"));
     expect(screen.queryByText("team/tax")).toBeNull();
     expect(document.querySelector("[data-release-permissions]")).toBeNull();
-    await waitFor(() => expect(f).toHaveBeenCalledTimes(6));
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(7));
   });
 
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(

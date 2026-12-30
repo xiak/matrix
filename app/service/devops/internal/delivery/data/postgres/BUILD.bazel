@@ -39,6 +39,7 @@ matrix_go_library(
         "source_acquisition.go",
         "source_observation.go",
         "team_task.go",
+        "workflow_definition.go",
         "workflow_verification.go",
         "write.go",
     ],

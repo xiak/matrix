@@ -2116,6 +2116,16 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request(preview, strings.Replace(graph, `"needs":[]`, `"needs":[],"script":"private"`, 1), 400)
 	const path = "plan-check"
 	request("task-catalog?source=all", "", 400)
+	request("workflow-node-types?project=elsewhere", "", 400)
+	request("workflow-node-types", body, 405)
+	request("workflow-models?id=all", "", 400)
+	request("workflow-models?revision=0", "", 400)
+	const draft = `{"action":"SAVE","expectedRevision":0,"name":"Workflow","subject":"RELEASE","graph":{"stages":[{"id":"s","name":"Stage"}],"nodes":[{"id":"a","name":"Approval","stageId":"s","kind":"APPROVAL","kindVersion":1,"needs":[],"timeoutHours":12}]}}`
+	for _, field := range []string{`"actorId":"other"`, `"mode":""`, `"timeoutHours":1`, `"needs":null`, `"parameters":[]`, `"availability":"EXECUTABLE"`, `"status":"RUNNING"`, `"code":"WF-010"`} {
+		request("workflow-models", strings.Replace(draft, `"id":"a"`, field+`,"id":"a"`, 1), 400, "model-save")
+	}
+	request("workflow-models", draft, 400)
+	request("workflow-models?revision=1", draft, 400, "model-save")
 	request("task-catalog", body, 405)
 	request(path, "", 405)
 	request(path, body, 400, "command")
@@ -2179,6 +2189,11 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		len(compiled.Waves) != 1 || !slices.Equal(compiled.Waves[0], []string{"GO_TEST", "GO_VET"}) || compiled.PlanDigest == "" || compiled.ToolchainImageDigest != catalog.Items[1].ToolchainDigest || compiled.Checkout != devopsv1.ResolveCheckout(false) || viewer.calls != 2 || workflow.getProjectCalls != 2 {
 		t.Fatalf("unexpected preview %v %#v", e, compiled)
 	}
+	var library mainline.WorkflowNodeCatalog
+	if err := json.Unmarshal(request("workflow-node-types", "", 200), &library); err != nil || library.Project != catalog.Project || library.Scope != catalog.Scope || !reflect.DeepEqual(library.Items, domain.WorkflowNodeTypes()) {
+		t.Fatal("workflow node catalog", err)
+	}
+	request("workflow-models", draft, 403, "model-save")
 	digests := make(map[string]bool)
 	for _, definition := range catalog.Items {
 		digest := definition.DefinitionDigest
@@ -2293,13 +2308,16 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request(path, body, 503)
 	workflow.project.Metadata.Scope.TenantID = "another-tenant"
 	request("task-catalog", "", 403)
+	request("workflow-node-types", "", 403)
 	request(preview, graph, 403)
 	request(preview, mixed, 403)
 	workflow.err = pipelineconfiguration.ErrNotFound
 	request("task-catalog", "", 404)
+	request("workflow-node-types", "", 404)
 	request(preview, graph, 404)
 	viewer.err = port.ErrPermissionDenied
 	request("task-catalog", "", 403)
+	request("workflow-node-types", "", 403)
 	request(path, body, 403)
 	request(preview, graph, 403)
 	viewer.err = port.ErrUnauthenticated

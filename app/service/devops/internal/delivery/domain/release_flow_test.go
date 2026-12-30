@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -967,5 +968,188 @@ func TestReleaseRequiresFreshSignedCandidatesAndDistinctHumanApproval(t *testing
 	step("activator", "DEACTIVATE", nil)
 	if f.Controls("tax") {
 		t.Fatal("deactivated editor still controls deployment")
+	}
+}
+
+func TestWorkflowVersionsBindSceneAndTypedDependencies(t *testing.T) {
+	actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "editor"}
+	now := time.Now().UTC()
+	var empty WorkflowDefinition
+	apply := func(current WorkflowDefinition, c WorkflowCommand) (WorkflowDefinition, error) {
+		return current.Apply("one", "shop", actor, c, now)
+	}
+	graph := WorkflowGraph{
+		Stages: []WorkflowStage{{"source", "Prepare"}, {"verify", "Verify"}, {"gate", "Gate"}, {"done", "Done"}},
+		Nodes:  []WorkflowNode{},
+	}
+	save := WorkflowCommand{Action: "SAVE", Expected: &empty.Revision, Name: "Hotfix", Subject: "CHANGE", Graph: &graph}
+	initial, err := apply(empty, save)
+	if err != nil || !initial.ValidFor("one", "shop") || initial.ValidFor("two", "shop") || initial.ValidFor("one", "other") || initial.Active != nil {
+		t.Fatal("draft identity", err)
+	}
+	activate := WorkflowCommand{Action: "ACTIVATE", Expected: &initial.Revision, ID: initial.ID, Digest: initial.Digest}
+	if _, err := apply(initial, activate); !errors.Is(err, ErrInvalidFlow) {
+		t.Fatal("activated empty draft", err)
+	}
+	save.Expected, save.ID = &initial.Revision, initial.ID
+	if _, err := apply(initial, save); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("identical edit", err)
+	}
+	graph.Nodes = []WorkflowNode{
+		{ID: "jira", Name: "Fetch", Stage: "source", Kind: "JIRA_SYNC", KindVersion: 1, Needs: []string{}, Direction: "PULL"},
+		{ID: "branch", Name: "Prepare", Stage: "source", Kind: "SHADOW_BRANCH", KindVersion: 1, Needs: []string{}, Base: "TARGET"},
+		{ID: "ci", Name: "Verify", Stage: "verify", Kind: "PIPELINE", KindVersion: 1, Needs: []string{"branch"}, Mode: "INVOKE", Pipeline: "freight"},
+		{ID: "review", Name: "Review", Stage: "verify", Kind: "CODE_REVIEW", KindVersion: 1, Needs: []string{"jira"}, MinimumReviews: 2},
+		{ID: "join", Name: "Both", Stage: "gate", Kind: "JOIN", KindVersion: 1, Needs: []string{"ci", "review"}},
+		{ID: "transition", Name: "Update", Stage: "done", Kind: "JIRA_TRANSITION", KindVersion: 1, Needs: []string{"join"}, TargetStatus: "Reviewed"},
+	}
+	saved, err := apply(initial, save)
+	if err != nil || saved.Version != 2 || saved.Revision != 2 || !saved.ValidFor("one", "shop") || len(initial.Graph.Nodes) != 0 {
+		t.Fatal("versioned edit", err)
+	}
+	if _, err := apply(saved, activate); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("stale activation", err)
+	}
+	activate.Expected = &saved.Revision
+	if _, err := apply(saved, activate); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("foreign digest", err)
+	}
+	activate.Digest = saved.Digest
+	active, err := apply(saved, activate)
+	if err != nil || !active.ValidFor("one", "shop") || active.Active == nil || *active.Active != saved.WorkflowVersion || active.Revision != 3 || saved.Active != nil {
+		t.Fatal("activation", err)
+	}
+	save.Expected = &active.Revision
+	graph.Nodes[4].Needs[1] = "branch"
+	newer, err := apply(active, save)
+	if err != nil || newer.Digest == active.Digest || *newer.Active != active.WorkflowVersion || active.Graph.Nodes[4].Needs[1] != "review" || !newer.ValidFor("one", "shop") || newer.Graph.Valid(true) {
+		t.Fatal("dangling branch or aliased draft", err)
+	}
+	for _, mutate := range []func(*WorkflowCommand){
+		func(c *WorkflowCommand) { c.Name = "Other" }, func(c *WorkflowCommand) { c.Subject = "RELEASE" },
+	} {
+		changed := save
+		mutate(&changed)
+		if _, err := apply(active, changed); !errors.Is(err, ErrFlowConflict) {
+			t.Fatal("changed identity", err)
+		}
+	}
+	for _, needs := range [][]string{nil, {"ci", "ci"}, {"none"}, {"join"}, {"transition"}} {
+		graph.Nodes[4].Needs = needs
+		if graph.Valid(false) {
+			t.Fatal("accepted invalid dependency", needs)
+		}
+	}
+	graph.Nodes[4].Needs = []string{"ci"}
+	if !graph.Valid(false) || graph.Valid(true) {
+		t.Fatal("incomplete join")
+	}
+	active.Graph.Nodes[2].Mode = "OBSERVE"
+	if active.ValidFor("one", "shop") || !saved.ValidFor("one", "shop") {
+		t.Fatal("activation changed underlying draft or did not bind content")
+	}
+}
+
+func TestWorkflowLibraryBindsOnlyRegisteredParameters(t *testing.T) {
+	types := WorkflowNodeTypes()
+	codes, kinds := map[string]bool{}, map[string]bool{}
+	for _, def := range types {
+		if codes[def.Code] || kinds[def.Kind] || def.Code == "" || def.KindVersion != 1 || def.Availability != "MODELING" || def.Parameters == nil {
+			t.Fatal(def)
+		}
+		codes[def.Code], kinds[def.Kind] = true, true
+	}
+	types[0].Parameters[0].Options[0] = "other"
+	types = WorkflowNodeTypes()
+	check := func(kind string, n WorkflowNode, want bool) {
+		t.Helper()
+		n.ID, n.Stage, n.Name, n.Kind, n.KindVersion, n.Needs = "first", "s", "Check", kind, 1, []string{}
+		if n.valid(types) != want {
+			t.Fatalf("%s %+v want %t", kind, n, want)
+		}
+		n.KindVersion = 2
+		if n.valid(types) {
+			t.Fatal("unknown version", kind)
+		}
+	}
+	for _, kind := range []string{"SOURCE_CHECK", "EXECUTION_ORIGIN", "JOINT_TEST", "JOIN"} {
+		check(kind, WorkflowNode{}, true)
+		check(kind, WorkflowNode{Mode: "INVOKE"}, false)
+	}
+	check("UNKNOWN", WorkflowNode{}, false)
+	check("PIPELINE", WorkflowNode{Mode: "OBSERVE"}, true)
+	check("PIPELINE", WorkflowNode{Mode: "INVOKE", Pipeline: "bad/id"}, false)
+	check("PIPELINE", WorkflowNode{Mode: "OBSERVE", Direction: "PUSH"}, false)
+	check("JIRA_TRANSITION", WorkflowNode{TargetStatus: " Closed "}, false)
+	check("JIRA_TRANSITION", WorkflowNode{TargetStatus: strings.Repeat("a", 65)}, false)
+	check("JIRA_SYNC", WorkflowNode{Direction: "PULL"}, true)
+	check("JIRA_SYNC", WorkflowNode{Direction: "other"}, false)
+	check("SHADOW_BRANCH", WorkflowNode{Base: "main"}, false)
+	check("SECURITY_CHECK", WorkflowNode{ReportType: "DEPENDENCY_RISK"}, true)
+	check("SECURITY_CHECK", WorkflowNode{ReportType: "EXECUTION_ORIGIN"}, false)
+	for _, value := range []int{0, 1, 8, 9, 168, 169} {
+		check("APPROVAL", WorkflowNode{TimeoutHours: value}, value >= 1 && value <= 168)
+		check("CODE_REVIEW", WorkflowNode{MinimumReviews: value}, value >= 1 && value <= 8)
+	}
+}
+
+func TestWorkflowGraphLimits(t *testing.T) {
+	// Every branch has a path to the last stage. Only the explicit parents
+	// count toward the per-node and whole-definition edge limits.
+	var g WorkflowGraph
+	var last []string
+	for i, size := range []int{8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 1} {
+		stage := fmt.Sprintf("s%d", i)
+		g.Stages = append(g.Stages, WorkflowStage{stage, stage})
+		next := make([]string, size)
+		for j := range next {
+			needs := []string{}
+			if len(last) > 0 {
+				needs = last
+				if j > 0 {
+					needs = last[:1]
+				}
+			}
+			next[j] = fmt.Sprintf("n%d", len(g.Nodes))
+			g.Nodes = append(g.Nodes, WorkflowNode{ID: next[j], Name: next[j], Stage: stage, Kind: "SOURCE_CHECK", KindVersion: 1, Needs: needs})
+		}
+		last = next
+	}
+	if !g.Valid(true) {
+		t.Fatal("cannot enable a connected 12-stage definition with 48 nodes")
+	}
+	extra := g.clone()
+	extra.Stages = append(extra.Stages, WorkflowStage{"extra", "Extra"})
+	if extra.Valid(false) {
+		t.Fatal("accepted a thirteenth stage")
+	}
+	extra = g.clone()
+	n := extra.Nodes[0]
+	n.ID = "another"
+	extra.Nodes = append(extra.Nodes, n)
+	if extra.Valid(false) {
+		t.Fatal("accepted a 49th node")
+	}
+	extra = g.clone()
+	extra.Nodes[12].Needs = append(slices.Clone(g.Nodes[8].Needs), "n8")
+	if extra.Valid(false) {
+		t.Fatal("accepted a ninth parent")
+	}
+
+	// A draft may include two complete sets of 8 × 8 links.
+	g.Nodes = g.Nodes[:24]
+	for i := 8; i < 24; i++ {
+		g.Nodes[i].Stage = g.Stages[i/8].ID
+		g.Nodes[i].Needs = []string{}
+		for j := 0; j < 8; j++ {
+			g.Nodes[i].Needs = append(g.Nodes[i].Needs, g.Nodes[(i/8-1)*8+j].ID)
+		}
+	}
+	if !g.Valid(false) {
+		t.Fatal("rejected 128 distinct links")
+	}
+	g.Nodes = append(g.Nodes, WorkflowNode{ID: "more", Name: "More", Stage: "s3", Kind: "SOURCE_CHECK", KindVersion: 1, Needs: []string{"n23"}})
+	if g.Valid(false) {
+		t.Fatal("accepted 129 links")
 	}
 }

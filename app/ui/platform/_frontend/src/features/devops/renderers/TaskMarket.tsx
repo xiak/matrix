@@ -16,12 +16,13 @@ import VerificationGraph from "./VerificationGraph";
 import { TeamTasks } from "./TeamTasks";
 import type { TeamTask } from "../repositories/teamTasks";
 import { TaskDetail } from "./TaskDetail";
+import { NodeMarket } from "./WorkflowNodes";
 import styles from "./TaskMarket.module.css";
 
 type Props = {
   pipelines: ResourceChoice[]; salesClosed: boolean; subjectId?: string;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  backLabel: string; onBack(): void; onExpired(): void;
+  backLabel: string; onBack(): void; onExpired(): void; onModel?(): void;
 };
 const icons = {
   CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, SOURCE_FILE_SIZE: FileSearch,
@@ -29,8 +30,11 @@ const icons = {
 };
 const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
-export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed, subjectId }: Props) {
+export default function TaskMarket({ routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed, subjectId, onModel }: Props) {
   const t = useTranslations("TaskMarket");
+  const models = useTranslations("WorkflowModels");
+  const [nodes, browseNodes] = useState(false);
+  const marketButton = useRef<HTMLButtonElement>(null);
   const toolbar = useTableToolbarLabels();
   const [filter, setFilter] = useState("ALL");
   const { search, matches, empty } = useDirectorySearch("task-search", t("search"));
@@ -55,6 +59,8 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
   const visible = result?.data?.filter(task => (filter === "ALL" || task.input === filter)
     && matches(task.id, t(`names.${task.id}`))) ?? [];
   const hasScript = result?.data?.some(task => task.execution === "REVIEWED_SCRIPT");
+  if (nodes && onModel) return <NodeMarket {...{ routes, tenant, project, credential, onExpired, onModel }}
+    onBack={() => { browseNodes(false); requestAnimationFrame(() => marketButton.current?.focus()); }} />;
   if (view === "team") return <TeamTasks {...{ routes, tenant, credential, project, subjectId, salesClosed, onExpired }}
     onBack={() => show("teamBack")}
     renderCheck={(team, onClose, onStale) => <TaskDialog {...{ routes, tenant, credential, project, onExpired, team, onClose, onStale }} />} />;
@@ -73,6 +79,8 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
         options: [{ value: "ALL", label: t("ALL") }, ...inputs.map(input => ({ value: input, label: t(input) }))]
       }} />}
       back={{ label: backLabel, onClick: onBack }}
+      actions={onModel && <Button ref={marketButton} variant="secondary" data-action="workflow-node-market"
+        onClick={() => browseNodes(true)}>{models("market")}</Button>}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
         onClick: () => { select(undefined); reload({ ...tools, n: refresh.n + 1 }); } }} />
     {!result ? <Card.Loading label={t("loading")} /> : result.error ?

@@ -33,7 +33,7 @@ export function devOpsMenu(messages: Messages, page: string, standalone: boolean
   project("project-repositories", messages.ProjectRepositories.title, BookMarked, t.collaboration);
   project("project-changes", messages.ProjectChanges.title, GitPullRequest, t.collaboration);
   view("pipelines", GitBranch, t.continuousDelivery);
-  project("compose", messages.ReleaseFlow.title, Workflow, t.continuousDelivery);
+  project("compose", messages.WorkflowModels.title, Workflow, t.continuousDelivery);
   project("software-releases", messages.SoftwareReleases.heading, Tag, t.continuousDelivery);
   view("environments", Server, t.continuousDelivery);
   project("module-usage", messages.ModuleUsage.title, Boxes, t.resourcesAndSettings);
