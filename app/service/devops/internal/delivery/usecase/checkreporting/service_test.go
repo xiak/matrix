@@ -82,6 +82,37 @@ type otherReporter struct{ *fakeReporter }
 
 func (*otherReporter) ID() devopsv1.ResourceID { return "source-adapter-fixture-v1" }
 
+func TestReportAndRecoveryStayOnFrozenAdapterRegardlessOfOrder(t *testing.T) {
+	for _, mode := range []runlifecycle.ClaimMode{runlifecycle.ClaimExecute, runlifecycle.ClaimObserve} {
+		for _, second := range []bool{false, true} {
+			for _, reverse := range []bool{false, true} {
+				primary := &fakeReporter{providerStatusID: 42, observeFound: true}
+				other := &otherReporter{&fakeReporter{providerStatusID: 42, observeFound: true}}
+				providers := []Reporter{primary, other}
+				if reverse {
+					providers[0], providers[1] = providers[1], providers[0]
+				}
+				c := reportCommand(t, mode, false, 0, devopsbuildv1.ConclusionPassed)
+				different := reportCommandFor(t, mode, false, 0, devopsbuildv1.ConclusionPassed, other.ID())
+				selected, unused := primary, other.fakeReporter
+				if second {
+					c, different = different, c
+					selected, unused = unused, selected
+				}
+				repo := newCheckRepository(c)
+				result, err := checkService(t, repo, providers...).ReportOnce(context.Background())
+				r := repo.completion.Receipt
+				if err != nil || result.Run.Status.State != devopsv1.PipelineRunSucceeded || r == nil ||
+					ValidateReceipt(c, *r) != nil || ValidateReceipt(different, *r) == nil ||
+					unused.createCalls+unused.observeCalls != 0 || selected.createCalls+selected.observeCalls != 1 ||
+					(mode == runlifecycle.ClaimObserve) != (selected.observeCalls == 1) {
+					t.Fatalf("wrong report destination or receipt: second=%v reverse=%v mode=%s err=%v", second, reverse, mode, err)
+				}
+			}
+		}
+	}
+}
+
 func TestUnregisteredReporterNeverRedirectsANewOrUncertainWrite(t *testing.T) {
 	for _, mode := range []runlifecycle.ClaimMode{runlifecycle.ClaimExecute, runlifecycle.ClaimObserve} {
 		command := reportCommand(t, mode, false, 0, devopsbuildv1.ConclusionPassed)
@@ -479,7 +510,7 @@ func (reporter *fakeReporter) receipt(command Command) (Receipt, error) {
 func checkService(
 	t *testing.T,
 	repository Repository,
-	reporter Reporter,
+	reporters ...Reporter,
 ) *Service {
 	t.Helper()
 	command := repository.(*fakeCheckRepository).command
@@ -487,7 +518,7 @@ func checkService(
 		WorkerID: "check-reporter-one", LeaseDuration: LeaseDuration,
 		Deadline: ProviderDeadline, RetryDelay: ReconciliationDelay,
 		Now: func() time.Time { return command.Lease.Run.UpdatedAt.Add(time.Second) },
-	}, reporter)
+	}, reporters...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,6 +533,18 @@ func reportCommand(
 	conclusion devopsbuildv1.Conclusion,
 ) Command {
 	t.Helper()
+	return reportCommandFor(t, mode, reconciled, reconciliationAttempts, conclusion, (&fakeReporter{}).ID())
+}
+
+func reportCommandFor(
+	t *testing.T,
+	mode runlifecycle.ClaimMode,
+	reconciled bool,
+	reconciliationAttempts uint64,
+	conclusion devopsbuildv1.Conclusion,
+	adapter devopsv1.ResourceID,
+) Command {
+	t.Helper()
 	base := time.Date(2026, 9, 8, 1, 2, 3, 0, time.UTC)
 	scope := devopsv1.ResourceScope{TenantID: "organization-acme"}
 	project, err := domain.NewDevOpsProject(devopsv1.CreateDevOpsProjectRequest{
@@ -513,7 +556,7 @@ func reportCommand(
 	connection, err := domain.NewSourceConnection(devopsv1.CreateSourceConnectionRequest{
 		ID: "source-connection-primary", Name: "primary",
 		Spec: devopsv1.SourceConnectionSpec{
-			AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://git.example.com",
+			AdapterID: adapter, EndpointOrigin: "https://git.example.com",
 			WebhookSecretRef: "webhook-secret", FetchCredentialRef: "fetch-secret",
 			ReportCredentialRef: "report-secret",
 		},

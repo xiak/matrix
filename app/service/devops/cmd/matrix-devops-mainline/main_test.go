@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -160,7 +161,7 @@ func TestPoolRefusesStaleCapacityAndDrainsTicketsUntilFreshAuthority(t *testing.
 		}
 		var h domain.ExecutorHeartbeat
 		if r.Method != http.MethodPost || r.URL.Path != "/api/platform/devops/v1/source-connections/source/executors" ||
-			devops.Decode(r.Body, &h) != nil || h.Profile != p || h.Verify(time.Now().UTC()) != nil {
+			devops.Decode(r.Body, &h) != nil || h.Profile != p || h.Verify(time.Now().UTC(), sourcev1.ManagedRepository) != nil {
 			t.Error("invalid signed heartbeat")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -348,7 +349,7 @@ func TestExecutorPinsOneApprovedBuildAndCannotBroadenAnAssignment(t *testing.T) 
 		Binding:     devops.RepositoryBindingSpec{SourceConnectionID: "source", ExternalRepositoryID: "1", RepositoryPath: "team/orders", TrustedDefaultBranch: "main"},
 		RegistryPin: domain.ContentDigest([]byte("cert")), Repository: "team/orders",
 		Target: domain.DeliveryTarget{Application: "orders", Deployment: "app", Component: "web", Generation: 1, Version: 2}}
-	if err := p.Validate(); err != nil {
+	if err := p.Validate(sourcev1.ManagedRepository); err != nil {
 		t.Fatal(err)
 	}
 	c := capacity{Profile: p, Gateway: "https://127.0.0.1:8443", Registry: "https://127.0.0.1:23000", Socket: filepath.Join(root, "runner.sock")}

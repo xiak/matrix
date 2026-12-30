@@ -1,6 +1,3 @@
-// Package devopssourcev1 describes the bounded webhook metadata shared by
-// the platform gateway, private relay and DevOps. It has no credentials and
-// does not decide which adapter owns a connection.
 package devopssourcev1
 
 import (
@@ -9,25 +6,6 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
-
-const (
-	GiteaAdapterID devopsv1.ResourceID = "source-adapter-gitea-v1"
-	GiteaEvent                         = "X-Gitea-Event"
-	GiteaDelivery                      = "X-Gitea-Delivery"
-	GiteaSignature                     = "X-Gitea-Signature"
-	GiteaRelayPath                     = "/gitea"
-)
-
-type webhookProtocol struct {
-	relayPath string
-	required  []string
-}
-
-// Only reviewed wire contracts belong here. Names use Go's canonical MIME
-// spelling. Neither the provider nor the connection supplies this list.
-var protocols = map[devopsv1.ResourceID]webhookProtocol{
-	GiteaAdapterID: {relayPath: GiteaRelayPath, required: []string{GiteaEvent, GiteaDelivery, GiteaSignature}},
-}
 
 // RelayPath is empty for an unknown adapter or one without a managed relay.
 // The binding is fixed by the process, never selected by an incoming path.
@@ -55,10 +33,13 @@ func ReadWebhookHeaders(headers map[string][]string) WebhookHeaders {
 	return collect(headers, protocols)
 }
 
-func collect(headers map[string][]string, allowed map[devopsv1.ResourceID]webhookProtocol) WebhookHeaders {
+func collect(headers map[string][]string, allowed sourceProtocols) WebhookHeaders {
 	result := make(WebhookHeaders)
 protocol:
 	for id, p := range allowed {
+		if len(p.required) == 0 {
+			continue
+		}
 		fields := make(map[string]string, len(p.required))
 		for _, key := range p.required {
 			values := headers[key]

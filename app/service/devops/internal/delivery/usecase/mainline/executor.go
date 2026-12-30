@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -68,7 +69,7 @@ func (l Ledger) Observe(ctx context.Context, a port.Authorization, id devops.Res
 		return out, domain.ErrPublicationDenied
 	}
 	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
-		if h.Verify(now) != nil {
+		if h.Verify(now, sourcev1.ManagedRepository) != nil {
 			return domain.ErrPublicationDenied
 		}
 		if l.SalesClosed {
@@ -125,7 +126,7 @@ func (l Ledger) Assign(ctx context.Context, a port.Authorization, id devops.Reso
 			return domain.ErrPublicationDenied
 		}
 		x := rows[0]
-		assignment, err := c.Assign(x.Profile, p, revision, b, s, x.Assignment)
+		assignment, err := c.Assign(x.Profile, p, revision, b, s, x.Assignment, sourcev1.ManagedRepository)
 		if errors.Is(err, domain.ErrStaleAssignment) {
 			return ErrStale
 		}

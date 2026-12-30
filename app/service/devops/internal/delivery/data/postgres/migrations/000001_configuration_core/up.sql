@@ -981,15 +981,17 @@ CREATE TABLE IF NOT EXISTS delivery.check_receipts (
     ) REFERENCES delivery.pipeline_revisions (tenant_id, id, content_digest),
     CONSTRAINT check_receipts_build_receipt_fk FOREIGN KEY (
         tenant_id, run_id, build_receipt_digest
-    ) REFERENCES delivery.build_receipts (tenant_id, run_id, content_digest),
-    CONSTRAINT check_receipts_values_valid CHECK (
+    ) REFERENCES delivery.build_receipts (tenant_id, run_id, content_digest)
+);
+ALTER TABLE delivery.check_receipts DROP CONSTRAINT IF EXISTS check_receipts_values_valid;
+ALTER TABLE delivery.check_receipts ADD CONSTRAINT check_receipts_values_valid CHECK (
         tenant_id COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND run_id COLLATE "C" ~ '^pipeline-run-[0-9a-f]{48}$'
         AND command_id = run_id || ':report:' || split_part(command_id, ':', 3)
         AND command_id COLLATE "C"
             ~ '^pipeline-run-[0-9a-f]{48}:report:([1-9]|[1-9][0-9]|100)$'
         AND input_digest COLLATE "C" ~ '^sha256:[0-9a-f]{64}$'
-        AND adapter_id = 'source-adapter-gitea-v1'
+        AND adapter_id IN (__APPROVED_CHECK_ADAPTER_IDS__)
         AND source_connection_id COLLATE "C"
             ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
         AND repository_binding_id COLLATE "C"
@@ -1009,7 +1011,7 @@ CREATE TABLE IF NOT EXISTS delivery.check_receipts (
         AND document->>'runId' = run_id
         AND document->>'commandId' = command_id
         AND document->>'inputDigest' = input_digest
-        AND document->>'adapterId' = adapter_id
+        AND document->'adapterId' IS NOT DISTINCT FROM to_jsonb(adapter_id)
         AND document->>'sourceConnectionId' = source_connection_id
         AND document->>'repositoryBindingId' = repository_binding_id
         AND document->>'repositoryBindingDigest' = repository_binding_digest
@@ -1020,7 +1022,6 @@ CREATE TABLE IF NOT EXISTS delivery.check_receipts (
         AND document->>'providerStatusId' = provider_status_id::text
         AND document->>'requestDigest' = request_digest
         AND document->>'contentDigest' = content_digest
-    )
 );
 
 CREATE TABLE IF NOT EXISTS delivery.pipeline_run_logs (
@@ -8813,7 +8814,7 @@ BEGIN
            OR submitted_receipt->>'commandId' IS DISTINCT FROM requested_command_id
            OR submitted_receipt->>'inputDigest' IS DISTINCT FROM current_input_digest
            OR submitted_receipt->>'adapterId' IS DISTINCT FROM current_adapter_id
-           OR current_adapter_id <> 'source-adapter-gitea-v1'
+           OR current_adapter_id NOT IN (__APPROVED_CHECK_ADAPTER_IDS__)
            OR submitted_receipt->>'sourceConnectionId'
                 IS DISTINCT FROM current_source_connection_id
            OR submitted_receipt->>'repositoryBindingId'

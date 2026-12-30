@@ -139,10 +139,10 @@ func (c Capacity) validNodes() bool {
 
 var starterLocator = regexp.MustCompile(`^offline\.matrix\.invalid/[a-z0-9]+([._-][a-z0-9]+)*$`)
 
-func (c Capacity) Validate() error {
+func (c Capacity) Validate(admit ManagedRepository) error {
 	if !validSignerAndTarget(c.PublicKey, DeliveryTarget{}) || devops.ValidateResourceScope(c.Scope) != nil ||
 		devops.ValidateID("connection", string(c.Connection)) != nil || devops.ValidateSourceConnectionSpec(c.Source) != nil ||
-		c.Source.AdapterID != "source-adapter-gitea-v1" || devops.ValidateDigest("pin", c.RegistryPin) != nil ||
+		admit == nil || devops.ValidateDigest("pin", c.RegistryPin) != nil ||
 		len(c.Repositories) == 0 || len(c.Repositories) > 64 || !c.validNodes() {
 		return ErrPublicationDenied
 	}
@@ -162,18 +162,18 @@ func (c Capacity) Validate() error {
 	}
 	seen := map[devops.ResourceID]bool{}
 	for _, b := range c.Repositories {
-		if b.SourceConnectionID != c.Connection || !repositoryNumber.MatchString(string(b.ExternalRepositoryID)) ||
-			devops.ValidateRepositoryBindingSpec(b) != nil || seen[b.ExternalRepositoryID] {
+		if b.SourceConnectionID != c.Connection || devops.ValidateRepositoryBindingSpec(b) != nil ||
+			!admit(c.Source.AdapterID, b.ExternalRepositoryID) || seen[b.ExternalRepositoryID] {
 			return ErrPublicationDenied
 		}
 		seen[b.ExternalRepositoryID] = true
 	}
 	return nil
 }
-func (o CapacityObservation) Verify(now time.Time) error {
+func (o CapacityObservation) Verify(now time.Time, admit ManagedRepository) error {
 	key, _ := hex.DecodeString(o.Capacity.PublicKey)
 	sig, err := hex.DecodeString(o.Signature)
-	if err != nil || o.Capacity.Validate() != nil || o.ObservedAt.Before(now.Add(-30*time.Second)) || o.ObservedAt.After(now.Add(5*time.Second)) ||
+	if err != nil || o.Capacity.Validate(admit) != nil || o.ObservedAt.Before(now.Add(-30*time.Second)) || o.ObservedAt.After(now.Add(5*time.Second)) ||
 		!ed25519.Verify(key, o.SigningBytes(), sig) {
 		return ErrPublicationDenied
 	}
@@ -193,14 +193,14 @@ type Registration struct {
 	Target         DeliveryTarget    `json:"target,omitzero"`
 }
 
-func (c Capacity) Register(r Registration) (ExecutorProfile, error) {
-	if c.Validate() != nil || (c.ArtifactRepositories != nil && !slices.Contains(c.ArtifactRepositories, r.Repository)) || !r.Authorized || r.CapacityDigest != c.Digest() || (!c.Hosting && r.Target != (DeliveryTarget{})) {
+func (c Capacity) Register(r Registration, admit ManagedRepository) (ExecutorProfile, error) {
+	if c.Validate(admit) != nil || (c.ArtifactRepositories != nil && !slices.Contains(c.ArtifactRepositories, r.Repository)) || !r.Authorized || r.CapacityDigest != c.Digest() || (!c.Hosting && r.Target != (DeliveryTarget{})) {
 		return ExecutorProfile{}, ErrPublicationDenied
 	}
 	for _, b := range c.Repositories {
 		if b.ExternalRepositoryID == r.RepositoryID {
 			p := ExecutorProfile{ID: r.Executor, Scope: c.Scope, PublicKey: c.PublicKey, Source: c.Source, Binding: b, Repository: r.Repository, RegistryPin: c.RegistryPin, Target: r.Target}
-			if p.Validate() == nil {
+			if p.Validate(admit) == nil {
 				return p, nil
 			}
 		}
@@ -416,7 +416,7 @@ func (r CapacityRenewal) SigningBytes(q HeartbeatChallenge) []byte {
 	return append([]byte("matrix.devops.pool-capacity-renewal.v1\n"), raw...)
 }
 
-func (r CapacityRenewal) Renew(w PoolWorkload, q HeartbeatChallenge, c Capacity, policy PoolPolicy, now time.Time) (Capacity, error) {
+func (r CapacityRenewal) Renew(w PoolWorkload, q HeartbeatChallenge, c Capacity, policy PoolPolicy, now time.Time, admit ManagedRepository) (Capacity, error) {
 	if !q.ValidFor(w) || policy.ID != w.Pool || policy.Paused != q.Resume || policy.Version != q.Version || policy.Apply(policy) != nil ||
 		c.Scope.TenantID != w.Tenant || c.Connection != w.Connection || c.PublicKey != w.Signer || c.Digest() != q.CapacityDigest ||
 		r.ObservedAt.IsZero() || r.ObservedAt.Before(now.Add(-5*time.Second)) || r.ObservedAt.After(now.Add(5*time.Second)) {
@@ -425,7 +425,7 @@ func (r CapacityRenewal) Renew(w PoolWorkload, q HeartbeatChallenge, c Capacity,
 	key, err := hex.DecodeString(w.Signer)
 	sig, sigErr := hex.DecodeString(r.Signature)
 	c.Nodes = slices.Clone(r.Nodes)
-	if err != nil || len(key) != ed25519.PublicKeySize || sigErr != nil || c.Validate() != nil || c.Digest() != q.CapacityDigest ||
+	if err != nil || len(key) != ed25519.PublicKeySize || sigErr != nil || c.Validate(admit) != nil || c.Digest() != q.CapacityDigest ||
 		!c.Supports(policy) || !ed25519.Verify(key, r.SigningBytes(q), sig) {
 		return Capacity{}, ErrPublicationDenied
 	}

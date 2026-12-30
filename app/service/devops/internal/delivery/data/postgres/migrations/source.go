@@ -4,9 +4,12 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
+	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/internal/postgresmigration"
 )
 
@@ -20,8 +23,25 @@ var (
 )
 
 func Source() postgresmigration.Source {
+	// Only the binary's reviewed status protocols can be written. The table
+	// and the completion command must be upgraded together, even on a reapply.
+	const placeholder = "__APPROVED_CHECK_ADAPTER_IDS__"
+	ids := sourcev1.CheckReporterIDs()
+	if len(ids) == 0 || strings.Count(upSQL, placeholder) != 2 {
+		return postgresmigration.Source{Context: "devops"}
+	}
+	values := make([]string, 0, len(ids))
+	for _, id := range ids {
+		// Resource IDs exclude quotes, escapes and SQL delimiters.
+		if devopsv1.ValidateID("reporter", string(id)) != nil {
+			return postgresmigration.Source{Context: "devops"}
+		}
+		values = append(values, "'"+string(id)+"'")
+	}
+	up := strings.ReplaceAll(upSQL, placeholder, strings.Join(values, ", "))
+
 	return postgresmigration.Source{
-		Context: "devops", BootstrapSQL: bootstrapSQL, UpSQL: upSQL,
+		Context: "devops", BootstrapSQL: bootstrapSQL, UpSQL: up,
 		VerifySQL: verifySQL, ExecutionRole: "matrix_devops_migrator",
 	}
 }

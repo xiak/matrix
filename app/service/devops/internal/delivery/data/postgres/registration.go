@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"github.com/jackc/pgx/v5"
+
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -37,7 +39,7 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 	if err != nil {
 		return c, err
 	}
-	if decodeDocument("Capacity", raw, &c.Capacity) != nil || c.Capacity.Validate() != nil {
+	if decodeDocument("Capacity", raw, &c.Capacity) != nil || c.Capacity.Validate(sourcev1.ManagedRepository) != nil {
 		return c, domain.ErrPublicationDenied
 	}
 	c.Digest = c.Capacity.Digest()
@@ -53,7 +55,7 @@ func (t mainlineTx) Catalog(ctx context.Context) (mainline.Catalog, error) {
 		if err = rows.Scan(&raw); err != nil {
 			return c, err
 		}
-		if decodeDocument("ExecutorProfile", raw, &profile) != nil || profile.Validate() != nil || profile.PublicKey != c.Capacity.PublicKey ||
+		if decodeDocument("ExecutorProfile", raw, &profile) != nil || profile.Validate(sourcev1.ManagedRepository) != nil || profile.PublicKey != c.Capacity.PublicKey ||
 			profile.Scope != c.Capacity.Scope || profile.Binding.SourceConnectionID != c.Capacity.Connection || len(c.Members) >= domain.MaxPoolRoutes {
 			return c, domain.ErrPublicationDenied
 		}

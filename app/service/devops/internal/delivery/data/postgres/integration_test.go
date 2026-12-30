@@ -6626,6 +6626,19 @@ func assertRunLifecyclePersistenceAndFencing(
 			archiveCount, invalidArchiveCount, err,
 		)
 	}
+	// The database also enforces admission independently of the reporting process.
+	for _, update := range []string{
+		`UPDATE delivery.check_receipts SET document=document-'adapterId'`,
+		`UPDATE delivery.check_receipts SET document=jsonb_set(document,'{adapterId}','null'::jsonb)`,
+		`UPDATE delivery.check_receipts SET adapter_id='source-adapter-unreviewed-v1',
+		 document=jsonb_set(document,'{adapterId}','"source-adapter-unreviewed-v1"'::jsonb)`,
+	} {
+		_, updateErr := admin.Exec(ctx, update)
+		var denied *pgconn.PgError
+		if !errors.As(updateErr, &denied) || denied.Code != "23514" || denied.ConstraintName != "check_receipts_values_valid" {
+			t.Fatalf("receipt without reviewed source identity: %v", updateErr)
+		}
+	}
 	var checkReceiptCount, invalidCheckReceiptCount int
 	if err := admin.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM delivery.check_receipts),
@@ -6846,6 +6859,13 @@ func assertCheckReceiptTamperRejected(
 			wantMessage: "check receipt shape is invalid",
 			mutate: func(document map[string]any) {
 				document["providerResponse"] = "must-not-cross-boundary"
+			},
+		},
+		{
+			name:        "different source protocol",
+			wantMessage: "check receipt authority is invalid",
+			mutate: func(document map[string]any) {
+				document["adapterId"] = "source-adapter-other-v1"
 			},
 		},
 		{

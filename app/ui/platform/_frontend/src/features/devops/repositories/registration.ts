@@ -2,7 +2,10 @@ import { HttpProblem, requestJSON, requestToken } from "@/infrastructure/http/js
 import { type DeliveryRoutes, pipelineID, type Timeline } from "./delivery";
 import { hostingObserver, type HostingGrant } from "./hostingObserver";
 import { hostingPermission, matchesPermit, sameScope, validScope, type Permit, type PermitScope } from "./hostingPermissions";
-import { namePattern, pause, setupClient, type Location, type Slot, type Stage } from "./provisioning";
+import {
+  namePattern, pause, sameBindingSpec, setupClient, validExecutorSource, validManagedBinding, validManagedSource,
+  type Location, type Slot, type Stage
+} from "./provisioning";
 
 type Starter = {
   locator: string; digest: string; placementPolicyId: string; secretId: string; secretVersion: string;
@@ -130,7 +133,7 @@ export type Catalog = {
   digest: string; online: boolean; canVerifyResume?: boolean; policy: PoolPolicy; members: Slot["profile"][];
   capacity: {
     nodes?: PoolNode[]; artifactRepositories?: string[];
-    sourceConnectionId: string; scope: { tenantId: string }; registryPin: string;
+    sourceConnectionId: string; source: Slot["profile"]["source"]; scope: { tenantId: string }; registryPin: string;
     repositories: Slot["profile"]["binding"][]; hosting: boolean; starter?: Starter;
   };
 };
@@ -151,6 +154,19 @@ export function samePoolSettings(a: PoolPolicy, b: PoolPolicy) {
     a.minNodes === b.minNodes && a.recycleSeconds === b.recycleSeconds;
 }
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
+
+function checkCatalogSources(data: Catalog, tenant: string, connection: string) {
+  const v = data?.capacity;
+  if (v?.scope?.tenantId !== tenant || v.sourceConnectionId !== connection || !validManagedSource(v.source) ||
+      !Array.isArray(v.repositories) || !v.repositories.length || v.repositories.length > 64 ||
+      v.repositories.some(b => !validManagedBinding(b, connection)) ||
+      new Set(v.repositories.map(b => b.externalRepositoryId)).size !== v.repositories.length) conflict();
+  // Rotation can leave routes registered with earlier credentials or repositories.
+  if (!Array.isArray(data.members) || data.members.length > 16 ||
+      data.members.some(m => !validExecutorSource(m, tenant, connection) || !validName.test(m.id)) ||
+      new Set(data.members.map(m => m.id)).size !== data.members.length) conflict();
+  return v;
+}
 
 const bindingID = /^wrb-[a-f0-9]{64}$/;
 function validHeartbeat(plan: PoolHeartbeatPlan | DeliveryHeartbeatPlan) {
@@ -296,7 +312,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
     body: JSON.stringify(body)
   });
   const route = (source: string) => {
-    if (!tenant || !pipelineID.test(source)) conflict();
+    if (!tenant || typeof source !== "string" || !pipelineID.test(source)) conflict();
     return devops + "source-connections/" + source + "/";
   };
   const grantPath = (catalog: Catalog, purpose: PoolPurpose) => {
@@ -379,9 +395,10 @@ export function registrationClient(tenant: string, credential: string, signal: A
 
   return {
     async provision(c: Registration, data: Catalog) {
-      if (!data.online || data.capacity.scope.tenantId !== tenant || !data.capacity.hosting || !data.capacity.starter ||
+      const v = checkCatalogSources(data, tenant, data.capacity.sourceConnectionId);
+      if (!data.online || !v.hosting || !v.starter ||
           c.hosting !== "new" || ![c.applicationId,c.deploymentId,c.component].every((n) => validName.test(n))) conflict();
-      await launch(c, data.capacity.starter);
+      await launch(c, v.starter);
       return target(c);
     },
     async targets() {
@@ -419,7 +436,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
     },
     async catalog(source: string) {
       const result = await read<Catalog>(route(source) + "capacity");
-      const v = result.capacity;
+      const v = checkCatalogSources(result, tenant, source);
       const paths = v.artifactRepositories;
       if (paths !== undefined && (!Array.isArray(paths) || !paths.length || paths.length > 64 || new Set(paths).size !== paths.length ||
           paths.some((path) => typeof path !== "string" || !registry.test(path) || path.length > 128))) conflict();
@@ -430,12 +447,7 @@ export function registrationClient(tenant: string, credential: string, signal: A
             (n.instanceId !== undefined && (!n.power || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(n.instanceId)))))) conflict();
       if (typeof result.online !== "boolean" || (result.canVerifyResume !== undefined && typeof result.canVerifyResume !== "boolean") ||
           !result.policy || (result.policy.version !== 0 && !validPolicy(result.policy, v.nodes)) ||
-          !Array.isArray(result.members) || result.members.length > 16 ||
-          result.members.some((m) => m.scope.tenantId !== tenant || m.binding.sourceConnectionId !== source || !validName.test(m.id)) ||
-          !digest.test(result.digest) || v.scope.tenantId !== tenant || !digest.test(v.registryPin) ||
-          v.sourceConnectionId !== source || !Array.isArray(v.repositories) || !v.repositories.length || v.repositories.length > 64 ||
-          v.repositories.some((r) => r.sourceConnectionId !== source || !/^[1-9]\d*$/.test(r.externalRepositoryId) ||
-            !/^[\w.-]+\/[\w.-]+$/.test(r.repositoryPath) || !r.trustedDefaultBranch)) conflict();
+          !digest.test(result.digest) || !digest.test(v.registryPin)) conflict();
       return result;
     },
     async deliveryGrant(timeline: Timeline, purpose: DeliveryPurpose) {
@@ -518,15 +530,20 @@ export function registrationClient(tenant: string, credential: string, signal: A
       return saved;
     },
     async register(c: Registration, data: Catalog, stage: (s: Stage) => void) {
-      const v = data.capacity;
+      const v = checkCatalogSources(data, tenant, data.capacity.sourceConnectionId);
       const binding = v.repositories.find((b) => b.externalRepositoryId === c.externalRepositoryId);
-      if (!validPolicy(data.policy, v.nodes) || data.policy.paused || v.scope.tenantId !== tenant || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
+      if (!validPolicy(data.policy, v.nodes) || data.policy.paused || !binding || !validName.test(c.executorId) || !registry.test(c.repository) || c.repository.length > 128 ||
           (v.artifactRepositories && !v.artifactRepositories.includes(c.repository)) || !c.authorizeRepository || !data.online || !digest.test(data.digest)) conflict();
       // Check immutable route claims before creating any hosting resources.
       if (data.members.some((m) => m.id !== c.executorId &&
           (m.repository === c.repository || (c.hosting !== "none" && m.target?.deploymentId === c.deploymentId)))) conflict();
+      const matchesRoute = (p: Slot["profile"]) => validExecutorSource(p, tenant, v.sourceConnectionId) &&
+        p.id === c.executorId && p.registryPin === v.registryPin && p.repository === c.repository &&
+        sameBindingSpec(p.binding, binding) && p.source.adapterId === v.source.adapterId &&
+        p.source.endpointOrigin === v.source.endpointOrigin && p.source.webhookSecretRef === v.source.webhookSecretRef &&
+        p.source.fetchCredentialRef === v.source.fetchCredentialRef && p.source.reportCredentialRef === v.source.reportCredentialRef;
       const previous = data.members.find((m) => m.id === c.executorId);
-      if (previous && (previous.repository !== c.repository || previous.binding.externalRepositoryId !== c.externalRepositoryId ||
+      if (previous && (!matchesRoute(previous) ||
           (c.hosting === "none" ? !!previous.target : previous.target?.deploymentId !== c.deploymentId ||
             previous.target.applicationId !== c.applicationId || previous.target.component !== c.component))) conflict();
       let location: Location | undefined;
@@ -540,10 +557,8 @@ export function registrationClient(tenant: string, credential: string, signal: A
       const command = { poolId: data.policy.id, poolVersion: data.policy.version, capacityDigest: data.digest, executorId: c.executorId, externalRepositoryId: c.externalRepositoryId,
         authorizeRepository: true, repository: c.repository, target: location };
       const registered = await post<Slot["profile"]>(route(v.sourceConnectionId) + "register", command, requestToken("register-"));
-      const same = (p: Slot["profile"]) => p.id === c.executorId && p.scope.tenantId === tenant && p.registryPin === v.registryPin &&
-        p.binding.sourceConnectionId === v.sourceConnectionId && p.binding.externalRepositoryId === binding.externalRepositoryId &&
-        p.binding.repositoryPath === binding.repositoryPath && p.binding.trustedDefaultBranch === binding.trustedDefaultBranch &&
-        p.repository === c.repository && p.target?.deploymentId === location?.deploymentId && p.target?.applicationId === location?.applicationId &&
+      const same = (p: Slot["profile"]) => matchesRoute(p) &&
+        p.target?.deploymentId === location?.deploymentId && p.target?.applicationId === location?.applicationId &&
         p.target?.component === location?.component && p.target?.resourceVersion === location?.resourceVersion && p.target?.generation === location?.generation;
       if (!same(registered)) conflict();
       const client = setupClient(tenant, credential, signal, routes);

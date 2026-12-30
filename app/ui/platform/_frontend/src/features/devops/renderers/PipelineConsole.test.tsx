@@ -9,6 +9,7 @@ import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
+import { setupClient } from "../repositories/provisioning";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
 import { taskCatalog } from "../repositories/taskCatalog";
 import { checkPlan } from "../repositories/planCheck";
@@ -921,7 +922,7 @@ it("enables a confirmed revision through the form and drains the selected execut
 });
 
 it("needs explicit repository consent and refuses a stale hosting generation before registering", async () => {
-  const capacity = { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest,
+  const capacity = { scope: { tenantId: "tenant" }, sourceConnectionId: "source", source: slot.profile.source, registryPin: digest,
     repositories: [slot.profile.binding], artifactRepositories: ["team/orders"], hosting: true };
   const stale = { metadata: { id: "prod", scope: { tenantId: "tenant" }, resourceVersion: 4 },
     generation: 3, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "previous" },
@@ -950,6 +951,9 @@ it("needs explicit repository consent and refuses a stale hosting generation bef
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(confirm);
   await screen.findByText(/同名资源不匹配|existing resource differs/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText("orders / prod / web")).toBeNull();
+  expect(screen.getByRole("combobox", { name: /Gitea/ })).toHaveProperty("value", "");
   expect(requests).toHaveBeenCalledTimes(5);
   for (const [,init] of requests.mock.calls) expect(init.method).not.toBe("POST");
 });
@@ -968,9 +972,189 @@ it("requires a separate rollback confirmation and discards that confirmation on 
 
 const shared = {
   online: true, digest, members: [slot.profile],
-  capacity: { scope: { tenantId: "tenant" }, sourceConnectionId: "source", registryPin: digest, repositories: [slot.profile.binding], hosting: true },
+  capacity: { scope: { tenantId: "tenant" }, sourceConnectionId: "source", source: slot.profile.source,
+    registryPin: digest, repositories: [slot.profile.binding], hosting: true },
   policy: { id: "commerce", version: 4, parallelism: 1, paused: false }
 };
+
+const registration = {
+  executorId: "node-two", repository: "team/payments", externalRepositoryId: "1", authorizeRepository: true,
+  hosting: "none" as const, applicationId: "", deploymentId: "", component: ""
+};
+const registered = { ...slot.profile, id: registration.executorId, repository: registration.repository, target: undefined };
+const changed = { status: 409, code: "SETUP_CHANGED" };
+
+async function confirmRegistration(requests: ReturnType<typeof vi.fn>) {
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  const open = () => {
+    fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
+    fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
+  };
+  open();
+  const confirm = await screen.findByRole("button", { name: /授权并注册|Authorize and register/ });
+  for (const name of ["executorId", "repository"] as const) {
+    fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value: registration[name] } });
+  }
+  fireEvent.click(screen.getByRole("radio"));
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(confirm);
+  return { open, confirm };
+}
+
+const otherSource = { ...registered, source: { ...registered.source, fetchCredentialRef: "replaced" } };
+it.each([
+  { reason: "registration denied", responses: () => [refused()], denied: true },
+  { reason: "read-back denied", responses: () => [Response.json(registered), refused()], denied: true },
+  { reason: "wrong receipt", responses: () => [Response.json(otherSource)], denied: false },
+  { reason: "wrong executor", responses: () => [Response.json(registered), Response.json([{ ...slot, profile: otherSource }])], denied: false }
+])("discards stale consent and requires fresh discovery after registration ($reason)", async ({ responses, denied }) => {
+  const replies = responses();
+  const requests = vi.fn().mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(shared));
+  for (const response of replies) requests.mockResolvedValueOnce(response);
+  requests.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(shared));
+  const { open } = await confirmRegistration(requests);
+  await screen.findByText(denied ? /当前身份无权|cannot read/ : /同名资源不匹配|existing resource differs/);
+  expect(requests).toHaveBeenCalledTimes(2 + replies.length);
+  expect(document.querySelector("[name=authorizeRepository], [name=new-pipeline], [data-pool-capacity]")).toBeNull();
+  expect(screen.queryByText(/team\/orders/)).toBeNull();
+  expect(screen.getByRole("combobox", { name: /Gitea/ })).toHaveProperty("value", "");
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: /创建流水线|Create pipeline/ }));
+  open();
+  expect(await screen.findByRole("button", { name: /授权并注册|Authorize and register/ })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+  expect(screen.getByRole("radio")).toHaveProperty("checked", false);
+  expect(document.querySelector("[name=executorId]")).toHaveProperty("value", "");
+  expect(requests.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it.each([401, 403, 404, 409])("clears the earlier executor list when source discovery fails with %i", async status => {
+  const requests = vi.fn().mockResolvedValueOnce(Response.json([slot])).mockResolvedValueOnce(refused(status));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  fireEvent.change(screen.getByRole("combobox", { name: /Gitea/ }), { target: { value: "source" } });
+  const find = screen.getByRole("button", { name: /查找仓库|Find repositories/ });
+  fireEvent.click(find);
+  await screen.findByRole("button", { name: /选择仓库|Use repository/ });
+  fireEvent.click(find);
+  await waitFor(() => expect(screen.queryByRole("button", { name: /选择仓库|Use repository/ })).toBeNull());
+  expect(expire).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+  expect(requests).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("combobox", { name: /Gitea/ })).toHaveProperty("value", "");
+});
+
+it("keeps an interrupted registration available for explicit retry with the same reviewed route", async () => {
+  const requests = vi.fn().mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(shared))
+    .mockResolvedValueOnce(Response.json(registered)).mockResolvedValueOnce(refused(503))
+    .mockResolvedValueOnce(Response.json(registered)).mockResolvedValueOnce(Response.json([{ ...slot, profile: registered }]));
+  const { confirm } = await confirmRegistration(requests);
+  await screen.findByText(/无法确认交付结果|could not be verified/);
+  expect(requests).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("checkbox")).toHaveProperty("checked", true);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(document.querySelector("[name=new-pipeline]")).toBeTruthy());
+  const writes = requests.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes).toHaveLength(2);
+  expect(writes[1]![1].body).toBe(writes[0]![1].body);
+  expect(screen.getByText("sales")).toBeTruthy();
+});
+
+it("rejects untrusted capabilities before offering any registration in the pipeline wizard", async () => {
+  const source = { ...slot.profile.source, adapterId: "unregistered" };
+  const requests = vi.fn().mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ ...shared, capacity: { ...shared.capacity, source } }));
+  vi.stubGlobal("fetch", requests);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: /创建流水线|Create pipeline/ }));
+  fireEvent.change(document.querySelector('[name="connection"]')!, { target: { value: "source" } });
+  fireEvent.click(screen.getByRole("button", { name: /查找仓库|Find repositories/ }));
+  await screen.findByText(/同名资源不匹配|existing resource differs/);
+  expect(screen.queryByRole("button", { name: /授权并注册|Authorize and register/ })).toBeNull();
+  expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it("requires explicit managed source identity and unambiguous repository numbers throughout the pool", async () => {
+  const signal = new AbortController().signal;
+  const client = registrationClient("tenant", "browser", signal, installedRoutes);
+  const setup = setupClient("tenant", "browser", signal, installedRoutes);
+  const requests = vi.fn();
+  vi.stubGlobal("fetch", requests);
+  const { source, binding } = slot.profile;
+  const invalidSources = [undefined, { ...source, adapterId: "unknown" }, { ...source, endpointOrigin: source.endpointOrigin + "/git" },
+    { ...source, webhookSecretRef: source.fetchCredentialRef }, { ...source, reportCredentialRef: "" }, { ...source, extra: "field" }];
+  const invalidBindings = [
+    ...["0", "01", "1000000000000000000", 1, "1e4"].map(externalRepositoryId => ({ ...binding, externalRepositoryId })),
+    { ...binding, sourceConnectionId: "other" }, { ...binding, repositoryPath: "team/../other" }, { ...binding, trustedDefaultBranch: ".hidden" }
+  ];
+  for (const fields of [...invalidSources.map(source => ({ source })), ...invalidBindings.map(b => ({ repositories: [b] })),
+    { repositories: [binding, { ...binding, repositoryPath: "team/other" }] }]) {
+    requests.mockResolvedValueOnce(Response.json({ ...shared, capacity: { ...shared.capacity, ...fields } }));
+    await expect(client.catalog("source")).rejects.toMatchObject(changed);
+  }
+  for (const fields of [...invalidSources.map(source => ({ source })), ...invalidBindings.map(binding => ({ binding })),
+    { scope: { tenantId: "foreign" } }, { id: slot.profile.id }]) {
+    const profile = { ...registered, ...fields };
+    requests.mockResolvedValueOnce(Response.json({ ...shared, members: [slot.profile, profile] }))
+      .mockResolvedValueOnce(Response.json([slot, { ...slot, profile }]));
+    await expect(client.catalog("source")).rejects.toMatchObject(changed);
+    await expect(setup.pool("source")).rejects.toMatchObject(changed);
+  }
+  requests.mockClear();
+  const invalid = { ...slot, profile: { ...slot.profile, source: { ...source, adapterId: "unknown" } } };
+  await expect(setup.create({ project: "sales", binding: "orders", pipeline: "orders", entry: ".", deploy: false },
+    invalid, vi.fn())).rejects.toMatchObject(changed);
+  expect(requests).not.toHaveBeenCalled();
+});
+
+it("retains independent routes across source rotation and registers the exact 18-digit repository", async () => {
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  const source = { ...registered.source, fetchCredentialRef: "read-next" };
+  const binding = { ...registered.binding, externalRepositoryId: "999999999999999999", repositoryPath: "team/payments" };
+  const sibling = { ...binding, externalRepositoryId: "999999999999999998", repositoryPath: "team/invoices" };
+  const profile = { ...registered, binding, source };
+  const choice = { ...registration, externalRepositoryId: binding.externalRepositoryId };
+  const capacity = { ...shared.capacity, source, repositories: [sibling, binding] };
+  const requests = vi.fn();
+  vi.stubGlobal("fetch", requests);
+  for (const members of [[slot.profile], [slot.profile, profile]]) {
+    requests.mockResolvedValueOnce(Response.json({ ...shared, capacity, members }))
+      .mockResolvedValueOnce(Response.json(profile)).mockResolvedValueOnce(Response.json([slot, { ...slot, profile }]));
+    const catalog = await client.catalog("source");
+    await expect(client.register(choice, catalog, vi.fn())).resolves.toMatchObject({ profile: { source, binding } });
+    expect(JSON.parse(requests.mock.calls[1]![1].body)).toEqual({
+      poolId: "commerce", poolVersion: 4, capacityDigest: digest, executorId: choice.executorId,
+      authorizeRepository: true, repository: choice.repository, externalRepositoryId: "999999999999999999"
+    });
+    requests.mockClear();
+  }
+});
+
+it("binds the selected route to its complete source and repository before registration, on receipt and on read-back", async () => {
+  const client = registrationClient("tenant", "browser", new AbortController().signal, installedRoutes);
+  const requests = vi.fn();
+  vi.stubGlobal("fetch", requests);
+  const { source, binding } = registered;
+  for (const fields of [
+    ...[{ endpointOrigin: source.endpointOrigin.replace("23001", "33001") }, { webhookSecretRef: "hook-next" },
+      { fetchCredentialRef: "read-next" }, { reportCredentialRef: "report-next" }].map(f => ({ source: { ...source, ...f } })),
+    ...[{ externalRepositoryId: "2" }, { repositoryPath: "team/other" }, { trustedDefaultBranch: "release" }]
+      .map(f => ({ binding: { ...binding, ...f } }))
+  ]) {
+    const profile = { ...registered, ...fields };
+    await expect(client.register(registration, { ...shared, members: [profile] }, vi.fn())).rejects.toMatchObject(changed);
+    expect(requests).not.toHaveBeenCalled();
+    requests.mockResolvedValueOnce(Response.json(profile));
+    await expect(client.register(registration, shared, vi.fn())).rejects.toMatchObject(changed);
+    expect(requests).toHaveBeenCalledTimes(1);
+    requests.mockResolvedValueOnce(Response.json(registered)).mockResolvedValueOnce(Response.json([{ ...slot, profile }]));
+    await expect(client.register(registration, shared, vi.fn())).rejects.toMatchObject(changed);
+    expect(requests).toHaveBeenCalledTimes(3);
+    requests.mockClear();
+  }
+});
+
 const workloadId = "pool-" + "1".repeat(64);
 const bindingId = "wrb-" + "2".repeat(64);
 
@@ -3221,6 +3405,17 @@ it("keeps the pool paused on a denied verified resume and never promotes a faile
   expect(screen.queryByText("执行器池已启用")).toBeNull();
 });
 
+it("drops old pool evidence when read access is lost after an accepted resume", async () => {
+  render(view());
+  const requests = await managePool(expiredPool, resumed, 403);
+  fireEvent.click(togglePool());
+  fireEvent.click(savePool());
+  await screen.findByText(/当前身份无权|cannot read/);
+  expect(requests).toHaveBeenCalledTimes(4);
+  expect(document.querySelector("[data-pool-capacity], [data-action=pool-delegation], [name=poolId]")).toBeNull();
+  expect(screen.getByRole("combobox", { name: /Gitea/ })).toHaveProperty("value", "");
+});
+
 it.each([undefined, false])("locks offline resume without explicit permission (%s)", async (canVerifyResume) => {
   render(view());
   const f = await managePool({ ...expiredPool, canVerifyResume });
@@ -4872,9 +5067,11 @@ it("cancels plan checks on edits and dismissal, ignores late results and clears 
   expect(planResult()).toBeNull();
   fillCheck();
   runCheck();
-  await waitFor(() => expect(planResult()).toBeTruthy());
-  expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
-  expect(document.activeElement?.contains(planResult())).toBe(true);
+  await waitFor(() => {
+    expect(planResult()).toBeTruthy();
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.contains(planResult())).toBe(true);
+  });
   expect(projectAction("run-plan-check").textContent).toMatch(/重新预检|Run again/);
   fireEvent.change(checkField("release"), { target: { value: "changed" } });
   expect(planResult()).toBeNull();
@@ -4953,6 +5150,15 @@ async function visitRepositories(replies: (Response | Promise<Response>)[], clos
   expect(f.mock.calls[2]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
   return f;
 }
+
+it("keeps opaque project repository IDs outside the managed executor number contract", async () => {
+  const item = repoItem();
+  item.spec.externalRepositoryId = "org:orders.002";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(repoPage([item])));
+  const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
+  const result = await client.list(undefined, new AbortController().signal);
+  expect(result.items).toEqual([item]);
+});
 
 it("distinguishes identical repository paths and remote IDs by connection, and only treats a recheck as accepted", async () => {
   const east = repoItem();

@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
@@ -90,6 +92,9 @@ func run(ctx context.Context) error {
 	reporter, err := gitea.NewCheckReporter(credentials, trust)
 	if err != nil {
 		return err
+	}
+	if !slices.Contains(sourcev1.CheckReporterIDs(), reporter.ID()) {
+		return errors.New("source protocol is not approved for check receipts")
 	}
 	repository, err := devopspostgres.NewCheckReportingRepository(pool)
 	if err != nil {

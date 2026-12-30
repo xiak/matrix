@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/kvm"
@@ -42,7 +43,7 @@ func (o operator) capacity(key ed25519.PrivateKey) (capacity, error) {
 	if _, ok := sourcetrust.PublicOrigin(c.Profile.Source.EndpointOrigin); !ok {
 		return capacity{}, domain.ErrPublicationDenied
 	}
-	return c, c.Profile.Validate()
+	return c, c.Profile.Validate(sourcev1.ManagedRepository)
 }
 
 func (o operator) ensureHook(ctx context.Context, p domain.ExecutorProfile) error {
@@ -50,7 +51,7 @@ func (o operator) ensureHook(ctx context.Context, p domain.ExecutorProfile) erro
 		return domain.ErrPublicationDenied
 	}
 	writer, ok := o.sources.hooks.For(p.Source)
-	if !ok || p.Validate() != nil {
+	if !ok || p.Validate(sourcev1.ManagedRepository) != nil {
 		return domain.ErrPublicationDenied
 	}
 	cert, err := o.read("git.crt")
@@ -160,7 +161,7 @@ func (o operator) synchronize(ctx context.Context, key ed25519.PrivateKey, c cap
 	}
 	initial := a.Command
 	initial.Expected = 0
-	verified, err := initial.Assign(p, pipeline, revision, binding, source, nil)
+	verified, err := initial.Assign(p, pipeline, revision, binding, source, nil, sourcev1.ManagedRepository)
 	if err != nil || verified.Enrollment != a.Enrollment {
 		return "", "", domain.ErrPublicationDenied
 	}

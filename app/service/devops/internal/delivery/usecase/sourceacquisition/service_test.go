@@ -46,6 +46,38 @@ type otherFetcher struct{ *fakeFetcher }
 
 func (*otherFetcher) ID() devopsv1.ResourceID { return "source-adapter-fixture-v1" }
 
+func TestFetchSelectsFrozenAdapterRegardlessOfOrder(t *testing.T) {
+	for _, second := range []bool{false, true} {
+		for _, reverse := range []bool{false, true} {
+			primary := &fakeFetcher{payload: []byte("first snapshot")}
+			other := &otherFetcher{&fakeFetcher{payload: []byte("second snapshot")}}
+			selected, unused := primary, other.fakeFetcher
+			id := primary.ID()
+			if second {
+				id, selected, unused = other.ID(), unused, selected
+			}
+			command := sourceCommandFor(t, runlifecycle.ClaimExecute, id)
+			repo, store := newFakeRepository(command), &fakeArchiveStore{}
+			providers := []SourceFetcher{primary, other}
+			if reverse {
+				providers[0], providers[1] = providers[1], providers[0]
+			}
+			s, err := NewService(repo, store, Config{
+				WorkerID: "source-fetcher-one", LeaseDuration: LeaseDuration,
+				Deadline: AcquisitionDeadline,
+			}, providers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := s.FetchOnce(context.Background())
+			if err != nil || result.Run.Status.State != devopsv1.PipelineRunVerifying || selected.calls != 1 || unused.calls != 0 ||
+				store.publishCalls != 1 || repo.completion.Receipt == nil || ValidateReceipt(command, *repo.completion.Receipt) != nil {
+				t.Fatalf("fetch for %s (reverse=%v): selected %d, unused %d, err %v", id, reverse, selected.calls, unused.calls, err)
+			}
+		}
+	}
+}
+
 func TestUnregisteredFetchDoesNotStageOrContactAnotherSource(t *testing.T) {
 	command := sourceCommand(t, runlifecycle.ClaimExecute)
 	repo := newFakeRepository(command)
@@ -440,6 +472,11 @@ func sourceService(
 
 func sourceCommand(t *testing.T, mode runlifecycle.ClaimMode) Command {
 	t.Helper()
+	return sourceCommandFor(t, mode, (&fakeFetcher{}).ID())
+}
+
+func sourceCommandFor(t *testing.T, mode runlifecycle.ClaimMode, adapter devopsv1.ResourceID) Command {
+	t.Helper()
 	base := time.Date(2026, 9, 8, 1, 2, 3, 0, time.UTC)
 	scope := devopsv1.ResourceScope{TenantID: "organization-acme"}
 	project, err := domain.NewDevOpsProject(devopsv1.CreateDevOpsProjectRequest{
@@ -451,7 +488,7 @@ func sourceCommand(t *testing.T, mode runlifecycle.ClaimMode) Command {
 	connection, err := domain.NewSourceConnection(devopsv1.CreateSourceConnectionRequest{
 		ID: "source-connection-primary", Name: "primary",
 		Spec: devopsv1.SourceConnectionSpec{
-			AdapterID: "source-adapter-gitea", EndpointOrigin: "https://git.example.com",
+			AdapterID: adapter, EndpointOrigin: "https://git.example.com",
 			WebhookSecretRef: "webhook-secret", FetchCredentialRef: "fetch-secret",
 			ReportCredentialRef: "report-secret",
 		},

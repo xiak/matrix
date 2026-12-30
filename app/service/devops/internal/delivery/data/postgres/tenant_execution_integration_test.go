@@ -21,8 +21,11 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
+	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/buildexecution"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 )
 
@@ -115,6 +118,340 @@ func verifyNativeWebhooks(t *testing.T, ctx context.Context, admin *pgx.Conn, ru
 	}
 	check(sourceProcessTenantID, first, a, sourceProcessWebhookSecret, peerSecret)
 	check(peerTenant, second, b, peerSecret, sourceProcessWebhookSecret)
+}
+
+const multiSourceDSN = "MATRIX_DEVOPS_MULTI_SOURCE_PROCESS_TEST_DSN"
+
+// Requires two fresh Gitea instances. Their first repositories deliberately
+// have the same owner, path and remote ID. Only the connection differs.
+func TestNativeMultiSourceWebhooksWithGitea(t *testing.T) {
+	exerciseSourceProcess(t, multiSourceDSN)
+}
+
+type sourceHookTarget struct {
+	tenant                                 devops.TenantID
+	project, connection, binding, pipeline devops.ResourceID
+	upstream                               *url.URL
+	repo                                   sourceProcessRepository
+}
+
+func (r sourceHookTarget) ingress(api string) string {
+	return api + "/v1/source-ingress/" + string(r.tenant) + "/" + string(r.connection)
+}
+
+func (r sourceHookTarget) recheck(t *testing.T, ctx context.Context, config *pipelineconfiguration.Usecase, want devops.RepositoryBindingHealth) {
+	t.Helper()
+	query := pipelineconfiguration.GetRepositoryBindingQuery{
+		Authorization:       authForTenant(r.tenant, iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, r.binding),
+		RepositoryBindingID: r.binding,
+	}
+	previous, err := config.GetRepositoryBinding(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = config.RecheckRepositoryBinding(ctx, pipelineconfiguration.RecheckRepositoryBindingCommand{
+		Authorization:       authForTenant(r.tenant, iam.ActionDevOpsRepositoryBindingRecheck, iam.ResourceRepositoryBinding, r.binding),
+		RepositoryBindingID: r.binding, ExpectedResourceVersion: previous.Metadata.ResourceVersion,
+		IdempotencyKey: "observe-" + strings.ToLower(string(want)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		current, err := config.GetRepositoryBinding(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Spec != previous.Spec || current.ProjectID != r.project {
+			t.Fatal("recheck changed the binding")
+		}
+		if current.Status.ObservedAt.After(previous.Status.ObservedAt) {
+			if current.Status.Health != want {
+				t.Fatalf("%s health %s (%s), want %s", r.binding, current.Status.Health, current.Status.Reason, want)
+			}
+			t.Logf("rechecked %s: %s (%s)", r.binding, want, current.Status.Reason)
+			return
+		}
+		waitExecutionProcessPoll(t, ctx)
+	}
+}
+
+func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.Context, admin *pgx.Conn, config *pipelineconfiguration.Usecase,
+	runs *runcontrol.Service, worker *devopspostgres.BuildExecutionRepository, observer, reporter *executionProcessChild,
+	iamAPI, api string, a, b *url.URL, origin string, first, peer sourceProcessRepository, peerHook, secondHook, archiveRoot string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	peerAdmin := u.openPeerTenant(t, iamAPI)
+	const second = devops.ResourceID("connection-second")
+	const other = devops.ResourceID("project-shipping")
+	name := strings.TrimPrefix(first.FullName, first.owner+"/")
+	twin := provisionNamedSourceProcessRepository(t, b, first.owner, name)
+	if twin.FullName != first.FullName || twin.ID != first.ID {
+		t.Fatal("use fresh instances with identical repository identifiers")
+	}
+	configureProcessProject(t, ctx, config, sourceProcessTenantID, other, "shipping")
+	initial := sourceHookTarget{sourceProcessTenantID, sourceProcessProjectID, sourceProcessConnectionID, sourceProcessBindingID, sourceProcessPipelineID, a, first}
+	add := func(project, connection devops.ResourceID, upstream *url.URL, repo sourceProcessRepository, id string) sourceHookTarget {
+		t.Helper()
+		configureProcessPipeline(t, ctx, config, sourceProcessTenantID, project, connection, repo, id)
+		return sourceHookTarget{sourceProcessTenantID, project, connection, devops.ResourceID("binding-" + id), devops.ResourceID("pipeline-" + id), upstream, repo}
+	}
+	sameName := add(sourceProcessProjectID, second, b, twin, "freight-b")
+	others := []sourceHookTarget{
+		add(sourceProcessProjectID, sourceProcessConnectionID, a, provisionSourceProcessRepository(t, a, first.owner), "packing"),
+		sameName,
+		add(other, second, b, provisionSourceProcessRepository(t, b, first.owner), "shipping"),
+		{peerTenant, sourceProcessProjectID, sourceProcessConnectionID, sourceProcessBindingID, sourceProcessPipelineID, a, peer},
+	}
+	for _, r := range append([]sourceHookTarget{initial}, others...) {
+		waitSourceProcessConfigurationReady(t, ctx, config, r.tenant, r.connection, r.binding, observer)
+		key := sourceProcessWebhookSecret
+		if r.connection == second {
+			key = secondHook
+		} else if r.tenant == peerTenant {
+			key = peerHook
+		}
+		installFreightHook(t, r.upstream, r.repo, r.ingress(api), key, "pull_request")
+	}
+
+	// Gitea may deliver an update as well as an opening for the same head.
+	// Track every delivery. Never choose the newest run of a pipeline.
+	type sourceKey struct {
+		tenant  devops.TenantID
+		binding devops.ResourceID
+		head    string
+	}
+	expected := map[sourceKey]*nativeCheck{}
+	expect := func(r sourceHookTarget, head sourceProcessChange, contents string, action devops.ChangeAction, rejected bool) {
+		t.Helper()
+		k := sourceKey{r.tenant, r.binding, head.HeadCommit}
+		if expected[k] != nil {
+			t.Fatal("a new source revision was expected")
+		}
+		expected[k] = &nativeCheck{target: r, head: head, contents: contents, want: action, rejected: rejected}
+	}
+	drain := func() {
+		t.Helper()
+		for {
+			cmd, ok, err := worker.Claim(ctx, "source-routing-test", buildexecution.LeaseDuration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok {
+				ready, verified := true, 0
+				for _, item := range expected {
+					ready = ready && item.seen
+					verified += len(item.results)
+				}
+				if ready {
+					// The fetcher may still be acquiring a second delivery on
+					// this head. Finish it before the fixture renames the repo.
+					var admitted int
+					if err := admin.QueryRow(ctx, `SELECT count(*) FROM delivery.pipeline_runs`).Scan(&admitted); err != nil {
+						t.Fatal(err)
+					}
+					if admitted == verified {
+						return
+					}
+				}
+				waitExecutionProcessPoll(t, ctx)
+				continue
+			}
+			run := cmd.Lease.Run
+			c := expected[sourceKey{run.Scope.TenantID, run.Input.RepositoryBindingID, string(run.Input.Change.HeadCommit)}]
+			if c == nil {
+				t.Fatalf("unexpected source for %s/%s at %.10s", run.Scope.TenantID, run.Input.RepositoryBindingID, run.Input.Change.HeadCommit)
+			}
+			event := c.verifySource(t, ctx, admin, archiveRoot, cmd)
+			// Only VERIFY is supplied by the fixture. The real source fetcher
+			// and reporter must use this command's unmodified input.
+			receipt := buildReceipt(cmd, build.ConclusionPassed)
+			if c.rejected {
+				// The 5000-cent regression fails the test before vet can run.
+				receipt.Conclusion = build.ConclusionFailed
+				receipt.Steps[0].Conclusion = build.StepConclusionFailed
+				receipt.Steps[1].Conclusion = build.StepConclusionNotRun
+				receipt.ContentDigest = build.DigestReceipt(*receipt)
+			}
+			if _, err := worker.Complete(ctx, buildexecution.Completion{Command: cmd, State: devops.PipelineRunReporting, Receipt: receipt}); err != nil {
+				t.Fatal(err)
+			}
+			terminal := waitSourceProcessReported(t, ctx, runs, run.Scope.TenantID, run.ID, reporter, c.rejected)
+			if terminal.Input != run.Input || terminal.InputDigest != run.InputDigest {
+				t.Fatal("reported different input")
+			}
+			c.results = append(c.results, nativeResult{terminal, receipt.ContentDigest})
+			c.seen = c.seen || event.Spec.Change.Action == c.want
+			t.Logf("native %s %s/%s %s: %.10s -> %s", event.Spec.Change.Action, run.Scope.TenantID, run.ProjectID, run.PipelineID, c.head.HeadCommit, terminal.Status.State)
+		}
+	}
+	invalid := strings.Replace(sourceProcessFreight, ">= 5000", "> 5000", 1)
+	old := provisionSourceProcessChange(t, a, first, invalid, false)
+	expect(initial, old, invalid, devops.ChangeOpened, true)
+	drain()
+
+	// Give an ordinary reader access to a single original run, even when a
+	// second delivery exists for the same head. A new head must not inherit it.
+	pinned := expected[sourceKey{initial.tenant, initial.binding, old.HeadCommit}].results[0].run
+	path := api + "/v1/runs/" + string(pinned.ID)
+	u.call(http.MethodGet, path, u.credential, nil, http.StatusForbidden)
+	grant := u.grantTo(string(u.user.ID), "read-original-check", iam.PolicyStatement{
+		SID: "read", Effect: iam.PolicyAllow, Actions: []iam.Action{iam.ActionDevOpsRunRead},
+		Resources: []iam.PolicyResourceSelector{{Kind: iam.ResourcePipelineRun, Match: iam.PolicyResourceExact, ID: string(pinned.ID)}},
+	})
+	rename := func(from, to string) {
+		t.Helper()
+		var moved sourceProcessRepository
+		sourceProcessFixtureRequestAs(t, a, first.owner, http.MethodPatch, "/api/v1/repos/"+first.owner+"/"+from,
+			map[string]string{"name": to}, http.StatusOK, &moved)
+		if moved.ID != first.ID || moved.FullName != first.owner+"/"+to {
+			t.Fatal("unexpected repository after rename")
+		}
+	}
+	rename(name, name+"-moved")
+	moved := true
+	t.Cleanup(func() {
+		if moved {
+			rename(name+"-moved", name)
+		}
+	})
+	initial.recheck(t, ctx, config, devops.RepositoryBindingUnavailable)
+	readHistoricalRun(t, u, api, u.credential, pinned)
+	body := sourceProcessWebhookBody(t, origin, first, old, "synchronized")
+	postSourceProcessWebhook(t, ctx, initial.ingress(api), sourceProcessDeliveryID, body, sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusPreconditionFailed)
+	postSourceProcessWebhook(t, ctx, sameName.ingress(api), sourceProcessDeliveryID, body, sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusUnauthorized)
+	for i, r := range others {
+		code := sourceProcessFreight + "\n// " + strconv.Itoa(i) + "\n"
+		expect(r, provisionSourceProcessChange(t, r.upstream, r.repo, code, false), code, devops.ChangeOpened, false)
+	}
+	drain()
+	rename(name+"-moved", name)
+	moved = false
+	initial.recheck(t, ctx, config, devops.RepositoryBindingReady)
+	expect(initial, correctFreightThreshold(t, a, first, old, false), sourceProcessFreight, devops.ChangeUpdated, false)
+	drain()
+
+	// Re-read both the remote check and the persisted receipt after recovery,
+	// including the result on the original head before the outage.
+	total := 0
+	for _, c := range expected {
+		c.verifyResults(t, ctx, admin, u, api, peerAdmin, pinned.ID)
+		total += len(c.results)
+	}
+	u.call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(grant.ID)+":revoke", u.root,
+		iam.RevokePolicyAttachmentRequest{ResourceVersion: grant.ResourceVersion, RequestID: "revoke-original-check"}, http.StatusOK)
+	u.call(http.MethodGet, path, u.credential, nil, http.StatusForbidden)
+	t.Log("verified exact historical run access during outage, denial on other runs and revocation after recovery")
+	var events, routed, admitted, reports int
+	err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery.source_events),
+		count(DISTINCT (tenant_id,source_event_id)),count(*),
+		(SELECT count(*) FROM delivery.check_receipts) FROM delivery.pipeline_runs`).Scan(&events, &routed, &admitted, &reports)
+	if err != nil || events != total || routed != total || admitted != total || reports != total {
+		t.Fatalf("events=%d routed=%d runs=%d receipts=%d verified=%d: %v", events, routed, admitted, reports, total, err)
+	}
+	t.Logf("verified %d native events, runs, reports and remote checks across two sources, two projects and two tenants", total)
+}
+
+// The expected input comes from the disposable repository, independent of
+// the run, source archive and status that the product reports.
+type nativeCheck struct {
+	target         sourceHookTarget
+	head           sourceProcessChange
+	contents       string
+	want           devops.ChangeAction
+	rejected, seen bool
+	results        []nativeResult
+}
+
+type nativeResult struct {
+	run         devops.PipelineRun
+	buildDigest string
+}
+
+func (c *nativeCheck) verifySource(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, cmd buildexecution.Command) devops.SourceEvent {
+	t.Helper()
+	r := c.target
+	run := cmd.Lease.Run
+	var event devops.SourceEvent
+	if err := admin.QueryRow(ctx, `SELECT document FROM delivery.source_events WHERE tenant_id=$1 AND id=$2`, run.Scope.TenantID, run.Input.SourceEventID).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	e := event.Spec
+	if devops.ValidateSourceEvent(event) != nil || event.Scope != run.Scope || event.ID != run.Input.SourceEventID ||
+		event.ContentDigest != run.Input.SourceEventDigest || e.SourceConnectionID != r.connection || e.ProjectID != r.project ||
+		e.RepositoryBindingID != r.binding || e.RepositoryBindingDigest != run.Input.RepositoryBindingDigest ||
+		e.ExternalRepositoryID != devops.ResourceID(strconv.FormatInt(r.repo.ID, 10)) || e.Change != run.Input.Change ||
+		e.Change.Number != c.head.Number || string(e.Change.TrustedBaseCommit) != c.head.BaseCommit ||
+		run.Scope.TenantID != r.tenant || run.ProjectID != r.project || run.PipelineID != r.pipeline || run.Input.RepositoryBindingID != r.binding ||
+		cmd.Archive.RunID != run.ID || cmd.Revision.ID != run.Input.PipelineRevisionID || cmd.Revision.ContentDigest != run.Input.PipelineRevisionDigest {
+		t.Fatalf("incorrect route or source snapshot for %s/%s", r.tenant, r.binding)
+	}
+	if cmd.Archive.InputDigest != run.InputDigest || cmd.Archive.HeadCommit != run.Input.Change.HeadCommit ||
+		cmd.Archive.TrustedBaseCommit != run.Input.Change.TrustedBaseCommit || string(sourceProcessArchiveFiles(t, ctx, root, cmd.Archive)["freight.go"]) != c.contents {
+		t.Fatalf("wrong source archive for %s/%s", r.tenant, r.binding)
+	}
+	return event
+}
+
+func readHistoricalRun(t *testing.T, u sourceProcessUsers, api, subject string, want devops.PipelineRun) {
+	t.Helper()
+	raw := u.call(http.MethodGet, api+"/v1/runs/"+string(want.ID), subject, nil, http.StatusOK)
+	var current devops.PipelineRun
+	if json.Unmarshal(raw, &current) != nil || devops.ValidatePipelineRun(current) != nil ||
+		current.Scope != want.Scope || current.ProjectID != want.ProjectID || current.PipelineID != want.PipelineID ||
+		current.ID != want.ID || current.Input != want.Input || current.InputDigest != want.InputDigest ||
+		current.Status.ResourceVersion != want.Status.ResourceVersion || current.Status.State != want.Status.State {
+		t.Fatal("lost or modified historical result", want.ID)
+	}
+}
+
+func (c *nativeCheck) verifyResults(t *testing.T, ctx context.Context, admin *pgx.Conn, u sourceProcessUsers, api, peerAdmin string, pinned devops.ResourceID) {
+	t.Helper()
+	r := c.target
+	statuses := readSourceProcessStatuses(t, r.upstream, r.repo, c.head)
+	if len(statuses) != len(c.results) {
+		t.Fatalf("wrong number of statuses on %s: %d vs %d", r.binding, len(statuses), len(c.results))
+	}
+	for _, result := range c.results {
+		run := result.run
+		owner, foreign := u.root, peerAdmin
+		if r.tenant == peerTenant {
+			owner, foreign = foreign, owner
+		}
+		readHistoricalRun(t, u, api, owner, run)
+		path := api + "/v1/runs/" + string(run.ID)
+		u.call(http.MethodGet, path, foreign, nil, http.StatusNotFound)
+		if r.tenant == sourceProcessTenantID && run.ID == pinned {
+			readHistoricalRun(t, u, api, u.credential, run)
+		} else {
+			u.call(http.MethodGet, path, u.credential, nil, http.StatusForbidden)
+		}
+		index := slices.IndexFunc(statuses, func(s sourceProcessProviderStatus) bool {
+			return s.Context == "matrix/"+string(r.pipeline)+"/"+string(run.ID)
+		})
+		if index < 0 {
+			t.Fatal("missing remote check for run", run.ID)
+		}
+		status := verifySourceProcessStatus(t, statuses[index], run)
+		var verification, report []byte
+		err := admin.QueryRow(ctx, `SELECT b.document,c.document FROM delivery.build_receipts b
+			JOIN delivery.check_receipts c USING (tenant_id,run_id)
+			WHERE b.tenant_id=$1 AND b.run_id=$2`, r.tenant, run.ID).Scan(&verification, &report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var receipt build.Receipt
+		if json.Unmarshal(verification, &receipt) != nil || build.ValidateReceiptShape(receipt) != nil ||
+			receipt.TenantID != r.tenant || receipt.RunID != run.ID || receipt.InputDigest != run.InputDigest ||
+			receipt.ContentDigest != result.buildDigest {
+			t.Fatal("wrong verification receipt for run", run.ID)
+		}
+		if c.rejected && (receipt.Steps[0].Conclusion != build.StepConclusionFailed || receipt.Steps[1].Conclusion != build.StepConclusionNotRun) {
+			t.Fatal("unexpected step results for the threshold regression")
+		}
+		assertReportedChange(t, run, r.connection, r.binding, receipt.ContentDigest, status, report)
+	}
 }
 
 // The two tenants deliberately share resource names, delivery IDs and MR
