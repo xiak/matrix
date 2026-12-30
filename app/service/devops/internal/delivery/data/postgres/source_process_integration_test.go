@@ -190,7 +190,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
 	delivery := environment == deliveryBuildDSN || environment == deliveryPublicationDSN
 	rotation := environment == rotationSlotDSN
-	fullSource := environment == multiSourceExecutionDSN
+	perRepository := environment == multiPoolDSN
+	fullSource := environment == multiSourceExecutionDSN || perRepository
 	multiSource := environment == multiSourceDSN || fullSource
 	powerLoss := environment == powerLossGraphDSN
 	graph := environment == graphSlotDSN || rotation || powerLoss
@@ -279,9 +280,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	fetchRoot := makeExecutionProcessDirectory(t, temporary, "source-fetch", 0o700)
 	reportRoot := makeExecutionProcessDirectory(t, temporary, "source-report", 0o700)
 	archiveRoot := makeExecutionProcessDirectory(t, temporary, "source-archives", 0o700)
-	endpoint, provider, providerCalls := newSourceProcessProvider(
-		t, upstream, providerEndpoint, environment == heartbeatProcessDSN || sandbox || fullSource,
-	)
+	host := ""
+	if environment == heartbeatProcessDSN || sandbox || fullSource {
+		host = "127.0.0.1"
+	}
+	endpoint, provider, providerCalls := newSourceProcessProvider(t, upstream, providerEndpoint, host)
 	scope := devopsv1.ResourceScope{TenantID: sourceProcessTenantID}
 	trustRoot := makeExecutionProcessDirectory(t, temporary, "source-trust", 0o700)
 	writeSourceProcessTrust(t, scope, endpoint, provider, trustRoot)
@@ -582,7 +585,11 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			if secondUpstream.String() == upstream.String() || secondEndpoint.String() == endpoint {
 				t.Fatal("two distinct Gitea instances and origins required")
 			}
-			origin, secondProvider, _ := newSourceProcessProvider(t, secondUpstream, secondEndpoint, false)
+			secondary := ""
+			if perRepository {
+				secondary = "127.0.0.2"
+			}
+			origin, secondProvider, _ := newSourceProcessProvider(t, secondUpstream, secondEndpoint, secondary)
 			writeSourceProcessTrust(t, scope, origin, secondProvider, trustRoot)
 			fetch := provisionSourceProcessToken(t, secondUpstream, repository.owner, "second-fetch", []string{"read:repository", "read:user"})
 			report := provisionSourceProcessToken(t, secondUpstream, repository.owner, "second-report", []string{"write:repository", "read:user"})
@@ -594,12 +601,24 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			packing := provisionSourceProcessRepository(t, upstream, repository.owner)
 			users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
 			peerAdmin := users.openPeerTenant(t, iamEndpoint)
-			verify := func(worker *devopspostgres.BuildExecutionRepository, poolRunner string) {
-				users.verifyMultiSourceWebhooks(t, ctx, admin, configuration, runController, worker, observer, bootstrapReporter,
-					iamEndpoint, apiEndpoint, upstream, secondUpstream, provider.URL, repository, packing, peer, webhook, secondHook, archiveRoot, peerAdmin, poolRunner)
+			group := configureSourceProjects(t, ctx, configuration, observer, apiEndpoint, upstream, secondUpstream, repository, packing, peer, webhook, secondHook)
+			verify := func(worker *devopspostgres.BuildExecutionRepository, slots map[sourceHookTarget]*nodeProbeProcesses, revoke func()) {
+				users.verifyMultiSourceWebhooks(t, ctx, admin, configuration, runController, worker, bootstrapReporter, iamEndpoint, apiEndpoint, provider.URL, archiveRoot, peerAdmin, group, slots, revoke)
 			}
 			if fullSource {
-				g := &signedSlotGate{verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, socket: requiredExecutionProcessSocket(t)}
+				g := &signedSlotGate{verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, socket: requiredExecutionProcessSocket(t), twoOrigins: perRepository}
+				installation := &poolInstallation{plain: apiEndpoint, signed: g}
+				configurePool(installation)
+				defer clear(installation.readToken)
+				if perRepository {
+					partner := *installation
+					partner.gitCert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secondProvider.Certificate().Raw})
+					partner.readToken = []byte(fetch.value)
+					defer clear(partner.readToken)
+					slots, revoke := users.authorizeSourcePools(t, ctx, group, iamEndpoint, apiEndpoint, peerAdmin, controlRepository, installation, &partner)
+					verify(nil, slots, revoke)
+					return
+				}
 				g.compete = func(live *nodeProbeProcesses) {
 					t.Helper()
 					regular := startRegularRunner(t, g)
@@ -608,11 +627,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					defer live.runner.stop()
 					worker := g.launchWorker()
 					defer worker.stop()
-					verify(nil, g.winner)
+					verify(nil, map[sourceHookTarget]*nodeProbeProcesses{group.initial: live}, nil)
 				}
-				installation := &poolInstallation{plain: apiEndpoint, signed: g}
-				configurePool(installation)
-				defer clear(installation.readToken)
 				grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
 					return users.grantTo(string(users.user.ID), label, statements...)
 				}
@@ -626,7 +642,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				verify(worker, "")
+				verify(worker, nil, nil)
 			}
 			return
 		}
@@ -2690,14 +2706,14 @@ func verifyBuiltWorkbench(t *testing.T, path, actor string, call func(string, st
 
 func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelinePath, operator, foreign string, repo *devopspostgres.ControlPlaneRepository,
 	call func(string, string, string, any, int) []byte, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment,
-	profile domain.ExecutorProfile, cmd domain.ExecutorCommand, live *nodeProbeProcesses, key ed25519.PrivateKey) (domain.DeliveryRoute, func(string)) {
+	pipelineID devopsv1.ResourceID, profile domain.ExecutorProfile, cmd domain.ExecutorCommand, live *nodeProbeProcesses, key ed25519.PrivateKey) (domain.DeliveryRoute, func(string)) {
 	t.Helper()
 	endpoint := pipelinePath + "/delivery-heartbeat"
 	read := func(actor, state string, version uint64) mainline.RouteDelegationPlan {
 		t.Helper()
 		var plan mainline.RouteDelegationPlan
 		raw := call(http.MethodGet, endpoint, actor, nil, 200)
-		if json.Unmarshal(raw, &plan) != nil || plan.Version != version || plan.Pipeline != sourceProcessPipelineID || plan.Profile != profile.Digest() || plan.Repository != profile.Repository ||
+		if json.Unmarshal(raw, &plan) != nil || plan.Version != version || plan.Pipeline != pipelineID || plan.Profile != profile.Digest() || plan.Repository != profile.Repository ||
 			plan.Template.ID != "devops.delivery-route-heartbeat" || !currentProcessTemplate(plan.Permission, plan.Template) || plan.Seconds != 60 ||
 			plan.Permission != iamv1.ActionDevOpsRouteHeartbeat || plan.State != state || plan.Status == "ACTIVE" != (state != "INACTIVE") ||
 			(plan.Binding != "") != (plan.Status == "ACTIVE") || plan.ObservedAt.IsZero() == (state == "CURRENT" || state == "STALE") || bytes.Contains(raw, []byte("credential")) {
@@ -2823,6 +2839,86 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 	}
 }
 
+func (u sourceProcessUsers) grantPoolRole(grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment) {
+	user := u.user
+	grant("proof-pool-role",
+		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceAccount, Match: iamv1.PolicyResourceExact, ID: string(user.AccountID)}}},
+		iamv1.PolicyStatement{SID: "role", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ActionIAMRolePass},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRole, Match: iamv1.PolicyResourceAnyInAuthority}}},
+		iamv1.PolicyStatement{SID: "revoke", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMWorkloadRoleBindingRevoke},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceWorkloadRoleBinding, Match: iamv1.PolicyResourceAnyInAuthority}}},
+	)
+}
+
+func (u sourceProcessUsers) poolPermissions(t *testing.T, path, operator, foreign, id string, poolID devopsv1.ResourceID, grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment) (
+	func(string, string, iamv1.Action, string) mainline.PoolDelegationPlan,
+	func(string, string, iamv1.Action, iamv1.Action, iamv1.Action) mainline.PoolDelegationPlan) {
+	t.Helper()
+	call := u.call
+	planFor := func(route, actor string, action iamv1.Action, state string) mainline.PoolDelegationPlan {
+		t.Helper()
+		var plan mainline.PoolDelegationPlan
+		raw := call(http.MethodGet, path+route, actor, nil, 200)
+		if json.Unmarshal(raw, &plan) != nil || plan.Status != state || plan.Workload != id || plan.Permission != action ||
+			!currentProcessTemplate(action, plan.Template) || plan.Pool != poolID || plan.Seconds != 60 || (state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
+			t.Fatal("unexpected task delegation plan", route, state)
+		}
+		return plan
+	}
+	bindOne := func(route, name string, action, bind, revoke iamv1.Action) mainline.PoolDelegationPlan {
+		t.Helper()
+		plan := planFor(route, operator, action, "UNBOUND")
+		cmd := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: plan.Template.ContentDigest}
+		call(http.MethodPost, path+route, operator, cmd, 403)
+		grant(name, iamv1.PolicyStatement{SID: "consent", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{bind, revoke},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: id}}})
+		wrong := cmd
+		wrong.TemplateDigest = domain.ContentDigest([]byte("wrong-template"))
+		call(http.MethodPost, path+route, operator, wrong, 409)
+		call(http.MethodPost, path+route, foreign, cmd, 409)
+		for n := range 2 {
+			var r mainline.PoolDelegationReceipt
+			raw := call(http.MethodPost, path+route, operator, cmd, 200)
+			if json.Unmarshal(raw, &r) != nil || r.Status != iamv1.WorkloadRoleBindingActive || r.Workload != id || r.Binding == "" ||
+				r.Verification != "" || r.Observation != nil || n > 0 && plan.Binding != r.Binding || bytes.Contains(raw, []byte("credential")) {
+				t.Fatal("non-idempotent or overly broad task grant", route)
+			}
+			plan.Binding = r.Binding
+		}
+		if action != iamv1.ActionDevOpsExecutorPoolHeartbeat {
+			for _, invalid := range []string{"CHECK", "RESUME"} {
+				call(http.MethodPost, path+route, operator, mainline.PoolDelegationCommand{Action: invalid, Workload: id, Binding: plan.Binding}, 400)
+			}
+		}
+		active := planFor(route, operator, action, "ACTIVE")
+		if active.Binding != plan.Binding || active.Template != plan.Template {
+			t.Fatal("missing or substituted binding")
+		}
+		return active
+	}
+	return planFor, bindOne
+}
+
+func (u sourceProcessUsers) assignSource(t *testing.T, path, pipelinePath, operator string, registration domain.Registration, key ed25519.PrivateKey) (domain.ExecutorProfile, domain.ExecutorCommand) {
+	t.Helper()
+	call := u.call
+	var profile domain.ExecutorProfile
+	if json.Unmarshal(call(http.MethodPost, path+"/register", operator, registration, 200), &profile) != nil || profile.Validate(sourcev1.ManagedRepository) != nil {
+		t.Fatal("register pooled executor")
+	}
+	heartbeat := domain.ExecutorHeartbeat{Profile: profile, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	heartbeat.Signature = hex.EncodeToString(ed25519.Sign(key, heartbeat.SigningBytes()))
+	call(http.MethodPost, path+"/executors", operator, heartbeat, 200)
+	var pipeline devopsv1.Pipeline
+	if json.Unmarshal(call(http.MethodGet, pipelinePath, operator, nil, 200), &pipeline) != nil || pipeline.ActiveRevision == nil {
+		t.Fatal("load pipeline")
+	}
+	cmd := domain.ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: pipeline.ActiveRevision.ContentDigest, Deploy: registration.Target.Deployment != ""}
+	call(http.MethodPost, pipelinePath+"/executor", operator, cmd, 200)
+	return profile, cmd
+}
+
 func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, foreign string, repo *devopspostgres.ControlPlaneRepository,
 	grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, installation *poolInstallation, additional ...devopsv1.RepositoryBindingSpec) {
 	t.Helper()
@@ -2881,61 +2977,14 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 	advertise()
 	call(http.MethodPost, path+"/pool", operator, policy, 200)
 	call(http.MethodGet, delegation, operator, nil, 403)
-	grant("proof-pool-role",
-		iamv1.PolicyStatement{SID: "template", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceRoleTemplateList, iamv1.ActionIAMServiceLinkedRoleCreate},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceAccount, Match: iamv1.PolicyResourceExact, ID: string(user.AccountID)}}},
-		iamv1.PolicyStatement{SID: "role", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMServiceLinkedRoleRead, iamv1.ActionIAMRolePass},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRole, Match: iamv1.PolicyResourceAnyInAuthority}}},
-		iamv1.PolicyStatement{SID: "revoke", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionIAMWorkloadRoleBindingRevoke},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceWorkloadRoleBinding, Match: iamv1.PolicyResourceAnyInAuthority}}},
-	)
+	u.grantPoolRole(grant)
 	if installation != nil && installation.signed != nil {
 		g := installation.signed
 		id, err := pool.ID()
 		if err != nil {
 			t.Fatal(err)
 		}
-		planFor := func(route, actor string, action iamv1.Action, state string) mainline.PoolDelegationPlan {
-			t.Helper()
-			var plan mainline.PoolDelegationPlan
-			raw := call(http.MethodGet, path+route, actor, nil, 200)
-			if json.Unmarshal(raw, &plan) != nil || plan.Status != state || plan.Workload != id || plan.Permission != action ||
-				!currentProcessTemplate(action, plan.Template) || plan.Pool != pool.Pool || plan.Seconds != 60 || (state == "ACTIVE") != (plan.Binding != "") || bytes.Contains(raw, []byte("credential")) {
-				t.Fatal("unexpected task delegation plan", route, state)
-			}
-			return plan
-		}
-		bindOne := func(route, name string, action, bind, revoke iamv1.Action) mainline.PoolDelegationPlan {
-			t.Helper()
-			plan := planFor(route, operator, action, "UNBOUND")
-			cmd := mainline.PoolDelegationCommand{Action: "BIND", Workload: id, TemplateDigest: plan.Template.ContentDigest}
-			call(http.MethodPost, path+route, operator, cmd, 403)
-			grant(name, iamv1.PolicyStatement{SID: "consent", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{bind, revoke},
-				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceDevOpsExecutorPool, Match: iamv1.PolicyResourceExact, ID: id}}})
-			wrong := cmd
-			wrong.TemplateDigest = domain.ContentDigest([]byte("wrong-template"))
-			call(http.MethodPost, path+route, operator, wrong, 409)
-			call(http.MethodPost, path+route, foreign, cmd, 409)
-			for n := range 2 {
-				var r mainline.PoolDelegationReceipt
-				raw := call(http.MethodPost, path+route, operator, cmd, 200)
-				if json.Unmarshal(raw, &r) != nil || r.Status != iamv1.WorkloadRoleBindingActive || r.Workload != id || r.Binding == "" ||
-					r.Verification != "" || r.Observation != nil || n > 0 && plan.Binding != r.Binding || bytes.Contains(raw, []byte("credential")) {
-					t.Fatal("non-idempotent or overly broad task grant", route)
-				}
-				plan.Binding = r.Binding
-			}
-			if action != iamv1.ActionDevOpsExecutorPoolHeartbeat {
-				for _, invalid := range []string{"CHECK", "RESUME"} {
-					call(http.MethodPost, path+route, operator, mainline.PoolDelegationCommand{Action: invalid, Workload: id, Binding: plan.Binding}, 400)
-				}
-			}
-			active := planFor(route, operator, action, "ACTIVE")
-			if active.Binding != plan.Binding || active.Template != plan.Template {
-				t.Fatal("missing or substituted binding")
-			}
-			return active
-		}
+		planFor, bindOne := u.poolPermissions(t, path, operator, foreign, id, pool.Pool, grant)
 		claim := bindOne("/pool-claim", "proof-slot-claim", iamv1.ActionDevOpsExecutorPoolClaim, iamv1.ActionDevOpsExecutorPoolClaimBind, iamv1.ActionDevOpsExecutorPoolClaimUnbind)
 		receipt := bindOne("/pool-receipt", "proof-slot-receipt", iamv1.ActionDevOpsExecutorPoolReceipt, iamv1.ActionDevOpsExecutorPoolReceiptBind, iamv1.ActionDevOpsExecutorPoolReceiptUnbind)
 		if claim.Binding == receipt.Binding {
@@ -2963,20 +3012,8 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 			// The assignment references a component. No hosting operation is granted.
 			registration.Target = domain.DeliveryTarget{Application: "checkout", Deployment: "freight-canary", Component: "freight", Generation: 2, Version: 3}
 		}
-		var profile domain.ExecutorProfile
-		if json.Unmarshal(call(http.MethodPost, path+"/register", operator, registration, 200), &profile) != nil || profile.Validate(sourcev1.ManagedRepository) != nil {
-			t.Fatal("register pooled executor")
-		}
-		heartbeat := domain.ExecutorHeartbeat{Profile: profile, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
-		heartbeat.Signature = hex.EncodeToString(ed25519.Sign(key, heartbeat.SigningBytes()))
-		call(http.MethodPost, path+"/executors", operator, heartbeat, 200)
-		var pipeline devopsv1.Pipeline
 		pipelinePath := api + "/v1/pipelines/" + string(sourceProcessPipelineID)
-		if json.Unmarshal(call(http.MethodGet, pipelinePath, operator, nil, 200), &pipeline) != nil || pipeline.ActiveRevision == nil {
-			t.Fatal("load pipeline")
-		}
-		cmd := domain.ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: pipeline.ActiveRevision.ContentDigest, Deploy: registration.Target.Deployment != ""}
-		call(http.MethodPost, pipelinePath+"/executor", operator, cmd, 200)
+		profile, cmd := u.assignSource(t, path, pipelinePath, operator, registration, key)
 		var afterLogout func() func(string)
 		if live == nil {
 			afterLogout = verifyRouteDelegation(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, cmd, registration.Target, claim)
@@ -2989,7 +3026,7 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 		var endReadiness func(string)
 		var renewal mainline.PoolDelegationPlan
 		if live != nil {
-			signedPath, endReadiness = exerciseRouteReadiness(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, profile, cmd, live, key)
+			signedPath, endReadiness = exerciseRouteReadiness(t, ctx, iamAPI, pipelinePath, operator, foreign, repo, call, grant, sourceProcessPipelineID, profile, cmd, live, key)
 			if g.delivery {
 				verifyTaskGrants(t, pipelinePath, operator, foreign, signedPath, call, grant, "build")
 			}
@@ -3693,7 +3730,7 @@ func requireSourceProcessEndpoint(t *testing.T, value string) *url.URL {
 func newSourceProcessProvider(
 	t *testing.T,
 	upstream *url.URL,
-	endpoint *url.URL, managed bool,
+	endpoint *url.URL, managedHost string,
 ) (string, *httptest.Server, *sourceProcessProviderCalls) {
 	t.Helper()
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
@@ -3737,11 +3774,14 @@ func newSourceProcessProvider(
 	if err != nil {
 		t.Fatalf("listen on source process provider endpoint: %v", err)
 	}
-	if managed {
+	if managedHost != "" {
 		// The installed source has two addresses. Both listeners terminate
 		// on the same ephemeral leaf. Its digest-derived private DNS alias
 		// is provisioned on the isolated fixture network, not by the app.
 		dir := os.Getenv("MATRIX_DEVOPS_HEARTBEAT_PROCESS_TEST_TLS")
+		if managedHost == "127.0.0.2" {
+			dir = os.Getenv("MATRIX_DEVOPS_HEARTBEAT_PROCESS_TEST_SECOND_TLS")
+		}
 		if dir == "" {
 			t.Fatal("provide the disposable managed source TLS directory")
 		}
@@ -3750,7 +3790,7 @@ func newSourceProcessProvider(
 			t.Fatal(e)
 		}
 		server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
-		private, e := net.Listen("tcp", "127.0.0.1:13306")
+		private, e := net.Listen("tcp", net.JoinHostPort(managedHost, "13306"))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -3764,7 +3804,7 @@ func newSourceProcessProvider(
 	if server.URL != endpoint.String() {
 		t.Fatalf("source process provider endpoint=%q want=%q", server.URL, endpoint)
 	}
-	if managed {
+	if managedHost != "" {
 		n, _ := strconv.Atoi(endpoint.Port())
 		alias, e := sourcetrust.ManagedOrigin(n, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), time.Now().UTC())
 		if e != nil {
@@ -3775,8 +3815,8 @@ func newSourceProcessProvider(
 			t.Fatal(e)
 		}
 		ips, e := net.LookupIP(private.Hostname())
-		if e != nil || len(ips) != 1 || !ips[0].Equal(net.IPv4(127, 0, 0, 1)) {
-			t.Fatal("map the managed test source alias to 127.0.0.1 in the disposable network", private.Hostname())
+		if e != nil || len(ips) != 1 || !ips[0].Equal(net.ParseIP(managedHost)) {
+			t.Fatal("map the managed test source alias to its loopback address in the disposable network", private.Hostname())
 		}
 		return alias, server, calls
 	}

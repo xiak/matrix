@@ -4,6 +4,9 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -137,6 +140,14 @@ func TestNativeMultiSourceExecutionWithGiteaAndIAM(t *testing.T) {
 	exerciseSourceProcess(t, multiSourceExecutionDSN)
 }
 
+const multiPoolDSN = "MATRIX_DEVOPS_MULTI_SOURCE_POOLS_PROCESS_TEST_DSN"
+
+// Both managed origins need their own TLS pin and private loopback address.
+// Two repositories share one pool, the namesake uses a different signer.
+func TestNativeMultiSourcePoolsWithGiteaAndIAM(t *testing.T) {
+	exerciseSourceProcess(t, multiPoolDSN)
+}
+
 type sourceHookTarget struct {
 	tenant                                 devops.TenantID
 	project, connection, binding, pipeline devops.ResourceID
@@ -185,25 +196,145 @@ func (r sourceHookTarget) recheck(t *testing.T, ctx context.Context, config *pip
 	}
 }
 
-func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.Context, admin *pgx.Conn, config *pipelineconfiguration.Usecase,
-	runs *runcontrol.Service, worker *devopspostgres.BuildExecutionRepository, observer, reporter *executionProcessChild,
-	iamAPI, api string, a, b *url.URL, origin string, first, packingRepo, peer sourceProcessRepository, peerHook, secondHook, archiveRoot, peerAdmin, poolRunner string) {
+// One API and one execution gateway serve both sources. In particular the
+// second source does not get a separate database or an isolated queue.
+func (u sourceProcessUsers) authorizeSourcePools(t *testing.T, ctx context.Context, group sourceProjects, iamAPI, api, foreign string, repo *devopspostgres.ControlPlaneRepository, a, b *poolInstallation) (map[sourceHookTarget]*nodeProbeProcesses, func()) {
 	t.Helper()
-	regular := ""
-	if worker == nil {
-		// The real guest executes every delivery, including separate opened
-		// and updated events for a single commit. Its deadline covers the
-		// full scenario, including cold Go toolchains and signed renewals.
-		id, err := executorgatewayhttp.RunnerID(executionProcessRunnerIdentity)
-		if err != nil || !devops.IsPoolRunner(poolRunner) || id == poolRunner {
-			t.Fatal("expected distinct pool and regular runner identities", err)
-		}
-		regular = id
-	} else {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
+	grant := func(name string, statements ...iam.PolicyStatement) iam.PolicyAttachment {
+		return u.grantTo(string(u.user.ID), name, statements...)
 	}
+	connection := iam.PolicyStatement{SID: "connection", Effect: iam.PolicyAllow, Actions: []iam.Action{iam.ActionDevOpsSourceConnectionRead, iam.ActionDevOpsSourceConnectionUpdate}}
+	pipeline := iam.PolicyStatement{SID: "pipeline", Effect: iam.PolicyAllow, Actions: []iam.Action{iam.ActionDevOpsPipelineRead, iam.ActionDevOpsPipelineActivate}}
+	binding := iam.PolicyStatement{SID: "binding", Effect: iam.PolicyAllow, Actions: []iam.Action{iam.ActionDevOpsRepositoryBindingRead}}
+	for _, r := range []sourceHookTarget{group.initial, group.twin} {
+		connection.Resources = append(connection.Resources, iam.PolicyResourceSelector{Kind: iam.ResourceSourceConnection, Match: iam.PolicyResourceExact, ID: string(r.connection)})
+	}
+	for _, r := range []sourceHookTarget{group.initial, group.packing, group.twin} {
+		pipeline.Resources = append(pipeline.Resources, iam.PolicyResourceSelector{Kind: iam.ResourcePipeline, Match: iam.PolicyResourceExact, ID: string(r.pipeline)})
+		binding.Resources = append(binding.Resources, iam.PolicyResourceSelector{Kind: iam.ResourceRepositoryBinding, Match: iam.PolicyResourceExact, ID: string(r.binding)})
+	}
+	grant("three-routes", connection, pipeline, binding)
+	u.grantPoolRole(grant)
+	actor := u.login(u.readerName, u.readerPassword, "three-operator")
+	type sourcePool struct {
+		live    *nodeProbeProcesses
+		work    domain.PoolWorkload
+		key     ed25519.PrivateKey
+		catalog domain.Capacity
+		policy  domain.PoolPolicy
+	}
+	start := func(id devops.ResourceID, installation *poolInstallation, targets ...sourceHookTarget) sourcePool {
+		t.Helper()
+		var src devops.SourceConnection
+		conn := targets[0].connection
+		if json.Unmarshal(u.call(http.MethodGet, api+"/v1/source-connections/"+string(conn), actor, nil, 200), &src) != nil || src.Metadata.ID != conn || src.Metadata.Scope.TenantID != sourceProcessTenantID {
+			t.Fatal("wrong connection")
+		}
+		public, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := domain.Capacity{Scope: src.Metadata.Scope, Connection: conn, Source: src.Spec, PublicKey: hex.EncodeToString(public)}
+		for _, target := range targets {
+			c.Repositories = append(c.Repositories, target.repo.bindingSpec(conn))
+		}
+		slices.SortFunc(c.Repositories, func(x, y devops.RepositoryBindingSpec) int {
+			return strings.Compare(x.RepositoryPath, y.RepositoryPath)
+		})
+		p := domain.PoolPolicy{ID: id, Parallelism: 1, Version: 1}
+		w := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: conn, Pool: id, Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: string(u.user.ID)}, Signer: c.PublicKey}
+		live := startPoolNodes(t, ctx, w, key, &c, &p, installation)
+		return sourcePool{live, w, key, c, p}
+	}
+	left := start("checkout-a", a, group.initial, group.packing)
+	b.nodeRoots, b.issueNode = a.nodeRoots, a.issueNode
+	right := start("checkout-b", b, group.twin, group.shipping)
+	if left.work.Signer == right.work.Signer || left.live.primary == right.live.primary || left.catalog.Source.EndpointOrigin == right.catalog.Source.EndpointOrigin {
+		t.Fatal("origins must have distinct signers, nodes and addresses")
+	}
+	api = a.start(&nodeProbeProcesses{
+		routes:     joinPoolClients(t, left.live.routes, right.live.routes),
+		heartbeats: joinPoolClients(t, left.live.heartbeats, right.live.heartbeats),
+		schedule:   joinPoolClients(t, left.live.schedule, right.live.schedule),
+	})
+	slots := map[sourceHookTarget]*nodeProbeProcesses{}
+	routes := map[sourceHookTarget]domain.DeliveryRoute{}
+	var retire func(string)
+	authorize := func(p sourcePool, targets ...sourceHookTarget) {
+		t.Helper()
+		path := api + "/v1/source-connections/" + string(p.work.Connection)
+		advertise := func() {
+			o := domain.CapacityObservation{Capacity: p.catalog, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+			o.Signature = hex.EncodeToString(ed25519.Sign(p.key, o.SigningBytes()))
+			u.call(http.MethodPost, path+"/capacity", actor, o, 200)
+		}
+		advertise()
+		u.call(http.MethodPost, path+"/pool", actor, p.policy, 200)
+		id, err := p.work.ID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scoped := func(label string) func(string, ...iam.PolicyStatement) iam.PolicyAttachment {
+			return func(name string, statements ...iam.PolicyStatement) iam.PolicyAttachment {
+				return grant(label+"-"+name, statements...)
+			}
+		}
+		_, bind := u.poolPermissions(t, path, actor, foreign, id, p.work.Pool, scoped(string(p.work.Pool)))
+		claim := bind("/pool-claim", "claim", iam.ActionDevOpsExecutorPoolClaim, iam.ActionDevOpsExecutorPoolClaimBind, iam.ActionDevOpsExecutorPoolClaimUnbind)
+		receipt := bind("/pool-receipt", "receipt", iam.ActionDevOpsExecutorPoolReceipt, iam.ActionDevOpsExecutorPoolReceiptBind, iam.ActionDevOpsExecutorPoolReceiptUnbind)
+		for _, target := range targets {
+			advertise()
+			url := api + "/v1/pipelines/" + string(target.pipeline)
+			reg := domain.Registration{PoolID: p.policy.ID, PoolVersion: p.policy.Version, CapacityDigest: p.catalog.Digest(), Executor: devops.ResourceID("slot-" + string(target.pipeline)), RepositoryID: target.repo.bindingSpec(target.connection).ExternalRepositoryID, Authorized: true, Repository: "team/" + string(target.pipeline)}
+			profile, cmd := u.assignSource(t, path, url, actor, reg, p.key)
+			if profile.Binding != target.repo.bindingSpec(target.connection) || profile.Source != p.catalog.Source || profile.PublicKey != p.work.Signer {
+				t.Fatal("registered against another origin", target.pipeline)
+			}
+			route, finish := exerciseRouteReadiness(t, ctx, iamAPI, url, actor, foreign, repo, u.call, scoped(string(target.pipeline)), target.pipeline, profile, cmd, p.live, p.key)
+			if route.BindingID != target.binding || route.Pool != p.work {
+				t.Fatal("assignment lost its repository or pool", target.pipeline)
+			}
+			if target == group.initial {
+				retire = finish
+			}
+			slots[target], routes[target] = p.live, route
+		}
+		renew := bind("/pool-heartbeat", "renewal", iam.ActionDevOpsExecutorPoolHeartbeat, iam.ActionDevOpsExecutorPoolHeartbeatBind, iam.ActionDevOpsExecutorPoolHeartbeatUnbind)
+		if claim.Binding == receipt.Binding || claim.Binding == renew.Binding || receipt.Binding == renew.Binding {
+			t.Fatal("shared task grant")
+		}
+	}
+	authorize(left, group.initial, group.packing)
+	authorize(right, group.twin)
+	u.call(http.MethodPost, iamAPI+"/v1/auth/logout", actor, map[string]string{"requestId": "three-owner-exit"}, 200)
+	since := time.Now()
+	for _, r := range routes {
+		awaitRouteReport(t, ctx, repo, r, since)
+	}
+	u.call(http.MethodGet, api+"/v1/pipelines/"+string(group.initial.pipeline), actor, nil, 401)
+	regular := startRegularRunner(t, a.signed)
+	t.Cleanup(regular.stop)
+	left.live.runner = left.live.startRunner(0)
+	right.live.runner = right.live.startRunner(0)
+	a.signed.launchWorker()
+	return slots, func() {
+		// Retiring the first delivery route must not revoke either the
+		// other repository in this pool or the namesake on the other origin.
+		retire(u.login(u.readerName, u.readerPassword, "three-revoke"))
+		at := time.Now()
+		awaitRouteReport(t, ctx, repo, routes[group.packing], at)
+		awaitRouteReport(t, ctx, repo, routes[group.twin], at)
+		t.Log("two independently authorized sibling routes remained current after revocation")
+	}
+}
+
+type sourceProjects struct {
+	initial, packing, twin, shipping, neighbor sourceHookTarget
+}
+
+func configureSourceProjects(t *testing.T, ctx context.Context, config *pipelineconfiguration.Usecase, observer *executionProcessChild,
+	api string, a, b *url.URL, first, packingRepo, peer sourceProcessRepository, peerHook, secondHook string) sourceProjects {
+	t.Helper()
 	const second = devops.ResourceID("connection-second")
 	const other = devops.ResourceID("project-shipping")
 	name := strings.TrimPrefix(first.FullName, first.owner+"/")
@@ -233,6 +364,36 @@ func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.
 		}
 		installFreightHook(t, r.upstream, r.repo, r.ingress(api), key, "pull_request")
 	}
+	return sourceProjects{initial, packing, sameName, shipping, neighbor}
+}
+
+func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.Context, admin *pgx.Conn, config *pipelineconfiguration.Usecase,
+	runs *runcontrol.Service, worker *devopspostgres.BuildExecutionRepository, reporter *executionProcessChild,
+	iamAPI, api, origin, archiveRoot, peerAdmin string, group sourceProjects, slots map[sourceHookTarget]*nodeProbeProcesses, revoke func()) {
+	t.Helper()
+	regular := ""
+	if worker == nil {
+		// The real guest executes every delivery, including separate opened
+		// and updated events for a single commit. Its deadline covers the
+		// full scenario, including cold Go toolchains and signed renewals.
+		id, err := executorgatewayhttp.RunnerID(executionProcessRunnerIdentity)
+		if err != nil || devops.IsPoolRunner(id) || slots[group.initial] == nil || !devops.IsPoolRunner(slots[group.initial].primary) {
+			t.Fatal("expected distinct pool and regular runner identities", err)
+		}
+		regular = id
+		if revoke != nil && (len(slots) != 3 || slots[group.initial] != slots[group.packing] || slots[group.twin] == nil ||
+			slots[group.initial].primaryKey == slots[group.twin].primaryKey || !devops.IsPoolRunner(slots[group.twin].primary)) {
+			t.Fatal("expected two distinct signed pools for three assignments")
+		}
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+	}
+	a, first := group.initial.upstream, group.initial.repo
+	name := strings.TrimPrefix(first.FullName, first.owner+"/")
+	initial, shipping, neighbor := group.initial, group.shipping, group.neighbor
+	others := []sourceHookTarget{group.packing, group.twin, shipping, neighbor}
 
 	// Gitea may deliver an update as well as an opening for the same head.
 	// Track every delivery. Never choose the newest run of a pipeline.
@@ -320,11 +481,15 @@ func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.
 			}
 			event, src := c.verifySource(t, ctx, admin, archiveRoot, terminal)
 			if worker == nil {
-				winner := regular
-				if c.target.tenant == initial.tenant && c.target.binding == initial.binding {
-					winner = poolRunner
+				winner, expectedKey := regular, ""
+				if enrolled := slots[c.target]; enrolled != nil {
+					winner, expectedKey = enrolled.primary, enrolled.primaryKey
 				}
 				result, _ := readSlotExecution(t, ctx, admin, terminal, winner, c.rejected, build.Assignment{})
+				// A valid signature from a different node cannot satisfy this assignment.
+				if result.RunnerProof.PublicKey != expectedKey {
+					t.Fatal("execution was not signed by the assigned runner", run.ID)
+				}
 				if result.PipelineRevisionDigest != terminal.Input.PipelineRevisionDigest || result.SourceArchiveDigest != src.ArchiveDigest {
 					t.Fatal("executor verified a different revision or archive", run.ID)
 				}
@@ -353,37 +518,53 @@ func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.
 		SID: "read", Effect: iam.PolicyAllow, Actions: []iam.Action{iam.ActionDevOpsRunRead},
 		Resources: []iam.PolicyResourceSelector{{Kind: iam.ResourcePipelineRun, Match: iam.PolicyResourceExact, ID: string(pinned.ID)}},
 	})
-	rename := func(from, to string) {
-		t.Helper()
-		var moved sourceProcessRepository
-		sourceProcessFixtureRequestAs(t, a, first.owner, http.MethodPatch, "/api/v1/repos/"+first.owner+"/"+from,
-			map[string]string{"name": to}, http.StatusOK, &moved)
-		if moved.ID != first.ID || moved.FullName != first.owner+"/"+to {
-			t.Fatal("unexpected repository after rename")
+	// The signed catalog cannot be renewed after an unconfirmed rename.
+	// Isolate the revocation of one assignment from a catalog change.
+	repair := func() {
+		expect(initial, correctFreightThreshold(t, a, first, old, false), sourceProcessFreight, devops.ChangeUpdated, false)
+		drain()
+	}
+	var restore func()
+	if revoke != nil {
+		repair()
+		revoke()
+	} else {
+		rename := func(from, to string) {
+			t.Helper()
+			var moved sourceProcessRepository
+			sourceProcessFixtureRequestAs(t, a, first.owner, http.MethodPatch, "/api/v1/repos/"+first.owner+"/"+from,
+				map[string]string{"name": to}, http.StatusOK, &moved)
+			if moved.ID != first.ID || moved.FullName != first.owner+"/"+to {
+				t.Fatal("unexpected repository after rename")
+			}
+		}
+		rename(name, name+"-moved")
+		moved := true
+		t.Cleanup(func() {
+			if moved {
+				rename(name+"-moved", name)
+			}
+		})
+		initial.recheck(t, ctx, config, devops.RepositoryBindingUnavailable)
+		readHistoricalRun(t, u, api, u.credential, pinned)
+		body := sourceProcessWebhookBody(t, origin, first, old, "synchronized")
+		postSourceProcessWebhook(t, ctx, initial.ingress(api), sourceProcessDeliveryID, body, sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusPreconditionFailed)
+		postSourceProcessWebhook(t, ctx, group.twin.ingress(api), sourceProcessDeliveryID, body, sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusUnauthorized)
+		restore = func() {
+			rename(name+"-moved", name)
+			moved = false
+			initial.recheck(t, ctx, config, devops.RepositoryBindingReady)
 		}
 	}
-	rename(name, name+"-moved")
-	moved := true
-	t.Cleanup(func() {
-		if moved {
-			rename(name+"-moved", name)
-		}
-	})
-	initial.recheck(t, ctx, config, devops.RepositoryBindingUnavailable)
-	readHistoricalRun(t, u, api, u.credential, pinned)
-	body := sourceProcessWebhookBody(t, origin, first, old, "synchronized")
-	postSourceProcessWebhook(t, ctx, initial.ingress(api), sourceProcessDeliveryID, body, sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusPreconditionFailed)
-	postSourceProcessWebhook(t, ctx, sameName.ingress(api), sourceProcessDeliveryID, body, sourceProcessSignature(body, sourceProcessWebhookSecret), http.StatusUnauthorized)
 	for i, r := range others {
 		code := sourceProcessFreight + "\n// " + strconv.Itoa(i) + "\n"
 		expect(r, provisionSourceProcessChange(t, r.upstream, r.repo, code, false), code, devops.ChangeOpened, false)
 	}
 	drain()
-	rename(name+"-moved", name)
-	moved = false
-	initial.recheck(t, ctx, config, devops.RepositoryBindingReady)
-	expect(initial, correctFreightThreshold(t, a, first, old, false), sourceProcessFreight, devops.ChangeUpdated, false)
-	drain()
+	if restore != nil {
+		restore()
+		repair()
+	}
 
 	// Re-read both the remote check and the persisted receipt after recovery,
 	// including the result on the original head before the outage.
@@ -408,7 +589,7 @@ func (u sourceProcessUsers) verifyMultiSourceWebhooks(t *testing.T, ctx context.
 	u.call(http.MethodPost, iamAPI+"/v1/policy-attachments/"+string(grant.ID)+":revoke", u.root,
 		iam.RevokePolicyAttachmentRequest{ResourceVersion: grant.ResourceVersion, RequestID: "revoke-original-check"}, http.StatusOK)
 	u.call(http.MethodGet, path, u.credential, nil, http.StatusForbidden)
-	t.Log("verified exact historical run access during outage, denial on other runs and revocation after recovery")
+	t.Log("verified exact historical run access across the change, denial on other runs and revocation")
 	var events, routed, admitted, reports int
 	err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery.source_events),
 		count(DISTINCT (tenant_id,source_event_id)),count(*),
