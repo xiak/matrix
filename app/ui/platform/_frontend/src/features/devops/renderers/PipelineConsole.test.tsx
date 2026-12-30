@@ -17,7 +17,7 @@ import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 import ProjectCreation from "./ProjectCreation";
 import { WorkflowTrace } from "./WorkflowRun";
-import { jobLayout } from "./jobLayout";
+import { jobLayout, runGraphDensity } from "./jobLayout";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
@@ -4079,6 +4079,15 @@ async function openGraphTarget(initial: unknown, catalog: Response, ...replies: 
   expect(projectAction("save-graph").disabled).toBe(true);
   return f;
 }
+
+it("chooses a readable run layout from the available panel width and the full number of columns", () => {
+  expect(runGraphDensity(1166, 5)).toBe("regular");
+  expect(runGraphDensity(930, 5)).toBe("compact");
+  expect(runGraphDensity(930, 4)).toBe("regular");
+  expect(runGraphDensity(1166, 8)).toBe("compact");
+  expect(runGraphDensity(930, 8)).toBe("list");
+  expect(runGraphDensity(298, 3)).toBe("list");
+});
 
 const selectCheck = (id: string) => fireEvent.click(document.querySelector(`[data-select-node="${id}"]`)!);
 const needCheck = (id: string) => fireEvent.click(document.querySelector(`[name="node-needs"][value="${id}"]`)!);

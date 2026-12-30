@@ -114,6 +114,7 @@
 .root .flowNode:focus-visible { outline: 2px solid var(--busy); outline-offset: 2px; }
 .flowPanel { padding: 0 14px 12px; min-width: 0; overflow-wrap: anywhere; }
 .flowPanel > .caption { padding-block-start: 12px; }
+.caption > svg { flex: none; width: 1rem; height: 1rem; }
 .flowPanel > [data-flow-id] { border: none; padding-inline: 0; }
 .pending { min-height: 12rem; display: flex; align-items: center; justify-content: center; gap: .5rem; }
 .trace, .development { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -345,6 +346,9 @@
 .diagram[data-dense=true] .jobFrame .job { padding-inline: 9px; gap: 5px; font-size: 13px; }
 .diagram[data-dense=true] .jobFrame small { display: none; }
 .diagram[data-dense=true] .columnLabel { font-size: 13px; }
+.diagram[data-dense=true][data-detailed=true] :is(.jobFrame, .columnLabel) { width: 144px; }
+.diagram[data-dense=true][data-detailed=true] .columnLabel { gap: 4px; }
+.diagram[data-dense=true][data-detailed=true] .jobFrame [data-run-node] { padding-inline: 6px; }
 .graph .pin { position: absolute; pointer-events: none; opacity: 0; }
 .graph [data-flow-grab] * { cursor: inherit; }
 .inactive svg g > path:first-child { stroke-dasharray: 3 3; }

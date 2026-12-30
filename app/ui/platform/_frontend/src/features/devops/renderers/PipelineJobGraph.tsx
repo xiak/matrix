@@ -4,7 +4,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 import { createRoot, type Root } from "react-dom/client";
 import { Minus, Plus, Scan } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, Rectangle, WorkflowNodeRenderer, useClientContext,
+import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, ProtectWheelArea, Rectangle, WorkflowNodeRenderer, useClientContext,
   usePlaygroundTools, type IPoint, type WorkflowLineEntity, type WorkflowLineRenderContribution,
   type WorkflowNodeProps, type WorkflowNodeRegistry } from "@flowgram.ai/free-layout-editor";
 import { LINE_PADDING } from "@flowgram.ai/free-lines-plugin";
@@ -161,6 +161,10 @@ function RunCanvas(props: GraphProps) {
       nodeRegistries={registry}
       materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
       setLineRenderType={(_, line) => line.lineData?.lane !== undefined ? CrossColumnLine.type : undefined}
+      onBind={({ bind }) => {
+        // Let the enclosing page or dialog scroll past a tall read-only run.
+        if (props.detailed) bind(ProtectWheelArea).toConstantValue(() => true);
+      }}
       onInit={ctx => {
         ctx.document.linesManager.registerContribution(CrossColumnLine);
         ctx.document.linesManager.setDefaultUIState({ shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 });

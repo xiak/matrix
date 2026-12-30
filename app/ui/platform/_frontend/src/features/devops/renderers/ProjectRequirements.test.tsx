@@ -1060,7 +1060,7 @@ it("keeps the original MR read-only, confirms separately, and reads back exactly
   expect(btn("start-verification")).toBeNull();
 });
 
-it("uses only the child run for its graph and exact log attempt, and distinguishes return from a successful check", async () => {
+it.each(["verification-timing", "start-verification"])("isolates child logs until %s and distinguishes return from success", async action => {
   const task = { attempt: 1, startedAt: row.updatedAt, completedAt: row.updatedAt, elapsedUs: 0, reclaimed: false };
   const result = { ...originalTiming, runId: childRun.runId, checkState: "FAILED", coverage: "PARTIAL",
     execution: { revision: 3, revisionDigest: childRun.revisionDigest, checkout: { id: "CHECKOUT", version: 1, mode: "HEAD" },
@@ -1074,7 +1074,10 @@ it("uses only the child run for its graph and exact log attempt, and distinguish
   await showVerification();
   await verifyState("ready");
   expect(f).toHaveBeenCalledTimes(6);
+  const dialog = verification().closest("dialog")!;
+  expect(dialog.dataset.size).toBe("default");
   click("verification-timing");
+  expect(dialog.dataset.size).toBe("wide");
   const node = (id: string) => verification().querySelector<HTMLButtonElement>(`[data-run-node=${id}]`)!;
   await waitFor(() => expect(node("REPORT")?.dataset.nodeState).toBe("RETURNED"));
   expect(f.mock.calls[6]![0]).toBe(installedRoutes.devops + "projects/sales/changes/" + childRun.runId + "/timing?pipelineId=shipping");
@@ -1087,10 +1090,52 @@ it("uses only the child run for its graph and exact log attempt, and distinguish
   await waitFor(() => expect(f).toHaveBeenCalledTimes(8));
   expect(f.mock.calls[7]![0]).toBe(installedRoutes.devops + "runs/" + childRun.runId +
     "/log-stream?afterSequence=0&lang=zh-CN&node=GO_TEST&attempt=1");
-  click("verification-timing");
+  click(action);
+  expect(dialog.dataset.size).toBe("default");
   expect(f.mock.calls[7]![1].signal.aborted).toBe(true);
   expect(document.querySelector("[data-node-receipt]")).toBeNull();
   expect(point("run-1").dataset.state).toBe("SUCCEEDED");
+  if (action === "start-verification") {
+    click("cancel-verification");
+    expect(document.activeElement).toBe(btn("start-verification"));
+  }
+  expect(f).toHaveBeenCalledTimes(8);
+});
+
+it("keeps parallel instances in the child attempt separate and returns focus when its log closes", async () => {
+  const scripts = [1, 2, 3, 4].map(i => ({
+    nodeId: "script-" + i, task: { id: "SOURCE_FILE_SIZE", version: 1 }, needs: i <= 2 ? [] : [i === 3 ? "GO_TEST" : "GO_VET"],
+    script: { scriptDigest: "sha256:" + "7".repeat(64), fileSet: "GO", maxFileKiB: 32 }
+  }));
+  const checks = ["GO_TEST", "GO_VET"].map((id, i) => ({ task: { id, version: 1 }, needs: [scripts[i]!.nodeId] }));
+  const clock = { reservedAt: row.updatedAt };
+  const result = { ...base, ...change, runId: childRun.runId, startedAt: row.updatedAt, checkState: "VERIFYING", coverage: "OPEN",
+    execution: { revision: 3, revisionDigest: childRun.revisionDigest, checkout: { id: "CHECKOUT", version: 1, mode: "HEAD" },
+      graph: { nodes: [...checks, ...scripts] } },
+    tasks: [{ stage: "VERIFY", attempt: 2, startedAt: row.updatedAt, reclaimed: false,
+      nodeStates: { "script-1": "RESERVED", "script-2": "RESERVED" }, nodeTimings: { "script-1": clock, "script-2": clock } }] };
+  const f = workflowService(activeVerification, result);
+  f.mockImplementation(() => new Promise(() => {}));
+  await showVerification();
+  await verifyState("ready");
+  click("verification-timing");
+  const node = (id: string) => verification().querySelector<HTMLButtonElement>(`button[data-run-node="${id}"]`)!;
+  await waitFor(() => expect(node("script-1")).toBeTruthy());
+  expect(verification().querySelectorAll("[data-run-node]")).toHaveLength(8);
+  expect(verification().querySelector("[data-run-needs=script-4]")?.textContent).toContain("GO_VET");
+  for (const id of ["script-1", "script-2"]) {
+    fireEvent.click(node(id));
+    await waitFor(() => expect(f.mock.calls.at(-1)![0]).toBe(installedRoutes.devops + "runs/" + childRun.runId +
+      "/log-stream?afterSequence=0&lang=zh-CN&node=" + id + "&attempt=2"));
+  }
+  expect(f.mock.calls.at(-2)![1].signal.aborted).toBe(true);
+  expect(verification().querySelector("[data-node-stream]")?.getAttribute("data-node-stream")).toBe("script-2");
+  click("close-log");
+  expect(f.mock.calls.at(-1)![1].signal.aborted).toBe(true);
+  expect(document.activeElement).toBe(node("script-2"));
+  expect(verification().querySelector("[data-node-stream]")).toBeNull();
+  click("verification-timing");
+  expect(verification().closest("dialog")?.dataset.size).toBe("default");
 });
 
 it.each(["CANCELLED", "MANUAL_INTERVENTION"])("does not interpret a %s child as returned even with a closed report span", async checkState => {

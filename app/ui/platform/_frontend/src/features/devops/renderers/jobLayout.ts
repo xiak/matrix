@@ -4,6 +4,16 @@ export type JobDependency = { id: string; after: string[] };
 export type JobLane = { lane: number; bend: number };
 type Layout = { columns: { jobs: JobDependency[] }[]; dense: boolean; detailed?: boolean };
 
+const regularStride = 236;
+const compactRunStride = 170;
+
+// Budget 85% of the column pitch (card and connector) for legibility.
+// A narrower panel gets the same dependencies in the grouped task list.
+export function runGraphDensity(width: number, columns: number) {
+  if (width < 680 || width < columns * compactRunStride * .85) return "list";
+  return width < columns * regularStride * .85 ? "compact" : "regular";
+}
+
 // Each edge keeps its real endpoints. Only dependencies spanning intervening
 // columns use lanes outside the cards, with shorter spans nearest the rows.
 export function jobLayout({ columns, dense, detailed }: Layout): WorkflowJSON {
@@ -11,7 +21,7 @@ export function jobLayout({ columns, dense, detailed }: Layout): WorkflowJSON {
   const edges: WorkflowEdgeJSON[] = [];
   const rows = Math.max(...columns.map(c => c.jobs.length));
   const firstRow = 38;
-  const stride = dense ? 157 : 236;
+  const stride = dense ? (detailed ? compactRunStride : 157) : regularStride;
   const spacing = detailed ? 132 : 50;
   const labels = columns.map((_, column) => ({ x: column * stride, y: 0 }));
   const parents = new Set(columns.flatMap(c => c.jobs.flatMap(j => j.after)));
