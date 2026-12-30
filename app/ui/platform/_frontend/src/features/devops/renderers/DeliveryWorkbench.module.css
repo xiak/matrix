@@ -49,6 +49,7 @@
 .row > span { display: flex; align-items: center; justify-content: space-between; gap: .25rem; }
 .row strong { display: flex; align-items: center; gap: .35rem; }
 .row strong svg { width: 1em; height: 1em; }
+.board [data-workflow-run] { white-space: nowrap; }
 .row > span + span, .row code, .row time { font-size: var(--xiak-font-size-caption); }
 .row [data-status] { background: transparent; padding-inline: 0; text-align: end; font-size: var(--xiak-font-size-caption); }
 .row[aria-pressed="true"] { box-shadow: inset .125rem 0 var(--xiak-color-accent-text); }

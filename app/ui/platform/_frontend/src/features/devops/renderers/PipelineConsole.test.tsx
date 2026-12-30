@@ -760,6 +760,11 @@ it("keeps the selected immutable run and filters across refresh and isolates a r
   expect(inspect().queryByText(artifact.id)).toBeNull();
   expect(inspect().queryByText("deploy-23")).toBeNull();
   const [first, second] = list.getAllByRole("button");
+  for (const [button, id] of [[first, replayId], [second, runId]] as const) {
+    expect(button!.textContent).toContain("…" + id.slice(-8));
+    expect(button!.getAttribute("aria-label")).toContain("…" + id.slice(-8));
+  }
+  expect(inspect().getByText("…" + replayId.slice(-8))).toBeTruthy();
   first!.focus();
   fireEvent.keyDown(first!, { key: "ArrowDown" });
   expect(document.activeElement).toBe(second);
@@ -775,6 +780,7 @@ it("keeps the selected immutable run and filters across refresh and isolates a r
   fireEvent.change(search, { target: { value: "MR #23" } });
   chooseOption(filter, /已部署|Deployed/);
   expect(list.getAllByRole("button")).toHaveLength(1);
+  expect(inspect().getByText("…" + runId.slice(-8))).toBeTruthy();
   const stages = inspect().getByRole("list", { name: /交付阶段|Delivery stages/ });
   const nodes = within(stages).getAllByRole("button");
   expect(nodes).toHaveLength(6);
@@ -6027,6 +6033,31 @@ const metricReport = {
 };
 const reportState = (state: string) => document.querySelector('[data-check-metrics="' + state + '"]');
 
+it("keeps all 64 checks of one MR distinguishable in the collapsed report", async () => {
+  const items = Array.from({ length: 64 }, (_, i) => ({
+    ...checkSample, runId: "pipeline-run-" + (63 - i).toString(16).padStart(2, "0") + "f".repeat(46)
+  }));
+  const all = { ...summary, succeeded: 64, complete: 64, replays: 64, attempts: 192,
+    elapsed: { ...summary.elapsed, samples: 64 }, firstClaim: { ...summary.firstClaim, samples: 64 },
+    tasks: { ...summary.tasks, samples: 64 } };
+  const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
+    path === reportPath ? Response.json({ ...metricReport, items, summary: all }) : Response.json(timed));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(chainButton("check-metrics")?.disabled).toBe(false));
+  fireEvent.click(chainButton("check-metrics")!);
+  await waitFor(() => expect(reportState("READY")).toBeTruthy());
+  const labels = items.map(({ runId }) => {
+    const entry = document.querySelector(`[data-check-sample="${runId}"]`)!;
+    expect(entry.hasAttribute("open")).toBe(false);
+    const label = entry.querySelector("summary [data-workflow-run]")!;
+    expect(label.getAttribute("title")).toBe(runId);
+    return label.textContent;
+  });
+  expect(new Set(labels).size).toBe(64);
+  expect(reads.mock.calls.filter(([url]) => url.includes("/check-metrics"))).toHaveLength(1);
+});
+
 it("reads project check metrics only on demand and discards the report when task evidence changes", async () => {
   let stale = false;
   const reads = changesAPI(path => path === "projects/sales/changes" ? listPage([archiveRow]) :
@@ -6569,6 +6600,64 @@ it("opens the exact task receipt in an unfinished attempt without loading a cata
   expect(reads).toHaveBeenCalledTimes(count + 1);
 });
 
+it("distinguishes two runs of the same MR and commit even when their last eight digits match", async () => {
+  const otherId = runId.slice(0, -9) + "a" + runId.slice(-8);
+  const picks = [archiveRow, { ...archiveRow, runId: otherId }];
+  const reads = changesAPI(path => {
+    const match = picks.find(pick => path === `projects/sales/changes/${pick.runId}?pipelineId=orders`);
+    if (match) return Response.json({ ...pendingDetail, flow: { ...pendingFlow, runId: match.runId } });
+    const timing = picks.find(pick => path === `projects/sales/changes/${pick.runId}/timing?pipelineId=orders`);
+    return timing ? Response.json({ ...pendingGraph, runId: timing.runId }) : missing();
+  });
+  render(<LocaleProvider><WorkflowTrace tenant="tenant" project="sales" credential="browser"
+    routes={installedRoutes} members={picks} onExpired={vi.fn()} /></LocaleProvider>);
+  fireEvent.click(projectAction("show-workflow"));
+  const nodes = (stage: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`[data-workflow-stage=${stage}]`));
+  await waitFor(() => expect(nodes("CHECK")).toHaveLength(2));
+  const labels = picks.map(item => "…" + item.runId.slice(-9));
+  expect(Array.from(document.querySelectorAll("[data-workflow-run]"), el => el.textContent)).toEqual(labels);
+  expect(document.querySelector("[data-workflow]")?.textContent).toMatch(/运行 ?2|Runs ?2/);
+  for (const [i, pick] of picks.entries()) {
+    const check = nodes("CHECK")[i]!;
+    expect(check.getAttribute("aria-label")).toContain(labels[i]);
+    expect(check.title).toBe(check.getAttribute("aria-label"));
+    fireEvent.click(check);
+    const panel = document.querySelector("[data-workflow-pipeline]")!;
+    expect(panel.querySelector("strong")!.textContent).toContain(labels[i]);
+    await waitFor(() => expect(panel.querySelector(`[data-change-timing=ready] summary[aria-label="${pick.runId}"]`)).toBeTruthy());
+    expect(reads.mock.calls.at(-1)?.[0]).toContain(`/changes/${pick.runId}/timing?pipelineId=orders`);
+    fireEvent.click(nodes("BUILD")[i]!);
+    expect(document.querySelector("[data-workflow-receipt=BUILD]")?.textContent).toContain(labels[i]);
+  }
+  expect(reads).toHaveBeenCalledTimes(4);
+});
+
+it("keeps deeply colliding run labels short and distinct when the same version is reordered", async () => {
+  const picks = ["b", "a", "c"].map((prefix, i) => ({ ...archiveRow,
+    runId: "pipeline-run-" + prefix.repeat(24) + ["1".repeat(12), "2" + "1".repeat(11), "e".repeat(12)][i] +
+      (i === 2 ? "1" : "3") + "1".repeat(11) }));
+  const reads = changesAPI(path => {
+    const pick = picks.find(item => path === `projects/sales/changes/${item.runId}?pipelineId=orders`);
+    return pick ? Response.json({ ...pendingDetail, flow: { ...pendingFlow, runId: pick.runId } }) : missing();
+  });
+  for (const members of [picks, [...picks].reverse()]) {
+    const view = render(<LocaleProvider><WorkflowTrace tenant="tenant" project="sales" credential="browser"
+      routes={installedRoutes} members={members} onExpired={vi.fn()} /></LocaleProvider>);
+    fireEvent.click(projectAction("show-workflow"));
+    await waitFor(() => expect(document.querySelectorAll("[data-workflow-run]")).toHaveLength(3));
+    for (const [i, pick] of picks.entries()) {
+      const row = document.querySelector(`[data-workflow-run="${pick.runId}"]`)!;
+      const marker = ["B", "A", "C"][i] + "·…111111";
+      expect(row.textContent).toBe(marker);
+      expect(row.getAttribute("title")).toBe(pick.runId);
+      expect(document.querySelector(`[data-pipeline="${pick.runId}"][data-workflow-stage=CHECK]`)!
+        .getAttribute("aria-label")).toContain(marker);
+    }
+    view.unmount();
+  }
+  expect(reads).toHaveBeenCalledTimes(6);
+});
+
 it("opens one pinned workflow run, changes repositories without leaking the old stream and never resolves the latest branch", async () => {
   let late!: (reply: Response) => void;
   const incoming = new Promise<Response>(resolve => { late = resolve; });
@@ -6591,6 +6680,7 @@ it("opens one pinned workflow run, changes repositories without leaking the old 
   fireEvent.click(projectAction("show-workflow"));
   const cells = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-workflow-stage=CHECK]"));
   await waitFor(() => expect(cells()).toHaveLength(2));
+  expect(document.querySelector("[data-workflow-run]")).toBeNull();
   expect(reads).toHaveBeenCalledTimes(2);
   fireEvent.click(cells()[0]!);
   await waitFor(() => expect(nodeButton("GO_TEST")).toBeTruthy());
@@ -7460,9 +7550,12 @@ it("drops late evidence after changing runs and clears the list when project rea
   fireEvent.click(await changesButton());
   await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toContain(runId));
   const pending = calls.mock.calls.at(-1)?.[1].signal;
-  fireEvent.click(document.querySelector('[data-run-id="' + replayId + '"]')!);
+  const replayRow = document.querySelector('[data-run-id="' + replayId + '"]')!;
+  expect(replayRow.textContent).toContain("…" + replayId.slice(-8));
+  fireEvent.click(replayRow);
   await waitFor(() => expect(selectedRun()).toBe(replayId));
   expect(pending?.aborted).toBe(true);
+  expect(document.querySelector("[data-flow-id] [data-workflow-run]")?.textContent).toBe("…" + replayId.slice(-8));
   receive(Response.json(archive));
   await late;
   expect(selectedRun()).toBe(replayId);

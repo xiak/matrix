@@ -5,6 +5,7 @@ import { Alert, Badge, Button, DelayedSpinner, Dialog, NativeSelect, Table } fro
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { canTestRelease, type ReleaseIntegration, type requirementsClient } from "../repositories/requirements";
 import { IntegrationRow } from "./IntegrationReviewDialog";
+import { workflowRunMarkers } from "./WorkflowRun";
 import { ReleaseBaseline } from "./ReleaseBaseline";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
@@ -123,7 +124,9 @@ function Overview(props: OverviewProps) {
   const t = useTranslations("Requirements.releaseIntegration");
   const r = useTranslations("Requirements");
   const { members, items, conflicts, status, policy } = report;
-  const changes = new Map(items.map(row => [row.runId, `${row.pipelineId} · MR #${row.changeNumber}`]));
+  const markers = workflowRunMarkers(items);
+  const changes = new Map(items.map(row => [row.runId,
+    [row.pipelineId, "MR #" + row.changeNumber, markers.get(row.runId)].filter(Boolean).join(" · ")]));
   if (status === "EMPTY") return <div role="status">{t("empty")}</div>;
   if (status === "LIMIT") return <Alert status="warning">{t("limit", { count: policy.limits.maxRequirements })}</Alert>;
   return <>
@@ -156,7 +159,7 @@ function Overview(props: OverviewProps) {
       </div>)}
     </section>
     {!!items.length && <section aria-label={t("runs")}>
-      {items.map(row => <IntegrationRow key={row.runId} row={row} noTrial={t("noTrial")} />)}
+      {items.map(row => <IntegrationRow key={row.runId} row={row} marker={markers.get(row.runId)} noTrial={t("noTrial")} />)}
     </section>}
     <details className={styles.receipt}>
       <summary>{t("digest")} · {t("policy")} v{policy.version}</summary>

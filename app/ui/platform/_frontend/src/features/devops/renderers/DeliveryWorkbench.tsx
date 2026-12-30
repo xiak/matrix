@@ -49,6 +49,31 @@ export function Outcome({ value }: { value: ReturnType<typeof statusOf> }) {
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
+// Labels are local to the visible report or page. Identity and navigation
+// always use the full run ID. Filtering must not renumber a loaded group.
+export function runMarkers<T extends { runId: string }>(rows: readonly T[], group: (row: T) => string | number) {
+  const groups = new Map<string | number, Set<string>>();
+  for (const row of rows) {
+    const key = group(row);
+    if (!groups.has(key)) groups.set(key, new Set());
+    groups.get(key)!.add(row.runId);
+  }
+  const markers = new Map<string, string>();
+  for (const ids of groups.values()) {
+    if (ids.size < 2) continue;
+    const sorted = [...ids].sort();
+    sorted.forEach((id, i) => {
+      const shared = (length: number) => sorted.some(other => other !== id && other.endsWith(id.slice(-length)));
+      // Only nine visible characters fit on the narrowest lane. For longer
+      // collisions use letters in full-ID order (up to 64 checks per report).
+      const prefix = (i < 26 ? "" : String.fromCharCode(64 + Math.floor(i / 26))) + String.fromCharCode(65 + i % 26);
+      const label = shared(9) ? prefix + "·…" + id.slice(prefix.length - 7) : "…" + id.slice(shared(8) ? -9 : -8);
+      markers.set(id, label);
+    });
+  }
+  return markers;
+}
+
 export function moveSelection(event: KeyboardEvent<HTMLElement>, select?: ((index: number) => void) | "focus") {
   const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
   const index = buttons.findIndex((button) => button === event.target);
@@ -87,6 +112,7 @@ export function DeliveryWorkbench(props: Props) {
       return { flow, item, status: statusOf(flow, item) };
     });
   }, [flows, deliveries]);
+  const markers = runMarkers(flows, flow => flow.changeNumber);
   const statuses = new Set(rows.map((row) => row.status));
   if (filter) statuses.add(filter);
   const search = query.trim().toLowerCase();
@@ -124,11 +150,13 @@ export function DeliveryWorkbench(props: Props) {
       <ol ref={list} className={styles.runs} aria-label={t("changes")} onKeyDown={moveSelection}>
         {matches.map(({ flow, status }, index) => {
           const active = flow.runId === currentId;
+          const marker = markers.get(flow.runId);
           return <li key={flow.runId}>
             <Button variant="ghost" className={styles.row} aria-pressed={active} data-run-id={flow.runId}
-              aria-label={`MR #${flow.changeNumber} · ${t(status)} · ${flow.headCommit.slice(0, 8)} · ${flow.runId.slice(-8)}`}
+              aria-label={`MR #${flow.changeNumber} · ${t(status)} · ${flow.headCommit.slice(0, 8)} · ${marker ?? flow.runId.slice(-8)}`}
               tabIndex={active || (!currentId && index === 0) ? 0 : -1} onClick={() => setSelection(flow.runId)}>
               <span><strong><GitPullRequest aria-hidden />MR #{flow.changeNumber}</strong><Outcome value={status} /></span>
+              {marker && <span><code title={flow.runId} data-workflow-run={flow.runId}>{marker}</code></span>}
               <span><code title={flow.headCommit}>{flow.headCommit.slice(0, 8)}</code>
                 <time dateTime={flow.updatedAt}>{new Date(flow.updatedAt).toLocaleString(locale,
                   { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></span>
@@ -136,7 +164,7 @@ export function DeliveryWorkbench(props: Props) {
           </li>;
         })}
       </ol>
-      {selected ? <RunDetails key={selected.flow.runId} {...props} {...selected} /> :
+      {selected ? <RunDetails key={selected.flow.runId} {...props} {...selected} marker={markers.get(selected.flow.runId)} /> :
         <EmptyState compact title={changes("unselected")} description={changes("choose")} />}
     </div> : <EmptyState compact title={t("noMatches")} action={<Button variant="ghost"
       onClick={() => { setQuery(""); setFilter(""); searchRef.current?.focus(); }}>{toolbar.resetQuery}</Button>} />}
@@ -159,7 +187,7 @@ type ProjectReview = {
   related?: () => void;
   changeActions?: ReactNode;
 };
-type DetailProps = Pick<Props, "readLog" | "onExpired" | "pending"> & (
+type DetailProps = { marker?: string } & Pick<Props, "readLog" | "onExpired" | "pending"> & (
   | (Pick<Props, "timeline" | "entry" | "onRollback" | "inspectRun"> & { flow: ChangeFlow; item?: Delivery; review?: never })
   | { review: ProjectReview; timeline?: never; entry?: never; onRollback?: never }
 );
@@ -282,6 +310,7 @@ export function RunDetails(props: DetailProps) {
     <div className={styles.heading}>
       <div className={review?.changeActions ? styles.summary : styles.inline}>
         <strong>MR #{flow.changeNumber}</strong>
+        {props.marker && <code title={flow.runId} data-workflow-run={flow.runId}>{props.marker}</code>}
         {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
         <Outcome value={status} />
         <code title={flow.headCommit}><GitCommitHorizontal aria-hidden />{flow.headCommit.slice(0, 12)}</code>

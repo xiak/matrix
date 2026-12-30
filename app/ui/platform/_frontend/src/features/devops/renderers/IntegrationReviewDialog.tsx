@@ -352,7 +352,7 @@ function AdmissionPrompt({ item, report, action, busy, close, confirm }: {
   </Dialog>;
 }
 
-export function IntegrationRow({ row, noTrial }: { row: IntegrationReview["items"][number]; noTrial?: string }) {
+export function IntegrationRow({ row, noTrial, marker }: { row: IntegrationReview["items"][number]; noTrial?: string; marker?: string }) {
   const t = useTranslations("Requirements.integration");
   const pipeline = useTranslations("PipelineConsole");
   const labels = useTranslations("ProjectChanges");
@@ -362,7 +362,7 @@ export function IntegrationRow({ row, noTrial }: { row: IntegrationReview["items
     data-integration-item={row.status} data-integration-mergeable={row.mergeable}>
     <summary>
       <span className={styles.changeName}><Icon aria-hidden /><strong title={row.pipelineId}>{row.pipelineId}</strong></span>
-      <span className={styles.mr}>MR #{row.changeNumber}</span>
+      <span className={styles.mr}>MR #{row.changeNumber}{marker && <span className={styles.runMarker} title={row.runId}>{marker}</span>}</span>
       <span className={styles.finding}>
         {row.status === "CHECK_INCOMPLETE"
           ? <Badge status={row.checkState === "FAILED" ? "danger" : "warning"}>{pipeline(row.checkState)}</Badge>

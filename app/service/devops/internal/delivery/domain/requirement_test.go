@@ -447,6 +447,29 @@ func TestReleaseIntegrationReconcilesSharedTrialsAndContestedTargets(t *testing.
 		}
 		return report
 	}
+	t.Run("two requirements pin different runs of the same MR snapshot", func(t *testing.T) {
+		s := set
+		s.Members = slices.Clone(set.Members)
+		s.Inputs = []IntegrationInput{set.Inputs[0], set.Inputs[0]}
+		s.Inputs[1].Change.Run = devops.ResourceID("pipeline-run-" + ContentDigest([]byte("second run"))[7:55])
+		for i := range s.Members {
+			s.Members[i].Changes = []RequirementChange{s.Inputs[i].Change}
+		}
+		rows := []IntegrationItem{s.Inputs[0].Assess(current[0]), s.Inputs[1].Assess(current[0])}
+		report, err := s.Assess(rows, at)
+		if err != nil || len(report.Items) != 2 || len(report.Members) != 2 || len(report.Conflicts) != 0 {
+			t.Fatalf("same change must retain two checks without competing: %+v %v", report, err)
+		}
+		for i, member := range report.Members {
+			if !slices.Equal(member.Runs, []devops.ResourceID{s.Inputs[i].Change.Run}) || report.Items[i].Run != member.Runs[0] {
+				t.Fatalf("wrong check for %s: %v", member.ID, member.Runs)
+			}
+		}
+		rows[0], rows[1] = rows[1], rows[0]
+		if _, err := s.Assess(rows, at); !errors.Is(err, ErrRequirementConflict) {
+			t.Fatal("swapped evidence accepted for runs with identical inputs")
+		}
+	})
 	ready := check("BLOCKED", at)
 	for i, m := range ready.Members {
 		if m.Admission != "READY" {
