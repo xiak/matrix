@@ -76,7 +76,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
     target?.scrollIntoView?.({ block: "nearest" });
   }, [directory, locating, selected?.latest.id]);
 
-  function navigate(item?: ModelSummary, revision = item?.revision) {
+  function navigate(item?: ModelSummary, revision = item?.revision, keepCanvas = false) {
     replace(undefined);
     retry.current = undefined;
     ask(undefined);
@@ -84,7 +84,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
     fail(undefined);
     accept(undefined);
     select(item && revision ? { latest: item, revision } : undefined);
-    refresh(n => n + 1);
+    if (!keepCanvas) refresh(n => n + 1);
     if (item) remember(item.id);
   }
   function create(preset?: Preset) {
@@ -116,7 +116,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
     try {
       const saved = await api.write(intent, retry.current.key, controller.signal);
       if (controller.signal.aborted) return;
-      navigate(saved);
+      navigate(saved, saved.revision, true);
       accept(saved);
     } catch (error) {
       if (controller.signal.aborted) return;

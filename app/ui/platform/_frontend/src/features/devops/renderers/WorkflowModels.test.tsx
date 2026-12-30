@@ -7,12 +7,17 @@ import { installedRoutes } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
 import WorkflowModels from "./WorkflowModels";
 import TaskMarket from "./TaskMarket";
-import { jobLayout, modelCardWidth, modelingBounds, modelingFit, stageWidth } from "./jobLayout";
+import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, stageWidth } from "./jobLayout";
 
 // Isolate editor behavior from the SDK's browser-only viewport and render all real cards.
 vi.mock("./PipelineJobGraph", () => ({
-  PipelineJobGraph: ({ columns }: { columns: { heading: ReactNode; jobs: { id: string; content: ReactNode }[] }[] }) =>
-    columns.map((c, i) => <div key={i}>{c.heading}{c.jobs.map(job => <div key={job.id}>{job.content}</div>)}</div>)
+  PipelineJobGraph: ({ columns }: { columns: {
+    heading: ReactNode; requested?: { height: number };
+    jobs: { id: string; content: ReactNode; requested?: { height: number } }[];
+  }[] }) => columns.map((c, i) => <div key={i} data-frame-height={c.requested?.height || 192}>
+    {c.heading}
+    {c.jobs.map(job => <div key={job.id} data-frame-height={job.requested?.height || 114}>{job.content}</div>)}
+  </div>)
 }));
 
 const project = { id: "shop", name: "Shop" };
@@ -128,6 +133,31 @@ function desktopCanvas() {
     unobserve() {}
   });
 }
+
+it("resizes individual stages and nodes without editing the saved definition or its dependencies", async () => {
+  desktopCanvas();
+  const api = service([first], catalog, [{ ...first, graph }]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await waitFor(() => expect(query("[data-resize-stage=s2]")).toBeTruthy());
+  const stage = query("[data-resize-stage=s2]"), node = query("[data-resize-node=n2]");
+  const height = (button: Element) => Number(button.closest<HTMLElement>("[data-frame-height]")!.dataset.frameHeight);
+  const initial = [height(stage), height(node)];
+  fireEvent.keyDown(stage, { key: "ArrowDown", shiftKey: true });
+  fireEvent.keyDown(node, { key: "ArrowDown" });
+  expect([height(stage), height(node)]).toEqual([initial[0]! + 32, initial[1]! + 8]);
+  expect(action("save-model").disabled).toBe(true);
+  fireEvent.keyDown(stage, { key: "Home" });
+  fireEvent.doubleClick(node);
+  expect([height(stage), height(node)]).toEqual(initial);
+  fireEvent.click(query("[data-fold-node=n2]"));
+  expect(query("[data-resize-node=n2]")).toBeNull();
+  fireEvent.click(query("[data-model-node=n2]"));
+  expect(field("node-needs").checked).toBe(true);
+  expect(action("save-model").disabled).toBe(true);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
 
 it("edits the same parameters in a desktop card and its inspector without changing unrelated nodes", async () => {
   desktopCanvas();
@@ -414,11 +444,36 @@ it("opens the node market on demand, using the same codes, uses and parameter ra
   expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });
 
+it("lets stages grow independently while keeping their children and routing lanes clear", () => {
+  const pipeline = { twoRows: true };
+  const normal = modelFrame(0, undefined, [pipeline, {}]);
+  const tiny = { width: 8, height: 8 };
+  expect(modelFrame(0, tiny, [{ ...pipeline, requested: tiny }, { requested: tiny }])).toEqual(normal);
+  const first = normal.cards[0]!;
+  const size = { width: first.width + 100, height: first.height + 80 };
+  const expanded = modelFrame(0, tiny, [{ ...pipeline, requested: size }, {}]);
+  expect(expanded.width).toBe(normal.width + 100);
+  expect(expanded.height).toBe(normal.height + 80);
+  expect(expanded.cards[1]!.top).toBe(normal.cards[1]!.top + 80);
+  expect(expanded.cards[1]!.width).toBe(first.width);
+  const stage = modelFrame(0, expanded, [pipeline, {}]);
+  expect(stage.cards).toEqual(normal.cards);
+  const graph = jobLayout({ modeling: true, dense: false, columns: [
+    { frame: expanded, jobs: [{ id: "build", after: [] }, { id: "test", after: [] }] },
+    { frame: stage, jobs: [{ id: "approve", after: ["test"] }, { id: "audit", after: [] }] },
+    { jobs: [{ id: "finish", after: ["test", "approve"] }] }
+  ] });
+  expect(graph.edges.find(e => e.targetNodeID === "approve")?.data?.lead).toBe(100);
+  const bridge = graph.edges.find(e => e.sourceNodeID === "test" && e.targetNodeID === "finish")!;
+  expect(bridge.data?.lane).toBeGreaterThan(expanded.height);
+  expect(modelingBounds(graph).height).toBeGreaterThan(expanded.height);
+});
+
 it("keeps cross-stage dependencies and the first stage anchored when a long label widens one column", () => {
   const layout = (content: number) => jobLayout({
     modeling: true, dense: false, columns: [
       { jobs: [{ id: "source", after: [] }] },
-      { cardWidth: modelCardWidth(content), jobs: [{ id: "review", after: ["source"] }] },
+      { frame: modelFrame(content, undefined, [{}]), jobs: [{ id: "review", after: ["source"] }] },
       { jobs: [{ id: "approve", after: ["source", "review"] }] }
     ]
   });

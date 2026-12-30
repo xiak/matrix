@@ -335,6 +335,9 @@
     "resolve": "Ask an administrator to verify the source."
   },
   "WorkflowModels": {
+    "resizeStage": "Resize stage",
+    "resizeNode": "Resize node",
+    "resizeHint": "Drag or use the arrow keys to resize. Double-click or press Home to reset. Applies to this editing session.",
     "filterOptions": "Search by name or code",
     "filterPipelines": "Search by pipeline name or ID",
     "clearFilter": "Clear search",
