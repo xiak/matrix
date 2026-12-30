@@ -30,29 +30,9 @@
   min-height: max(var(--xiak-touch-target), 2.15rem);
   justify-content: space-between;
 }
-.actions, .filters { display: flex; align-items: center; gap: inherit; }
-.actions { margin-inline-start: auto; justify-content: flex-end; }
-.bar[data-searching] .actions { flex: 1; min-width: 0; }
-.filters { min-width: 0; }
-.filters[hidden] { display: none; }
-.actions > button:not([aria-pressed="true"]), .heading button { color: var(--xiak-color-text-muted); }
+.bar > [data-expandable-search] { align-self: stretch; gap: inherit; }
+.bar > button, .heading button { color: var(--xiak-color-text-muted); }
 .reviews { flex: none; white-space: nowrap; }
-.search { width: var(--xiak-directory-search-width); }
-@media (prefers-reduced-motion: no-preference) {
-  /* Reveal the controls from the fixed toggle without animating layout. */
-  .filters {
-    clip-path: inset(-.25rem);
-    transition: clip-path var(--xiak-motion-panel) var(--xiak-ease-enter), display var(--xiak-motion-panel) allow-discrete;
-  }
-  .filters[hidden] {
-    clip-path: inset(-.25rem -.25rem -.25rem calc(100% + .25rem));
-    transition-duration: var(--xiak-motion-exit);
-    transition-timing-function: var(--xiak-ease-exit);
-  }
-  @starting-style {
-    .filters:not([hidden]) { clip-path: inset(-.25rem -.25rem -.25rem calc(100% + .25rem)); }
-  }
-}
 .heading button { margin-inline-start: auto; padding-inline-end: 0; font-weight: var(--xiak-font-weight-regular); }
 .heading button svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
 .tabs { align-self: stretch; border: 0; }
@@ -132,15 +112,6 @@
   .reviews span { display: none; }
 }
 @container (max-width: 32rem) {
-  /* Share the leading cell so the field keeps its width until it has closed. */
-  .bar { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; }
-  .actions { display: contents; }
-  .bar > :is(.tabs, .heading), .filters { grid-area: 1 / 1; }
-  .bar[data-searching] > :is(.tabs, .heading) { visibility: hidden; }
-  @media (prefers-reduced-motion: no-preference) {
-    .bar:not([data-searching]) > :is(.tabs, .heading) { transition: visibility 0s var(--xiak-motion-exit); }
-  }
-  .search { flex: 1; }
   .secondary { grid-template-columns: minmax(0, 1fr); }
   .row, .link { padding-inline: 0; }
   .row { grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--xiak-spacing-micro) var(--xiak-spacing-tight); }

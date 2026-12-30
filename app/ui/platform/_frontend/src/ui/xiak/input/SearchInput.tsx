@@ -1,7 +1,7 @@
 "use client";
 
-import { forwardRef, useImperativeHandle, useRef } from "react";
-import { Search, X } from "lucide-react";
+import { forwardRef, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { ChevronsRight, Search, X } from "lucide-react";
 import { Input, type InputProps } from "./Input";
 import { Button } from "../button/Button";
 import { classNames } from "../utils";
@@ -46,3 +46,67 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
       aria-label={submitAction.label} title={submitAction.label}><Search aria-hidden /></Button>
   </form>;
 });
+
+export type ExpandableSearchProps = {
+  name: string; label: string; placeholder?: string; maxLength?: number; invalid?: boolean;
+  labels: { clearSearch: string; collapseSearch: string };
+  value: string; onChange(value: string): void;
+  focusRef?: Ref<HTMLInputElement | HTMLButtonElement>; toggleAction?: string; filters?: ReactNode;
+} & ({ expanded: boolean; onExpandedChange(open: boolean): void } | { expanded?: never; onExpandedChange?: never });
+
+/** The leading content and search share one row. Only an explicit open moves focus. */
+export function ExpandableSearch({ children, available = true, name, label, labels, placeholder, maxLength, invalid, value, onChange,
+  focusRef, toggleAction, filters, expanded, onExpandedChange }: ExpandableSearchProps & { children?: ReactNode; available?: boolean }) {
+  const [opened, setOpened] = useState(!!value);
+  const open = available && (expanded ?? (opened || !!value));
+  const panel = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const focusOnOpen = useRef(false);
+  useImperativeHandle(available ? focusRef : undefined, () => open ? input.current! : toggle.current!, [open]);
+  useLayoutEffect(() => {
+    if (open && focusOnOpen.current) input.current?.focus({ preventScroll: true });
+    focusOnOpen.current = false;
+  }, [open]);
+  const close = () => {
+    if (onExpandedChange) onExpandedChange(false);
+    else {
+      setOpened(false);
+      if (value) onChange("");
+    }
+    toggle.current?.focus({ preventScroll: true });
+  };
+  const change = (text: string) => {
+    if (expanded === undefined && !opened) setOpened(true);
+    onChange(text);
+  };
+  const action = open ? labels.collapseSearch : label;
+  return <div className={styles.expandable} data-expandable-search={name} data-open={open || undefined}>
+    <div className={styles.leading}>{children}</div>
+    {available && <div className={styles.controls} onKeyDown={event => {
+      if (open && event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    }}>
+      <div id={panel} className={styles.reveal} hidden={!open} inert={!open}>
+        {filters}
+        <SearchInput ref={input} className={styles.field} name={open ? name : undefined} autoComplete="off"
+          aria-label={label} placeholder={placeholder ?? label} maxLength={maxLength} invalid={invalid}
+          value={value} onChange={event => change(event.currentTarget.value)}
+          clearAction={value ? { label: labels.clearSearch, onClear: () => change("") } : undefined} />
+      </div>
+      <Button ref={toggle} variant="ghost" iconOnly size="small" aria-controls={panel} aria-expanded={open}
+        aria-label={action} title={action} data-action={toggleAction} data-search-toggle={name}
+        onClick={() => {
+          if (open) return close();
+          focusOnOpen.current = true;
+          if (onExpandedChange) onExpandedChange(true);
+          else setOpened(true);
+        }}>
+        {open ? <ChevronsRight aria-hidden /> : <Search aria-hidden />}
+      </Button>
+    </div>}
+  </div>;
+}

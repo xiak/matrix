@@ -979,6 +979,27 @@ const pickTemplate = async (actionName: string) => {
   fireEvent.click(action(actionName));
 };
 
+it("searches the full template directory locally and resets pagination only when the query changes", async () => {
+  const items = Array.from({ length: 12 }, (_, index) => ({
+    ...snapshot, templateId: "tpl-" + String(index).padStart(32, "0"), name: "Workflow " + index
+  }));
+  const f = service(batch, { ...templateScope, items });
+  render(view());
+  await stage("WAITING_APPROVAL");
+  fireEvent.click(action("workflow-templates"));
+  await screen.findByText("Workflow 0");
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  const toggle = document.querySelector('[data-search-toggle="template-search"]')!;
+  fireEvent.click(toggle);
+  expect(screen.getByText("Workflow 11")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: " workflow 0 " } });
+  expect(screen.getByText("Workflow 0")).toBeTruthy();
+  expect(screen.queryByText("Workflow 11")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByText("Workflow 9")).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(2);
+});
+
 it("copies a running graph into an independently versioned team template without posting any release command", async () => {
   const f = service(batch, { ...templateScope, items: [] }, { ...revision, version: 1 },
     { ...revision, graph: plannedGraph });

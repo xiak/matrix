@@ -91,6 +91,15 @@ it("opens the whole pipeline row, keeps focus and refreshes only the selected pi
     ] }} canCreate={false} hosting={false} canProvision={false} salesClosed={false} onCreated={() => {}} /></LocaleProvider>);
   const list = within(screen.getByRole("group", { name: /流水线|Pipelines/ }));
   expect(list.getAllByRole("button")).toHaveLength(2);
+  const toggle = document.querySelector('[data-search-toggle="pipeline-search"]')!;
+  fireEvent.click(toggle);
+  const field = screen.getByRole("searchbox");
+  fireEvent.change(field, { target: { value: "DISPATCH" } });
+  expect(list.getAllByRole("button")).toHaveLength(1);
+  expect(list.getByRole("button", { name: "Checkout dispatch" })).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(document.activeElement).toBe(toggle);
   const orders = list.getByRole("button", { name: "Checkout orders" });
   const dispatch = list.getByRole("button", { name: "Checkout dispatch" });
   expect(fetcher).not.toHaveBeenCalled();
@@ -544,7 +553,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(screen.queryByText(/已启用自动发布|已发布|Automatic publication enabled|^Published$/)).toBeNull();
     expect(screen.queryByRole("button", { name: /回滚部署|Roll back deployment/ })).toBeNull();
     chooseFilter(filter, /待核验发布授权|Awaiting grant check/);
-    const search = document.querySelector('[name="flow-search"]')!;
+    fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+    const search = screen.getByRole("searchbox");
     fireEvent.change(search, { target: { value: buildResult.binaryDigest } });
     for (const stage of ["PUBLISH", "BUILD"]) {
       selectStage(stage);
@@ -759,6 +769,7 @@ it("keeps the selected immutable run and filters across refresh and isolates a r
   fireEvent.click(first!);
   expect(screen.queryByRole("group", { name: /确认回滚|Confirm rollback/ })).toBeNull();
   fireEvent.click(second!);
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
   const search = screen.getByRole("searchbox");
   const filter = (await openFilters()).getByRole("combobox", { name: /运行状态|Run status/ });
   fireEvent.change(search, { target: { value: "MR #23" } });
@@ -4739,6 +4750,18 @@ it("browses only registered task versions on demand by exact project, with local
   const filter = (await openFilters()).getByRole("combobox", { name: /输入类型|Input type/ });
   chooseFilter(filter, /源码快照|Source snapshot/);
   expect(taskCount()).toBe(2);
+  const toggle = document.querySelector('[data-search-toggle="task-search"]')!;
+  fireEvent.click(toggle);
+  const field = screen.getByRole("searchbox");
+  fireEvent.change(field, { target: { value: " go_test " } });
+  expect(taskCount()).toBe(1);
+  expect(marketTask("GO_TEST")).toBeTruthy();
+  fireEvent.change(field, { target: { value: "CHECKOUT" } });
+  expect(taskCount()).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: /重置查询|Reset query/ }));
+  expect(document.activeElement).toBe(field);
+  fireEvent.click(toggle);
+  expect(taskCount()).toBe(2);
   for (const id of ["GO_TEST", "GO_VET"]) {
     const button = marketTask(id);
     button.focus();
@@ -5701,10 +5724,10 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
   const scope = { tenantId: "tenant" };
   const f = vi.fn().mockResolvedValueOnce(Response.json(state)).mockResolvedValueOnce(page([
     { metadata: { id: "live", scope, resourceVersion: 9 }, generation: 2, spec: {
-      applicationRevisionId: "app-v2", components: [{ name: "web", replicas: 1 }, { name: "sleeping", replicas: 0 }]
+      applicationRevisionId: "app-v2", components: [{ name: "web", replicas: 1 }, { name: "jobs", replicas: 1 }, { name: "sleeping", replicas: 0 }]
     }, status: { phase: "READY", observedGeneration: 2, observedApplicationRevisionId: "app-v2" } }
   ])).mockResolvedValueOnce(Response.json({ metadata: { id: "app-v2", scope },
-    spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "sleeping" }] } }));
+    spec: { applicationId: "orders-app", components: [{ name: "web" }, { name: "jobs" }, { name: "sleeping" }] } }));
   vi.stubGlobal("fetch", f);
   const section = (tab: "environments" | "pipelines") => <LocaleProvider><PipelineConsole key={tab} view={tab}
     tenant="tenant" credential="browser" routes={installedRoutes} salesClosed={false} canProvision canCreate hosting project="sales" onCreated={() => {}}
@@ -5717,6 +5740,14 @@ it("opens a listed pipeline and switches to live hosting targets without retaini
   await screen.findByText("live / web");
   expect(screen.queryByText(/sleeping/)).toBeNull();
   expect(screen.queryByText(artifact.id)).toBeNull();
+  fireEvent.click(document.querySelector('[data-search-toggle="target-search"]')!);
+  const field = screen.getByRole("searchbox");
+  fireEvent.change(field, { target: { value: "JOB" } });
+  expect(screen.queryByText("live / web")).toBeNull();
+  expect(screen.getByText("live / jobs")).toBeTruthy();
+  fireEvent.change(field, { target: { value: "orders-app" } });
+  expect(screen.getByText("live / web")).toBeTruthy();
+  expect(screen.queryByText(/sleeping/)).toBeNull();
   expect(f.mock.calls.map(([url]) => url)).toEqual(["/api/platform/devops/v1/pipelines/orders/delivery?view=workbench",
     "/api/platform/paas/v1/deployments", "/api/platform/paas/v1/application-revisions/app-v2"]);
 });
@@ -7278,6 +7309,7 @@ it("never replaces a filtered or missing selection and discards a stale cursor w
   const panel = await openFilters();
   chooseFilter(panel.getByRole("combobox", { name: /流水线|Pipeline/ }), /Orders/);
   chooseFilter(panel.getByRole("combobox", { name: /检查状态|Check status/ }), /已通过|Passed/);
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "  MR #23 " } });
   await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toMatch(/changes\?pipelineId=orders&q=MR\+%2323&status=SUCCEEDED$/));
   expect(selectedRun()).toBeUndefined();

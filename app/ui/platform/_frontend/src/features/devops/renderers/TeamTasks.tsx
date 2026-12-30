@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronRight, GitPullRequest } from "lucide-react";
-import { Alert, Badge, Button, Card, Dialog, FormField, Input, PageHeader, Table } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Dialog, EmptyState, FormField, Input, PageHeader, Table } from "@ui/xiak";
+import { useDirectorySearch } from "./DirectoryTable";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -27,6 +28,8 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const [issue, setIssue] = useState<Issue>();
   const result = useProjectRead(issue ? undefined : client.list, onExpired, undefined, 0, refresh.n);
   const rows = result?.data;
+  const { search, matches, empty } = useDirectorySearch("team-task-search", m("search"));
+  const visible = rows?.filter(row => matches(row.name, row.id));
   const failure = issue ?? result?.error;
   const saved = refresh.saved;
   const found = saved && rows?.find(row => row.id === saved.id);
@@ -35,12 +38,14 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
     setIssue(problem);
   }
   function reload(saved?: TeamTask) {
+    if (saved) search.onChange("");
     select(undefined);
     setIssue(undefined);
     setRefresh({ n: refresh.n + 1, saved });
   }
   return <section className={styles.workspace} data-team-tasks={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="team-tasks" focus
+      search={search.value || (rows?.length ?? 0) > 1 ? search : undefined}
       back={{ label: m("title"), onClick: onBack }}
       refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: !failure && !result, onClick: () => reload() }} />
     {failure ? <Alert status="warning"><span role="alert">{t(failure === "missing" ? "denied" : failure)}</span></Alert> :
@@ -56,9 +61,9 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
         <span className={styles.hint}>{t("intro")}</span>
         {saved && <span role="status">{found?.revision === saved.revision && found.latest.definitionDigest === saved.latest.definitionDigest &&
           found.active?.definitionDigest === saved.active?.definitionDigest && found.action === saved.action ? t("saved") : t("changed")}</span>}
-        {!rows.length && <p>{t("empty")}</p>}
+        {!rows.length ? <p>{t("empty")}</p> : !visible?.length && <EmptyState compact {...empty} />}
         <div className={styles.grid}>
-          {rows.map(row => <Button key={row.id} variant="secondary" className={styles.task} aria-haspopup="dialog"
+          {visible?.map(row => <Button key={row.id} variant="secondary" className={styles.task} aria-haspopup="dialog"
             data-team-task={row.id} data-task-state={row.latest.state} onClick={() => select(row)}>
             <span className={styles.icon}><GitPullRequest size={20} aria-hidden /></span>
             <span className={styles.copy}>

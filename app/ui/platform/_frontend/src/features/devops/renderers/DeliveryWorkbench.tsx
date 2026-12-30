@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
@@ -75,16 +75,18 @@ export function DeliveryWorkbench(props: Props) {
   const { flows, deliveries, enrollment } = props.timeline;
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
-  const searchRef = useRef<HTMLInputElement>(null);
+  const searchRef = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ReturnType<typeof statusOf> | "">("");
   const [selection, setSelection] = useState(props.entry?.runId ?? flows[0]?.runId);
   const list = useRef<HTMLOListElement>(null);
-  const byRun = new Map(deliveries.map((delivery) => [delivery.candidate.runId, delivery]));
-  const rows = flows.map((flow) => {
-    const item = byRun.get(flow.runId);
-    return { flow, item, status: statusOf(flow, item) };
-  });
+  const rows = useMemo(() => {
+    const byRun = new Map(deliveries.map(delivery => [delivery.candidate.runId, delivery]));
+    return flows.map(flow => {
+      const item = byRun.get(flow.runId);
+      return { flow, item, status: statusOf(flow, item) };
+    });
+  }, [flows, deliveries]);
   const statuses = new Set(rows.map((row) => row.status));
   if (filter) statuses.add(filter);
   const search = query.trim().toLowerCase();
@@ -109,8 +111,8 @@ export function DeliveryWorkbench(props: Props) {
     description={selection ? changes("choose") : t(enrollment ? "awaitChange" : "disabled")} />;
 
   return <section className={styles.board} aria-label={t("workbench")}>
-    <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar} searchRef={searchRef}
-      search={{ name: "flow-search", label: t("search"), value: query, onChange: setQuery }}
+    <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar}
+      expandableSearch={{ name: "flow-search", label: t("search"), value: query, onChange: setQuery, labels: toolbar, focusRef: searchRef }}
       filters={[{ id: "status", label: t("filterStatus"), value: filter, defaultValue: "",
         onChange: value => setFilter(value as typeof filter),
         options: [{ value: "", label: t("allStates") }, ...[...statuses].map(status => ({ value: status, label: t(status) }))] }]}

@@ -4,11 +4,12 @@ import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, use
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, EmptyState, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, type WorkbenchRun } from "../repositories/delivery";
 import type { ChangeSelection } from "./changeNavigation";
+import { useDirectorySearch } from "./DirectoryTable";
 import { PipelineSetup } from "./PipelineSetup";
 import { registrationClient } from "../repositories/registration";
 import { setupClient, pause, type Directory, type Location } from "../repositories/provisioning";
@@ -209,9 +210,10 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     </div> : <>
       {commandSlot === undefined ? <PageHeader title={t(`views.${view}`)} actions={commands} />
         : commandSlot && createPortal(commands, commandSlot)}
-      {(hint || sample) && <TableToolbar variant="plain" controls={hint} tools={sample} />}
+      {!creating && (hint || sample) && (environments ? !hosting : !pipelines.length) &&
+        <TableToolbar variant="plain" controls={hint} tools={sample} />}
     </>}
-    {!creating && environments && hosting && <DeploymentTargets routes={routes} tenant={tenant} credential={credential} />}
+    {!creating && environments && hosting && <DeploymentTargets hint={hint} routes={routes} tenant={tenant} credential={credential} />}
     {!creating && view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&
       <div className={styles.shortcuts} role="group" aria-label={t("quickAccess")}>
         {pipelines.slice(0, 3).map(item => <Button key={item.id} variant="secondary" data-pipeline-shortcut={item.id}
@@ -222,25 +224,23 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
         </Button>)}
       </div>}
     {!creating && view === "pipelines" && pipelines.length > 0 &&
-      <div className={styles.directory} role="group" aria-label={t("views.pipelines")}>
-        {pipelines.map(item => {
-          const selected = result?.pipelineId === item.id;
-          const busy = pending && query === item.id;
-          const icon = selected ? <RefreshCw aria-hidden /> : <ChevronRight aria-hidden />;
-          return <Button key={item.id} variant="ghost" block className={styles.pipelineRow} data-pipeline-row={item.id}
-            aria-current={selected || undefined} aria-description={t(selected ? "refresh" : "open")}
-            aria-busy={busy || undefined} aria-disabled={pending || undefined} disabled={restoring || pipelinesPending}
-            onClick={() => {
-              if (pending) return;
-              setQuery(item.id);
-              void load(item.id);
-            }}>
-            <GitBranch aria-hidden />
-            <span><strong>{item.name}</strong>{item.id !== item.name && <> <code>{item.id}</code></>}</span>
-            {busy ? <DelayedSpinner fallback={icon} /> : icon}
-          </Button>;
-        })}
-      </div>}
+      <PipelineDirectory pipelines={pipelines} hint={hint} sample={sample}>{item => {
+        const selected = result?.pipelineId === item.id;
+        const busy = pending && query === item.id;
+        const icon = selected ? <RefreshCw aria-hidden /> : <ChevronRight aria-hidden />;
+        return <Button key={item.id} variant="ghost" block className={styles.pipelineRow} data-pipeline-row={item.id}
+          aria-current={selected || undefined} aria-description={t(selected ? "refresh" : "open")}
+          aria-busy={busy || undefined} aria-disabled={pending || undefined} disabled={restoring || pipelinesPending}
+          onClick={() => {
+            if (pending) return;
+            setQuery(item.id);
+            void load(item.id);
+          }}>
+          <GitBranch aria-hidden />
+          <span><strong>{item.name}</strong>{item.id !== item.name && <> <code>{item.id}</code></>}</span>
+          {busy ? <DelayedSpinner fallback={icon} /> : icon}
+        </Button>;
+      }}</PipelineDirectory>}
     {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}
       salesClosed={salesClosed} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
       onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
@@ -307,10 +307,28 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   </Card>;
 }
 
-function DeploymentTargets({ routes, tenant, credential }: Pick<Props, "routes" | "tenant" | "credential">) {
+// Keep directory keystrokes out of the active run graph and the log stream.
+function PipelineDirectory({ pipelines, hint, sample, children }: {
+  pipelines: Directory["pipelines"]; hint: ReactNode; sample: ReactNode;
+  children(item: Directory["pipelines"][number]): ReactNode;
+}) {
+  const t = useTranslations("PipelineConsole");
+  const { search, matches, empty } = useDirectorySearch("pipeline-search", t("searchPipelines"));
+  const visible = pipelines.filter(item => matches(item.name, item.id));
+  return <>
+    <TableToolbar variant="plain" status={hint} tools={sample}
+      expandableSearch={pipelines.length > 1 || search.value ? search : undefined} />
+    {visible.length ? <div className={styles.directory} role="group" aria-label={t("views.pipelines")}>
+      {visible.map(children)}
+    </div> : <EmptyState compact {...empty} />}
+  </>;
+}
+
+function DeploymentTargets({ routes, tenant, credential, hint }: Pick<Props, "routes" | "tenant" | "credential"> & { hint: ReactNode }) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const [targets, setTargets] = useState<Location[]>();
+  const { search, matches, empty } = useDirectorySearch("target-search", t("searchTargets"));
   const [problem, setProblem] = useState<Notice>();
   useEffect(() => {
     const controller = new AbortController();
@@ -324,14 +342,18 @@ function DeploymentTargets({ routes, tenant, credential }: Pick<Props, "routes" 
     }).finally(() => clearTimeout(timer));
     return () => { clearTimeout(timer); controller.abort(); };
   }, [credential, expire, routes, tenant]);
-  if (problem) return <Alert status="warning">{t(problem)}</Alert>;
-  if (!targets) return <Card.Loading label={t("loadingWorkspace")} />;
-  if (!targets.length) return <p>{t("noTargets")}</p>;
-  return <section aria-label={t("hosting")}>
-    {targets.map((item) => <div className={styles.route} key={item.deploymentId + "/" + item.component}>
-      <strong>{item.applicationId}</strong>
-      <code>{item.deploymentId} / {item.component}</code>
-      <Badge status="success">{t("generation")} {item.generation}</Badge>
-    </div>)}
-  </section>;
+  const visible = targets?.filter(item => matches(item.applicationId, item.deploymentId, item.component));
+  return <>
+    <TableToolbar variant="plain" status={hint} expandableSearch={(targets?.length ?? 0) > 1 ? search : undefined} />
+    {problem ? <Alert status="warning">{t(problem)}</Alert> :
+      !targets ? <Card.Loading label={t("loadingWorkspace")} /> :
+      !targets.length ? <p>{t("noTargets")}</p> : !visible?.length ? <EmptyState compact {...empty} /> :
+      <section aria-label={t("hosting")}>
+        {visible.map((item) => <div className={styles.route} key={item.deploymentId + "/" + item.component}>
+          <strong>{item.applicationId}</strong>
+          <code>{item.deploymentId} / {item.component}</code>
+          <Badge status="success">{t("generation")} {item.generation}</Badge>
+        </div>)}
+      </section>}
+  </>;
 }

@@ -86,6 +86,7 @@ async function inspectProjectReceipt(target, timeline) {
   await target.getByRole("button", { name: /打开产品导航|Open product navigation/ }).click();
   await target.locator('[data-action="project-changes"]').click();
   const project = target.locator(`[data-project-changes="${timeline.projectId}"]`);
+  await project.locator('[data-search-toggle="flow-search"]').click();
   const [page] = await Promise.all([
     target.waitForResponse((r) => {
       const u = new URL(r.url());
@@ -449,6 +450,7 @@ async function inspectVerificationStream(target, project, runId) {
 async function inspectPublishedInventories(target, projectId, candidates) {
   await target.locator('[data-action="project-changes"]').click();
   const project = target.locator(`[data-project-changes="${projectId}"]`);
+  await project.locator('[data-search-toggle="flow-search"]').click();
   const path = "/api/platform/devops/v1/projects/" + projectId + "/changes";
   const inventories = new Set();
   for (const candidate of candidates) {

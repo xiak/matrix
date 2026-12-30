@@ -4,7 +4,7 @@ import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useEffect
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider, LoadingNotice,
-  PageHeader, Table, TableToolbar, defaultTablePageSize, Typography } from "@ui/xiak";
+  PageHeader, Table, defaultTablePageSize, Typography } from "@ui/xiak";
 import { DirectoryTable } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
@@ -136,6 +136,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     addTrigger.focus({ preventScroll: true });
   }, [addTrigger]);
   const [projectList, setProjectList] = useState(initialProjectList);
+  const projectSearchRef = useRef<HTMLInputElement | HTMLButtonElement>(null);
+  const projectSearch = {
+    name: "project-search", label: t("searchProjects"), labels: useTableToolbarLabels(), focusRef: projectSearchRef,
+    value: projectList.query, onChange: (query: string) => setProjectList(current => ({ ...current, query, index: 1 }))
+  };
+  const resetProjectSearch = () => {
+    projectSearch.onChange("");
+    projectSearchRef.current?.focus({ preventScroll: true });
+  };
   const [adding, setAdding] = useState(false);
   const projectHome = !!position.home && !!verified?.projects.some(p => p.id === project);
   const managing = position.tab === "projects" && !projectHome;
@@ -548,9 +557,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         scrollKey={label ? "choose-" + destination : "my-work"} />
       {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
       {destination && label ? <>
-        <PageHeader title={t("chooseFor", { label })}
+        <PageHeader title={t("chooseFor", { label })} search={projectSearch}
           back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
-        <ProjectDirectory list={projectList} update={setProjectList} directory={verified} project="" pipelinesReady={pipelinesReady}
+        <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" pipelinesReady={pipelinesReady}
           disabled={locked || (destination === "compose" || destination === "software-releases") && !canLoadPipelines}
           enter={id => openPage(destination, id)} />
       </> : <MyWork projects={verified.projects} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
@@ -600,6 +609,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
     <ArrowLeftRight aria-hidden />{managing && t("switchProject")}
   </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} iconOnly={!managing} ref={setAddTrigger}
+    className={managing ? styles.createProject : undefined}
     disabled={locked} aria-label={t("addProject")} title={t("addProject")} onClick={() => setAdding(true)}>
     <Plus aria-hidden />{managing && <span>{t("addProject")}</span>}</Button>;
   const pageView = projectHome ? "overview" : view;
@@ -620,6 +630,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       scrollKey={managing ? "devops-projects" : projectHome ? "project-home" : pageView} focus={managing}
       back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
       context={!managing && pageView === "environments" ? version : projectPicker}
+      search={managing && verified && active ? projectSearch : undefined}
       refresh={{ label: reloadLabel, action: recheck ? "recheck-project" : undefined, refreshing,
         disabled: opening || refreshing || projectState === "loading", onClick: () => recheck ? readById(recheck.id) : refresh() }}
       actions={<>
@@ -683,7 +694,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       })}
       {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
-      {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} directory={verified} project={project}
+      {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project={project}
         pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter} />}
       {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={pageView} commandSlot={commandSlot} sample={sample}
@@ -700,37 +711,35 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ list, update, directory, project, pipelinesReady, disabled, enter, examples = [] }: {
+function ProjectDirectory({ list, update, resetSearch, directory, project, pipelinesReady, disabled, enter, examples = [] }: {
   directory: Directory; project: string; pipelinesReady: boolean; disabled: boolean; enter(id: string): void;
-  list: typeof initialProjectList; update(list: typeof initialProjectList): void;
+  list: typeof initialProjectList; update(list: typeof initialProjectList): void; resetSearch(): void;
   examples?: ResourceChoice[];
 }) {
   const t = useTranslations("PipelineConsole");
   const collection = useTranslations("Collection");
-  const toolbar = useTableToolbarLabels();
   const { query, index, size } = list;
   const [example, inspect] = useState<ResourceChoice>();
   const term = query.trim().toLowerCase();
   const matches = [...examples, ...directory.projects].filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
-  const searchRef = useRef<HTMLInputElement>(null);
   const columns = Table.columns({
     name: { label: t("projectName"), shape: "text", compact: "main" },
     id: { label: t("projectId"), shape: "text", compact: "summary" },
     pipelines: { label: t("views.pipelines"), shape: "number", compact: "value" }
   });
-  const search = (query: string) => update({ ...list, query, index: 1 });
-  const counts = new Map<string, number>();
-  if (pipelinesReady) for (const pipeline of directory.pipelines) {
-    if (pipeline.projectId) counts.set(pipeline.projectId, (counts.get(pipeline.projectId) ?? 0) + 1);
-  }
+  const counts = useMemo(() => {
+    const totals = new Map<string, number>();
+    if (pipelinesReady) for (const pipeline of directory.pipelines) {
+      if (pipeline.projectId) totals.set(pipeline.projectId, (totals.get(pipeline.projectId) ?? 0) + 1);
+    }
+    return totals;
+  }, [directory.pipelines, pipelinesReady]);
   return <>
-    <TableToolbar variant="plain" labels={toolbar} searchRef={searchRef}
-      search={{ name: "project-search", label: t("searchProjects"), value: query, onChange: search }} />
     <DirectoryTable data-project-list className={styles.projectTable} aria-label={t("manageProjects")} columns={columns}
       empty={{ icon: <FolderKanban />, title: collection("noMatchingItems"), action: term && <Button size="small" variant="secondary"
-        onClick={() => { search(""); searchRef.current?.focus(); }}>{collection("resetQuery")}</Button> }}
+        onClick={resetSearch}>{collection("resetQuery")}</Button> }}
       page={{
         rows: matches.slice((page - 1) * size, page * size), summary: t("projectTotal", { count: matches.length }),
         controls: { page, pages, pageSize: size, onPageChange: index => update({ ...list, index }),

@@ -180,12 +180,34 @@ button.returnLink > svg {
 .pageIdentity > bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pageActions { margin-inline-start: auto; justify-content: flex-end; }
 .pageActions:empty { display: none; }
+.pageHeader:has(.pageSearch) { column-gap: var(--xiak-toolbar-gap); }
+.pageSearch {
+  display: flex;
+  flex: 1 1 min(100%, 11rem);
+  align-items: center;
+  gap: var(--xiak-toolbar-gap);
+  min-width: 0;
+}
+.pageSearch .pageIdentity .pageTitle {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pageSearch .pageIdentity:not(:has(> bdi)) { flex-wrap: nowrap; }
+@container xiak-search (width > 32rem) {
+  .pageSearch .pageIdentity { flex-wrap: nowrap; }
+}
+@container xiak-search (width < 20rem) {
+  .pageSearch .returnLink { width: var(--xiak-control-height); justify-content: center; }
+  .pageSearch .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
+}
 @container matrix-page-content (width < 38rem) {
   .pageIdentity:has(> select) { display: contents; }
 }
 @container matrix-page-content (width < 26rem) {
   .pageHeader { column-gap: var(--xiak-toolbar-gap); }
-  .pageHeader:has(.pageActions > .refresh:only-child) .pageIdentity { flex-basis: 0; }
+  /* The command portal stays mounted while a wizard replaces the directory. */
+  .pageHeader:has(.pageActions > .refresh:only-child, .pageActions > .refresh:first-child + div:empty:last-child) .pageIdentity { flex-basis: 0; }
 }
 
 .body {

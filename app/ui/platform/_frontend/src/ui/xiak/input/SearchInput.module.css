@@ -34,4 +34,50 @@
 
 .root > svg { transition: color var(--xiak-motion-fast); }
 .root:focus-within > svg { color: var(--xiak-color-accent-text); }
+
+.expandable {
+  container: xiak-search / inline-size;
+  flex: 1;
+  min-width: 0;
+  min-height: var(--xiak-control-height);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  align-items: center;
+  gap: var(--xiak-toolbar-gap);
+}
+.leading { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr); align-self: stretch; }
+.controls { display: contents; }
+.controls > button { color: var(--xiak-color-text-muted); }
+.reveal { display: flex; align-items: center; gap: var(--xiak-toolbar-gap); min-width: 0; }
+.reveal[hidden] { display: none; }
+.field { width: var(--xiak-directory-search-width); }
+/* Clip from the stationary toggle. Width and the neighbouring buttons never animate. */
+@media (prefers-reduced-motion: no-preference) {
+  .reveal {
+    clip-path: inset(-.25rem);
+    transition: clip-path var(--xiak-motion-panel) var(--xiak-ease-enter), display var(--xiak-motion-panel) allow-discrete;
+  }
+  .reveal[hidden] {
+    clip-path: inset(-.25rem -.25rem -.25rem calc(100% + .25rem));
+    transition-duration: var(--xiak-motion-exit);
+    transition-timing-function: var(--xiak-ease-exit);
+  }
+  @starting-style {
+    .reveal:not([hidden]) { clip-path: inset(-.25rem -.25rem -.25rem calc(100% + .25rem)); }
+  }
+}
+@container xiak-search (max-width: 32rem) {
+  .reveal { grid-area: 1 / 1; }
+  .field { flex: 1; }
+  .expandable[data-open] .leading { visibility: hidden; }
+  @media (prefers-reduced-motion: no-preference) {
+    .expandable:not([data-open]) .leading { transition: visibility 0s var(--xiak-motion-exit); }
+  }
+}
+@container xiak-search (max-width: 16rem) {
+  .reveal { gap: var(--xiak-spacing-micro); }
+  .field > svg { display: none; }
+  .field .input { padding-inline-start: var(--xiak-control-padding-inline); }
+}
 }

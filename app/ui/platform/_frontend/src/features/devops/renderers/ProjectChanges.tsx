@@ -69,7 +69,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const page = result?.data;
   const rows = page?.items ?? [];
   const selected = rows.find((row) => row.runId === selection?.runId && row.pipelineId === selection.pipelineId);
-  const search = useRef<HTMLInputElement>(null);
+  const search = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
     const container = list.current;
@@ -97,20 +97,20 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   const filtered = Boolean(q || pipelineId || status);
   return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={t("title")}>
     <PageHeader title={t("title")} back={{ label: focused ? labels("backToWork") : backLabel, onClick: onBack }}
-      context={focused ? <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi> :
-        <NativeSelect className={styles.projectSelect} name="project" aria-label={labels("project")} value={project} title={project}
-          onChange={(e) => visit(projectChanges(e.currentTarget.value), true)}>
-          {directory.projects.map((p) => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
-        </NativeSelect>}
+      context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi>}
+      search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
+        labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, onChange: value => change({ q: value }) }}
       refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, disabled: !result || invalid }}
       actions={focused ? <Button variant="ghost" data-action="all-changes"
         onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
           title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>} />
     <div className={styles.board}>
-      {!focused && <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar} searchRef={search}
-        search={{ name: "flow-search", label: t("search"), placeholder: t("placeholder"), value: q, maxLength: 96,
-          invalid, onChange: value => change({ q: value }) }}
+      {!focused && <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar}
+        controls={<NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
+          onChange={event => visit(projectChanges(event.currentTarget.value), true)}>
+          {directory.projects.map(p => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
+        </NativeSelect>}
         filters={[
           { id: "pipeline", label: labels("pipeline"), value: pipelineId, defaultValue: "", disabled: !pipelines.length,
             onChange: value => change({ pipelineId: value }),
