@@ -1,5 +1,5 @@
 import { Slot } from "@radix-ui/react-slot";
-import { RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import { forwardRef, type ButtonHTMLAttributes, type Ref } from "react";
 import { Spinner } from "../progress/Progress";
 import { classNames } from "../utils";
@@ -56,6 +56,21 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     </Element>
   );
 });
+
+type CreateButtonProps = Pick<ButtonProps, "disabled" | "aria-haspopup" | "aria-expanded"> & {
+  label: string;
+  onClick: NonNullable<ButtonProps["onClick"]>;
+  variant?: "primary" | "secondary" | "ghost";
+  ref?: Ref<HTMLButtonElement>;
+};
+
+/** Page headers can collapse the label. Inline additions keep their context. */
+export function CreateButton({ label, variant = "primary", ...props }: CreateButtonProps) {
+  return <Button {...props} data-create="" variant={variant} size={variant === "primary" ? "default" : "small"}
+    aria-label={label} title={label}>
+    <Plus aria-hidden /><span>{label}</span>
+  </Button>;
+}
 
 type RefreshButtonProps = Pick<ButtonProps, "className" | "disabled" | "onClick" | "type"> & {
   label: string;

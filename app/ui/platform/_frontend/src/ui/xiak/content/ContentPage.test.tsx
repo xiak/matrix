@@ -2,11 +2,35 @@ import { createContext, Profiler, useContext, useRef, useState } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CreateButton } from "../button/Button";
 import { ContentPage, PageHeader, useContentPageRecheck, type PageCommandsHandle } from "./ContentPage";
 
 afterEach(cleanup);
 
 describe("ContentPage context heading", () => {
+  it("keeps the named create action after refresh and never submits its surrounding form", async () => {
+    const user = userEvent.setup();
+    const create = vi.fn(), submit = vi.fn(), refresh = vi.fn();
+    const directory = (locked: boolean) => <form onSubmit={e => { e.preventDefault(); submit(); }}>
+      <PageHeader title="Tasks" refresh={{ label: "Refresh", onClick: refresh }}
+        actions={<CreateButton label="New task" aria-haspopup="dialog" disabled={locked} onClick={create} />} />
+    </form>;
+    const view = render(directory(true));
+    const trigger = screen.getByRole("button", { name: "New task" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+    await user.click(trigger);
+    expect(create).not.toHaveBeenCalled();
+    view.rerender(directory(false));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("keeps optional search local until typing and restores active criteria without taking focus", async () => {
     const user = userEvent.setup();
     const changed = vi.fn();

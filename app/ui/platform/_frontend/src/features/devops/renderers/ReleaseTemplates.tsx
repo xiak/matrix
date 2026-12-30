@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, Copy, Pencil, Plus, Workflow } from "lucide-react";
-import { Alert, Button, Checkbox, Dialog, FormField, Input, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
+import { ChevronLeft, ChevronRight, Copy, Pencil, Workflow } from "lucide-react";
+import { Alert, Button, Checkbox, CreateButton, Dialog, FormField, Input, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, sameGraph, templateName, type Graph } from "../domain/releaseGraph";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -145,10 +145,11 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
       refresh={edit ? undefined : { action: "refresh-templates", label: t("refresh"), refreshing: waiting,
         onClick: () => { if (directory) reset(); reload(); } }}
       actions={!salesClosed && (directory ? !problem && !full && <>
-        {current && <Button variant="secondary" data-action="copy-workflow" disabled={waiting} title={t("copy")} onClick={() => setEdit({ graph: current, name: "" })}>
+        {current && <Button variant="ghost" data-compact-action="" data-action="copy-workflow" disabled={waiting}
+          aria-label={t("copy")} title={t("copy")} onClick={() => setEdit({ graph: current, name: "" })}>
           <Copy aria-hidden /><span>{t("copy")}</span></Button>}
-        <Button data-action="create-template" disabled={waiting} title={t("new")} onClick={() => setEdit({ graph: template(pipelines, false), name: "" })}>
-          <Plus aria-hidden /><span>{t("new")}</span></Button>
+        <CreateButton data-action="create-template" label={t("new")} disabled={waiting}
+          onClick={() => setEdit({ graph: template(pipelines, false), name: "" })} />
       </> : edit ? <Button data-action="save-template" disabled={!canSave}
         onClick={() => confirm("save-template")}>{t(edit.original ? "append" : "save")}</Button> :
         (detail || waiting) && <>

@@ -2,8 +2,8 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { BookMarked, Plus } from "lucide-react";
-import { Alert, Badge, Button, ContentPage, PageHeader, Table } from "@ui/xiak";
+import { BookMarked } from "lucide-react";
+import { Alert, Badge, Button, ContentPage, CreateButton, PageHeader, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -95,9 +95,8 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     <PageHeader title={t("title")} scrollKey="project-repositories" focus
       back={{ label: backLabel, onClick: onBack }} context={project.name}
       refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }}
-      actions={!salesClosed && (page || !result) && <Button data-action="add-repository" title={t("add")} disabled={!page} onClick={() => setAdding(true)}>
-        <Plus aria-hidden /><span>{t("add")}</span>
-      </Button>} />
+      actions={!salesClosed && (page || !result) && <CreateButton data-action="add-repository" label={t("add")}
+        disabled={!page} onClick={() => setAdding(true)} />} />
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {reset ? error :
       <DirectoryTable aria-label={t("title")} columns={columns} className={styles.table} page={visible} loading={!result}

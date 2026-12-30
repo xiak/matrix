@@ -2,9 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { GitPullRequest, Plus, X } from "lucide-react";
+import { GitPullRequest, X } from "lucide-react";
 import {
-  Alert, Button, Checkbox, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TableToolbar, TextArea, Wizard
+  Alert, Button, Checkbox, CreateButton, Dialog, FormField, Input, NativeSelect, Spinner, TablePagination, TableToolbar, TextArea, Wizard
 } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, risks, validText } from "../domain/requirement";
@@ -133,8 +133,8 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
         {field("criteria")}
         <section>
           <div className={styles.row}><strong>{t("changes")} · {changes.length}/8</strong>
-            <Button size="small" variant="secondary" data-action="choose-changes" aria-haspopup="dialog"
-              onClick={() => showPicker(true)}><Plus aria-hidden />{t("choose")}</Button>
+            <CreateButton variant="secondary" data-action="choose-changes" aria-haspopup="dialog"
+              label={t("choose")} onClick={() => showPicker(true)} />
           </div>
           {changes.map((ref) => <div key={ref.runId} className={styles.reference}>
             <GitPullRequest aria-hidden /><span title={ref.runId}>{shortRun(ref)}</span>

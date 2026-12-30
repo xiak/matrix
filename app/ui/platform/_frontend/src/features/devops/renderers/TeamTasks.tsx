@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronRight, GitPullRequest } from "lucide-react";
-import { Alert, Badge, Button, Card, Dialog, EmptyState, ExpandableFilters, FormField, Input, PageHeader, Table } from "@ui/xiak";
+import { Alert, Badge, Button, Card, CreateButton, Dialog, EmptyState, ExpandableFilters, FormField, Input, PageHeader, Table } from "@ui/xiak";
 import { useDirectorySearch } from "./DirectoryTable";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -25,7 +25,7 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const collection = useTranslations("Collection");
   const client = useMemo(() => teamClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [selected, select] = useState<TeamTask | "new" | "check">();
-  const [refresh, setRefresh] = useState<{ n: number; saved?: TeamTask; search?: boolean; filters?: boolean }>({ n: 0 });
+  const [refresh, setRefresh] = useState<{ n: number; saved?: TeamTask; search?: boolean; filters?: boolean; create?: boolean }>({ n: 0 });
   const [issue, setIssue] = useState<Issue>();
   const result = useProjectRead(issue ? undefined : client.list, onExpired, undefined, 0, refresh.n);
   const rows = result?.data;
@@ -36,7 +36,9 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const visible = rows?.filter(row => (!filter || filter === row.latest.state) && matches(row.name, row.id));
   const failure = issue ?? result?.error;
   const loading = !failure && !result;
-  const tools = loading ? refresh : { search: !!search.value || (rows?.length ?? 0) > 1, filters: states.length > 1 };
+  const tools = loading ? refresh : {
+    search: !!search.value || (rows?.length ?? 0) > 1, filters: states.length > 1, create: !!rows && rows.length < 16
+  };
   const saved = refresh.saved;
   const found = saved && rows?.find(row => row.id === saved.id);
   function invalidate(problem: Issue) {
@@ -47,7 +49,7 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
     if (saved) { search.onChange(""); setStatus(""); }
     select(undefined);
     setIssue(undefined);
-    setRefresh({ n: refresh.n + 1, saved, search: tools.search, filters: tools.filters });
+    setRefresh({ ...tools, n: refresh.n + 1, saved });
   }
   return <section className={styles.workspace} data-team-tasks={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="team-tasks" focus
@@ -57,14 +59,13 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
         options: [{ value: "", label: collection("allStatuses") }, ...states.map(value => ({ value, label: t(value) }))]
       }} />}
       back={{ label: m("title"), onClick: onBack }}
-      refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: loading, onClick: () => reload() }} />
+      refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: loading, onClick: () => reload() }}
+      actions={!salesClosed && tools.create && <CreateButton data-action="create-team-task" label={t("create")}
+        disabled={!rows} aria-haspopup="dialog" onClick={() => select("new")} />} />
     {failure ? <Alert status="warning"><span role="alert">{t(failure === "missing" ? "denied" : failure)}</span></Alert> :
       !rows ? <Card.Loading label={m("loading")} /> : <>
         <div className={styles.line}>
           <h3>{m("RELEASE_PLAN")}</h3>
-          {!salesClosed && rows.length < 16 && <Button size="small" data-action="create-team-task" onClick={() => select("new")}>
-            {t("create")}
-          </Button>}
           {rows.some(row => row.active) && <Button size="small" data-action="check-team-tasks" variant="secondary"
             onClick={() => select("check")}>{m("planCheck")}</Button>}
         </div>

@@ -3,8 +3,8 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
-import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus } from "lucide-react";
-import { RefreshIcon, RefreshButton, NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, EmptyState, ExpandableFilters, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
+import { Boxes, ChevronDown, ChevronRight, GitBranch, Server } from "lucide-react";
+import { RefreshIcon, RefreshButton, NativeSelect, Alert, Badge, Button, Card, CreateButton, DelayedSpinner, EmptyState, ExpandableFilters, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, type WorkbenchRun } from "../repositories/delivery";
@@ -183,11 +183,14 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   const slot = result?.executor;
   const showConfig = expanded ?? (!slot?.ready || !result?.flows.length);
   const commands = !creating && <>
-    <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length} aria-label={t("manage")}
+    <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length}
+      aria-label={t("manage")} title={t("manage")} data-compact-action={view === "pipelines" || undefined}
       onClick={() => { clear(); setCreating("manage"); }}>
-      <span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span>
+      {view === "pipelines" ? <><Server aria-hidden /><span>{t("manage")}</span></> :
+        <><span className={styles.full}>{t("manage")}</span><span className={styles.compact}>{t("poolShort")}</span></>}
     </Button>
-    {!environments && <Button type="button" ref={createButton} size="small" disabled={restoring || !canCreate || !directory.connections.length} onClick={() => { clear(); setCreating("create"); }}><Plus aria-hidden />{t("create")}</Button>}
+    {!environments && <CreateButton ref={createButton} label={t("create")} disabled={restoring || !canCreate || !directory.connections.length}
+      onClick={() => { clear(); setCreating("create"); }} />}
   </>;
   const hint = (environments || !pipelinesPending) && <Typography.Text tone="muted">{t(environments ? "environmentHint" :
     pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>;

@@ -6,7 +6,7 @@ export { SelectionMenu } from "./selection-menu/SelectionMenu";
 export { ActionMenu, type ActionMenuItem } from "./action-menu/ActionMenu";
 export { Tabs } from "./tabs/Tabs";
 export { Badge, type BadgeProps } from "./badge/Badge";
-export { Button, RefreshButton, RefreshIcon, type ButtonProps } from "./button/Button";
+export { Button, CreateButton, RefreshButton, RefreshIcon, type ButtonProps } from "./button/Button";
 export { Card } from "./card/Card";
 export { PanelSections } from "./panel-sections/PanelSections";
 export { ContentLayout } from "./content/ContentLayout";
