@@ -108,3 +108,12 @@ func (r *SourceObservationRepository) ReplyLookup(ctx context.Context, work sour
 	_, err = r.pool.Exec(ctx, "SELECT delivery.reply_repository_lookup($1,$2,$3)", work.Scope.TenantID, work.Ticket, raw)
 	return err
 }
+
+// GitLabGrant reads or conditionally replaces an encrypted grant using
+// only a claimed discovery ticket. No provider token reaches the API.
+func (r *SourceObservationRepository) GitLabGrant(ctx context.Context, tenant devops.TenantID, ticket string, expected *int64, sealed []byte) (int64, []byte, error) {
+	var revision int64
+	var blob []byte
+	err := r.pool.QueryRow(ctx, "SELECT * FROM delivery.access_gitlab_grant($1,$2,$3,$4)", tenant, ticket, expected, sealed).Scan(&revision, &blob)
+	return revision, blob, err
+}

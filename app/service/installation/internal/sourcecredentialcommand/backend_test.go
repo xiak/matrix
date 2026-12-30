@@ -345,10 +345,11 @@ func credentialMaterialPath(
 		t.Fatal(err)
 	}
 	relativeRoot := map[sourcecredential.Purpose]string{
-		sourcecredential.PurposeWebhook:   layout.DevOpsWebhookCredentialRoot,
-		sourcecredential.PurposeFetch:     layout.DevOpsFetchCredentialRoot,
-		sourcecredential.PurposeGitLabAPI: layout.DevOpsFetchCredentialRoot,
-		sourcecredential.PurposeReport:    layout.DevOpsReportCredentialRoot,
+		sourcecredential.PurposeWebhook:     layout.DevOpsWebhookCredentialRoot,
+		sourcecredential.PurposeFetch:       layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeGitLabAPI:   layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeGitLabOAuth: layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeReport:      layout.DevOpsReportCredentialRoot,
 	}[purpose]
 	return filepath.Join(
 		root, filepath.FromSlash(relativeRoot), directory, sourcecredential.MaterialFilename,
@@ -399,5 +400,31 @@ func TestGitLabAPICredentialRequiresOperatorRoute(t *testing.T) {
 		if err != nil || x == ref {
 			t.Fatal("credential route collision")
 		}
+	}
+}
+
+func TestGitLabOAuthApplicationUsesScopedPurpose(t *testing.T) {
+	root, _ := installedFixture(t, true, false)
+	b := newBackend(t)
+	data := `{"clientId":"example-test-client-id","redirectUri":"https://console.test/console/gitlab-return/","key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`
+	r := cli.SourceCredentialRequest{Operation: cli.SourceCredentialApply, Root: root, TenantID: "tenant:one", Reference: "team-app", ConnectionID: "external", EndpointOrigin: "https://lab.test", Purpose: sourcecredential.PurposeGitLabOAuth}
+	for _, bad := range []string{strings.Replace(data, "https:", "http:", 1), strings.Replace(data, "return/", "return/?other=1", 1), strings.Replace(data, "AQEB", "", 1), strings.Replace(data, `"key":`, `"secret":"ignored","key":`, 1), strings.Replace(data, `"key":`, `"key":"no","key":`, 1)} {
+		r.FromFile = writeInput(t, []byte(bad))
+		if _, err := b.RunSourceCredential(t.Context(), r); err == nil {
+			t.Fatal("unsafe OAuth file accepted")
+		}
+	}
+	r.FromFile = writeInput(t, []byte(data))
+	if result, err := b.RunSourceCredential(t.Context(), r); err != nil || result.State != "APPLIED" {
+		t.Fatal("OAuth provisioning", err)
+	}
+	ref, err := sourcecredential.GitLabAPIReference("external", r.EndpointOrigin, "team-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := readMaterial(t, root, r.Purpose, r.TenantID, string(ref))
+	defer m.Clear()
+	if string(m.Current) != data || len(m.Previous) > 0 {
+		t.Fatal("OAuth application changed in transit")
 	}
 }

@@ -119,17 +119,71 @@ func ValidateGitLabCredentialRef(ref ResourceID) error {
 	return ValidateID("spec.fetchCredentialRef", string(ref))
 }
 
+var (
+	gitLabOpaque    = regexp.MustCompile(`^[a-zA-Z0-9_-]{20,256}$`)
+	gitLabState     = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	gitLabChallenge = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
+	gitLabLogin     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}$`)
+)
+
+const GitLabCallbackPath = "/console/gitlab-return/"
+
+func ValidateGitLabApplication(id, callback string) bool {
+	return gitLabOpaque.MatchString(id) && strings.HasSuffix(callback, GitLabCallbackPath) &&
+		validateEndpointOrigin(strings.TrimSuffix(callback, GitLabCallbackPath)) == nil
+}
+
+func (q GitLabAccountRequest) Valid() bool {
+	switch q.Action {
+	case "STATUS", "AUTHORIZE", "DISCONNECT":
+		return q.State == "" && q.Code == ""
+	case "EXCHANGE":
+		return gitLabState.MatchString(q.State) && gitLabOpaque.MatchString(q.Code)
+	}
+	return false
+}
+
+func (a GitLabAccount) ValidFor(q GitLabAccountRequest) bool {
+	if !q.Valid() {
+		return false
+	}
+	switch a.Status {
+	case "UNLINKED", "REVOKE_UNCONFIRMED":
+		return (q.Action == "DISCONNECT" || q.Action == "STATUS" && a.Status == "UNLINKED") && a == (GitLabAccount{Status: a.Status})
+	case "AUTHORIZE":
+		return q.Action == "AUTHORIZE" && ValidateGitLabApplication(a.ClientID, a.RedirectURI) &&
+			gitLabState.MatchString(a.State) && gitLabChallenge.MatchString(a.Challenge) && a.UserID == "" && a.Username == "" && a.ExpiresAt == 0
+	case "LINKED":
+		id, e := strconv.ParseInt(a.UserID, 10, 64)
+		return (q.Action == "STATUS" || q.Action == "EXCHANGE") && e == nil && id > 0 && strconv.FormatInt(id, 10) == a.UserID && gitLabLogin.MatchString(a.Username) &&
+			a.ExpiresAt > 0 && a.ExpiresAt <= 253402300799 && a.ClientID == "" && a.RedirectURI == "" && a.State == "" && a.Challenge == ""
+	}
+	return false
+}
+
 func ValidateSourceConnectionSpec(value SourceConnectionSpec) error {
 	problems := []error{
 		ValidateID("spec.adapterId", string(value.AdapterID)),
 		validateEndpointOrigin(value.EndpointOrigin),
 	}
 	if value.AdapterID == GitLabAdapterID {
+		if value.GitLabAccess != "" && value.GitLabAccess != GitLabPersonal && value.GitLabAccess != GitLabPaused {
+			problems = append(problems, errors.New("invalid GitLab access policy"))
+		}
+		if value.GitLabAccess == GitLabPersonal || value.GitLabOAuthRef != "" {
+			problems = append(problems, ValidateGitLabCredentialRef(value.GitLabOAuthRef))
+			if value.GitLabOAuthRef == value.FetchCredentialRef {
+				problems = append(problems, errors.New("GitLab application and team credentials must be distinct"))
+			}
+		}
 		problems = append(problems, ValidateGitLabCredentialRef(value.FetchCredentialRef))
 		if value.WebhookSecretRef != "" || value.ReportCredentialRef != "" {
 			problems = append(problems, errors.New("a GitLab connection only accepts its API credential reference"))
 		}
 		return errors.Join(problems...)
+	}
+	if value.GitLabAccess != "" || value.GitLabOAuthRef != "" {
+		problems = append(problems, errors.New("GitLab settings on a different provider"))
 	}
 	problems = append(problems,
 		ValidateID("spec.fetchCredentialRef", string(value.FetchCredentialRef)),

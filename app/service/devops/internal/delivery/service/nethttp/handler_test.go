@@ -305,6 +305,36 @@ func TestRepositorySourceDirectoryIsProjectScopedAndReturnsOnlyLabels(t *testing
 	}
 }
 
+func TestGitLabAccountUsesCallerOnlyAndRejectsUnscopedPayloads(t *testing.T) {
+	const path = "/v1/projects/project-one/source-connections/connection-one/gitlab-account"
+	for _, tc := range []struct {
+		body         string
+		deny, status int
+	}{
+		{`{"action":"STATUS"}`, 0, 200},
+		{`{"action":"AUTHORIZE"}`, 1, 403},
+		{`{"action":"DISCONNECT"}`, 2, 403},
+		{`{"action":"STATUS","actor":"another"}`, 0, 400},
+		{`{"action":"STATUS","accessToken":"fake-example"}`, 0, 400},
+		{`{"action":"EXCHANGE","code":"fake-example"}`, 0, 422},
+		{`{"action":"DISCONNECT","state":"wrong"}`, 0, 422},
+		{`{"action":"STATUS","action":"DISCONNECT"}`, 0, 400},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		req := httptest.NewRequest("POST", path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, newFakeWorkflow(t)).ServeHTTP(res, req)
+		if res.Code != tc.status || res.Header().Get("Cache-Control") != "no-store" || strings.Contains(res.Body.String(), "fake-example") || (tc.status == 400 || tc.status == 422) && a.calls != 0 {
+			t.Fatalf("wrong account response status %d want %d: %s", res.Code, tc.status, res.Body.String())
+		}
+		if tc.status == 200 && (a.request.Resource.ID != "connection-one" || !strings.Contains(res.Body.String(), "project-one")) {
+			t.Fatal("wrong connection or project")
+		}
+	}
+}
+
 func TestProjectRepositoryDiscoveryUsesExactConnectionAndPage(t *testing.T) {
 	const path = "/v1/projects/project-one/source-connections/connection-one/repositories"
 	for _, tc := range []struct {
@@ -1121,6 +1151,10 @@ func (workflow *fakeWorkflow) GetProject(_ context.Context, query pipelineconfig
 }
 func (workflow *fakeWorkflow) GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error) {
 	return workflow.connection, workflow.err
+}
+func (workflow *fakeWorkflow) GitLabAccount(_ context.Context, q pipelineconfiguration.DiscoverRepositoriesQuery, request devopsv1.GitLabAccountRequest) (devopsv1.GitLabAccountView, error) {
+	_, err := q.Authorize(iamv1.ActionDevOpsSourceConnectionDiscover, iamv1.ResourceSourceConnection, q.SourceID)
+	return devopsv1.GitLabAccountView{ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, Scope: devopsv1.ResourceScope{TenantID: q.ProjectRead.TenantID}, Account: devopsv1.GitLabAccount{Status: "UNLINKED"}}, err
 }
 func (workflow *fakeWorkflow) DiscoverRepositories(_ context.Context, q pipelineconfiguration.DiscoverRepositoriesQuery) (devopsv1.RepositoryCandidates, error) {
 	_, err := q.Authorize(iamv1.ActionDevOpsSourceConnectionDiscover, iamv1.ResourceSourceConnection, q.SourceID)

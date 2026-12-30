@@ -472,6 +472,10 @@ func (usecase *Usecase) CreateRepositoryBinding(
 			if err != nil || !found {
 				return devopsv1.RepositoryBinding{}, missing(err, found)
 			}
+			if connection.Spec.GitLabAccess == devopsv1.GitLabPaused ||
+				connection.Spec.GitLabAccess == devopsv1.GitLabPersonal && command.Request.SourceConnectionVersion == nil {
+				return devopsv1.RepositoryBinding{}, ErrRepositoryChanged
+			}
 			if expected := command.Request.SourceConnectionVersion; expected != nil {
 				if err := requireConnectionVersion(ctx, tx, connection, *expected); err != nil {
 					return devopsv1.RepositoryBinding{}, err
@@ -516,6 +520,10 @@ func (usecase *Usecase) UpdateRepositoryBinding(
 			connection, found, err := tx.LoadSourceConnection(ctx, current.Spec.SourceConnectionID)
 			if err != nil || !found {
 				return devopsv1.RepositoryBinding{}, missing(err, found)
+			}
+			if connection.Spec.GitLabAccess == devopsv1.GitLabPaused ||
+				connection.Spec.GitLabAccess == devopsv1.GitLabPersonal && current.Spec != command.Request.Spec {
+				return devopsv1.RepositoryBinding{}, ErrRepositoryChanged
 			}
 			return domain.UpdateRepositoryBinding(current, command.ExpectedResourceVersion, command.Request, project, connection, now)
 		},

@@ -166,7 +166,7 @@ func validateRequest(
 	default:
 		return devopsv1.ResourceScope{}, "", errors.New("source credential operation is invalid")
 	}
-	if request.Purpose == sourcecredential.PurposeGitLabAPI {
+	if request.Purpose == sourcecredential.PurposeGitLabAPI || request.Purpose == sourcecredential.PurposeGitLabOAuth {
 		reference, err := sourcecredential.GitLabAPIReference(devopsv1.ResourceID(request.ConnectionID), request.EndpointOrigin, reference)
 		return scope, reference, err
 	}

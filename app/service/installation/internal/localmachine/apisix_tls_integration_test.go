@@ -304,6 +304,9 @@ http {
 		assertAPISIXHTTPSProxyBoundary(t, publicEndpoint)
 	}
 	assertAPISIXDevOpsRoutes(t, publicEndpoint, publicHost, devopsSelected)
+	if devopsSelected {
+		assertOAuthCallbackLogs(t, containerName, publicEndpoint, publicHost)
+	}
 	oversized, err := http.NewRequest(
 		http.MethodPost,
 		baseURL+"/api/paas/v1/node-enrollments/node-enrollment-11111111111111111111111111111111/exchange",
@@ -377,6 +380,44 @@ func assertControlPlaneRoutes(t *testing.T, containerName, endpoint string, http
 			t.Fatalf("control-plane route %s: HTTP %d, upstream %q", probe.path, response.StatusCode, response.Header.Get("X-Matrix-Test-URI"))
 		}
 	}
+}
+
+func assertOAuthCallbackLogs(t *testing.T, container, endpoint, host string) {
+	t.Helper()
+	const path = "/console/gitlab-return/"
+	const marker = "matrix-test-oauth-private"
+	req, err := http.NewRequest(http.MethodGet, endpoint+path+"?code="+marker+"-code&state="+marker+"-state", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	req.Header.Set("Referer", "https://example.test/"+marker+"-referrer")
+	response, err := newAPISIXTLSClient(nil, 5*time.Second).Do(req)
+	if err != nil {
+		t.Fatal("OAuth callback unreachable")
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent || response.Header.Get("X-Matrix-Test-URI") != path {
+		t.Fatal("callback did not reach the console")
+	}
+	// This image flushes buffered access lines every three seconds.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		logs, err := exec.Command("docker", "logs", container).Output()
+		if err != nil {
+			t.Fatal("cannot verify gateway access log")
+		}
+		if bytes.Contains(logs, []byte(marker)) {
+			t.Fatal("private OAuth callback information in access log")
+		}
+		if bytes.Contains(logs, []byte("GET "+path+" HTTP/")) {
+			return
+		}
+		time.Sleep(350 * time.Millisecond)
+	}
+	t.Fatal("missing OAuth callback access line")
 }
 
 func assertAPISIXDevOpsRoutes(t *testing.T, endpoint, publicHost string, selected bool) {

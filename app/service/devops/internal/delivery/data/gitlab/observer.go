@@ -31,13 +31,15 @@ type TrustResolver interface {
 type Observer struct {
 	credentials CredentialResolver
 	trust       TrustResolver
+	apps        CredentialResolver
+	grants      GrantStore
 }
 
-func NewObserver(credentials CredentialResolver, trust TrustResolver) (*Observer, error) {
-	if credentials == nil || trust == nil {
+func NewObserver(credentials CredentialResolver, trust TrustResolver, apps CredentialResolver, grants GrantStore) (*Observer, error) {
+	if credentials == nil || trust == nil || apps == nil || grants == nil {
 		return nil, errors.New("GitLab source resolvers are required")
 	}
-	return &Observer{credentials: credentials, trust: trust}, nil
+	return &Observer{credentials: credentials, trust: trust, apps: apps, grants: grants}, nil
 }
 
 func (*Observer) ID() devops.ResourceID { return devops.GitLabAdapterID }
@@ -46,6 +48,7 @@ type session struct {
 	client     *http.Client
 	origin     string
 	credential sourcecredential.Material
+	personal   bool
 }
 
 func (s *session) close() {
@@ -54,6 +57,16 @@ func (s *session) close() {
 }
 
 func (o *Observer) open(ctx context.Context, c devops.SourceConnection) (*session, devops.SourceConnectionHealthReason) {
+	if c.Spec.GitLabAccess == devops.GitLabPaused {
+		return nil, devops.SourceConnectionReasonProviderUnsupported
+	}
+	if c.Spec.GitLabAccess == devops.GitLabPersonal {
+		app, err := o.application(ctx, c)
+		clear(app.Key)
+		if err != nil {
+			return nil, devops.SourceConnectionReasonSecretUnavailable
+		}
+	}
 	origin, scope := c.Spec.EndpointOrigin, c.Metadata.Scope
 	if _, managed := sourcetrust.PublicOrigin(origin); managed {
 		return nil, devops.SourceConnectionReasonProviderUnsupported
@@ -82,7 +95,11 @@ func (s *session) get(ctx context.Context, path string, target any, page uint64)
 		return domain.SourceUnavailable, false
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("PRIVATE-TOKEN", string(s.credential.Current))
+	if s.personal {
+		req.Header.Set("Authorization", "Bearer "+string(s.credential.Current))
+	} else {
+		req.Header.Set("PRIVATE-TOKEN", string(s.credential.Current))
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return domain.SourceUnavailable, false
@@ -240,6 +257,20 @@ func (o *Observer) ReadRepositories(ctx context.Context, c devops.SourceConnecti
 	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil || !q.Valid(c.Metadata.ID) || q.Confirm != nil && !devops.RepositoryMatchesSource(o.ID(), *q.Confirm) {
 		return fail(domain.SourceUnsupported)
 	}
+	if q.Account != nil || c.Spec.GitLabAccess == devops.GitLabPersonal {
+		if q.Actor == "" || q.Project == "" || q.Ticket == "" || c.Spec.GitLabAccess != devops.GitLabPersonal && (q.Account == nil || q.Account.Action != "DISCONNECT") {
+			return fail(domain.SourceDenied)
+		}
+		return o.personalLookup(ctx, c, q)
+	}
+	if c.Spec.GitLabAccess == devops.GitLabPaused || q.Actor != "" {
+		return fail(domain.SourceDenied)
+	}
+	return o.teamLookup(ctx, c, q)
+}
+
+func (o *Observer) teamLookup(ctx context.Context, c devops.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
+	fail := func(status string) domain.RepositoryObservation { return domain.RepositoryObservation{Status: status} }
 	s, _ := o.open(ctx, c)
 	if s == nil {
 		return fail(domain.SourceUnavailable)
@@ -296,7 +327,11 @@ func (o *Observer) ObserveRepositoryBinding(ctx context.Context, c devops.Source
 	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil || devops.ValidateRepositoryBinding(b) != nil || b.Metadata.Scope != c.Metadata.Scope || b.Spec.SourceConnectionID != c.Metadata.ID {
 		return domain.RepositoryBindingHealthObservation{}, errors.New("invalid GitLab repository binding")
 	}
-	status := o.ReadRepositories(ctx, c, domain.RepositoryLookup{Confirm: &b.Spec}).Status
+	status := domain.SourceUnsupported
+	if devops.RepositoryMatchesSource(o.ID(), b.Spec) {
+		// Background health belongs to the team. It never borrows a member's grant.
+		status = o.teamLookup(ctx, c, domain.RepositoryLookup{Confirm: &b.Spec}).Status
+	}
 	reason := devops.RepositoryBindingReasonRepositoryUnavailable
 	switch status {
 	case domain.SourceReadable:

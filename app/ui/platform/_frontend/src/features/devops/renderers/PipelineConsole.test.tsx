@@ -5520,6 +5520,76 @@ it("rejects a different GitLab origin on creation and clears the form on lost pe
   expect(document.body.textContent).not.toContain(gitLabSpec.fetchCredentialRef);
 });
 
+const accessButton = async (action: string) => {
+  await waitFor(() => expect(projectAction(action)).toBeTruthy());
+  fireEvent.click(projectAction(action));
+};
+const personalGitLab = { ...gitLabConnection, spec: { ...gitLabSpec, gitLabAccess: "PERSONAL", gitLabOAuthRef: "lab-public-app" } };
+const gitLabPersonalView = (account: object) => Response.json({
+  scope: discoveryPage.scope, projectId: "sales", sourceConnectionId: "team-git", endpointOrigin: gitLabSpec.endpointOrigin, account
+});
+async function accessGitLab(responses: Response[]) {
+  const f = await visitRepositories([repoPage([]), repoPage([{ id: "team-git", name: "team-git" }]), ...responses]);
+  await openPicker();
+  await waitFor(() => expect(document.querySelector('[name="repository-source"]')).toBeTruthy());
+  fireEvent.change(document.querySelector('[name="repository-source"]')!, { target: { value: "team-git" } });
+  await accessButton("manage-gitlab");
+  await waitFor(() => expect(document.querySelector("[data-gitlab-access]")).toBeTruthy());
+  return f;
+}
+
+it("saves GitLab personal access atomically and verifies the resulting team source before displaying it", async () => {
+  const confirmed = { ...personalGitLab, metadata: { ...personalGitLab.metadata, resourceVersion: 2 } };
+  const f = await accessGitLab([Response.json(gitLabConnection), Response.json(confirmed), Response.json(confirmed), Response.json(confirmed)]);
+  await accessButton("manage-team");
+  fireEvent.change(document.querySelector('[name="gitlab-policy"]')!, { target: { value: "PERSONAL" } });
+  expect(projectAction("save-team").disabled).toBe(true);
+  const app = document.querySelector('[name="gitlab-app"]')!;
+  fireEvent.change(app, { target: { value: "team-api" } });
+  expect(projectAction("save-team").disabled).toBe(true);
+  fireEvent.change(app, { target: { value: "lab-public-app" } });
+  await accessButton("save-team");
+  expect(f.mock.calls.filter(([, init]) => init.method === "PUT")).toHaveLength(0);
+  fireEvent.click(document.querySelector('[data-confirm="SAVE"]')!);
+  await waitFor(() => expect(projectAction("grant-status")).toBeTruthy());
+  const updates = f.mock.calls.filter(([, init]) => init.method === "PUT");
+  expect(updates).toHaveLength(1);
+  expect(updates[0]![1].headers["If-Match"]).toBe('"1"');
+  expect(updates[0]![1].headers["Idempotency-Key"]).toBeTruthy();
+  expect(JSON.parse(updates[0]![1].body)).toEqual({ spec: personalGitLab.spec });
+  await accessButton("manage-team");
+  expect(document.querySelector<HTMLInputElement>('[name="gitlab-app"]')?.readOnly).toBe(true);
+});
+
+it("limits GitLab account commands to the selected project and clears the account after revocation", async () => {
+  const account = { status: "LINKED", userId: "9007199254740993", username: "member-alice", expiresAt: 2020000000 };
+  const f = await accessGitLab([Response.json(personalGitLab), gitLabPersonalView(account), gitLabPersonalView({ status: "REVOKE_UNCONFIRMED" })]);
+  await accessButton("grant-status");
+  await waitFor(() => expect(document.body.textContent).toContain("@member-alice"));
+  await accessButton("disconnect-gitlab");
+  fireEvent.click(document.querySelector('[data-confirm="DISCONNECT"]')!);
+  await waitFor(() => expect(document.querySelector('[data-gitlab-account="REVOKE_UNCONFIRMED"]')).toBeTruthy());
+  expect(document.body.textContent).not.toContain("@member-alice");
+  const changes = f.mock.calls.filter(([path]) => String(path).endsWith("/gitlab-account"));
+  expect(changes.map(([path]) => path)).toEqual(Array(2).fill(installedRoutes.devops + "projects/sales/source-connections/team-git/gitlab-account"));
+  expect(changes.map(([, init]) => JSON.parse(init.body))).toEqual([{ action: "STATUS" }, { action: "DISCONNECT" }]);
+});
+
+it("rejects mismatched projects and unrequested secret fields on GitLab account responses", async () => {
+  const account = { status: "LINKED", userId: "8", username: "untrusted", expiresAt: 2020000000 };
+  await accessGitLab([Response.json(personalGitLab), Response.json({
+    scope: discoveryPage.scope, projectId: "wrong", sourceConnectionId: "team-git", endpointOrigin: gitLabSpec.endpointOrigin, account
+  }), gitLabPersonalView({ ...account, accessToken: "never-display" }), refused(403)]);
+  for (let i = 0; i < 2; i++) {
+    await accessButton("grant-status");
+    await waitFor(() => expect(projectAction("grant-status")?.disabled).toBe(false));
+    expect(document.body.textContent).not.toContain("untrusted");
+    expect(document.body.textContent).not.toContain("never-display");
+  }
+  await accessButton("grant-status");
+  await waitFor(() => expect(document.querySelector("[data-gitlab-access]")).toBeNull());
+});
+
 it("offers sources to a single project reader without a delivery directory or remote read", async () => {
   const f = await visitRepositories([repoPage([]), repoPage([sourceEast, sourceWest]), Response.json(discoveryPage)]);
   expect(f).toHaveBeenCalledTimes(3);

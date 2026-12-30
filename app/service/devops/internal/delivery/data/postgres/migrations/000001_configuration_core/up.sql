@@ -1464,6 +1464,24 @@ $matrix_audit_outbox_state_constraint$;
 
 -- Short-lived handoff between the API and the existing source observer.
 -- No configuration mutation, credential, upstream URL or reusable catalog.
+-- A GitLab account is delegated by one Matrix user in one project. Only
+-- the observer can access the sealed material, through a live lookup ticket.
+CREATE TABLE IF NOT EXISTS delivery.gitlab_grants (
+    tenant_id text COLLATE "C" NOT NULL,
+    source_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    actor_id text COLLATE "C" NOT NULL,
+    revision bigint NOT NULL CHECK (revision>0),
+    encrypted bytea NOT NULL CHECK (octet_length(encrypted) BETWEEN 28 AND 8192),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id,source_id,project_id,actor_id),
+    FOREIGN KEY (tenant_id,source_id) REFERENCES delivery.source_connections(tenant_id,id),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK (actor_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
+);
+ALTER TABLE delivery.gitlab_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.gitlab_grants FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.repository_lookups (
     tenant_id text COLLATE "C" NOT NULL,
     ticket text COLLATE "C" NOT NULL,
@@ -3145,7 +3163,7 @@ BEGIN
         'source_archives', 'build_receipts', 'check_receipts',
         'pipeline_run_logs', 'check_history', 'stage_history',
         'mutations', 'audit_operations',
-        'repository_lookups',
+        'repository_lookups', 'gitlab_grants',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
         'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
@@ -3324,7 +3342,7 @@ DECLARE
 BEGIN
     FOREACH table_name IN ARRAY ARRAY[
         'source_connections', 'repository_bindings',
-        'repository_lookups',
+        'repository_lookups', 'gitlab_grants',
         'source_observation_tasks', 'source_observer_heartbeat',
         'audit_operations', 'audit_outbox'
     ]
@@ -10143,6 +10161,53 @@ BEGIN
 END
 $function$;
 
+-- The worker cannot supply an arbitrary account key. A changed source or
+-- abandoned lookup cannot finish an exchange or revive a disconnected grant.
+CREATE OR REPLACE FUNCTION delivery.access_gitlab_grant(
+    requested_tenant text, request_ticket text, expected_revision bigint, sealed_value bytea
+) RETURNS TABLE(grant_version bigint, sealed bytea)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $function$
+DECLARE
+    link text;
+    project text;
+    actor text;
+    sequence_no bigint;
+    previous bytea;
+BEGIN
+    SELECT q.source_id,q.lookup->>'project',q.lookup->>'actor'
+      INTO link,project,actor
+      FROM delivery.repository_lookups q JOIN delivery.source_connections c
+        ON c.tenant_id=q.tenant_id AND c.id=q.source_id AND c.resource_version=q.source_version
+     WHERE q.tenant_id=requested_tenant AND q.ticket=request_ticket AND q.claimed
+       AND q.answer IS NULL AND q.expires_at>clock_timestamp()
+       AND c.document#>>'{spec,adapterId}'='source-adapter-gitlab-v1'
+       AND c.document#>>'{spec,gitLabOAuthRef}' IS NOT NULL
+       AND (c.document#>>'{spec,gitLabAccess}'='PERSONAL'
+            OR q.lookup#>>'{account,action}'='DISCONNECT')
+       FOR SHARE OF q,c;
+    IF link IS NULL OR actor IS NULL OR project IS NULL THEN RETURN; END IF;
+    IF (expected_revision IS NULL) <> (sealed_value IS NULL) THEN RETURN; END IF;
+    IF expected_revision IS NULL THEN
+        SELECT g.revision,g.encrypted INTO sequence_no,previous FROM delivery.gitlab_grants g
+         WHERE g.tenant_id=requested_tenant AND g.source_id=link
+           AND g.project_id=project AND g.actor_id=actor;
+        RETURN QUERY SELECT coalesce(sequence_no,0::bigint),previous;
+    ELSIF expected_revision=0 THEN
+        RETURN QUERY INSERT INTO delivery.gitlab_grants AS g
+            (tenant_id,source_id,project_id,actor_id,revision,encrypted)
+             VALUES(requested_tenant,link,project,actor,1,sealed_value)
+             ON CONFLICT DO NOTHING RETURNING g.revision,NULL::bytea;
+    ELSE
+        RETURN QUERY UPDATE delivery.gitlab_grants g
+           SET revision=g.revision+1,encrypted=sealed_value,updated_at=clock_timestamp()
+         WHERE g.tenant_id=requested_tenant AND g.source_id=link
+           AND g.project_id=project AND g.actor_id=actor AND g.revision=expected_revision
+         RETURNING g.revision,NULL::bytea;
+    END IF;
+END
+$function$;
+REVOKE ALL ON FUNCTION delivery.access_gitlab_grant(text,text,bigint,bytea) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION delivery.reply_repository_lookup(
     requested_tenant text, request_ticket text, observation jsonb
 ) RETURNS void LANGUAGE sql SECURITY DEFINER
@@ -11426,6 +11491,7 @@ GRANT EXECUTE ON FUNCTION delivery.complete_source_observation(
     text, text, text, bigint, text, bigint, jsonb, jsonb
 ) TO matrix_devops_source_observer;
 GRANT EXECUTE ON FUNCTION delivery.claim_repository_lookup(),
+    delivery.access_gitlab_grant(text,text,bigint,bytea),
     delivery.reply_repository_lookup(text,text,jsonb) TO matrix_devops_source_observer;
 GRANT EXECUTE ON FUNCTION delivery.source_observer_readiness()
     TO matrix_devops_source_observer;

@@ -52,13 +52,50 @@ const GitLabAdapterID ResourceID = "source-adapter-gitlab-v1"
 // SourceConnectionSpec binds one installed source adapter to one exact endpoint
 // origin and secret-store references. Secret values never cross this
 // contract. Adapter and endpoint identity are immutable after creation;
-// update replaces only credential references.
+// updates can replace credential references and the GitLab access policy.
 type SourceConnectionSpec struct {
 	AdapterID           ResourceID `json:"adapterId"`
 	EndpointOrigin      string     `json:"endpointOrigin"`
 	WebhookSecretRef    ResourceID `json:"webhookSecretRef,omitempty"`
 	FetchCredentialRef  ResourceID `json:"fetchCredentialRef"`
 	ReportCredentialRef ResourceID `json:"reportCredentialRef,omitempty"`
+	// Omitted on existing team connections. PERSONAL requires both the
+	// connection and the signed-in user's scoped GitLab grant.
+	GitLabAccess   string     `json:"gitLabAccess,omitempty"`
+	GitLabOAuthRef ResourceID `json:"gitLabOAuthRef,omitempty"`
+}
+
+const (
+	GitLabPersonal = "PERSONAL"
+	GitLabPaused   = "PAUSED"
+)
+
+// GitLabAccountRequest never accepts a principal, provider URL, client ID,
+// access token or refresh token from the browser.
+type GitLabAccountRequest struct {
+	Action string `json:"action"`
+	State  string `json:"state,omitempty"`
+	Code   string `json:"code,omitempty"`
+}
+
+type GitLabAccount struct {
+	Status string `json:"status"`
+	// Only AUTHORIZE returns the one-time public authorization parameters.
+	ClientID    string `json:"clientId,omitempty"`
+	RedirectURI string `json:"redirectUri,omitempty"`
+	State       string `json:"state,omitempty"`
+	Challenge   string `json:"challenge,omitempty"`
+	UserID      string `json:"userId,omitempty"`
+	Username    string `json:"username,omitempty"`
+	ExpiresAt   int64  `json:"expiresAt,omitempty"`
+}
+
+type GitLabAccountView struct {
+	Scope              ResourceScope `json:"scope"`
+	ProjectID          ResourceID    `json:"projectId"`
+	SourceConnectionID ResourceID    `json:"sourceConnectionId"`
+	EndpointOrigin     string        `json:"endpointOrigin"`
+	Account            GitLabAccount `json:"account"`
 }
 
 type SourceConnectionStatus struct {

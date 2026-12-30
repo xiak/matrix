@@ -21,10 +21,16 @@ export type RepositoryCandidates = {
   scope: Scope; projectId: string; sourceConnectionId: string; sourceConnectionVersion: number;
   observedAt: string; page: number; hasMore: boolean; items: RepositoryBindingSpec[];
 };
-export type GitLabSource = { connectionId: string; endpointOrigin: string; fetchCredentialRef: string };
-type ConnectionReceipt = {
+export type GitLabAccess = "TEAM" | "PERSONAL" | "PAUSED";
+type GitLabSettings = { fetchCredentialRef: string; gitLabAccess?: Exclude<GitLabAccess, "TEAM">; gitLabOAuthRef?: string };
+export type GitLabSource = GitLabSettings & { connectionId: string; endpointOrigin: string };
+export type GitLabAction = { action: "STATUS" | "AUTHORIZE" | "DISCONNECT" } | { action: "EXCHANGE"; state: string; code: string };
+export type GitLabAccount = { status: "UNLINKED" | "REVOKE_UNCONFIRMED" } |
+  { status: "LINKED"; userId: string; username: string; expiresAt: number } |
+  { status: "AUTHORIZE"; clientId: string; redirectUri: string; state: string; challenge: string };
+export type ConnectionReceipt = {
   apiVersion: string; kind: string; metadata: RepositoryBinding["metadata"];
-  spec: { adapterId: string; endpointOrigin: string; fetchCredentialRef: string };
+  spec: GitLabSettings & { adapterId: string; endpointOrigin: string };
   status: { health: string; reason: string; observedAt: string };
 };
 type Page<T> = { scope: Scope; projectId: string; items: T[]; nextAfter?: string };
@@ -85,8 +91,69 @@ function sameBinding(a: RepositoryBinding, b: RepositoryBinding) {
     a.status.health === b.status.health && a.status.reason === b.status.reason && a.status.observedAt === b.status.observedAt;
 }
 
+const sourceReasons: Record<string, string[]> = {
+  PENDING: ["CONFIGURATION_CHANGED"], READY: ["OBSERVED"],
+  UNAVAILABLE: ["SECRET_UNAVAILABLE", "PROVIDER_UNAVAILABLE", "PROVIDER_UNSUPPORTED", "CREDENTIAL_REJECTED"]
+};
+
+function validSettings(s: GitLabSettings) {
+  return validGitLabRef(s.fetchCredentialRef) &&
+    (s.gitLabAccess === undefined || s.gitLabAccess === "PERSONAL" || s.gitLabAccess === "PAUSED") &&
+    (s.gitLabOAuthRef === undefined ? s.gitLabAccess !== "PERSONAL" :
+      validGitLabRef(s.gitLabOAuthRef) && s.fetchCredentialRef !== s.gitLabOAuthRef);
+}
+
+function verifiedSource(body: ConnectionReceipt, tenant: string, source: string) {
+  const m = body?.metadata, s = body?.spec, health = body?.status;
+  if (body?.apiVersion !== "devops.matrix.xiak.com/v1" || body.kind !== "SourceConnection" ||
+    m?.scope?.tenantId !== tenant || m.id !== source || !name.test(m.name) || typeof m.name !== "string" ||
+    !Number.isSafeInteger(m.resourceVersion) || m.resourceVersion < 1 ||
+    s?.adapterId !== "source-adapter-gitlab-v1" || !validGitLabOrigin(s.endpointOrigin) || !validSettings(s) ||
+    Object.keys(s).some(k => !["adapterId", "endpointOrigin", "fetchCredentialRef", "gitLabAccess", "gitLabOAuthRef"].includes(k)) ||
+    !Object.hasOwn(sourceReasons, health?.health) || !sourceReasons[health.health]?.includes(health.reason) ||
+    stamp(m.createdAt) > stamp(health.observedAt) || stamp(health.observedAt) > stamp(m.updatedAt)) reject();
+  return body;
+}
+
+function sameSourceSpec(a: ConnectionReceipt["spec"], b: ConnectionReceipt["spec"]) {
+  return a.endpointOrigin === b.endpointOrigin && a.adapterId === b.adapterId && a.fetchCredentialRef === b.fetchCredentialRef &&
+    a.gitLabAccess === b.gitLabAccess && a.gitLabOAuthRef === b.gitLabOAuthRef;
+}
+
+function checkedAccount(account: GitLabAccount, action: GitLabAction["action"]) {
+  switch (account?.status) {
+    case "UNLINKED":
+    case "REVOKE_UNCONFIRMED":
+      if ((action === "DISCONNECT" || (action === "STATUS" && account.status === "UNLINKED")) &&
+        Object.keys(account).length === 1) return account;
+      break;
+    case "LINKED":
+      if ((action === "STATUS" || action === "EXCHANGE") && Object.keys(account).length === 4 &&
+        typeof account.userId === "string" && /^[1-9]\d{0,18}$/.test(account.userId) &&
+        typeof account.username === "string" && /^[\w.-]{1,255}$/.test(account.username) &&
+        Number.isSafeInteger(account.expiresAt) && account.expiresAt > 0 && account.expiresAt <= 253402300799) return account;
+      break;
+    case "AUTHORIZE":
+      if (action === "AUTHORIZE" && Object.keys(account).length === 5 && location.protocol === "https:" &&
+        account.redirectUri === location.origin + "/console/gitlab-return/" &&
+        typeof account.clientId === "string" && /^[\w-]{20,256}$/.test(account.clientId) &&
+        typeof account.state === "string" && /^[a-f0-9]{64}$/.test(account.state) &&
+        typeof account.challenge === "string" && /^[\w-]{43}$/.test(account.challenge)) return account;
+  }
+  return reject();
+}
+
 export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string, project: string, credential: string) {
   const headers = { Authorization: "Bearer " + credential };
+  function sourcePath(source: string) {
+    if (!credential || !tenant || !id(project) || !id(source)) reject();
+    return routes.devops + "source-connections/" + encodeURIComponent(source);
+  }
+  async function gitLabConnection(source: string, signal: AbortSignal) {
+    const { status, body } = await requestJSONResponse<ConnectionReceipt>(sourcePath(source), { method: "GET", signal, headers });
+    if (status !== 200) reject();
+    return verifiedSource(body, tenant, source);
+  }
   async function directory<T>(kind: "repository-bindings" | "source-connections", after: string | undefined,
     signal: AbortSignal, verifiedId: (item: T) => string) {
     if (!tenant || !credential || !id(project) || (after !== undefined && !id(after))) reject();
@@ -115,19 +182,58 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
         return item.id;
       });
     },
-    async connectGitLab({ connectionId, endpointOrigin, fetchCredentialRef }: GitLabSource, key: string, signal: AbortSignal) {
+    gitLabConnection,
+    async configureGitLab(current: ConnectionReceipt, replace: GitLabSettings | undefined, key: string, signal: AbortSignal) {
+      const source = current.metadata.id;
+      verifiedSource(current, tenant, source);
+      const original = current.spec;
+      const spec = replace ? { adapterId: original.adapterId, endpointOrigin: original.endpointOrigin, ...replace } : original;
+      if (!key || !validSettings(spec) || original.gitLabOAuthRef && original.gitLabOAuthRef !== spec.gitLabOAuthRef ||
+        replace && sameSourceSpec(spec, original) || spec.endpointOrigin !== original.endpointOrigin || spec.adapterId !== original.adapterId) reject();
+      const version = current.metadata.resourceVersion;
+      const { status, body } = await requestJSONResponse<ConnectionReceipt>(sourcePath(source) + (replace ? "" : "/recheck"), {
+        method: replace ? "PUT" : "POST", signal,
+        headers: { ...headers, "If-Match": '"' + version + '"', "Idempotency-Key": key,
+          ...(replace ? { "Content-Type": "application/json" } : {}) },
+        body: replace ? JSON.stringify({ spec }) : undefined
+      });
+      verifiedSource(body, tenant, source);
+      if (status !== (replace ? 200 : 202) || !sameSourceSpec(body.spec, spec) ||
+        body.metadata.resourceVersion !== version + (replace ? 1 : 0) || body.metadata.name !== current.metadata.name ||
+        body.metadata.createdAt !== current.metadata.createdAt || replace && body.status.health !== "PENDING") reject();
+      const next = await gitLabConnection(source, signal);
+      if (next.metadata.resourceVersion < body.metadata.resourceVersion || !sameSourceSpec(next.spec, spec) ||
+        next.metadata.name !== current.metadata.name || next.metadata.createdAt !== current.metadata.createdAt) reject();
+      return next;
+    },
+    async gitLabAccount(connection: ConnectionReceipt, command: GitLabAction, signal: AbortSignal) {
+      const source = connection.metadata.id;
+      verifiedSource(connection, tenant, source);
+      if (!tenant || !credential || !id(project) || !id(source) || !connection.spec.gitLabOAuthRef ||
+        command.action !== "DISCONNECT" && connection.spec.gitLabAccess !== "PERSONAL") reject();
+      const path = routes.devops + "projects/" + encodeURIComponent(project) + "/source-connections/" +
+        encodeURIComponent(source) + "/gitlab-account";
+      const { status, body } = await requestJSONResponse<{ scope: Scope; projectId: string; sourceConnectionId: string;
+        endpointOrigin: string; account: GitLabAccount }>(path, {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(command)
+      });
+      if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
+        body.sourceConnectionId !== source || body.endpointOrigin !== connection.spec.endpointOrigin || Object.keys(body).length !== 5) reject();
+      return checkedAccount(body.account, command.action);
+    },
+    async connectGitLab({ connectionId, endpointOrigin, fetchCredentialRef, gitLabAccess, gitLabOAuthRef }: GitLabSource, key: string, signal: AbortSignal) {
       if (!tenant || !credential || !id(project) || !key || !name.test(connectionId) || !validGitLabOrigin(endpointOrigin) ||
-          !validGitLabRef(fetchCredentialRef)) reject();
-      const spec = { adapterId: "source-adapter-gitlab-v1", endpointOrigin, fetchCredentialRef };
+          !validSettings({ fetchCredentialRef, gitLabAccess, gitLabOAuthRef })) reject();
+      const spec = { adapterId: "source-adapter-gitlab-v1", endpointOrigin, fetchCredentialRef, gitLabAccess, gitLabOAuthRef };
       const { body, status } = await requestJSONResponse<ConnectionReceipt>(routes.devops + "source-connections", {
         method: "POST", signal, headers: { ...headers, "Idempotency-Key": key, "Content-Type": "application/json" },
         body: JSON.stringify({ id: connectionId, name: connectionId, spec })
       });
+      verifiedSource(body, tenant, connectionId);
       const meta = body?.metadata;
       if (status !== 201 || body?.apiVersion !== "devops.matrix.xiak.com/v1" || body.kind !== "SourceConnection" ||
           meta?.scope?.tenantId !== tenant || meta.id !== connectionId || meta.name !== connectionId || meta.resourceVersion !== 1 ||
-          body.spec?.adapterId !== spec.adapterId || body.spec.endpointOrigin !== endpointOrigin ||
-          body.spec.fetchCredentialRef !== fetchCredentialRef || Object.keys(body.spec).length !== 3 ||
+          !sameSourceSpec(body.spec, spec) ||
           body.status?.health !== "PENDING" || body.status.reason !== "CONFIGURATION_CHANGED" ||
           stamp(meta.createdAt) !== stamp(meta.updatedAt) || stamp(meta.createdAt) !== stamp(body.status.observedAt)) reject();
     },

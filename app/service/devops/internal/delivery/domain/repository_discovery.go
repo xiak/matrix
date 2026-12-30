@@ -4,15 +4,26 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
-// RepositoryLookup is either a numbered page of the authorized account or
-// confirmation of ONE stable repository. No caller supplies an endpoint,
-// provider URL, permission mask, credential reference or arbitrary query.
+// RepositoryLookup carries one page, one confirmation, or an account operation.
+// Only the authenticated use case sets the actor. The observer adds the ticket.
 type RepositoryLookup struct {
+	Actor   string                        `json:"actor,omitempty"`
+	Project devops.ResourceID             `json:"project,omitempty"`
+	Account *devops.GitLabAccountRequest  `json:"account,omitempty"`
+	Ticket  string                        `json:"-"`
 	Page    uint64                        `json:"page,omitempty"`
 	Confirm *devops.RepositoryBindingSpec `json:"confirm,omitempty"`
 }
 
 func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
+	if q.Actor != "" || q.Project != "" || q.Account != nil {
+		if devops.ValidateID("actor", q.Actor) != nil || devops.ValidateID("project", string(q.Project)) != nil {
+			return false
+		}
+		if q.Account != nil {
+			return q.Account.Valid() && q.Page == 0 && q.Confirm == nil
+		}
+	}
 	if q.Confirm == nil {
 		return q.Page >= 1 && q.Page <= devops.MaxRepositoryPage
 	}
@@ -20,6 +31,7 @@ func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
 }
 
 type RepositoryObservation struct {
+	Account *devops.GitLabAccount          `json:"account,omitempty"`
 	Status  string                         `json:"status"`
 	HasMore bool                           `json:"hasMore,omitempty"`
 	Items   []devops.RepositoryBindingSpec `json:"items,omitempty"`
@@ -36,6 +48,12 @@ const (
 
 func (v RepositoryObservation) Valid(id devops.ResourceID, q RepositoryLookup) bool {
 	if !q.Valid(id) {
+		return false
+	}
+	if v.Account != nil {
+		return q.Account != nil && v.Account.ValidFor(*q.Account) && v.Status == SourceReadable && len(v.Items) == 0 && !v.HasMore
+	}
+	if q.Account != nil && v.Status == SourceReadable {
 		return false
 	}
 	switch v.Status {

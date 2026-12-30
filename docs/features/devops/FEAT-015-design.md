@@ -1618,7 +1618,22 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 | [评审与合入](../../../app/service/devops/internal/delivery/data/gitea/mainline.go) | 提供头提交、基线、评审、保护规则、合并性及合并后的精确提交。条件写入须能证明前置条件和实际结果 | 无法可靠锁定头与基线时只读。变更后重新核验，缺失的评审信息不视作通过 |
 | [原生订阅](../../../app/service/devops/internal/delivery/data/gitea/hooks.go) | 精确仓库和获准的事件集合。只维护本绑定的回调，核对原生订阅标识和投递结果 | 无管理权时保留已获准的只读能力。远端结果未知先核对，解绑不能删除其他订阅 |
 
-**外部 GitLab 仓库。** [GitLab 观测实现](../../../app/service/devops/internal/delivery/data/gitlab/observer.go)只注册 `source-adapter-gitlab-v1` 的连接观测、仓库发现和绑定复核。管理员使用 `GITLAB_API` 用途配置凭据文件，指定租户、连接 ID、HTTPS 实例地址和引用。四者与用途共同定位凭据。连接只保存 `fetchCredentialRef`，不接受钩子和回写凭据。实例地址不含项目路径，按系统或该租户为该地址登记的信任根验证 TLS，不跟随重定向。
+**外部 GitLab 仓库。** [GitLab 适配器](../../../app/service/devops/internal/delivery/data/gitlab/observer.go)在 `source-adapter-gitlab-v1` 下提供连接观测、仓库发现、绑定复核和[个人授权](../../../app/service/devops/internal/delivery/data/gitlab/oauth.go)。运维人员按租户、连接 ID、HTTPS 实例地址、用途和引用配置凭据。实例地址不含项目路径，按系统或该租户为该地址登记的信任根验证 TLS，禁止重定向。连接只保存引用，不接收令牌、钩子和检查回写凭据。
+
+**团队连接。** 在项目的代码仓库页添加仓库时，可以新建连接或选中已有连接打开「GitLab 连接与授权」。连接属于租户，成员可见范围由 IAM 决定。管理员用现有的创建、更新和重检权限设置访问方式，写入带幂等键，更新和重检须提供当前资源版本。团队凭据使用 `GITLAB_API`，可更换 `fetchCredentialRef`，连接的实例和已指定的 OAuth 应用引用固定。修改会影响共用此连接的所有项目，配置变更进入原配置审计。
+
+| 访问方式 | 成员选仓和提交关联 | 后台观测 |
+| --- | --- | --- |
+| 团队服务账号（省略 `gitLabAccess`） | 须有 Matrix 项目和连接权限，仓库范围由服务账号限定 | 用服务账号复核绑定 |
+| `PERSONAL` | 在上述条件上还须有本人当前授权。按仓库号复核两个身份都能读的路径和默认分支。绑定须有发现时的连接版本 | 仅服务账号，个人凭据不交给后台构建、取源或其它成员 |
+| `PAUSED` | 暂停发现、新建关联和授权，保留解除个人授权的入口 | 停止向该实例发起常规观测，保留已有记录 |
+
+**个人授权。** 在目标 GitLab 登记非机密的[公开 OAuth 应用](https://docs.gitlab.com/integration/oauth_provider/)，只申请 `read_api`，精确回调至当前控制台 HTTPS 源上的 `/console/gitlab-return/`。运维人员通过现有凭据安装入口配置 `GITLAB_OAUTH`，其文件包含公开应用 ID `clientId`、回调地址 `redirectUri` 和本地保管的随机 32 字节密钥 `key`（Base64）。密钥不发给 GitLab，应用引用 `gitLabOAuthRef` 与团队凭据引用不同。切换该文件内的密钥或应用会使旧授权无法解密，须核对上游撤销并重新授权。
+
+1. `POST /v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account` 从 IAM 会话取得用户，检查项目读取、仓库列表、来源发现与连接读取权限。查询和确认前后都复核权限与配置，禁止由请求体指定用户、地址或令牌。
+2. `STATUS` 查询当前授权，`AUTHORIZE` 发起五分钟有效的 [PKCE S256 授权](https://docs.gitlab.com/api/oauth2/)。浏览器只接收公开参数。回调页禁止缓存和转介，清除查询串，经同源通道将一次性代码交给发起页。安装 DevOps 时，APISIX 的访问日志省略请求查询串、上游 URI 和来源页。部署方也须让外层代理和日志采集器排除这些字段。`EXCHANGE` 在观测进程消费匹配的状态和校验值，核对权限范围、账号有效性及 GitLab 数字用户 ID。刷新沿用原回调地址，拒绝身份变换。授权范围可能覆盖个人可读的多个项目，平台仅核对身份和团队目录内的候选仓库。
+3. 观测进程按租户、项目、连接、Matrix 用户、应用、实例和修订保护授权。数据库保存 AES-GCM 密文，常规 API 和观测账号均不能直接查表。观测端仅能凭已领取、未完成且有效的请求票据通过受限函数读取或按修订更新。授权码短暂经过查仓队列，不能替代校验值。令牌和校验值不得进入公开回执、配置审计或日志。
+4. `DISCONNECT` 先终止本地授权，再向 GitLab 申请撤销。无法确认时显示 `REVOKE_UNCONFIRMED`，由用户在 GitLab 已授权应用中核实。撤回 Matrix 项目或连接权限即阻止后续访问，GitLab 账号持有人也可直接在上游取消授权。
 
 [项目列表](https://docs.gitlab.com/api/projects/)限定当前成员可访问、至少具备 Reporter 角色的未归档项目。观测进程验证用户有效，按数字项目 ID 查询[默认分支](https://docs.gitlab.com/api/branches/)。多级群组路径逐段校验，项目号按十进制文本传给浏览器。空仓、禁用仓库和没有可信默认分支的项目不可选。确认和重检时重新读取项目，核对当前访问级别、项目号、完整路径和默认分支。项目移动、同名重建或分支变化时均不可借用原选择。`READY` 只说明此次读取核验通过，后续事件、取源、回写和合入各自需要独立的适配能力。
 

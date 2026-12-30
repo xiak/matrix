@@ -21,6 +21,7 @@ import (
 type Workflow interface {
 	GetProject(context.Context, pipelineconfiguration.GetProjectQuery) (devopsv1.DevOpsProject, error)
 	GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error)
+	GitLabAccount(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery, devopsv1.GitLabAccountRequest) (devopsv1.GitLabAccountView, error)
 	DiscoverRepositories(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery) (devopsv1.RepositoryCandidates, error)
 	ListRepositorySources(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error)
 	ListRepositoryBindings(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error)
@@ -99,6 +100,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/release-baseline", value.releaseBaseline)
 	routes.HandleFunc("/v1/projects/{projectId}/release-duty", value.releaseDuty)
 	routes.HandleFunc("/v1/projects/{projectId}/release-integration", value.integration)
+	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account", value.gitLabAccount)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories", value.discoverRepositories)
 	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", repositoryDirectory(value, value.workflow.ListRepositoryBindings))
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections", repositoryDirectory(value, value.workflow.ListRepositorySources))
@@ -357,6 +359,41 @@ func (value *handler) repositoryAccess(r *http.Request, owner port.Authorization
 		return value.authorizeRelated(r, owner, action, kind, id)
 	}
 }
+func (value *handler) gitLabAccount(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !value.acceptEnvelope(w, r, http.MethodPost, true) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	source, ok := pathID(w, r, "sourceConnectionId")
+	if !ok {
+		return
+	}
+	request, ok := decodeJSON[devopsv1.GitLabAccountRequest](w, r)
+	if !ok {
+		return
+	}
+	if !request.Valid() {
+		writeWorkflowError(w, requestID(r), pipelineconfiguration.ErrInvalidArgument)
+		return
+	}
+	read, ok := value.authorize(w, r, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	result, err := value.workflow.GitLabAccount(r.Context(), pipelineconfiguration.DiscoverRepositoriesQuery{
+		ProjectID: project, SourceID: source, ProjectRead: read, Authorize: value.repositoryAccess(r, read),
+	}, request)
+	if err != nil {
+		writeWorkflowError(w, requestID(r), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (value *handler) discoverRepositories(w http.ResponseWriter, r *http.Request) {
 	if !value.acceptQueryEnvelope(w, r, http.MethodGet) {
 		return

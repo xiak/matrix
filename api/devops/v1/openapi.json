@@ -4505,6 +4505,183 @@
         ],
         "type": "object"
       },
+      "GitLabAccount": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "expiresAt": false,
+                "userId": false,
+                "username": false
+              }
+            },
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "LINKED"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "userId",
+                "username",
+                "expiresAt"
+              ]
+            }
+          },
+          {
+            "else": {
+              "properties": {
+                "challenge": false,
+                "clientId": false,
+                "redirectUri": false,
+                "state": false
+              }
+            },
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "AUTHORIZE"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "state",
+                "clientId",
+                "redirectUri",
+                "challenge"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "challenge": {
+            "pattern": "^[a-zA-Z0-9_-]{43}$",
+            "type": "string"
+          },
+          "clientId": {
+            "pattern": "^[a-zA-Z0-9_-]{20,256}$",
+            "type": "string"
+          },
+          "expiresAt": {
+            "maximum": 253402300799,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "redirectUri": {
+            "pattern": "^https://[a-z0-9.:-]+/console/gitlab-return/$",
+            "type": "string"
+          },
+          "state": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "LINKED",
+              "UNLINKED",
+              "REVOKE_UNCONFIRMED",
+              "AUTHORIZE"
+            ],
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "username": {
+            "pattern": "^[a-zA-Z0-9_.-]{1,255}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "GitLabAccountRequest": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "code": false,
+            "state": false
+          }
+        },
+        "if": {
+          "properties": {
+            "action": {
+              "const": "EXCHANGE"
+            }
+          }
+        },
+        "properties": {
+          "action": {
+            "enum": [
+              "STATUS",
+              "AUTHORIZE",
+              "EXCHANGE",
+              "DISCONNECT"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "pattern": "^[A-Za-z0-9_-]{20,256}$",
+            "type": "string"
+          },
+          "state": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "then": {
+          "required": [
+            "state",
+            "code"
+          ]
+        },
+        "type": "object"
+      },
+      "GitLabAccountView": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/GitLabAccount"
+          },
+          "endpointOrigin": {
+            "format": "uri",
+            "maxLength": 512,
+            "minLength": 1,
+            "not": {
+              "pattern": "^https://(?:[a-z0-9-]+\\.)*localhost(?::|$)"
+            },
+            "pattern": "^https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "account",
+          "endpointOrigin",
+          "projectId",
+          "scope",
+          "sourceConnectionId"
+        ],
+        "type": "object"
+      },
       "GoInventory": {
         "additionalProperties": false,
         "description": "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB.",
@@ -14060,7 +14237,30 @@
       },
       "SourceConnectionSpec": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "gitLabAccess": {
+                  "const": "PERSONAL"
+                }
+              },
+              "required": [
+                "gitLabAccess"
+              ]
+            },
+            "then": {
+              "required": [
+                "gitLabOAuthRef"
+              ]
+            }
+          }
+        ],
         "else": {
+          "properties": {
+            "gitLabAccess": false,
+            "gitLabOAuthRef": false
+          },
           "required": [
             "webhookSecretRef",
             "reportCredentialRef"
@@ -14090,6 +14290,16 @@
           "fetchCredentialRef": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "gitLabAccess": {
+            "enum": [
+              "PERSONAL",
+              "PAUSED"
+            ],
+            "type": "string"
+          },
+          "gitLabOAuthRef": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
           "reportCredentialRef": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -14105,6 +14315,11 @@
         "then": {
           "properties": {
             "fetchCredentialRef": {
+              "not": {
+                "pattern": "^[Gg][Ll][Pp][Aa][Tt]-"
+              }
+            },
+            "gitLabOAuthRef": {
               "not": {
                 "pattern": "^[Gg][Ll][Pp][Aa][Tt]-"
               }
@@ -21307,6 +21522,91 @@
           }
         },
         "summary": "List connections authorized for repository discovery without contacting the remote or requiring an executor"
+      }
+    },
+    "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": {
+      "post": {
+        "operationId": "gitLabAccount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitLabAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitLabAccountView"
+                }
+              }
+            },
+            "description": "Personal GitLab authorization in this Matrix project. Credentials never appear in this view."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect, authorize, exchange or disconnect the signed-in user's GitLab account"
       }
     },
     "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories": {
