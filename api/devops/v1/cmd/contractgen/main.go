@@ -731,7 +731,8 @@ func fieldOverlay(owner string, field reflect.StructField, jsonName string, base
 	case "repositoryPath":
 		base = object{
 			"type": "string", "minLength": 3, "maxLength": 257,
-			"pattern": `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`,
+			"not":     object{"pattern": `\.\.`},
+			"pattern": `^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?)+$`,
 		}
 	case "trustedDefaultBranch":
 		base = object{
@@ -2063,6 +2064,13 @@ func deliverySchemas(s object) {
 
 func applySemanticOverlays(schemas object) {
 	deliverySchemas(schemas)
+	source := schemas["SourceConnectionSpec"].(object)
+	source["if"] = object{"properties": object{"adapterId": object{"const": devopsv1.GitLabAdapterID}}}
+	source["then"] = object{"properties": object{
+		"webhookSecretRef": false, "reportCredentialRef": false,
+		"fetchCredentialRef": object{"not": object{"pattern": "^[Gg][Ll][Pp][Aa][Tt]-"}},
+	}}
+	source["else"] = object{"required": []string{"webhookSecretRef", "reportCredentialRef"}}
 	candidates := schemas["RepositoryCandidates"].(object)["properties"].(object)
 	candidates["items"].(object)["maxItems"] = devopsv1.RepositoryDiscoveryPageSize
 	candidates["page"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}

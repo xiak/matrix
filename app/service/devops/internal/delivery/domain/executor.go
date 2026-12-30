@@ -37,6 +37,7 @@ func (p ExecutorProfile) Validate(admit ManagedRepository) error {
 	if devops.ValidateID("executor", string(p.ID)) != nil || devops.ValidateResourceScope(p.Scope) != nil ||
 		devops.ValidateSourceConnectionSpec(p.Source) != nil ||
 		devops.ValidateRepositoryBindingSpec(p.Binding) != nil ||
+		!devops.RepositoryMatchesSource(p.Source.AdapterID, p.Binding) ||
 		admit == nil || !admit(p.Source.AdapterID, p.Binding.ExternalRepositoryID) ||
 		devops.ValidateDigest("registryPin", p.RegistryPin) != nil || len(p.Repository) > 128 || !deliveryPath.MatchString(p.Repository) ||
 		!validSignerAndTarget(p.PublicKey, p.Target) {

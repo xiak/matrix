@@ -1562,6 +1562,18 @@
     "targetUnavailable": "Check unavailable"
   },
   "ProjectRepositories": {
+    "gitLabTitle": "Connect external GitLab",
+    "gitLabCreate": "Create connection",
+    "gitLabCreated": "Connection created. Finding repositories will check GitLab access.",
+    "gitLabNotice": "This creates a tenant connection and requires connection management access. Choose repositories and confirm to link them to the current project.",
+    "gitLabOrigin": "GitLab instance URL",
+    "gitLabOriginHint": "Enter an HTTPS origin with an optional port. Remove paths, credentials and query parameters.",
+    "gitLabRef": "API credential reference",
+    "gitLabRefHint": "Use the GITLAB_API reference configured for this connection and instance by your administrator. Never paste a token.",
+    "gitLabIdHint": "Use lowercase letters, digits and hyphens. Start and end with a letter or digit.",
+    "gitLabConflict": "This connection ID already exists. Go back to select the connection or enter a different ID.",
+    "gitLabInvalid": "Check the connection ID, instance URL and credential reference.",
+    "gitLabFailed": "Could not confirm creation. Retry with the same details or go back to check existing connections.",
     "returnList": "Back to repositories",
     "loadingSources": "Loading authorized connections…",
     "sourcesChanged": "The connection list changed. Reload from the first page.",

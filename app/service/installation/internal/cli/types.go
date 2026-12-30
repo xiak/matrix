@@ -78,12 +78,14 @@ const (
 )
 
 type SourceCredentialRequest struct {
-	Operation SourceCredentialOperation
-	Root      string
-	TenantID  string
-	Purpose   sourcecredential.Purpose
-	Reference string
-	FromFile  string
+	Operation      SourceCredentialOperation
+	Root           string
+	TenantID       string
+	Purpose        sourcecredential.Purpose
+	ConnectionID   string
+	EndpointOrigin string
+	Reference      string
+	FromFile       string
 }
 
 type SourceCredentialResult struct {

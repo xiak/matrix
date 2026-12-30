@@ -2,31 +2,25 @@
 package gitea
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/url"
 	"strconv"
-	"strings"
-	"unicode/utf8"
 
 	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcehttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
 	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
 
 const (
-	AdapterID         = sourcev1.GiteaAdapterID
-	maximumJSONDepth  = 64
-	maximumJSONTokens = 65_536
+	AdapterID = sourcev1.GiteaAdapterID
 )
 
 type Adapter struct{}
@@ -84,7 +78,7 @@ func (*Adapter) AuthenticateAndNormalize(
 	); err != nil {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 	}
-	if rejectAmbiguousJSON(request.Body) != nil {
+	if sourcehttp.RejectAmbiguousJSON(request.Body) != nil {
 		return sourceingress.ProviderChange{}, sourceingress.ErrInvalidArgument
 	}
 	change, err := interpretEvent(event, request.Connection.Spec.EndpointOrigin, request.Body)
@@ -255,79 +249,4 @@ func decodeSignature(value string) ([]byte, bool) {
 	}
 	decoded, err := hex.DecodeString(value)
 	return decoded, err == nil
-}
-
-type jsonBudget struct {
-	remaining int
-}
-
-func rejectAmbiguousJSON(document []byte) error {
-	if !utf8.Valid(document) {
-		return errors.New("provider JSON is not UTF-8")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(document))
-	decoder.UseNumber()
-	budget := &jsonBudget{remaining: maximumJSONTokens}
-	if err := walkJSON(decoder, budget, 0); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("provider JSON contains multiple values")
-	}
-	return nil
-}
-
-func walkJSON(decoder *json.Decoder, budget *jsonBudget, depth int) error {
-	if depth > maximumJSONDepth || budget.remaining < 1 {
-		return errors.New("provider JSON complexity is invalid")
-	}
-	budget.remaining--
-	token, err := decoder.Token()
-	if err != nil {
-		return errors.New("provider JSON is invalid")
-	}
-	delimiter, composite := token.(json.Delim)
-	if !composite {
-		return nil
-	}
-	switch delimiter {
-	case '{':
-		keys := make(map[string]struct{})
-		for decoder.More() {
-			if budget.remaining < 1 {
-				return errors.New("provider JSON complexity is invalid")
-			}
-			budget.remaining--
-			keyToken, err := decoder.Token()
-			key, ok := keyToken.(string)
-			if err != nil || !ok {
-				return errors.New("provider JSON object is invalid")
-			}
-			folded := strings.ToLower(key)
-			if _, duplicate := keys[folded]; duplicate {
-				return errors.New("provider JSON contains duplicate keys")
-			}
-			keys[folded] = struct{}{}
-			if err := walkJSON(decoder, budget, depth+1); err != nil {
-				return err
-			}
-		}
-		closing, err := decoder.Token()
-		if err != nil || closing != json.Delim('}') {
-			return errors.New("provider JSON object is invalid")
-		}
-	case '[':
-		for decoder.More() {
-			if err := walkJSON(decoder, budget, depth+1); err != nil {
-				return err
-			}
-		}
-		closing, err := decoder.Token()
-		if err != nil || closing != json.Delim(']') {
-			return errors.New("provider JSON array is invalid")
-		}
-	default:
-		return errors.New("provider JSON delimiter is invalid")
-	}
-	return nil
 }

@@ -88,7 +88,7 @@ export function validBindingSpec(spec: RepositoryBindingSpec) {
   const branch = spec?.trustedDefaultBranch;
   const path = spec?.repositoryPath;
   return id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && typeof path === "string" &&
-    !path.includes("..") && path.split("/").length === 2 && path.split("/").every(part => segment.test(part)) &&
+    path.length <= 257 && !path.includes("..") && path.includes("/") && path.split("/").every(part => segment.test(part)) &&
     typeof branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
     !branch.includes("..") && !branch.endsWith(".") &&
     branch.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
@@ -108,7 +108,7 @@ export function validManagedSource(source: Slot["profile"]["source"]) {
 }
 
 export function validManagedBinding(spec: RepositoryBindingSpec, connection: string) {
-  return validBindingSpec(spec) && spec.sourceConnectionId === connection &&
+  return validBindingSpec(spec) && spec.repositoryPath.split("/").length === 2 && spec.sourceConnectionId === connection &&
     /^[1-9][0-9]{0,17}$/.test(spec.externalRepositoryId) && Object.keys(spec).length === 4;
 }
 

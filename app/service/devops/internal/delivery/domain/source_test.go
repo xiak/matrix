@@ -70,6 +70,28 @@ func TestSourceConnectionCreationAndCredentialRotation(t *testing.T) {
 	}
 }
 
+func TestRepositoryBindingRespectsSourceNamespaceAndProjectNumber(t *testing.T) {
+	project, connection := mustDevOpsProject(t), mustSourceConnection(t)
+	request := validCreateRepositoryBindingRequest()
+	request.Spec.RepositoryPath = "team/development/platform"
+	request.Spec.ExternalRepositoryID = "9007199254740993"
+	if _, err := NewRepositoryBinding(request, project, connection, domainTime()); !errors.Is(err, ErrReferenceMismatch) {
+		t.Fatalf("non-GitLab nested namespace: %v", err)
+	}
+	connection.Spec.AdapterID = devopsv1.GitLabAdapterID
+	connection.Spec.WebhookSecretRef, connection.Spec.ReportCredentialRef = "", ""
+	binding, err := NewRepositoryBinding(request, project, connection, domainTime())
+	if err != nil || binding.Spec != request.Spec {
+		t.Fatalf("GitLab subgroup or project ID lost: %v", err)
+	}
+	for _, id := range []devopsv1.ResourceID{"01", "0", "9223372036854775808", "arbitrary"} {
+		request.Spec.ExternalRepositoryID = id
+		if _, err := NewRepositoryBinding(request, project, connection, domainTime()); !errors.Is(err, ErrReferenceMismatch) {
+			t.Fatalf("invalid GitLab project number %q: %v", id, err)
+		}
+	}
+}
+
 func TestRepositoryBindingSealsIdentityAndTenantReferences(t *testing.T) {
 	project := mustDevOpsProject(t)
 	connection := mustSourceConnection(t)

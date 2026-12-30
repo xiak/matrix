@@ -166,6 +166,13 @@ func validateRequest(
 	default:
 		return devopsv1.ResourceScope{}, "", errors.New("source credential operation is invalid")
 	}
+	if request.Purpose == sourcecredential.PurposeGitLabAPI {
+		reference, err := sourcecredential.GitLabAPIReference(devopsv1.ResourceID(request.ConnectionID), request.EndpointOrigin, reference)
+		return scope, reference, err
+	}
+	if request.ConnectionID != "" || request.EndpointOrigin != "" {
+		return devopsv1.ResourceScope{}, "", errors.New("unexpected source credential route")
+	}
 	return scope, reference, nil
 }
 

@@ -110,14 +110,31 @@ func validateProjectName(name string) error {
 	return nil
 }
 
+// ValidateGitLabCredentialRef prevents a pasted default GitLab access token
+// from being stored as a publicly readable connection reference.
+func ValidateGitLabCredentialRef(ref ResourceID) error {
+	if strings.HasPrefix(strings.ToLower(string(ref)), "glpat-") {
+		return errors.New("expected an API credential reference, not a token")
+	}
+	return ValidateID("spec.fetchCredentialRef", string(ref))
+}
+
 func ValidateSourceConnectionSpec(value SourceConnectionSpec) error {
-	var problems []error
-	problems = append(problems,
+	problems := []error{
 		ValidateID("spec.adapterId", string(value.AdapterID)),
-		ValidateID("spec.webhookSecretRef", string(value.WebhookSecretRef)),
-		ValidateID("spec.fetchCredentialRef", string(value.FetchCredentialRef)),
-		ValidateID("spec.reportCredentialRef", string(value.ReportCredentialRef)),
 		validateEndpointOrigin(value.EndpointOrigin),
+	}
+	if value.AdapterID == GitLabAdapterID {
+		problems = append(problems, ValidateGitLabCredentialRef(value.FetchCredentialRef))
+		if value.WebhookSecretRef != "" || value.ReportCredentialRef != "" {
+			problems = append(problems, errors.New("a GitLab connection only accepts its API credential reference"))
+		}
+		return errors.Join(problems...)
+	}
+	problems = append(problems,
+		ValidateID("spec.fetchCredentialRef", string(value.FetchCredentialRef)),
+		ValidateID("spec.webhookSecretRef", string(value.WebhookSecretRef)),
+		ValidateID("spec.reportCredentialRef", string(value.ReportCredentialRef)),
 	)
 	if value.WebhookSecretRef == value.FetchCredentialRef ||
 		value.WebhookSecretRef == value.ReportCredentialRef ||
@@ -176,6 +193,16 @@ func ValidateUpdateSourceConnectionRequest(value UpdateSourceConnectionRequest) 
 // SourceConnection resource.
 func ValidateEndpointOrigin(value string) error {
 	return validateEndpointOrigin(value)
+}
+
+// RepositoryMatchesSource checks the source-specific shape after validation
+// of the generic binding. Discovery and observation verify remote identity.
+func RepositoryMatchesSource(adapter ResourceID, spec RepositoryBindingSpec) bool {
+	if adapter != GitLabAdapterID {
+		return strings.Count(spec.RepositoryPath, "/") == 1
+	}
+	id, err := strconv.ParseInt(string(spec.ExternalRepositoryID), 10, 64)
+	return err == nil && id > 0 && strconv.FormatInt(id, 10) == string(spec.ExternalRepositoryID)
 }
 
 func ValidateRepositoryBindingSpec(value RepositoryBindingSpec) error {
@@ -974,8 +1001,8 @@ func validateRepositoryPath(value string) error {
 		return errors.New("repositoryPath is invalid")
 	}
 	segments := strings.Split(value, "/")
-	if len(segments) != 2 {
-		return errors.New("repositoryPath must contain exactly owner and repository")
+	if len(segments) < 2 {
+		return errors.New("repositoryPath must include a namespace and repository")
 	}
 	for _, segment := range segments {
 		if !repositorySegmentPattern.MatchString(segment) || segment == "." ||

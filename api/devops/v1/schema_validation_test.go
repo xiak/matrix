@@ -181,7 +181,22 @@ func TestDevOpsSchemasRejectAuthorityAndTrustedProfileDrift(t *testing.T) {
 
 	connectionSchema := compileDevOpsOpenAPISchema(t, document, "CreateSourceConnectionRequest")
 	connection := loadDevOpsSchemaExample(t, "examples/create-source-connection-request.json")
-	connection["spec"].(map[string]any)["endpointOrigin"] = "https://localhost"
+	config := connection["spec"].(map[string]any)
+	delete(config, "webhookSecretRef")
+	delete(config, "reportCredentialRef")
+	if connectionSchema.Validate(connection) == nil {
+		t.Fatal("source schema accepted missing webhook and reporting identities")
+	}
+	config["adapterId"] = string(GitLabAdapterID)
+	if err := connectionSchema.Validate(connection); err != nil {
+		t.Fatalf("GitLab configuration rejected: %v", err)
+	}
+	config["webhookSecretRef"] = "unused"
+	if connectionSchema.Validate(connection) == nil {
+		t.Fatal("GitLab schema accepted a webhook credential")
+	}
+	delete(config, "webhookSecretRef")
+	config["endpointOrigin"] = "https://localhost"
 	if err := connectionSchema.Validate(connection); err == nil {
 		t.Fatal("loopback source endpoint passed schema validation")
 	}

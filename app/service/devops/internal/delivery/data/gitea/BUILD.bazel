@@ -18,6 +18,7 @@ matrix_go_library(
     deps = [
         "//api/adapter/devopssource/v1:devopssource",
         "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/sourcehttp",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/sourcearchive",
         "//app/service/devops/internal/delivery/usecase/checkreporting",

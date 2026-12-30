@@ -4,7 +4,7 @@ import { Alert, Badge, Button, Checkbox, FormField, Input, NativeSelect, Wizard 
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID } from "../repositories/delivery";
 import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
-import type { RepositoryCandidates, repositoryBindingsClient } from "../repositories/repositoryBindings";
+import { validGitLabOrigin, validGitLabRef, type GitLabSource, type RepositoryCandidates, type repositoryBindingsClient } from "../repositories/repositoryBindings";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
@@ -32,6 +32,8 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
   const t = useTranslations("ProjectRepositories");
   const [source, setSource] = useState("");
   const [manual, setManual] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [created, setCreated] = useState("");
   const [cursors, browse] = useState<string[]>([]);
   const [query, setQuery] = useState<Selection>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -64,7 +66,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     browse(anchors);
     focus();
   }
-  useEffect(() => { focus(); }, [focus, query, confirming, result]);
+  useEffect(() => { if (!connecting) focus(); }, [focus, query, confirming, result, connecting]);
   useLayoutEffect(() => () => active.current?.abort(), []);
   const changePage = (next?: Selection) => {
     setSelected([]);
@@ -116,6 +118,10 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     setBusy(false);
     focus();
   }
+  if (connecting) return <GitLabConnection client={client} onExpired={onExpired} onDenied={onDenied} onBack={id => {
+    setConnecting(false);
+    if (id) { setSource(id); setCreated(id); setManual(true); }
+  }} />;
   const footer = choices ? <>
     <Button variant="secondary" disabled={busy} data-action={submitted ? "finish-repositories" : "edit-selection"}
       onClick={() => submitted ? close() : review(undefined)}>{t(submitted ? "done" : "previous")}</Button>
@@ -170,8 +176,12 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
                 onClick={() => next && changeSources([...cursors, next])}>{t("nextPage")}</Button>
             </div>}
           </>}
-        <Button variant="secondary" className={styles.mode} data-action="toggle-source"
-          onClick={() => changeSources([], !manual)}>{t(manual ? "useDirectory" : "useId")}</Button>
+        {created && source === created && <span role="status">{t("gitLabCreated")}</span>}
+        <div className={styles.source}>
+          <Button variant="secondary" data-action="toggle-source"
+            onClick={() => changeSources([], !manual)}>{t(manual ? "useDirectory" : "useId")}</Button>
+          <Button variant="secondary" data-action="connect-gitlab" onClick={() => setConnecting(true)}>{t("gitLabTitle")}</Button>
+        </div>
         <span>{t("notice")}</span>
       </> : <>
         <div className={styles.source}>
@@ -230,4 +240,72 @@ function Identity({ spec }: { spec: RepositoryBindingSpec }) {
     <strong><bdi>{spec.repositoryPath}</bdi></strong>
     <span>{t("branch")} · <bdi>{spec.trustedDefaultBranch}</bdi>　{t("external")} · <bdi>{spec.externalRepositoryId}</bdi></span>
   </span>;
+}
+
+function GitLabConnection({ client, onExpired, onDenied, onBack }: Pick<Props, "client" | "onExpired" | "onDenied"> & {
+  onBack(connection?: string): void;
+}) {
+  const t = useTranslations("ProjectRepositories");
+  const [draft, setDraft] = useState<GitLabSource>({ connectionId: "", endpointOrigin: "", fetchCredentialRef: "" });
+  const [error, setError] = useState<"gitLabFailed" | "gitLabConflict" | "gitLabInvalid">();
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController>(undefined);
+  const intent = useRef<string>(undefined);
+  const initial = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    initial.current?.focus();
+    return () => { active.current?.abort(); active.current = undefined; };
+  }, []);
+  const { connectionId, endpointOrigin, fetchCredentialRef } = draft;
+  const valid = validName.test(connectionId) && validGitLabOrigin(endpointOrigin) && validGitLabRef(fetchCredentialRef);
+  function update(field: keyof GitLabSource, value: string) {
+    intent.current = undefined;
+    setError(undefined);
+    setDraft({ ...draft, [field]: value });
+  }
+  async function connect() {
+    if (!valid || active.current) return;
+    const request = new AbortController();
+    active.current = request;
+    setError(undefined);
+    setBusy(true);
+    intent.current ??= requestToken("console-");
+    const timer = setTimeout(() => request.abort(), 20000);
+    try {
+      await client.connectGitLab(draft, intent.current, request.signal);
+      if (!request.signal.aborted) onBack(connectionId);
+    } catch (e) {
+      if (active.current !== request) return;
+      const status = e instanceof HttpProblem ? e.status : 0;
+      if (status === 401) { onExpired(); return; }
+      if (status === 403 || status === 404) { onDenied(); return; }
+      setError(status === 409 ? "gitLabConflict" : status === 400 || status === 422 ? "gitLabInvalid" : "gitLabFailed");
+    } finally {
+      clearTimeout(timer);
+      if (active.current === request) { setBusy(false); active.current = undefined; }
+    }
+  }
+  const back = () => onBack();
+  return <Wizard.Page title={t("gitLabTitle")} back={{ label: t("choose"), onClick: back }} busy={busy} onSubmit={connect}
+    actions={<>
+      <Button type="button" variant="secondary" onClick={back} disabled={busy}>{t("cancel")}</Button>
+      <Button type="submit" data-action="create-gitlab" disabled={busy || !valid} loading={busy}>{t("gitLabCreate")}</Button>
+    </>}>
+    <div className={styles.picker} data-gitlab-connection="">
+      <span>{t("gitLabNotice")}</span>
+      <FormField width="medium" label={t("connectionId")} error={connectionId && !validName.test(connectionId) ? t("gitLabIdHint") : undefined}>
+        <Input ref={initial} name="gitlab-id" required placeholder="gitlab-team" autoComplete="off" value={connectionId} maxLength={63}
+          onChange={e => update("connectionId", e.currentTarget.value)} />
+      </FormField>
+      <FormField width="medium" label={t("gitLabOrigin")} error={endpointOrigin && !validGitLabOrigin(endpointOrigin) ? t("gitLabOriginHint") : undefined}>
+        <Input name="gitlab-origin" required type="url" autoComplete="off" placeholder="https://gitlab.example.com" value={endpointOrigin} maxLength={512}
+          onChange={e => update("endpointOrigin", e.currentTarget.value.replace(/^(https:\/\/[^/]+)\/$/, "$1"))} />
+      </FormField>
+      <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")} replaceHintOnError error={fetchCredentialRef && !validGitLabRef(fetchCredentialRef) ? t("gitLabRefHint") : undefined}>
+        <Input name="gitlab-ref" required autoComplete="off" placeholder="gitlab-project-api" value={fetchCredentialRef} maxLength={128}
+          onChange={e => update("fetchCredentialRef", e.currentTarget.value)} />
+      </FormField>
+      {error && <Alert status="warning"><span role="alert">{t(error)}</span></Alert>}
+    </div>
+  </Wizard.Page>;
 }

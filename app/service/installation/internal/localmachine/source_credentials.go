@@ -171,7 +171,7 @@ func sourceCredentialMaterialPath(
 	switch purpose {
 	case sourcecredential.PurposeWebhook:
 		root = layout.DevOpsWebhookCredentialRoot
-	case sourcecredential.PurposeFetch:
+	case sourcecredential.PurposeFetch, sourcecredential.PurposeGitLabAPI:
 		root = layout.DevOpsFetchCredentialRoot
 	case sourcecredential.PurposeReport:
 		root = layout.DevOpsReportCredentialRoot

@@ -45,6 +45,10 @@ type CreateDevOpsProjectRequest struct {
 	Name string     `json:"name"`
 }
 
+// GitLabAdapterID selects the GitLab v4 project discovery contract.
+// Its API credential uses the fetch reference, scoped to this connection.
+const GitLabAdapterID ResourceID = "source-adapter-gitlab-v1"
+
 // SourceConnectionSpec binds one installed source adapter to one exact endpoint
 // origin and secret-store references. Secret values never cross this
 // contract. Adapter and endpoint identity are immutable after creation;
@@ -52,9 +56,9 @@ type CreateDevOpsProjectRequest struct {
 type SourceConnectionSpec struct {
 	AdapterID           ResourceID `json:"adapterId"`
 	EndpointOrigin      string     `json:"endpointOrigin"`
-	WebhookSecretRef    ResourceID `json:"webhookSecretRef"`
+	WebhookSecretRef    ResourceID `json:"webhookSecretRef,omitempty"`
 	FetchCredentialRef  ResourceID `json:"fetchCredentialRef"`
-	ReportCredentialRef ResourceID `json:"reportCredentialRef"`
+	ReportCredentialRef ResourceID `json:"reportCredentialRef,omitempty"`
 }
 
 type SourceConnectionStatus struct {

@@ -9,6 +9,7 @@ matrix_go_library(
     deps = [
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/data/gitea",
+        "//app/service/devops/internal/delivery/data/gitlab",
         "//app/service/devops/internal/delivery/data/postgres",
         "//app/service/devops/internal/delivery/data/sourcecredentialfile",
         "//app/service/devops/internal/delivery/data/sourcetrustfile",

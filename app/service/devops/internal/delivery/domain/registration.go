@@ -163,6 +163,7 @@ func (c Capacity) Validate(admit ManagedRepository) error {
 	seen := map[devops.ResourceID]bool{}
 	for _, b := range c.Repositories {
 		if b.SourceConnectionID != c.Connection || devops.ValidateRepositoryBindingSpec(b) != nil ||
+			!devops.RepositoryMatchesSource(c.Source.AdapterID, b) ||
 			!admit(c.Source.AdapterID, b.ExternalRepositoryID) || seen[b.ExternalRepositoryID] {
 			return ErrPublicationDenied
 		}

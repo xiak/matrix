@@ -345,9 +345,10 @@ func credentialMaterialPath(
 		t.Fatal(err)
 	}
 	relativeRoot := map[sourcecredential.Purpose]string{
-		sourcecredential.PurposeWebhook: layout.DevOpsWebhookCredentialRoot,
-		sourcecredential.PurposeFetch:   layout.DevOpsFetchCredentialRoot,
-		sourcecredential.PurposeReport:  layout.DevOpsReportCredentialRoot,
+		sourcecredential.PurposeWebhook:   layout.DevOpsWebhookCredentialRoot,
+		sourcecredential.PurposeFetch:     layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeGitLabAPI: layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeReport:    layout.DevOpsReportCredentialRoot,
 	}[purpose]
 	return filepath.Join(
 		root, filepath.FromSlash(relativeRoot), directory, sourcecredential.MaterialFilename,
@@ -364,5 +365,39 @@ func assertFault(
 	var value *cli.Fault
 	if !errors.As(err, &value) || value.Class != class || value.Code != code {
 		t.Fatalf("fault=%v (%#v), want %s/%s", err, value, class, code)
+	}
+}
+
+func TestGitLabAPICredentialRequiresOperatorRoute(t *testing.T) {
+	root, _ := installedFixture(t, true, false)
+	b := newBackend(t)
+	value := bytes.Repeat([]byte{'x'}, 20)
+	r := cli.SourceCredentialRequest{Operation: cli.SourceCredentialApply, Root: root, TenantID: "tenant:one", Reference: "project-read", Purpose: sourcecredential.PurposeGitLabAPI, FromFile: writeInput(t, value)}
+	for _, origin := range []string{"", "http://gitlab.example", "https://gitlab.example/project"} {
+		r.EndpointOrigin = origin
+		r.ConnectionID = "import"
+		if _, err := b.RunSourceCredential(context.Background(), r); err == nil {
+			t.Fatal("invalid GitLab route")
+		}
+	}
+	r.EndpointOrigin = "https://gitlab.example"
+	res, err := b.RunSourceCredential(context.Background(), r)
+	if err != nil || res.Reference != r.Reference || res.State != "APPLIED" {
+		t.Fatalf("apply: %v %v", res, err)
+	}
+	ref, err := sourcecredential.GitLabAPIReference("import", r.EndpointOrigin, "project-read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	material := readMaterial(t, root, r.Purpose, r.TenantID, string(ref))
+	defer material.Clear()
+	if !bytes.Equal(material.Current, value) {
+		t.Fatal("wrong read credential")
+	}
+	for _, change := range [][3]string{{"other", r.EndpointOrigin, r.Reference}, {"import", "https://other.example", r.Reference}, {"import", r.EndpointOrigin, "other"}} {
+		x, err := sourcecredential.GitLabAPIReference(devopsv1.ResourceID(change[0]), change[1], devopsv1.ResourceID(change[2]))
+		if err != nil || x == ref {
+			t.Fatal("credential route collision")
+		}
 	}
 }

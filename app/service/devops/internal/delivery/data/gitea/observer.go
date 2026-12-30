@@ -2,21 +2,18 @@ package gitea
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcehttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceobservation"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
@@ -26,7 +23,7 @@ import (
 const (
 	SupportedVersion    = "1.27.3"
 	maximumResponseBody = 64 * 1024
-	requestTimeout      = 5 * time.Second
+	requestTimeout      = sourcehttp.ReadTimeout
 )
 
 type CredentialResolver interface {
@@ -56,26 +53,7 @@ func NewObserver(
 	if trust == nil {
 		return nil, errors.New("Gitea source trust resolver is required")
 	}
-	dialer := &net.Dialer{Timeout: requestTimeout, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   requestTimeout,
-		ResponseHeaderTimeout: requestTimeout,
-		ExpectContinueTimeout: time.Second,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-	}
-	observer, err := newObserver(webhook, fetch, report, &http.Client{
-		Transport: transport,
-		Timeout:   requestTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("provider redirects are not permitted")
-		},
-	})
+	observer, err := newObserver(webhook, fetch, report, sourcehttp.ReadClient(nil))
 	if err != nil {
 		return nil, err
 	}
@@ -417,26 +395,13 @@ func readProviderJSON(ctx context.Context, client *http.Client, endpointOrigin, 
 	if next != nil {
 		*next = hasNext
 	}
-	if !validJSONMediaType(response.Header.Get("Content-Type")) || next == nil && hasNext {
+	if !sourcehttp.ValidJSONMediaType(response.Header.Get("Content-Type")) || next == nil && hasNext {
 		return response.StatusCode, errors.New("provider response media type is invalid")
 	}
-	if rejectAmbiguousJSON(content) != nil || json.Unmarshal(content, target) != nil {
+	if sourcehttp.RejectAmbiguousJSON(content) != nil || json.Unmarshal(content, target) != nil {
 		return response.StatusCode, errors.New("provider response JSON is invalid")
 	}
 	return response.StatusCode, nil
-}
-
-func validJSONMediaType(value string) bool {
-	mediaType, parameters, err := mime.ParseMediaType(value)
-	if err != nil || mediaType != "application/json" {
-		return false
-	}
-	for name, parameter := range parameters {
-		if name != "charset" || !strings.EqualFold(parameter, "utf-8") {
-			return false
-		}
-	}
-	return true
 }
 
 func validUser(value userResponse) bool {
@@ -449,7 +414,8 @@ func repositoryMatches(
 	binding devopsv1.RepositoryBinding,
 	repository repositoryResponse,
 ) bool {
-	if repository.ID < 1 || uint64(repository.ID) > devopsv1.MaximumContractInteger ||
+	if !devopsv1.RepositoryMatchesSource(AdapterID, binding.Spec) ||
+		repository.ID < 1 || uint64(repository.ID) > devopsv1.MaximumContractInteger ||
 		strconv.FormatInt(repository.ID, 10) != string(binding.Spec.ExternalRepositoryID) ||
 		repository.FullName != binding.Spec.RepositoryPath ||
 		repository.DefaultBranch != binding.Spec.TrustedDefaultBranch ||

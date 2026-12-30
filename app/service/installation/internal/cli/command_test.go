@@ -305,6 +305,20 @@ func TestSourceCredentialCommandSurfaceBuildsExactRequests(t *testing.T) {
 			},
 		},
 		{
+			name: "apply GitLab API credential",
+			args: []string{
+				"devops", "source-credential", "apply", "--root", "/srv/matrix",
+				"--tenant", "tenant-one", "--purpose", "GITLAB_API",
+				"--connection-id", "gitlab-team", "--endpoint-origin", "https://gitlab.example.org",
+				"--reference", "team.v1", "--from-file", "/secure/project-api",
+			},
+			want: SourceCredentialRequest{
+				Operation: SourceCredentialApply, Root: "/srv/matrix", TenantID: "tenant-one",
+				ConnectionID: "gitlab-team", EndpointOrigin: "https://gitlab.example.org",
+				Purpose: sourcecredential.PurposeGitLabAPI, Reference: "team.v1", FromFile: "/secure/project-api",
+			},
+		},
+		{
 			name: "apply fetch",
 			args: []string{
 				"devops", "source-credential", "apply", "--root", "/srv/matrix",

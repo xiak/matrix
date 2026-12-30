@@ -13,6 +13,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitlab"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcetrustfile"
@@ -101,6 +102,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	gitlabCredentials, err := sourcecredentialfile.NewResolver(sourcecredential.PurposeGitLabAPI, config.fetchRoot)
+	if err != nil {
+		return err
+	}
+	projects, err := gitlab.NewObserver(gitlabCredentials, trust)
+	if err != nil {
+		return err
+	}
 	repository, err := devopspostgres.NewSourceObservationRepository(pool)
 	if err != nil {
 		return err
@@ -110,7 +119,7 @@ func run(ctx context.Context) error {
 		sourceobservation.Config{
 			WorkerID: config.workerID, LeaseDuration: sourceobservation.LeaseDuration,
 		},
-		provider,
+		provider, projects,
 	)
 	if err != nil {
 		return err
