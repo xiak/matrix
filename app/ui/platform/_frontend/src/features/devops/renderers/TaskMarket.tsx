@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CalendarClock, ChevronRight, FileCode2, FileCheck2, FileSearch, FlaskConical, Link2, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, PageHeader, Dialog, EmptyState, ExpandableFilters, FormField, Input } from "@ui/xiak";
+import { Alert, Badge, Button, Card, Checkbox, ChoiceGroup, PageHeader, Dialog, EmptyState, ExpandableFilters, FormField, Input } from "@ui/xiak";
 import { useDirectorySearch } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, validText } from "../domain/requirement";
@@ -194,22 +194,21 @@ function TaskDialog({ task, team, onClose, onArrange, onStale, ...context }: Con
         </FormField.Group>
         {from && until && !inOrder && <Alert status="warning"><span role="alert">{t("invalidTime")}</span></Alert>}
         {team && <span className={styles.hint}>{t("team.selection")}</span>}
-        {team && <fieldset className={styles.selection}>
-          <legend>{t("team.choose")}</legend>
+        {team && <ChoiceGroup legend={t("team.choose")}>
           {team.map(row => <Checkbox key={row.id} name="check-team-task" value={row.id} checked={chosen.includes(row.id)}
+            description={t("team.inUse", { version: row.active!.version, count: row.active!.minimumPipelines })}
             disabled={!chosen.includes(row.id) && chosen.length >= 4}
             onChange={e => pick(e.currentTarget.checked ? [...chosen, row.id] : chosen.filter(value => value !== row.id))}>
-            <span><bdi>{row.name}</bdi> <span className={styles.hint}>
-              {t("team.inUse", { version: row.active!.version, count: row.active!.minimumPipelines })}</span></span>
+            <bdi>{row.name}</bdi>
           </Checkbox>)}
-        </fieldset>}
-        <fieldset className={styles.selection}>
-          <legend>{t(team ? "team.official" : "choose")}</legend>
+        </ChoiceGroup>}
+        <ChoiceGroup legend={t(team ? "team.official" : "choose")}>
           {planTaskIds.map(id => <Checkbox key={id} name="check-task" value={id} checked={selected.includes(id)}
+            description={t(`summary.${id}`)}
             onChange={e => select(e.currentTarget.checked ? [...selected, id] : selected.filter(value => value !== id))}>
-            <span>{t(`names.${id}`)} <span className={styles.hint}>{t(`summary.${id}`)}</span></span>
+            {t(`names.${id}`)}
           </Checkbox>)}
-        </fieldset>
+        </ChoiceGroup>
         <p className={styles.hint}>{t("planHint")}</p>
         {result && <div ref={report} tabIndex={-1} className={styles.report}>
           {result.data ? <PlanReport data={result.data} team={team} /> : <Alert status="warning">

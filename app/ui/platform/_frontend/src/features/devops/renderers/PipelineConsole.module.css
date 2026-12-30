@@ -102,9 +102,8 @@
   border: var(--xiak-border-subtle);
   border-radius: var(--xiak-radius-small);
 }
-.choices legend { font-weight: 600; padding-inline: .35rem; }
-.choice > span { flex: 1 1 auto; flex-wrap: wrap; gap: var(--xiak-spacing-tight); }
-.consent { font-size: var(--xiak-font-size-body); }
+.choices > legend { font-weight: 600; padding-inline: .35rem; }
+.choice > span { flex: 1 1 auto; flex-wrap: wrap; gap: var(--xiak-choice-row-gap) var(--xiak-choice-gap); }
 .choices > * { min-width: 0; }
 .choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
 .grantActions { display: flex; flex-wrap: wrap; gap: .35rem; }
@@ -302,12 +301,12 @@
 .nodeList {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  gap: .5rem;
+  gap: var(--xiak-choice-gap);
 }
 .nodeList .choice {
   border: var(--xiak-border-subtle);
   border-radius: var(--xiak-radius-small);
-  padding: .65rem;
+  padding: var(--xiak-spacing-tight);
 }
 .nodeList .choice:has(:checked) {
   border-color: var(--xiak-color-accent-text);

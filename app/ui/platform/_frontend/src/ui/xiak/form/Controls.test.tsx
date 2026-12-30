@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ActionMenu, Alert, App, Badge, Button, Checkbox, Dialog, FormField, Input, NativeSelect, RadioGroup, SearchInput, Select, Table, TablePagination, useCursorPagination, TableActions, TableSelectionCell, TagEditor, TextArea, TableHistoryProvider, useTableHistory } from "../index";
+import { ActionMenu, Alert, App, Badge, Button, Checkbox, ChoiceGroup, Dialog, FormField, Input, NativeSelect, Radio, RadioGroup, SearchInput, Select, Switch, Table, TablePagination, useCursorPagination, TableActions, TableSelectionCell, TagEditor, TextArea, TableHistoryProvider, useTableHistory } from "../index";
 
 afterEach(cleanup);
 describe("shared themed controls", () => {
@@ -659,6 +659,43 @@ describe("shared themed controls", () => {
     expect((screen.getByRole("checkbox", { name: "I understand" }) as HTMLInputElement).checked).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Unavailable" }));
     expect((screen.getByRole("checkbox", { name: "Unavailable" }) as HTMLInputElement).checked).toBe(false);
+  });
+  it("keeps switches keyboard accessible and honors group disabling and native form values", async () => {
+    const user = userEvent.setup(), submit = vi.fn();
+    function Settings({ locked }: { locked: boolean }) {
+      const [required, setRequired] = useState(false);
+      return <form aria-label="Plan" onSubmit={submit}>
+        <ChoiceGroup legend="Checks" disabled={locked}>
+          <Switch name="required" checked={required} onChange={event => setRequired(event.currentTarget.checked)}>Require plan</Switch>
+        </ChoiceGroup>
+      </form>;
+    }
+    const { rerender } = render(<Settings locked={false} />);
+    const control = screen.getByRole("switch", { name: "Require plan" }) as HTMLInputElement;
+    const values = () => [...new FormData(control.form!)];
+    await user.click(screen.getByText("Require plan"));
+    expect(values()).toEqual([["required", "on"]]);
+    await user.keyboard("[Space]");
+    expect(control.checked).toBe(false);
+    expect(values()).toEqual([]);
+    await user.keyboard("[Space]");
+    rerender(<Settings locked />);
+    await user.click(screen.getByText("Require plan"));
+    expect(control.checked).toBe(true);
+    expect(values()).toEqual([]);
+    expect(submit).not.toHaveBeenCalled();
+  });
+  it("allows selecting a radio or a checkbox by its description without losing the group name", async () => {
+    const user = userEvent.setup();
+    render(<form aria-label="Sources"><ChoiceGroup legend="Repositories">
+      <Radio name="repo" value="a" defaultChecked>First</Radio>
+      <Radio name="repo" value="b" description="Branch two">Second</Radio>
+      <Checkbox name="check" value="compile" description="Build package">Compile</Checkbox>
+    </ChoiceGroup></form>);
+    expect(screen.getByRole("group", { name: "Repositories" })).toBeTruthy();
+    await user.click(screen.getByText("Branch two"));
+    await user.click(screen.getByText("Build package"));
+    expect([...new FormData(screen.getByRole("form") as HTMLFormElement)]).toEqual([["repo", "b"], ["check", "compile"]]);
   });
   it("styles a real link as a button without nesting interactive elements", async () => {
     const onClick = vi.fn((event: React.MouseEvent) => event.preventDefault());

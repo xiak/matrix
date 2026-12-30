@@ -63,11 +63,10 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
             const checked = prior?.runId === runId && prior.inputDigest === inputDigest;
             return <li key={runId} data-run-id={runId} data-pipeline-id={pipelineId}>
               <Checkbox checked={checked} disabled={!checked && (!!prior || picked.length >= 8)}
+                description={<>{repositoryBindingId} · {headCommit.slice(0, 10)} ·{" "}
+                  <span title={runId} data-workflow-run={runId}>{markers.get(runId) ?? "…" + runId.slice(-10)}</span></>}
                 onChange={() => checked ? remove(runId) : pick([...picked, { pipelineId, runId, inputDigest }])}>
                 <strong>MR #{changeNumber} · {pipelineId}</strong>
-                <small>{repositoryBindingId} · {headCommit.slice(0, 10)} ·{" "}
-                  <span title={runId} data-workflow-run={runId}>{markers.get(runId) ?? "…" + runId.slice(-10)}</span>
-                </small>
               </Checkbox>
             </li>;
           })}

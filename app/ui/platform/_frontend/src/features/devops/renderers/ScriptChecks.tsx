@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Trash2 } from "lucide-react";
-import { Badge, Button, Checkbox, CreateButton, FormField, Input, NativeSelect } from "@ui/xiak";
+import { Badge, Button, Checkbox, ChoiceGroup, CreateButton, FormField, Input, NativeSelect } from "@ui/xiak";
 import { addScript, fileLimit, nextScript, previewWaves, removeScript, type CheckID, type PreviewNode } from "../domain/verificationPreview";
 import type { ScriptTask } from "../repositories/taskCatalog";
 import styles from "./VerificationGraph.module.css";
@@ -73,16 +73,13 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
         </FormField.Group>
         <p className={styles.hint}>{t(params.fileSet === "GO" ? "script.rules" : "script.allRule")}</p>
       </>}
-      <fieldset className={styles.needs}>
-        <legend>{t("script.needs")}</legend>
-        <div className={styles.line}>
-          {nodes.filter(node => node.id !== current.id).map(({ id }) =>
-            <Checkbox key={id} name="node-needs" value={id} disabled={locked} checked={current.needs.includes(id)}
-              onChange={e => replace({ ...current, needs: nodes.map(node => node.id)
-                .filter(key => key === id ? e.currentTarget.checked : current.needs.includes(key)) })}>{id}</Checkbox>)}
-        </div>
-        <p className={styles.hint}>{t("script.shared")}</p>
-      </fieldset>
+      <ChoiceGroup legend={t("script.needs")} layout="inline">
+        {nodes.filter(node => node.id !== current.id).map(({ id }) =>
+          <Checkbox key={id} name="node-needs" value={id} disabled={locked} checked={current.needs.includes(id)}
+            onChange={e => replace({ ...current, needs: nodes.map(node => node.id)
+              .filter(key => key === id ? e.currentTarget.checked : current.needs.includes(key)) })}>{id}</Checkbox>)}
+      </ChoiceGroup>
+      <p className={styles.hint}>{t("script.shared")}</p>
     </div>
     {invalid && <span role="alert" data-graph-error="limit">{invalid.id} · {t("script.invalid")}</span>}
     {!previewWaves(nodes) && <span role="alert" data-graph-error="cycle">{t("script.cycle")}</span>}

@@ -50,19 +50,12 @@
 .panel[data-check-history] .outcomes > div { display: grid; grid-template-rows: subgrid; grid-row: span 2; row-gap: 0; }
 .panel [data-delivery-durations] > p { margin-block: .25rem .5rem; }
 .ids dd, .digest code { color: var(--xiak-color-text-base); user-select: all; }
-.projects { grid-column: 1 / -1; min-width: 0; border: 0; margin: 0; padding: 0; }
-.projects legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
+.projects { grid-column: 1 / -1; }
 .projects > div {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr));
-  gap: var(--xiak-spacing-tight);
   max-height: 12rem;
   overflow-y: auto;
   padding: .25rem;
 }
-.projects label { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; cursor: pointer; }
-.projects input { flex: none; margin: 0; width: 1rem; height: 1rem; }
-.projects small { display: block; color: var(--xiak-color-text-muted); }
 @container metrics (max-width: 40rem) {
   .panel form { grid-template-columns: minmax(0, 1fr); }
   .panel form button { justify-self: end; }

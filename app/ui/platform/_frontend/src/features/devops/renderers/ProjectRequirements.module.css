@@ -110,7 +110,7 @@
 }
 .row > * { min-width: 0; max-width: 100%; }
 .header { justify-content: space-between; gap: .75rem; }
-.row > span:not([data-status]), .linked, .workspace p, .picker p, .choices small {
+.row > span:not([data-status]), .linked, .workspace p, .picker p {
   color: var(--xiak-color-text-muted);
   font-size: var(--xiak-font-size-small);
 }
@@ -137,9 +137,7 @@
 .picker .row > button { overflow-wrap: anywhere; white-space: normal; }
 .choices { padding: 0; list-style: none; max-height: min(42dvh, 25rem); overflow: auto; }
 .choices li { border-top: var(--xiak-border-subtle); }
-.choices label { width: 100%; min-height: 2.75rem; padding-block: .5rem; }
-.choices label > span { min-width: 0; display: grid; gap: .125rem; }
-.choices small { display: block; }
+.choices label { width: 100%; padding-inline: var(--xiak-space-8); }
 .choices [data-workflow-run] { white-space: nowrap; }
 .split {
   border-top: var(--xiak-border-subtle);

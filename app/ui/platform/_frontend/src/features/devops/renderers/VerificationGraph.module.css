@@ -106,9 +106,6 @@
 }
 .instance > strong { min-width: 0; text-wrap: balance; }
 .instance > button { flex: none; }
-.needs { min-width: 0; border: 0; margin: 0; padding: 0; }
-.needs legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
-.needs .line { column-gap: var(--xiak-space-16); }
 .dependencies {
   --mute: var(--xiak-color-text-muted);
   --paper: var(--xiak-color-bg-panel);

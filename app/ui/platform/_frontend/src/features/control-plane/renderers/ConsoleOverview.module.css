@@ -2,6 +2,21 @@
 .inventory {
   --xiak-form-gap: var(--xiak-space-16);
   --xiak-form-label-gap: .3rem;
+  --xiak-choice-size: .8rem;
+  --xiak-choice-mark-size: .55rem;
+  --xiak-radio-dot-size: .3rem;
+  --xiak-choice-gap: var(--xiak-space-8);
+  --xiak-choice-column-gap: var(--xiak-space-16);
+  --xiak-choice-row-gap: .2rem;
+  --xiak-choice-font-size: var(--xiak-font-size-body);
+}
+@media (width < 48em), (pointer: coarse) {
+  .inventory {
+    --xiak-choice-size: .9rem;
+    --xiak-choice-mark-size: .6rem;
+    --xiak-radio-dot-size: .4rem;
+    --xiak-choice-row-gap: 0rem;
+  }
 }
 @media (width < 48em) {
   .inventory {

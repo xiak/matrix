@@ -30,7 +30,7 @@
   .table [data-action="recheck-repository"] { padding-inline: var(--xiak-space-8); }
 }
 
-.picker, .identity, .candidate {
+.picker, .identity {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -41,8 +41,10 @@
 .picker { padding-block-end: var(--xiak-form-gap, var(--xiak-spacing-default)); }
 .picker:focus { outline: none; }
 .picker strong { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
-.candidate { gap: var(--xiak-spacing-tight); border-block-start: var(--xiak-border-subtle); padding-block-start: var(--xiak-spacing-default); }
-.identity { gap: var(--xiak-spacing-micro); }
+.candidate { min-width: 0; border-block-start: var(--xiak-border-subtle); }
+.picker > .candidate { display: grid; gap: var(--xiak-choice-gap); padding-block-start: var(--xiak-space-8); }
+label.candidate { width: 100%; padding: var(--xiak-space-8); }
+.identity { gap: .1rem; }
 .identity span, .source { font-size: var(--xiak-font-size-small); }
 .source { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--xiak-spacing-tight); }
 .mode { justify-self: start; }

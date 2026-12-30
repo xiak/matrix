@@ -1,19 +1,46 @@
 @layer base, xiak, features;
 
 @layer xiak {
-.choice { display: inline-flex; min-height: var(--xiak-choice-row-height); min-width: 0; align-items: flex-start; gap: var(--xiak-spacing-compact); padding-block: calc((var(--xiak-choice-row-height) - var(--xiak-line-height-control)) / 2); color: var(--xiak-color-text-base); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-regular); line-height: var(--xiak-line-height-control); cursor: pointer; }
+.choice {
+  display: inline-flex;
+  min-height: var(--xiak-choice-row-height);
+  min-width: 0;
+  max-width: 100%;
+  align-items: flex-start;
+  gap: var(--xiak-choice-gap, var(--xiak-spacing-compact));
+  padding-block: calc((var(--xiak-choice-row-height) - var(--xiak-line-height-control)) / 2);
+  color: var(--xiak-color-text-base);
+  font-size: var(--xiak-choice-font-size, var(--xiak-font-size-control));
+  font-weight: var(--xiak-font-weight-regular);
+  line-height: var(--xiak-line-height-control);
+  cursor: pointer;
+}
 .choice > span { display: inline-flex; min-width: 0; align-items: center; gap: var(--xiak-spacing-compact); line-height: inherit; overflow-wrap: anywhere; }
+.choice > .caption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .1rem;
+}
+.description {
+  font-size: var(--xiak-font-size-small);
+  color: var(--xiak-color-text-muted);
+  line-height: var(--xiak-line-height-control);
+}
+.choice:has(> .caption) { padding-block: .3rem; }
+.input:disabled + .caption > .description { color: inherit; }
 .choice svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); flex: none; }
 .input { appearance: none; display: grid; place-content: center; width: var(--xiak-choice-size); height: var(--xiak-choice-size); flex: none; margin: calc((var(--xiak-line-height-control) - var(--xiak-choice-size)) / 2) 0 0; border: var(--xiak-border-control); border-radius: var(--xiak-choice-radius); background: var(--xiak-color-bg-input); cursor: inherit; transition: background-color var(--xiak-motion-fast), border-color var(--xiak-motion-fast); }
 .input[type="radio"] { border-radius: 50%; }
 .input::before { width: var(--xiak-radio-dot-size); height: var(--xiak-radio-dot-size); border-radius: 50%; background: var(--xiak-color-text-on-accent); transform: scale(0); transition: transform var(--xiak-motion-panel) var(--xiak-ease-select); content: ""; }
-.input[type="checkbox"]::before { width: var(--xiak-choice-mark-size); height: var(--xiak-choice-mark-size); border-radius: 0; clip-path: polygon(12% 44%, 38% 68%, 88% 12%, 100% 24%, 40% 90%, 0 55%); }
+.input[type="checkbox"]:not([role="switch"])::before { width: var(--xiak-choice-mark-size); height: var(--xiak-choice-mark-size); border-radius: 0; clip-path: polygon(12% 44%, 38% 68%, 88% 12%, 100% 24%, 40% 90%, 0 55%); }
 .input:checked { border-color: var(--xiak-color-accent-primary); background: var(--xiak-color-accent-primary); }
 .input:checked::before { transform: scale(1); }
 .input:indeterminate { border-color: var(--xiak-color-accent-primary); background: var(--xiak-color-accent-primary); }
 .input:indeterminate::before { transform: scale(1); clip-path: none; height: 0.125rem; border-radius: 0; }
-.choice:hover .input:not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-border-control-hover); background: var(--xiak-color-bg-control-hover); }
-.choice:hover .input:is(:checked, :indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-hover); background: var(--xiak-color-accent-hover); }
+@media (hover: hover) {
+  .choice:hover .input:not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-border-control-hover); background: var(--xiak-color-bg-control-hover); }
+  .choice:hover .input:is(:checked, :indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-hover); background: var(--xiak-color-accent-hover); }
+}
 .choice:active .input:not(:disabled):not([aria-invalid="true"]) { background: var(--xiak-color-bg-control-pressed); }
 .choice:active .input:is(:checked, :indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-pressed); background: var(--xiak-color-accent-pressed); }
 .input:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.125rem; }
@@ -21,9 +48,70 @@
 .choice:has(:disabled) { color: var(--xiak-color-text-disabled); cursor: not-allowed; }
 .input:disabled { border-color: var(--xiak-color-border-subtle); background: var(--xiak-color-bg-control-hover); }
 .input:disabled::before { background: var(--xiak-color-text-disabled); }
+@media (forced-colors: none) {
+  .input[role="switch"] {
+    --track-height: .9rem;
+    --track-width: 1.6rem;
+    width: var(--track-width);
+    height: var(--track-height);
+    border-radius: var(--track-height);
+    margin-block-start: calc((var(--xiak-line-height-control) - var(--track-height)) / 2);
+    justify-content: start;
+    padding-inline: 1px;
+  }
+  .input[role="switch"]::before {
+    width: calc(var(--track-height) - 4px);
+    height: calc(var(--track-height) - 4px);
+    transform: translateX(0);
+    transition-duration: var(--xiak-motion-fast);
+  }
+  .input[role="switch"]:enabled:not(:checked)::before { background: var(--xiak-color-text-muted); }
+  .input[role="switch"]:checked::before { transform: translateX(calc(var(--track-width) - var(--track-height))); }
+  @media (width < 48em), (pointer: coarse) {
+    .input[role="switch"] { --track-height: 1rem; --track-width: 1.8rem; }
+  }
+}
 .group { min-width: 0; margin: 0; border: 0; padding: 0; }
-.group legend { margin-bottom: var(--xiak-spacing-narrow); padding: 0; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); }
-.options { display: flex; flex-wrap: wrap; gap: var(--xiak-spacing-narrow) var(--xiak-spacing-default); }
+.group > legend { max-width: 100%; margin-bottom: var(--xiak-form-label-gap, var(--xiak-spacing-narrow)); padding: 0; color: var(--xiak-color-text-muted); font-size: var(--xiak-choice-font-size, var(--xiak-font-size-control)); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--xiak-choice-row-gap, var(--xiak-spacing-narrow)) var(--xiak-choice-column-gap, var(--xiak-spacing-default));
+}
+.options[data-layout="stack"], .options[data-layout="grid"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.options[data-layout="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); }
+@media (width >= 48em) {
+  .options[data-layout="stack"] > .choice > .caption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--xiak-choice-gap, var(--xiak-spacing-compact));
+  }
+}
+.options[data-layout="buttons"] { gap: var(--xiak-space-8); }
+.options[data-layout="buttons"] > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background-color: var(--xiak-color-bg-control);
+}
+.options[data-layout="buttons"] > button[aria-pressed="true"] {
+  border-color: var(--xiak-color-accent-text);
+  color: var(--xiak-color-accent-text);
+  background-color: var(--xiak-color-accent-haze);
+}
+.options[data-layout="buttons"] > button:disabled {
+  color: var(--xiak-color-button-disabled-label);
+  background-color: var(--xiak-color-button-disabled);
+}
+@media (width < 48em) {
+  .options[data-layout="buttons"] > button { flex: 1 1 auto; font-size: var(--xiak-font-size-body); }
+}
 .group[data-variant="text"] > legend, .choice[data-variant="text"] > input { position: absolute; width: 0.0625rem; height: 0.0625rem; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .choice[data-variant="text"] { position: relative; min-height: var(--xiak-choice-row-height); align-items: center; gap: 0; border-radius: var(--xiak-radius-small); padding-inline: var(--xiak-spacing-tight); color: var(--xiak-color-text-muted); }
 .choice[data-variant="text"] > input:checked + span { color: var(--xiak-color-accent-text); font-weight: var(--xiak-font-weight-semibold); }
