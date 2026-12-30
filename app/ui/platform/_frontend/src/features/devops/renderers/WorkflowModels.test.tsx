@@ -1,0 +1,478 @@
+import type { ReactNode } from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { LocaleProvider } from "@/i18n/LocaleProvider";
+import { activationIssue, connectionIssue, draftIssue, example, presets, type WorkflowGraph } from "../domain/workflowModel";
+import { installedRoutes } from "../repositories/delivery";
+import { workflowModels } from "../repositories/workflowModels";
+import WorkflowModels from "./WorkflowModels";
+import TaskMarket from "./TaskMarket";
+import { jobLayout, modelCardWidth, modelingBounds, modelingFit, stageWidth } from "./jobLayout";
+
+// Isolate editor behavior from the SDK's browser-only viewport and render all real cards.
+vi.mock("./PipelineJobGraph", () => ({
+  PipelineJobGraph: ({ columns }: { columns: { heading: ReactNode; jobs: { id: string; content: ReactNode }[] }[] }) =>
+    columns.map((c, i) => <div key={i}>{c.heading}{c.jobs.map(job => <div key={job.id}>{job.content}</div>)}</div>)
+}));
+
+const project = { id: "shop", name: "Shop" };
+const scope = { scope: { tenantId: "tenant" }, projectId: project.id };
+const onExpired = vi.fn();
+const props = { tenant: "tenant", project, credential: "reader", routes: installedRoutes, salesClosed: false,
+  onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn() };
+const root = installedRoutes.devops + "projects/shop/";
+const number = (name: string, maximum: number) => ({ name, type: "INTEGER", required: true, minimum: 1, maximum });
+const choices = (name: string, ...options: string[]) => ({ name, type: "ENUM", required: true, options });
+function descriptor(code: string, category: string, kind: string, ...parameters: object[]) {
+  return { code, category, kind, kindVersion: 1, availability: "MODELING", parameters };
+}
+// The wire order, including the pipeline parameters and options, is not a rendering contract.
+const catalog = { ...scope, items: [
+  descriptor("WF-011", "CONTROL", "JOIN"),
+  descriptor("WF-010", "GATE", "APPROVAL", number("timeoutHours", 168)),
+  descriptor("WF-009", "GATE", "EXECUTION_ORIGIN"),
+  descriptor("WF-008", "GATE", "SECURITY_CHECK", choices("reportType", "STATIC_ANALYSIS", "DEPENDENCY_RISK")),
+  descriptor("WF-007", "GATE", "CODE_REVIEW", number("minimumReviews", 8)),
+  descriptor("WF-006", "EXECUTION", "JOINT_TEST"),
+  descriptor("WF-005", "EXECUTION", "PIPELINE", { name: "pipelineId", type: "PIPELINE", required: false },
+    choices("mode", "INVOKE", "OBSERVE")),
+  descriptor("WF-004", "SOURCE", "SOURCE_CHECK"),
+  descriptor("WF-003", "SOURCE", "SHADOW_BRANCH", choices("base", "TARGET", "SOURCE")),
+  descriptor("WF-002", "INTEGRATION", "JIRA_TRANSITION", { name: "targetStatus", type: "TEXT", required: true, maxLength: 64 }),
+  descriptor("WF-001", "INTEGRATION", "JIRA_SYNC", choices("direction", "PULL", "PUSH"))
+] };
+const id = "flow-" + "a".repeat(32);
+const first = { ...scope, id, name: "Media", subject: "RELEASE", revision: 1, version: 1, action: "SAVE",
+  digest: "sha256:" + "a".repeat(64), recordedAt: "2026-12-05T00:00:00Z", actorId: "author" };
+const active = { ...first, active: { version: 1, digest: first.digest }, revision: 2, action: "ACTIVATE", actorId: "reviewer" };
+const graph = example("release", key => key).graph;
+const query = (selector: string) => document.querySelector<HTMLInputElement>(selector)!;
+const action = (key: string) => query("[data-action=" + key + "]");
+const field = (key: string) => query("[name=" + key + "]");
+const fill = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
+const click = (key: string) => fireEvent.click(action(key));
+const view = () => <LocaleProvider><WorkflowModels {...props} /></LocaleProvider>;
+const ready = async (key = "new-node") => waitFor(() => expect(action(key)).toBeTruthy());
+
+function service(models: object[] = [], types: object | number = catalog, replies: (object | number)[] = []) {
+  const api = vi.fn(async (url: string, init: RequestInit) => {
+    const response = url === root + "workflow-node-types" ? types :
+      url === root + "workflow-models" && init.method === "GET" ? { ...scope, items: models } :
+        url === root + "task-catalog" ? 403 : replies.shift() ?? 500;
+    return typeof response === "number" ? Response.json({ code: "ERROR" }, { status: response }) : Response.json(response);
+  });
+  vi.stubGlobal("fetch", api);
+  return api;
+}
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+it("starts without any pipelines, searches the official library and wires successors without dispatching", async () => {
+  const api = service();
+  render(view());
+  await ready("new-model");
+  expect(api.mock.calls.map(([url]) => url)).toEqual([root + "workflow-models"]);
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=blank]"));
+  await ready();
+  expect(action("save-model").disabled).toBe(true);
+  fill("model-name", "Demo");
+  expect(action("save-model").disabled).toBe(false);
+  const stage = query("[data-model-stage=s1]");
+  fireEvent.contextMenu(stage);
+  expect(document.activeElement).toBe(field("node-search"));
+  fill("node-search", "unknown");
+  expect(query("[data-model-kind]")).toBeNull();
+  fireEvent.keyDown(field("node-search"), { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(stage));
+  fireEvent.keyDown(stage, { key: "F10", shiftKey: true });
+  fill("node-search", "Jira");
+  fireEvent.keyDown(field("node-search"), { key: "ArrowDown" });
+  expect(query("[data-model-kind=JIRA_TRANSITION]").getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(field("node-search"), { key: "ArrowUp" });
+  fireEvent.keyDown(field("node-search"), { key: "Enter" });
+  expect(field("jira-direction").value).toBe("PULL");
+  fireEvent.click(query("[data-node-after=n1]"));
+  fill("node-search", "wf-005");
+  fireEvent.keyDown(field("node-search"), { key: "Enter" });
+  expect(document.activeElement).toBe(field("node-name"));
+  expect(field("node-mode").value).toBe("OBSERVE");
+  expect(field("node-pipeline").value).toBe("");
+  expect(field("node-needs").checked).toBe(true);
+  fireEvent.click(field("node-needs"));
+  expect(field("node-needs").checked).toBe(false);
+  click("model-templates");
+  fireEvent.click(query("[data-model-preset=release]"));
+  expect(field("model-name").value).toBe("Demo");
+  fireEvent.click(query("[data-confirm=discard-model]"));
+  expect(document.querySelectorAll("[data-model-node]")).toHaveLength(7);
+  fireEvent.click(query("[data-model-node=n6]"));
+  fill("timeout-hours", "12");
+  expect(query("[data-node-summary=n6]").textContent).toBe("等待 12 小时");
+  fireEvent.click(query("[data-model-node=n7]"));
+  fill("target-status", "");
+  expect(query("[data-node-summary=n7]").textContent).toBe("待配置");
+  expect(action("save-model").disabled).toBe(true);
+  expect(api.mock.calls.map(([url]) => url)).toEqual([root + "workflow-models", root + "workflow-node-types"]);
+});
+
+function desktopCanvas() {
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly resize: () => void) {}
+    observe(element: HTMLElement) {
+      if (!element.hasAttribute("data-grouped")) return;
+      Object.defineProperty(element, "clientWidth", { configurable: true, value: 1200 });
+      this.resize();
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+}
+
+it("edits the same parameters in a desktop card and its inspector without changing unrelated nodes", async () => {
+  desktopCanvas();
+  const api = service();
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=release]"));
+  await waitFor(() => expect(field("n1-jira-direction")?.disabled).toBe(false));
+  expect(field("node-name")).toBeNull();
+  expect(fireEvent.contextMenu(field("n1-jira-direction"))).toBe(true);
+  const direction = query("[data-model-field=n1-jira-direction]");
+  expect(fireEvent.contextMenu(direction)).toBe(true);
+  fireEvent.click(direction);
+  expect(field("option-search")).toBeNull();
+  fireEvent.click(query("[role=option][data-value=PUSH]"));
+  expect(document.activeElement).toBe(direction);
+  fireEvent.click(query("[data-step-for=n1-jira-direction][data-step=prev]"));
+  expect(field("n1-jira-direction").value).toBe("PULL");
+  fireEvent.click(query("[data-step-for=n1-jira-direction][data-step=next]"));
+  fill("n6-timeout-hours", "0");
+  expect(action("save-model").disabled).toBe(true);
+  fill("n6-timeout-hours", "15");
+  fireEvent.click(query("[data-fold-node=n6]"));
+  expect(field("n6-timeout-hours")).toBeNull();
+  expect(query("[data-output=n6]")).toBeTruthy();
+  fireEvent.click(query("[data-model-node=n6]"));
+  expect(field("timeout-hours").value).toBe("15");
+  fill("timeout-hours", "36");
+  click("close-inspector");
+  expect(document.activeElement).toBe(query("[data-model-node=n6]"));
+  fireEvent.click(query("[data-fold-node=n6]"));
+  expect(field("n6-timeout-hours").value).toBe("36");
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  expect(action("save-model").disabled).toBe(false);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("keeps rejected number text verbatim in both views and only steps inside the declared range", async () => {
+  desktopCanvas();
+  const api = service();
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=release]"));
+  await waitFor(() => expect(field("n4-minimum-reviews")?.disabled).toBe(false));
+  fireEvent.click(query("[data-model-node=n4]"));
+  const step = (name: string, dir: string) => query(`[data-step-for=${name}][data-step=${dir}]`);
+  expect(step("minimum-reviews", "prev").disabled).toBe(true);
+  for (const invalid of ["0", "-1", "+1", "1e0", "3.0", "9", ""]) {
+    fill("n4-minimum-reviews", invalid);
+    expect(field("minimum-reviews").value).toBe(invalid);
+    expect(field("minimum-reviews").getAttribute("aria-invalid")).toBe("true");
+    expect(action("save-model").disabled).toBe(true);
+  }
+  fill("minimum-reviews", "7");
+  fireEvent.keyDown(field("n4-minimum-reviews"), { key: "ArrowUp" });
+  expect(field("minimum-reviews").value).toBe("8");
+  expect(step("n4-minimum-reviews", "next").disabled).toBe(true);
+  fireEvent.click(step("minimum-reviews", "prev"));
+  expect(field("n4-minimum-reviews").value).toBe("7");
+  fill("n6-timeout-hours", "169");
+  expect(action("save-model").disabled).toBe(true);
+  fill("n6-timeout-hours", "168");
+  expect(step("n6-timeout-hours", "next").disabled).toBe(true);
+  expect(action("save-model").disabled).toBe(false);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("searches by full pipeline ID or name and node code without mixing same-name choices or dispatching", async () => {
+  desktopCanvas();
+  const api = service();
+  const pipelines = Array.from({ length: 72 }, (_, i) => ({
+    id: "a".repeat(126) + String(i).padStart(2, "0"), name: i < 3 ? "Video" : "Stream " + i
+  }));
+  render(<LocaleProvider><WorkflowModels {...props} pipelines={pipelines} /></LocaleProvider>);
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=release]"));
+  const trigger = (name: string) => query("[data-model-field=" + name + "]");
+  await waitFor(() => expect(trigger("n3-node-pipeline")?.disabled).toBe(false));
+  fireEvent.click(trigger("n3-node-pipeline"));
+  expect(document.activeElement).toBe(field("option-search"));
+  fill("option-search", "VIDEO");
+  expect(document.querySelectorAll("[role=option]")).toHaveLength(3);
+  fireEvent.keyDown(field("option-search"), { key: "ArrowDown" });
+  fireEvent.keyDown(field("option-search"), { key: "Enter" });
+  expect(field("n3-node-pipeline").value).toBe(pipelines[1]!.id);
+  const firstMarker = trigger("n3-node-pipeline").textContent;
+  fireEvent.click(query("[data-model-node=n3]"));
+  fireEvent.click(trigger("node-pipeline"));
+  fill("option-search", pipelines[2]!.id);
+  expect(query("[role=option]").textContent).toContain(pipelines[2]!.id);
+  fireEvent.click(query("[role=option]"));
+  expect(field("n3-node-pipeline").value).toBe(pipelines[2]!.id);
+  expect(trigger("n3-node-pipeline").textContent).not.toBe(firstMarker);
+  const selectedMarker = trigger("n3-node-pipeline").textContent!;
+  click("toggle-layout");
+  expect(query("[data-node-summary=n3]").textContent).toContain(selectedMarker);
+  click("toggle-layout");
+  fireEvent.click(trigger("node-kind"));
+  fill("option-search", "unknown");
+  expect(query("[role=option]")).toBeNull();
+  fireEvent.keyDown(field("option-search"), { key: "Escape" });
+  expect(document.activeElement).toBe(trigger("node-kind"));
+  fireEvent.click(trigger("node-kind"));
+  fill("option-search", "wf-002");
+  fireEvent.keyDown(field("option-search"), { key: "Enter" });
+  expect(field("n3-node-pipeline")).toBeNull();
+  const text = "验收".repeat(32);
+  fill("target-status", text + "a");
+  expect(action("save-model").disabled).toBe(true);
+  fill("n3-target-status", text);
+  expect(field("target-status").value).toBe(text);
+  expect(action("save-model").disabled).toBe(false);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("routes a pointer menu to the clicked node and returns from its successor search to that same node", async () => {
+  const api = service();
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=daily]"));
+  await ready();
+  const node = query("[data-model-node=n3]");
+  const rightClick = () => fireEvent.contextMenu(node, { clientX: 932, clientY: 628 });
+  expect(rightClick()).toBe(false);
+  const menu = screen.getByRole("menu");
+  expect(menu.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(menu, { key: "End" });
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "删除节点" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(node);
+  rightClick();
+  fireEvent.click(query("[data-node-action=after]"));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(field("node-search"));
+  fireEvent.keyDown(field("node-search"), { key: "Escape" });
+  expect(document.activeElement).toBe(node);
+  rightClick();
+  fireEvent.click(query("[data-node-action=after]"));
+  fill("node-search", "WF-010");
+  fireEvent.keyDown(field("node-search"), { key: "Enter" });
+  expect(query("[name=node-needs]:checked").value).toBe("n3");
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("connects across stages, rejects invalid connections and confirms removal of another node's dependency", async () => {
+  service();
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=daily]"));
+  await ready();
+  function connect(a: string, b: string) {
+    fireEvent.click(query("[data-output=" + a + "]"));
+    fireEvent.click(query("[data-input=" + b + "]"));
+  }
+  connect("n2", "n3");
+  expect(screen.getByText("只能连到更晚的阶段。")).toBeTruthy();
+  connect("n4", "n1");
+  expect(screen.getByText("只能连到更晚的阶段。")).toBeTruthy();
+  fireEvent.click(query("[data-output=n1]"));
+  expect(query("[data-input=n4]").dataset.connectable).toBe("true");
+  expect(query("[data-input=n3]").dataset.connectable).toBe("false");
+  fireEvent.keyDown(query("[data-output=n1]"), { key: "Escape" });
+  expect(query("[data-connectable]")).toBeNull();
+  connect("n1", "n4");
+  const checked = () => [...document.querySelectorAll<HTMLInputElement>("[name=node-needs]:checked")].map(n => n.value);
+  expect(checked()).toEqual(["n1", "n2", "n3"]);
+  connect("n1", "n4");
+  expect(screen.getByText("这两个节点已经直接相连。")).toBeTruthy();
+  expect(checked()).toHaveLength(3);
+  fireEvent.contextMenu(query("[data-model-node=n1]"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "复制节点" }));
+  expect(query("[data-model-node=n5]")).toBeTruthy();
+  fireEvent.keyDown(query("[data-model-node=n2]"), { key: "F10", shiftKey: true });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除节点" }));
+  expect(query("[data-model-node=n2]")).toBeTruthy();
+  fireEvent.click(query("[data-confirm=delete-node]"));
+  expect(query("[data-model-node=n2]")).toBeNull();
+  fireEvent.click(query("[data-model-node=n4]"));
+  expect(checked()).toEqual(["n1", "n3"]);
+});
+
+it("keeps filter and focus, pins separate save and activation commands and only copies historical definitions", async () => {
+  const api = service([first, { ...first, id: "flow-" + "b".repeat(32), name: "Tools" }], catalog,
+    [{ ...first, graph }, { ...active, graph }, { ...first, graph }]);
+  render(view());
+  await ready("open-model");
+  fireEvent.click(query("[data-search-toggle=model-search]"));
+  click("refresh-models");
+  expect(field("model-search").disabled).toBe(true);
+  expect(action("new-model").disabled).toBe(true);
+  await waitFor(() => expect(field("model-search").disabled).toBe(false));
+  fill("model-search", "Media");
+  fireEvent.click(query("[data-model-id]"));
+  await ready();
+  expect(action("save-model").disabled).toBe(true);
+  click("activate-model");
+  expect(api.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
+  fireEvent.click(query("[data-confirm=activate-model]"));
+  await waitFor(() => expect(action("previous-revision").disabled).toBe(false));
+  const posts = api.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(String(posts[0]![1].body))).toEqual({ action: "ACTIVATE", id, digest: first.digest, expectedRevision: 1 });
+  expect(posts[0]![1].headers).toMatchObject({ "Idempotency-Key": expect.any(String) });
+  click("previous-revision");
+  await ready("copy-model");
+  expect(field("node-name").disabled).toBe(true);
+  expect(action("activate-model")).toBeNull();
+  expect(action("save-model")).toBeNull();
+  expect(fireEvent.contextMenu(query("[data-model-node=n1]"))).toBe(true);
+  expect(api.mock.calls.filter(([url]) => url.endsWith("?id=" + id + "&revision=1"))).toHaveLength(2);
+  click("copy-model");
+  expect(field("model-name").value).toBe("");
+  expect(field("model-subject").disabled).toBe(false);
+  click("model-library");
+  fireEvent.click(query("[data-confirm=discard-model]"));
+  await ready("open-model");
+  expect(field("model-search").value).toBe("Media");
+  expect(document.activeElement).toBe(action("open-model"));
+  expect(api.mock.calls.filter(([url]) => url.endsWith("workflow-node-types"))).toHaveLength(1);
+});
+
+it("retries a lost save with the same key, then removes evidence on loss of access", async () => {
+  const saved = { ...first, subject: "REQUIREMENT", graph: { stages: [{ id: "s1", name: "准备" }], nodes: [] } };
+  const api = service([], catalog, [503, saved, 403]);
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=blank]"));
+  await ready();
+  fill("model-name", saved.name);
+  click("save-model");
+  await screen.findByRole("alert");
+  click("save-model");
+  await ready("copy-model");
+  const posts = api.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(posts).toHaveLength(2);
+  expect(posts[0]![1].headers).toMatchObject({ "Idempotency-Key": expect.any(String) });
+  expect(posts[1]![1].headers).toEqual(posts[0]![1].headers);
+  expect(JSON.parse(String(posts[1]![1].body))).toEqual({ action: "SAVE", expectedRevision: 0,
+    name: saved.name, subject: saved.subject, graph: saved.graph });
+  expect(action("activate-model").disabled).toBe(true);
+  fill("stage-name", "Source");
+  click("save-model");
+  await waitFor(() => expect(query("[data-model-editor]")).toBeNull());
+  expect(document.body.textContent).not.toContain("Media");
+});
+
+it.each([503, { ...catalog, items: catalog.items.map(item => item.kind === "PIPELINE" ? { ...item, kindVersion: 2 } : item) }])(
+  "leaves saved definitions readable when the node directory cannot be verified", async types => {
+    service([first], types, [{ ...first, graph }]);
+    render(view());
+    await ready("open-model");
+    click("open-model");
+    await ready("retry-node-types");
+    await ready("copy-model");
+    expect(field("node-name").disabled).toBe(true);
+    expect(action("new-node")).toBeNull();
+    expect(action("activate-model").disabled).toBe(true);
+  });
+
+it("opens the node market on demand, using the same codes, uses and parameter ranges as the editor", async () => {
+  const api = service();
+  const onModel = vi.fn();
+  render(<LocaleProvider><TaskMarket {...props} onModel={onModel} /></LocaleProvider>);
+  expect(api).not.toHaveBeenCalled();
+  click("workflow-node-market");
+  await waitFor(() => expect(document.querySelectorAll("[data-market-node]")).toHaveLength(11));
+  fireEvent.click(query("[data-search-toggle=market-node-search]"));
+  fill("market-node-search", "approval");
+  expect(query("[data-market-node=APPROVAL]")).toBeTruthy();
+  fill("market-node-search", "WF-010");
+  expect(document.querySelectorAll("[data-market-node]")).toHaveLength(1);
+  fireEvent.click(query("[data-market-node=APPROVAL]"));
+  expect(query("[data-node-detail=APPROVAL]").textContent).toContain("1–168");
+  click("model-from-node");
+  expect(onModel).toHaveBeenCalledOnce();
+  expect(api.mock.calls.filter(([url]) => url.endsWith("workflow-node-types"))).toHaveLength(1);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("keeps cross-stage dependencies and the first stage anchored when a long label widens one column", () => {
+  const layout = (content: number) => jobLayout({
+    modeling: true, dense: false, columns: [
+      { jobs: [{ id: "source", after: [] }] },
+      { cardWidth: modelCardWidth(content), jobs: [{ id: "review", after: ["source"] }] },
+      { jobs: [{ id: "approve", after: ["source", "review"] }] }
+    ]
+  });
+  const narrow = layout(36), wide = layout(310);
+  const growth = modelCardWidth(310) - modelCardWidth(36);
+  expect(growth).toBeGreaterThan(0);
+  expect(modelCardWidth(5000)).toBe(modelCardWidth(1000));
+  function x(graph: ReturnType<typeof layout>, id: string) {
+    return graph.nodes.find(n => n.id === id)!.meta!.position!.x;
+  }
+  expect(x(wide, "source")).toBe(x(narrow, "source"));
+  expect(x(wide, "approve") - x(narrow, "approve")).toBe(growth);
+  expect(x(wide, "review") - x(wide, "source")).toBeGreaterThan((stageWidth() + stageWidth(modelCardWidth(310))) / 2);
+  expect(modelingBounds(wide).width - modelingBounds(narrow).width).toBe(growth);
+  expect(wide.edges).toEqual(narrow.edges);
+});
+
+it.each([
+  [6, 2, 692, 696], [12, 4, 692, 440], [1, 48, 418, 440]
+])("fits %i stages of up to %i nodes inside the available editor viewport", (stages, rows, width, height) => {
+  const columns = Array.from({ length: stages }, (_, i) => ({
+    jobs: Array.from({ length: rows }, (_, j) => ({ id: i + "-" + j, after: [] }))
+  }));
+  const bounds = modelingBounds(jobLayout({ columns, dense: false, modeling: true }));
+  const { zoom, minZoom } = modelingFit(bounds, { width, height });
+  expect(minZoom).toBeLessThanOrEqual(zoom);
+  expect(zoom).toBeGreaterThan(0);
+  expect(bounds.width * zoom).toBeLessThanOrEqual(width - 40);
+  expect(bounds.height * zoom).toBeLessThanOrEqual(height - 120);
+  expect(Math.max(bounds.width * zoom / (width - 40), bounds.height * zoom / (height - 120))).toBeCloseTo(1);
+});
+
+it("validates separate draft, graph and activation boundaries", () => {
+  for (const preset of presets) {
+    const value = example(preset, k => k);
+    expect(draftIssue(value.graph)).toBeUndefined();
+    expect(activationIssue(value.graph)).toBe(preset === "blank" ? "emptyStage" : undefined);
+  }
+  const malformed = (fields: object) => ({ ...graph, nodes: [{ ...graph.nodes[0], ...fields }, ...graph.nodes.slice(1)] } as WorkflowGraph);
+  expect(draftIssue(malformed({ needs: ["n2"] }))).toBe("dependencies");
+  expect(draftIssue(malformed({ targetStatus: "malformed" }))).toBe("parameters");
+  expect(draftIssue(malformed({ direction: "PULL", kindVersion: 2 }))).toBeTruthy();
+  const last = graph.nodes.at(-1)!;
+  expect(connectionIssue(graph, graph.nodes[0]!, { ...last, needs: Array(8).fill("other") })).toBe("edgeLimit");
+  expect(activationIssue({ ...graph, nodes: graph.nodes.map(n => n.kind === "JOIN" ? { ...n, needs: ["n3"] } : n) })).toBe("joinInputs");
+});
+
+it("rejects another tenant, a catalog with a wrong permanent code, and changed activation evidence", async () => {
+  service([], { ...catalog, items: catalog.items.map(item => ({ ...item, code: "WF-001" })) },
+    [{ ...first, graph, scope: { tenantId: "other" } }, { ...active, graph: example("daily", k => k).graph }]);
+  const api = workflowModels("tenant", "shop", "reader", installedRoutes);
+  const signal = new AbortController().signal;
+  const latest = { ...first, subject: "RELEASE" as const, action: "SAVE" as const };
+  await expect(api.read(latest, 1, signal)).rejects.toMatchObject({ status: 409 });
+  await expect(api.catalog(signal)).rejects.toMatchObject({ status: 409 });
+  await expect(api.write({ action: "ACTIVATE", current: { ...latest, graph } }, "token", signal)).rejects.toMatchObject({ status: 409 });
+});

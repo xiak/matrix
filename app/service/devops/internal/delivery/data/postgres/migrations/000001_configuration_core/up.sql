@@ -2454,6 +2454,83 @@ REVOKE ALL ON FUNCTION delivery.check_team_task_revision() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER team_task_revision BEFORE INSERT ON delivery.team_task_revisions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_team_task_revision();
 
+-- Project workflow definitions have no execution authority. An activation
+-- selects an existing saved version, it cannot supply a replacement graph.
+CREATE TABLE IF NOT EXISTS delivery.workflow_definitions (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    workflow_id text COLLATE "C" NOT NULL CHECK (workflow_id ~ '^flow-[a-f0-9]{32}$'),
+    name text COLLATE "C" NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+    revision bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    key_digest text NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids) >= 2 AND array_position(decision_ids,NULL) IS NULL
+        AND decision_ids[1]<>decision_ids[2]),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,workflow_id,revision),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
+        AND document->>'id'=workflow_id AND document->>'name'=name AND document->>'actorId'=actor_id
+        AND (document->>'revision')::bigint=revision AND (document->>'recordedAt')::timestamptz=recorded_at
+        AND document->>'subject' IN ('CHANGE','REQUIREMENT','RELEASE')
+        AND document->>'action' IN ('SAVE','ACTIVATE')
+        AND (document->>'version')::bigint BETWEEN 1 AND revision
+        AND document->>'digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND jsonb_array_length(document#>'{graph,stages}') BETWEEN 1 AND 12
+        AND jsonb_array_length(document#>'{graph,nodes}') BETWEEN 0 AND 48) IS TRUE)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_names
+    ON delivery.workflow_definitions(tenant_id,project_id,name) WHERE revision=1;
+ALTER TABLE delivery.workflow_definitions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.workflow_definitions FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION delivery.check_workflow_definition() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prior jsonb;
+    d jsonb := NEW.document;
+BEGIN
+    IF NEW.revision=1 THEN
+        IF (SELECT count(*) FROM delivery.workflow_definitions
+            WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND revision=1) >= 16 THEN
+            RAISE EXCEPTION 'workflow capacity reached' USING ERRCODE='40001';
+        END IF;
+        prior := '{"version":0}';
+    ELSE
+        SELECT document INTO prior FROM delivery.workflow_definitions
+         WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND workflow_id=NEW.workflow_id
+           AND revision=NEW.revision-1 AND name=NEW.name AND document->>'subject'=d->>'subject';
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'missing workflow predecessor' USING ERRCODE='40001';
+        END IF;
+    END IF;
+    IF d->>'action'='SAVE' THEN
+        IF (d->'active' IS DISTINCT FROM prior->'active'
+            OR d->'graph'=prior->'graph' OR d->>'digest'=prior->>'digest'
+            OR (d->>'version')::bigint<>(prior->>'version')::bigint+1) THEN
+            RAISE EXCEPTION 'invalid workflow edit' USING ERRCODE='40001';
+        END IF;
+    ELSIF (prior->>'action'='SAVE' AND d->'graph'=prior->'graph'
+        AND d->'version'=prior->'version' AND d->'digest'=prior->'digest'
+        AND d->'active'=jsonb_build_object('version',prior->'version','digest',prior->'digest')
+        AND jsonb_array_length(d#>'{graph,nodes}')>0) IS NOT TRUE THEN
+        RAISE EXCEPTION 'invalid workflow activation' USING ERRCODE='40001';
+    END IF;
+    IF EXISTS (SELECT FROM jsonb_array_elements(d#>'{graph,nodes}') n
+        WHERE n ? 'pipelineId' AND (n->>'kind'<>'PIPELINE' OR NOT EXISTS (SELECT FROM delivery.pipelines
+            WHERE tenant_id=NEW.tenant_id AND project_id=NEW.project_id AND id=n->>'pipelineId'))) THEN
+        RAISE EXCEPTION 'unavailable workflow pipeline' USING ERRCODE='23503';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION delivery.check_workflow_definition() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER workflow_definition BEFORE INSERT ON delivery.workflow_definitions
+    FOR EACH ROW EXECUTE FUNCTION delivery.check_workflow_definition();
+
 CREATE TABLE IF NOT EXISTS delivery.release_template_revisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3071,7 +3148,7 @@ BEGIN
         'repository_lookups',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -11278,7 +11355,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.team_task_revisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.team_task_revisions, delivery.workflow_definitions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;

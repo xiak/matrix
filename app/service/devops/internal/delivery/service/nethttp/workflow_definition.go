@@ -1,0 +1,105 @@
+package nethttp
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+)
+
+func (v *handler) workflowDefinitions(w http.ResponseWriter, r *http.Request) {
+	write := r.Method == http.MethodPost
+	if write {
+		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
+			return
+		}
+	} else if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	var key, id string
+	var revision uint64
+	var cmd domain.WorkflowCommand
+	if write {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		raw, ok := decodeJSON[json.RawMessage](w, r)
+		if !ok {
+			return
+		}
+		if !exactProjectDocument(raw, &cmd) || !cmd.Valid() {
+			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+			return
+		}
+	} else if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		id = q.Get("id")
+		n, e := strconv.ParseUint(q.Get("revision"), 10, 64)
+		if err != nil || e != nil || len(q) != 2 || len(q["id"]) != 1 || len(q["revision"]) != 1 || !domain.ValidWorkflowID(id) || n == 0 || n > devops.MaximumContractInteger || strconv.FormatUint(n, 10) != q.Get("revision") {
+			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+			return
+		}
+		revision = n
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	authorize := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, target)
+	}
+	var result any
+	var err error
+	if write {
+		result, err = v.config.Mainline.ReviseWorkflow(r.Context(), project, a, cmd, key, authorize)
+	} else {
+		var rows []domain.WorkflowDefinition
+		rows, err = v.config.Mainline.WorkflowDefinitions(r.Context(), project, a, id, revision, authorize)
+		if err == nil && id != "" {
+			result = rows[0]
+		} else if err == nil {
+			items := make([]domain.WorkflowSummary, len(rows))
+			for i, row := range rows {
+				items[i] = row.WorkflowSummary
+			}
+			result = struct {
+				Scope   devops.ResourceScope     `json:"scope"`
+				Project devops.ResourceID        `json:"projectId"`
+				Items   []domain.WorkflowSummary `json:"items"`
+			}{devops.ResourceScope{TenantID: a.TenantID}, project, items}
+		}
+	}
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	writeDelivery(w, r, result, err)
+}
+
+func (v *handler) workflowNodeTypes(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
+		return
+	}
+	resource, a, ok := v.taskProject(w, r)
+	if !ok {
+		return
+	}
+	catalog, err := mainline.WorkflowNodeTypes(resource, a)
+	writeDelivery(w, r, catalog, err)
+}

@@ -38,6 +38,7 @@ matrix_go_library(
         "team_task.go",
         "verification_previews.go",
         "workbench.go",
+        "workflow_definition.go",
         "workflow_verification.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline",

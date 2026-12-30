@@ -1,0 +1,138 @@
+import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
+import { activationIssue, draftIssue, groups, nodeCodes, nodeKinds, sameDefinition, subjects, validName, type Definition, type Subject, type NodeKind } from "../domain/workflowModel";
+import { pipelineID, type DeliveryRoutes } from "./delivery";
+import { isUTCInstant } from "./releaseImpact";
+
+type Scope = { scope: { tenantId: string }; projectId: string };
+type Pin = { version: number; digest: string };
+export type ModelSummary = Pin & {
+  id: string; name: string; subject: Subject; action: "SAVE" | "ACTIVATE"; revision: number;
+  actorId: string; recordedAt: string; active?: Pin;
+};
+export type WorkflowModel = Scope & ModelSummary & Definition;
+export type ModelIntent = { action: "SAVE"; definition: Definition; current?: WorkflowModel } |
+  { action: "ACTIVATE"; current: WorkflowModel };
+
+function invalid(): never { throw new HttpProblem(409, "WORKFLOW_MODEL_MISMATCH"); }
+const positive = (n: number) => Number.isSafeInteger(n) && n >= 1;
+const pin = (p: Pin) => positive(p.version) && typeof p.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(p.digest);
+const same = (a?: Pin, b?: Pin) => a?.version === b?.version && a?.digest === b?.digest;
+
+// An editor supports exactly the V1 capabilities it knows how to represent.
+// A descriptor cannot introduce client code, a new field or broader bounds.
+type ParameterName = "direction" | "targetStatus" | "base" | "mode" | "pipelineId" | "minimumReviews" | "reportType" | "timeoutHours";
+export type Option = "PULL" | "PUSH" | "TARGET" | "SOURCE" | "OBSERVE" | "INVOKE" | "STATIC_ANALYSIS" | "DEPENDENCY_RISK";
+const enumeration = (name: ParameterName, ...options: Option[]) => ({ name, type: "ENUM", required: true, options });
+const parameters: Record<NodeKind, { name: ParameterName; type: string; required: boolean; options?: Option[];
+  minimum?: number; maximum?: number; maxLength?: number }[]> = {
+  JIRA_SYNC: [enumeration("direction", "PULL", "PUSH")],
+  JIRA_TRANSITION: [{ name: "targetStatus", type: "TEXT", required: true, maxLength: 64 }],
+  SHADOW_BRANCH: [enumeration("base", "TARGET", "SOURCE")],
+  PIPELINE: [enumeration("mode", "OBSERVE", "INVOKE"), { name: "pipelineId", type: "PIPELINE", required: false }],
+  CODE_REVIEW: [{ name: "minimumReviews", type: "INTEGER", required: true, minimum: 1, maximum: 8 }],
+  SECURITY_CHECK: [enumeration("reportType", "STATIC_ANALYSIS", "DEPENDENCY_RISK")],
+  APPROVAL: [{ name: "timeoutHours", type: "INTEGER", required: true, minimum: 1, maximum: 168 }],
+  SOURCE_CHECK: [], EXECUTION_ORIGIN: [], JOINT_TEST: [], JOIN: []
+};
+type Descriptor = { kind: NodeKind; code: string; kindVersion: number; category: string; availability: string;
+  parameters: typeof parameters[NodeKind] };
+
+function checkCatalog(items: Descriptor[]) {
+  if (!Array.isArray(items) || items.length !== nodeKinds.length) invalid();
+  for (const group of groups) {
+    for (const kind of group.kinds) {
+      const item = items.find(it => it?.kind === kind);
+      if (!item || item.code !== nodeCodes[kind] || item.kindVersion !== 1 || item.category !== group.name || item.availability !== "MODELING" ||
+          !Array.isArray(item.parameters) || item.parameters.length !== parameters[kind].length) invalid();
+      for (const expected of parameters[kind]) {
+        const p = item.parameters.find(it => it?.name === expected.name);
+        if (!p || Object.keys(p).length !== Object.keys(expected).length || expected.type !== p.type ||
+            p.required !== expected.required || p.maxLength !== expected.maxLength || p.minimum !== expected.minimum ||
+            p.maximum !== expected.maximum || (expected.options ? !Array.isArray(p.options) ||
+              p.options.length !== expected.options.length || !expected.options.every(o => p.options!.includes(o))
+              : p.options !== undefined)) invalid();
+      }
+    }
+  }
+  return items;
+}
+
+function summary(row: ModelSummary) {
+  if (!row || typeof row.id !== "string" || !/^flow-[0-9a-f]{32}$/.test(row.id) ||
+      !validName(row.name) || !subjects.includes(row.subject) || !positive(row.revision) || !pin(row) ||
+      typeof row.actorId !== "string" || !pipelineID.test(row.actorId) || !isUTCInstant(row.recordedAt) ||
+      row.revision < row.version || row.revision > 2 * row.version ||
+      (row.active !== undefined ? !row.active || !pin(row.active) || Object.keys(row.active).length !== 2 ||
+        row.revision - row.version > row.active.version || row.revision === row.version : row.revision !== row.version) ||
+      (row.action === "ACTIVATE" ? !same(row, row.active) :
+        row.action !== "SAVE" || (row.active && (row.active.version >= row.version || row.active.digest === row.digest)))) invalid();
+}
+
+export function workflowModels(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
+  const root = routes.devops + "projects/" + project;
+  async function request<T extends Scope>(signal: AbortSignal, path = "/workflow-models", payload?: object, key?: string) {
+    if (!tenant || !credential || !pipelineID.test(project)) invalid();
+    const { body, status } = await requestJSONResponse<T>(root + path, {
+      signal, method: payload ? "POST" : "GET",
+      headers: { Authorization: "Bearer " + credential, ...(key && {
+        "Content-Type": "application/json", "Idempotency-Key": key
+      }) },
+      ...(payload && { body: JSON.stringify(payload) })
+    });
+    if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project) invalid();
+    return body;
+  }
+  function check(record: WorkflowModel) {
+    summary(record);
+    if (draftIssue(record.graph) || record.action === "ACTIVATE" && activationIssue(record.graph)) invalid();
+  }
+  return {
+    async catalog(signal: AbortSignal) {
+      return checkCatalog((await request<Scope & { items: Descriptor[] }>(signal, "/workflow-node-types")).items);
+    },
+    async list(signal: AbortSignal) {
+      const { items } = await request<Scope & { items: ModelSummary[] }>(signal);
+      if (!Array.isArray(items) || items.length > 16) invalid();
+      const names = new Set<string>();
+      items.forEach((row, i) => {
+        summary(row);
+        if ("graph" in row || names.has(row.name) || i && row.id <= items[i - 1]!.id) invalid();
+        names.add(row.name);
+      });
+      return items;
+    },
+    async read(latest: ModelSummary, revision: number, signal: AbortSignal) {
+      summary(latest);
+      if (!positive(revision) || revision > latest.revision) invalid();
+      const record = await request<WorkflowModel>(signal, "/workflow-models?id=" + latest.id + "&revision=" + revision);
+      check(record);
+      if (record.id !== latest.id || record.name !== latest.name || record.subject !== latest.subject ||
+          record.revision !== revision || record.version > latest.version ||
+          (record.version === latest.version && !same(latest, record)) ||
+          (record.version === latest.active?.version && !same(latest.active, record)) ||
+          (revision === latest.revision && (!same(record, latest) || !same(record.active, latest.active) ||
+            record.action !== latest.action || record.recordedAt !== latest.recordedAt || record.actorId !== latest.actorId))) invalid();
+      return record;
+    },
+    async write(intent: ModelIntent, key: string, signal: AbortSignal) {
+      const { action, current } = intent;
+      const expectedRevision = current?.revision ?? 0;
+      const { name, subject, graph } = intent.action === "SAVE" ? intent.definition : intent.current;
+      if (current) check(current);
+      if (!key || !validName(name) || !subjects.includes(subject) || draftIssue(graph) ||
+          current && (current.projectId !== project || current.scope.tenantId !== tenant || current.name !== name || current.subject !== subject) ||
+          (action === "ACTIVATE" ? !current || same(current, current.active) || activationIssue(graph) :
+            current && sameDefinition(current.graph, graph))) invalid();
+      const payload = intent.action === "SAVE" ?
+        { action, expectedRevision, ...(current && { id: current.id }), name, subject, graph } :
+        { action, expectedRevision, id: intent.current.id, digest: intent.current.digest };
+      const record = await request<WorkflowModel>(signal, "/workflow-models", payload, key);
+      check(record);
+      if (record.action !== action || record.name !== name || record.subject !== subject ||
+          record.revision !== expectedRevision + 1 || current && record.id !== current.id ||
+          !sameDefinition(graph, record.graph) || (action === "ACTIVATE" ? !same(record, current) :
+            record.version !== (current?.version ?? 0) + 1 || !same(record.active, current?.active))) invalid();
+      return record;
+    }
+  };
+}

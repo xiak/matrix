@@ -90,6 +90,17 @@
   --xiak-shadow-header-focus: 0 0 0 0.125rem var(--xiak-palette-focus);
 
   --xiak-color-bg-canvas: var(--xiak-palette-gray-50);
+  --xiak-color-diagram-paper: #f4f6f9;
+  --xiak-color-diagram-heading: #f8f9fb;
+  --xiak-color-diagram-node: #ffffff;
+  --xiak-color-diagram-control: #edf0f5;
+  --xiak-color-diagram-stage: #e5eff7;
+  --xiak-color-diagram-stage-heading: #d3e6f5;
+  --xiak-color-diagram-lilac: #7551ac;
+  --xiak-color-diagram-amber: #b06800;
+  --xiak-color-diagram-blue: #187bc2;
+  --xiak-color-diagram-pink: #ad4b9f;
+  --xiak-color-diagram-teal: #157a71;
   --xiak-color-bg-header: var(--xiak-palette-white);
   --xiak-color-bg-rail: var(--xiak-palette-gray-100);
   --xiak-color-bg-sider: #f4f4f5;
@@ -410,6 +421,17 @@
   --xiak-color-brand: var(--xiak-palette-gray-50);
   --xiak-color-decoration: var(--xiak-palette-gray-700);
   --xiak-color-bg-canvas: var(--xiak-palette-gray-850);
+  --xiak-color-diagram-paper: #141414;
+  --xiak-color-diagram-heading: #202121;
+  --xiak-color-diagram-node: #262729;
+  --xiak-color-diagram-control: #313235;
+  --xiak-color-diagram-stage: #202d36;
+  --xiak-color-diagram-stage-heading: #273e4d;
+  --xiak-color-diagram-lilac: #b49edc;
+  --xiak-color-diagram-amber: #ffad35;
+  --xiak-color-diagram-blue: #62b7f8;
+  --xiak-color-diagram-pink: #ef93e5;
+  --xiak-color-diagram-teal: #5bcebd;
   --xiak-color-bg-header: var(--xiak-palette-gray-850);
   --xiak-color-bg-rail: var(--xiak-palette-gray-850);
   --xiak-color-bg-sider: var(--xiak-palette-gray-800);

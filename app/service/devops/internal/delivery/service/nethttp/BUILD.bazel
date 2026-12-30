@@ -21,6 +21,7 @@ matrix_go_library(
         "task_catalog.go",
         "team_task.go",
         "webhook_relay.go",
+        "workflow_definition.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp",
     visibility = ["//app/service/devops:__subpackages__"],

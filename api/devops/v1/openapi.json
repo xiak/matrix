@@ -94,6 +94,37 @@
         ],
         "type": "object"
       },
+      "ActivateWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ACTIVATE"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedRevision": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "digest",
+          "expectedRevision",
+          "id"
+        ],
+        "type": "object"
+      },
       "ActiveTeamTask": {
         "additionalProperties": false,
         "properties": {
@@ -2813,6 +2844,45 @@
         ],
         "type": "object"
       },
+      "CreateWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "const": 0,
+            "type": "integer"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "enum": [
+              "CHANGE",
+              "REQUIREMENT",
+              "RELEASE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedRevision",
+          "graph",
+          "name",
+          "subject"
+        ],
+        "type": "object"
+      },
       "DecideRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -3953,6 +4023,51 @@
           "release",
           "scope",
           "version"
+        ],
+        "type": "object"
+      },
+      "EditWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "maximum": 9007199254740990,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "id": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "enum": [
+              "CHANGE",
+              "REQUIREMENT",
+              "RELEASE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedRevision",
+          "graph",
+          "id",
+          "name",
+          "subject"
         ],
         "type": "object"
       },
@@ -15248,6 +15363,656 @@
         ],
         "type": "string"
       },
+      "WorkflowApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "APPROVAL"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "timeoutHours": {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "name",
+          "needs",
+          "stageId",
+          "timeoutHours"
+        ],
+        "type": "object"
+      },
+      "WorkflowBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "pipelineId"
+            ],
+            "type": "string"
+          },
+          "required": {
+            "const": false
+          },
+          "type": {
+            "enum": [
+              "PIPELINE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "required",
+          "type"
+        ],
+        "type": "object"
+      },
+      "WorkflowCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "SOURCE_CHECK",
+              "EXECUTION_ORIGIN",
+              "JOINT_TEST",
+              "JOIN"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "name",
+          "needs",
+          "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "base",
+              "direction",
+              "mode",
+              "reportType"
+            ],
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "required": {
+            "const": true
+          },
+          "type": {
+            "enum": [
+              "ENUM"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "options",
+          "required",
+          "type"
+        ],
+        "type": "object"
+      },
+      "WorkflowCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CreateWorkflow"
+          },
+          {
+            "$ref": "#/components/schemas/EditWorkflow"
+          },
+          {
+            "$ref": "#/components/schemas/ActivateWorkflow"
+          }
+        ]
+      },
+      "WorkflowDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE",
+              "ACTIVATE"
+            ],
+            "type": "string"
+          },
+          "active": {
+            "$ref": "#/components/schemas/WorkflowVersion"
+          },
+          "actorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "id": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "subject": {
+            "enum": [
+              "CHANGE",
+              "REQUIREMENT",
+              "RELEASE"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "actorId",
+          "digest",
+          "graph",
+          "id",
+          "name",
+          "projectId",
+          "recordedAt",
+          "revision",
+          "scope",
+          "subject",
+          "version"
+        ],
+        "type": "object"
+      },
+      "WorkflowDirectory": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSummary"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "WorkflowGraph": {
+        "additionalProperties": false,
+        "description": "Explicit dependencies only, at most 128 edges from strictly earlier stages. Activation requires nonempty stages, a predecessor for every node outside the first stage, two or more inputs for each JOIN and one terminal node.",
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode"
+            },
+            "maxItems": 48,
+            "minItems": 0,
+            "type": "array"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStage"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes",
+          "stages"
+        ],
+        "type": "object"
+      },
+      "WorkflowInteger": {
+        "additionalProperties": false,
+        "properties": {
+          "maximum": {
+            "enum": [
+              8,
+              168
+            ],
+            "type": "integer"
+          },
+          "minimum": {
+            "const": 1
+          },
+          "name": {
+            "enum": [
+              "minimumReviews",
+              "timeoutHours"
+            ],
+            "type": "string"
+          },
+          "required": {
+            "const": true
+          },
+          "type": {
+            "enum": [
+              "INTEGER"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "maximum",
+          "minimum",
+          "name",
+          "required",
+          "type"
+        ],
+        "type": "object"
+      },
+      "WorkflowJiraSync": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "PULL",
+              "PUSH"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "JIRA_SYNC"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "direction",
+          "id",
+          "kind",
+          "kindVersion",
+          "name",
+          "needs",
+          "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowJiraTransition": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "JIRA_TRANSITION"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "targetStatus": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "name",
+          "needs",
+          "stageId",
+          "targetStatus"
+        ],
+        "type": "object"
+      },
+      "WorkflowNode": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WorkflowPipeline"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowApproval"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowReview"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowSecurity"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowJiraSync"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowJiraTransition"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowShadowBranch"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowCheck"
+          }
+        ]
+      },
+      "WorkflowNodeCatalog": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNodeType"
+            },
+            "maxItems": 11,
+            "minItems": 11,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "WorkflowNodeType": {
+        "additionalProperties": false,
+        "properties": {
+          "availability": {
+            "enum": [
+              "MODELING"
+            ],
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "INTEGRATION",
+              "SOURCE",
+              "EXECUTION",
+              "GATE",
+              "CONTROL"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "pattern": "^WF-0(0[1-9]|1[01])$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "JIRA_SYNC",
+              "JIRA_TRANSITION",
+              "SHADOW_BRANCH",
+              "SOURCE_CHECK",
+              "PIPELINE",
+              "JOINT_TEST",
+              "CODE_REVIEW",
+              "SECURITY_CHECK",
+              "EXECUTION_ORIGIN",
+              "APPROVAL",
+              "JOIN"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "parameters": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowParameter"
+            },
+            "maxItems": 2,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "availability",
+          "category",
+          "code",
+          "kind",
+          "kindVersion",
+          "parameters"
+        ],
+        "type": "object"
+      },
+      "WorkflowParameter": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WorkflowChoice"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowInteger"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowText"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowBinding"
+          }
+        ]
+      },
+      "WorkflowPipeline": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "PIPELINE"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "OBSERVE",
+              "INVOKE"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "mode",
+          "name",
+          "needs",
+          "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowRead": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WorkflowDirectory"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowDefinition"
+          }
+        ]
+      },
       "WorkflowReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -15287,6 +16052,279 @@
           "requirementId",
           "requirementVersion",
           "scope"
+        ],
+        "type": "object"
+      },
+      "WorkflowReview": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "CODE_REVIEW"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "minimumReviews": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "minimumReviews",
+          "name",
+          "needs",
+          "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowSecurity": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "SECURITY_CHECK"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "reportType": {
+            "enum": [
+              "STATIC_ANALYSIS",
+              "DEPENDENCY_RISK"
+            ],
+            "type": "string"
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "kindVersion",
+          "name",
+          "needs",
+          "reportType",
+          "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowShadowBranch": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "enum": [
+              "TARGET",
+              "SOURCE"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "SHADOW_BRANCH"
+            ],
+            "type": "string"
+          },
+          "kindVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "stageId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "id",
+          "kind",
+          "kindVersion",
+          "name",
+          "needs",
+          "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowStage": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WorkflowSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "SAVE",
+              "ACTIVATE"
+            ],
+            "type": "string"
+          },
+          "active": {
+            "$ref": "#/components/schemas/WorkflowVersion"
+          },
+          "actorId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "subject": {
+            "enum": [
+              "CHANGE",
+              "REQUIREMENT",
+              "RELEASE"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "actorId",
+          "digest",
+          "id",
+          "name",
+          "recordedAt",
+          "revision",
+          "subject",
+          "version"
+        ],
+        "type": "object"
+      },
+      "WorkflowText": {
+        "additionalProperties": false,
+        "properties": {
+          "maxLength": {
+            "const": 64
+          },
+          "name": {
+            "enum": [
+              "targetStatus"
+            ],
+            "type": "string"
+          },
+          "required": {
+            "const": true
+          },
+          "type": {
+            "enum": [
+              "TEXT"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "maxLength",
+          "name",
+          "required",
+          "type"
         ],
         "type": "object"
       },
@@ -15447,6 +16485,25 @@
           "expectedEntry",
           "itemOrdinal",
           "requirementVersion"
+        ],
+        "type": "object"
+      },
+      "WorkflowVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "version"
         ],
         "type": "object"
       },
@@ -20583,6 +21640,214 @@
           }
         },
         "summary": "Compile versioned checks and their dependencies without starting any tasks"
+      }
+    },
+    "/v1/projects/{projectId}/workflow-models": {
+      "get": {
+        "description": "Omit both parameters for visible project summaries. Supply both id and revision for one immutable graph. Project read and read on all named pipelines are required for the selected revision.",
+        "operationId": "getWorkflowDefinitions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "pattern": "^flow-[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRead"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List visible workflow models or read one revision"
+      },
+      "post": {
+        "description": "Idempotency-Key is scoped to project and user. SAVE requires release edit and appends a draft. ACTIVATE requires release activate, the latest saved revision and its digest. Both require project read and read on all previous and proposed pipelines. Activation selects a definition only. It never sends work to an external system.",
+        "operationId": "reviseWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowDefinition"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Save or activate a workflow definition without executing it"
+      }
+    },
+    "/v1/projects/{projectId}/workflow-node-types": {
+      "get": {
+        "description": "Requires project read. Codes identify built-in modules in the store. Graphs bind kind and kindVersion. MODELING only describes definitions and confers no execution authority.",
+        "operationId": "getWorkflowNodeTypes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowNodeCatalog"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List built-in workflow node types and configuration limits"
       }
     },
     "/v1/repository-bindings": {

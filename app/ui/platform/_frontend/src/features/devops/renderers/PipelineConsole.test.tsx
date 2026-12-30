@@ -3801,7 +3801,7 @@ it("keeps a focused plan draft while both optional reads settle, then retries on
   await screen.findByRole("option", { name: /Sales/ });
   expect(projectAction("requirements").disabled).toBe(false);
   expect(projectAction("project-review").disabled).toBe(false);
-  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("compose").disabled).toBe(false);
   expect(projectAction("software-releases").disabled).toBe(true);
   fireEvent.click(projectAction("requirements"));
   await waitFor(() => expect(f.mock.calls.some(([url]) => url.endsWith("/projects/sales/requirements"))).toBe(true));
@@ -3842,7 +3842,8 @@ it("times out only the pending directory and rejects a late result after a targe
     await act(async () => { await vi.advanceTimersByTimeAsync(30001); });
     expect(f.mock.calls[2]![1].signal.aborted).toBe(true);
     expect(projectAction("requirements").disabled).toBe(false);
-    expect(projectAction("compose").disabled).toBe(true);
+    expect(projectAction("compose").disabled).toBe(false);
+    expect(projectAction("software-releases").disabled).toBe(true);
     await act(async () => { fireEvent.click(document.querySelector('[data-retry-directory="pipelines"]')!); });
     expect(select.isConnected).toBe(true);
     expect(screen.getByRole("option", { name: /Orders/ })).toBeTruthy();
@@ -5628,7 +5629,7 @@ it("opens only the exact project by ID, keeping requirements and policy accessib
     fireEvent.click(document.querySelector('[data-retry-directory="' + directory + '"]')!);
     await waitFor(() => expect(document.querySelector('[data-directory="' + directory + '"][data-state=denied]')).toBeTruthy());
   }
-  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("compose").disabled).toBe(false);
   expect(projectAction("software-releases").disabled).toBe(true);
   fireEvent.click(projectAction("requirements"));
   await waitFor(() => expect(projectAction("new-requirement")).toBeTruthy());
@@ -5691,7 +5692,8 @@ it("aborts prior directory and project reads when switching ID, leaving and reop
   expect(f.mock.calls[3]![0]).toBe(installedRoutes.devops + "projects/" + key);
   await act(async () => pipelines.resolve(orders()));
   expect(screen.queryByText(/sales-service|Orders/)).toBeNull();
-  expect(projectAction("compose").disabled).toBe(true);
+  expect(projectAction("compose").disabled).toBe(false);
+  expect(projectAction("software-releases").disabled).toBe(true);
   fireEvent.click(projectAction("recheck-project"));
   expect(projectAction("requirements")).toBeNull();
   fireEvent.click(projectAction("leave-project"));

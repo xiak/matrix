@@ -66,6 +66,9 @@ type Transaction interface {
 	TeamTasks(ctx context.Context, id string, revision uint64) ([]domain.TeamTask, error)
 	PriorTeamTask(ctx context.Context, keyDigest, requestDigest string) (*domain.TeamTask, error)
 	AppendTeamTask(ctx context.Context, task domain.TeamTask, keyDigest, requestDigest, decision string) error
+	WorkflowDefinitions(context.Context, string, uint64) ([]domain.WorkflowDefinition, error)
+	PriorWorkflow(ctx context.Context, keyDigest, requestDigest string) (*domain.WorkflowDefinition, error)
+	AppendWorkflow(ctx context.Context, d domain.WorkflowDefinition, keyDigest, requestDigest string, decisions []string) error
 	ReleaseTemplates(context.Context, devops.ResourceID, uint64) ([]domain.ReleaseTemplate, error)
 	PriorTemplate(ctx context.Context, keyDigest, requestDigest string) (*domain.ReleaseTemplate, error)
 	RecordTemplate(ctx context.Context, revision domain.ReleaseTemplate, keyDigest, requestDigest string, decisions []string) (domain.ReleaseTemplate, error)

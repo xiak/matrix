@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Minus, Plus, Scan } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -10,12 +10,20 @@ import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, ProtectWheel
 import { LINE_PADDING } from "@flowgram.ai/free-lines-plugin";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
-import { jobLayout, type JobDependency, type JobLane } from "./jobLayout";
+import { jobLayout, modelCardWidth, modelingBounds, modelingFit, stageWidth, type JobDependency, type JobLane } from "./jobLayout";
 import styles from "./PipelineRun.module.css";
 
-type Job = JobDependency & { state: string; content: ReactNode };
-type Column = { name: string; jobs: Job[] };
-type Diagram = { columns: Column[]; dense: boolean; hidden: boolean; detailed?: boolean; directTo?: string };
+type Job = JobDependency & { state: string; content: ReactNode; wire?: string; cardWidth?: number };
+export type TextWidth = (text: string, size?: number) => number;
+type Column = {
+  name: string; heading?: ReactNode; jobs: Job[];
+  measure?(text: TextWidth): number; cardWidth?: number;
+};
+export type Camera = { scrollX: number; scrollY: number; zoom: number };
+type Diagram = {
+  columns: Column[]; dense: boolean; hidden: boolean; detailed?: boolean; directTo?: string; graphLabel?: string;
+  modeling?: RefObject<Camera | undefined>; panHint?: string;
+};
 type GraphProps = Diagram & { labels: { graph: string; zoom: string; out: string; reset: string; in: string; fit: string } };
 type View = GraphProps & { byId: Map<string, Job> };
 const Graph = createContext<View | null>(null);
@@ -86,29 +94,90 @@ function JobArrow({ id, pos, hide }: { id: string; pos: { x: number; y: number }
     d="M-4 -.7 H-2.5 V-3 L3 0 -2.5 3 V.7 H-4 Z" />;
 }
 
+// FlowGram owns the outer frame and does not forward DOM attributes. Let it
+// measure a content-sized frame around the live width of this stage.
+function modelContent(content: ReactNode, width?: number) {
+  if (!width) return content;
+  return <div className={styles.modelContent} ref={el => el?.style.setProperty("--model-width", width + "px")}>
+    {content}
+  </div>;
+}
+
 function GraphNode({ node }: WorkflowNodeProps) {
   const { columns, byId, hidden } = useContext(Graph)!;
   const job = byId.get(node.id);
   if (!job) {
     const column = columns[Number(node.id.slice(7))];
     return column && <WorkflowNodeRenderer className={styles.columnLabel} node={node}>
-      <strong>{column.name}</strong><span>{column.jobs.length}</span>
+      {modelContent(column.heading ?? <><strong>{column.name}</strong><span>{column.jobs.length}</span></>,
+        column.cardWidth ? stageWidth(column.cardWidth) : undefined)}
     </WorkflowNodeRenderer>;
   }
   return <WorkflowNodeRenderer node={node} className={styles.jobFrame} portClassName={styles.pin}>
-    {!hidden && job.content}
+    {!hidden && modelContent(job.content, job.cardWidth)}
   </WorkflowNodeRenderer>;
 }
 
-function JobCanvas({ fitted }: { fitted: boolean }) {
+function JobCanvas({ fitted, bounds, layout }: {
+  fitted: boolean; bounds?: Rectangle; layout?: ReturnType<typeof jobLayout>;
+}) {
   const ctx = useClientContext();
-  const { byId, hidden, labels, directTo } = useContext(Graph)!;
+  const { byId, hidden, labels, directTo, modeling, panHint } = useContext(Graph)!;
   const { zoom, zoomin, zoomout } = usePlaygroundTools({ minZoom: .45, maxZoom: 1.6 });
   const [active, focus] = useState("");
+  const graph = useRef<HTMLDivElement>(null);
+  const instructions = useId();
+  const grab = useRef<{ id: number; left: number; top: number }>(undefined);
+  const pan = useCallback((dx: number, dy: number) => {
+    const config = ctx.playground.config;
+    const { scrollX, scrollY } = config.scrollData;
+    void config.scroll({ scrollX: scrollX + dx, scrollY: scrollY + dy }, false);
+  }, [ctx]);
+  const reveal = useCallback((target: Element) => {
+    const host = graph.current;
+    if (!host) return;
+    const screen = host.getBoundingClientRect(), box = target.getBoundingClientRect();
+    const dx = Math.min(0, box.left - screen.left - 20) || Math.max(0, box.right - screen.right + 20);
+    const dy = Math.min(0, box.top - screen.top - 60) || Math.max(0, box.bottom - screen.bottom + 56);
+    if (dx || dy) pan(dx, dy);
+  }, [pan]);
+  // Move the live entities, keeping folded cards, input focus and the current
+  // camera. Replacing the graph here would discard all three on every rename.
   useLayoutEffect(() => {
+    if (!layout || !fitted) return;
+    for (const { id, meta } of layout.nodes) {
+      const node = ctx.document.getNode(id);
+      if (node && meta?.position && node.transform.position.x !== meta.position.x) {
+        node.transform.position = meta.position;
+      }
+    }
+  }, [ctx, layout, fitted]);
+  useLayoutEffect(() => {
+    if (!modeling || !directTo || !fitted) return;
+    const item = graph.current?.querySelector('[data-job="' + directTo + '"]');
+    if (item) reveal(item);
+  }, [modeling, directTo, fitted, reveal]);
+  useLayoutEffect(() => {
+    if (modeling) {
+      const config = ctx.playground.config;
+      // Opening the inspector changes width, not the viewport origin.
+      const size = new ResizeObserver(() => ctx.playground.resize(undefined, false));
+      size.observe(graph.current!);
+      return () => {
+        size.disconnect();
+        modeling.current = { ...config.scrollData, zoom: config.zoom };
+      };
+    }
     const resize = ctx.playground.onResize(() => { void ctx.tools.fitView(false); });
     return () => resize.dispose();
-  }, [ctx]);
+  }, [ctx, modeling]);
+  function fit() {
+    if (!bounds) return void ctx.tools.fitView(false);
+    const config = ctx.playground.config;
+    const { zoom, minZoom } = modelingFit(bounds, config.getViewport(false));
+    config.updateConfig({ minZoom });
+    void config.scrollToView({ bounds, zoom, scrollToCenter: true, easing: false });
+  }
   useLayoutEffect(() => {
     const path = active && !directTo ? trace([...byId.values()], active) : null;
     function mark() {
@@ -120,7 +189,10 @@ function JobCanvas({ fitted }: { fitted: boolean }) {
         // Give each input one arrowhead. A later, idle edge must not cover
         // the highlighted path at a merge.
         const incoming = path?.has(to) ? target.after.find(id => path.has(id)) : undefined;
-        line.updateUIState({
+        const wire = byId.get(from)?.wire;
+        line.updateUIState(wire ? {
+          hideArrow: true, lockedColor: wire, strokeWidth: directTo === to ? 2.6 : 1.8
+        } : {
           hideArrow: (incoming ?? target.after[0]) !== from,
           className: target.state === "blocked" ? styles.inactive : undefined,
           lockedColor: directTo === to || (path?.has(from) && path.has(to)) ? "var(--xiak-color-accent-text)" :
@@ -133,30 +205,64 @@ function JobCanvas({ fitted }: { fitted: boolean }) {
     return () => loaded.dispose();
   }, [ctx, active, byId, directTo]);
   function point(target: EventTarget | null) {
-    if (directTo) return;
+    if (directTo || modeling) return;
     focus(target instanceof Element ? target.closest<HTMLElement>("[data-job]")?.dataset.job ?? "" : "");
   }
-  return <div className={styles.graph} role="region" aria-label={labels.graph} aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
+  return <div ref={graph} className={styles.graph} role="region" aria-label={labels.graph} aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
+    tabIndex={modeling ? 0 : undefined} aria-describedby={panHint ? instructions : undefined}
+    onFocusCapture={modeling ? e => {
+      const item = e.target.closest("[data-job],[data-stage-header]");
+      if (item && e.target.matches(":focus-visible")) reveal(item);
+    } : undefined}
+    onPointerDownCapture={modeling ? e => {
+      // React menu portals bubble through this component even though they are outside the canvas.
+      if (!e.isPrimary || e.button !== 0 || !e.currentTarget.contains(e.target as Node) ||
+          (e.target as Element).closest("button,input,select,label,[data-job],[data-stage-header]")) return;
+      e.stopPropagation();
+      e.currentTarget.focus({ preventScroll: true });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const { scrollX, scrollY } = ctx.playground.config.scrollData;
+      grab.current = { id: e.pointerId, left: e.clientX + scrollX, top: e.clientY + scrollY };
+    } : undefined}
+    onPointerMoveCapture={modeling ? e => {
+      const origin = grab.current;
+      if (origin?.id !== e.pointerId) return;
+      e.stopPropagation();
+      void ctx.playground.config.scroll({ scrollX: origin.left - e.clientX, scrollY: origin.top - e.clientY }, false);
+    } : undefined}
+    onLostPointerCapture={modeling ? () => { grab.current = undefined; } : undefined}
+    onKeyDownCapture={modeling ? e => {
+      if (e.target !== e.currentTarget) return;
+      const step = { ArrowUp: [0, -100], ArrowDown: [0, 100], ArrowLeft: [-120, 0], ArrowRight: [120, 0] }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pan(step[0]!, step[1]!);
+    } : undefined}
     onPointerOver={e => point(e.target)} onPointerLeave={() => focus("")}
     onFocus={e => point(e.target)} onBlur={e => point(e.relatedTarget)}>
+    {panHint && <span hidden id={instructions}>{panHint}</span>}
     <div className={styles.world}><EditorRenderer /></div>
     <div className={styles.zoom} role="group" aria-label={labels.zoom}>
-      <Button variant="ghost" size="small" aria-label={labels.out} disabled={zoom <= .45} onClick={() => zoomout(false)}><Minus /></Button>
+      <Button variant="ghost" size="small" aria-label={labels.out} disabled={zoom <= ctx.playground.config.config.minZoom} onClick={() => zoomout(false)}><Minus /></Button>
       <Button variant="ghost" size="small" aria-label={labels.reset} onClick={() => ctx.playground.config.updateZoom(1, false)}>
         {Math.round(zoom * 100)}%
       </Button>
       <Button variant="ghost" size="small" aria-label={labels.in} disabled={zoom >= 1.6} onClick={() => zoomin(false)}><Plus /></Button>
-      <Button variant="ghost" size="small" aria-label={labels.fit} title={labels.fit} onClick={() => void ctx.tools.fitView(false)}><Scan /></Button>
+      <Button variant="ghost" size="small" aria-label={labels.fit} title={labels.fit} onClick={fit}><Scan /></Button>
     </div>
   </div>;
 }
 
 function RunCanvas(props: GraphProps) {
-  const [initialData] = useState(() => jobLayout(props));
+  const layout = props.modeling ? jobLayout({ ...props, modeling: true }) : undefined;
+  const [initialData] = useState(() => layout ?? jobLayout({ ...props, modeling: false }));
+  const b = layout && modelingBounds(layout);
+  const bounds = b && new Rectangle(b.left, b.top, b.width, b.height);
   const [fitted, setFitted] = useState(false);
   const byId = new Map(props.columns.flatMap(c => c.jobs).map(job => [job.id, job]));
   return <Graph.Provider value={{ ...props, byId }}>
-    <FreeLayoutEditorProvider initialData={initialData} readonly playground={{ autoFocus: false }}
+    <FreeLayoutEditorProvider initialData={initialData} readonly playground={{ autoFocus: false, autoResize: !props.modeling }}
       background={false} nodeEngine={{ enable: false }} scroll={{ disableScrollBar: true }}
       nodeRegistries={registry}
       materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
@@ -167,15 +273,35 @@ function RunCanvas(props: GraphProps) {
       }}
       onInit={ctx => {
         ctx.document.linesManager.registerContribution(CrossColumnLine);
-        ctx.document.linesManager.setDefaultUIState({ shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 });
+        ctx.document.linesManager.setDefaultUIState(props.modeling ? { shrink: 0, strokeWidth: 1.8, strokeWidthSelected: 2.6 } :
+          { shrink: 8, strokeWidth: 1.4, strokeWidthSelected: 1.4 });
       }}
       onAllLayersRendered={async ctx => {
-        await ctx.tools.fitView(false);
+        if (bounds && props.modeling) {
+          const config = ctx.playground.config;
+          const view = config.getViewport(false);
+          // Editing starts at 1:1, aligned to the first stage. Preserve pan across topology edits.
+          await config.scroll(props.modeling.current ?? {
+            zoom: 1, scrollX: bounds.x - Math.max(28, (view.width - bounds.width) / 2),
+            scrollY: bounds.y - Math.max(72, (view.height - bounds.height) / 2)
+          }, false);
+        } else await ctx.tools.fitView(false);
         setFitted(true);
       }}>
-      <JobCanvas fitted={fitted} />
+      <JobCanvas fitted={fitted} bounds={bounds} layout={layout} />
     </FreeLayoutEditorProvider>
   </Graph.Provider>;
+}
+
+function sizeColumns(columns: Column[], ctx: CanvasRenderingContext2D, family: string) {
+  const text: TextWidth = (value, size = 12) => {
+    ctx.font = (size === 13 ? "500 " : "400 ") + size + "px " + family;
+    return ctx.measureText(value).width;
+  };
+  return columns.map(c => {
+    const cardWidth = modelCardWidth(c.measure?.(text) ?? 0);
+    return { ...c, cardWidth, jobs: c.jobs.map(job => ({ ...job, cardWidth })) };
+  });
 }
 
 // Isolate the SDK's imperative service registrations from React StrictMode replays.
@@ -183,6 +309,7 @@ export function PipelineJobGraph(props: Diagram) {
   const t = useTranslations("PipelineRuns");
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<Root | null>(null);
+  const metrics = useRef<CanvasRenderingContext2D | null>(null);
   useLayoutEffect(() => {
     const host = document.createElement("div");
     viewport.current!.appendChild(host);
@@ -195,8 +322,15 @@ export function PipelineJobGraph(props: Diagram) {
     };
   }, []);
   useLayoutEffect(() => {
-    const labels = { graph: t("graph"), zoom: t("zoom"), out: t("zoomOut"), reset: t("zoomReset"), in: t("zoomIn"), fit: t("fit") };
-    renderer.current?.render(<RunCanvas {...props} labels={labels} />);
+    const labels = { graph: props.graphLabel ?? t("graph"), zoom: t("zoom"), out: t("zoomOut"), reset: t("zoomReset"), in: t("zoomIn"), fit: t("fit") };
+    let columns = props.columns;
+    if (props.modeling) {
+      const host = viewport.current!;
+      const ctx = metrics.current ??= host.ownerDocument.createElement("canvas").getContext("2d");
+      if (ctx) columns = sizeColumns(columns, ctx, getComputedStyle(host).fontFamily);
+    }
+    renderer.current?.render(<RunCanvas {...props} columns={columns} labels={labels} />);
   });
-  return <div className={styles.diagram} data-dense={props.dense} data-detailed={props.detailed} inert={props.hidden} ref={viewport} />;
+  return <div className={styles.diagram} data-dense={props.dense} data-detailed={props.detailed}
+    data-modeling={!!props.modeling} inert={props.hidden} ref={viewport} />;
 }

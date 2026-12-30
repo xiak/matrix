@@ -163,7 +163,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
               setView({ ...view, tab, page, anchor: key });
               if (row.kind === "review") openReview(project.id, row.item);
               else if (row.kind === "change") openChange(project.id, row.item);
-              else openPage("compose", project.id);
+              else openPage("work-release", project.id);
             }}>
             <span className={styles.symbol}><Icon aria-hidden /></span>
             <span className={styles.subject}><strong title={title}>{title}</strong>

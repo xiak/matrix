@@ -1,0 +1,165 @@
+import { templateName } from "./releaseGraph";
+
+export const subjects = ["CHANGE", "REQUIREMENT", "RELEASE"] as const;
+export const nodeKinds = ["PIPELINE", "CODE_REVIEW", "APPROVAL", "SECURITY_CHECK", "SOURCE_CHECK", "EXECUTION_ORIGIN",
+  "JOINT_TEST", "JOIN", "JIRA_SYNC", "JIRA_TRANSITION", "SHADOW_BRANCH"] as const;
+export type Subject = typeof subjects[number];
+export type NodeKind = typeof nodeKinds[number];
+export const nodeCodes: Record<NodeKind, string> = {
+  JIRA_SYNC: "WF-001", JIRA_TRANSITION: "WF-002", SHADOW_BRANCH: "WF-003", SOURCE_CHECK: "WF-004",
+  PIPELINE: "WF-005", JOINT_TEST: "WF-006", CODE_REVIEW: "WF-007", SECURITY_CHECK: "WF-008",
+  EXECUTION_ORIGIN: "WF-009", APPROVAL: "WF-010", JOIN: "WF-011"
+};
+export const groups = [
+  { name: "INTEGRATION", kinds: ["JIRA_SYNC", "JIRA_TRANSITION"] },
+  { name: "SOURCE", kinds: ["SHADOW_BRANCH", "SOURCE_CHECK"] },
+  { name: "EXECUTION", kinds: ["PIPELINE", "JOINT_TEST"] },
+  { name: "GATE", kinds: ["CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL"] },
+  { name: "CONTROL", kinds: ["JOIN"] }
+] as const;
+export type Parameters =
+  | { kind: "PIPELINE"; mode: "OBSERVE" | "INVOKE"; pipelineId?: string }
+  // Keep rejected edits verbatim in the draft. Only valid integers cross the API boundary.
+  | { kind: "CODE_REVIEW"; minimumReviews: number | string }
+  | { kind: "APPROVAL"; timeoutHours: number | string }
+  | { kind: "SECURITY_CHECK"; reportType: "STATIC_ANALYSIS" | "DEPENDENCY_RISK" }
+  | { kind: "JIRA_SYNC"; direction: "PULL" | "PUSH" }
+  | { kind: "JIRA_TRANSITION"; targetStatus: string }
+  | { kind: "SHADOW_BRANCH"; base: "TARGET" | "SOURCE" }
+  | { kind: "SOURCE_CHECK" | "EXECUTION_ORIGIN" | "JOINT_TEST" | "JOIN" };
+export type WorkflowNode = { id: string; stageId: string; kindVersion: 1; name: string; needs: string[] } & Parameters;
+export type WorkflowGraph = { stages: { id: string; name: string }[]; nodes: WorkflowNode[] };
+export type Definition = { name: string; subject: Subject; graph: WorkflowGraph };
+
+const identifier = (value: string) => typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(value);
+export const validName = (name: string) => typeof name === "string" && templateName(name) && !/[\u2028\u2029]/u.test(name);
+const validCount = (value: number | string, max: number) => typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
+
+export function defaultParameters(kind: NodeKind): Parameters {
+  switch (kind) {
+    case "PIPELINE": return { kind, mode: "OBSERVE" };
+    case "CODE_REVIEW": return { kind, minimumReviews: 1 };
+    case "APPROVAL": return { kind, timeoutHours: 24 };
+    case "SECURITY_CHECK": return { kind, reportType: "STATIC_ANALYSIS" };
+    case "JIRA_SYNC": return { kind, direction: "PULL" };
+    case "JIRA_TRANSITION": return { kind, targetStatus: "" };
+    case "SHADOW_BRANCH": return { kind, base: "TARGET" };
+    default: return { kind };
+  }
+}
+
+export function nextId(prefix: "s" | "n", rows: { id: string }[]) {
+  let i = 1;
+  while (rows.some(item => item.id === prefix + i)) i++;
+  return prefix + i;
+}
+
+function validParameters(node: WorkflowNode) {
+  const fields = Object.keys(node).length;
+  switch (node.kind) {
+    case "PIPELINE":
+      return (node.mode === "OBSERVE" || node.mode === "INVOKE") &&
+        (node.pipelineId === undefined ? fields === 7 : fields === 8 &&
+          typeof node.pipelineId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(node.pipelineId));
+    case "CODE_REVIEW": return fields === 7 && validCount(node.minimumReviews, 8);
+    case "APPROVAL": return fields === 7 && validCount(node.timeoutHours, 168);
+    case "SECURITY_CHECK": return fields === 7 &&
+      (node.reportType === "STATIC_ANALYSIS" || node.reportType === "DEPENDENCY_RISK");
+    case "JIRA_SYNC": return fields === 7 && (node.direction === "PULL" || node.direction === "PUSH");
+    case "JIRA_TRANSITION": return fields === 7 && validName(node.targetStatus);
+    case "SHADOW_BRANCH": return fields === 7 && (node.base === "TARGET" || node.base === "SOURCE");
+    default: return nodeKinds.includes(node.kind) && fields === 6;
+  }
+}
+
+// Across-stage edges are explicit. Neighbouring columns never imply a dependency.
+export function draftIssue(graph: WorkflowGraph) {
+  if (!graph || Object.keys(graph).length !== 2 || !Array.isArray(graph.stages) || !validCount(graph.stages.length, 12) ||
+      !Array.isArray(graph.nodes) || graph.nodes.length > 48) return "size";
+  const stages = new Map<string, number>();
+  const names = new Set<string>();
+  for (const [i, stage] of graph.stages.entries()) {
+    if (!stage || Object.keys(stage).length !== 2 || !identifier(stage.id) || stages.has(stage.id)) return "invalid";
+    if (!validName(stage.name)) return "names";
+    if (names.has(stage.name)) return "stageUnique";
+    stages.set(stage.id, i);
+    names.add(stage.name);
+  }
+  const positions = new Map<string, number>();
+  let total = 0;
+  for (const node of graph.nodes) {
+    if (!node || !identifier(node.id) || positions.has(node.id) || node.kindVersion !== 1 || !stages.has(node.stageId)) return "invalid";
+    if (!validName(node.name)) return "names";
+    if (!validParameters(node)) return "parameters";
+    if (!Array.isArray(node.needs) || node.needs.length > 8 || new Set(node.needs).size !== node.needs.length) return "dependencies";
+    positions.set(node.id, stages.get(node.stageId)!);
+    total += node.needs.length;
+  }
+  if (total > 128 || graph.nodes.some(node => node.needs.some(id =>
+    !positions.has(id) || positions.get(id)! >= positions.get(node.id)!))) return "dependencies";
+}
+
+export function activationIssue(graph: WorkflowGraph) {
+  if (graph.stages.some(stage => !graph.nodes.some(node => node.stageId === stage.id))) return "emptyStage";
+  if (graph.nodes.some(node => node.kind === "JOIN" && node.needs.length < 2)) return "joinInputs";
+  if (graph.nodes.some(node => node.stageId !== graph.stages[0]!.id && !node.needs.length)) return "connect";
+  const used = new Set(graph.nodes.flatMap(node => node.needs));
+  if (graph.nodes.filter(node => !used.has(node.id)).length !== 1) return "terminal";
+}
+
+export function connectionIssue({ stages, nodes }: WorkflowGraph, from: WorkflowNode, to: WorkflowNode) {
+  if (stages.findIndex(s => s.id === from.stageId) >= stages.findIndex(s => s.id === to.stageId)) return "edgeOrder";
+  if (to.needs.includes(from.id)) return "edgeExists";
+  if (to.needs.length >= 8 || nodes.reduce((sum, n) => sum + n.needs.length, 0) >= 128) return "edgeLimit";
+}
+
+export function sameDefinition(a: WorkflowGraph, b: WorkflowGraph) {
+  return a.stages.length === b.stages.length && a.nodes.length === b.nodes.length &&
+    a.stages.every((s, i) => s.id === b.stages[i]?.id && s.name === b.stages[i]?.name) &&
+    a.nodes.every((node, i) => {
+      const other = b.nodes[i]!;
+      return Object.keys(node).length === Object.keys(other).length && Object.entries(node).every(([key, value]) =>
+        key === "needs" ? node.needs.length === other.needs.length && node.needs.every((id, j) => id === other.needs[j])
+          : value === other[key as keyof WorkflowNode]);
+    });
+}
+
+export const presets = ["blank", "daily", "release", "hotfix"] as const;
+export type Preset = typeof presets[number];
+type StageKey = "start" | "sync" | "branch" | "checks" | "join" | "decision" | "finish";
+const examples: Record<Preset, { subject: Subject; stages: [StageKey, ...NodeKind[]][] }> = {
+  blank: { subject: "REQUIREMENT", stages: [["start"]] },
+  daily: { subject: "REQUIREMENT", stages: [["start", "SOURCE_CHECK"], ["checks", "PIPELINE", "CODE_REVIEW"], ["join", "JOIN"]] },
+  release: { subject: "RELEASE", stages: [
+    ["sync", "JIRA_SYNC"], ["branch", "SHADOW_BRANCH"], ["checks", "PIPELINE", "CODE_REVIEW"],
+    ["join", "JOIN"], ["decision", "APPROVAL"], ["finish", "JIRA_TRANSITION"]
+  ] },
+  hotfix: { subject: "CHANGE", stages: [["checks", "PIPELINE", "EXECUTION_ORIGIN"], ["decision", "APPROVAL"]] }
+};
+
+// Only the examples wire successive stages together. Edits never add implicit edges.
+export function example(preset: Preset, label: (key: `stage.${StageKey}` | `preset.${Preset}` | `kind.${NodeKind}` | "acceptance") => string): Definition {
+  const { subject, stages } = examples[preset];
+  const graph: WorkflowGraph = { stages: [], nodes: [] };
+  let needs: string[] = [];
+  for (const [key, ...types] of stages) {
+    const stageId = nextId("s", graph.stages);
+    graph.stages.push({ id: stageId, name: label(`stage.${key}`) });
+    const previous = needs;
+    needs = types.map(kind => {
+      const id = nextId("n", graph.nodes);
+      const params = defaultParameters(kind);
+      if (params.kind === "JIRA_TRANSITION") params.targetStatus = label("acceptance");
+      if (params.kind === "APPROVAL" && preset === "hotfix") params.timeoutHours = 2;
+      graph.nodes.push({ id, stageId, name: label(`kind.${kind}`), kindVersion: 1, needs: [...previous], ...params });
+      return id;
+    });
+  }
+  return { name: preset === "blank" ? "" : label(`preset.${preset}`), subject, graph };
+}
+
+export function canReorder(graph: WorkflowGraph, stages: WorkflowGraph["stages"]) {
+  const stage = new Map(stages.map((s, i) => [s.id, i]));
+  const index = new Map(graph.nodes.map(n => [n.id, stage.get(n.stageId)!]));
+  return graph.nodes.every(n => n.needs.every(id => index.get(id)! < index.get(n.id)!));
+}

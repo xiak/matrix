@@ -245,6 +245,13 @@ func buildPaths() object {
 		},
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
+		"/v1/projects/{projectId}/workflow-node-types": object{
+			"get": deliveryOperation("getWorkflowNodeTypes", "List built-in workflow node types and configuration limits", "", "WorkflowNodeCatalog"),
+		},
+		"/v1/projects/{projectId}/workflow-models": object{
+			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models or read one revision", "", "WorkflowRead"),
+			"post": deliveryOperation("reviseWorkflow", "Save or activate a workflow definition without executing it", "WorkflowCommand", "WorkflowDefinition"),
+		},
 		"/v1/projects/{projectId}/release-templates": object{
 			"get":  deliveryOperation("getReleaseTemplates", "List visible project templates or read one immutable revision", "", "ReleaseTemplateRead"),
 			"post": deliveryOperation("saveReleaseTemplate", "Create a named project graph or append a revision", "SaveReleaseTemplate", "ReleaseTemplate"),
@@ -989,13 +996,13 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
-	if output == "TaskCatalog" || output == "ProjectVerificationPlan" || output == "PlanCheckResult" || output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
+	if output == "WorkflowNodeCatalog" || output == "TaskCatalog" || output == "ProjectVerificationPlan" || output == "PlanCheckResult" || output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
 	}
-	if output == "TaskCatalog" || output == "ProjectVerificationPlan" {
+	if output == "WorkflowNodeCatalog" || output == "TaskCatalog" || output == "ProjectVerificationPlan" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
 	if output == "DutyView" || output == "DutyDecision" || output == "BaselineView" || output == "SourceBaseline" {
@@ -1011,6 +1018,12 @@ func deliveryOperation(name, summary, input, output string) object {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 		if input == "" {
 			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
+		}
+	}
+	if output == "WorkflowRead" || output == "WorkflowDefinition" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+		if input == "" {
+			params = append(params, object{"name": "id", "in": "query", "schema": object{"type": "string", "pattern": "^flow-[0-9a-f]{32}$"}}, object{"name": "revision", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}})
 		}
 	}
 	if output == "TeamTaskRead" || output == "TeamTask" {
@@ -1074,6 +1087,15 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	if input == "PlanPolicyCommand" {
 		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
+	}
+	if output == "WorkflowNodeCatalog" {
+		op["description"] = "Requires project read. Codes identify built-in modules in the store. Graphs bind kind and kindVersion. MODELING only describes definitions and confers no execution authority."
+	}
+	if output == "WorkflowRead" {
+		op["description"] = "Omit both parameters for visible project summaries. Supply both id and revision for one immutable graph. Project read and read on all named pipelines are required for the selected revision."
+	}
+	if input == "WorkflowCommand" {
+		op["description"] = "Idempotency-Key is scoped to project and user. SAVE requires release edit and appends a draft. ACTIVATE requires release activate, the latest saved revision and its digest. Both require project read and read on all previous and proposed pipelines. Activation selects a definition only. It never sends work to an external system."
 	}
 	if output == "TeamTaskRead" {
 		op["description"] = "Project read. Omit both query parameters for an ID-ordered directory, or supply both for a historical decision. A historical active version is not permission to use it."
@@ -1351,6 +1373,52 @@ func deliverySchemas(s object) {
 	closed("ReleaseTemplateRef", object{"templateId": templateID, "version": templateVersion, "contentDigest": digest})
 	closed("ReleaseTemplateOrigin", object{"templateId": templateID, "version": templateVersion, "contentDigest": digest, "name": templateName})
 	closed("ReleaseTemplateSummary", object{"templateId": templateID, "version": templateVersion, "name": templateName, "savedAt": stamp, "digest": digest})
+	workflowID := pattern("^flow-[0-9a-f]{32}$")
+	workflowSubject := enum("CHANGE", "REQUIREMENT", "RELEASE")
+	localID := pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
+	closed("WorkflowStage", object{"id": localID, "name": templateName})
+	closed("WorkflowChoice", object{"name": enum("base", "direction", "mode", "reportType"), "type": enum("ENUM"), "required": object{"const": true}, "options": object{"type": "array", "items": object{"type": "string"}, "minItems": 2, "maxItems": 2, "uniqueItems": true}})
+	closed("WorkflowInteger", object{"name": enum("minimumReviews", "timeoutHours"), "type": enum("INTEGER"), "required": object{"const": true}, "minimum": object{"const": 1}, "maximum": object{"type": "integer", "enum": []int{8, 168}}})
+	closed("WorkflowText", object{"name": enum("targetStatus"), "type": enum("TEXT"), "required": object{"const": true}, "maxLength": object{"const": 64}})
+	closed("WorkflowBinding", object{"name": enum("pipelineId"), "type": enum("PIPELINE"), "required": object{"const": false}})
+	s["WorkflowParameter"] = object{"oneOf": []any{ref("WorkflowChoice"), ref("WorkflowInteger"), ref("WorkflowText"), ref("WorkflowBinding")}}
+	closed("WorkflowNodeType", object{"code": pattern("^WF-0(0[1-9]|1[01])$"), "kind": enum("JIRA_SYNC", "JIRA_TRANSITION", "SHADOW_BRANCH", "SOURCE_CHECK", "PIPELINE", "JOINT_TEST", "CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL", "JOIN"), "kindVersion": object{"type": "integer", "const": 1}, "category": enum("INTEGRATION", "SOURCE", "EXECUTION", "GATE", "CONTROL"), "availability": enum("MODELING"), "parameters": list("WorkflowParameter", 0, 2)})
+	closed("WorkflowNodeCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowNodeType", 11, 11)})
+	var kinds []any
+	workflowNode := func(name string, kind object, parameters object, optional ...string) {
+		props := object{"id": localID, "stageId": localID, "name": templateName, "kind": kind, "kindVersion": object{"type": "integer", "const": 1}, "needs": object{"type": "array", "items": localID, "uniqueItems": true, "maxItems": 8}}
+		for k, v := range parameters {
+			props[k] = v
+		}
+		closed(name, props, optional...)
+		kinds = append(kinds, ref(name))
+	}
+	workflowNode("WorkflowPipeline", enum("PIPELINE"), object{"mode": enum("OBSERVE", "INVOKE"), "pipelineId": id}, "pipelineId")
+	workflowNode("WorkflowApproval", enum("APPROVAL"), object{"timeoutHours": object{"type": "integer", "minimum": 1, "maximum": 168}})
+	workflowNode("WorkflowReview", enum("CODE_REVIEW"), object{"minimumReviews": object{"type": "integer", "minimum": 1, "maximum": 8}})
+	workflowNode("WorkflowSecurity", enum("SECURITY_CHECK"), object{"reportType": enum("STATIC_ANALYSIS", "DEPENDENCY_RISK")})
+	workflowNode("WorkflowJiraSync", enum("JIRA_SYNC"), object{"direction": enum("PULL", "PUSH")})
+	workflowNode("WorkflowJiraTransition", enum("JIRA_TRANSITION"), object{"targetStatus": templateName})
+	workflowNode("WorkflowShadowBranch", enum("SHADOW_BRANCH"), object{"base": enum("TARGET", "SOURCE")})
+	workflowNode("WorkflowCheck", enum("SOURCE_CHECK", "EXECUTION_ORIGIN", "JOINT_TEST", "JOIN"), nil)
+	s["WorkflowNode"] = object{"oneOf": kinds}
+	closed("WorkflowGraph", object{"stages": list("WorkflowStage", 1, 12), "nodes": list("WorkflowNode", 0, 48)})
+	s["WorkflowGraph"].(object)["description"] = "Explicit dependencies only, at most 128 edges from strictly earlier stages. Activation requires nonempty stages, a predecessor for every node outside the first stage, two or more inputs for each JOIN and one terminal node."
+	closed("WorkflowVersion", object{"version": templateVersion, "digest": digest})
+	workflowSummary := object{"id": workflowID, "name": templateName, "subject": workflowSubject, "revision": templateVersion, "version": templateVersion, "digest": digest, "active": ref("WorkflowVersion"), "action": enum("SAVE", "ACTIVATE"), "actorId": id, "recordedAt": stamp}
+	closed("WorkflowSummary", workflowSummary, "active")
+	definition := object{"scope": ref("ResourceScope"), "projectId": id, "graph": ref("WorkflowGraph")}
+	for k, v := range workflowSummary {
+		definition[k] = v
+	}
+	closed("WorkflowDefinition", definition, "active")
+	closed("WorkflowDirectory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowSummary", 0, 16)})
+	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition")}}
+	expectedWorkflow := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger - 1}
+	closed("CreateWorkflow", object{"action": enum("SAVE"), "expectedRevision": object{"type": "integer", "const": 0}, "name": templateName, "subject": workflowSubject, "graph": ref("WorkflowGraph")})
+	closed("EditWorkflow", object{"action": enum("SAVE"), "id": workflowID, "expectedRevision": expectedWorkflow, "name": templateName, "subject": workflowSubject, "graph": ref("WorkflowGraph")})
+	closed("ActivateWorkflow", object{"action": enum("ACTIVATE"), "id": workflowID, "expectedRevision": expectedWorkflow, "digest": digest})
+	s["WorkflowCommand"] = object{"oneOf": []any{ref("CreateWorkflow"), ref("EditWorkflow"), ref("ActivateWorkflow")}}
 	closed("ReleaseTemplateList", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ReleaseTemplateSummary", 0, 16)})
 	closed("ReleaseTemplate", object{"scope": ref("ResourceScope"), "projectId": id, "templateId": templateID, "version": templateVersion, "name": templateName, "savedAt": stamp, "digest": digest, "graph": ref("ReleaseGraph")})
 	s["ReleaseTemplateRead"] = object{"oneOf": []any{ref("ReleaseTemplateList"), ref("ReleaseTemplate")}}

@@ -1381,11 +1381,68 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 		return result
 	}
 	call(http.MethodGet, url, u.credential, nil, 403)
+	models := api + "/v1/projects/" + project + "/workflow-models"
+	nodeTypes := api + "/v1/projects/" + project + "/workflow-node-types"
+	call(http.MethodGet, models, u.credential, nil, 403)
+	call(http.MethodGet, nodeTypes, u.credential, nil, 403)
 	grant("read-project", iamv1.ResourceDevOpsProject, project, iamv1.ActionDevOpsProjectRead)
+	var library mainline.WorkflowNodeCatalog
+	if json.Unmarshal(call(http.MethodGet, nodeTypes, u.credential, nil, 200), &library) != nil || library.Scope.TenantID != sourceProcessTenantID || library.Project != devopsv1.ResourceID(project) || !reflect.DeepEqual(library.Items, domain.WorkflowNodeTypes()) {
+		t.Fatal("project node catalog")
+	}
+	type modelDirectory struct {
+		Items []domain.WorkflowSummary `json:"items"`
+	}
+	checkModels := func(access string, count int) {
+		t.Helper()
+		var list modelDirectory
+		if json.Unmarshal(call(http.MethodGet, models, access, nil, 200), &list) != nil || list.Items == nil || len(list.Items) != count {
+			t.Fatal("workflow model listing", count)
+		}
+	}
+	checkModels(u.credential, 0)
+	draft := domain.WorkflowCommand{Action: "SAVE", Expected: &zero, Name: "Cross-repository handoff", Subject: "REQUIREMENT", Graph: &domain.WorkflowGraph{
+		Stages: []domain.WorkflowStage{{ID: "prepare", Name: "Prepare"}, {ID: "verify", Name: "Verify"}, {ID: "join", Name: "Gate"}},
+		Nodes: []domain.WorkflowNode{
+			{ID: "issue", Stage: "prepare", Name: "Sync", Kind: "JIRA_SYNC", KindVersion: 1, Direction: "PULL", Needs: []string{}},
+			{ID: "build", Stage: "verify", Name: "Build", Kind: "PIPELINE", KindVersion: 1, Mode: "INVOKE", Pipeline: "pipeline-packing", Needs: []string{"issue"}},
+			{ID: "review", Stage: "verify", Name: "Review", Kind: "CODE_REVIEW", KindVersion: 1, MinimumReviews: 2, Needs: []string{"issue"}},
+			{ID: "join", Stage: "join", Name: "Join", Kind: "JOIN", KindVersion: 1, Needs: []string{"build", "review"}},
+		},
+	}}
+	call(http.MethodPost, models, u.credential, draft, 403)
 	grant("read-freight", iamv1.ResourcePipeline, string(sourceProcessPipelineID), iamv1.ActionDevOpsPipelineRead)
 	edit := grant("edit-template", iamv1.ResourceDevOpsProject, project, iamv1.ActionDevOpsReleaseEdit)
 	call(http.MethodPost, url, u.credential, cmd, 403)
+	call(http.MethodPost, models, u.credential, draft, 403)
 	packing := grant("read-packing", iamv1.ResourcePipeline, "pipeline-packing", iamv1.ActionDevOpsPipelineRead)
+	revise := func(access string, command domain.WorkflowCommand) domain.WorkflowDefinition {
+		t.Helper()
+		var result domain.WorkflowDefinition
+		if json.Unmarshal(call(http.MethodPost, models, access, command, 200), &result) != nil || !result.ValidFor(result.Scope.TenantID, devopsv1.ResourceID(project)) {
+			t.Fatal("invalid definition")
+		}
+		return result
+	}
+	model := revise(u.credential, draft)
+	if model.Scope.TenantID != sourceProcessTenantID || model.Version != 1 || model.Active != nil {
+		t.Fatal("workflow identity")
+	}
+	selectVersion := domain.WorkflowCommand{Action: "ACTIVATE", Expected: &model.Revision, ID: model.ID, Digest: model.Digest}
+	call(http.MethodPost, models, u.credential, selectVersion, 403)
+	enable := grant("enable-model", iamv1.ResourceDevOpsProject, project, iamv1.ActionDevOpsReleaseActivate)
+	activation := revise(u.credential, selectVersion)
+	if activation.Active == nil || *activation.Active != model.WorkflowVersion || activation.Revision != 2 || !reflect.DeepEqual(revise(u.credential, draft), model) {
+		t.Fatal("activation and prior receipt")
+	}
+	revoke(enable, "stop-workflow-activation")
+	call(http.MethodPost, models, u.credential, selectVersion, 403)
+	historicalModel := models + "?id=" + model.ID + "&revision=1"
+	var start domain.WorkflowDefinition
+	if json.Unmarshal(call(http.MethodGet, historicalModel, u.credential, nil, 200), &start) != nil || !reflect.DeepEqual(start, model) {
+		t.Fatal("model history")
+	}
+	checkModels(u.credential, 1)
 	first := save(u.credential, cmd)
 	if first.Version != 1 || !first.ValidFor(sourceProcessTenantID, devopsv1.ResourceID(project)) {
 		t.Fatal("first revision")
@@ -1457,6 +1514,12 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 		iamv1.PolicyStatement{SID: "pipelines", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineRead},
 			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)},
 				{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: "pipeline-packing"}}})
+	checkModels(editor, 0)
+	call(http.MethodGet, historicalModel, editor, nil, 403)
+	isolated := revise(editor, draft)
+	if isolated.ID == model.ID || isolated.Scope.TenantID != peerTenant || isolated.Digest == model.Digest {
+		t.Fatal("workflow leaked across tenants")
+	}
 	peer := save(editor, cmd)
 	if peer.ID == first.ID || !peer.ValidFor(peerTenant, devopsv1.ResourceID(project)) {
 		t.Fatal("cross-tenant revision")
@@ -1467,7 +1530,11 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	revoke(edit, "stop-edit")
 	call(http.MethodPost, url, u.credential, cmd, 403)
 	call(http.MethodGet, exact, u.credential, nil, 200)
+	call(http.MethodPost, models, u.credential, draft, 403)
 	revoke(packing, "stop-packing")
+	checkModels(u.credential, 0)
+	checkModels(editor, 1)
+	call(http.MethodGet, historicalModel, u.credential, nil, 403)
 	list(u.credential, 0)
 	call(http.MethodGet, exact, u.credential, nil, 403)
 	call(http.MethodGet, flow, u.credential, nil, 403)

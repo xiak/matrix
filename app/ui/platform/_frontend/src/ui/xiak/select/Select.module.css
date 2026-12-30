@@ -11,7 +11,11 @@
 .trigger:disabled .icon { color: var(--xiak-color-text-disabled); }
 .busyIcon { flex: none; color: var(--xiak-color-text-muted); }
 .busyIcon svg { width: var(--xiak-control-chevron-size); height: var(--xiak-control-chevron-size); }
-.popup[role="listbox"] { min-width: var(--radix-popper-anchor-width); max-width: min(26.25rem, var(--radix-popper-available-width)); max-height: min(20rem, var(--radix-popper-available-height)); overscroll-behavior: contain; transform-origin: var(--radix-popper-transform-origin); }
+.popup { min-width: var(--radix-popper-anchor-width); max-width: min(26.25rem, var(--radix-popper-available-width)); max-height: min(20rem, var(--radix-popper-available-height)); overscroll-behavior: contain; transform-origin: var(--radix-popper-transform-origin); }
+.popup:has(.results) { display: flex; flex-direction: column; overflow: hidden; gap: var(--xiak-spacing-narrow); }
+.results { overflow: auto; overscroll-behavior: contain; }
+.results > [role="option"], .description { overflow-wrap: anywhere; }
+.description { display: block; color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); font-weight: var(--xiak-font-weight-regular); }
 /* Keep every option available for keyboard search and assistive technology.
    Defer offscreen layout and let wrapped labels take their natural height. */
 .large > [role="option"] {

@@ -2457,7 +2457,8 @@ describe("live console authority and navigation", () => {
     const controls = () => sidebar.getAllByRole("button");
     const initial = controls();
     const repositories = sidebar.getByRole<HTMLButtonElement>("button", { name: "代码仓库" });
-    const compose = sidebar.getByRole<HTMLButtonElement>("button", { name: "流程编排" });
+    const compose = sidebar.getByRole<HTMLButtonElement>("button", { name: "流程建模" });
+    expect(compose.disabled).toBe(true);
     expect(repositories.disabled).toBe(true);
     await act(async () => resolveProjects(projects()));
     expect(repositories.disabled).toBe(false);
@@ -2465,7 +2466,7 @@ describe("live console authority and navigation", () => {
     fireEvent.click(repositories);
     expect(repositories.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: /选择项目 · 代码仓库/ })).toBeTruthy();
-    expect(compose.disabled).toBe(true);
+    expect(compose.disabled).toBe(false);
     await act(async () => resolvePipelines(Response.json({ scope, items: [] })));
     expect(compose.disabled).toBe(false);
     fireEvent.click(sidebar.getByRole("button", { name: "流水线" }));

@@ -101,6 +101,11 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT UPDATE (document) ON delivery.plan_policy_revisions TO matrix_devops_api",
 		"GRANT UPDATE (document) ON delivery.team_task_revisions TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.team_task_revisions TO matrix_devops_worker",
+		"GRANT UPDATE (document) ON delivery.workflow_definitions TO matrix_devops_api",
+		"GRANT SELECT (document) ON delivery.workflow_definitions TO matrix_devops_worker",
+		"ALTER TABLE delivery.workflow_definitions DISABLE TRIGGER workflow_definition",
+		"ALTER TABLE delivery.workflow_definitions NO FORCE ROW LEVEL SECURITY",
+		"ALTER POLICY tenant_isolation ON delivery.workflow_definitions WITH CHECK (true)",
 		"GRANT UPDATE (document) ON delivery.release_template_revisions TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.release_template_revisions TO matrix_devops_worker",
 		"GRANT UPDATE (proof) ON delivery.hosting_observations TO matrix_devops_api",
@@ -1553,18 +1558,111 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			Nodes:        []domain.ReleaseNode{{ID: "a", Kind: "VERIFY", Pipeline: pipelineID}, {ID: "b", Kind: "VERIFY", Pipeline: secondaryPipelineID}, {ID: "approval", Kind: "APPROVAL"}, {ID: "release", Kind: "RELEASE"}},
 			Edges:        []domain.ReleaseEdge{{From: "a", To: "approval"}, {From: "b", To: "approval"}, {From: "approval", To: "release"}},
 		}
-		t.Run("template revisions are authorized append-only assets outside the running flow", func(t *testing.T) {
-			allow := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
-				d := auth(action, kind, id)
-				d.DecisionID = string(action) + "-" + string(id)
-				return d, nil
+		allow := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			d := auth(action, kind, id)
+			d.DecisionID = string(action) + "-" + string(id)
+			return d, nil
+		}
+		denySecond := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if id == secondaryPipelineID {
+				return port.Authorization{}, port.ErrActionDenied
 			}
-			denySecond := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
-				if id == secondaryPipelineID {
-					return port.Authorization{}, port.ErrActionDenied
+			return allow(action, kind, id)
+		}
+		t.Run("workflow drafts and activations are independent versioned project assets", func(t *testing.T) {
+			zero := uint64(0)
+			command := domain.WorkflowCommand{Action: "SAVE", Name: "Daily change", Subject: "CHANGE", Expected: &zero, Graph: &domain.WorkflowGraph{
+				Stages: []domain.WorkflowStage{{ID: "start", Name: "CI"}, {ID: "gate", Name: "Decision"}},
+				Nodes: []domain.WorkflowNode{
+					{ID: "ci", Stage: "start", Name: "Build", Kind: "PIPELINE", KindVersion: 1, Mode: "INVOKE", Pipeline: secondaryPipelineID, Needs: []string{}},
+					{ID: "gate", Stage: "gate", Name: "Approve", Kind: "APPROVAL", KindVersion: 1, TimeoutHours: 3, Needs: []string{"ci"}},
+				},
+			}}
+			save := func(c domain.WorkflowCommand, key string) (domain.WorkflowDefinition, error) {
+				return ledger.ReviseWorkflow(ctx, projectID, project, c, key, allow)
+			}
+			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, project, "", 0, allow); err != nil || len(rows) != 0 {
+				t.Fatal("initial model catalog", err)
+			}
+			command.Graph.Nodes[0].Pipeline = "not-in-project"
+			if _, err := save(command, "unbound"); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("out of project reference", err)
+			}
+			command.Graph.Nodes[0].Pipeline = secondaryPipelineID
+			first, err := save(command, "workflow-create")
+			if err != nil || first.Revision != 1 || !first.ValidFor(project.TenantID, projectID) {
+				t.Fatal("save workflow", err)
+			}
+			if _, err := save(command, "other-create"); !errors.Is(err, mainline.ErrStale) {
+				t.Fatal("duplicate model", err)
+			}
+			activation := domain.WorkflowCommand{Action: "ACTIVATE", Expected: &first.Revision, ID: first.ID, Digest: first.Digest}
+			if _, err := save(activation, "workflow-create"); !errors.Is(err, domain.ErrFlowConflict) {
+				t.Fatal("changed retry", err)
+			}
+			if _, err := ledger.ReviseWorkflow(ctx, projectID, project, activation, "workflow-activate", denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("activation after pipeline denial", err)
+			}
+			// A caller with INSERT alone cannot replace content during activation.
+			err = ledger.Store.WithinMainline(ctx, project, func(tx mainline.Transaction, now time.Time) error {
+				wrong := first
+				wrong.Revision, wrong.Action, wrong.RecordedAt, wrong.Active = 2, "ACTIVATE", now, &first.WorkflowVersion
+				wrong.Graph.Nodes = append([]domain.WorkflowNode(nil), first.Graph.Nodes...)
+				wrong.Graph.Nodes[1].TimeoutHours++
+				return tx.AppendWorkflow(ctx, wrong, domain.ContentDigest([]byte("tamper")), first.Digest, []string{"one", "two"})
+			})
+			if !errors.Is(err, mainline.ErrStale) {
+				t.Fatal("tampered activation", err)
+			}
+			activated, err := save(activation, "workflow-activate")
+			if err != nil || activated.Active == nil || *activated.Active != first.WorkflowVersion || activated.Revision != 2 {
+				t.Fatal("activate workflow", err)
+			}
+			updated := command
+			updated.ID, updated.Expected = first.ID, &activated.Revision
+			graph := first.Graph
+			graph.Nodes = append([]domain.WorkflowNode(nil), first.Graph.Nodes...)
+			graph.Nodes[0].Pipeline = pipelineID
+			updated.Graph = &graph
+			if _, err := ledger.ReviseWorkflow(ctx, projectID, project, updated, "change", denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("prior pipeline not reauthorized", err)
+			}
+			result := make(chan error, 2)
+			for _, key := range []string{"model-a", "model-b"} {
+				go func() { _, err := save(updated, key); result <- err }()
+			}
+			a, b := <-result, <-result
+			if !(a == nil && errors.Is(b, mainline.ErrStale) || b == nil && errors.Is(a, mainline.ErrStale)) {
+				t.Fatal("concurrent edit", a, b)
+			}
+			if old, err := save(command, "workflow-create"); err != nil || !reflect.DeepEqual(old, first) {
+				t.Fatal("lost immutable receipt", err)
+			}
+			if _, err := ledger.ReviseWorkflow(ctx, projectID, project, command, "workflow-create", denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("replayed without permission", err)
+			}
+			if _, err := ledger.WorkflowDefinitions(ctx, projectID, project, first.ID, 1, denySecond); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("history leaked", err)
+			}
+			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, project, "", 0, denySecond); err != nil || len(rows) != 1 || rows[0].Revision != 3 || rows[0].Version != 2 || rows[0].Active == nil || *rows[0].Active != first.WorkflowVersion {
+				t.Fatal("live version was moved by edit", err)
+			}
+			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, project, first.ID, 2, allow); err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], activated) {
+				t.Fatal("immutable activation", err)
+			}
+			if view, err := readProject(); err != nil || view.State != "EMPTY" {
+				t.Fatal("definition changed a running release", err)
+			}
+			for i := 1; i <= domain.MaximumWorkflowDefinitions; i++ {
+				copy := command
+				copy.Name = fmt.Sprintf("model-%02d", i)
+				_, err = save(copy, copy.Name)
+				if i < domain.MaximumWorkflowDefinitions && err != nil || i == domain.MaximumWorkflowDefinitions && !errors.Is(err, mainline.ErrStale) {
+					t.Fatal("project model limit", i, err)
 				}
-				return allow(action, kind, id)
 			}
+		})
+		t.Run("template revisions are authorized append-only assets outside the running flow", func(t *testing.T) {
 			none := uint64(0)
 			create := domain.SaveTemplate{Name: "正式发布", Expected: &none, Graph: graph}
 			save := func(c domain.SaveTemplate, key string) (domain.ReleaseTemplate, error) {
