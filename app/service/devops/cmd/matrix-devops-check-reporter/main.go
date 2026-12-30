@@ -18,6 +18,7 @@ import (
 	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitlab"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcetrustfile"
@@ -93,7 +94,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(sourcev1.CheckReporterIDs(), reporter.ID()) {
+	gitlabKeys, err := sourcecredentialfile.NewResolver(sourcecredential.PurposeGitLabReport, config.reportRoot)
+	if err != nil {
+		return err
+	}
+	external, err := gitlab.NewCheckReporter(gitlabKeys, trust)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(sourcev1.CheckReporterIDs(), reporter.ID()) || !slices.Contains(sourcev1.CheckReporterIDs(), external.ID()) {
 		return errors.New("source protocol is not approved for check receipts")
 	}
 	repository, err := devopspostgres.NewCheckReportingRepository(pool)
@@ -109,7 +118,7 @@ func run(ctx context.Context) error {
 			RetryDelay:    checkreporting.ReconciliationDelay,
 			Now:           time.Now,
 		},
-		reporter,
+		reporter, external,
 	)
 	if err != nil {
 		return err

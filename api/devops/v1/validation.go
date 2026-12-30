@@ -344,13 +344,27 @@ func validateVerificationProfile(profile VerificationProfile, graph *Verificatio
 	}
 }
 
+// A source directory is a path inside the verified commit, never a path
+// on the host. Empty retains the original whole-repository contract.
+const SourceDirectoryPattern = `^([A-Za-z0-9][A-Za-z0-9_-]{0,47}/){0,7}[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`
+const MaxSourceDirectoryLength = 128
+
+var sourceDirectoryPattern = regexp.MustCompile(SourceDirectoryPattern)
+
+func validateSourceDirectory(dir string, graph *VerificationGraph) error {
+	if dir != "" && (len(dir) > MaxSourceDirectoryLength || !sourceDirectoryPattern.MatchString(dir) || graph != nil && graph.MergeCandidate) {
+		return errors.New("sourceDirectory requires a bounded repository-relative directory and HEAD checkout")
+	}
+	return nil
+}
+
 func ValidatePipelineDraftSpec(value PipelineDraftSpec) error {
 	var problems []error
 	problems = append(problems, ValidateID("repositoryBindingId", string(value.RepositoryBindingID)))
 	if !contains(TriggerPolicies(), value.TriggerPolicy) {
 		problems = append(problems, errors.New("triggerPolicy is not supported"))
 	}
-	problems = append(problems, validateVerificationProfile(value.VerificationProfile, value.VerificationGraph))
+	problems = append(problems, validateVerificationProfile(value.VerificationProfile, value.VerificationGraph), validateSourceDirectory(value.SourceDirectory, value.VerificationGraph))
 	if !contains(DependencyEgressPolicies(), value.DependencyEgress) {
 		problems = append(problems, errors.New("dependencyEgress is not supported"))
 	}
@@ -426,6 +440,7 @@ func ValidatePipelineRevisionSpec(value PipelineRevisionSpec) error {
 		ValidateDigest("spec.repositoryBindingDigest", value.RepositoryBindingDigest),
 		ValidateDigest("spec.toolchainImageDigest", value.ToolchainImageDigest),
 		ValidateVerificationLimits(value.Limits),
+		validateSourceDirectory(value.SourceDirectory, value.VerificationGraph),
 		validateVerificationProfile(value.VerificationProfile, value.VerificationGraph),
 	)
 	if value.TriggerPolicy != TriggerChange ||
@@ -483,7 +498,7 @@ func ValidatePipelineActivation(value PipelineActivation) error {
 		problems = append(problems, errors.New("Pipeline activation type metadata is invalid"))
 	}
 	spec := value.Revision.Spec
-	resolved := PipelineDraftSpec{RepositoryBindingID: spec.RepositoryBindingID, TriggerPolicy: spec.TriggerPolicy,
+	resolved := PipelineDraftSpec{SourceDirectory: spec.SourceDirectory, RepositoryBindingID: spec.RepositoryBindingID, TriggerPolicy: spec.TriggerPolicy,
 		VerificationProfile: spec.VerificationProfile, VerificationGraph: spec.VerificationGraph,
 		DependencyEgress: spec.DependencyEgress, ReporterPolicy: spec.ReporterPolicy}
 	if value.Pipeline.Draft.ContentDigest != PipelineDraftSpecDigest(resolved) {

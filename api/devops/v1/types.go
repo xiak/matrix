@@ -201,6 +201,7 @@ type UpdateRepositoryBindingRequest struct {
 // PipelineDraftSpec contains only choices available to a tenant. It cannot
 // carry commands, images, host paths, credentials, or provider-native data.
 type PipelineDraftSpec struct {
+	SourceDirectory     string                 `json:"sourceDirectory,omitempty"`
 	VerificationGraph   *VerificationGraph     `json:"verificationGraph,omitempty"`
 	RepositoryBindingID ResourceID             `json:"repositoryBindingId"`
 	TriggerPolicy       TriggerPolicy          `json:"triggerPolicy"`
@@ -259,6 +260,7 @@ type VerificationLimits struct {
 // Human-readable command text and executor-vendor details are deliberately
 // absent; closed step and profile identities carry those semantics.
 type PipelineRevisionSpec struct {
+	SourceDirectory         string                 `json:"sourceDirectory,omitempty"`
 	RepositoryBindingID     ResourceID             `json:"repositoryBindingId"`
 	RepositoryBindingDigest string                 `json:"repositoryBindingDigest"`
 	TriggerPolicy           TriggerPolicy          `json:"triggerPolicy"`

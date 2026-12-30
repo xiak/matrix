@@ -200,6 +200,7 @@ func canonicalDraft(draft devopsv1.PipelineDraftSpec) devopsv1.PipelineDraftSpec
 func resolveRevisionSpec(draft devopsv1.PipelineDraftSpec, binding devopsv1.RepositoryBinding) devopsv1.PipelineRevisionSpec {
 	draft = canonicalDraft(draft)
 	return devopsv1.PipelineRevisionSpec{
+		SourceDirectory:         draft.SourceDirectory,
 		RepositoryBindingID:     binding.Metadata.ID,
 		RepositoryBindingDigest: binding.ContentDigest,
 		TriggerPolicy:           devopsv1.TriggerChange,

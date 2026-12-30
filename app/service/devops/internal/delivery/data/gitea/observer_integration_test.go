@@ -24,6 +24,7 @@ import (
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcegit"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/sourcearchive"
@@ -425,7 +426,7 @@ func provisionRealChange(
 		t, upstream, http.MethodGet, requestPrefix+"/branches/main",
 		nil, http.StatusOK, &base,
 	)
-	if !validSHA1(base.Commit.ID) {
+	if !sourcegit.ValidSHA1(base.Commit.ID) {
 		t.Fatal("real Gitea base commit is invalid")
 	}
 	realFixtureRequest(
@@ -448,7 +449,7 @@ func provisionRealChange(
 		http.StatusCreated, &pull,
 	)
 	if pull.Number < 1 || uint64(pull.Number) > devopsv1.MaximumContractInteger ||
-		!validSHA1(pull.Head.SHA) || pull.Base.SHA != base.Commit.ID {
+		!sourcegit.ValidSHA1(pull.Head.SHA) || pull.Base.SHA != base.Commit.ID {
 		t.Fatalf("real Gitea pull request=%#v", pull)
 	}
 	return realChange{

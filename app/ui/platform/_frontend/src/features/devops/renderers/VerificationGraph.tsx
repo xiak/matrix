@@ -104,6 +104,10 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
   const toolchain = catalog.find(task => task.input === "SOURCE_SNAPSHOT")!.toolchainDigest;
   const [target, update] = useState(initial);
   const saved = target?.draft.spec.verificationGraph;
+  const directory = target?.draft.spec.sourceDirectory;
+  const scope = directory && <p className={styles.hint} data-source-directory={directory}>
+    {t("sourceDirectory")} <code>{directory}</code>
+  </p>;
   const savedTrial = !!saved?.mergeCandidate;
   const savedNodes = target?.order === "custom" ? inspectGraph(saved!).nodes : undefined;
   const savedText = graphText(target?.order && target.order !== "custom" ? target.order : "parallel");
@@ -207,9 +211,10 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
         {t("activate")}
       </Button>}
     </div> : <p className={styles.hint}>{t("try")}</p>}
+    {scope}
     {target && !target.order && !instances && <p className={styles.hint}>{t("fixedHint")}</p>}
     <div>
-      <Switch name="merge-candidate" checked={trial} disabled={locked}
+      <Switch name="merge-candidate" checked={trial} disabled={locked || !!directory}
         onChange={event => change(text, event.currentTarget.checked)}>{t("verifyTrial")}</Switch>
       <p className={styles.hint}>{t(trial ? "trialHint" : "headHint")}</p>
     </div>
@@ -272,6 +277,7 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
       </>}>
       <div className={styles.editor}>
         <strong><bdi>{target.metadata.id}</bdi> · v{target.metadata.resourceVersion}</strong>
+        {scope}
         {action === "save-graph" && trial !== savedTrial ?
           <span>{t(savedTrial ? "trial" : "head")} → {t(trial ? "trial" : "head")}</span> :
           <span>{t(action !== "restore-fixed" && trial ? "trial" : "head")}</span>}

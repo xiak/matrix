@@ -181,21 +181,22 @@ type CheckExecution struct {
 }
 
 type CheckTiming struct {
-	Execution    *CheckExecution         `json:"execution,omitempty"`
-	Scope        devops.ResourceScope    `json:"scope"`
-	ProjectID    devops.ResourceID       `json:"projectId"`
-	PipelineID   devops.ResourceID       `json:"pipelineId"`
-	RunID        devops.ResourceID       `json:"runId"`
-	InputDigest  string                  `json:"inputDigest"`
-	CheckState   devops.PipelineRunState `json:"checkState"`
-	StartedAt    time.Time               `json:"startedAt"`
-	CompletedAt  *time.Time              `json:"completedAt,omitempty"`
-	ElapsedUs    *int64                  `json:"elapsedUs,omitempty"`
-	FirstClaimUs *int64                  `json:"firstClaimUs,omitempty"`
-	TaskUs       *int64                  `json:"taskUs,omitempty"`
-	GapUs        *int64                  `json:"gapUs,omitempty"`
-	Coverage     string                  `json:"coverage"`
-	Tasks        []CheckTaskTiming       `json:"tasks"`
+	SourceDirectory string                  `json:"sourceDirectory,omitempty"`
+	Execution       *CheckExecution         `json:"execution,omitempty"`
+	Scope           devops.ResourceScope    `json:"scope"`
+	ProjectID       devops.ResourceID       `json:"projectId"`
+	PipelineID      devops.ResourceID       `json:"pipelineId"`
+	RunID           devops.ResourceID       `json:"runId"`
+	InputDigest     string                  `json:"inputDigest"`
+	CheckState      devops.PipelineRunState `json:"checkState"`
+	StartedAt       time.Time               `json:"startedAt"`
+	CompletedAt     *time.Time              `json:"completedAt,omitempty"`
+	ElapsedUs       *int64                  `json:"elapsedUs,omitempty"`
+	FirstClaimUs    *int64                  `json:"firstClaimUs,omitempty"`
+	TaskUs          *int64                  `json:"taskUs,omitempty"`
+	GapUs           *int64                  `json:"gapUs,omitempty"`
+	Coverage        string                  `json:"coverage"`
+	Tasks           []CheckTaskTiming       `json:"tasks"`
 }
 
 var errCheckClock = errors.New("inconsistent check timing evidence")
@@ -215,6 +216,7 @@ func ObserveCheck(run devops.PipelineRun, revision devops.PipelineRevision, wind
 	if err != nil {
 		return CheckTiming{}, err
 	}
+	out.SourceDirectory = revision.Spec.SourceDirectory
 	var plan devops.VerificationPlan
 	if g := revision.Spec.VerificationGraph; g != nil {
 		plan, err = devops.CompileVerificationGraph(*g)

@@ -1618,7 +1618,7 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 | [评审与合入](../../../app/service/devops/internal/delivery/data/gitea/mainline.go) | 提供头提交、基线、评审、保护规则、合并性及合并后的精确提交。条件写入须能证明前置条件和实际结果 | 无法可靠锁定头与基线时只读。变更后重新核验，缺失的评审信息不视作通过 |
 | [原生订阅](../../../app/service/devops/internal/delivery/data/gitea/hooks.go) | 精确仓库和获准的事件集合。只维护本绑定的回调，核对原生订阅标识和投递结果 | 无管理权时保留已获准的只读能力。远端结果未知先核对，解绑不能删除其他订阅 |
 
-**外部 GitLab 仓库。** [GitLab 适配器](../../../app/service/devops/internal/delivery/data/gitlab/observer.go)在 `source-adapter-gitlab-v1` 下提供连接观测、仓库发现、绑定复核和[个人授权](../../../app/service/devops/internal/delivery/data/gitlab/oauth.go)。运维人员按租户、连接 ID、HTTPS 实例地址、用途和引用配置凭据。实例地址不含项目路径，按系统或该租户为该地址登记的信任根验证 TLS，禁止重定向。连接只保存引用，不接收令牌、钩子和检查回写凭据。
+**外部 GitLab 仓库。** [GitLab 适配器](../../../app/service/devops/internal/delivery/data/gitlab/observer.go)在 `source-adapter-gitlab-v1` 下提供连接观测、仓库发现、绑定复核、按编号同步 MR、固定提交取源、提交状态回写和[个人授权](../../../app/service/devops/internal/delivery/data/gitlab/oauth.go)。运维人员按租户、连接 ID、HTTPS 实例地址、用途和引用配置凭据。实例地址不含项目路径，按系统或该租户为该地址登记的信任根验证 TLS，禁止重定向。连接只保存引用，不接收令牌、钩子和检查回写凭据。
 
 **团队连接。** 在项目的代码仓库页添加仓库时，可以新建连接或选中已有连接打开「GitLab 连接与授权」。连接属于租户，成员可见范围由 IAM 决定。管理员用现有的创建、更新和重检权限设置访问方式，写入带幂等键，更新和重检须提供当前资源版本。团队凭据使用 `GITLAB_API`，可更换 `fetchCredentialRef`，连接的实例和已指定的 OAuth 应用引用固定。修改会影响共用此连接的所有项目，配置变更进入原配置审计。
 
@@ -1636,6 +1636,12 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 4. `DISCONNECT` 先终止本地授权，再向 GitLab 申请撤销。无法确认时显示 `REVOKE_UNCONFIRMED`，由用户在 GitLab 已授权应用中核实。撤回 Matrix 项目或连接权限即阻止后续访问，GitLab 账号持有人也可直接在上游取消授权。
 
 [项目列表](https://docs.gitlab.com/api/projects/)限定当前成员可访问、至少具备 Reporter 角色的未归档项目。观测进程验证用户有效，按数字项目 ID 查询[默认分支](https://docs.gitlab.com/api/branches/)。多级群组路径逐段校验，项目号按十进制文本传给浏览器。空仓、禁用仓库和没有可信默认分支的项目不可选。确认和重检时重新读取项目，核对当前访问级别、项目号、完整路径和默认分支。项目移动、同名重建或分支变化时均不可借用原选择。`READY` 只说明此次读取核验通过，后续事件、取源、回写和合入各自需要独立的适配能力。
+
+**GitLab MR 检查。** 受信运维进程使用 `sync-gitlab-mr`，只接收租户、Matrix 项目、连接、GitLab 数字项目号和 MR 编号。该入口不接收 URL、提交、令牌或执行结论。暂停连接不受理新检查。没有向成员开放代替运维进程发起同步的接口。
+
+1. [受理用例](../../../app/service/devops/internal/delivery/usecase/runadmission/gitlab.go)核对就绪的连接与仓库绑定，释放事务后通过观测队列读取[同仓 MR](https://docs.gitlab.com/api/merge_requests/#get-single-mr)。要求 MR 仍打开，两侧项目相同且目标为已绑定默认分支。以源提交和目标分支当前提交确定输入。入队前复核连接版本、绑定、项目和已启用流水线。同一绑定和同一对提交重复同步复用原事件和运行。
+2. [取源进程](../../../app/service/devops/internal/delivery/data/gitlab/fetcher.go)使用具备 API 和仓库读取能力的团队身份。再次核对项目和 MR，沿绑定的 HTTPS 源取得两个分支，两个提交都一致才可归档。默认核验整个仓库。GitLab 流水线草稿可通过 API 指定 `sourceDirectory`，只允许头提交检查。相对目录最多 8 段、128 字符，随版本冻结并参与摘要。仅将该子树交给检查，目录不存在时失败。此设置不减少 Git 传输范围，不放宽归档限制。控制台保留并显示已选范围。
+3. [回写进程](../../../app/service/devops/internal/delivery/data/gitlab/reporter.go)单独使用按租户、连接、HTTPS 源、读取引用和数字项目号定位的 `GITLAB_REPORT`。运维配置指定 `--repository-id`，授权限于该项目。进程核对活跃身份、至少 Developer 的项目访问级别、MR 和两个提交，再向源提交写入[外部检查状态](https://docs.gitlab.com/api/commits/#set-commit-pipeline-status)。上下文含流水线和运行 ID，限定目录时描述注明范围。未决请求只能读取匹配记录，必须唯一且作者、提交、分支、上下文、结论及描述均相符，禁止用个人 OAuth 或读取凭据代写。检查通过不会触发 MR 合入。
 
 **后续厂商准入。** 新适配器先用相同契约验证多实例路由、未知能力与租户隔离，再接真实仓库验证分页发现、改名、同名重建、签名事件、精确快照、检查回写、撤权、限流、未决写入恢复和退出。未申请的能力不注册。研发流程只消费提交、检查与准入证据。任务输出、日志、发行版、制品、审批和部署归原责任域。外部 CI 数据单独标注来源。
 

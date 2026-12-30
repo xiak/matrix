@@ -678,6 +678,7 @@
     "show": "查看研发流程"
   },
   "ChangeTiming": {
+    "sourceDirectory": "本次检查范围仅限以下目录。",
     "title": "检查耗时与结果",
     "close": "关闭检查耗时",
     "refresh": "刷新检查耗时",
@@ -1288,6 +1289,7 @@
     "lastUpdated": "更新时间"
   },
   "VerificationGraph": {
+    "sourceDirectory": "仅检查源提交中的以下目录，不做试合。",
     "title": "源码检查编排",
     "pipeline": "流水线",
     "sandbox": "仅预览",

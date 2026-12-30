@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -130,6 +131,9 @@ func run(ctx context.Context) error {
 	)
 	if err != nil {
 		return err
+	}
+	if len(os.Args) > 1 && os.Args[1] == "sync-gitlab-mr" {
+		return syncGitLabMR(ctx, admission, repository, os.Args[2:])
 	}
 	secretResolver, err := sourcecredentialfile.NewResolver(
 		sourcecredential.PurposeWebhook, config.webhookSecretRoot,
@@ -347,4 +351,27 @@ func loadPoolRoutes(env string, heartbeat bool) (*executorgatewayhttp.PoolRoutes
 		}
 	}
 	return probes, pools, nil
+}
+
+func syncGitLabMR(ctx context.Context, admission *runadmission.Usecase, reader runadmission.MergeRequestReader, args []string) error {
+	if len(args) != 5 {
+		return runadmission.ErrInvalidArgument
+	}
+	iid, err := strconv.ParseUint(args[4], 10, 64)
+	if err != nil || strconv.FormatUint(iid, 10) != args[4] {
+		return runadmission.ErrInvalidArgument
+	}
+	result, err := admission.SyncGitLabMR(ctx, reader, devopsv1.TenantID(args[0]), devopsv1.ResourceID(args[1]), devopsv1.ResourceID(args[2]), devopsv1.ResourceID(args[3]), iid)
+	if err != nil {
+		return err
+	}
+	runs := make([]devopsv1.ResourceID, len(result.Admission.Runs))
+	for i, r := range result.Admission.Runs {
+		runs[i] = r.ID
+	}
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Event    devopsv1.ResourceID   `json:"eventId"`
+		Runs     []devopsv1.ResourceID `json:"runIds"`
+		Replayed bool                  `json:"replayed"`
+	}{result.Admission.Event.ID, runs, result.Replayed})
 }

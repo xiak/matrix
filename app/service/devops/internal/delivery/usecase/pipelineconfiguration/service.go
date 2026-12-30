@@ -569,6 +569,22 @@ func (usecase *Usecase) RecheckRepositoryBinding(
 	})
 }
 
+// Scoped checks only support external GitLab HEADs. The managed
+// publication path still requires the complete repository.
+func requireSourceDirectoryRoute(ctx context.Context, tx Transaction, b devopsv1.RepositoryBinding, draft devopsv1.PipelineDraftSpec) error {
+	if draft.SourceDirectory == "" {
+		return nil
+	}
+	c, found, err := tx.LoadSourceConnection(ctx, b.Spec.SourceConnectionID)
+	if err != nil {
+		return err
+	}
+	if !found || c.Metadata.Scope != b.Metadata.Scope || c.Metadata.ID != b.Spec.SourceConnectionID || c.Spec.AdapterID != devopsv1.GitLabAdapterID || c.Spec.GitLabAccess == devopsv1.GitLabPaused {
+		return ErrPreconditionFailed
+	}
+	return nil
+}
+
 func (usecase *Usecase) CreatePipeline(
 	ctx context.Context,
 	command CreatePipelineCommand,
@@ -596,6 +612,9 @@ func (usecase *Usecase) CreatePipeline(
 			binding, found, err := tx.LoadRepositoryBinding(ctx, command.Request.Draft.RepositoryBindingID)
 			if err != nil || !found {
 				return devopsv1.Pipeline{}, missing(err, found)
+			}
+			if err := requireSourceDirectoryRoute(ctx, tx, binding, command.Request.Draft); err != nil {
+				return devopsv1.Pipeline{}, err
 			}
 			return domain.NewPipeline(command.Request, project, binding, now)
 		},
@@ -633,6 +652,9 @@ func (usecase *Usecase) UpdatePipelineDraft(
 			if err != nil || !found {
 				return devopsv1.Pipeline{}, missing(err, found)
 			}
+			if err := requireSourceDirectoryRoute(ctx, tx, binding, command.Request.Draft); err != nil {
+				return devopsv1.Pipeline{}, err
+			}
 			return domain.UpdatePipelineDraft(current, command.ExpectedResourceVersion, command.Request, binding, now)
 		},
 		result: pipelineResult,
@@ -667,6 +689,9 @@ func (usecase *Usecase) ActivatePipeline(
 			binding, found, err := tx.LoadRepositoryBinding(ctx, current.Draft.Spec.RepositoryBindingID)
 			if err != nil || !found {
 				return devopsv1.PipelineActivation{}, missing(err, found)
+			}
+			if err := requireSourceDirectoryRoute(ctx, tx, binding, current.Draft.Spec); err != nil {
+				return devopsv1.PipelineActivation{}, err
 			}
 			return domain.ActivatePipeline(current, command.ExpectedResourceVersion, command.Authorization.Subject, binding, now)
 		},

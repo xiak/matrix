@@ -1,5 +1,5 @@
-// Package gitlab adapts GitLab REST v4 projects and branches for the
-// source observer. It does not register ingress, execution or publication.
+// Package gitlab verifies GitLab REST v4 identities for repository
+// discovery, MR checks and commit status publication.
 package gitlab
 
 import (
@@ -46,6 +46,7 @@ func (*Observer) ID() devops.ResourceID { return devops.GitLabAdapterID }
 
 type session struct {
 	client     *http.Client
+	roots      *x509.CertPool
 	origin     string
 	credential sourcecredential.Material
 	personal   bool
@@ -67,24 +68,36 @@ func (o *Observer) open(ctx context.Context, c devops.SourceConnection) (*sessio
 			return nil, devops.SourceConnectionReasonSecretUnavailable
 		}
 	}
+	return openService(ctx, c, o.credentials, o.trust, "")
+}
+
+// A write resolves a different material under a repository-specific reference.
+// The service path never reads an account grant.
+func openService(ctx context.Context, c devops.SourceConnection, credentials CredentialResolver, trust TrustResolver, reportRepository devops.ResourceID) (*session, devops.SourceConnectionHealthReason) {
+	if c.Spec.AdapterID != devops.GitLabAdapterID || c.Spec.GitLabAccess == devops.GitLabPaused || devops.ValidateSourceConnection(c) != nil {
+		return nil, devops.SourceConnectionReasonProviderUnsupported
+	}
 	origin, scope := c.Spec.EndpointOrigin, c.Metadata.Scope
 	if _, managed := sourcetrust.PublicOrigin(origin); managed {
 		return nil, devops.SourceConnectionReasonProviderUnsupported
 	}
 	ref, err := sourcecredential.GitLabAPIReference(c.Metadata.ID, origin, c.Spec.FetchCredentialRef)
+	if reportRepository != "" {
+		ref, err = sourcecredential.GitLabReportReference(c.Metadata.ID, origin, c.Spec.FetchCredentialRef, reportRepository)
+	}
 	if err != nil {
 		return nil, devops.SourceConnectionReasonSecretUnavailable
 	}
-	roots, custom, err := o.trust.Resolve(ctx, scope, origin)
+	roots, custom, err := trust.Resolve(ctx, scope, origin)
 	if err != nil || custom != (roots != nil) || custom && len(roots.Subjects()) == 0 {
 		return nil, devops.SourceConnectionReasonProviderUnavailable
 	}
-	material, err := o.credentials.Resolve(ctx, scope, ref)
+	material, err := credentials.Resolve(ctx, scope, ref)
 	if err != nil || len(material.Current) == 0 || len(material.Previous) != 0 {
 		material.Clear()
 		return nil, devops.SourceConnectionReasonSecretUnavailable
 	}
-	return &session{client: sourcehttp.ReadClient(roots), origin: origin, credential: material}, ""
+	return &session{client: sourcehttp.ReadClient(roots), roots: roots, origin: origin, credential: material}, ""
 }
 
 // The server may omit pagination counts. A Link is only a continuation
@@ -116,14 +129,7 @@ func (s *session) get(ctx context.Context, path string, target any, page uint64)
 	default:
 		return domain.SourceUnavailable, false
 	}
-	if !sourcehttp.ValidJSONMediaType(resp.Header.Get("Content-Type")) {
-		return domain.SourceUnavailable, false
-	}
-	// Full GitLab project metadata includes permissions and optional settings.
-	const limit = 512 * 1024
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	defer clear(data)
-	if err != nil || len(data) > limit || sourcehttp.RejectAmbiguousJSON(data) != nil || json.Unmarshal(data, target) != nil {
+	if !readJSON(resp, target) {
 		return domain.SourceUnavailable, false
 	}
 	more := strings.Contains(strings.Join(resp.Header.Values("Link"), ","), `rel="next"`)
@@ -138,6 +144,20 @@ func (s *session) get(ctx context.Context, path string, target any, page uint64)
 		return domain.SourceUnavailable, false
 	}
 	return domain.SourceReadable, more
+}
+
+func readJSON(resp *http.Response, target any) bool {
+	if !sourcehttp.ValidJSONMediaType(resp.Header.Get("Content-Type")) {
+		return false
+	}
+	// Full GitLab project metadata includes permissions and optional settings.
+	const limit = 512 * 1024
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	defer clear(data)
+	if err != nil || len(data) > limit || sourcehttp.RejectAmbiguousJSON(data) != nil || json.Unmarshal(data, target) != nil {
+		return false
+	}
+	return true
 }
 
 func pageMatches(h http.Header, page uint64) bool {
@@ -209,7 +229,7 @@ var objectID = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 
 // A visible project may be empty or have a disabled or restricted repository.
 // Require a readable current default branch. Never consume a web or clone URL.
-func (s *session) branch(ctx context.Context, r devops.RepositoryBindingSpec) string {
+func (s *session) defaultBranch(ctx context.Context, r devops.RepositoryBindingSpec) (string, string) {
 	var b struct {
 		Name    string `json:"name"`
 		Default *bool  `json:"default"`
@@ -219,43 +239,64 @@ func (s *session) branch(ctx context.Context, r devops.RepositoryBindingSpec) st
 	}
 	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID)+"/repository/branches/"+url.PathEscape(r.TrustedDefaultBranch), &b, 0)
 	if status != domain.SourceReadable {
-		return status
+		return "", status
 	}
 	if b.Default == nil || !objectID.MatchString(b.Commit.ID) || strings.Trim(b.Commit.ID, "0") == "" {
-		return domain.SourceUnavailable
+		return "", domain.SourceUnavailable
 	}
 	if !*b.Default || b.Name != r.TrustedDefaultBranch {
-		return domain.SourceChanged
+		return "", domain.SourceChanged
 	}
-	return domain.SourceReadable
+	return b.Commit.ID, domain.SourceReadable
 }
 
-func (s *session) confirm(ctx context.Context, r devops.RepositoryBindingSpec) string {
+func (s *session) verifyProject(ctx context.Context, r devops.RepositoryBindingSpec, required int) (string, string) {
 	var p project
 	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID), &p, 0)
 	if status != domain.SourceReadable {
-		return status
+		return "", status
 	}
 	actual, status := p.spec(r.SourceConnectionID)
 	if status == domain.SourceUnavailable {
-		return status
+		return "", status
 	}
 	if actual != r {
-		return domain.SourceChanged
+		return "", domain.SourceChanged
 	}
 	if status != domain.SourceReadable {
-		return status
+		return "", status
 	}
-	if max(p.Permissions.Project.Level, p.Permissions.Group.Level) < 20 {
-		return domain.SourceDenied
+	if max(p.Permissions.Project.Level, p.Permissions.Group.Level) < required {
+		return "", domain.SourceDenied
 	}
-	return s.branch(ctx, r)
+	return s.defaultBranch(ctx, r)
+}
+
+func (s *session) branch(ctx context.Context, r devops.RepositoryBindingSpec) string {
+	_, status := s.defaultBranch(ctx, r)
+	return status
+}
+func (s *session) confirm(ctx context.Context, r devops.RepositoryBindingSpec) string {
+	_, status := s.verifyProject(ctx, r, 20)
+	return status
 }
 
 func (o *Observer) ReadRepositories(ctx context.Context, c devops.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
 	fail := func(status string) domain.RepositoryObservation { return domain.RepositoryObservation{Status: status} }
 	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil || !q.Valid(c.Metadata.ID) || q.Confirm != nil && !devops.RepositoryMatchesSource(o.ID(), *q.Confirm) {
 		return fail(domain.SourceUnsupported)
+	}
+	if q.MergeRequest != 0 {
+		s, _ := openService(ctx, c, o.credentials, o.trust, "")
+		if s == nil {
+			return fail(domain.SourceUnavailable)
+		}
+		defer s.close()
+		change, _, status := s.mergeRequest(ctx, *q.Confirm, q.MergeRequest, 20)
+		if status != domain.SourceReadable {
+			return fail(status)
+		}
+		return domain.RepositoryObservation{Status: status, Items: []devops.RepositoryBindingSpec{*q.Confirm}, Change: &change}
 	}
 	if q.Account != nil || c.Spec.GitLabAccess == devops.GitLabPersonal {
 		if q.Actor == "" || q.Project == "" || q.Ticket == "" || c.Spec.GitLabAccess != devops.GitLabPersonal && (q.Account == nil || q.Account.Action != "DISCONNECT") {

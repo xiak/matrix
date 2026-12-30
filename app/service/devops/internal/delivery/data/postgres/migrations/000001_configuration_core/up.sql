@@ -8745,6 +8745,7 @@ DECLARE
     current_pipeline_revision_digest text;
     current_build_receipt_digest text;
     current_build_conclusion text;
+    current_source_directory text;
     current_task_stage text;
     current_task_status text;
     current_lease_owner text;
@@ -8772,6 +8773,7 @@ BEGIN
            revision.content_digest,
            build_receipt.content_digest,
            build_receipt.conclusion,
+           revision.document#>>'{spec,sourceDirectory}',
            task.stage,
            task.status,
            task.lease_owner,
@@ -8791,6 +8793,7 @@ BEGIN
            current_pipeline_revision_digest,
            current_build_receipt_digest,
            current_build_conclusion,
+           current_source_directory,
            current_task_stage,
            current_task_status,
            current_lease_owner,
@@ -8945,6 +8948,9 @@ BEGIN
             WHEN 'FAILED' THEN 'Matrix verification failed'
             ELSE NULL
         END;
+        IF current_source_directory IS NOT NULL THEN
+            expected_description := expected_description || ' (directory: ' || current_source_directory || ')';
+        END IF;
         expected_request_digest := 'sha256:' || encode(sha256(
             int8send(octet_length(convert_to(
                 'matrix-devops-check-request-v1', 'UTF8'

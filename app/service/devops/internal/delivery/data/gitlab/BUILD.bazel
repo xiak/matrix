@@ -4,15 +4,22 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "gitlab",
     srcs = [
+        "fetcher.go",
+        "merge_request.go",
         "oauth.go",
         "observer.go",
+        "reporter.go",
     ],
     importpath = "github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitlab",
     visibility = ["//app/service/devops:__subpackages__"],
     deps = [
         "//api/devops/v1:devops",
+        "//app/service/devops/internal/delivery/data/sourcegit",
         "//app/service/devops/internal/delivery/data/sourcehttp",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/usecase/checkreporting",
+        "//app/service/devops/internal/delivery/usecase/runlifecycle",
+        "//app/service/devops/internal/delivery/usecase/sourceacquisition",
         "//app/service/devops/sourcecredential",
         "//app/service/devops/sourcetrust",
     ],
@@ -20,11 +27,15 @@ matrix_go_library(
 
 go_test(
     name = "gitlab_test",
-    srcs = ["observer_test.go"],
+    srcs = [
+        "observer_test.go",
+        "reporter_test.go",
+    ],
     embed = [":gitlab"],
     deps = [
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/usecase/checkreporting",
         "//app/service/devops/sourcecredential",
     ],
 )

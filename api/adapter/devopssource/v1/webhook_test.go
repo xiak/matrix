@@ -87,3 +87,13 @@ func TestSourcePurposesAreIndependent(t *testing.T) {
 		t.Fatal("test registration or caller mutation changed the shipped protocols")
 	}
 }
+
+func TestGitLabStatusDoesNotGrantIngressOrExecutorAccess(t *testing.T) {
+	id := devopsv1.GitLabAdapterID
+	if !slices.Contains(CheckReporterIDs(), id) || RelayPath(id) != "" || ManagedRepository(id, "151") {
+		t.Fatal("unexpected GitLab capabilities")
+	}
+	if got := ReadWebhookHeaders(http.Header{"X-Gitlab-Event": {"Merge Request Hook"}, "X-Gitlab-Token": {"test"}}); len(got) != 0 {
+		t.Fatal("GitLab headers were admitted")
+	}
+}

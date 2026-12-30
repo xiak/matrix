@@ -9,11 +9,8 @@ import (
 	"net/url"
 	"strconv"
 
-	git "github.com/go-git/go-git/v5"
-	gitconfig "github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/object"
 	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcegit"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/sourcetrust"
 )
@@ -26,8 +23,7 @@ func (*Adapter) FetchMerge(ctx context.Context, client *http.Client, token []byt
 	if !managed || connection.Spec.AdapterID != AdapterID || len(token) < 32 || client == nil || client.CheckRedirect == nil {
 		return domain.ErrPublicationDenied
 	}
-	remote, path, err := fetchRepositoryURL(origin, binding.Spec.RepositoryPath)
-	if err != nil {
+	if !devops.RepositoryMatchesSource(AdapterID, binding.Spec) {
 		return domain.ErrPublicationDenied
 	}
 	api := "/api/v1/repos/" + binding.Spec.RepositoryPath
@@ -44,7 +40,7 @@ func (*Adapter) FetchMerge(ctx context.Context, client *http.Client, token []byt
 	}
 	pull := api + "/pulls/" + strconv.FormatUint(run.Input.Change.Number, 10)
 	status, err = providerJSON(ctx, client, origin, pull, token, &pr)
-	if err != nil || status != http.StatusOK || !pr.Merged || pr.Commit != expected || !validSHA1(expected) ||
+	if err != nil || status != http.StatusOK || !pr.Merged || pr.Commit != expected || !sourcegit.ValidSHA1(expected) ||
 		pr.Number != int64(run.Input.Change.Number) || pr.Head.SHA != run.Input.Change.HeadCommit ||
 		pr.Base.Ref != binding.Spec.TrustedDefaultBranch || pr.Base.RepoID != repo.ID || pr.Head.RepoID != repo.ID {
 		return domain.ErrPublicationDenied
@@ -52,35 +48,15 @@ func (*Adapter) FetchMerge(ctx context.Context, client *http.Client, token []byt
 	if permitted, e := approvedPull(ctx, client, token, origin, api, pull, pr.Base.Ref, pr.Author.ID, pr.Head.SHA); e != nil || !permitted {
 		return domain.ErrPublicationDenied
 	}
-	gitRepo, commit, err := mergedTree(ctx, client, origin, remote, path, token, binding.Spec.TrustedDefaultBranch, expected)
+	gitRepo, commit, err := sourcegit.MergedTree(ctx, client, origin, binding.Spec.RepositoryPath, token, binding.Spec.TrustedDefaultBranch, expected)
 	if err != nil {
 		return err
 	}
 	if err = domain.SelectMerge(run, expected, []string{commit.ParentHashes[0].String(), commit.ParentHashes[1].String()}); err != nil {
 		return err
 	}
-	_, err = archiveCommit(ctx, gitRepo, commit, out)
+	_, err = sourcegit.ArchiveCommit(ctx, gitRepo, commit, out)
 	return err
-}
-
-// Read the trusted default branch only. A merged flag cannot select an
-// arbitrary revision, a different tip, a squash or an octopus merge.
-func mergedTree(ctx context.Context, client *http.Client, origin, remote, path string, token []byte, name, expected string) (*git.Repository, *object.Commit, error) {
-	branch := plumbing.ReferenceName("refs/heads/" + name)
-	if branch.Validate() != nil {
-		return nil, nil, domain.ErrPublicationDenied
-	}
-	gitRepo, err := fetchReferences(ctx, client, origin, remote, path, token, []gitconfig.RefSpec{
-		gitconfig.RefSpec("+" + branch.String() + ":" + localBaseReference.String()),
-	}, 1)
-	if err != nil || !referenceMatches(gitRepo, localBaseReference, plumbing.NewHash(expected)) {
-		return nil, nil, domain.ErrPublicationDenied
-	}
-	commit, err := gitRepo.CommitObject(plumbing.NewHash(expected))
-	if err != nil || commit.Hash.String() != expected || len(commit.ParentHashes) != 2 {
-		return nil, nil, domain.ErrPublicationDenied
-	}
-	return gitRepo, commit, nil
 }
 
 func approvedPull(ctx context.Context, client *http.Client, token []byte, origin, api, pull, branch string, author int64, head string) (bool, error) {
@@ -107,8 +83,7 @@ func (*Adapter) ObserveMerge(ctx context.Context, client *http.Client, token []b
 	if !managed || source.AdapterID != AdapterID || !q.Matches(q.Scope, b.SourceConnectionID, source) || len(token) < 32 || client == nil || client.CheckRedirect == nil {
 		return none, domain.ErrPublicationDenied
 	}
-	remote, path, err := fetchRepositoryURL(origin, b.RepositoryPath)
-	if err != nil {
+	if !devops.RepositoryMatchesSource(AdapterID, b) {
 		return none, domain.ErrPublicationDenied
 	}
 	api := "/api/v1/repos/" + b.RepositoryPath
@@ -128,7 +103,7 @@ func (*Adapter) ObserveMerge(ctx context.Context, client *http.Client, token []b
 				ID string `json:"id"`
 			} `json:"commit"`
 		}
-		if !get(api+"/branches/"+url.PathEscape(b.TrustedDefaultBranch), &branch) || branch.Name != b.TrustedDefaultBranch || !validSHA1(branch.Commit.ID) {
+		if !get(api+"/branches/"+url.PathEscape(b.TrustedDefaultBranch), &branch) || branch.Name != b.TrustedDefaultBranch || !sourcegit.ValidSHA1(branch.Commit.ID) {
 			return ""
 		}
 		return branch.Commit.ID
@@ -141,14 +116,14 @@ func (*Adapter) ObserveMerge(ctx context.Context, client *http.Client, token []b
 			Mergeable *bool        `json:"mergeable"`
 			Draft     bool         `json:"draft"`
 		}
-		if !get(pull, &pr) || pr.Number != int64(q.Number) || pr.Base.Ref != b.TrustedDefaultBranch || pr.Head.RepoID != repo.ID || pr.Base.RepoID != repo.ID || !validSHA1(pr.Head.SHA) || !validSHA1(pr.Base.SHA) {
+		if !get(pull, &pr) || pr.Number != int64(q.Number) || pr.Base.Ref != b.TrustedDefaultBranch || pr.Head.RepoID != repo.ID || pr.Base.RepoID != repo.ID || !sourcegit.ValidSHA1(pr.Head.SHA) || !sourcegit.ValidSHA1(pr.Base.SHA) {
 			return none, 0, domain.ErrPublicationDenied
 		}
 		o := domain.MergeObservation{Head: pr.Head.SHA, Base: pr.Base.SHA}
 		switch {
 		case pr.Merged:
 			o.State = "MERGED"
-			if q.VerifyCommit != "" && validSHA1(pr.MergeCommit) {
+			if q.VerifyCommit != "" && sourcegit.ValidSHA1(pr.MergeCommit) {
 				o.Commit, o.Tip = pr.MergeCommit, branchTip()
 			}
 		case pr.State == "closed":
@@ -175,12 +150,12 @@ func (*Adapter) ObserveMerge(ctx context.Context, client *http.Client, token []b
 		if e != nil || !approved {
 			return none, domain.ErrPublicationDenied
 		}
-		repo, commit, e := mergedTree(ctx, client, origin, remote, path, token, b.TrustedDefaultBranch, q.VerifyCommit)
+		repo, commit, e := sourcegit.MergedTree(ctx, client, origin, b.RepositoryPath, token, b.TrustedDefaultBranch, q.VerifyCommit)
 		if e != nil || commit.ParentHashes[1].String() != first.Head {
 			return none, domain.ErrPublicationDenied
 		}
 		h := sha256.New()
-		if _, e = archiveCommit(ctx, repo, commit, h); e != nil {
+		if _, e = sourcegit.ArchiveCommit(ctx, repo, commit, h); e != nil {
 			return none, e
 		}
 		last, again, e := read()

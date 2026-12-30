@@ -13,6 +13,7 @@ import (
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitlab"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcearchivefile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
@@ -93,6 +94,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	gitlabKeys, err := sourcecredentialfile.NewResolver(sourcecredential.PurposeGitLabAPI, config.fetchRoot)
+	if err != nil {
+		return err
+	}
+	external, err := gitlab.NewFetcher(gitlabKeys, trust)
+	if err != nil {
+		return err
+	}
 	archives, err := sourcearchivefile.New(config.archiveRoot)
 	if err != nil {
 		return err
@@ -109,7 +118,7 @@ func run(ctx context.Context) error {
 			LeaseDuration: sourceacquisition.LeaseDuration,
 			Deadline:      sourceacquisition.AcquisitionDeadline,
 		},
-		provider,
+		provider, external,
 	)
 	if err != nil {
 		return err

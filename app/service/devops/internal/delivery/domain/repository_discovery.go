@@ -4,18 +4,23 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
-// RepositoryLookup carries one page, one confirmation, or an account operation.
+// RepositoryLookup carries one page, one binding or MR confirmation, or an account operation.
 // Only the authenticated use case sets the actor. The observer adds the ticket.
 type RepositoryLookup struct {
-	Actor   string                        `json:"actor,omitempty"`
-	Project devops.ResourceID             `json:"project,omitempty"`
-	Account *devops.GitLabAccountRequest  `json:"account,omitempty"`
-	Ticket  string                        `json:"-"`
-	Page    uint64                        `json:"page,omitempty"`
-	Confirm *devops.RepositoryBindingSpec `json:"confirm,omitempty"`
+	MergeRequest uint64                        `json:"mergeRequest,omitempty"`
+	Actor        string                        `json:"actor,omitempty"`
+	Project      devops.ResourceID             `json:"project,omitempty"`
+	Account      *devops.GitLabAccountRequest  `json:"account,omitempty"`
+	Ticket       string                        `json:"-"`
+	Page         uint64                        `json:"page,omitempty"`
+	Confirm      *devops.RepositoryBindingSpec `json:"confirm,omitempty"`
 }
 
 func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
+	if q.MergeRequest != 0 && (q.MergeRequest > devops.MaximumContractInteger || q.Confirm == nil ||
+		!devops.RepositoryMatchesSource(devops.GitLabAdapterID, *q.Confirm) || q.Actor != "" || q.Project != "" || q.Account != nil) {
+		return false
+	}
 	if q.Actor != "" || q.Project != "" || q.Account != nil {
 		if devops.ValidateID("actor", q.Actor) != nil || devops.ValidateID("project", string(q.Project)) != nil {
 			return false
@@ -31,6 +36,7 @@ func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
 }
 
 type RepositoryObservation struct {
+	Change  *devops.ChangeIdentity         `json:"change,omitempty"`
 	Account *devops.GitLabAccount          `json:"account,omitempty"`
 	Status  string                         `json:"status"`
 	HasMore bool                           `json:"hasMore,omitempty"`
@@ -48,6 +54,15 @@ const (
 
 func (v RepositoryObservation) Valid(id devops.ResourceID, q RepositoryLookup) bool {
 	if !q.Valid(id) {
+		return false
+	}
+	if v.Change != nil {
+		if q.MergeRequest == 0 || v.Status != SourceReadable || v.Change.Action != devops.ChangeUpdated ||
+			v.Change.Number != q.MergeRequest || devops.ValidateChangeIdentity(*v.Change) != nil ||
+			len(v.Change.HeadCommit) != 40 || len(v.Change.TrustedBaseCommit) != 40 || v.Change.HeadCommit == v.Change.TrustedBaseCommit {
+			return false
+		}
+	} else if q.MergeRequest != 0 && v.Status == SourceReadable {
 		return false
 	}
 	if v.Account != nil {

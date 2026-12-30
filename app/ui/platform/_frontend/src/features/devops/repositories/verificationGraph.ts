@@ -26,7 +26,13 @@ type Plan = {
   scope: { tenantId: string }; projectId: string; graph: Graph; waves: CheckID[][];
   toolchainImageDigest: string; planDigest: string; limits: typeof sourceLimits;
 };
+export function validSourceDirectory(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 128 &&
+    /^([A-Za-z0-9][A-Za-z0-9_-]{0,47}\/){0,7}[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(value);
+}
+
 type Draft = {
+  sourceDirectory?: string;
   repositoryBindingId: string; verificationProfile: typeof fixed | typeof dag;
   triggerPolicy: "CHANGE"; dependencyEgress: "NONE"; reporterPolicy: "CHANGE_CHECK_V1"; verificationGraph?: Graph;
 };
@@ -204,7 +210,8 @@ function target(context: Context, pipeline: string, response: { status: number; 
       body.projectId !== context.project || meta?.id !== pipeline || meta.scope?.tenantId !== context.tenant ||
       !valid(meta.resourceVersion) || (etag !== null && etag !== '"' + meta.resourceVersion + '"') ||
       !digest(body.draft?.contentDigest) || !id(spec?.repositoryBindingId) || spec.triggerPolicy !== "CHANGE" ||
-      Object.keys(spec).length !== (spec.verificationProfile === dag ? 6 : 5) ||
+      (spec.sourceDirectory !== undefined && (!validSourceDirectory(spec.sourceDirectory) || spec.verificationGraph?.mergeCandidate)) ||
+      Object.keys(spec).length !== (spec.verificationProfile === dag ? 6 : 5) + (spec.sourceDirectory ? 1 : 0) ||
       spec.dependencyEgress !== "NONE" || spec.reporterPolicy !== "CHANGE_CHECK_V1" ||
       (active !== undefined && (!active || !id(active.id) || !/^pipeline-revision-[a-f0-9]{48}$/.test(active.id) || !valid(active.revision) || !digest(active.contentDigest)))) invalid();
   if (spec.verificationProfile === fixed && spec.verificationGraph === undefined) return { ...body, order: undefined };
@@ -222,6 +229,7 @@ function matches(previous: GraphTarget, next: GraphTarget, expected?: Graph) {
   const a = previous.activeRevision, b = next.activeRevision;
   return next.metadata.resourceVersion === previous.metadata.resourceVersion + 1 &&
     next.draft.spec.repositoryBindingId === previous.draft.spec.repositoryBindingId &&
+    next.draft.spec.sourceDirectory === previous.draft.spec.sourceDirectory &&
     sameGraph(next.draft.spec.verificationGraph, expected) &&
     previous.draft.contentDigest !== next.draft.contentDigest && a?.id === b?.id &&
     a?.revision === b?.revision && a?.contentDigest === b?.contentDigest;
@@ -232,7 +240,10 @@ export async function saveGraph(context: Context, previous: GraphTarget, expecte
   if (!id(pipeline) || previous.projectId !== context.project || previous.metadata.scope.tenantId !== context.tenant ||
       sameGraph(previous.draft.spec.verificationGraph, expected) || !valid(resourceVersion)) invalid();
   if (expected) inspectGraph(expected);
+  const { sourceDirectory } = previous.draft.spec;
+  if (sourceDirectory !== undefined && (!validSourceDirectory(sourceDirectory) || expected?.mergeCandidate)) invalid();
   const draft: Draft = {
+    sourceDirectory,
     repositoryBindingId: previous.draft.spec.repositoryBindingId, triggerPolicy: "CHANGE", reporterPolicy: "CHANGE_CHECK_V1",
     dependencyEgress: "NONE", verificationProfile: expected ? dag : fixed, verificationGraph: expected
   };
@@ -256,6 +267,7 @@ function activatedDraft(before: GraphTarget, after: GraphTarget, revision: Activ
     after.draft.contentDigest === before.draft.contentDigest &&
     sameGraph(after.draft.spec.verificationGraph, before.draft.spec.verificationGraph) &&
     after.draft.spec.repositoryBindingId === before.draft.spec.repositoryBindingId &&
+    after.draft.spec.sourceDirectory === before.draft.spec.sourceDirectory &&
     active?.revision === (before.activeRevision?.revision ?? 0) + 1 &&
     active.id !== before.activeRevision?.id && active.contentDigest !== before.activeRevision?.contentDigest &&
     active.id === revision.id && active.revision === revision.revision && active.contentDigest === revision.contentDigest;
@@ -278,6 +290,7 @@ export async function activateGraph(context: Context, previous: GraphTarget, too
       revision.scope?.tenantId !== context.tenant || revision.projectId !== context.project || revision.pipelineId !== pipeline ||
       spec?.repositoryBindingId !== previous.draft.spec.repositoryBindingId || !digest(spec.repositoryBindingDigest) ||
       spec.verificationProfile !== previous.draft.spec.verificationProfile ||
+      spec.sourceDirectory !== previous.draft.spec.sourceDirectory ||
       !sameGraph(spec.verificationGraph, previous.draft.spec.verificationGraph) ||
       spec.triggerPolicy !== "CHANGE" || spec.reporterPolicy !== "CHANGE_CHECK_V1" || spec.dependencyEgress !== "NONE" ||
       spec.executorProfile !== "MATRIX_NATIVE_ISOLATED_V1" || spec.toolchainImageDigest !== toolchain ||

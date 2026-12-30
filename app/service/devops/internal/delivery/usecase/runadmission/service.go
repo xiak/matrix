@@ -15,6 +15,10 @@ import (
 )
 
 func (usecase *Usecase) Admit(ctx context.Context, command Command) (Result, error) {
+	return usecase.admit(ctx, command, nil)
+}
+
+func (usecase *Usecase) admit(ctx context.Context, command Command, expected *devopsv1.RepositoryBinding) (Result, error) {
 	if usecase == nil || usecase.repository == nil {
 		return Result{}, errors.New("run admission use case is nil")
 	}
@@ -52,6 +56,9 @@ func (usecase *Usecase) Admit(ctx context.Context, command Command) (Result, err
 					if err := domain.ValidateSourceEventReplay(stored.Event, command.Change); err != nil {
 						return ErrReplayConflict
 					}
+					if expected != nil && (stored.Event.Spec.ProjectID != expected.ProjectID || stored.Event.Spec.RepositoryBindingID != expected.Metadata.ID || stored.Event.Spec.RepositoryBindingDigest != expected.ContentDigest) {
+						return ErrReplayConflict
+					}
 					result = Result{Admission: stored, Replayed: true}
 					return nil
 				}
@@ -75,6 +82,10 @@ func (usecase *Usecase) Admit(ctx context.Context, command Command) (Result, err
 				if err != nil || !found {
 					return missing(err)
 				}
+				if expected != nil && (binding.ProjectID != expected.ProjectID || binding.Metadata.ID != expected.Metadata.ID || binding.ContentDigest != expected.ContentDigest ||
+					connection.Spec.AdapterID != devopsv1.GitLabAdapterID || connection.Spec.GitLabAccess == devopsv1.GitLabPaused) {
+					return ErrPreconditionFailed
+				}
 				event, err := domain.NewSourceEvent(command.Change, connection, binding, now)
 				if err != nil {
 					return mapDomainError(err)
@@ -86,6 +97,10 @@ func (usecase *Usecase) Admit(ctx context.Context, command Command) (Result, err
 				)
 				if err != nil {
 					return err
+				}
+				// Do not consume a manually requested delivery before its first pipeline exists.
+				if expected != nil && len(activations) == 0 {
+					return ErrPreconditionFailed
 				}
 				sort.Slice(activations, func(first, second int) bool {
 					return activations[first].Pipeline.Metadata.ID < activations[second].Pipeline.Metadata.ID
