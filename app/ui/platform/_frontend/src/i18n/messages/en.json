@@ -2265,6 +2265,7 @@
     "myChanges": "My reruns",
     "workReleases": "Releases",
     "workSearch": "Title, project or MR",
+    "collapseWorkSearch": "Collapse search",
     "workDeadline": "Due {time}",
     "workResults": "Page {page} of {pages}",
     "myProjects": "My projects",
