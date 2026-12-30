@@ -23,6 +23,8 @@ body:has(dialog[open]) .drawer[data-drawer-side] { background: transparent; }
 @keyframes revealStart { from { transform: translateX(-100%); } }
 .dialog { width: min(var(--xiak-dialog-width), calc(100vw - var(--xiak-spacing-roomy) * 2)); max-width: none; max-height: calc(100dvh - var(--xiak-spacing-roomy) * 2); margin: auto; overflow: hidden; border: var(--xiak-border-subtle); border-radius: var(--xiak-radius-panel); padding: 0; background: var(--xiak-color-bg-panel); color: var(--xiak-color-text-base); box-shadow: var(--xiak-shadow-elevated); }
 .dialog[open] { display: flex; flex-direction: column; }
+.dialog:has(> .header > [data-refresh][aria-busy="true"]) { height: var(--refresh-height, auto); }
+.dialog:has(> .header > [data-refresh][aria-busy="true"]) > .body { flex-grow: 1; }
 .dialog[data-size="wide"] { width: min(var(--xiak-dialog-width-wide), calc(100vw - var(--xiak-spacing-roomy) * 2)); }
 .dialog::backdrop { background: var(--xiak-color-bg-overlay); }
 .header { display: flex; flex: none; align-items: center; gap: var(--xiak-toolbar-gap); border-bottom: var(--xiak-border-subtle); padding: var(--xiak-space-8) var(--xiak-panel-padding); }

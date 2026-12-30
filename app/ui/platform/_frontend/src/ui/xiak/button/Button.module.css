@@ -127,14 +127,21 @@
 .button[data-loading] { cursor: progress; }
 .button[data-loading="true"] > svg:not(:first-child) { display: none; }
 .button[data-loading="true"].ghost { background: var(--xiak-color-bg-item-hover); }
-/* A refresh keeps its own glyph, hit target and resting background. */
+.button[data-refresh][data-loading="rotate"] {
+  color: var(--xiak-color-accent-text);
+  background: var(--xiak-color-accent-haze);
+  transition: none;
+}
+/* A refresh keeps its own glyph, hit target and accessible name. */
 @media (prefers-reduced-motion: no-preference) {
+  .button[aria-busy="true"]:not([data-preparing]) > .refreshIcon,
   .button[data-loading="rotate"] > svg:first-child {
     transform-origin: center;
     animation: rotateIcon var(--xiak-motion-spin) linear infinite;
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .button[aria-busy="true"]:not([data-preparing]) > .refreshIcon,
   .button[data-loading="rotate"] { color: var(--xiak-color-accent-text); }
 }
 @keyframes rotateIcon { to { transform: rotate(1turn); } }

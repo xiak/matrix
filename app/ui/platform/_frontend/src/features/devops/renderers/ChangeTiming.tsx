@@ -2,8 +2,8 @@
 
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { List, Network, RefreshCw, SquareTerminal } from "lucide-react";
-import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { List, Network, SquareTerminal } from "lucide-react";
+import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { deliveryClient, readNodeLog, type TimingReference, type WorkbenchRun, type DeliveryRoutes } from "../repositories/delivery";
 import { logID, logNode, type LogNode, type LogPosition } from "../repositories/runLogStream";
 import { changeTiming, stepID, type ChangeTiming, type CheckSnapshot, type NodeReceipt } from "../repositories/changeTiming";
@@ -385,10 +385,8 @@ export function ChangeTimingDialog({ routes, credential, evidence, expected, onE
   }, 0, revision);
   const timing = result?.data;
   return <div className={styles.dialog} data-has-graph={!!timing?.execution}><Dialog open onClose={close} title={t("title")} closeLabel={t("close")}
-    headerActions={<Button variant="ghost" iconOnly data-action="refresh-timing" aria-label={t("refresh")} title={t("refresh")}
-      aria-disabled={!result} onClick={() => { if (result) refresh(v => v + 1); }}>
-      {result ? <RefreshCw aria-hidden /> : <Spinner />}
-    </Button>}>
+    headerActions={<RefreshButton data-action="refresh-timing" label={t("refresh")}
+      refreshing={!result} onClick={() => refresh(v => v + 1)} />}>
     <div data-change-timing={result?.error ?? (timing ? "ready" : "loading")} data-coverage={timing?.coverage}
       className={styles.panel} aria-busy={!result}>
       <div><strong>MR #{evidence.flow.changeNumber}</strong> · {evidence.pipelineId}</div>

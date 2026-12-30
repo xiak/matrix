@@ -95,8 +95,8 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     <PageHeader title={t("title")} scrollKey="project-repositories" focus
       back={{ label: backLabel, onClick: onBack }} context={project.name}
       refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }}
-      actions={!salesClosed && page && <Button data-action="add-repository" onClick={() => setAdding(true)}>
-        <Plus aria-hidden />{t("add")}
+      actions={!salesClosed && (page || !result) && <Button data-action="add-repository" title={t("add")} disabled={!page} onClick={() => setAdding(true)}>
+        <Plus aria-hidden /><span>{t("add")}</span>
       </Button>} />
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {reset ? error :

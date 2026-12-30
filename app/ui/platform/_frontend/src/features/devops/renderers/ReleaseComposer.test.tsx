@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connect, templateName, type Graph, type InventoryPolicy } from "../domain/releaseGraph";
@@ -975,7 +975,7 @@ const ref = { templateId: snapshot.templateId, version: 1, contentDigest: "sha25
 const origin = { ...ref, name: snapshot.name };
 const templatePath = templateRoot + "?templateId=" + snapshot.templateId + "&version=";
 const pickTemplate = async (actionName: string) => {
-  await waitFor(() => expect(action(actionName)).toBeTruthy());
+  await waitFor(() => expect(action(actionName)?.disabled).toBe(false));
   fireEvent.click(action(actionName));
 };
 
@@ -1250,7 +1250,7 @@ it("aborts a dismissed picker, keeps the graph untouched and never carries its c
   if (add.closest("[hidden]")) fireEvent.click(screen.getByRole("button", { name: /添加节点|Add node/ }));
   fireEvent.click(add);
   await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
-  fireEvent.click(screen.getByRole("dialog").querySelector("header button")!);
+  fireEvent.click(within(screen.getByRole("dialog").querySelector("header")!).getByRole("button", { name: /取消|Cancel/ }));
   expect(f.mock.calls[1]![1].signal.aborted).toBe(true);
   await act(async () => finish(Response.json(catalog)));
   fireEvent.click(toggle);
@@ -1936,7 +1936,7 @@ it("aborts confirmation on dismiss even if the old flow response arrives late", 
   await stage("WAITING_APPROVAL");
   readImpact();
   await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
-  fireEvent.click(screen.getByRole("dialog").querySelector("header button")!);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /关闭发布影响|Close release impact/ }));
   expect(f.mock.calls[1]?.[1].signal.aborted).toBe(true);
   await act(async () => finish(Response.json(impactFlow)));
   expect(f).toHaveBeenCalledTimes(2);

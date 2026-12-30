@@ -2,8 +2,8 @@
 
 import { useCallback, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Download, RefreshCw } from "lucide-react";
-import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { Download } from "lucide-react";
+import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import type { ChangeEvidence, DeliveryRoutes } from "../repositories/delivery";
 import { deploymentImpact } from "../repositories/releaseImpact";
 import { supplyChain, verifiedSBOM, type SupplyChain } from "../repositories/supplyChain";
@@ -26,7 +26,9 @@ export function SupplyChainDialog({ routes, credential, evidence, onExpired, clo
   }, 0, revision);
   const failure = rejected ?? result?.error;
   const publication = failure ? undefined : result?.data;
-  return <div className={styles.dialog}><Dialog open title={t("title")} closeLabel={t("close")} onClose={close}>
+  return <div className={styles.dialog}><Dialog open title={t("title")} closeLabel={t("close")} onClose={close}
+    headerActions={<RefreshButton data-action="refresh-supply-chain" label={t("refresh")}
+      refreshing={!result} onClick={() => { setRejected(undefined); setRevision(v => v + 1); }} />}>
     <div className={styles.panel} data-supply-chain={failure ?? (publication ? "ready" : "loading")}
       data-inventory-status={publication?.inventoryStatus} aria-busy={!result}>
       <div className={styles.line}>
@@ -35,10 +37,6 @@ export function SupplyChainDialog({ routes, credential, evidence, onExpired, clo
           {publication && <p><span className={styles.recorded}>{t("recorded")} · </span><time dateTime={publication.recordedAt} title={t("recorded")}>
             {publication.recordedAt.slice(0, 19).replace("T", " ")} UTC</time></p>}
         </div>
-        <Button variant="ghost" iconOnly aria-disabled={!result} data-action="refresh-supply-chain"
-          title={t("refresh")} aria-label={t("refresh")} onClick={() => {
-            if (result) { setRejected(undefined); setRevision(v => v + 1); }
-          }}>{result ? <RefreshCw aria-hidden /> : <Spinner />}</Button>
       </div>
       {failure ? <p role="alert">{t(failure)}</p> : !publication ? <p role="status">{t("loading")}</p> : <>
         <section>

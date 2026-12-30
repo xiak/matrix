@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, RefreshCw, Workflow } from "lucide-react";
-import { Badge, Button, Card, ExpandableFilters, ExpandableSearch, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
+import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, Workflow } from "lucide-react";
+import { RefreshButton, Badge, Button, Card, ExpandableFilters, ExpandableSearch, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
 import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
@@ -12,7 +12,7 @@ type Tab = "pending" | "changes" | "releases";
 export type WorkView = { tab?: Tab; query?: string; filter?: string; page?: number; anchor?: string };
 type Props = {
   projects: ResourceChoice[]; subjectId?: string; closed: boolean;
-  tenant: string; credential: string; routes: DeliveryRoutes; onExpired(): void; refresh(): void;
+  tenant: string; credential: string; routes: DeliveryRoutes; onExpired(): void; refreshing: boolean; refresh(): void;
   menu: SiderAction[]; recent: VisitRecord[]; reviewRef: Ref<HTMLButtonElement>;
   view: WorkView; setView(value: WorkView): void;
   openProject(id: string): void; openDirectory(): void; openPage(id: string, project?: string): void;
@@ -25,7 +25,7 @@ const pageSize = 6;
 const releaseOrder = { FAILED: 0, BLOCKED: 1, APPROVED: 2, RELEASING: 3, WAITING_APPROVAL: 4, SUCCEEDED: 5, REJECTED: 6, EXPIRED: 7, CANCELLED: 8 };
 
 export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, openProject, openDirectory, openPage,
-  view, setView, openReview, openChange, tenant, credential, routes, onExpired, refresh }: Props) {
+  view, setView, openReview, openChange, tenant, credential, routes, onExpired, refreshing, refresh }: Props) {
   const t = useTranslations("PipelineConsole");
   const metrics = useTranslations("CheckMetrics");
   const [history, showHistory] = useState(false);
@@ -34,12 +34,12 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
   const origin = useRef<HTMLButtonElement>(null);
-  const request = useMemo(() => subjectId ? (signal: AbortSignal) =>
-    personalWork(routes, tenant, credential, subjectId, projects, signal) : undefined, [routes, tenant, credential, subjectId, projects]);
+  const request = useMemo(() => subjectId && !refreshing ? (signal: AbortSignal) =>
+    personalWork(routes, tenant, credential, subjectId, projects, signal) : undefined, [routes, tenant, credential, subjectId, projects, refreshing]);
   const response = useProjectRead(request, onExpired, () => setNow(Date.now));
   const work = useMemo(() => response?.data ?? [], [response]);
   const complete = !!response?.data;
-  const loading = !!request && !response;
+  const loading = refreshing || (!!request && !response);
   useLayoutEffect(() => { if (complete) origin.current?.focus(); }, [complete]);
   const approvals = useMemo(() => work.flatMap(({ project, summary }) =>
     !closed && summary.review && Date.parse(summary.review.expiresAt) > now
@@ -123,8 +123,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
           value: filter ?? "", defaultValue: "", onChange: value => setView({ tab, query, filter: value }),
           options: [{ value: "", label: tab === "pending" ? t("allWork") : collection("allStatuses") }, ...options]
         }} />}
-        {request && <Button variant="ghost" iconOnly size="small" aria-label={t("refresh")} data-action="refresh-my-work"
-          onClick={refresh}><RefreshCw aria-hidden /></Button>}
+        {subjectId && <RefreshButton label={t("refresh")} data-action="refresh-my-work" refreshing={loading} onClick={refresh} />}
       </div>
       <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
         {loading && <Card.Loading label={t("loadingWork")} rows={3} />}
@@ -163,7 +162,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
             {!uniform && <Badge status={tone}>{status}</Badge>}
           </Button>;
         })}
-        {tab === "pending" && !complete && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
+        {tab === "pending" && !complete && !refreshing && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
           aria-label={review("review.title")} onClick={() => openReview()}>
           <span className={styles.symbol}><ClipboardCheck aria-hidden /></span>
           <span className={styles.subject}><strong>{review("review.title")}</strong><small>{t("viewReviews")}</small></span>
@@ -189,6 +188,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
             {t("allProjects")}<ArrowRight aria-hidden />
           </Button>
         </div>
+        {refreshing && <Card.Loading rows={2} />}
         {ordered.slice(0, 4).map(id => <Button className={styles.link} variant="ghost" key={id}
           data-work-project={id} onClick={() => openProject(id)}>
           <Folder aria-hidden /><span title={id}>{namedProjects.get(id)}</span><ChevronRight aria-hidden />

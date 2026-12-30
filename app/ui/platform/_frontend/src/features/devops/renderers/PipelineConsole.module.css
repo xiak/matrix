@@ -359,6 +359,7 @@
 .commands { display: contents; }
 .project { min-width: 0; }
 .projectSelect { width: auto; max-width: 12rem; min-width: 0; text-overflow: ellipsis; }
+.workspace[data-project-home] .projectSelect { width: 12rem; }
 .project > span { font-size: var(--xiak-font-size-small); }
 .panel > .header > .lookup label { display: flex; align-items: center; gap: .625rem; }
 .panel > .header > .lookup label > span { flex-shrink: 0; }
@@ -440,6 +441,7 @@
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }
   .workspace [data-page-header]:has(.commands) .project { flex: 1; }
+  .workspace[data-project-home] .project { flex: 1 0 100%; }
   .workspace button.createProject { width: var(--xiak-control-height); padding-inline: 0; }
   .createProject span { display: none; }
   .panel > .header .lookup button { min-width: var(--xiak-touch-target); }

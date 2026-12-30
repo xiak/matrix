@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { GitCommitHorizontal, Package, Pencil, Plus, RefreshCw, Tag } from "lucide-react";
+import { GitCommitHorizontal, Package, Pencil, Plus, Tag } from "lucide-react";
 import {
   Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
   PageHeader, Table, TableToolbar, TextArea, UserReference, useTableHistory, type CursorPosition
@@ -17,7 +17,7 @@ import {
 } from "../repositories/softwareReleases";
 import { SupplyChainDialog } from "./SupplyChain";
 import { DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
-import { useProjectRead } from "./useProjectRead";
+import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
 import styles from "./SoftwareReleases.module.css";
 
 const releaseDirectory = Symbol("release-directory");
@@ -67,16 +67,21 @@ export default function SoftwareReleases(props: Props) {
     [tenant, project.id, chosen, credential, routes]);
   function reset() { history.forget(); resume(undefined); pick(false); browse([]); select(undefined); }
   const context = { client, onExpired, onDenied: () => { reset(); deny(true); } };
-  const list = !selection || denied;
+  const list = !pipeline || !selection || denied;
+  const after = pages.at(-1);
+  const canRead = !!pipeline && !selection && !denied;
+  const read = useMemo(() => canRead ? (signal: AbortSignal) => client.list(after, signal) : undefined,
+    [client, after, canRead]);
+  const result = useProjectRead(read, onExpired, ({ error }) => {
+    if (error === "denied") context.onDenied();
+  }, 0, revision);
   return <section ref={top} className={styles.workspace} data-software-releases={project.id} aria-label={t("heading")} tabIndex={-1}>
-    <PageHeader title={t(list ? "heading" : "details")} context={project.name} scrollKey={list ? "release-directory" : "release-record"}
-      back={{ label: !list ? t("returnList") : props.source ? t("changes") : props.backLabel ?? t("back"), disabled: busy,
-        onClick: () => list ? onBack() : select(undefined) }}
-      refresh={pipeline && list ? { action: "refresh-releases", label: t("refresh"), onClick: () => { deny(false); refresh(revision + 1); } } : undefined}
-      actions={pipeline && list && !denied && !salesClosed && <Button data-action="new-release" aria-haspopup="dialog" onClick={() => pick(true)}>
-        <Plus aria-hidden /><span>{t("create")}</span></Button>} />
-    {pipeline && !list && <div className={styles.line}>
-      <span className={styles.muted}>{t("pipeline")} · {pipeline.id}</span></div>}
+    {list && <PageHeader title={t("heading")} context={project.name} scrollKey="release-directory"
+      back={{ label: props.source ? t("changes") : props.backLabel ?? t("back"), disabled: busy, onClick: onBack }}
+      refresh={pipeline ? { action: "refresh-releases", label: t("refresh"), refreshing: canRead && !result,
+        onClick: () => { deny(false); refresh(revision + 1); } } : undefined}
+      actions={pipeline && !denied && !salesClosed && <Button data-action="new-release" title={t("create")} aria-haspopup="dialog" onClick={() => pick(true)}>
+        <Plus aria-hidden /><span>{t("create")}</span></Button>} />}
     {pipeline && list && <TableToolbar variant="plain" controls={
       <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
         onChange={(event) => {
@@ -87,30 +92,27 @@ export default function SoftwareReleases(props: Props) {
       </NativeSelect>} />}
     {!pipeline ? <EmptyState compact icon={<Tag />} title={t("noPipeline")} /> :
       denied ? <Alert status="warning">{t("denied")}</Alert> : !selection ? <>
-        <Directory key={pipeline.id} {...context} pages={pages} browse={browse} revision={revision}
+        <Directory key={pipeline.id} result={result} pages={pages} browse={browse}
           initial={cursor} remember={value => history.remember({ pipeline: pipeline.id, pages, cursor: value })}
           open={(summary, value) => { resume(value); select({ tag: summary.tag, summary }); }} />
         {picking && !salesClosed && <AssetPicker {...context} close={() => pick(false)}
           choose={asset => { pick(false); select({ asset }); }} />}
       </> :
         <RecordPage key={selection.tag ?? selection.asset.artifactId} {...context} selection={selection} busy={busy}
+          projectName={project.name} pipeline={pipeline.id} back={() => select(undefined)}
           pending={pending} salesClosed={salesClosed} routes={routes} credential={credential} reveal={reveal}
           cancel={() => props.source && selection.asset ? onBack() : select(undefined)}
           reload={tag => select({ tag })} />}
   </section>;
 }
 
-function Directory({ client, onExpired, onDenied, pages, browse, revision, initial, remember, open }: Context & {
-  pages: string[]; browse(pages: string[]): void; revision: number; initial?: CursorPosition;
+function Directory({ result, pages, browse, initial, remember, open }: {
+  result: ProjectReadResult<Awaited<ReturnType<Client["list"]>>> | undefined;
+  pages: string[]; browse(pages: string[]): void; initial?: CursorPosition;
   remember(cursor: CursorPosition): void; open(item: ReleaseSummary, cursor: CursorPosition): void;
 }) {
   const t = useTranslations("SoftwareReleases");
   const collection = useTranslations("Collection");
-  const after = pages.at(-1);
-  const read = useMemo(() => (signal: AbortSignal) => client.list(after, signal), [client, after]);
-  const result = useProjectRead(read, onExpired, ({ error }) => {
-    if (error === "denied") onDenied();
-  }, 0, revision);
   const page = result?.data;
   const { paginate, pageSize, offsets } = useDirectoryPagination({ cursors: pages, browse, initial, next: page?.nextAfter });
   const visible = paginate(page?.items ?? []);
@@ -158,8 +160,9 @@ function AssetPicker({ client, onExpired, onDenied, close, choose }: Context & {
   </Dialog>;
 }
 
-function RecordPage({ selection, client, onExpired, onDenied, busy, pending, salesClosed, routes, credential, cancel, reload, reveal }:
+function RecordPage({ selection, projectName, pipeline, back, client, onExpired, onDenied, busy, pending, salesClosed, routes, credential, cancel, reload, reveal }:
   Context & Pick<Props, "salesClosed" | "routes" | "credential"> & {
+    projectName: string; pipeline: string; back(): void;
     selection: Selection; busy: boolean; pending(value: boolean): void; cancel(): void; reload(tag: string): void; reveal(): void;
   }) {
   const t = useTranslations("SoftwareReleases");
@@ -224,17 +227,21 @@ function RecordPage({ selection, client, onExpired, onDenied, busy, pending, sal
   }
 
   const issue = blocked ?? (result?.error && selection.tag ? { tag: selection.tag, reason: result.error } : undefined);
-  if (issue) return <section className={styles.stack}>
+  const header = <>
+    <PageHeader title={t("details")} context={projectName} scrollKey="release-record"
+      back={{ label: t("returnList"), disabled: busy, onClick: back }}
+      refresh={!issue && !editing && (item || selection.tag) ? { action: "reload-release", label: t("refresh"),
+        disabled: busy, refreshing: !item && !result, onClick: () => { if (item) reloadTag(item.tag); } } : undefined} />
+    <div className={styles.line}><span className={styles.muted}>{t("pipeline")} · {pipeline}</span></div>
+  </>;
+  if (issue) return <>{header}<section className={styles.stack}>
     <Alert status="warning">{t(issue.reason)}</Alert>
     <div className={styles.line}><Button data-action="reload-release" onClick={() => reloadTag(issue.tag)}>
-      <RefreshCw aria-hidden />{t("reload")}</Button><bdi>{issue.tag}</bdi></div>
-  </section>;
-  if (!source) return <RegionSpinner label={t("loading")} />;
+      {t("reload")}</Button><bdi>{issue.tag}</bdi></div>
+  </section></>;
+  if (!source) return <>{header}<RegionSpinner label={t("loading")} /></>;
   const mutable = !salesClosed && item?.state === "DRAFT";
-  const refreshButton = item && <Button variant="ghost" iconOnly data-action="reload-release"
-    aria-label={t("refresh")} title={t("refresh")} disabled={busy} onClick={() => reloadTag(item.tag)}>
-    <RefreshCw aria-hidden /></Button>;
-  return <article className={styles.record} data-release-state={item?.state}
+  return <>{header}<article className={styles.record} data-release-state={item?.state}
     data-release-version={item?.version} data-release-tag={item?.tag}>
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {editing && !salesClosed ?
@@ -247,7 +254,6 @@ function RecordPage({ selection, client, onExpired, onDenied, busy, pending, sal
           <div className={styles.stack}>
             <div className={styles.line}>
               <span className={styles.tag}><Tag aria-hidden />{item.tag}</span><Labels item={item} />
-              {!mutable && refreshButton}
             </div>
             <h3>{item.title}</h3>
             <div className={styles.byline}>
@@ -258,7 +264,6 @@ function RecordPage({ selection, client, onExpired, onDenied, busy, pending, sal
             </div>
           </div>
           {mutable && <div className={styles.line}>
-            {refreshButton}
             <Button data-action="edit-release" variant="secondary" disabled={busy}
               onClick={() => edit(true)}><Pencil aria-hidden />{t("edit")}</Button>
             <Button data-action="publish-release" aria-haspopup="dialog" loading={busy}
@@ -296,7 +301,7 @@ function RecordPage({ selection, client, onExpired, onDenied, busy, pending, sal
           </div>
         </Dialog>}
       </> : <Alert status="warning">{t("closed")}</Alert>}
-  </article>;
+  </article></>;
 }
 
 function Asset({ source }: { source: ReleaseSource }) {

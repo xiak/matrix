@@ -2,8 +2,8 @@
 
 import { lazy, Suspense, useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { CalendarCheck2, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, PackageCheck, RefreshCw } from "lucide-react";
-import { Button, NativeSelect, Spinner, Table } from "@ui/xiak";
+import { CalendarCheck2, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, PackageCheck } from "lucide-react";
+import { Button, NativeSelect, RefreshButton, Spinner, Table } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Edge } from "../domain/releaseGraph";
 import type { Candidate, ReleaseFlow } from "../repositories/releaseFlow";
@@ -152,10 +152,8 @@ export function PipelineEvidence({ project, source, observation, name, marker, v
           <code title={data.detail.flow.headCommit}>{data.detail.flow.headCommit.slice(0, 10)}</code></>}
       </div>
       {data && verification?.(data.detail)}
-      {!moved && <Button variant="ghost" iconOnly size="small" title={t("refresh")} aria-label={t("refresh")}
-        data-action="refresh-workflow-pipeline" aria-disabled={!result} onClick={() => result && refresh(r => r + 1)}>
-        {result ? <RefreshCw aria-hidden /> : <Spinner />}
-      </Button>}
+      {!moved && <RefreshButton data-action="refresh-workflow-pipeline" label={t("refresh")}
+        refreshing={!result} onClick={() => refresh(r => r + 1)} />}
     </div>
     <div className={styles.flowPanel} data-change-timing={result?.error ?? (data ? "ready" : "loading")}>
       {data ? <Suspense fallback={<p role="status">{t("loading")}</p>}>

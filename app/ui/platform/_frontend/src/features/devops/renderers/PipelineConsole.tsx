@@ -3,8 +3,8 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
-import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, EmptyState, ExpandableFilters, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
+import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus } from "lucide-react";
+import { RefreshIcon, RefreshButton, NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, EmptyState, ExpandableFilters, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, type WorkbenchRun } from "../repositories/delivery";
@@ -62,7 +62,8 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   const [inspection, inspect] = useState<WorkbenchRun>();
   const [notice, setNotice] = useState<Notice>();
   const [expanded, setExpanded] = useState<boolean>();
-  const [pending, setPending] = useState(false);
+  const [operation, setOperation] = useState<"read" | "write" | undefined>();
+  const pending = !!operation;
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   useLayoutEffect(() => { if (restoring) active.current?.abort(); }, [restoring]);
@@ -70,7 +71,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   // a result from the previous permission check.
   if (restoring && (query || pending || creating || notice || result)) {
     choose("");
-    setPending(false);
+    setOperation(undefined);
     setCreating(undefined);
     setNotice(undefined);
     setResult(undefined);
@@ -82,7 +83,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   function clear() {
     active.current?.abort();
     inspect(undefined);
-    setPending(false);
+    setOperation(undefined);
     setExpanded(undefined);
     setResult(undefined);
     setNotice(undefined);
@@ -96,7 +97,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       request.abort();
       if (active.current === request) { clear(); setNotice("unavailable"); }
     }, 15000);
-    setPending(true);
+    setOperation("read");
     setNotice(undefined);
     if (result?.pipelineId !== selected) { setResult(undefined); setExpanded(undefined); }
     try {
@@ -110,7 +111,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       setNotice(status === 401 || status === 403 ? "denied" : status === 404 ? "missing" : "unavailable");
     } finally {
       clearTimeout(timeout);
-      if (active.current === request && !request.signal.aborted) setPending(false);
+      if (active.current === request && !request.signal.aborted) setOperation(undefined);
     }
   }
   async function toggle() {
@@ -123,7 +124,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       if (active.current === request) { clear(); setNotice("unavailable"); }
     }, 15000);
     setNotice(undefined);
-    setPending(true);
+    setOperation("write");
     try {
       const executor = await setupClient(tenant, credential, request.signal, routes).toggle(result);
       if (request.signal.aborted) return;
@@ -140,7 +141,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       setNotice(status === 401 || status === 403 ? "denied" : status === 409 ? "changed" : "unavailable");
     } finally {
       clearTimeout(timeout);
-      if (active.current === request && !request.signal.aborted) setPending(false);
+      if (active.current === request && !request.signal.aborted) setOperation(undefined);
     }
   }
   async function restore(runId: string) {
@@ -150,7 +151,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     active.current = request;
     const { signal } = request;
     setNotice(undefined);
-    setPending(true);
+    setOperation("write");
     const timeout = setTimeout(() => {
       request.abort();
       if (active.current === request) { clear(); setNotice("unavailable"); }
@@ -174,7 +175,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       setNotice(status === 401 || status === 403 ? "denied" : status === 409 ? "changed" : "unavailable");
     } finally {
       clearTimeout(timeout);
-      if (active.current === request && !signal.aborted) setPending(false);
+      if (active.current === request && !signal.aborted) setOperation(undefined);
     }
   }
   const pipelines = directory.pipelines.filter((p) => p.projectId === project);
@@ -199,11 +200,10 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
           {pipelines.map((item) =>
             <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
         </NativeSelect></FormField>
-        <Button variant="secondary" type="submit" loading={pending && !!result && "rotate"} disabled={pending || restoring || !query} aria-label={result ? t("refresh") : t("open")}
-          title={result ? t("refresh") : t("open")}>
-          <RefreshCw size={15} aria-hidden />
-          <span>{result ? t("refresh") : t("open")}</span>
-        </Button>
+        {result ? <RefreshButton type="submit" label={t("refresh")} refreshing={operation === "read"} disabled={pending || restoring || !query} /> :
+          <Button variant="secondary" type="submit" disabled={pending || restoring || !query}>
+            <ChevronRight aria-hidden />{t("open")}
+          </Button>}
       </form> :
         <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>{hint}</div>}
       {commands && <div className={styles.actions}>{commands}</div>}
@@ -213,7 +213,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       {!creating && (hint || sample) && (environments ? !hosting : !pipelines.length) &&
         <TableToolbar variant="plain" controls={hint} tools={sample} />}
     </>}
-    {!creating && environments && hosting && <DeploymentTargets hint={hint} routes={routes} tenant={tenant} credential={credential} />}
+    {!creating && environments && hosting && !restoring && <DeploymentTargets hint={hint} routes={routes} tenant={tenant} credential={credential} />}
     {!creating && view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&
       <div className={styles.shortcuts} role="group" aria-label={t("quickAccess")}>
         {pipelines.slice(0, 3).map(item => <Button key={item.id} variant="secondary" data-pipeline-shortcut={item.id}
@@ -226,8 +226,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     {!creating && view === "pipelines" && pipelines.length > 0 &&
       <PipelineDirectory pipelines={pipelines} hint={hint} sample={sample}>{item => {
         const selected = result?.pipelineId === item.id;
-        const busy = pending && query === item.id;
-        const icon = selected ? <RefreshCw aria-hidden /> : <ChevronRight aria-hidden />;
+        const busy = operation === "read" && query === item.id;
         return <Button key={item.id} variant="ghost" block className={styles.pipelineRow} data-pipeline-row={item.id}
           aria-current={selected || undefined} aria-description={t(selected ? "refresh" : "open")}
           aria-busy={busy || undefined} aria-disabled={pending || undefined} disabled={restoring || pipelinesPending}
@@ -238,7 +237,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
           }}>
           <GitBranch aria-hidden />
           <span><strong>{item.name}</strong>{item.id !== item.name && <> <code>{item.id}</code></>}</span>
-          {busy ? <DelayedSpinner fallback={icon} /> : icon}
+          {selected ? <RefreshIcon /> : busy ? <DelayedSpinner fallback={<ChevronRight aria-hidden />} /> : <ChevronRight aria-hidden />}
         </Button>;
       }}</PipelineDirectory>}
     {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}

@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, ChevronDown, ChevronRight, GitMerge, GitPullRequest, Network, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, DelayedSpinner, Dialog, FormField, Input, Skeleton, Table, UserReference } from "@ui/xiak";
+import { ArrowRight, ChevronDown, ChevronRight, GitMerge, GitPullRequest, Network } from "lucide-react";
+import { RefreshButton, Alert, Badge, Button, Dialog, FormField, Input, Skeleton, Table, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validText } from "../domain/requirement";
 import { admissionActions, type AdmissionAction, type IntegrationNode, type IntegrationReview, type Requirement, type requirementsClient } from "../repositories/requirements";
@@ -89,18 +89,15 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
   }
   const merged = report?.items.filter((row) => row.status === "MERGED").length ?? 0;
   return <Dialog open busy={busy} size="wide" title={t("title")} closeLabel={t("close")} onClose={() => onClose(stale)}
+    headerActions={!stale && <RefreshButton data-action="refresh-integration" label={labels("refresh")}
+      refreshing={!result} disabled={busy || !!action} onClick={() => {
+        acknowledge(undefined);
+        fail(undefined);
+        refresh(revision + 1);
+      }} />}
     footer={<div className={styles.integrationTools}>
-      {!stale && <span>{t(stage && !salesClosed ? "boundary" : "readOnly")}</span>}
       {stale ? <Button data-action="reload-requirement" onClick={onReload}>{t("reload")}</Button> :
-        <Button data-action="refresh-integration" variant="secondary" aria-disabled={!result || busy || !!action}
-          title={labels("refresh")} aria-label={labels("refresh")} onClick={() => {
-            if (!result || busy || action) return;
-            acknowledge(undefined);
-            fail(undefined);
-            refresh(revision + 1);
-          }}>
-          {result ? <RefreshCw aria-hidden /> : <DelayedSpinner fallback={<RefreshCw aria-hidden />} />}
-          <span className={styles.refreshLabel}>{labels("refresh")}</span></Button>}
+        <span>{t(stage && !salesClosed ? "boundary" : "readOnly")}</span>}
     </div>}>
     <div className={styles.integration} aria-busy={!result}>
       <div className={styles.header}>

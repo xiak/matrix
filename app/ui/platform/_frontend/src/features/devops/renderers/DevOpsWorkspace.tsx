@@ -146,14 +146,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     projectSearchRef.current?.focus({ preventScroll: true });
   };
   const [adding, setAdding] = useState(false);
-  const projectHome = !!position.home && !!verified?.projects.some(p => p.id === project);
+  const projectHome = !!position.home && (refreshing || !!verified?.projects.some(p => p.id === project));
   const managing = position.tab === "projects" && !projectHome;
   const [showExample, showRun] = useState(() => !!RunExample && typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).has("diagram"));
   const [chooseReview, setChooseReview] = useState(false);
   const tab = position.tab;
-  const destination = chooseReview ? "project-review" : tab && tab !== "projects" && verified &&
-    (!position.project && verified.projects.length > 1 || !verified.projects.some(p => p.id === project)) ? tab : undefined;
+  const needsProject = verified ? !position.project && verified.projects.length > 1 || !verified.projects.some(p => p.id === project) : refreshing;
+  const destination = chooseReview ? "project-review" : tab && tab !== "projects" && needsProject ? tab : undefined;
   const [recent, setRecent] = useState<VisitRecord[]>(visits.position ?? []);
   const [workView, setWorkView] = useState<WorkView>({});
   useLayoutEffect(() => {
@@ -289,7 +289,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setLookup("");
     setSwitching(false);
     stop(pending.current);
-    clearSelection();
+    if (!destination) clearSelection();
     setRefreshing(!!verified);
     setPreview(verified ? labels(verified) : undefined);
     setDirectory(undefined);
@@ -325,8 +325,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   // Only the pipeline list may restore cached labels. Never supply the
   // labels to a picker, editor or a restored run as an authorized choice.
   const saved = !problem && !location && view === "pipelines" && status.pipelines === "loading" ? preview : undefined;
+  // Keep the environment command slot mounted without carrying forward any authorized choices.
+  const checkingEnvironment = refreshing && view === "environments" && !tab;
   const directory = saved ? { projects: verified?.projects ?? saved.projects, connections: verified?.connections ?? [],
-    pipelines: saved.pipelines } : verified;
+    pipelines: saved.pipelines } : verified ?? (checkingEnvironment ? { projects: [], connections: [], pipelines: [] } : undefined);
   const active = Boolean(directory?.projects.length);
   const locked = opening || !verified;
   const selected = verified?.projects.find((p) => p.id === project);
@@ -537,7 +539,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const reloadLabel = t(recheck ? "recheckProject" : "reloadResources");
   const projectState = verified ? "ready" : direct === "prompt" ? "denied" : direct ?? problem ?? "loading";
   const work = personal && !managing;
-  if (publishMenu && projectPending && (!directory || tab) && !projectHome) {
+  const readingResources = refreshing || direct === "loading" || (!!verified && !direct && (
+    (needPipelines && (status.pipelines === "idle" || status.pipelines === "loading")) ||
+    (showDelivery && (status["source-connections"] === "idle" || status["source-connections"] === "loading"))));
+  if (publishMenu && projectPending && !refreshing && (!directory || tab) && !projectHome) {
     return <DevOpsWorkspaceLoading view={view} />;
   }
   const review = <Button ref={reviewTrigger} data-action="project-review" variant="secondary" disabled={locked || !selected}
@@ -550,7 +555,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     write({ tab: "projects", home: true, project: id });
     setSwitching(false);
   }
-  if (work && !active && !problem) return <div className={styles.workspace} data-project-directory={projectState}>
+  if (work && !active && !problem && !refreshing) return <div className={styles.workspace} data-project-directory={projectState}>
     <ContentPage.Heading title={t("myWork")} />
     {direct || verified ? <div className={styles.line}>
       <Typography.Text tone="muted">{t(direct ? "directHint" : "activateHint")}</Typography.Text>
@@ -567,21 +572,22 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         </div></Alert>}
     </div>;
   }
-  if ((work || destination) && verified && active) {
+  if ((work || destination) && ((verified && active) || refreshing)) {
     const label = destination === "project-review" ? composer("review.title") : menu.items.find(item => item.id === destination)?.label;
-    return <div className={styles.workspace} data-project-directory="ready">
+    return <div className={styles.workspace} data-project-directory={projectState}>
       <ContentPage.Heading title={label && destination !== "project-review" ? label : t("myWork")} focus={!!label}
         scrollKey={label ? "choose-" + destination : "my-work"} />
       {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
       {destination && label ? <>
         <PageHeader title={t("chooseFor", { label })} search={projectSearch} filters={projectFilters}
+          refresh={{ label: reloadLabel, refreshing: readingResources, onClick: refresh }}
           back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
-        <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts}
+        {verified ? <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts}
           disabled={locked || (destination === "compose" || destination === "software-releases") && !canLoadPipelines}
-          enter={id => openPage(destination, id)} />
-      </> : <MyWork projects={verified.projects} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
+          enter={id => openPage(destination, id)} /> : <Card.Loading label={t("loadingWorkspace")} />}
+      </> : <MyWork projects={verified?.projects ?? []} refreshing={refreshing} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
         tenant={tenant} credential={credential} routes={routes} onExpired={() => { invalidate("denied"); expire(credential); }}
-        refresh={() => refresh()}
+        refresh={refresh}
         view={workView} setView={setWorkView}
         menu={menu.items} recent={recent} openDirectory={() => write({ tab: "projects" })} openProject={enter} openPage={openPage}
         openReview={(id, batch) => {
@@ -630,13 +636,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     disabled={locked} aria-label={t("addProject")} title={t("addProject")} onClick={() => setAdding(true)}>
     <Plus aria-hidden />{managing && <span>{t("addProject")}</span>}</Button>;
   const pageView = projectHome ? "overview" : view;
-  const projectPicker = !managing && directory && active && pageView !== "environments" && <div className={styles.project}>
+  const projectPicker = !managing && ((directory && active) || (projectHome && refreshing)) && pageView !== "environments" && <div className={styles.project}>
     <NativeSelect aria-label={t("project")} ref={projectSelect} className={styles.projectSelect} name="project" value={project} title={project}
       disabled={locked} onChange={(event) => selectProject(event.currentTarget.value)}>
-      {!project && <option value="" disabled>{t("pickProject")}</option>}
-      {directory.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
+      {!directory ? <option value={project} disabled>{t("loadingWorkspace")}</option> :
+        !project && <option value="" disabled>{t("pickProject")}</option>}
+      {directory?.projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
     </NativeSelect>
-    {pipelinesReady && selected && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
+    {pipelinesReady && selected && directory && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
     {projectAction}
   </div>;
   const sample = RunExample && sampleAvailable && <Button variant="ghost" data-action="run-example" onClick={() => showRun(true)}>
@@ -647,17 +654,17 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       scrollKey={managing ? "devops-projects" : projectHome ? "project-home" : pageView} focus={managing}
       back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
       context={!managing && pageView === "environments" ? version : projectPicker}
-      search={managing && verified && active ? projectSearch : undefined}
+      search={managing && ((verified && active) || refreshing) ? projectSearch : undefined}
       filters={managing && active && projectFilters}
-      refresh={{ label: reloadLabel, action: recheck ? "recheck-project" : undefined, refreshing,
-        disabled: opening || refreshing || projectState === "loading", onClick: () => recheck ? readById(recheck.id) : refresh() }}
+      refresh={{ label: reloadLabel, action: recheck ? "recheck-project" : undefined, refreshing: readingResources,
+        disabled: opening || projectState === "loading", onClick: () => recheck ? readById(recheck.id) : refresh() }}
       actions={<>
         {(direct === "ready" || direct === "loading") && <Button variant="ghost" iconOnly data-action="leave-project"
           aria-label={t("leaveProject")} title={t("leaveProject")} onClick={() => { invalidate(); setDirect("prompt"); }}>
           <X aria-hidden />
         </Button>}
-        {managing && verified && active && projectAction}
-        {!managing && publishMenu && (projectHome || direct) && selected && review}
+        {managing && ((verified && active) || refreshing) && projectAction}
+        {!managing && publishMenu && (projectHome || direct) && (selected || (projectHome && refreshing)) && review}
         {!managing && pageView !== "overview" && <div className={styles.commands} ref={setCommandSlot} />}
       </>} />
     {direct && (!verified || switching) && <form className={styles.activation} data-project-lookup={direct}
@@ -683,7 +690,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           disabled={disabled} onClick={onSelect}><Icon aria-hidden />{label}</Button>)}
     </div>}
     {policyDialog}
-    {!active && resources}
+    {!active && !refreshing && resources}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!direct && !problem && !directory && <Card.Loading label={t("loadingWorkspace")} />}
@@ -714,7 +721,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {removed && <Alert status="warning">{t("missing")}</Alert>}
       {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project={project}
         counts={pipelineCounts} disabled={locked} examples={examples} enter={enter} />}
-      {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
+      {!managing && (active || checkingEnvironment) && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={pageView} commandSlot={commandSlot} sample={sample}
         routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
         initialPipeline={removed || !pipelinesReady ? undefined : pipeline} onPipeline={(pipelineId) => remember({ project, pipelineId })}

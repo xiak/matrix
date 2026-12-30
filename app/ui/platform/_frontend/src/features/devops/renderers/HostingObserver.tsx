@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshCw, ScanEye, TriangleAlert } from "lucide-react";
-import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { ScanEye, TriangleAlert } from "lucide-react";
+import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { expiryUTC, HostingExpiry, proposedExpiry, UTC } from "./HostingExpiry";
@@ -137,6 +137,8 @@ export function HostingObserver({ routes, project, tenant, credential, salesClos
       <ScanEye aria-hidden />{t("title")}
     </Button>
     {state && <Dialog open title={t("title")} closeLabel={t("close")} busy={progress === "saving"} onClose={dismiss}
+      headerActions={!confirm && <RefreshButton ref={refresh} data-hosting-action="REFRESH" label={t("refresh")}
+        disabled={waiting} refreshing={progress === "loading"} onClick={() => void run()} />}
       footer={confirm ? <>
         <Button variant="secondary" ref={cancel} disabled={waiting} onClick={dismiss}>{t("cancel")}</Button>
         <Button variant={confirm === "REVOKE" ? "danger" : "primary"} data-hosting-confirm={confirm}
@@ -154,8 +156,6 @@ export function HostingObserver({ routes, project, tenant, credential, salesClos
             <strong title={target.deploymentId}>{target.deploymentId}</strong>
             <div title={target.applicationId + " / " + target.component}>{target.applicationId} / {target.component}</div>
           </div>
-          {!confirm && <Button variant="ghost" size="large" iconOnly ref={refresh} aria-label={t("refresh")}
-            data-hosting-action="REFRESH" disabled={waiting} onClick={() => void run()}><RefreshCw aria-hidden /></Button>}
         </div>
         {typeof state === "string" && <div className={styles.delegationNotice} role="status">
           {waiting ? <Spinner /> : <TriangleAlert aria-hidden />}{t(state)}

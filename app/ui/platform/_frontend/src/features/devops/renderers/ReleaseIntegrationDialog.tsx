@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, DelayedSpinner, Dialog, NativeSelect, Table } from "@ui/xiak";
+import { RefreshButton, Alert, Badge, Button, Dialog, NativeSelect, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { canTestRelease, type ReleaseIntegration, type requirementsClient } from "../repositories/requirements";
 import { IntegrationRow } from "./IntegrationReviewDialog";
@@ -79,13 +78,9 @@ export function ReleaseIntegrationDialog({ release, client, subjectId, salesClos
   }
   const failure = typeof response === "string" ? response : result?.error;
   return <Dialog open size="wide" title={t("title")} closeLabel={t("close")} onClose={() => { if (!busy) { if (confirm) ask(false); else onClose(); } }}
-    footer={<div className={styles.integrationTools}>
-      <span>{t("boundary")}</span>
-      <Button data-action="refresh-release-integration" variant="secondary" aria-disabled={!result || busy || confirm}
-        title={r("refresh")} aria-label={r("refresh")} onClick={() => reload()}>
-        {result ? <RefreshCw aria-hidden /> : <DelayedSpinner fallback={<RefreshCw aria-hidden />} />}
-        <span className={styles.refreshLabel}>{r("refresh")}</span></Button>
-    </div>}>
+    headerActions={<RefreshButton data-action="refresh-release-integration" label={r("refresh")}
+      refreshing={!result} disabled={busy || confirm} onClick={() => reload()} />}
+    footer={<div className={styles.integrationTools}><span>{t("boundary")}</span></div>}>
     <div className={styles.integration} aria-busy={!result || busy} data-release-integration={report?.status ?? failure ?? "loading"}>
       <div className={styles.header}>
         <div className={styles.row}>

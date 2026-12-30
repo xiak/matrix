@@ -111,7 +111,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
           { id: "status", label: t("checkStatus"), value: status, defaultValue: "",
             options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
         ]} />}
-      refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, disabled: !result || invalid }}
+      refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, refreshing: !result, disabled: invalid }}
       actions={focused ? <Button variant="ghost" data-action="all-changes"
         onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}

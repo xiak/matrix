@@ -2,8 +2,8 @@
 
 import { createContext, useCallback, useContext, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, RefreshCw } from "lucide-react";
-import { Button } from "../button/Button";
+import { ChevronLeft } from "lucide-react";
+import { Button, RefreshButton } from "../button/Button";
 import { ExpandableSearch, type ExpandableSearchProps } from "../input/SearchInput";
 import { Card } from "../card/Card";
 import { ContentLayout } from "./ContentLayout";
@@ -74,8 +74,8 @@ function HeadingIdentity({ title, back, focus, headingRef }: Omit<PageHeading, "
 
 function Refresh({ action, label, loading, refreshing, disabled, onClick }: PageRefresh & { disabled?: boolean }) {
   const rechecking = useContext(HeaderStateContext)?.rechecking;
-  return <Button data-action={action} className={styles.refresh} iconOnly variant="ghost" size="small" title={label} aria-label={label}
-    disabled={disabled} preparing={loading && !refreshing && !rechecking} loading={(refreshing || rechecking) && "rotate"} onClick={onClick}><RefreshCw aria-hidden="true" /></Button>;
+  return <RefreshButton data-action={action} className={styles.refresh} label={label} disabled={disabled}
+    preparing={loading && !refreshing && !rechecking} refreshing={refreshing || rechecking} onClick={onClick} />;
 }
 
 function Header({ className, moduleTitle, moduleTools, title, back, leading, trailing, navigationFocusKey, ...props }: Omit<ComponentPropsWithoutRef<"header">, "children" | "title"> & { moduleTitle?: string; moduleTools?: HTMLDivElement | null; title: ReactNode; back?: BackAction; leading?: ReactNode; trailing?: ReactNode; navigationFocusKey?: string }) {
@@ -179,7 +179,7 @@ export function PageHeader({ title, back, context, search, filters, refresh, act
   const hasTools = !!(search || filters);
   const identity = <div className={styles.pageIdentity}>
     {back && <ReturnLink action="back" {...back} />}
-    <Title className={styles.pageTitle} title={hasTools ? title : undefined} aria-hidden={registered || undefined}
+    <Title className={styles.pageTitle} title={hasTools || refresh ? title : undefined} aria-hidden={registered || undefined}
       ref={heading} tabIndex={focus && !registered ? -1 : undefined}>{title}</Title>
     {typeof context === "string" ? <bdi title={context}>{context}</bdi> : context}
   </div>;
@@ -188,10 +188,9 @@ export function PageHeader({ title, back, context, search, filters, refresh, act
     {hasTools ? <div className={styles.pageSearch}>
       {search ? <ExpandableSearch {...search}>{identity}</ExpandableSearch> : identity}
       {filters}
-      {refresh && <Refresh {...refresh} />}
     </div> : identity}
-    {((!hasTools && refresh) || actions) && <div className={styles.pageActions}>
-      {!hasTools && refresh && <Refresh {...refresh} />}
+    {(refresh || actions) && <div className={styles.pageActions}>
+      {refresh && <Refresh {...refresh} />}
       {actions}
     </div>}
   </header>;

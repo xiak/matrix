@@ -2,14 +2,14 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 
 type Failure = "denied" | "missing" | "changed" | "unavailable";
-type Result<T> = { data: T; error?: never } | { data?: never; error: Failure };
+export type ProjectReadResult<T> = { data: T; error?: never } | { data?: never; error: Failure };
 
 // A result belongs to exactly one request. The render that changes selection
 // hides the old evidence immediately, even before effect cleanup cancels I/O.
 export function useProjectRead<T>(request: ((signal: AbortSignal) => Promise<T>) | undefined, onExpired: () => void,
-  accept?: (result: Result<T>) => void, delay = 0, revision = 0) {
-  const [response, setResponse] = useState<{ request: typeof request; result: Result<T>; revision: number }>();
-  const finish = useEffectEvent((result: Result<T>, source: typeof request, version: number) => {
+  accept?: (result: ProjectReadResult<T>) => void, delay = 0, revision = 0) {
+  const [response, setResponse] = useState<{ request: typeof request; result: ProjectReadResult<T>; revision: number }>();
+  const finish = useEffectEvent((result: ProjectReadResult<T>, source: typeof request, version: number) => {
     if (request !== source || revision !== version) return;
     setResponse({ request, result, revision });
     accept?.(result);

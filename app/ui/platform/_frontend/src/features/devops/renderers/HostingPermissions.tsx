@@ -2,8 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { KeyRound, RefreshCw, TriangleAlert } from "lucide-react";
-import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { KeyRound, TriangleAlert } from "lucide-react";
+import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -135,8 +135,8 @@ function PermissionRow({ row, props, locked, mismatch, onReview }: {
           </Badge>
         </span>}
       </div>
-      <Button iconOnly variant="ghost" size="large" aria-label={t("refresh", { name: t(purpose) })} disabled={locked}
-        data-permit-action="REFRESH" onClick={() => void row.load()}><RefreshCw aria-hidden /></Button>
+      <RefreshButton label={t("refresh", { name: t(purpose) })} disabled={locked} refreshing={row.state === "loading"}
+        data-permit-action="REFRESH" onClick={() => void row.load()} />
     </div>
     {typeof state === "string" && <div role="status" className={styles.delegationNotice}>
       {state === "loading" || state === "saving" ? <Spinner /> : <TriangleAlert aria-hidden />}{h(state)}

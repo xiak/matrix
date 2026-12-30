@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, DelayedSpinner, Dialog, FormField, Input, UserReference } from "@ui/xiak";
+import { RefreshButton, Alert, Badge, Button, Dialog, FormField, Input, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { planTime, validText } from "../domain/requirement";
 import {
@@ -86,14 +85,12 @@ export function ReleaseDutyDialog({ release, client, subjectId, salesClosed, onE
     }
   }
   return <Dialog open busy={busy} title={t("title")} closeLabel={t("close")} onClose={onClose}
+    headerActions={!version && <RefreshButton data-action="refresh-duty" label={r("refresh")}
+      refreshing={!result} disabled={busy || !!action} onClick={() => load(channel)} />}
     footer={<div className={styles.integrationTools}>
       <span>{t("boundary")}</span>
-      <Button data-action="refresh-duty" variant="secondary" disabled={busy || !!action || !result}
-        title={version ? t("current") : r("refresh")} aria-label={version ? t("current") : r("refresh")}
-        onClick={() => load(channel)}>
-        {result ? <RefreshCw aria-hidden /> : <DelayedSpinner fallback={<RefreshCw aria-hidden />} />}
-        <span className={version ? undefined : styles.refreshLabel}>{version ? t("current") : r("refresh")}</span>
-      </Button>
+      {!!version && <Button data-action="refresh-duty" variant="secondary" disabled={busy || !!action || !result}
+        onClick={() => load(channel)}>{t("current")}</Button>}
     </div>}>
     <div className={styles.integration} aria-busy={!result} data-release-duty={view?.coverage ?? problem ??
       (mismatch ? "changed" : result?.error ?? "loading")} data-duty-version={view?.version} data-duty-channel={channel}>
