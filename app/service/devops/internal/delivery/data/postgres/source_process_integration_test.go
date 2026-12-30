@@ -190,6 +190,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	t.Helper()
 	delivery := environment == deliveryBuildDSN || environment == deliveryPublicationDSN
 	rotation := environment == rotationSlotDSN
+	fullSource := environment == multiSourceExecutionDSN
+	multiSource := environment == multiSourceDSN || fullSource
 	powerLoss := environment == powerLossGraphDSN
 	graph := environment == graphSlotDSN || rotation || powerLoss
 	sandbox := delivery || graph || environment == repairSlotDSN || environment == idleSlotDSN || environment == lostSlotDSN
@@ -198,6 +200,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		t.Skipf("set %s to a clean disposable PostgreSQL 18 database", environment)
 	}
 	limit := 10 * time.Minute
+	if fullSource {
+		limit = 15 * time.Minute
+	}
 	if environment == idleSlotDSN {
 		limit = 39 * time.Minute
 	}
@@ -275,7 +280,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	reportRoot := makeExecutionProcessDirectory(t, temporary, "source-report", 0o700)
 	archiveRoot := makeExecutionProcessDirectory(t, temporary, "source-archives", 0o700)
 	endpoint, provider, providerCalls := newSourceProcessProvider(
-		t, upstream, providerEndpoint, environment == heartbeatProcessDSN || sandbox,
+		t, upstream, providerEndpoint, environment == heartbeatProcessDSN || sandbox || fullSource,
 	)
 	scope := devopsv1.ResourceScope{TenantID: sourceProcessTenantID}
 	trustRoot := makeExecutionProcessDirectory(t, temporary, "source-trust", 0o700)
@@ -289,7 +294,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		freight = checkoutProgram(freight)
 	}
 	var change sourceProcessChange
-	if environment != nativeWebhookDSN && environment != multiSourceDSN && environment != templateProcessDSN {
+	if environment != nativeWebhookDSN && !multiSource && environment != templateProcessDSN {
 		change = provisionSourceProcessChange(t, upstream, repository, freight, rotation)
 	}
 	fetchCredential := provisionSourceProcessToken(
@@ -520,7 +525,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		"MATRIX_DEVOPS_WEBHOOK_SECRET_ROOT=" + webhookRoot,
 	}
 	var slotAuthority, slotClient string
-	if sandbox || environment == signedSlotDSN {
+	if sandbox || environment == signedSlotDSN || fullSource {
 		slotAuthority, slotClient = newSlotRoute(t)
 	}
 	if environment == signedSlotDSN {
@@ -529,6 +534,34 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	api := start(apiBinary, append(apiEnv, "MATRIX_DEVOPS_LISTEN_ADDRESS="+apiAddress))
 	apiEndpoint := "http://" + apiAddress
 	waitExecutionProcessHTTPStatus(t, ctx, api, apiEndpoint+"/ready", http.StatusOK)
+
+	configurePool := func(installation *poolInstallation) {
+		if environment == heartbeatProcessDSN || sandbox || fullSource {
+			installation.gitCert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw})
+			installation.readToken = []byte(fetchCredential.value)
+		}
+		installation.start = func(live *nodeProbeProcesses) string {
+			address := reserveExecutionProcessAddress(t)
+			env := append(slices.Clone(apiEnv), "MATRIX_DEVOPS_LISTEN_ADDRESS="+address, "MATRIX_DEVOPS_POOL_PROBE_DIRECTORY="+live.routes)
+			if live.heartbeats != "" {
+				env = append(env, "MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY="+live.heartbeats)
+			}
+			if live.schedule != "" {
+				env = append(env, "MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY="+slotAuthority, "MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY="+live.schedule)
+			}
+			if live.builds != "" {
+				env = append(env, "MATRIX_DEVOPS_DELIVERY_BUILD_DIRECTORY="+live.builds)
+			}
+			if live.publication != "" {
+				env = append(env, "MATRIX_DEVOPS_DELIVERY_PUBLICATION_DIRECTORY="+live.publication)
+			}
+			child := start(apiBinary, env)
+			live.api = child
+			origin := "http://" + address
+			waitExecutionProcessHTTPStatus(t, ctx, child, origin+"/ready", http.StatusOK)
+			return origin
+		}
+	}
 
 	if environment == templateProcessDSN {
 		peer, _ := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
@@ -541,9 +574,9 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		return
 	}
 
-	if environment == nativeWebhookDSN || environment == multiSourceDSN {
+	if environment == nativeWebhookDSN || multiSource {
 		peer, webhook := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
-		if environment == multiSourceDSN {
+		if multiSource {
 			secondUpstream := requireSourceProcessUpstream(t, os.Getenv("MATRIX_DEVOPS_SOURCE_PROCESS_TEST_SECOND_GITEA_UPSTREAM"))
 			secondEndpoint := requireSourceProcessEndpoint(t, os.Getenv("MATRIX_DEVOPS_SOURCE_PROCESS_TEST_SECOND_GITEA_ENDPOINT"))
 			if secondUpstream.String() == upstream.String() || secondEndpoint.String() == endpoint {
@@ -556,15 +589,45 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			secondHook := rand.Text() + rand.Text()
 			writeSourceProcessAccess(t, scope, webhookRoot, fetchRoot, reportRoot, "second", secondHook, fetch.value, report.value)
 			configureProcessConnection(t, ctx, configuration, sourceProcessTenantID, origin, "second")
-			workerPool := openExecutionProcessPool(t, ctx, workerDSN)
-			defer workerPool.Close()
-			worker, err := devopspostgres.NewBuildExecutionRepository(workerPool)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// The pool signs the complete repository catalog of the primary
+			// owner. Create both repositories before the first observation.
+			packing := provisionSourceProcessRepository(t, upstream, repository.owner)
 			users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
-			users.verifyMultiSourceWebhooks(t, ctx, admin, configuration, runController, worker, observer, bootstrapReporter,
-				iamEndpoint, apiEndpoint, upstream, secondUpstream, endpoint, repository, peer, webhook, secondHook, archiveRoot)
+			peerAdmin := users.openPeerTenant(t, iamEndpoint)
+			verify := func(worker *devopspostgres.BuildExecutionRepository, poolRunner string) {
+				users.verifyMultiSourceWebhooks(t, ctx, admin, configuration, runController, worker, observer, bootstrapReporter,
+					iamEndpoint, apiEndpoint, upstream, secondUpstream, provider.URL, repository, packing, peer, webhook, secondHook, archiveRoot, peerAdmin, poolRunner)
+			}
+			if fullSource {
+				g := &signedSlotGate{verificationRoute: slotClient, workerDSN: workerDSN, archiveRoot: archiveRoot, socket: requiredExecutionProcessSocket(t)}
+				g.compete = func(live *nodeProbeProcesses) {
+					t.Helper()
+					regular := startRegularRunner(t, g)
+					defer regular.stop()
+					live.runner = live.startRunner(0)
+					defer live.runner.stop()
+					worker := g.launchWorker()
+					defer worker.stop()
+					verify(nil, g.winner)
+				}
+				installation := &poolInstallation{plain: apiEndpoint, signed: g}
+				configurePool(installation)
+				defer clear(installation.readToken)
+				grant := func(label string, statements ...iamv1.PolicyStatement) iamv1.PolicyAttachment {
+					return users.grantTo(string(users.user.ID), label, statements...)
+				}
+				grant("source-pipeline", iamv1.PolicyStatement{SID: "read", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineRead},
+					Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)}}})
+				users.verifySourceProcessPool(t, ctx, iamEndpoint, apiEndpoint, peerAdmin, controlRepository, grant, installation, packing.bindingSpec(sourceProcessConnectionID))
+			} else {
+				workerPool := openExecutionProcessPool(t, ctx, workerDSN)
+				defer workerPool.Close()
+				worker, err := devopspostgres.NewBuildExecutionRepository(workerPool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				verify(worker, "")
+			}
 			return
 		}
 		verifyNativeWebhooks(t, ctx, admin, runController, firstFetcher, upstream, provider.URL, apiEndpoint, repository, peer, webhook)
@@ -845,32 +908,8 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 			}
 		}
 		if environment == nodeProbeDSN || environment == heartbeatProcessDSN || sandbox {
-			if environment == heartbeatProcessDSN || sandbox {
-				installation.gitCert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw})
-				installation.readToken = []byte(fetchCredential.value)
-				defer clear(installation.readToken)
-			}
-			installation.start = func(live *nodeProbeProcesses) string {
-				address := reserveExecutionProcessAddress(t)
-				env := append(slices.Clone(apiEnv), "MATRIX_DEVOPS_LISTEN_ADDRESS="+address, "MATRIX_DEVOPS_POOL_PROBE_DIRECTORY="+live.routes)
-				if live.heartbeats != "" {
-					env = append(env, "MATRIX_DEVOPS_POOL_HEARTBEAT_DIRECTORY="+live.heartbeats)
-				}
-				if live.schedule != "" {
-					env = append(env, "MATRIX_DEVOPS_MR_AUTHORITY_DIRECTORY="+slotAuthority, "MATRIX_DEVOPS_MR_SCHEDULE_DIRECTORY="+live.schedule)
-				}
-				if live.builds != "" {
-					env = append(env, "MATRIX_DEVOPS_DELIVERY_BUILD_DIRECTORY="+live.builds)
-				}
-				if live.publication != "" {
-					env = append(env, "MATRIX_DEVOPS_DELIVERY_PUBLICATION_DIRECTORY="+live.publication)
-				}
-				child := start(apiBinary, env)
-				live.api = child
-				origin := "http://" + address
-				waitExecutionProcessHTTPStatus(t, ctx, child, origin+"/ready", http.StatusOK)
-				return origin
-			}
+			configurePool(installation)
+			defer clear(installation.readToken)
 		}
 		users.verifySourceProcessChanges(t, ctx, iamEndpoint, apiEndpoint, completed, controlRepository, installation)
 		if environment == signedSlotDSN || sandbox {
@@ -1965,16 +2004,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 	call(http.MethodGet, detail, credential, nil, http.StatusUnauthorized)
 	call(http.MethodGet, timingURL, credential, nil, http.StatusUnauthorized)
 	call(http.MethodGet, metricsURL, credential, nil, http.StatusUnauthorized)
-	// The tenant operator manages this single connection. The bootstrap user
-	// only provisions IAM policies and never acts as the executor owner.
-	grant("proof-pool-operator",
-		iamv1.PolicyStatement{SID: "connection", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsSourceConnectionRead, iamv1.ActionDevOpsSourceConnectionUpdate},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceSourceConnection, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessConnectionID)}}},
-		iamv1.PolicyStatement{SID: "repository", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingRead},
-			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRepositoryBinding, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessBindingID)}}},
-	)
-	operator := login(readerName, readerPassword, "proof-operator")
-	u.verifySourceProcessPool(t, ctx, iamAPI, api, operator, other, repository, grant, installation, func() string { return login(readerName, readerPassword, "proof-login-for-unbind") })
+	u.verifySourceProcessPool(t, ctx, iamAPI, api, other, repository, grant, installation)
 	if installation != nil && installation.signed != nil {
 		if g := installation.signed; g.compete != nil {
 			verifyTenantViews(t, ctx, api, changeURL, root, other, g.competingChecks, call)
@@ -2793,10 +2823,20 @@ func exerciseRouteReadiness(t *testing.T, ctx context.Context, iamAPI, pipelineP
 	}
 }
 
-func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, operator, foreign string, repo *devopspostgres.ControlPlaneRepository,
-	grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, installation *poolInstallation, loginAgain func() string) {
+func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Context, iamAPI, api, foreign string, repo *devopspostgres.ControlPlaneRepository,
+	grant func(string, ...iamv1.PolicyStatement) iamv1.PolicyAttachment, installation *poolInstallation, additional ...devopsv1.RepositoryBindingSpec) {
 	t.Helper()
 	user, call := u.user, u.call
+	// The tenant operator manages this single connection. The bootstrap user
+	// only provisions IAM policies and never acts as the executor owner.
+	grant("proof-pool-operator",
+		iamv1.PolicyStatement{SID: "connection", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsSourceConnectionRead, iamv1.ActionDevOpsSourceConnectionUpdate},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceSourceConnection, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessConnectionID)}}},
+		iamv1.PolicyStatement{SID: "repository", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingRead},
+			Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourceRepositoryBinding, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessBindingID)}}},
+	)
+	operator := u.login(u.readerName, u.readerPassword, "proof-operator")
+	loginAgain := func() string { return u.login(u.readerName, u.readerPassword, "proof-login-for-unbind") }
 	path := api + "/v1/source-connections/" + string(sourceProcessConnectionID)
 	delegation := path + "/pool-delegation"
 	var connection devopsv1.SourceConnection
@@ -2811,6 +2851,11 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 	}
 	observation := domain.CapacityObservation{Capacity: domain.Capacity{Scope: source.Metadata.Scope, Connection: sourceProcessConnectionID, PublicKey: hex.EncodeToString(public),
 		Source: connection.Spec, RegistryPin: domain.ContentDigest(public), Repositories: []devopsv1.RepositoryBindingSpec{source.Spec}}}
+	catalog := append(observation.Capacity.Repositories, additional...)
+	slices.SortFunc(catalog, func(a, b devopsv1.RepositoryBindingSpec) int {
+		return strings.Compare(a.RepositoryPath, b.RepositoryPath)
+	})
+	observation.Capacity.Repositories = catalog
 	policy := domain.PoolPolicy{ID: "checkout-build", Parallelism: 2, Version: 1}
 	owner := user.ID
 	pool := domain.PoolWorkload{Tenant: sourceProcessTenantID, Connection: sourceProcessConnectionID, Owner: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: string(owner)}, Pool: policy.ID, Signer: observation.Capacity.PublicKey}
@@ -2898,12 +2943,15 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 		}
 		unbind := mainline.PoolDelegationCommand{Action: "REVOKE", Workload: id, Binding: claim.Binding}
 		call(http.MethodPost, path+"/pool-receipt", operator, unbind, 409)
-		grant("proof-mr-slot",
-			iamv1.PolicyStatement{SID: "assign", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineActivate},
+		permissions := []iamv1.PolicyStatement{
+			{SID: "assign", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsPipelineActivate},
 				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipeline, Match: iamv1.PolicyResourceExact, ID: string(sourceProcessPipelineID)}}},
-			iamv1.PolicyStatement{SID: "cancel", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunCancel, iamv1.ActionDevOpsRunRead},
-				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(g.run.ID)}}},
-		)
+		}
+		if g.run.ID != "" {
+			permissions = append(permissions, iamv1.PolicyStatement{SID: "cancel", Effect: iamv1.PolicyAllow, Actions: []iamv1.Action{iamv1.ActionDevOpsRunCancel, iamv1.ActionDevOpsRunRead},
+				Resources: []iamv1.PolicyResourceSelector{{Kind: iamv1.ResourcePipelineRun, Match: iamv1.PolicyResourceExact, ID: string(g.run.ID)}}})
+		}
+		grant("proof-mr-slot", permissions...)
 		// Setting up both IAM delegations can outlast a capacity observation.
 		// Report again under the same signer before admitting a new executor.
 		if live != nil {
@@ -4546,6 +4594,11 @@ func configureProcessConnection(t *testing.T, ctx context.Context, configuration
 	}
 }
 
+func (repository sourceProcessRepository) bindingSpec(connectionID devopsv1.ResourceID) devopsv1.RepositoryBindingSpec {
+	return devopsv1.RepositoryBindingSpec{SourceConnectionID: connectionID, ExternalRepositoryID: devopsv1.ResourceID(strconv.FormatInt(repository.ID, 10)),
+		RepositoryPath: repository.FullName, TrustedDefaultBranch: repository.DefaultBranch}
+}
+
 func configureProcessPipeline(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, tenant devopsv1.TenantID, projectID, connectionID devopsv1.ResourceID, repository sourceProcessRepository, name string) devopsv1.PipelineActivation {
 	t.Helper()
 	bindingID := devopsv1.ResourceID("binding-" + name)
@@ -4553,11 +4606,7 @@ func configureProcessPipeline(t *testing.T, ctx context.Context, configuration *
 	binding := devopsv1.CreateRepositoryBindingRequest{
 		ID: bindingID, Name: name,
 		ProjectID: projectID,
-		Spec: devopsv1.RepositoryBindingSpec{
-			SourceConnectionID:   connectionID,
-			ExternalRepositoryID: devopsv1.ResourceID(strconv.FormatInt(repository.ID, 10)),
-			RepositoryPath:       repository.FullName, TrustedDefaultBranch: repository.DefaultBranch,
-		},
+		Spec:      repository.bindingSpec(connectionID),
 	}
 	if _, err := configuration.CreateRepositoryBinding(
 		ctx,
@@ -5217,6 +5266,12 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 
 func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, statusID uint64, reject bool, lost devopsbuildv1.Assignment) {
 	t.Helper()
+	result, checkDoc := readSlotExecution(t, ctx, admin, run, winner, reject, lost)
+	assertReportedChange(t, run, sourceProcessConnectionID, sourceProcessBindingID, result.ContentDigest, statusID, checkDoc)
+}
+
+func readSlotExecution(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, reject bool, lost devopsbuildv1.Assignment) (devopsbuildv1.Receipt, []byte) {
+	t.Helper()
 	var buildDoc, checkDoc []byte
 	var artifacts int
 	var logs string
@@ -5259,7 +5314,7 @@ func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run de
 	} else if result.Steps[0].Conclusion != devopsbuildv1.StepConclusionPassed || result.Steps[1].Conclusion != devopsbuildv1.StepConclusionPassed {
 		t.Fatal("both required checks must succeed")
 	}
-	assertReportedChange(t, run, sourceProcessConnectionID, sourceProcessBindingID, result.ContentDigest, statusID, checkDoc)
+	return result, checkDoc
 }
 
 func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, connection, binding devopsv1.ResourceID, buildDigest string, providerStatusID uint64, checkDocument []byte) {
