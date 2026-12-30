@@ -285,6 +285,12 @@ button.returnLink {
     --xiak-scroll-inset: 0rem;
     padding-block: 0;
   }
+  .body [data-page-editor] {
+    --xiak-form-gap: var(--xiak-spacing-tight);
+    --xiak-form-label-gap: .2rem;
+    --xiak-form-label-size: var(--xiak-font-size-small);
+    --xiak-form-control-height: 1.8rem;
+  }
 }
 
 .stage { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }

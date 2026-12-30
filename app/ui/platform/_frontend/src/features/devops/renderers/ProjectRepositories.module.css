@@ -34,11 +34,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  gap: var(--xiak-spacing-default);
+  gap: var(--xiak-form-gap, var(--xiak-spacing-default));
   color: var(--xiak-color-text-muted);
   overflow-wrap: anywhere;
 }
-.picker { padding-block-end: var(--xiak-spacing-default); }
+.picker { padding-block-end: var(--xiak-form-gap, var(--xiak-spacing-default)); }
 .picker:focus { outline: none; }
 .picker strong { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .candidate { gap: var(--xiak-spacing-tight); border-block-start: var(--xiak-border-subtle); padding-block-start: var(--xiak-spacing-default); }

@@ -14,15 +14,15 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  gap: var(--xiak-space-24) var(--xiak-spacing-comfortable);
+  gap: var(--xiak-form-gap, var(--xiak-space-24)) var(--xiak-spacing-comfortable);
 }
 .grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 @container xiak-fields (width < 32rem) {
   .grid { grid-template-columns: minmax(0, 1fr); }
 }
-.field, .implicit { display: grid; align-content: start; min-width: 0; gap: var(--xiak-spacing-narrow); }
+.field, .implicit { display: grid; align-content: start; min-width: 0; gap: var(--xiak-form-label-gap, var(--xiak-spacing-narrow)); }
 .labelRow { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-narrow); }
-.field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-label); font-size: var(--xiak-font-size-control); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); }
+.field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-label); font-size: var(--xiak-form-label-size, var(--xiak-font-size-control)); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); }
 .required { display: none; margin-inline-start: var(--xiak-spacing-narrow); color: var(--xiak-color-danger-text); }
 .required::after { content: "*"; }
 .field:has(:required, [aria-required="true"]) > :is(label, .labelRow) .required { display: inline; }

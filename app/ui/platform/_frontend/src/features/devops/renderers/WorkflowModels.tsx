@@ -76,7 +76,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
     target?.scrollIntoView?.({ block: "nearest" });
   }, [directory, locating, selected?.latest.id]);
 
-  function navigate(item?: ModelSummary, revision = item?.revision) {
+  function navigate(item?: ModelSummary, revision = item?.revision, keepCanvas = false) {
     replace(undefined);
     retry.current = undefined;
     ask(undefined);
@@ -84,7 +84,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
     fail(undefined);
     accept(undefined);
     select(item && revision ? { latest: item, revision } : undefined);
-    refresh(n => n + 1);
+    if (!keepCanvas) refresh(n => n + 1);
     if (item) remember(item.id);
   }
   function create(preset?: Preset) {
@@ -116,7 +116,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
     try {
       const saved = await api.write(intent, retry.current.key, controller.signal);
       if (controller.signal.aborted) return;
-      navigate(saved);
+      navigate(saved, saved.revision, true);
       accept(saved);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -149,7 +149,7 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
   const error = problem && <Alert status="warning"><span role="alert">{t(problem)}</span></Alert>;
   return <section data-workflow-models={project.id} className={styles.page} aria-label={t("title")}>
     <PageHeader ref={header} title={directory ? t("library") : current?.name ?? t(selected ? "details" : "new")}
-      context={project.name} back={!value ? { label: directory ? backLabel : t("back"), disabled: busy, onClick: leave } : undefined}
+      context={project.name} back={{ label: directory ? backLabel : t("back"), disabled: busy, onClick: leave }}
       refresh={directory ? { action: "refresh-models", label: t("refresh"), disabled: waiting, refreshing: waiting,
         onClick: () => { retainTools(tools); reset(); remember(undefined); navigate(); } } : undefined}
       search={directory && tools.search ? { ...search, disabled: waiting } : undefined}

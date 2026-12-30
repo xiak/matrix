@@ -62,7 +62,7 @@
   align-items: start;
   padding-top: 1.25rem;
 }
-.split fieldset { padding: 0; border: 0; gap: 1rem; }
+.split fieldset { padding: 0; border: 0; gap: var(--xiak-form-gap, 1rem); }
 @media (width < 48em) {
   .workspace:has(.split) { gap: 0; }
   .split { padding-block-start: var(--xiak-spacing-tight); }
@@ -98,7 +98,7 @@
 .picker button span + span { display: flex; align-items: center; gap: .25rem; }
 .picker button code { grid-column: 1 / -1; }
 @container (max-width: 46rem) {
-  .split { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .split { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-form-gap, 1rem); }
   .asset { padding-inline: 0; border-inline: none; border-top: var(--xiak-border-subtle); padding-top: 1rem; }
   .bar > .line:has(select) { width: 100%; }
   .line select { flex: 1 1 8rem; }

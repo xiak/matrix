@@ -178,11 +178,17 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
       if (active.current === request && !signal.aborted) setOperation(undefined);
     }
   }
+  if (creating) return <PipelineSetup routes={routes} project={project} connections={directory.connections}
+    projectName={directory.projects.find(item => item.id === project)?.name ?? project}
+    backLabel={t("returnTo", { page: t(view === "overview" ? "projectWorkspace" : `views.${view}`) })}
+    hosting={hosting} canProvision={canProvision} salesClosed={salesClosed} manage={creating === "manage"}
+    tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
+    onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />;
   const pipelines = directory.pipelines.filter((p) => p.projectId === project);
   const environments = view === "environments";
   const slot = result?.executor;
   const showConfig = expanded ?? (!slot?.ready || !result?.flows.length);
-  const commands = !creating && <>
+  const commands = <>
     <Button type="button" ref={manageButton} size="small" variant="ghost" disabled={restoring || !directory.connections.length}
       aria-label={t("manage")} title={t("manage")} data-compact-action={view === "pipelines" || undefined}
       onClick={() => { clear(); setCreating("manage"); }}>
@@ -196,7 +202,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>;
   return <Card variant="plain" className={styles.panel} aria-label={t("title")} aria-busy={pending || !!restoring}>
     {view === "overview" ? <div className={styles.header}>
-      {!creating && pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending && !restoring) void load(); }}>
+      {pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending && !restoring) void load(); }}>
         <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required disabled={restoring} value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
           <option value="">{t("pickPipeline")}</option>
@@ -209,15 +215,15 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
           </Button>}
       </form> :
         <div><Typography.Title as="h2" level={3}>{t("title")}</Typography.Title>{hint}</div>}
-      {commands && <div className={styles.actions}>{commands}</div>}
+      <div className={styles.actions}>{commands}</div>
     </div> : <>
       {commandSlot === undefined ? <PageHeader title={t(`views.${view}`)} actions={commands} />
         : commandSlot && createPortal(commands, commandSlot)}
-      {!creating && (hint || sample) && (environments ? !hosting : !pipelines.length) &&
+      {(hint || sample) && (environments ? !hosting : !pipelines.length) &&
         <TableToolbar variant="plain" controls={hint} tools={sample} />}
     </>}
-    {!creating && environments && hosting && !restoring && <DeploymentTargets hint={hint} routes={routes} tenant={tenant} credential={credential} />}
-    {!creating && view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&
+    {environments && hosting && !restoring && <DeploymentTargets hint={hint} routes={routes} tenant={tenant} credential={credential} />}
+    {view === "overview" && !query && !restoring && !pipelinesPending && pipelines.length > 0 &&
       <div className={styles.shortcuts} role="group" aria-label={t("quickAccess")}>
         {pipelines.slice(0, 3).map(item => <Button key={item.id} variant="secondary" data-pipeline-shortcut={item.id}
           disabled={pending} onClick={() => { setQuery(item.id); void load(item.id); }}>
@@ -226,7 +232,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
           <ChevronRight aria-hidden />
         </Button>)}
       </div>}
-    {!creating && view === "pipelines" && pipelines.length > 0 &&
+    {view === "pipelines" && pipelines.length > 0 &&
       <PipelineDirectory pipelines={pipelines} hint={hint} sample={sample}>{item => {
         const selected = result?.pipelineId === item.id;
         const busy = operation === "read" && query === item.id;
@@ -243,9 +249,6 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
           {selected ? <RefreshIcon /> : busy ? <DelayedSpinner fallback={<ChevronRight aria-hidden />} /> : <ChevronRight aria-hidden />}
         </Button>;
       }}</PipelineDirectory>}
-    {creating && <PipelineSetup routes={routes} project={project} connections={directory.connections} hosting={hosting} canProvision={canProvision}
-      salesClosed={salesClosed} manage={creating === "manage"} tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
-      onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />}
     {pending && (result ? <LoadingNotice label={t("loading")} /> : <Card.Loading label={t("loading")} />)}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
     {result && <Suspense fallback={<Card.Loading label={t("loading")} />}>

@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { RefreshButton, Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormActions, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
+import { RefreshButton, Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormActions, FormField, Input, PageHeader, Spinner, Steps, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -13,7 +13,11 @@ import styles from "./PipelineConsole.module.css";
 
 const PoolDelegation = lazy(() => import("./ExecutorDelegation").then(m => ({ default: m.PoolDelegation })));
 
-type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; salesClosed: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
+type Props = {
+  routes: DeliveryRoutes; project: string; projectName: string; backLabel: string; connections: ResourceChoice[];
+  hosting: boolean; canProvision: boolean; salesClosed: boolean; manage: boolean; tenant: string; credential: string;
+  onClose: () => void; onReady: (result: Timeline) => void;
+};
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
 export function PipelineSetup(props: Props) {
   // Only the project context and the explanation outlive a rejected source.
@@ -22,7 +26,7 @@ export function PipelineSetup(props: Props) {
   return <SetupForm key={attempt} {...props} failure={failure} setFailure={setFailure} discardSource={discardSource} />;
 }
 
-function SetupForm({ routes, project, connections, hosting, canProvision, salesClosed, manage, tenant, credential,
+function SetupForm({ routes, project, projectName, backLabel, connections, hosting, canProvision, salesClosed, manage, tenant, credential,
   onClose, onReady, failure, setFailure, discardSource }: Props & {
   failure?: Failure; setFailure(value?: Failure): void; discardSource(): void;
 }) {
@@ -36,11 +40,10 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
     authorizeRepository: false, hosting: "none", applicationId: "", deploymentId: "", component: "web" });
   const [targets, setTargets] = useState<Location[]>([]);
   const [slot, setSlot] = useState<Slot>();
-  const heading = useRef<HTMLHeadingElement>(null);
+  const heading = useRef<HTMLElement>(null);
   const step = slot ? "build" : catalog ? "pool" : pool.length ? "repositories" : "connection";
   useLayoutEffect(() => {
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView?.({ block: "nearest" });
+    heading.current?.scrollIntoView?.({ block: "start" });
   }, [step]);
   const [draft, setDraft] = useState({ project, binding: "", pipeline: "", entry: ".", deploy: false });
   const [policy, setPolicy] = useState<PoolPolicy>({ id: "", parallelism: 1, paused: false, version: 0 });
@@ -164,13 +167,19 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
       if (!signal.aborted && current.current === controller) { current.current = null; setStage(undefined); }
     }
   };
-  return <form className={styles.setup} onFocus={FormActions.revealField}
+  return <form className={styles.setup} data-page-editor="" data-compact={step === "connection" || undefined}
+    onFocus={FormActions.revealField}
+    onKeyDown={event => {
+      if (busy || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing ||
+        (event.target as HTMLElement).closest("dialog")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}
     onSubmit={(event) => { event.preventDefault(); void submit(selection.hosting === "new" && catalog ? "provision" : undefined); }}
     aria-label={t(manage ? "manage" : "create")} aria-busy={busy}>
-    <div className={styles.header}>
-      <h2 tabIndex={-1} ref={heading}><GitBranch aria-hidden />{t(manage ? "manage" : "create")}</h2>
-      <Button type="button" variant="ghost" onClick={onClose}>{t("closeSetup")}</Button>
-    </div>
+    <PageHeader key={step} ref={heading} focus title={t(manage ? "manage" : "create")} context={projectName}
+      back={{ label: backLabel, disabled: busy, onClick: onClose }} />
     {!manage && <Steps label={t("create")} current={slot ? busy ? 2 : 1 : 0}
       items={(["pickSource", "buildTarget", "activate"] as const).map((id) => ({ id, label: t(id) }))} />}
     {catalog ? <>
@@ -259,18 +268,20 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
         busy={busy || dirty || policy.paused || !catalog.online}
         back={() => { if (!busy) { setCatalog(undefined); setFailure(undefined); } }} />}
     </> : !profile ? <>
-      <div className={styles.lookup}>
-        <FormField label={t("connection")}><NativeSelect className={styles.select} name="connection" value={alias} required disabled={busy}
+      <FormField label={t("connection")}>
+        <NativeSelect name="connection" value={alias} required disabled={busy}
           onChange={(e) => { setAlias(e.currentTarget.value); setPool([]); setFailure(undefined); }}>
           <option value="">{t("pickConnection")}</option>
           {connections.map((item) => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id ? " · " + item.id : ""}</option>)}
-        </NativeSelect></FormField>
-        <Button type="submit" disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
-      </div>
+        </NativeSelect>
+      </FormField>
       <Typography.Text tone="muted">{t("sourceHint")}</Typography.Text>
-      {pool.length > 0 && <div className={styles.actions}>
-        <Button type="button" disabled={busy} onClick={() => void submit("add")}>{t("joinPool")}<ArrowRight aria-hidden /></Button>
-      </div>}
+      <FormActions layout={pool.length ? "inline" : "page"}>
+        <Button type="submit" variant={pool.length ? "secondary" : "primary"} loading={stage === "discover"}
+          disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
+        {pool.length > 0 && <Button type="button" disabled={busy}
+          onClick={() => void submit("add")}>{t("joinPool")}<ArrowRight aria-hidden /></Button>}
+      </FormActions>
       {pool.map((item) => <div className={styles.route} key={item.profile.id}>
         <div><strong><GitBranch aria-hidden /> {item.profile.binding.repositoryPath}</strong>
           <code>{item.profile.binding.trustedDefaultBranch}</code></div>

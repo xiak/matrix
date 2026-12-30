@@ -404,7 +404,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   min-width: 0;
   border: none;
   display: grid;
-  gap: var(--xiak-space-16);
+  gap: var(--xiak-form-gap, var(--xiak-space-16));
   grid-template-columns: minmax(0, 1fr);
 }
 .formGrid > * { min-width: 0; }

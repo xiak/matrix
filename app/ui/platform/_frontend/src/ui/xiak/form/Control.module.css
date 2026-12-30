@@ -5,7 +5,7 @@
   display: block;
   width: 100%;
   min-width: 0;
-  min-height: var(--xiak-control-height);
+  min-height: var(--xiak-form-control-height, var(--xiak-control-height));
   border: var(--xiak-border-transparent);
   border-radius: var(--xiak-radius-control);
   padding: var(--xiak-control-padding-block) var(--xiak-control-padding-inline);

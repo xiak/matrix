@@ -890,10 +890,13 @@ it("returns focus to the originating action after cancelling a pipeline or pool 
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
   render(view());
-  for (const name of [/创建流水线|Create pipeline/, /管理执行器池|Manage executor pool/]) {
+  for (const [name, escape] of [[/创建流水线|Create pipeline/, false], [/管理执行器池|Manage executor pool/, true]] as const) {
     fireEvent.click(screen.getByRole("button", { name }));
     expect(document.activeElement).toBe(screen.getByRole("heading", { name }));
-    fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
+    expect(screen.queryByRole("combobox", { name: /^流水线$|^Pipeline$/ })).toBeNull();
+    expect(screen.getByText("Sales")).toBeTruthy();
+    if (escape) fireEvent.keyDown(screen.getByRole("heading", { name }), { key: "Escape" });
+    else fireEvent.click(screen.getByRole("button", { name: /返回项目工作台|Back to Project workspace/ }));
     expect(document.activeElement).toBe(screen.getByRole("button", { name }));
   }
   expect(fetcher).not.toHaveBeenCalled();

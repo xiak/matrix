@@ -365,16 +365,19 @@
 .diagram[data-modeling=true] .columnLabel { width: max-content; height: 36px; align-items: start; }
 .modelContent { width: var(--model-width); flex: none; }
 .diagram[data-modeling=true] .graph {
-  --grid-line: color-mix(in srgb, var(--xiak-color-text-subtle) 3%, transparent);
-  background: linear-gradient(var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) var(--model-paper);
-  background-size: 10px 10px;
+  border-radius: 0;
+  --grid-dot: color-mix(in srgb, var(--xiak-color-text-subtle) 12%, transparent);
+  background: radial-gradient(circle, var(--grid-dot) .85px, transparent 1px) 0 0 / 18px 18px var(--model-paper);
   overflow: clip;
   touch-action: none;
 }
 /* FlowGram assigns inline stacking indices to labels as if they were tasks.
    Stage backgrounds belong below the line layer, while cards stay above it. */
 .diagram[data-modeling=true] :global(.gedit-flow-activity-node):has(> .columnLabel) { z-index: 0 !important; }
+/* Each SVG also covers the transparent rectangle between its endpoints.
+   Connections are edited through ports. Let the stage grips underneath receive the pointer. */
+.diagram[data-modeling=true] :global(.gedit-flow-activity-edge),
+.diagram[data-modeling=true] :global(.gedit-flow-activity-edge) * { pointer-events: none; }
 .diagram[data-modeling=true] .graph:has(> :active) .world { cursor: grabbing; }
 .diagram[data-modeling=true] .zoom { left: auto; right: 12px; bottom: 12px; }
 .diagram[data-modeling=true] .world { animation: none; }
