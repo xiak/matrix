@@ -1,4 +1,4 @@
-:HL["/_next/static/chunks/2v7hu0wjtmvu3.css","style"]
+:HL["/_next/static/chunks/44-jtkoqpcv83.css","style"]
 :HL["/_next/static/chunks/1_aalp3agcw6_.css","style"]
 :HL["/_next/static/chunks/329_qd0em3g8s.css","style"]
 :HL["/_next/static/chunks/2znzek2g2l39s.css","style"]
@@ -10,4 +10,4 @@
 3:[["children",{"s":{"n":"view","t":"d","k":"service-authorizations","s":[]},"h":65632,"c":"$Q4"}]]
 2:[["children",{"s":"access","h":131168,"c":"$Q3"}]]
 1:[["children",{"s":"console","h":131168,"c":"$Q2"}]]
-0:{"b":"matrix-b3d8b10563a789422396","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}
+0:{"b":"matrix-10266d948ded634a7e23","t":{"t":{"s":"","h":131152,"c":"$Q1"}}}

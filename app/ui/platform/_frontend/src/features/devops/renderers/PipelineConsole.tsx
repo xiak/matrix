@@ -210,7 +210,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     </div> : <>
       {commandSlot === undefined ? <PageHeader title={t(`views.${view}`)} actions={commands} />
         : commandSlot && createPortal(commands, commandSlot)}
-      {(hint || sample) && (creating || (environments ? !hosting : !pipelines.length)) &&
+      {!creating && (hint || sample) && (environments ? !hosting : !pipelines.length) &&
         <TableToolbar variant="plain" controls={hint} tools={sample} />}
     </>}
     {!creating && environments && hosting && <DeploymentTargets hint={hint} routes={routes} tenant={tenant} credential={credential} />}

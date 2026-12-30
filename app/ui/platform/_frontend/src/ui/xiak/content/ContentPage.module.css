@@ -206,7 +206,8 @@ button.returnLink > svg {
 }
 @container matrix-page-content (width < 26rem) {
   .pageHeader { column-gap: var(--xiak-toolbar-gap); }
-  .pageHeader:has(.pageActions > .refresh:only-child) .pageIdentity { flex-basis: 0; }
+  /* The command portal stays mounted while a wizard replaces the directory. */
+  .pageHeader:has(.pageActions > .refresh:only-child, .pageActions > .refresh:first-child + div:empty:last-child) .pageIdentity { flex-basis: 0; }
 }
 
 .body {
