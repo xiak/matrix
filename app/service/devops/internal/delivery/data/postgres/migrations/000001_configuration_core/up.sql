@@ -2954,6 +2954,23 @@ CREATE TABLE IF NOT EXISTS delivery.check_history (
         AND run_id ~ '^pipeline-run-[0-9a-f]{48}$'
     )
 );
+-- Stage observations may be committed long after the terminal check. Keep
+-- independently rebuildable receipts, never copies of signatures or inventories.
+CREATE TABLE IF NOT EXISTS delivery.stage_history (
+    tenant_id text COLLATE "C" NOT NULL,
+    pipeline_id text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version > 0),
+    phase text COLLATE "C" NOT NULL,
+    source_digest bytea NOT NULL CHECK (octet_length(source_digest)=32),
+    received_at timestamptz(6) NOT NULL,
+    processed_at timestamptz(6) NOT NULL,
+    PRIMARY KEY (tenant_id,pipeline_id,run_id,version)
+);
+ALTER TABLE delivery.stage_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.stage_history FORCE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS mainline_history_arrival_idx
+    ON delivery.mainline_history (recorded_at,tenant_id,pipeline_id,run_id,version);
 CREATE INDEX IF NOT EXISTS terminal_check_events_idx
     ON delivery.audit_outbox (created_at, tenant_id, event_id)
     WHERE document->>'action' = 'devops.pipeline-run.completed';
@@ -2987,7 +3004,7 @@ BEGIN
         'repository_binding_revisions', 'pipelines', 'pipeline_revisions',
         'source_events', 'pipeline_runs', 'pipeline_run_tasks',
         'source_archives', 'build_receipts', 'check_receipts',
-        'pipeline_run_logs', 'check_history',
+        'pipeline_run_logs', 'check_history', 'stage_history',
         'mutations', 'audit_operations',
         'repository_lookups',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
@@ -3012,6 +3029,9 @@ BEGIN
 END
 $matrix_delivery_policy$;
 
+DROP POLICY IF EXISTS owner_stage_history ON delivery.stage_history;
+CREATE POLICY owner_stage_history ON delivery.stage_history
+    TO matrix_devops_owner USING (true) WITH CHECK (true);
 DO $matrix_audit_outbox_owner_policy$
 BEGIN
     IF NOT EXISTS (
@@ -7181,7 +7201,7 @@ BEGIN
            AND CASE WHEN pg_input_is_valid(e.document->>'occurredAt','timestamptz')
                     THEN (e.document->>'occurredAt')::timestamptz = r.completed_at ELSE false END
          ORDER BY e.created_at, e.tenant_id, e.event_id
-         LIMIT 32
+         LIMIT 16
     LOOP
         PERFORM set_config('matrix.devops_tenant_id',entry.tenant_id,true);
         INSERT INTO delivery.check_history (
@@ -7196,6 +7216,25 @@ BEGIN
             inserted := inserted + 1;
         END IF;
     END LOOP;
+    -- Reserve at least half a batch for later delivery events even under
+    -- sustained check traffic. Never advance past gaps with a high timestamp.
+    WITH projected AS (
+        INSERT INTO delivery.stage_history (
+            tenant_id,pipeline_id,run_id,version,phase,source_digest,received_at,processed_at
+        )
+        SELECT h.tenant_id,h.pipeline_id,h.run_id,h.version,h.phase,
+               sha256(convert_to(jsonb_build_array(h.document,h.receipt)::text,'UTF8')),
+               h.recorded_at,clock_timestamp()
+          FROM delivery.mainline_history h
+         WHERE NOT EXISTS (SELECT FROM delivery.stage_history s
+                            WHERE (s.tenant_id,s.pipeline_id,s.run_id,s.version)=
+                                  (h.tenant_id,h.pipeline_id,h.run_id,h.version))
+         ORDER BY h.recorded_at,h.tenant_id,h.pipeline_id,h.run_id,h.version
+         LIMIT (32-inserted)
+        ON CONFLICT DO NOTHING
+        RETURNING 1
+    )
+    SELECT inserted+count(*) INTO inserted FROM projected;
     PERFORM set_config('matrix.devops_tenant_id',COALESCE(previous_context,''),true);
     RETURN inserted;
 END
@@ -7231,6 +7270,32 @@ REVOKE ALL ON FUNCTION delivery.read_check_history(text[])
     FROM PUBLIC, matrix_devops_worker, matrix_devops_check_reporter,
          matrix_devops_source_fetcher, matrix_devops_source_observer;
 GRANT EXECUTE ON FUNCTION delivery.read_check_history(text[]) TO matrix_devops_api;
+
+-- Use the authoritative version sequence as denominator. A missing row
+-- stays visible as a gap even if a later observation has already arrived.
+CREATE OR REPLACE FUNCTION delivery.read_stage_history(requested_runs text[])
+RETURNS TABLE (pipeline_id text, run_id text, version bigint, source_digest text,
+               received_at timestamptz, processed_at timestamptz, conflict boolean)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+    SELECT h.pipeline_id,h.run_id,h.version,
+           COALESCE('sha256:'||encode(s.source_digest,'hex'),''),
+           h.recorded_at,s.processed_at,
+           s.version IS NOT NULL AND (
+               s.received_at<>h.recorded_at OR s.phase<>h.phase OR
+               s.source_digest<>sha256(convert_to(jsonb_build_array(h.document,h.receipt)::text,'UTF8'))
+           )
+      FROM delivery.mainline_history h
+      LEFT JOIN delivery.stage_history s USING (tenant_id,pipeline_id,run_id,version)
+     WHERE h.tenant_id=delivery.current_tenant_id()
+       AND cardinality(requested_runs) BETWEEN 1 AND 64
+       AND h.run_id=ANY(requested_runs)
+$function$;
+REVOKE ALL ON FUNCTION delivery.read_stage_history(text[])
+    FROM PUBLIC, matrix_devops_worker, matrix_devops_check_reporter,
+         matrix_devops_source_fetcher, matrix_devops_source_observer;
+GRANT EXECUTE ON FUNCTION delivery.read_stage_history(text[]) TO matrix_devops_api;
 
 CREATE OR REPLACE FUNCTION delivery.read_pipeline_run_logs(
     requested_run_id text,

@@ -1507,7 +1507,7 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	get(query, 403)
 	a.denyList = false
 	empty := get(query, 200)
-	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.Items == nil || empty.Digest == "" {
+	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.DeliverySummary == nil || empty.DeliverySummary.Tracked != 0 || empty.DeliverySummary.TimeToPublish.P50 != nil || empty.Items == nil || empty.Digest == "" {
 		t.Fatal("empty history", empty)
 	}
 	for i := 66; i > 0; i-- {

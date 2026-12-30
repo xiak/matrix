@@ -937,8 +937,8 @@ func historyProjects() object {
 
 func checkHistoryOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
-	responses["200"] = response("Visible terminal MR checks in descending admission order. GAP reports contiguous progress only. Above 64 visible checks LIMIT requires a narrower window. No partial totals.", "CheckHistory", nil)
-	return object{"operationId": "getCheckHistory", "summary": "Reconcile archived terminal MR checks for authorized projects over up to 31 days",
+	responses["200"] = response("Visible terminal MR checks in descending admission order with reconciled delivery receipts through observation time. GAP reports contiguous progress only. Above 64 visible checks LIMIT requires a narrower window. No partial totals.", "CheckHistory", nil)
+	return object{"operationId": "getCheckHistory", "summary": "Reconcile checks and subsequent delivery by authorized MR admission window of up to 31 days",
 		"parameters": []any{
 			object{"name": "projectId", "in": "query", "required": true, "style": "form", "explode": true, "schema": historyProjects()},
 			object{"name": "from", "in": "query", "required": true, "schema": checkSecond(), "description": "Inclusive UTC admission time."},
@@ -1900,18 +1900,40 @@ func deliverySchemas(s object) {
 	}
 	closed("HistoryPosition", object{"startedAt": stamp, "runId": run})
 	historyCount := object{"type": "integer", "minimum": 0, "maximum": 64}
+	closed("DeliveryStep", object{
+		"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"type": "string", "enum": append([]string{"BUILT"}, reportable...)},
+		"attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "receivedAt": stamp, "processedAt": stamp, "sourceDigest": digest,
+	})
+	closed("DeliverySample", object{
+		"mergeCommit": commit, "mergeReceivedAt": stamp, "pushReceivedAt": stamp,
+		"artifactId": pattern("^artifact-[a-f0-9]{64}$"), "steps": list("DeliveryStep", 1, 13),
+	}, "artifactId")
+	deliverySample := s["DeliverySample"].(object)
+	deliverySample["description"] = "One signed delivery chain for this original check. The later of the two authenticated event arrivals is when the merge evidence became available. Absence means no verified delivery history."
+	deliverySample["if"] = object{"properties": object{"steps": object{"contains": object{"properties": object{"phase": object{"const": "PUBLISHED"}}}}}}
+	deliverySample["then"] = object{"required": []string{"artifactId"}}
+	deliverySample["else"] = object{"properties": object{"artifactId": false}}
+	closed("DeliverySummary", object{
+		"tracked": historyCount, "published": historyCount, "deployed": historyCount, "deployFailed": historyCount, "rolledBack": historyCount, "rollbackFailed": historyCount,
+		"mergeWait": ref("CheckPercentiles"), "timeToPublish": ref("CheckPercentiles"), "timeToDeploy": ref("CheckPercentiles"), "timeToRollback": ref("CheckPercentiles"),
+	})
+	s["DeliverySummary"].(object)["description"] = "Count each outcome once per verified run, including deployment before rollback. Measure check completion to paired source arrival, paired arrival to publication, publication to successful deployment, and rollback start to success."
+	stepCount := object{"type": "integer", "minimum": 0, "maximum": 64 * 13}
 	closed("HistoryProgress", object{"expected": historyCount, "indexed": historyCount, "conflicts": historyCount,
+		"deliveryExpected": stepCount, "deliveryIndexed": stepCount, "deliveryConflicts": stepCount,
 		"through": ref("HistoryPosition"), "lastProcessedAt": stamp}, "through", "lastProcessedAt")
 	closed("HistoryItem", object{"projectId": id, "eventId": pattern("^audit-[0-9a-f]{64}$"), "version": positive, "receivedAt": stamp, "processedAt": stamp,
-		"check": object{"allOf": []any{ref("CheckSample"), object{"required": []string{"completedAt"}, "properties": object{"checkState": enum("SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION")}}}}})
+		"delivery": ref("DeliverySample"), "check": object{"allOf": []any{ref("CheckSample"), object{"required": []string{"completedAt"}, "properties": object{"checkState": enum("SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION")}}}}}, "delivery")
+	s["HistoryItem"].(object)["if"] = object{"required": []string{"delivery"}}
+	s["HistoryItem"].(object)["then"] = object{"properties": object{"check": object{"properties": object{"checkState": object{"const": "SUCCEEDED"}, "replay": object{"const": false}}}}}
 	closed("CheckHistory", object{
 		"scope": ref("ResourceScope"), "projectIds": historyProjects(), "window": object{"allOf": []any{ref("CheckWindow"), object{"properties": object{"pipelineId": false}}}},
-		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "evidenceDigest": digest,
-	}, "summary", "evidenceDigest", "progress")
+		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "deliverySummary": ref("DeliverySummary"), "evidenceDigest": digest,
+	}, "summary", "deliverySummary", "evidenceDigest", "progress")
 	s["CheckHistory"].(object)["oneOf"] = []any{
-		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "evidenceDigest": false}},
-		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "evidenceDigest": false}, "required": []string{"progress"}},
-		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "evidenceDigest", "progress"}},
+		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "deliverySummary": false, "evidenceDigest": false}},
+		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "evidenceDigest": false}, "required": []string{"progress"}},
+		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "evidenceDigest", "progress"}},
 	}
 	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
 	label := object{"type": "string", "minLength": 1, "maxLength": 240}

@@ -195,3 +195,90 @@ func SummarizeSamples(window CheckWindow, at time.Time, rows []CheckSample) (Che
 	totals.Elapsed, totals.FirstClaim, totals.Tasks = percentiles(elapsed), percentiles(wait), percentiles(tasks)
 	return totals, nil
 }
+
+// DeliverySample is a verified history following one original check. The two
+// arrival clocks measure when MATRIX had both facts, not when a person merged.
+type DeliverySample struct {
+	CheckCompletedAt time.Time      `json:"-"`
+	MergeCommit      string         `json:"mergeCommit"`
+	MergeReceivedAt  time.Time      `json:"mergeReceivedAt"`
+	PushReceivedAt   time.Time      `json:"pushReceivedAt"`
+	ArtifactID       string         `json:"artifactId,omitempty"`
+	Steps            []DeliveryStep `json:"steps"`
+}
+
+type DeliveryStep struct {
+	Version      uint64        `json:"version"`
+	Phase        DeliveryPhase `json:"phase"`
+	Attempt      uint64        `json:"attempt"`
+	ObservedAt   time.Time     `json:"observedAt"`
+	ReceivedAt   time.Time     `json:"receivedAt"`
+	ProcessedAt  time.Time     `json:"processedAt"`
+	SourceDigest string        `json:"sourceDigest"`
+}
+
+type DeliverySummary struct {
+	Tracked        int              `json:"tracked"`
+	Published      int              `json:"published"`
+	Deployed       int              `json:"deployed"`
+	DeployFailed   int              `json:"deployFailed"`
+	RolledBack     int              `json:"rolledBack"`
+	RollbackFailed int              `json:"rollbackFailed"`
+	MergeWait      CheckPercentiles `json:"mergeWait"`
+	TimeToPublish  CheckPercentiles `json:"timeToPublish"`
+	TimeToDeploy   CheckPercentiles `json:"timeToDeploy"`
+	TimeToRollback CheckPercentiles `json:"timeToRollback"`
+}
+
+// SummarizeDeliveries consumes replay-verified transitions in version order.
+// Keep the deployment outcome even after rollback. Never substitute the
+// query clock or the last failed attempt for a missing successful endpoint.
+func SummarizeDeliveries(rows []DeliverySample) (DeliverySummary, error) {
+	var summary DeliverySummary
+	var wait, publish, deploy, rollback []int64
+	add := func(values *[]int64, start, end time.Time) bool {
+		us, ok := checkInterval(start, end)
+		if !ok || start.IsZero() {
+			return false
+		}
+		*values = append(*values, us)
+		return true
+	}
+	for _, row := range rows {
+		paired := row.MergeReceivedAt
+		if row.PushReceivedAt.After(paired) {
+			paired = row.PushReceivedAt
+		}
+		if len(row.Steps) == 0 || row.MergeReceivedAt.Before(row.CheckCompletedAt) || row.PushReceivedAt.Before(row.CheckCompletedAt) || row.Steps[0].ObservedAt.Before(paired) || !add(&wait, row.CheckCompletedAt, paired) {
+			return DeliverySummary{}, errCheckClock
+		}
+		var published, reversing time.Time
+		for _, step := range row.Steps {
+			switch step.Phase {
+			case Published:
+				if !add(&publish, paired, step.ObservedAt) {
+					return DeliverySummary{}, errCheckClock
+				}
+				published = step.ObservedAt
+			case Deployed:
+				if !add(&deploy, published, step.ObservedAt) {
+					return DeliverySummary{}, errCheckClock
+				}
+			case DeployFailed:
+				summary.DeployFailed++
+			case RollingBack:
+				reversing = step.ObservedAt
+			case RolledBack:
+				if !add(&rollback, reversing, step.ObservedAt) {
+					return DeliverySummary{}, errCheckClock
+				}
+			case RollbackFailed:
+				summary.RollbackFailed++
+			}
+		}
+	}
+	summary.Tracked, summary.Published, summary.Deployed, summary.RolledBack = len(rows), len(publish), len(deploy), len(rollback)
+	summary.MergeWait, summary.TimeToPublish = percentiles(wait), percentiles(publish)
+	summary.TimeToDeploy, summary.TimeToRollback = percentiles(deploy), percentiles(rollback)
+	return summary, nil
+}
