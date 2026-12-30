@@ -1,7 +1,7 @@
 import { requestJSON, requestJSONResponse, requestToken } from "@/infrastructure/http/jsonRequest";
 import {
-  activationIssue, coordinate, kinds, planNodes, sameGraph, templateName, validPlanNodes, validTemplateId,
-  type Graph, type TemplateOrigin, type TemplateRef
+  activationIssue, coordinate, isRoot, kinds, planNodes, releaseNodeLimit, sameGraph, templateName, validInventoryNodes,
+  validPlanNodes, validTemplateId, type Graph, type InventoryPolicy, type TemplateOrigin, type TemplateRef
 } from "../domain/releaseGraph";
 import { planStatuses, validCheckResult, validPlan, type PlanStatus, type ReleasePlan } from "../domain/releasePlan";
 import { samePin, validName, validPin, validReason, type TeamPin } from "../domain/teamTask";
@@ -20,6 +20,13 @@ export const participantRoles = ["author", "activatedBy", "startedBy", "approved
 export type PlanNodeResult = TeamPin & {
   nodeId: string; name: string; minimumPipelines: number; status: "PASSED" | "BLOCKED"; failedIds: string[]; inputDigest: string;
 };
+type InventoryCheck = {
+  nodeId: string; policy: InventoryPolicy; status: "PASSED" | "BLOCKED";
+  items: {
+    pipelineId: string; runId: string; manifestDigest: string; signatureDigest: string;
+    status: "PASSED" | "BLOCKED"; reason: "VERIFIED" | "NO_INVENTORY" | "LOCAL_REPLACEMENT"; localReplacements?: number;
+  }[];
+};
 export type ReleaseFlow = {
   projectId: string; version: number; state: typeof states[number]; graph?: Graph;
   template?: TemplateOrigin;
@@ -27,6 +34,7 @@ export type ReleaseFlow = {
   actors?: { id: string; username: string }[];
   reason?: string; digest?: string; expiresAt?: string;
   plan?: ReleasePlan; planStatus?: PlanStatus; planChecks?: PlanNodeResult[];
+  inventoryCheck?: InventoryCheck;
   candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
 };
 export type Command =
@@ -45,11 +53,12 @@ const exactPin = (p: TeamPin) => validPin(p) && Object.keys(p).length === 3;
 function checkGraph(graph: Graph) {
   const { nodes, edges, planRequired } = graph;
   if (planRequired !== undefined && planRequired !== true) reject();
-  if (!Array.isArray(nodes) || !nodes.length || nodes.length > 16 || !Array.isArray(edges) || edges.length > 32) reject();
+  if (!Array.isArray(nodes) || !nodes.length || nodes.length > releaseNodeLimit || !Array.isArray(edges) || edges.length > 32) reject();
   const ids = new Set<string>();
   for (const node of nodes) {
     if (!node || typeof node.id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(node.id) || ids.has(node.id) ||
       !kinds.includes(node.kind) || node.x !== coordinate(node.x) || node.y !== coordinate(node.y) ||
+      (node.kind === "INVENTORY_CHECK" && Object.keys(node).some(k => !["id", "kind", "x", "y", "inventoryPolicy"].includes(k))) ||
       (node.task !== undefined && (!exactPin(node.task) ||
         Object.keys(node).some(key => !["id", "kind", "x", "y", "task"].includes(key)))) ||
       (node.pipelineId !== undefined && (node.kind !== "VERIFY" || !id(node.pipelineId))) ||
@@ -57,7 +66,7 @@ function checkGraph(graph: Graph) {
         node.condition !== undefined)) reject();
     ids.add(node.id);
   }
-  if (!validPlanNodes(graph)) reject();
+  if (!validPlanNodes(graph) || !validInventoryNodes(graph)) reject();
   const ports = new Set<string>();
   for (const { from, to, on } of edges) {
     const port = from + ":" + (on ?? "");
@@ -73,7 +82,7 @@ export function checkTemplateGraph(graph: Graph) {
   checkGraph(graph);
   const extra = (item: object, fields: string[]) => Object.keys(item).some(key => !fields.includes(key));
   if (activationIssue(graph) || extra(graph, ["nodes", "edges", "planRequired"]) ||
-    graph.nodes.some(n => extra(n, ["id", "kind", "x", "y", "pipelineId", "condition", "task"])) ||
+    graph.nodes.some(n => extra(n, ["id", "kind", "x", "y", "pipelineId", "condition", "task", "inventoryPolicy"])) ||
     graph.edges.some(e => extra(e, ["from", "to", "on"]))) reject();
 }
 
@@ -94,24 +103,77 @@ function checkPlanNodes(flow: ReleaseFlow, graph: Graph, frozen: boolean, pipeli
   const results = flow.planChecks;
   if (!nodes.length || !frozen) {
     if (results !== undefined) reject();
-    if (nodes.length && (flow.steps.length !== graph.nodes.length ||
-        nodes.some(n => flow.steps.find(s => s.nodeId === n.id)?.state !== "WAITING"))) reject();
     return;
   }
   if (!flow.plan || !Array.isArray(results) || results.length !== nodes.length || flow.steps.length !== graph.nodes.length) reject();
   const included = new Set(flow.plan.requirements.map(row => row.id));
-  const steps = new Map(flow.steps.map(s => [s.nodeId, s.state]));
-  let blocked = false;
   nodes.forEach((node, i) => {
     const row = results[i];
     if (!row || row.nodeId !== node.id || !samePin(row, node.task) || !validName(row.name) ||
         !Number.isSafeInteger(row.minimumPipelines) || row.minimumPipelines < 1 || row.minimumPipelines > pipelineCount ||
-        !digest(row.inputDigest) || row.inputDigest !== results[0]?.inputDigest || !validCheckResult(row, included) ||
-        steps.get(node.id) !== (row.status === "PASSED" ? "SUCCEEDED" : "BLOCKED")) reject();
-    blocked ||= row.status === "BLOCKED";
+        !digest(row.inputDigest) || row.inputDigest !== results[0]?.inputDigest || !validCheckResult(row, included)) reject();
   });
-  if ((blocked && flow.state !== "BLOCKED") || graph.nodes.some(node => node.kind === "VERIFY" ?
-    steps.get(node.id) !== "SUCCEEDED" : blocked && node.kind !== "PLAN_CHECK" && steps.get(node.id) !== "SKIPPED")) reject();
+}
+
+// These are the outcomes at START. A repository's current inventory cannot replace them.
+function checkInventory(flow: ReleaseFlow, graph: Graph, frozen: boolean) {
+  const node = graph.nodes.find(n => n.kind === "INVENTORY_CHECK");
+  const check = flow.inventoryCheck;
+  if (!node || !frozen) {
+    if (check !== undefined) reject();
+    return;
+  }
+  if (!check || check.nodeId !== node.id || check.policy !== node.inventoryPolicy ||
+      !Array.isArray(check.items) || check.items.length !== flow.candidates.length ||
+      Object.keys(check).length !== 4) reject();
+  let blocked = false;
+  check.items.forEach((item, index) => {
+    const candidate = flow.candidates[index]!;
+    if (!item || item.pipelineId !== candidate.pipelineId || item.runId !== candidate.runId ||
+        item.manifestDigest !== candidate.manifestDigest || !digest(item.signatureDigest)) reject();
+    const count = item.localReplacements;
+    if (item.reason === "NO_INVENTORY") {
+      if (count !== undefined || Object.keys(item).length !== 6) reject();
+    } else {
+      if (count === undefined || !Number.isInteger(count) || count < 0 || count > 256 || Object.keys(item).length !== 7) reject();
+      const prohibited = check.policy === "NO_LOCAL_REPLACEMENTS_V1" && count > 0;
+      if (item.reason !== (prohibited ? "LOCAL_REPLACEMENT" : "VERIFIED")) reject();
+    }
+    if (item.status !== (item.reason === "VERIFIED" ? "PASSED" : "BLOCKED")) reject();
+    blocked ||= item.status === "BLOCKED";
+  });
+  if (check.status !== (blocked ? "BLOCKED" : "PASSED")) reject();
+}
+
+// Parallel roots settle independently. Only downstream steps are skipped on a failed check.
+function checkRootSteps(flow: ReleaseFlow, graph: Graph, frozen: boolean) {
+  if (!graph.nodes.some(n => n.kind === "INVENTORY_CHECK" || n.kind === "PLAN_CHECK")) return;
+  if (flow.steps.length !== graph.nodes.length) reject();
+  const steps = new Map(flow.steps.map(s => [s.nodeId, s.state]));
+  const results = [...(flow.planChecks ?? []), ...(flow.inventoryCheck ? [flow.inventoryCheck] : [])];
+  const blocked = results.some(row => row.status === "BLOCKED");
+  if (blocked && flow.state !== "BLOCKED") reject();
+  for (const node of graph.nodes) {
+    const step = steps.get(node.id);
+    if (!isRoot(node.kind)) {
+      if (blocked && step !== "SKIPPED") reject();
+    } else if (!frozen) {
+      if (step !== "WAITING") reject();
+    } else {
+      const failed = results.find(row => row.nodeId === node.id)?.status === "BLOCKED";
+      if (step !== (failed ? "BLOCKED" : "SUCCEEDED")) reject();
+    }
+  }
+}
+
+function sameInventory(a: InventoryCheck, b: InventoryCheck | undefined) {
+  return b && a.nodeId === b.nodeId && a.policy === b.policy && a.status === b.status &&
+    a.items.length === b.items.length && a.items.every((row, i) => {
+      const other = b.items[i]!;
+      return row.pipelineId === other.pipelineId && row.runId === other.runId && row.manifestDigest === other.manifestDigest &&
+        row.signatureDigest === other.signatureDigest && row.reason === other.reason && row.status === other.status &&
+        row.localReplacements === other.localReplacements;
+    });
 }
 
 function validate(flow: ReleaseFlow, project: string) {
@@ -134,7 +196,7 @@ function validate(flow: ReleaseFlow, project: string) {
     if (!flow.plan || !validPlan(flow.plan) || !flow.planStatus || !planStatuses.includes(flow.planStatus)) reject();
   } else if (flow.plan !== undefined || flow.planStatus !== undefined) reject();
   if (state === "EMPTY") {
-    if (graph !== undefined || flow.template !== undefined || flow.planChecks !== undefined || candidates.length || steps.length || flow.digest ||
+    if (graph !== undefined || flow.template !== undefined || flow.planChecks !== undefined || flow.inventoryCheck !== undefined || candidates.length || steps.length || flow.digest ||
         participantRoles.some((role) => flow[role])) reject();
     return flow;
   }
@@ -165,6 +227,8 @@ function validate(flow: ReleaseFlow, project: string) {
       checkHandoff(c.phase, c.handoff, { applicationId, deploymentId, component, generation, resourceVersion });
     }
   }
+  checkInventory(flow, graph, frozen);
+  checkRootSteps(flow, graph, frozen);
   return flow;
 }
 
@@ -175,7 +239,9 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
   if (change?.action === "SAVE") {
     if (change.template !== undefined) checkSelection(change.template, change.graph, false);
     else checkGraph(change.graph);
-    if (change.graph.nodes.some(n => n.task)) expectedGraph = change.graph;
+    if (change.graph.nodes.some(n => n.task || n.inventoryPolicy) || current?.graph?.nodes.some(n => n.inventoryPolicy)) {
+      expectedGraph = change.graph;
+    }
   }
   if (change?.action === "REPIN") {
     const { teamTasks, reason } = change;
@@ -187,7 +253,7 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
           teamTasks[i]!.version <= task.version && !samePin(task, teamTasks[i]))) reject();
     let index = 0;
     expectedGraph = { ...current.graph, nodes: current.graph.nodes.map(n => n.task ? { ...n, task: teamTasks[index++]! } : n) };
-  } else if (change && change.action !== "SAVE" && current?.graph?.nodes.some(n => n.task)) expectedGraph = current.graph;
+  } else if (change && change.action !== "SAVE" && current?.graph?.nodes.some(n => n.task || n.inventoryPolicy)) expectedGraph = current.graph;
   if (change?.action === "START" && change.plan !== undefined && !validPlan(change.plan)) reject();
   const result = await requestJSON<ReleaseFlow>(routes.devops + "projects/" + project + "/release-flow", {
     signal, method: change ? "POST" : "GET",
@@ -198,16 +264,22 @@ export async function releaseFlow(routes: DeliveryRoutes, project: string, crede
   });
   const flow = validate(result, project);
   if (change && expectedGraph && (!flow.graph || !sameGraph(flow.graph, expectedGraph) || flow.version !== change.expectedVersion + 1)) reject();
+  if (change?.action === "RESET" && current?.inventoryCheck && flow.state !== "ARMED") reject();
+  if (change && change.action !== "RESET" && current?.inventoryCheck &&
+      !sameInventory(current.inventoryCheck, flow.inventoryCheck)) reject();
   if (change?.action === "REPIN" && (flow.state !== "ARMED" || flow.template || flow.author !== current?.author ||
       !flow.activatedBy || flow.reason !== change.reason)) reject();
   if (change?.action === "SAVE") {
     const selected = change.template;
     if (flow.graph?.planRequired !== change.graph.planRequired || flow.template?.templateId !== selected?.templateId ||
         flow.template?.version !== selected?.version || flow.template?.contentDigest !== selected?.contentDigest ||
-        (selected && (flow.version !== change.expectedVersion + 1 || flow.state !== "DRAFT" ||
+        ((selected || flow.graph?.nodes.some(n => n.inventoryPolicy)) && (flow.version !== change.expectedVersion + 1 || flow.state !== "DRAFT" ||
           !flow.graph || !sameGraph(flow.graph, change.graph)))) reject();
   }
   if (change?.action === "START") {
+    if (expectedGraph?.nodes.some(n => n.inventoryPolicy) &&
+        (!flow.inventoryCheck || flow.candidates.length !== change.inputs.length ||
+          flow.candidates.some(c => !change.inputs.some(i => i.pipelineId === c.pipelineId && i.runId === c.runId)))) reject();
     const saved = flow.plan;
     const plan = change.plan;
     if (plan ? !saved || plan.release !== saved.release || plan.opensAt !== saved.opensAt ||

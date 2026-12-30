@@ -1,15 +1,18 @@
 import { samePin, type TeamPin } from "./teamTask";
 
-export const kinds = ["VERIFY", "PLAN_CHECK", "CONDITION", "APPROVAL", "STOP", "RELEASE"] as const;
+export const kinds = ["VERIFY", "PLAN_CHECK", "INVENTORY_CHECK", "CONDITION", "APPROVAL", "STOP", "RELEASE"] as const;
+export const releaseNodeLimit = 17;
+export const inventoryPolicies = ["REQUIRE_INVENTORY_V1", "NO_LOCAL_REPLACEMENTS_V1"] as const;
+export type InventoryPolicy = typeof inventoryPolicies[number];
 export type Kind = typeof kinds[number];
 export type Branch = "TRUE" | "FALSE";
 export type ReleaseNode = {
   id: string; kind: Kind; x: number; y: number; pipelineId?: string; condition?: "HAS_RETRY" | "ALL_FIRST_PASS";
-  task?: TeamPin;
+  task?: TeamPin; inventoryPolicy?: InventoryPolicy;
 };
 export type Edge = { from: string; to: string; on?: Branch };
 export type Graph = { nodes: ReleaseNode[]; edges: Edge[]; planRequired?: true };
-export const isRoot = (kind: Kind) => kind === "VERIFY" || kind === "PLAN_CHECK";
+export const isRoot = (kind: Kind) => kind === "VERIFY" || kind === "PLAN_CHECK" || kind === "INVENTORY_CHECK";
 export const planNodes = (graph: Graph) => graph.nodes.filter(
   (node): node is ReleaseNode & { task: TeamPin } => node.kind === "PLAN_CHECK" && !!node.task
 );
@@ -28,7 +31,7 @@ export function sameGraph(a: Graph, b: Graph) {
     a.nodes.every((n, i) => {
       const m = b.nodes[i]!;
       return n.id === m.id && n.kind === m.kind && n.x === m.x && n.y === m.y &&
-        n.pipelineId === m.pipelineId && n.condition === m.condition && samePin(n.task, m.task);
+        n.pipelineId === m.pipelineId && n.condition === m.condition && n.inventoryPolicy === m.inventoryPolicy && samePin(n.task, m.task);
     }) && a.edges.every((e, i) => {
       const f = b.edges[i]!;
       return e.from === f.from && e.to === f.to && e.on === f.on;
@@ -66,12 +69,21 @@ export function validPlanNodes(graph: Graph) {
     graph.nodes.every(n => n.kind === "PLAN_CHECK" ? !!n.task : n.task === undefined);
 }
 
+export function validInventoryNodes(graph: Graph) {
+  return graph.nodes.filter(n => n.kind === "INVENTORY_CHECK").length <= 1 &&
+    graph.nodes.every(n => n.kind === "INVENTORY_CHECK" ?
+      !!n.inventoryPolicy && inventoryPolicies.includes(n.inventoryPolicy) &&
+      n.pipelineId === undefined && n.condition === undefined && n.task === undefined :
+      n.inventoryPolicy === undefined);
+}
+
 // Drafts can be disconnected. Activation requires every check to meet at the
 // same gate and every path to release to pass through a human decision.
 export function activationIssue(graph: Graph) {
   const nodes = (kind: Kind) => graph.nodes.filter((n) => n.kind === kind);
   const checks = nodes("VERIFY");
   if (!validPlanNodes(graph)) return "taskBindings";
+  if (!validInventoryNodes(graph)) return "inventoryBindings";
   if (checks.length < 2 || checks.length > 8) return "checkCount";
   if (checks.some((n) => !n.pipelineId) || new Set(checks.map((n) => n.pipelineId)).size !== checks.length) return "bindings";
   if (nodes("CONDITION").length > 1 || !nodes("APPROVAL").length || nodes("RELEASE").length !== 1) return "gates";

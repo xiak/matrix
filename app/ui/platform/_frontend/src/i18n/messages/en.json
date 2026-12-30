@@ -638,6 +638,22 @@
       "locked": "Remove all plan checks before turning off release planning."
     },
     "PLAN_CHECK": "Plan check",
+    "INVENTORY_CHECK": "Inventory check",
+    "inventoryBindings": "Add at most one inventory check and select its policy.",
+    "inventory": {
+      "policy": "Inventory policy",
+      "REQUIRE_INVENTORY_V1": "Require inventory",
+      "NO_LOCAL_REPLACEMENTS_V1": "No local replacements",
+      "scope": "This check covers Go binary dependencies only. It does not assess vulnerabilities or licenses.",
+      "NO_INVENTORY": "No inventory",
+      "VERIFIED": "Inventory verified",
+      "LOCAL_REPLACEMENT": "Local replacement found",
+      "count": "{count, plural, one {# local replacement} other {# local replacements}}",
+      "receipt": "View publication receipt",
+      "signature": "Publication receipt signature digest",
+      "blocked": "The inventory check blocked approval and release. Select the check to see why for each repository.",
+      "bothBlocked": "Both plan and inventory checks blocked approval and release. Select each check to see why."
+    },
     "REPIN": "Update versions",
     "taskBindings": "A planned release supports up to four distinct team tasks.",
     "review": {
@@ -799,6 +815,7 @@
     "hint": {
       "VERIFY": "Check mainline merge evidence, signature and artifact for this pipeline.",
       "PLAN_CHECK": "Check each requirement against the selected version. All checks must pass to proceed.",
+      "INVENTORY_CHECK": "At start, check each Go inventory against its verified publication receipt. Missing inventories block release.",
       "CONDITION": "Evaluate the branch using the actual build attempts across the batch.",
       "APPROVAL": "A separate authorized member reviews the entire batch.",
       "STOP": "Stop the batch and retain its artifacts and evidence.",
