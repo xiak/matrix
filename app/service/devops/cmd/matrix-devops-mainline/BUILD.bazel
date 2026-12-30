@@ -16,6 +16,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-mainline",
     visibility = ["//visibility:private"],
     deps = [
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/devops/v1:devops",
         "//api/paas/v1:paas",
         "//app/service/devops/internal/delivery/data/executorgatewayhttp",
@@ -44,6 +45,7 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":matrix-devops-mainline_lib"],
     deps = [
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/data/executorgatewayhttp",
         "//app/service/devops/internal/delivery/domain",

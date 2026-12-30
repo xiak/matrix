@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -452,7 +453,7 @@ func (h *nodeProbeReceiver) approvedRoute(q domain.RouteChallenge, latest *atomi
 		return operator{}, domain.ExecutorProfile{}, false
 	}
 	p := c.Profile
-	actual, e := live.capacity.Register(domain.Registration{CapacityDigest: live.capacity.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target})
+	actual, e := live.capacity.Register(domain.Registration{CapacityDigest: live.capacity.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target}, sourcev1.ManagedRepository)
 	if e != nil || actual != p {
 		return operator{}, domain.ExecutorProfile{}, false
 	}

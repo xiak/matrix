@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
@@ -89,7 +91,7 @@ func (db *ControlPlaneRepository) PendingReadiness(ctx context.Context, proof ma
 	if proof.Challenge.Resume || c.Generation < 1 {
 		return nil, domain.ErrPublicationDenied
 	}
-	if _, err := proof.Report.Renew(p, proof.Challenge, c.Capacity, c.Policy, time.Now()); err != nil {
+	if _, err := proof.Report.Renew(p, proof.Challenge, c.Capacity, c.Policy, time.Now(), sourcev1.ManagedRepository); err != nil {
 		return nil, err
 	}
 	var out []mainline.RouteRenewal

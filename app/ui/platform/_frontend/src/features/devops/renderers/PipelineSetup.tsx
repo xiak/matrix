@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
 import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
@@ -15,7 +15,17 @@ const PoolDelegation = lazy(() => import("./ExecutorDelegation").then(m => ({ de
 
 type Props = { routes: DeliveryRoutes; project: string; connections: ResourceChoice[]; hosting: boolean; canProvision: boolean; salesClosed: boolean; manage: boolean; tenant: string; credential: string; onClose: () => void; onReady: (result: Timeline) => void };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
-export function PipelineSetup({ routes, project, connections, hosting, canProvision, salesClosed, manage, tenant, credential, onClose, onReady }: Props) {
+export function PipelineSetup(props: Props) {
+  // Only the project context and the explanation outlive a rejected source.
+  const [attempt, discardSource] = useReducer((value: number) => value + 1, 0);
+  const [failure, setFailure] = useState<Failure>();
+  return <SetupForm key={attempt} {...props} failure={failure} setFailure={setFailure} discardSource={discardSource} />;
+}
+
+function SetupForm({ routes, project, connections, hosting, canProvision, salesClosed, manage, tenant, credential,
+  onClose, onReady, failure, setFailure, discardSource }: Props & {
+  failure?: Failure; setFailure(value?: Failure): void; discardSource(): void;
+}) {
   const t = useTranslations("PipelineConsole");
   const expire = useExpireEffectiveCredential();
   const current = useRef<AbortController | null>(null);
@@ -35,7 +45,6 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
   const [draft, setDraft] = useState({ project, binding: "", pipeline: "", entry: ".", deploy: false });
   const [policy, setPolicy] = useState<PoolPolicy>({ id: "", parallelism: 1, paused: false, version: 0 });
   const [stage, setStage] = useState<Stage | "discover" | "savingPool">();
-  const [failure, setFailure] = useState<Failure>();
   useEffect(() => () => current.current?.abort(), []);
   const busy = Boolean(stage);
   const profile = slot?.profile;
@@ -68,6 +77,7 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
       if (current.current === controller) { setFailure("unavailable"); setStage(undefined); current.current = null; }
     }, 180000);
     setFailure(undefined);
+    let writingPolicy = false;
     try {
       const client = setupClient(tenant, credential, signal, routes);
       const environment = registrationClient(tenant, credential, signal, routes);
@@ -99,7 +109,9 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
         if (!canSave) return;
         setStage("savingPool");
         if (verifyResume) setPolicy(catalog.policy);
+        writingPolicy = true;
         const next = await environment.configure(catalog, { ...policy, version: catalog.policy.version + 1 });
+        writingPolicy = false;
         if (!signal.aborted) {
           setCatalog({ ...catalog, canVerifyResume: false, policy: next });
           setSelection((c) => ({ ...c, authorizeRepository: false }));
@@ -135,10 +147,17 @@ export function PipelineSetup({ routes, project, connections, hosting, canProvis
     } catch (error) {
       if (signal.aborted) return;
       const problem = error instanceof HttpProblem ? error : undefined;
-      if (problem?.status === 401) expire(credential);
-      setFailure(problem?.status === 401 || problem?.status === 403 ? "denied" :
+      const status = problem?.status;
+      const denied = status === 401 || status === 403 || status === 404;
+      const noSlots = status === 409 && problem?.code !== "SETUP_CHANGED" && !slot && !catalog && !pool.length;
+      // A denied management write leaves the last read policy in force. The
+      // subsequent capacity read has its own authorization.
+      const policyRefused = manage && writingPolicy && status === 403;
+      if (status === 401) expire(credential);
+      if ((denied && !policyRefused) || (status === 409 && !noSlots)) discardSource();
+      setFailure(denied ? "denied" :
         problem?.code === "REGISTRATION_PENDING" ? "registrationPending" : problem?.code === "DEPLOYMENT_PENDING" ? "deploymentPending" :
-        !slot && !catalog && problem?.status === 409 && problem.code !== "SETUP_CHANGED" ? "noSlots" : problem?.status === 409 ? "changed" : problem?.status === 400 ? "invalidSetup" :
+        noSlots ? "noSlots" : status === 409 ? "changed" : status === 400 ? "invalidSetup" :
         problem?.code === "SOURCE_NOT_READY" ? "observeFailed" : problem?.code === "EXECUTOR_NOT_READY" ? "hookPending" : "unavailable");
     } finally {
       clearTimeout(deadline);

@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 
@@ -30,19 +29,21 @@ func (p ExecutorProfile) Digest() string {
 	return ContentDigest(raw)
 }
 
-func (p ExecutorProfile) Validate() error {
+// ManagedRepository admits a stable remote ID for one reviewed adapter.
+// The caller supplies the trusted protocol rule, never a field from the request.
+type ManagedRepository func(adapter, remote devops.ResourceID) bool
+
+func (p ExecutorProfile) Validate(admit ManagedRepository) error {
 	if devops.ValidateID("executor", string(p.ID)) != nil || devops.ValidateResourceScope(p.Scope) != nil ||
-		devops.ValidateSourceConnectionSpec(p.Source) != nil || p.Source.AdapterID != "source-adapter-gitea-v1" ||
+		devops.ValidateSourceConnectionSpec(p.Source) != nil ||
 		devops.ValidateRepositoryBindingSpec(p.Binding) != nil ||
-		!repositoryNumber.MatchString(string(p.Binding.ExternalRepositoryID)) ||
+		admit == nil || !admit(p.Source.AdapterID, p.Binding.ExternalRepositoryID) ||
 		devops.ValidateDigest("registryPin", p.RegistryPin) != nil || len(p.Repository) > 128 || !deliveryPath.MatchString(p.Repository) ||
 		!validSignerAndTarget(p.PublicKey, p.Target) {
 		return ErrPublicationDenied
 	}
 	return nil
 }
-
-var repositoryNumber = regexp.MustCompile("^[1-9][0-9]{0,17}$")
 
 type ExecutorHeartbeat struct {
 	Profile    ExecutorProfile `json:"profile"`
@@ -58,10 +59,10 @@ func (h ExecutorHeartbeat) SigningBytes() []byte {
 	return append([]byte("matrix.devops.executor.v1\n"), raw...)
 }
 
-func (h ExecutorHeartbeat) Verify(now time.Time) error {
+func (h ExecutorHeartbeat) Verify(now time.Time, admit ManagedRepository) error {
 	pub, _ := hex.DecodeString(h.Profile.PublicKey)
 	sig, err := hex.DecodeString(h.Signature)
-	if h.Profile.Validate() != nil || err != nil || h.ObservedAt.Before(now.Add(-30*time.Second)) ||
+	if h.Profile.Validate(admit) != nil || err != nil || h.ObservedAt.Before(now.Add(-30*time.Second)) ||
 		h.ObservedAt.After(now.Add(5*time.Second)) || (h.ReadyFor != "" && devops.ValidateDigest("assignment", h.ReadyFor) != nil) ||
 		!ed25519.Verify(pub, h.SigningBytes(), sig) {
 		return ErrPublicationDenied
@@ -172,8 +173,11 @@ func (a Assignment) Digest() string {
 
 // Route, build input and deployment authority are immutable. Pause/resume
 // drains new claims without losing the receipts of work already underway.
-func (c ExecutorCommand) Assign(p ExecutorProfile, pipeline devops.Pipeline, revision devops.PipelineRevision, binding devops.RepositoryBinding, source devops.SourceConnection, prior *Assignment) (Assignment, error) {
-	if p.Validate() != nil || c.ExecutorID != p.ID || c.ProfileDigest != p.Digest() || !devops.ValidMainPackage(c.Package) ||
+func (c ExecutorCommand) Assign(
+	p ExecutorProfile, pipeline devops.Pipeline, revision devops.PipelineRevision,
+	binding devops.RepositoryBinding, source devops.SourceConnection, prior *Assignment, admit ManagedRepository,
+) (Assignment, error) {
+	if p.Validate(admit) != nil || c.ExecutorID != p.ID || c.ProfileDigest != p.Digest() || !devops.ValidMainPackage(c.Package) ||
 		c.Expected >= devops.MaximumContractInteger || (c.Deploy && p.Target == (DeliveryTarget{})) ||
 		devops.ValidateActiveRevision(pipeline, revision) != nil || revision.ContentDigest != c.Revision ||
 		pipeline.Metadata.Scope != p.Scope || pipeline.ProjectID != binding.ProjectID || binding.Metadata.Scope != p.Scope ||

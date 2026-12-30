@@ -3,7 +3,10 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 
 matrix_go_library(
     name = "devopssource",
-    srcs = ["webhook.go"],
+    srcs = [
+        "protocol.go",
+        "webhook.go",
+    ],
     importpath = "github.com/xiak/matrix/api/adapter/devopssource/v1",
     visibility = ["//visibility:public"],
     deps = ["//api/devops/v1:devops"],
@@ -13,4 +16,5 @@ go_test(
     name = "devopssource_test",
     srcs = ["webhook_test.go"],
     embed = [":devopssource"],
+    deps = ["//api/devops/v1:devops"],
 )

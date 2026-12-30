@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
@@ -159,7 +160,7 @@ func (l Ledger) attestCapacity(ctx context.Context, pool domain.PoolWorkload, re
 		return nil, err
 	}
 	if claim.Policy.Paused != (resumeVersion != 0) || resumeVersion != 0 && claim.Policy.Version != resumeVersion || claim.Policy.ID != pool.Pool || claim.Capacity.PublicKey != pool.Signer ||
-		claim.Capacity.Scope.TenantID != pool.Tenant || claim.Capacity.Connection != pool.Connection || claim.Capacity.Validate() != nil ||
+		claim.Capacity.Scope.TenantID != pool.Tenant || claim.Capacity.Connection != pool.Connection || claim.Capacity.Validate(sourcev1.ManagedRepository) != nil ||
 		!claim.Capacity.Supports(claim.Policy) {
 		return nil, ErrStale
 	}
@@ -178,7 +179,7 @@ func (l Ledger) attestCapacity(ctx context.Context, pool domain.PoolWorkload, re
 	if expired || err != nil {
 		return nil, ErrSource
 	}
-	if _, err = answer.Renew(pool, q, claim.Capacity, claim.Policy, time.Now()); err != nil {
+	if _, err = answer.Renew(pool, q, claim.Capacity, claim.Policy, time.Now(), sourcev1.ManagedRepository); err != nil {
 		return nil, err
 	}
 	decision, err := l.heartbeatDecision(ctx, pool, claim)

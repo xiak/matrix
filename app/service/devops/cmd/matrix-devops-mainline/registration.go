@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	paas "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/oci"
@@ -162,7 +163,7 @@ func (o operator) inspectCapacity(ctx context.Context, n environment, key ed2551
 	if o.workers != nil {
 		c.Nodes = o.workers.Roster()
 	}
-	if c.Validate() != nil {
+	if c.Validate(sourcev1.ManagedRepository) != nil {
 		return domain.Capacity{}, domain.ErrPublicationDenied
 	}
 	return c, nil
@@ -208,7 +209,7 @@ func (o operator) route(p domain.ExecutorProfile, first bool) (operator, error) 
 
 func (o operator) prepare(ctx context.Context, n environment, state mainline.Catalog, p domain.ExecutorProfile, key ed25519.PrivateKey) (capacity, error) {
 	c := state.Capacity
-	expected, err := c.Register(domain.Registration{CapacityDigest: c.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target})
+	expected, err := c.Register(domain.Registration{CapacityDigest: c.Digest(), Executor: p.ID, RepositoryID: p.Binding.ExternalRepositoryID, Authorized: true, Repository: p.Repository, Target: p.Target}, sourcev1.ManagedRepository)
 	if err != nil || p != expected {
 		return capacity{}, domain.ErrPublicationDenied
 	}

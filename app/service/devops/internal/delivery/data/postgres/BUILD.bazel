@@ -46,6 +46,7 @@ matrix_go_library(
     visibility = ["//app/service/devops:__subpackages__"],
     deps = [
         "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
@@ -83,6 +84,7 @@ go_test(
     deps = [
         ":postgres",
         "//api/adapter/devopsbuild/v1:devopsbuild",
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",

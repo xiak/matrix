@@ -1,6 +1,6 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
-import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "./provisioning";
+import { namePattern, sameBindingSpec, validBindingSpec, type RepositoryBindingSpec, type ResourceChoice } from "./provisioning";
 import { isUTCInstant } from "./releaseImpact";
 
 const reasons = {
@@ -24,7 +24,6 @@ export type RepositoryCandidates = {
 type Page<T> = { scope: Scope; projectId: string; items: T[]; nextAfter?: string };
 
 const name = new RegExp("^" + namePattern + "$");
-const segment = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$/;
 const id = (value: string) => typeof value === "string" && pipelineID.test(value);
 function reject(): never { throw new Error("INVALID_REPOSITORY_BINDING"); }
 
@@ -34,27 +33,12 @@ function stamp(value: string) {
   return value.slice(0, 19) + value.slice(20, -1).padEnd(6, "0");
 }
 
-function validSpec(spec: RepositoryBindingSpec) {
-  const branch = spec?.trustedDefaultBranch;
-  const path = spec?.repositoryPath;
-  return id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && typeof path === "string" &&
-    !path.includes("..") && path.split("/").length === 2 && path.split("/").every(part => segment.test(part)) &&
-    typeof branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
-    !branch.includes("..") && !branch.endsWith(".") &&
-    branch.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
-}
-
-function sameSpec(a: RepositoryBindingSpec, b: RepositoryBindingSpec) {
-  return a.sourceConnectionId === b.sourceConnectionId && a.externalRepositoryId === b.externalRepositoryId &&
-    a.repositoryPath === b.repositoryPath && a.trustedDefaultBranch === b.trustedDefaultBranch;
-}
-
 function matches(page: RepositoryCandidates, tenant: string, project: string, source: string, number: number) {
   return page?.scope?.tenantId === tenant && page.projectId === project && page.sourceConnectionId === source &&
     page.page === number && Number.isSafeInteger(page.sourceConnectionVersion) && page.sourceConnectionVersion > 0 &&
     typeof page.hasMore === "boolean" && !(page.hasMore && number >= 10000) && !!stamp(page.observedAt) &&
     Array.isArray(page.items) && page.items.length <= 8 && page.items.every((item, index) =>
-      validSpec(item) && item.sourceConnectionId === source &&
+      validBindingSpec(item) && item.sourceConnectionId === source &&
       page.items.findIndex(other => other.externalRepositoryId === item.externalRepositoryId ||
         other.repositoryPath === item.repositoryPath) === index);
 }
@@ -67,7 +51,7 @@ function validBinding(item: RepositoryBinding, tenant: string, project: string) 
     item.projectId === project && meta?.scope?.tenantId === tenant && id(meta.id) &&
     typeof meta.name === "string" && name.test(meta.name) && Number.isSafeInteger(meta.resourceVersion) && meta.resourceVersion > 0 &&
     typeof item.contentDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(item.contentDigest) &&
-    validSpec(spec) &&
+    validBindingSpec(spec) &&
     typeof status?.health === "string" && Object.hasOwn(reasons, status.health) &&
     reasons[status.health].some(reason => reason === status.reason) &&
     stamp(meta.createdAt) <= stamp(status.observedAt) && stamp(status.observedAt) <= stamp(meta.updatedAt);
@@ -77,7 +61,7 @@ function sameBinding(a: RepositoryBinding, b: RepositoryBinding) {
   return a.metadata.id === b.metadata.id && a.metadata.resourceVersion === b.metadata.resourceVersion &&
     a.metadata.name === b.metadata.name && a.metadata.createdAt === b.metadata.createdAt &&
     a.metadata.updatedAt === b.metadata.updatedAt && a.contentDigest === b.contentDigest &&
-    sameSpec(a.spec, b.spec) &&
+    sameBindingSpec(a.spec, b.spec) &&
     a.status.health === b.status.health && a.status.reason === b.status.reason && a.status.observedAt === b.status.observedAt;
 }
 
@@ -120,9 +104,9 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
       return body;
     },
     async add(page: RepositoryCandidates, spec: RepositoryBindingSpec, binding: string, key: string, signal: AbortSignal) {
-      if (!credential || !tenant || !id(project) || !key || !name.test(binding) || !validSpec(spec) ||
+      if (!credential || !tenant || !id(project) || !key || !name.test(binding) || !validBindingSpec(spec) ||
           !matches(page, tenant, project, spec.sourceConnectionId, page.page) ||
-          !page.items.some(item => sameSpec(item, spec))) reject();
+          !page.items.some(item => sameBindingSpec(item, spec))) reject();
       const { sourceConnectionId, externalRepositoryId, repositoryPath, trustedDefaultBranch } = spec;
       const { body, status } = await requestJSONResponse<RepositoryBinding>(routes.devops + "repository-bindings", {
         method: "POST", signal, headers: { ...headers, "Idempotency-Key": key, "Content-Type": "application/json" },
@@ -130,7 +114,7 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
           spec: { sourceConnectionId, externalRepositoryId, repositoryPath, trustedDefaultBranch } })
       });
       if (status !== 201 || !validBinding(body, tenant, project) || body.metadata.id !== binding ||
-          body.metadata.name !== binding || !sameSpec(body.spec, spec)) reject();
+          body.metadata.name !== binding || !sameBindingSpec(body.spec, spec)) reject();
     },
     async recheck(item: RepositoryBinding, key: string, signal: AbortSignal) {
       if (!tenant || !credential || !id(project) || !key || !validBinding(item, tenant, project)) reject();

@@ -1515,6 +1515,8 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 **仓库、触发与取源**
 
+[腾讯蓝鲸的取源插件](https://github.com/TencentBlueKing/ci-checkout#readme)分别选择仓库和代码版本。仓库可选已关联的代码库、别名或 URL，版本可选分支、标签或提交。MATRIX 沿用这项区分。项目绑定整个仓库，每次运行记录实际取用的提交。受管取源必须经过已授权的连接和绑定，任务参数不能改写远端地址。
+
 - 添加仓库时只核对仓库身份和可信默认分支。分支不参与[绑定唯一性](#代码源适配契约)，关联本身不订阅任何分支。
 - 当前 Gitea 变更检查只接受目标为[可信默认分支](../../../app/service/devops/internal/delivery/domain/admission.go)的合并请求。[主干交付](../../../app/service/devops/internal/delivery/data/gitea/mainline.go)重新核实仓库身份、目标分支、源提交、合入提交与评审。
 - 后续扩展由流水线修订分别定义触发和取源。触发规则按事件类型匹配推送分支、合并请求的来源与目标分支或标签，可再按变更路径筛选。取源步骤声明要检验事件提交还是预合并结果。创建运行时固定仓库、规则修订和确切提交，预合并还要记录双方提交及结果摘要。重试沿用原输入，分支或标签移动后也不得改取新提交。新增规则需确认适配器能力与相应权限，不能直接扩大发布范围。
@@ -1577,7 +1579,11 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 
 **后续厂商准入。** 新适配器先用相同契约验证多实例路由、未知能力与租户隔离，再接真实仓库验证分页发现、改名、同名重建、签名事件、精确快照、检查回写、撤权、限流、未决写入恢复和退出。未申请的能力不注册。研发流程只消费提交、检查与准入证据。任务输出、日志、发行版、制品、审批和部署归原责任域。外部 CI 数据单独标注来源。
 
-**现有约束与迁移顺序。** [入站协议](#07-webhook)按来源声明转发范围并按连接选择实现。[执行器描述](../../../app/service/devops/internal/delivery/domain/executor.go)、[容量登记](../../../app/service/devops/internal/delivery/domain/registration.go)、[检查回执约束](../../../app/service/devops/internal/delivery/data/postgres/migrations/000001_configuration_core/up.sql)与[控制台向导](../../../app/ui/platform/_frontend/src/features/devops/repositories/provisioning.ts)仍限定 Gitea。新增厂商前，先按用途明确可接受的事件头、仓库层级、远端标识、提交格式与状态回执，再补齐对应验证与界面能力。不得删除原有保护或只替换厂商名。没有通过实测的能力不向用户开放。
+**按用途准入。** [来源协议](../../../api/adapter/devopssource/v1/protocol.go)由产品随版本交付，分别声明入站字段、受管交付的远端仓号规则、可产生数字状态回执的检查回写协议。连接只选择适配器，不提供这些规则。能解释事件不等于可注册执行器，能回写也不自动获得主干取源权。尚未验证的协议和用途默认关闭。不同状态标识或提交语义需要重新评审契约。
+
+- **登记和续约。** [执行器](../../../app/service/devops/internal/delivery/domain/executor.go)和[容量](../../../app/service/devops/internal/delivery/domain/registration.go)由调用方传入受管仓库的准入规则。先验证租户、连接、凭据引用和通用绑定，再逐个按已选协议核实远端仓号。缺规则、版本未知、跨连接、重复或一项不合法时整份拒绝。当前仅 Gitea v1，远端仓号为 1 至 18 位无前导零的正整数字符串。普通仓库绑定没有受管执行器的数字限制。
+- **回写。** 回写进程只装配获准的状态协议。[数据库迁移](../../../app/service/devops/internal/delivery/data/postgres/migrations/source.go)从同一受信声明生成完成命令和回执表的允许集合。空集合或无效声明不能生成迁移。回执必须与本次命令核实的连接协议相同。升级要复验已有记录，不能为切换实现改写历史。新增厂商须分别通过上表的协议验证才可声明能力。
+- **控制台。** [登记向导](../../../app/ui/platform/_frontend/src/features/devops/repositories/registration.ts)复用执行器池的来源检查。历史成员保留登记时的来源。提交后按选定容量中的连接、协议、端点、三项凭据引用和仓库绑定核对登记结果，再核对同一执行器的池回读。仓号或路径相同也不能跨来源确认。登记或池回读时，如果失去来源访问权、资源消失或身份冲突，清除旧的来源、仓库、执行器和勾选。仍有项目权限时留在原项目，重新发现后需要再次确认。回读被拒不等于登记回滚，不能自动补交。网络中断时保留当前选择，允许手动重试。
 
 #### 从已绑定仓库创建流水线
 

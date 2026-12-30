@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
@@ -476,6 +477,85 @@ func TestNodeReportBindsPoolSelectionAndRead(t *testing.T) {
 	}
 }
 
+func TestManagedSourceAdmissionAtCapacityAndRegistration(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, ed25519.SeedSize))
+	signer := hex.EncodeToString(key.Public().(ed25519.PublicKey))
+	const adapter = "source-adapter-gitea-v1"
+	for _, tc := range []struct {
+		adapter, remote devops.ResourceID
+		allowed         bool
+	}{
+		{adapter, "1", true},
+		{adapter, "999999999999999999", true},
+		{adapter, "1000000000000000000", false},
+		{adapter, "0", false}, {adapter, "01", false}, {adapter, "repo-42", false},
+		{adapter, "42.0", false}, {adapter, "1:2", false}, {adapter, "42 ", false},
+		{"source-adapter-unknown-v1", "42", false}, {"source-adapter-gitea-v2", "42", false},
+	} {
+		t.Run(string(tc.adapter)+"/"+string(tc.remote), func(t *testing.T) {
+			binding := devops.RepositoryBindingSpec{SourceConnectionID: "git", ExternalRepositoryID: tc.remote, RepositoryPath: "shop/orders", TrustedDefaultBranch: "main"}
+			c := Capacity{Scope: devops.ResourceScope{TenantID: "shop"}, Connection: "git", PublicKey: signer,
+				RegistryPin:  ContentDigest([]byte("registry")),
+				Source:       devops.SourceConnectionSpec{AdapterID: tc.adapter, EndpointOrigin: "https://git.example.com", WebhookSecretRef: "hook", FetchCredentialRef: "fetch", ReportCredentialRef: "report"},
+				Repositories: []devops.RepositoryBindingSpec{binding}}
+			profile := ExecutorProfile{ID: "build", Scope: c.Scope, PublicKey: signer, Source: c.Source, Binding: binding, RegistryPin: c.RegistryPin, Repository: "team/orders"}
+			if (c.Validate(sourcev1.ManagedRepository) == nil) != tc.allowed || (profile.Validate(sourcev1.ManagedRepository) == nil) != tc.allowed {
+				t.Fatal("capacity and executor must apply the same source contract")
+			}
+			r := Registration{Executor: profile.ID, RepositoryID: tc.remote, Repository: profile.Repository, Authorized: true, CapacityDigest: c.Digest()}
+			got, err := c.Register(r, sourcev1.ManagedRepository)
+			if (err == nil) != tc.allowed || (tc.allowed && got != profile) {
+				t.Fatalf("registration allowed=%t err=%v", tc.allowed, err)
+			}
+			if tc.allowed && (c.Validate(nil) == nil || profile.Validate(nil) == nil) {
+				t.Fatal("no default source authority")
+			}
+			if tc.allowed {
+				c.Repositories = append(c.Repositories, binding)
+				c.Repositories[1].ExternalRepositoryID = "repo-2"
+				r.CapacityDigest = c.Digest()
+				if _, err := c.Register(r, sourcev1.ManagedRepository); err == nil {
+					t.Fatal("an invalid sibling repository must invalidate the signed capacity")
+				}
+			}
+		})
+	}
+}
+
+func TestManagedRepositoryRuleDoesNotReplaceBindingOrConnectionChecks(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, ed25519.SeedSize))
+	admit := func(adapter, remote devops.ResourceID) bool {
+		return adapter == "other-v1" && remote == "project-orders"
+	}
+	binding := devops.RepositoryBindingSpec{SourceConnectionID: "git", ExternalRepositoryID: "project-orders", RepositoryPath: "shop/orders", TrustedDefaultBranch: "main"}
+	c := Capacity{Scope: devops.ResourceScope{TenantID: "shop"}, Connection: "git", PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)),
+		RegistryPin:  ContentDigest([]byte("registry")),
+		Source:       devops.SourceConnectionSpec{AdapterID: "other-v1", EndpointOrigin: "https://git.example.com", WebhookSecretRef: "hook", FetchCredentialRef: "fetch", ReportCredentialRef: "report"},
+		Repositories: []devops.RepositoryBindingSpec{binding}}
+	r := Registration{Executor: "build", RepositoryID: binding.ExternalRepositoryID, Repository: "team/orders", Authorized: true, CapacityDigest: c.Digest()}
+	got, err := c.Register(r, admit)
+	if err != nil || got.Binding != binding || got.Source != c.Source || got.Validate(admit) != nil {
+		t.Fatalf("admitted repository: %v", err)
+	}
+	if _, err := c.Register(r, sourcev1.ManagedRepository); err == nil {
+		t.Fatal("an uninstalled protocol was admitted")
+	}
+	for _, change := range []func(*Capacity){
+		func(v *Capacity) { v.Source.AdapterID = "other-v2" },
+		func(v *Capacity) { v.Repositories[0].SourceConnectionID = "another" },
+		func(v *Capacity) { v.Repositories[0].TrustedDefaultBranch = ".." },
+		func(v *Capacity) { v.Repositories = append(v.Repositories, binding) },
+	} {
+		next := c
+		next.Repositories = []devops.RepositoryBindingSpec{binding}
+		change(&next)
+		r.CapacityDigest = next.Digest()
+		if _, err := next.Register(r, admit); err == nil {
+			t.Fatal("provider rule replaced product checks")
+		}
+	}
+}
+
 func TestRenewalCanOnlyRefreshAnUnchangedAuthorizedRoster(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32))
 	pool := PoolWorkload{Tenant: "tenant-one", Owner: devops.SubjectRef{Kind: devops.SubjectUser, ID: "operator"}, Connection: "git", Pool: "build", Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey))}
@@ -489,7 +569,7 @@ func TestRenewalCanOnlyRefreshAnUnchangedAuthorizedRoster(t *testing.T) {
 		RegistryPin: hash("zot"), Nodes: []PoolNode{n},
 		Source:       devops.SourceConnectionSpec{AdapterID: "source-adapter-gitea-v1", EndpointOrigin: "https://127.0.0.1:13306", WebhookSecretRef: "hook", FetchCredentialRef: "reader", ReportCredentialRef: "reports"},
 		Repositories: []devops.RepositoryBindingSpec{{SourceConnectionID: pool.Connection, ExternalRepositoryID: "43", RepositoryPath: "owner/freight", TrustedDefaultBranch: "main"}}}
-	if err := original.Validate(); err != nil {
+	if err := original.Validate(sourcev1.ManagedRepository); err != nil {
 		t.Fatal(err)
 	}
 	policy := PoolPolicy{ID: pool.Pool, Version: 2, Nodes: n.ID, Parallelism: 1, MinNodes: 1}
@@ -502,7 +582,7 @@ func TestRenewalCanOnlyRefreshAnUnchangedAuthorizedRoster(t *testing.T) {
 	}
 	n.State = "STANDBY"
 	report := sign(q, n, now)
-	fresh, err := report.Renew(pool, q, original, policy, now)
+	fresh, err := report.Renew(pool, q, original, policy, now, sourcev1.ManagedRepository)
 	if err != nil || fresh.Nodes[0] != n || original.Nodes[0].State != "OFFLINE" || fresh.Digest() != original.Digest() {
 		t.Fatal("renewal changed registration or lost live status", err)
 	}
@@ -516,24 +596,24 @@ func TestRenewalCanOnlyRefreshAnUnchangedAuthorizedRoster(t *testing.T) {
 	} {
 		changed := q
 		mutate(&changed)
-		if _, err = report.Renew(pool, changed, original, policy, now); err == nil {
+		if _, err = report.Renew(pool, changed, original, policy, now, sourcev1.ManagedRepository); err == nil {
 			t.Fatal("accepted replayed challenge")
 		}
 	}
 	other := n
 	other.Name = "foreign"
 	for _, invalid := range []CapacityRenewal{sign(q, other, now), sign(q, n, now.Add(-6*time.Second)), sign(q, n, now.Add(6*time.Second)), {Nodes: []PoolNode{n}, ObservedAt: now, Signature: "00"}} {
-		if _, err = invalid.Renew(pool, q, original, policy, now); err == nil {
+		if _, err = invalid.Renew(pool, q, original, policy, now, sourcev1.ManagedRepository); err == nil {
 			t.Fatal("accepted altered roster, clock or signature")
 		}
 	}
 	paused := policy
 	paused.Paused = true
-	if _, err = report.Renew(pool, q, original, paused, now); err == nil {
+	if _, err = report.Renew(pool, q, original, paused, now, sourcev1.ManagedRepository); err == nil {
 		t.Fatal("background report crossed pause")
 	}
 	q.Resume = true
-	if _, err = sign(q, n, now).Renew(pool, q, original, paused, now); err != nil {
+	if _, err = sign(q, n, now).Renew(pool, q, original, paused, now, sourcev1.ManagedRepository); err != nil {
 		t.Fatal("explicit resume proof rejected", err)
 	}
 	next := policy

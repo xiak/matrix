@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
@@ -111,7 +112,7 @@ func TestAssignmentBindsTheSealedRevisionRegardlessOfDraftDependencies(t *testin
 	}
 	profile := ExecutorProfile{ID: "freight", Scope: p.Metadata.Scope, Source: source.Spec, Binding: binding.Spec, PublicKey: strings.Repeat("ab", 32), RegistryPin: ContentDigest([]byte("registry")), Repository: "team/freight"}
 	cmd := ExecutorCommand{ExecutorID: profile.ID, ProfileDigest: profile.Digest(), Revision: active.Revision.ContentDigest}
-	if _, err := cmd.Assign(profile, active.Pipeline, active.Revision, binding, source, nil); err != nil {
+	if _, err := cmd.Assign(profile, active.Pipeline, active.Revision, binding, source, nil, sourcev1.ManagedRepository); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,14 +140,14 @@ func TestAssignmentBindsTheSealedRevisionRegardlessOfDraftDependencies(t *testin
 	seal(&graph)
 	denied := func(r devopsv1.PipelineRevision) {
 		t.Helper()
-		if _, err := cmd.Assign(profile, current, r, binding, source, nil); !errors.Is(err, ErrPublicationDenied) {
+		if _, err := cmd.Assign(profile, current, r, binding, source, nil, sourcev1.ManagedRepository); !errors.Is(err, ErrPublicationDenied) {
 			t.Fatalf("unexpected assignment: %v", err)
 		}
 	}
 	denied(active.Revision)
 	denied(graph)
 	cmd.Revision = graph.ContentDigest
-	if got, err := cmd.Assign(profile, current, graph, binding, source, nil); err != nil || got.Enrollment.Destination.RevisionDigest != graph.ContentDigest {
+	if got, err := cmd.Assign(profile, current, graph, binding, source, nil, sourcev1.ManagedRepository); err != nil || got.Enrollment.Destination.RevisionDigest != graph.ContentDigest {
 		t.Fatal("graph assignment", err)
 	}
 	older := graph

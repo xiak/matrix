@@ -38,7 +38,7 @@ func (h nativeHook) matches(name, branch string) bool {
 // URL from a console request or attach a second hook after a lost response.
 func (*Adapter) EnsureNativeHook(ctx context.Context, client *http.Client, p domain.ExecutorProfile, token, secret []byte) error {
 	origin, managed := sourcetrust.PublicOrigin(p.Source.EndpointOrigin)
-	if !managed || p.Source.AdapterID != AdapterID || client == nil || client.CheckRedirect == nil || p.Validate() != nil || len(token) < 32 || len(secret) < 32 {
+	if !managed || p.Source.AdapterID != AdapterID || client == nil || client.CheckRedirect == nil || p.Validate(sourcev1.ManagedRepository) != nil || len(token) < 32 || len(secret) < 32 {
 		return domain.ErrPublicationDenied
 	}
 	repo := "/api/v1/repos/" + p.Binding.RepositoryPath

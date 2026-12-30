@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -71,7 +73,7 @@ func scanExecutor(row pgx.Row) (mainline.Executor, error) {
 	if err := row.Scan(&profile, &x.LastSeen, &x.Online, &ready, &assignment); err != nil {
 		return x, err
 	}
-	if decodeDocument("ExecutorProfile", profile, &x.Profile) != nil || x.Profile.Validate() != nil {
+	if decodeDocument("ExecutorProfile", profile, &x.Profile) != nil || x.Profile.Validate(sourcev1.ManagedRepository) != nil {
 		return x, domain.ErrPublicationDenied
 	}
 	x.Digest = x.Profile.Digest()
@@ -160,7 +162,7 @@ func readDeliveryRoute(ctx context.Context, tx pgx.Tx, tenant devops.TenantID, o
 	}
 	var p domain.ExecutorProfile
 	a := &route.Assignment
-	if decodeDocument("Assignment", assignment, a) != nil || decodeDocument("ExecutorProfile", profile, &p) != nil || p.Validate() != nil ||
+	if decodeDocument("Assignment", assignment, a) != nil || decodeDocument("ExecutorProfile", profile, &p) != nil || p.Validate(sourcev1.ManagedRepository) != nil ||
 		p.ID != a.Command.ExecutorID || p.Digest() != a.Command.ProfileDigest || p.PublicKey != route.Pool.Signer || p.Binding.SourceConnectionID != route.Pool.Connection ||
 		p.Scope != a.Enrollment.Destination.Scope || p.RegistryPin != a.Enrollment.Destination.RegistryPin || p.Repository != a.Enrollment.Destination.Repository ||
 		a.Pipeline != pipeline || a.Command.Paused != observation.Paused || a.Command.Deploy && p.Target != a.Enrollment.Target {

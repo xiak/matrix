@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -32,7 +33,7 @@ func (l Ledger) Capacities(ctx context.Context, a port.Authorization, id devops.
 	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
 		if observation != nil {
 			c := observation.Capacity
-			if c.Scope.TenantID != a.TenantID || c.Connection != id || observation.Verify(now) != nil {
+			if c.Scope.TenantID != a.TenantID || c.Connection != id || observation.Verify(now, sourcev1.ManagedRepository) != nil {
 				return domain.ErrPublicationDenied
 			}
 			if l.SalesClosed {
@@ -69,7 +70,7 @@ func (l Ledger) Register(ctx context.Context, a port.Authorization, id devops.Re
 		if c.Capacity.Connection != id || c.Capacity.Scope.TenantID != a.TenantID || c.Digest != r.CapacityDigest {
 			return ErrStale
 		}
-		result, err = c.Capacity.Register(r)
+		result, err = c.Capacity.Register(r, sourcev1.ManagedRepository)
 		if err != nil {
 			return err
 		}

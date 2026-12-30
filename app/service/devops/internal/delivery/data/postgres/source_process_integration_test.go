@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	devopsbuildv1 "github.com/xiak/matrix/api/adapter/devopsbuild/v1"
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
@@ -78,6 +79,7 @@ const (
 	sourceProcessFixturePassword = "MatrixObserver-Test-2026!"
 	sourceProcessWebhookSecret   = "source-process-webhook-secret-00000001"
 	sourceProcessTenantID        = devopsv1.TenantID("tenant-source-process")
+	sourceProcessProjectID       = devopsv1.ResourceID("project-source-process")
 	sourceProcessConnectionID    = devopsv1.ResourceID("connection-source-process")
 	sourceProcessBindingID       = devopsv1.ResourceID("binding-source-process")
 	sourceProcessPipelineID      = devopsv1.ResourceID("pipeline-source-process")
@@ -287,7 +289,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		freight = checkoutProgram(freight)
 	}
 	var change sourceProcessChange
-	if environment != nativeWebhookDSN && environment != templateProcessDSN {
+	if environment != nativeWebhookDSN && environment != multiSourceDSN && environment != templateProcessDSN {
 		change = provisionSourceProcessChange(t, upstream, repository, freight, rotation)
 	}
 	fetchCredential := provisionSourceProcessToken(
@@ -296,7 +298,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	reportCredential := provisionSourceProcessToken(
 		t, upstream, repository.owner, "source-process-report", []string{"write:repository", "read:user"},
 	)
-	writeSourceProcessAccess(t, scope, webhookRoot, fetchRoot, reportRoot, sourceProcessWebhookSecret, fetchCredential.value, reportCredential.value)
+	writeSourceProcessAccess(t, scope, webhookRoot, fetchRoot, reportRoot, "source-process", sourceProcessWebhookSecret, fetchCredential.value, reportCredential.value)
 
 	apiPool := openExecutionProcessPool(t, ctx, apiDSN)
 	defer apiPool.Close()
@@ -488,7 +490,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	waitExecutionProcessHTTPStatus(
 		t, ctx, observer, "http://"+observerAddress+"/ready", http.StatusOK,
 	)
-	waitSourceProcessConfigurationReady(t, ctx, configuration, sourceProcessTenantID, observer)
+	waitSourceProcessConfigurationReady(t, ctx, configuration, sourceProcessTenantID, sourceProcessConnectionID, sourceProcessBindingID, observer)
 
 	bootstrapReporter := start(reporterBinary, sourceProcessReporterEnvironmentValues(
 		reporterDSNPath, reportRoot, trustRoot,
@@ -532,15 +534,39 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		peer, _ := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
 		for tenant, owner := range map[devopsv1.TenantID]string{sourceProcessTenantID: repository.owner, peerTenant: peer.owner} {
 			second := provisionSourceProcessRepository(t, upstream, owner)
-			configureProcessPipeline(t, ctx, configuration, tenant, second, "binding-packing", "pipeline-packing", "packing")
+			configureProcessPipeline(t, ctx, configuration, tenant, sourceProcessProjectID, sourceProcessConnectionID, second, "packing")
 		}
 		users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
 		users.verifyReleaseTemplates(t, iamEndpoint, apiEndpoint)
 		return
 	}
 
-	if environment == nativeWebhookDSN {
+	if environment == nativeWebhookDSN || environment == multiSourceDSN {
 		peer, webhook := configurePeerSource(t, ctx, upstream, provider, endpoint, configuration, observer, trustRoot, webhookRoot, fetchRoot, reportRoot)
+		if environment == multiSourceDSN {
+			secondUpstream := requireSourceProcessUpstream(t, os.Getenv("MATRIX_DEVOPS_SOURCE_PROCESS_TEST_SECOND_GITEA_UPSTREAM"))
+			secondEndpoint := requireSourceProcessEndpoint(t, os.Getenv("MATRIX_DEVOPS_SOURCE_PROCESS_TEST_SECOND_GITEA_ENDPOINT"))
+			if secondUpstream.String() == upstream.String() || secondEndpoint.String() == endpoint {
+				t.Fatal("two distinct Gitea instances and origins required")
+			}
+			origin, secondProvider, _ := newSourceProcessProvider(t, secondUpstream, secondEndpoint, false)
+			writeSourceProcessTrust(t, scope, origin, secondProvider, trustRoot)
+			fetch := provisionSourceProcessToken(t, secondUpstream, repository.owner, "second-fetch", []string{"read:repository", "read:user"})
+			report := provisionSourceProcessToken(t, secondUpstream, repository.owner, "second-report", []string{"write:repository", "read:user"})
+			secondHook := rand.Text() + rand.Text()
+			writeSourceProcessAccess(t, scope, webhookRoot, fetchRoot, reportRoot, "second", secondHook, fetch.value, report.value)
+			configureProcessConnection(t, ctx, configuration, sourceProcessTenantID, origin, "second")
+			workerPool := openExecutionProcessPool(t, ctx, workerDSN)
+			defer workerPool.Close()
+			worker, err := devopspostgres.NewBuildExecutionRepository(workerPool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			users := provisionSourceProcessUsers(t, ctx, iamEndpoint)
+			users.verifyMultiSourceWebhooks(t, ctx, admin, configuration, runController, worker, observer, bootstrapReporter,
+				iamEndpoint, apiEndpoint, upstream, secondUpstream, endpoint, repository, peer, webhook, secondHook, archiveRoot)
+			return
+		}
 		verifyNativeWebhooks(t, ctx, admin, runController, firstFetcher, upstream, provider.URL, apiEndpoint, repository, peer, webhook)
 		return
 	}
@@ -619,7 +645,14 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 		completed.Status.State != devopsv1.PipelineRunVerifying {
 		t.Fatalf("source process completed run=%#v", completed)
 	}
-	secondFetcher.stop()
+	// Pool probes and renewal start additional API replicas after IAM setup.
+	// Their readiness requires live fetch, report and observer heartbeats.
+	// These gates issue no more MR work, so let the fixture stop the workers
+	// on cleanup instead of racing the freshness window of the last beat.
+	keepSourceWorkers := environment == heartbeatProcessDSN || environment == nodeProbeDSN
+	if !keepSourceWorkers {
+		secondFetcher.stop()
+	}
 	// In-flight runs have no reason. Their original delivery still has to
 	// be replayable, with the same conflict semantics as a queued run.
 	postSourceProcessWebhook(t, ctx, webhookEndpoint, sourceProcessDeliveryID, body,
@@ -632,10 +665,12 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 	}
 	// Further pushes require current observations of the connection and
 	// binding, including while no interactive session exists.
-	if !sandbox {
+	if !sandbox && !keepSourceWorkers {
 		observer.stop()
 	}
-	bootstrapReporter.stop()
+	if !keepSourceWorkers {
+		bootstrapReporter.stop()
+	}
 	if environment == changesProcessDSNEnvironment || environment == nodeProbeDSN || environment == heartbeatProcessDSN || environment == signedSlotDSN || sandbox {
 		var installation *poolInstallation
 		if environment != changesProcessDSNEnvironment {
@@ -917,7 +952,7 @@ func exerciseSourceProcess(t *testing.T, environment string) {
 					WHERE b.tenant_id=$1 AND b.run_id=$2`, checked.Scope.TenantID, checked.ID).Scan(&digest, &document); err != nil {
 					t.Fatal(err)
 				}
-				assertReportedChange(t, terminal, digest, status, document)
+				assertReportedChange(t, terminal, sourceProcessConnectionID, sourceProcessBindingID, digest, status, document)
 				t.Logf("recovered graph failure on Gitea MR #%d at %.10s, status %d, one POST and one GET", change.Number, change.HeadCommit, status)
 				installation.signed.readGraphLogs(checked.ID)
 			}
@@ -1244,6 +1279,15 @@ func sourceProjectGrants(t *testing.T, call func(string, string, string, any, in
 	}
 }
 
+func (u sourceProcessUsers) openPeerTenant(t *testing.T, iamAPI string) string {
+	t.Helper()
+	initial := "Test-8!" + rand.Text()
+	u.call(http.MethodPost, iamAPI+"/v1/accounts", u.root, map[string]string{
+		"id": string(peerTenant), "displayName": "Other tenant", "rootLoginName": "proof.other", "rootDisplayName": "Other owner",
+		"initialPassword": initial, "requestId": "proof-tenant-other"}, http.StatusCreated)
+	return u.activate("proof.other", initial, "proof-secondary", "Test-7!"+rand.Text())
+}
+
 func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api string) {
 	t.Helper()
 	call := u.call
@@ -1339,11 +1383,7 @@ func (u sourceProcessUsers) verifyReleaseTemplates(t *testing.T, iamAPI, api str
 	if json.Unmarshal(call(http.MethodGet, flow, u.credential, nil, 200), &current) != nil || current.State != "DRAFT" || current.Version != 1 || !reflect.DeepEqual(current.Graph, &first.Graph) || !reflect.DeepEqual(current.Template, want) {
 		t.Fatal("draft mutated")
 	}
-	initial := "Test-8!" + rand.Text()
-	call(http.MethodPost, iamAPI+"/v1/accounts", u.root, map[string]string{
-		"id": string(peerTenant), "displayName": "Other tenant", "rootLoginName": "proof.other", "rootDisplayName": "Other owner",
-		"initialPassword": initial, "requestId": "proof-tenant-other"}, http.StatusCreated)
-	other := u.activate("proof.other", initial, "proof-secondary", "Test-7!"+rand.Text())
+	other := u.openPeerTenant(t, iamAPI)
 	list(other, 0)
 	call(http.MethodGet, exact, other, nil, 403)
 	call(http.MethodPost, url, other, cmd, 403)
@@ -1789,12 +1829,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 		t.Fatal("change page and verified detail do not match the real MR")
 	}
 	call(http.MethodGet, detail+"-other", credential, nil, http.StatusForbidden)
-	otherPassword := "Test-8!" + rand.Text()
-	call(http.MethodPost, iamAPI+"/v1/accounts", root, map[string]string{
-		"id": string(peerTenant), "displayName": "Other tenant", "rootLoginName": "proof.other", "rootDisplayName": "Other owner",
-		"initialPassword": otherPassword, "requestId": "proof-tenant-other",
-	}, http.StatusCreated)
-	other := activate("proof.other", otherPassword, "proof-secondary", "Test-7!"+rand.Text())
+	other := u.openPeerTenant(t, iamAPI)
 	empty := call(http.MethodGet, changeURL, other, nil, http.StatusOK)
 	var isolated mainline.ChangePage
 	if json.Unmarshal(empty, &isolated) != nil || isolated.Scope.TenantID != peerTenant || len(isolated.Items) != 0 || isolated.NextAfter != "" {
@@ -2793,7 +2828,7 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 		t.Helper()
 		observation.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
 		observation.Signature = hex.EncodeToString(ed25519.Sign(key, observation.SigningBytes()))
-		if err := observation.Verify(time.Now()); err != nil {
+		if err := observation.Verify(time.Now(), sourcev1.ManagedRepository); err != nil {
 			t.Fatal("invalid pool capacity", err)
 		}
 		call(http.MethodPost, path+"/capacity", operator, observation, 200)
@@ -2881,7 +2916,7 @@ func (u sourceProcessUsers) verifySourceProcessPool(t *testing.T, ctx context.Co
 			registration.Target = domain.DeliveryTarget{Application: "checkout", Deployment: "freight-canary", Component: "freight", Generation: 2, Version: 3}
 		}
 		var profile domain.ExecutorProfile
-		if json.Unmarshal(call(http.MethodPost, path+"/register", operator, registration, 200), &profile) != nil || profile.Validate() != nil {
+		if json.Unmarshal(call(http.MethodPost, path+"/register", operator, registration, 200), &profile) != nil || profile.Validate(sourcev1.ManagedRepository) != nil {
 			t.Fatal("register pooled executor")
 		}
 		heartbeat := domain.ExecutorHeartbeat{Profile: profile, ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
@@ -3539,12 +3574,13 @@ func postSourceProcessWebhook(
 		json.Unmarshal(document, &problem) != nil || devopsv1.ValidateProblem(problem) != nil {
 		t.Fatalf("physical DevOps source ingress problem=%s", document)
 	}
-	wantCode := devopsv1.ErrorUnauthenticated
-	if wantStatus == http.StatusConflict {
-		wantCode = devopsv1.ErrorConflict
-	}
-	if problem.Code != wantCode || problem.TraceID != requestID {
-		t.Fatalf("physical DevOps source ingress problem=%#v", problem)
+	wantCode := map[int]devopsv1.ErrorCode{
+		http.StatusUnauthorized:       devopsv1.ErrorUnauthenticated,
+		http.StatusConflict:           devopsv1.ErrorConflict,
+		http.StatusPreconditionFailed: devopsv1.ErrorPreconditionFailed,
+	}[wantStatus]
+	if wantCode == "" || problem.Status != wantStatus || problem.Code != wantCode || problem.TraceID != requestID {
+		t.Fatalf("source ingress HTTP %d: got %s, want %s, trace matches=%t", wantStatus, problem.Code, wantCode, problem.TraceID == requestID)
 	}
 	return requestID
 }
@@ -3842,6 +3878,11 @@ func provisionSourceProcessRepository(
 	owner string,
 ) sourceProcessRepository {
 	t.Helper()
+	return provisionNamedSourceProcessRepository(t, upstream, owner, "source-process-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+}
+
+func provisionNamedSourceProcessRepository(t *testing.T, upstream *url.URL, owner, name string) sourceProcessRepository {
+	t.Helper()
 	var version struct {
 		Version string `json:"version"`
 	}
@@ -3851,7 +3892,6 @@ func provisionSourceProcessRepository(
 	if version.Version != gitea.SupportedVersion {
 		t.Fatalf("source process Gitea version=%q want=%q", version.Version, gitea.SupportedVersion)
 	}
-	name := "source-process-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	var repository sourceProcessRepository
 	sourceProcessFixtureRequestAs(
 		t, upstream, owner, http.MethodPost, "/api/v1/user/repos",
@@ -4393,19 +4433,19 @@ func writeSourceProcessTrust(t *testing.T, scope devopsv1.ResourceScope, endpoin
 	clear(trustBundle)
 }
 
-func writeSourceProcessAccess(t *testing.T, scope devopsv1.ResourceScope, webhookRoot, fetchRoot, reportRoot, webhook, fetch, report string) {
+func writeSourceProcessAccess(t *testing.T, scope devopsv1.ResourceScope, webhookRoot, fetchRoot, reportRoot, name, webhook, fetch, report string) {
 	t.Helper()
 	writeSourceProcessCredential(
 		t, webhookRoot, sourcecredential.PurposeWebhook, scope,
-		"source-process-webhook", webhook,
+		devopsv1.ResourceID(name+"-webhook"), webhook,
 	)
 	writeSourceProcessCredential(
 		t, fetchRoot, sourcecredential.PurposeFetch, scope,
-		"source-process-fetch", fetch,
+		devopsv1.ResourceID(name+"-fetch"), fetch,
 	)
 	writeSourceProcessCredential(
 		t, reportRoot, sourcecredential.PurposeReport, scope,
-		"source-process-report", report,
+		devopsv1.ResourceID(name+"-report"), report,
 	)
 }
 
@@ -4417,9 +4457,9 @@ func configurePeerSource(t *testing.T, ctx context.Context, upstream *url.URL, p
 	fetch := provisionSourceProcessToken(t, upstream, repo.owner, "peer-fetch", []string{"read:repository", "read:user"})
 	report := provisionSourceProcessToken(t, upstream, repo.owner, "peer-report", []string{"write:repository", "read:user"})
 	webhook := rand.Text() + rand.Text()
-	writeSourceProcessAccess(t, scope, webhookRoot, fetchRoot, reportRoot, webhook, fetch.value, report.value)
+	writeSourceProcessAccess(t, scope, webhookRoot, fetchRoot, reportRoot, "source-process", webhook, fetch.value, report.value)
 	configureSourceProcess(t, ctx, configuration, peerTenant, endpoint, repo)
-	waitSourceProcessConfigurationReady(t, ctx, configuration, peerTenant, observer)
+	waitSourceProcessConfigurationReady(t, ctx, configuration, peerTenant, sourceProcessConnectionID, sourceProcessBindingID, observer)
 	return repo, webhook
 }
 
@@ -4461,49 +4501,60 @@ func configureSourceProcess(
 	repository sourceProcessRepository,
 ) devopsv1.PipelineActivation {
 	t.Helper()
-	projectID := devopsv1.ResourceID("project-source-process")
+	configureProcessProject(t, ctx, configuration, tenant, sourceProcessProjectID, "source-process")
+	configureProcessConnection(t, ctx, configuration, tenant, endpoint, "source-process")
+	return configureProcessPipeline(t, ctx, configuration, tenant, sourceProcessProjectID, sourceProcessConnectionID, repository, "source-process")
+}
+
+func configureProcessProject(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, tenant devopsv1.TenantID, projectID devopsv1.ResourceID, name string) {
+	t.Helper()
 	if _, err := configuration.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{
 		Authorization: authForTenant(
 			tenant, iamv1.ActionDevOpsProjectCreate,
 			iamv1.ResourceDevOpsProject, projectID,
 		),
-		Request:        devopsv1.CreateDevOpsProjectRequest{ID: projectID, Name: "source-process"},
-		IdempotencyKey: "create-project-source-process",
+		Request:        devopsv1.CreateDevOpsProjectRequest{ID: projectID, Name: name},
+		IdempotencyKey: "create-project-" + name,
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func configureProcessConnection(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, tenant devopsv1.TenantID, endpoint, name string) {
+	t.Helper()
+	connectionID := devopsv1.ResourceID("connection-" + name)
 	if _, err := configuration.CreateSourceConnection(
 		ctx,
 		pipelineconfiguration.CreateSourceConnectionCommand{
 			Authorization: authForTenant(
 				tenant, iamv1.ActionDevOpsSourceConnectionCreate,
-				iamv1.ResourceSourceConnection, sourceProcessConnectionID,
+				iamv1.ResourceSourceConnection, connectionID,
 			),
 			Request: devopsv1.CreateSourceConnectionRequest{
-				ID: sourceProcessConnectionID, Name: "source-process",
+				ID: connectionID, Name: name,
 				Spec: devopsv1.SourceConnectionSpec{
 					AdapterID: gitea.AdapterID, EndpointOrigin: endpoint,
-					WebhookSecretRef:    "source-process-webhook",
-					FetchCredentialRef:  "source-process-fetch",
-					ReportCredentialRef: "source-process-report",
+					WebhookSecretRef:    devopsv1.ResourceID(name + "-webhook"),
+					FetchCredentialRef:  devopsv1.ResourceID(name + "-fetch"),
+					ReportCredentialRef: devopsv1.ResourceID(name + "-report"),
 				},
 			},
-			IdempotencyKey: "create-connection-source-process",
+			IdempotencyKey: "create-connection-" + name,
 		},
 	); err != nil {
 		t.Fatal(err)
 	}
-	return configureProcessPipeline(t, ctx, configuration, tenant, repository, sourceProcessBindingID, sourceProcessPipelineID, "source-process")
 }
 
-func configureProcessPipeline(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, tenant devopsv1.TenantID, repository sourceProcessRepository, bindingID, pipelineID devopsv1.ResourceID, name string) devopsv1.PipelineActivation {
+func configureProcessPipeline(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, tenant devopsv1.TenantID, projectID, connectionID devopsv1.ResourceID, repository sourceProcessRepository, name string) devopsv1.PipelineActivation {
 	t.Helper()
-	projectID := devopsv1.ResourceID("project-source-process")
+	bindingID := devopsv1.ResourceID("binding-" + name)
+	pipelineID := devopsv1.ResourceID("pipeline-" + name)
 	binding := devopsv1.CreateRepositoryBindingRequest{
 		ID: bindingID, Name: name,
 		ProjectID: projectID,
 		Spec: devopsv1.RepositoryBindingSpec{
-			SourceConnectionID:   sourceProcessConnectionID,
+			SourceConnectionID:   connectionID,
 			ExternalRepositoryID: devopsv1.ResourceID(strconv.FormatInt(repository.ID, 10)),
 			RepositoryPath:       repository.FullName, TrustedDefaultBranch: repository.DefaultBranch,
 		},
@@ -4633,6 +4684,7 @@ func waitSourceProcessConfigurationReady(
 	ctx context.Context,
 	configuration *pipelineconfiguration.Usecase,
 	tenant devopsv1.TenantID,
+	connectionID, bindingID devopsv1.ResourceID,
 	observer *executionProcessChild,
 ) {
 	t.Helper()
@@ -4645,9 +4697,9 @@ func waitSourceProcessConfigurationReady(
 			pipelineconfiguration.GetSourceConnectionQuery{
 				Authorization: authForTenant(
 					tenant, iamv1.ActionDevOpsSourceConnectionRead,
-					iamv1.ResourceSourceConnection, sourceProcessConnectionID,
+					iamv1.ResourceSourceConnection, connectionID,
 				),
-				SourceConnectionID: sourceProcessConnectionID,
+				SourceConnectionID: connectionID,
 			},
 		)
 		binding, bindingErr := configuration.GetRepositoryBinding(
@@ -4655,9 +4707,9 @@ func waitSourceProcessConfigurationReady(
 			pipelineconfiguration.GetRepositoryBindingQuery{
 				Authorization: authForTenant(
 					tenant, iamv1.ActionDevOpsRepositoryBindingRead,
-					iamv1.ResourceRepositoryBinding, sourceProcessBindingID,
+					iamv1.ResourceRepositoryBinding, bindingID,
 				),
-				RepositoryBindingID: sourceProcessBindingID,
+				RepositoryBindingID: bindingID,
 			},
 		)
 		if connectionErr == nil && bindingErr == nil &&
@@ -5160,7 +5212,7 @@ func assertGraphSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, r
 		}
 		t.Logf("%s -> %s (signed, fence %d, archive %.19s)", task.Key(), expected, r.RunnerProof.FencingToken, r.SourceArchiveDigest)
 	}
-	assertReportedChange(t, run, join.ContentDigest, status, check)
+	assertReportedChange(t, run, sourceProcessConnectionID, sourceProcessBindingID, join.ContentDigest, status, check)
 }
 
 func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run devopsv1.PipelineRun, winner string, statusID uint64, reject bool, lost devopsbuildv1.Assignment) {
@@ -5207,18 +5259,18 @@ func assertSlotReport(t *testing.T, ctx context.Context, admin *pgx.Conn, run de
 	} else if result.Steps[0].Conclusion != devopsbuildv1.StepConclusionPassed || result.Steps[1].Conclusion != devopsbuildv1.StepConclusionPassed {
 		t.Fatal("both required checks must succeed")
 	}
-	assertReportedChange(t, run, result.ContentDigest, statusID, checkDoc)
+	assertReportedChange(t, run, sourceProcessConnectionID, sourceProcessBindingID, result.ContentDigest, statusID, checkDoc)
 }
 
-func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, buildDigest string, providerStatusID uint64, checkDocument []byte) {
+func assertReportedChange(t *testing.T, run devopsv1.PipelineRun, connection, binding devopsv1.ResourceID, buildDigest string, providerStatusID uint64, checkDocument []byte) {
 	t.Helper()
 	var checkReceipt checkreporting.Receipt
 	if json.Unmarshal(checkDocument, &checkReceipt) != nil ||
 		checkReceipt.TenantID != run.Scope.TenantID || checkReceipt.RunID != run.ID ||
 		checkReceipt.CommandID != string(run.ID)+":report:1" ||
 		checkReceipt.InputDigest != run.InputDigest || checkReceipt.AdapterID != gitea.AdapterID ||
-		checkReceipt.SourceConnectionID != sourceProcessConnectionID ||
-		checkReceipt.RepositoryBindingID != sourceProcessBindingID ||
+		checkReceipt.SourceConnectionID != connection ||
+		checkReceipt.RepositoryBindingID != binding ||
 		checkReceipt.RepositoryBindingDigest != run.Input.RepositoryBindingDigest ||
 		checkReceipt.HeadCommit != run.Input.Change.HeadCommit ||
 		checkReceipt.PipelineRevisionID != run.Input.PipelineRevisionID ||
@@ -5239,6 +5291,15 @@ func assertSourceProcessProviderStatus(
 	run devopsv1.PipelineRun,
 ) uint64 {
 	t.Helper()
+	statuses := readSourceProcessStatuses(t, upstream, repository, change)
+	if len(statuses) != 1 {
+		t.Fatalf("source process returned %d statuses, want one", len(statuses))
+	}
+	return verifySourceProcessStatus(t, statuses[0], run)
+}
+
+func readSourceProcessStatuses(t *testing.T, upstream *url.URL, repository sourceProcessRepository, change sourceProcessChange) []sourceProcessProviderStatus {
+	t.Helper()
 	var statuses []sourceProcessProviderStatus
 	sourceProcessFixtureRequestAs(
 		t,
@@ -5250,19 +5311,24 @@ func assertSourceProcessProviderStatus(
 		http.StatusOK,
 		&statuses,
 	)
+	return statuses
+}
+
+func verifySourceProcessStatus(t *testing.T, status sourceProcessProviderStatus, run devopsv1.PipelineRun) uint64 {
+	t.Helper()
 	state, description := checkreporting.CheckSuccess, checkreporting.PassedDescription
 	if run.Status.State == devopsv1.PipelineRunFailed {
 		state, description = checkreporting.CheckFailure, checkreporting.FailedDescription
 	}
-	wantContext := "matrix/" + string(sourceProcessPipelineID) + "/" + string(run.ID)
-	if len(statuses) != 1 || statuses[0].ID < 1 ||
-		uint64(statuses[0].ID) > devopsv1.MaximumContractInteger ||
-		statuses[0].Status != string(state) ||
-		statuses[0].Description != description ||
-		statuses[0].Context != wantContext || statuses[0].TargetURL != "" {
-		t.Fatalf("source process provider statuses=%#v", statuses)
+	wantContext := "matrix/" + string(run.PipelineID) + "/" + string(run.ID)
+	if status.ID < 1 ||
+		uint64(status.ID) > devopsv1.MaximumContractInteger ||
+		status.Status != string(state) ||
+		status.Description != description ||
+		status.Context != wantContext || status.TargetURL != "" {
+		t.Fatalf("source process provider status=%#v", status)
 	}
-	return uint64(statuses[0].ID)
+	return uint64(status.ID)
 }
 
 func readSourceProcessPendingAudits(
@@ -5629,21 +5695,7 @@ func assertSourceProcessEvidence(
 		receipt.TrustedBaseCommit != run.Input.Change.TrustedBaseCommit {
 		t.Fatalf("source process archive receipt=%s", archiveDocument)
 	}
-	store, err := sourcearchivefile.New(archiveRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, err := store.Open(ctx, receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archive, readErr := io.ReadAll(io.LimitReader(reader, sourcearchive.MaximumArchiveBytes+1))
-	closeErr := reader.Close()
-	if readErr != nil || closeErr != nil || int64(len(archive)) != receipt.ArchiveBytes {
-		t.Fatalf("read source process archive: read=%v close=%v", readErr, closeErr)
-	}
-	defer clear(archive)
-	files := readSourceProcessArchive(t, archive)
+	files := sourceProcessArchiveFiles(t, ctx, archiveRoot, receipt)
 	if string(files["freight.go"]) != sourceProcessFreight || string(files["freight_test.go"]) != sourceProcessFreightTest ||
 		string(files["go.mod"]) != "module example.invalid/matrixprocessgate\n\ngo 1.26.0\n" ||
 		len(files) != 6 {
@@ -5709,7 +5761,7 @@ func assertSourceProcessEvidence(
 		buildReceipt.Conclusion != devopsbuildv1.ConclusionPassed {
 		t.Fatalf("source process build receipt=%s", buildDocument)
 	}
-	assertReportedChange(t, run, buildReceipt.ContentDigest, providerStatusID, checkDocument)
+	assertReportedChange(t, run, sourceProcessConnectionID, sourceProcessBindingID, buildReceipt.ContentDigest, providerStatusID, checkDocument)
 
 	var sourceEvents, pipelineRuns, admittedFacts, createdFacts, completedFacts, terminalOperations int
 	err = admin.QueryRow(
@@ -5756,6 +5808,25 @@ func assertSourceProcessEvidence(
 			}
 		}
 	}
+}
+
+func sourceProcessArchiveFiles(t *testing.T, ctx context.Context, archiveRoot string, receipt sourcearchive.Receipt) map[string][]byte {
+	t.Helper()
+	store, err := sourcearchivefile.New(archiveRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := store.Open(ctx, receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, readErr := io.ReadAll(io.LimitReader(reader, sourcearchive.MaximumArchiveBytes+1))
+	closeErr := reader.Close()
+	if readErr != nil || closeErr != nil || int64(len(archive)) != receipt.ArchiveBytes {
+		t.Fatalf("read source process archive: read=%v close=%v", readErr, closeErr)
+	}
+	defer clear(archive)
+	return readSourceProcessArchive(t, archive)
 }
 
 func readSourceProcessArchive(t *testing.T, document []byte) map[string][]byte {

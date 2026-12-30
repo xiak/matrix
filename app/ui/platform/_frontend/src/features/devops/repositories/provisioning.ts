@@ -78,9 +78,44 @@ type Resource = {
 const digest = /^sha256:[0-9a-f]{64}$/;
 const id = (value: string) => typeof value === "string" && pipelineID.test(value);
 const valid = (n: number) => Number.isSafeInteger(n) && n > 0;
+const segment = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$/;
+const managedOrigin = /^https:\/\/git-[23]\d{4}-[a-f0-9]{48}\.managed\.matrix\.invalid:13306$/;
 export const namePattern = "[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?";
 export const entryPattern = "\\.(/cmd/[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,62})?";
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
+
+export function validBindingSpec(spec: RepositoryBindingSpec) {
+  const branch = spec?.trustedDefaultBranch;
+  const path = spec?.repositoryPath;
+  return id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && typeof path === "string" &&
+    !path.includes("..") && path.split("/").length === 2 && path.split("/").every(part => segment.test(part)) &&
+    typeof branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
+    !branch.includes("..") && !branch.endsWith(".") &&
+    branch.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+export function sameBindingSpec(a: RepositoryBindingSpec, b: RepositoryBindingSpec) {
+  return a.sourceConnectionId === b.sourceConnectionId && a.externalRepositoryId === b.externalRepositoryId &&
+    a.repositoryPath === b.repositoryPath && a.trustedDefaultBranch === b.trustedDefaultBranch;
+}
+
+// Only managed executors use this wire contract. Project repository IDs remain opaque.
+export function validManagedSource(source: Slot["profile"]["source"]) {
+  if (source?.adapterId !== "source-adapter-gitea-v1" || typeof source.endpointOrigin !== "string" ||
+      !managedOrigin.test(source.endpointOrigin) || Object.keys(source).length !== 5) return false;
+  const refs = [source.webhookSecretRef, source.fetchCredentialRef, source.reportCredentialRef];
+  return refs.every(id) && new Set(refs).size === refs.length;
+}
+
+export function validManagedBinding(spec: RepositoryBindingSpec, connection: string) {
+  return validBindingSpec(spec) && spec.sourceConnectionId === connection &&
+    /^[1-9][0-9]{0,17}$/.test(spec.externalRepositoryId) && Object.keys(spec).length === 4;
+}
+
+export function validExecutorSource(profile: Slot["profile"], tenant: string, connection: string) {
+  return id(profile?.id) && profile.scope?.tenantId === tenant && validManagedSource(profile.source) &&
+    validManagedBinding(profile.binding, connection);
+}
 
 export async function pause(signal: AbortSignal) {
   await new Promise<void>((resolve, reject) => {
@@ -180,16 +215,15 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
       if (!tenant || !id(source)) conflict();
       const result = await read<Slot[]>("source-connections/" + source + "/executors");
       if (!Array.isArray(result) || result.length > 64) conflict();
+      const seen = new Set<string>();
       for (const item of result) {
-        const p = item.profile;
-        const b = p.binding;
+        const p = item?.profile;
+        if (!validExecutorSource(p, tenant, source) || seen.has(p.id)) conflict();
+        seen.add(p.id);
         const target = p.target;
-        if (!id(p.id) || p.scope.tenantId !== tenant || b.sourceConnectionId !== source || typeof item.online !== "boolean" ||
+        if (typeof item.online !== "boolean" ||
           !digest.test(item.digest) || !digest.test(p.registryPin) || !/^team\/[a-z0-9]+([._-][a-z0-9]+)*$/.test(p.repository) ||
-          p.source.adapterId !== "source-adapter-gitea-v1" || !/^https:\/\/git-[23]\d{4}-[a-f0-9]{48}\.managed\.matrix\.invalid:13306$/.test(p.source.endpointOrigin) ||
-          ![p.source.webhookSecretRef, p.source.fetchCredentialRef, p.source.reportCredentialRef].every(id) ||
-          !/^[1-9]\d*$/.test(b.externalRepositoryId) || !/^[\w.-]+\/[\w.-]+$/.test(b.repositoryPath) ||
-          !Number.isFinite(Date.parse(item.lastSeen)) || !b.trustedDefaultBranch ||
+          !Number.isFinite(Date.parse(item.lastSeen)) ||
           (item.assignment && !id(item.assignment.pipelineId)) ||
           (target && (![target.applicationId,target.deploymentId,target.component].every(id) || !valid(target.generation) || !valid(target.resourceVersion)))) conflict();
       }
@@ -203,9 +237,10 @@ export function setupClient(tenant: string, credential: string, signal: AbortSig
     },
     async create(data: Setup, executor: Slot, stage: (s: Stage) => void) {
       const p = executor.profile;
-      const sourceId = p.binding.sourceConnectionId;
+      const sourceId = p.binding?.sourceConnectionId;
       const target = p.target;
-      if (!executor.online || p.scope.tenantId !== tenant || !id(data.project) || !id(sourceId) || ![data.pipeline, data.binding].every((k) => new RegExp("^" + namePattern + "$").test(k)) ||
+      if (!executor.online || !validExecutorSource(p, tenant, sourceId) || !id(data.project) ||
+          ![data.pipeline, data.binding].every((k) => new RegExp("^" + namePattern + "$").test(k)) ||
           !new RegExp("^" + entryPattern + "$").test(data.entry) || (executor.assignment && executor.assignment.pipelineId !== data.pipeline)) conflict();
       stage("resources");
       if (data.deploy) {

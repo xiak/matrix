@@ -7,6 +7,7 @@ matrix_go_library(
     importpath = "github.com/xiak/matrix/app/service/devops/cmd/matrix-devops-check-reporter",
     visibility = ["//visibility:private"],
     deps = [
+        "//api/adapter/devopssource/v1:devopssource",
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/data/gitea",
         "//app/service/devops/internal/delivery/data/postgres",

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	sourcev1 "github.com/xiak/matrix/api/adapter/devopssource/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
@@ -123,7 +125,7 @@ func persistHeartbeat(ctx context.Context, tx pgx.Tx, proof mainline.HeartbeatPr
 		string(d.TenantID) != string(p.Tenant) || d.TenantID != b.AccountID || q.BindingDigest != domain.ContentDigest([]byte(b.ID)) {
 		return domain.ErrPublicationDenied
 	}
-	renewed, err := report.Renew(p, q, c.Capacity, c.Policy, time.Now())
+	renewed, err := report.Renew(p, q, c.Capacity, c.Policy, time.Now(), sourcev1.ManagedRepository)
 	if err != nil {
 		return err
 	}
