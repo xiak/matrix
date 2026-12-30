@@ -92,6 +92,7 @@ export function InstalledServices({ tenant, combined, view }: { view?: string; t
         <DevOpsWorkspace sessionId={sessionId} routes={combined} view={page}
           changeView={combined ? undefined : (tab) => navigate("/console/?service=devops" + (tab === "overview" ? "" : "&view=" + tab))}
           tenant={tenant} credential={credential} version={product.version} salesClosed={product.salesClosed}
+          matrixLogin={role.mode === "ROLE" ? undefined : session.current?.loginName}
           subjectId={role.mode === "ROLE" ? role.identity?.role.id : session.current?.session.principalId}
           git={services.some((s) => s.id === "gitea")} zot={services.some((s) => s.id === "zot")}
           hosting={Boolean(hosting)} canProvision={Boolean(hosting && !hosting.salesClosed)} />

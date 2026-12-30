@@ -3554,7 +3554,7 @@ it("configures private cloud scale to zero without sending instance or access de
   expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual(policy);
 });
 
-const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
+const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" matrixLogin="matrix-member"
   git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
 const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
 
@@ -5559,6 +5559,62 @@ it("saves GitLab personal access atomically and verifies the resulting team sour
   expect(JSON.parse(updates[0]![1].body)).toEqual({ spec: personalGitLab.spec });
   await accessButton("manage-team");
   expect(document.querySelector<HTMLInputElement>('[name="gitlab-app"]')?.readOnly).toBe(true);
+});
+
+it.each(["cancel", "approve"])("shows the signed-in Matrix account separately from GitLab before consent and handles %s", async decision => {
+  const state = "c".repeat(64);
+  const code = "grant".repeat(8);
+  const close = vi.fn();
+  let notify: (data: { state: string; code: string }) => void;
+  vi.stubGlobal("BroadcastChannel", class {
+    onmessage?: (message: { data: { state: string; code: string } }) => void;
+    close = close;
+    constructor() { notify = data => this.onmessage?.({ data }); }
+  });
+  const pending = { status: "AUTHORIZE", clientId: "public-gitlab-application", state,
+    redirectUri: "https://console.example/console/gitlab-return/", challenge: "a".repeat(43) };
+  const f = await accessGitLab([Response.json(personalGitLab), gitLabPersonalView({ status: "UNLINKED" }),
+    gitLabPersonalView(pending), gitLabPersonalView({ status: "LINKED", userId: "17", username: "alice", expiresAt: 2020000000 })]);
+  vi.stubGlobal("location", new URL("https://console.example/console/"));
+  await accessButton("grant-status");
+  await accessButton("begin-grant");
+  const consent = () => document.querySelector<HTMLElement>('[data-gitlab-account="AUTHORIZE"]');
+  await waitFor(() => expect(consent()).toBeTruthy());
+  const panel = consent()!;
+  expect(panel.querySelector("[data-matrix-account] strong")?.textContent).toBe("matrix-member");
+  expect(panel.querySelector("[data-matrix-account] [aria-hidden]")?.textContent).toBe("M");
+  expect(panel.querySelector("[data-gitlab-pending] strong")?.textContent).toBe(new URL(gitLabSpec.endpointOrigin).host);
+  expect(panel.textContent).toContain("sales");
+  expect(panel.textContent).toContain("team-git");
+  expect(panel.textContent).not.toContain("alice");
+  expect(panel.textContent).not.toContain(gitLabSpec.fetchCredentialRef);
+  expect(panel.textContent).toContain("read_api");
+  expect(within(panel).getAllByRole("listitem")).toHaveLength(3);
+  const link = within(panel).getByRole("link") as HTMLAnchorElement;
+  const url = new URL(link.href);
+  expect(url.origin).toBe(gitLabSpec.endpointOrigin);
+  expect(url.searchParams.getAll("scope")).toEqual(["read_api"]);
+  expect(url.searchParams.get("state")).toBe(state);
+  expect(link.target).toBe("_blank");
+  expect(link.relList.contains("noreferrer")).toBe(true);
+  expect(link.relList.contains("noopener")).toBe(true);
+  const commands = () => f.mock.calls.filter(([path]) => String(path).endsWith("/gitlab-account"))
+    .map(([, init]) => JSON.parse(init.body));
+  act(() => notify({ state: "d".repeat(64), code }));
+  expect(commands()).toEqual([{ action: "STATUS" }, { action: "AUTHORIZE" }]);
+  if (decision === "cancel") {
+    fireEvent.click(projectAction("cancel-grant"));
+    expect(consent()).toBeNull();
+    expect(commands()).toHaveLength(2);
+    expect(document.activeElement).toBe(document.querySelector("[data-gitlab-access]"));
+  } else {
+    act(() => notify({ state, code }));
+    await waitFor(() => expect(document.querySelector("[data-gitlab-linked]")?.textContent).toContain("@alice"));
+    expect(document.querySelector("[data-gitlab-linked] [aria-hidden]")?.textContent).toBe("A");
+    expect(commands().at(-1)).toEqual({ action: "EXCHANGE", state, code });
+    expect(consent()).toBeNull();
+  }
+  expect(close).toHaveBeenCalled();
 });
 
 it("limits GitLab account commands to the selected project and clears the account after revocation", async () => {

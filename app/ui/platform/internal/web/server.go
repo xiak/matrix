@@ -69,8 +69,10 @@ func serveGitLabReturn(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	const page = `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Matrix · GitLab</title>
-<p>请返回 Matrix 查看授权状态。 Return to Matrix to check your connection.</p>
+	const page = `<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitLab 账号授权 · Matrix</title></head><body>
 <script>(() => {
 const q = new URLSearchParams(location.search);
 history.replaceState(null, "", location.pathname);
@@ -80,7 +82,15 @@ const accepted = !q.has("error") && q.getAll("code").length === 1 && /^[A-Za-z0-
 const channel = new BroadcastChannel("matrix.gitlab." + state);
 channel.postMessage({state, code: accepted ? code : ""});
 channel.close();
-})();</script></html>`
+})();</script>
+<link rel="stylesheet" href="/_matrix/bad-request.css">
+<main><img src="/brand/matrix-horizontal-cyan.svg" alt="Matrix Cloud">
+<section aria-labelledby="return-title">
+<p class="code">GitLab OAuth</p>
+<h1 id="return-title">返回 Matrix</h1>
+<p>请切回发起授权的标签页，查看授权结果并核对 GitLab 账号。你可以关闭本页。</p>
+<p class="secondary" lang="en">Return to the original Matrix tab to check your GitLab connection. You can close this tab.</p>
+</section></main></body></html>`
 	writeStatic(w, http.StatusOK, "gitlab-return.html", []byte(page))
 }
 

@@ -1628,10 +1628,10 @@ MATRIX 采用类似 [GitHub Releases](https://docs.github.com/zh/repositories/re
 | `PERSONAL` | 在上述条件上还须有本人当前授权。按仓库号复核两个身份都能读的路径和默认分支。绑定须有发现时的连接版本 | 仅服务账号，个人凭据不交给后台构建、取源或其它成员 |
 | `PAUSED` | 暂停发现、新建关联和授权，保留解除个人授权的入口 | 停止向该实例发起常规观测，保留已有记录 |
 
-**个人授权。** 在目标 GitLab 登记非机密的[公开 OAuth 应用](https://docs.gitlab.com/integration/oauth_provider/)，只申请 `read_api`，精确回调至当前控制台 HTTPS 源上的 `/console/gitlab-return/`。运维人员通过现有凭据安装入口配置 `GITLAB_OAUTH`，其文件包含公开应用 ID `clientId`、回调地址 `redirectUri` 和本地保管的随机 32 字节密钥 `key`（Base64）。密钥不发给 GitLab，应用引用 `gitLabOAuthRef` 与团队凭据引用不同。切换该文件内的密钥或应用会使旧授权无法解密，须核对上游撤销并重新授权。
+**个人授权。** 在目标 GitLab 登记非机密的[公开 OAuth 应用](https://docs.gitlab.com/integration/oauth_provider/)，只申请 `read_api`，精确回调至当前控制台 HTTPS 源上的 `/console/gitlab-return/`。GitLab 会在标题、信任提示和授权按钮上重复显示应用名。使用 `Matrix` 或带环境标识的短名称，项目、日期和权限细节留在确认页。运维人员通过现有凭据安装入口配置 `GITLAB_OAUTH`，其文件包含公开应用 ID `clientId`、回调地址 `redirectUri` 和本地保管的随机 32 字节密钥 `key`（Base64）。密钥不发给 GitLab，应用引用 `gitLabOAuthRef` 与团队凭据引用不同。切换该文件内的密钥或应用会使旧授权无法解密，须核对上游撤销并重新授权。
 
 1. `POST /v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account` 从 IAM 会话取得用户，检查项目读取、仓库列表、来源发现与连接读取权限。查询和确认前后都复核权限与配置，禁止由请求体指定用户、地址或令牌。
-2. `STATUS` 查询当前授权，`AUTHORIZE` 发起五分钟有效的 [PKCE S256 授权](https://docs.gitlab.com/api/oauth2/)。浏览器只接收公开参数。回调页禁止缓存和转介，清除查询串，经同源通道将一次性代码交给发起页。安装 DevOps 时，APISIX 的访问日志省略请求查询串、上游 URI 和来源页。部署方也须让外层代理和日志采集器排除这些字段。`EXCHANGE` 在观测进程消费匹配的状态和校验值，核对权限范围、账号有效性及 GitLab 数字用户 ID。刷新沿用原回调地址，拒绝身份变换。授权范围可能覆盖个人可读的多个项目，平台仅核对身份和团队目录内的候选仓库。
+2. `STATUS` 查询当前授权，`AUTHORIZE` 发起五分钟有效的 [PKCE S256 授权](https://docs.gitlab.com/api/oauth2/)。浏览器只接收公开参数。确认页展示当前 Matrix 账号、目标 GitLab 域名、项目和连接，列出 `read_api` 的实际范围及平台用途。GitLab 登录和授权在提供方完成。个人身份以换码后查到的 GitLab 账号为准，授权前不展示推测的账号。回调页禁止缓存和转介，清除查询串，经同源通道将一次性代码交给发起页。安装 DevOps 时，APISIX 的访问日志省略请求查询串、上游 URI 和来源页。部署方也须让外层代理和日志采集器排除这些字段。`EXCHANGE` 在观测进程消费匹配的状态和校验值，核对权限范围、账号有效性及 GitLab 数字用户 ID。刷新沿用原回调地址，拒绝身份变换。授权范围可能覆盖个人可读的多个项目，平台仅核对身份和团队目录内的候选仓库。
 3. 观测进程按租户、项目、连接、Matrix 用户、应用、实例和修订保护授权。数据库保存 AES-GCM 密文，常规 API 和观测账号均不能直接查表。观测端仅能凭已领取、未完成且有效的请求票据通过受限函数读取或按修订更新。授权码短暂经过查仓队列，不能替代校验值。令牌和校验值不得进入公开回执、配置审计或日志。
 4. `DISCONNECT` 先终止本地授权，再向 GitLab 申请撤销。无法确认时显示 `REVOKE_UNCONFIRMED`，由用户在 GitLab 已授权应用中核实。撤回 Matrix 项目或连接权限即阻止后续访问，GitLab 账号持有人也可直接在上游取消授权。
 
