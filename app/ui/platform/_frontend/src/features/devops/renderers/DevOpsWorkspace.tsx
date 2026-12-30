@@ -4,7 +4,7 @@ import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useEffect
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, Server, X } from "lucide-react";
 import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider, LoadingNotice,
-  PageHeader, Table, defaultTablePageSize, Typography } from "@ui/xiak";
+  ExpandableFilters, PageHeader, Table, defaultTablePageSize, Typography } from "@ui/xiak";
 import { DirectoryTable } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
@@ -41,7 +41,7 @@ type WorkspaceProps = {
 
 const pipelinesSlot = Symbol("project pipelines");
 const recentSlot = Symbol("devops navigation");
-const initialProjectList = { query: "", index: 1, size: defaultTablePageSize };
+const initialProjectList = { query: "", pipelines: "", index: 1, size: defaultTablePageSize };
 type Labels = Pick<Directory, "projects" | "pipelines">;
 const optional = ["source-connections", "pipelines"] as const;
 type OptionalDirectory = typeof optional[number];
@@ -142,7 +142,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     value: projectList.query, onChange: (query: string) => setProjectList(current => ({ ...current, query, index: 1 }))
   };
   const resetProjectSearch = () => {
-    projectSearch.onChange("");
+    setProjectList(current => ({ ...initialProjectList, size: current.size }));
     projectSearchRef.current?.focus({ preventScroll: true });
   };
   const [adding, setAdding] = useState(false);
@@ -298,6 +298,23 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     read("projects");
   }
   const pipelinesReady = status.pipelines === "ready";
+  const countedPipelines = pipelinesReady && (managing || destination) ? verified?.pipelines : undefined;
+  const pipelineCounts = useMemo(() => {
+    if (!countedPipelines) return;
+    const counts = new Map<string, number>();
+    for (const item of countedPipelines) {
+      if (item.projectId) counts.set(item.projectId, (counts.get(item.projectId) ?? 0) + 1);
+    }
+    return counts;
+  }, [countedPipelines]);
+  const projectFilters = pipelineCounts && verified && (projectList.pipelines ||
+    (pipelineCounts.size && pipelineCounts.size < verified.projects.length + (managing ? examples.length : 0))) ?
+    <ExpandableFilters label={projectSearch.labels.filters} filter={{
+      id: "project-pipelines", label: t("views.pipelines"), value: projectList.pipelines, defaultValue: "",
+      options: [{ value: "", label: t("allProjects") }, { value: "with", label: t("withPipelines") },
+        { value: "without", label: t("withoutPipelines") }],
+      onChange: pipelines => setProjectList(current => ({ ...current, pipelines, index: 1 }))
+    }} /> : undefined;
   const canLoadPipelines = pipelinesReady || !direct && status.pipelines === "idle";
   const connectionsReady = status["source-connections"] === "ready";
   useLayoutEffect(() => {
@@ -557,9 +574,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         scrollKey={label ? "choose-" + destination : "my-work"} />
       {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
       {destination && label ? <>
-        <PageHeader title={t("chooseFor", { label })} search={projectSearch}
+        <PageHeader title={t("chooseFor", { label })} search={projectSearch} filters={projectFilters}
           back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
-        <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" pipelinesReady={pipelinesReady}
+        <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts}
           disabled={locked || (destination === "compose" || destination === "software-releases") && !canLoadPipelines}
           enter={id => openPage(destination, id)} />
       </> : <MyWork projects={verified.projects} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
@@ -631,6 +648,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
       context={!managing && pageView === "environments" ? version : projectPicker}
       search={managing && verified && active ? projectSearch : undefined}
+      filters={managing && active && projectFilters}
       refresh={{ label: reloadLabel, action: recheck ? "recheck-project" : undefined, refreshing,
         disabled: opening || refreshing || projectState === "loading", onClick: () => recheck ? readById(recheck.id) : refresh() }}
       actions={<>
@@ -695,7 +713,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
       {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project={project}
-        pipelinesReady={pipelinesReady} disabled={locked} examples={examples} enter={enter} />}
+        counts={pipelineCounts} disabled={locked} examples={examples} enter={enter} />}
       {!managing && active && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={pageView} commandSlot={commandSlot} sample={sample}
         routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
@@ -711,8 +729,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ list, update, resetSearch, directory, project, pipelinesReady, disabled, enter, examples = [] }: {
-  directory: Directory; project: string; pipelinesReady: boolean; disabled: boolean; enter(id: string): void;
+function ProjectDirectory({ list, update, resetSearch, directory, project, counts, disabled, enter, examples = [] }: {
+  directory: Directory; project: string; counts?: ReadonlyMap<string, number>; disabled: boolean; enter(id: string): void;
   list: typeof initialProjectList; update(list: typeof initialProjectList): void; resetSearch(): void;
   examples?: ResourceChoice[];
 }) {
@@ -721,7 +739,9 @@ function ProjectDirectory({ list, update, resetSearch, directory, project, pipel
   const { query, index, size } = list;
   const [example, inspect] = useState<ResourceChoice>();
   const term = query.trim().toLowerCase();
-  const matches = [...examples, ...directory.projects].filter(item => [item.name, item.id].some(value => value.toLowerCase().includes(term)));
+  const matches = [...examples, ...directory.projects].filter(item =>
+    (!counts || !list.pipelines || counts.has(item.id) === (list.pipelines === "with")) &&
+    (!term || item.name.toLowerCase().includes(term) || item.id.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
   const columns = Table.columns({
@@ -729,16 +749,9 @@ function ProjectDirectory({ list, update, resetSearch, directory, project, pipel
     id: { label: t("projectId"), shape: "text", compact: "summary" },
     pipelines: { label: t("views.pipelines"), shape: "number", compact: "value" }
   });
-  const counts = useMemo(() => {
-    const totals = new Map<string, number>();
-    if (pipelinesReady) for (const pipeline of directory.pipelines) {
-      if (pipeline.projectId) totals.set(pipeline.projectId, (totals.get(pipeline.projectId) ?? 0) + 1);
-    }
-    return totals;
-  }, [directory.pipelines, pipelinesReady]);
   return <>
     <DirectoryTable data-project-list className={styles.projectTable} aria-label={t("manageProjects")} columns={columns}
-      empty={{ icon: <FolderKanban />, title: collection("noMatchingItems"), action: term && <Button size="small" variant="secondary"
+      empty={{ icon: <FolderKanban />, title: collection("noMatchingItems"), action: (term || list.pipelines) && <Button size="small" variant="secondary"
         onClick={resetSearch}>{collection("resetQuery")}</Button> }}
       page={{
         rows: matches.slice((page - 1) * size, page * size), summary: t("projectTotal", { count: matches.length }),
@@ -761,7 +774,7 @@ function ProjectDirectory({ list, update, resetSearch, directory, project, pipel
           </div></td>
           <td {...columns.cell("id")}><bdi>{item.id}</bdi></td>
           <td {...columns.cell("pipelines")}>
-            {local || pipelinesReady ? t("pipelineCount", { count: local ? 0 : counts.get(item.id) ?? 0 }) : t("unconfirmed")}
+            {local || counts ? t("pipelineCount", { count: local ? 0 : counts?.get(item.id) ?? 0 }) : t("unconfirmed")}
           </td>
         </Table.Row>;
       }}

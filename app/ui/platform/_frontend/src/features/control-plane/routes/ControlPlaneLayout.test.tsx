@@ -2321,7 +2321,9 @@ describe("live console authority and navigation", () => {
     fireEvent.mouseLeave(query);
     fireEvent.blur(query);
     expect(rows()).toHaveLength(1);
-    fireEvent.click(document.querySelector("[data-action=project-review]")!);
+    const filter = screen.getByRole("button", { name: "筛选" });
+    fireEvent.keyDown(filter, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "我的审批" }));
     expect(query.value).toBe("Review b");
     fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
     expect(query.value).toBe("");
@@ -2332,10 +2334,18 @@ describe("live console authority and navigation", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(toggle);
+    expect(rows()).toHaveLength(2);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "全部待办" }));
     expect(rows()).toHaveLength(6);
     fireEvent.keyDown(document.querySelector("[data-work-tab=releases]")!, { key: "Enter" });
     expect(rows()[0]?.textContent).toContain("Ship d");
+    fireEvent.keyDown(screen.getByRole("button", { name: "筛选" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "已完成" }));
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.textContent).toContain("Ship c");
     fireEvent.keyDown(document.querySelector("[data-work-tab=changes]")!, { key: "Enter" });
+    expect(rows()).toHaveLength(6);
     fireEvent.click(document.querySelector("[data-action=filter-work]")!);
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#113" } });
     expect(rows()).toHaveLength(1);
@@ -2514,7 +2524,7 @@ describe("live console authority and navigation", () => {
     const read = vi.fn(async (path: string) => {
       const scope = { tenantId: "company" };
       if (path.endsWith("/projects")) return Response.json({ scope, items: [
-        { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" }
+        { id: "empty", name: "Empty" }, { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" }
       ] });
       if (path.endsWith("/source-connections")) return Response.json({ scope, items: [] });
       if (path.endsWith("/pipelines")) return Response.json({ scope, items: [
@@ -2543,7 +2553,7 @@ describe("live console authority and navigation", () => {
     fireEvent.click(sidebar.getByRole("button", { name: "项目管理" }));
     expect(window.location.search).toBe("?service=devops&tab=projects");
     page.rerender(app());
-    expect(document.querySelectorAll("[data-project-id]")).toHaveLength(2);
+    expect(document.querySelectorAll("[data-project-id]")).toHaveLength(3);
     expect(screen.queryByRole("searchbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "搜索项目名称或 ID" }));
     const projectSearch = screen.getByRole("searchbox");
@@ -2556,6 +2566,16 @@ describe("live console authority and navigation", () => {
     fireEvent.change(projectSearch, { target: { value: "sale" } });
     expect(document.querySelectorAll("[data-project-id]")).toHaveLength(1);
     await waitFor(() => expect(document.querySelector('[data-directory="pipelines"][data-state="ready"]')).toBeTruthy());
+    const calls = read.mock.calls.length;
+    const filter = screen.getByRole("button", { name: "筛选" });
+    fireEvent.keyDown(filter, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "无流水线" }));
+    expect(document.querySelectorAll("[data-project-id]")).toHaveLength(0);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "有流水线" }));
+    expect((projectSearch as HTMLInputElement).value).toBe("sale");
+    expect(document.querySelectorAll("[data-project-id]")).toHaveLength(1);
+    expect(read.mock.calls).toHaveLength(calls);
     fireEvent.click(screen.getByRole("button", { name: "进入项目 Sales" }));
     expect(document.querySelector<HTMLSelectElement>("select[name=project]")?.value).toBe("sales");
     expect(Array.from(document.querySelectorAll<HTMLOptionElement>('select[name=pipeline] option'), option => option.value))

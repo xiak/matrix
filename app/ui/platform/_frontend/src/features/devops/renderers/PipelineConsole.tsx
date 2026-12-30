@@ -1,10 +1,10 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
 import { Boxes, ChevronDown, ChevronRight, GitBranch, Plus, RefreshCw } from "lucide-react";
-import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, EmptyState, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
+import { NativeSelect, Alert, Badge, Button, Card, DelayedSpinner, EmptyState, ExpandableFilters, FormField, LoadingNotice, PageHeader, TableToolbar, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { type DeliveryRoutes, deliveryClient, pipelineID, type Timeline, type WorkbenchRun } from "../repositories/delivery";
@@ -329,6 +329,10 @@ function DeploymentTargets({ routes, tenant, credential, hint }: Pick<Props, "ro
   const expire = useExpireEffectiveCredential();
   const [targets, setTargets] = useState<Location[]>();
   const { search, matches, empty } = useDirectorySearch("target-search", t("searchTargets"));
+  const collection = useTranslations("Collection");
+  const [application, selectApplication] = useState("");
+  const applications = useMemo(() => [...new Set(targets?.map(item => item.applicationId))], [targets]);
+  const filter = applications.length > 1 && applications.includes(application) ? application : "";
   const [problem, setProblem] = useState<Notice>();
   useEffect(() => {
     const controller = new AbortController();
@@ -342,9 +346,13 @@ function DeploymentTargets({ routes, tenant, credential, hint }: Pick<Props, "ro
     }).finally(() => clearTimeout(timer));
     return () => { clearTimeout(timer); controller.abort(); };
   }, [credential, expire, routes, tenant]);
-  const visible = targets?.filter(item => matches(item.applicationId, item.deploymentId, item.component));
+  const visible = targets?.filter(item => (!filter || item.applicationId === filter) && matches(item.applicationId, item.deploymentId, item.component));
   return <>
-    <TableToolbar variant="plain" status={hint} expandableSearch={(targets?.length ?? 0) > 1 ? search : undefined} />
+    <TableToolbar variant="plain" status={hint} expandableSearch={(targets?.length ?? 0) > 1 ? search : undefined}
+      pageActions={applications.length > 1 && <ExpandableFilters label={collection("filters")} filter={{
+        id: "application", label: t("applicationId"), value: filter, defaultValue: "", onChange: selectApplication,
+        options: [{ value: "", label: t("allApplications") }, ...applications.map(value => ({ value, label: value }))]
+      }} />} />
     {problem ? <Alert status="warning">{t(problem)}</Alert> :
       !targets ? <Card.Loading label={t("loadingWorkspace")} /> :
       !targets.length ? <p>{t("noTargets")}</p> : !visible?.length ? <EmptyState compact {...empty} /> :

@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ChartNoAxesCombined, GitPullRequest } from "lucide-react";
-import { Alert, Button, EmptyState, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
+import { Alert, Button, EmptyState, ExpandableFilters, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
@@ -93,7 +93,9 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
     setCursorReset(false);
     visit({ ...location, cursors: next }, true);
   };
-  const pipelines = directory.pipelines.filter(p => p.projectId === project);
+  const pipelineOptions = useMemo(() => [{ value: "", label: t("allPipelines") }, ...directory.pipelines
+    .filter(p => p.projectId === project).map(p => ({ value: p.id, label: p.name === p.id ? p.id : p.name + " · " + p.id }))],
+  [directory.pipelines, project, t]);
   const invalid = !validSearch(q);
   const filtered = Boolean(q || pipelineId || status);
   return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={t("title")}>
@@ -101,28 +103,25 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
       context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi>}
       search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
         labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, onChange: value => change({ q: value }) }}
+      filters={!focused && <ExpandableFilters key={project} label={toolbar.filters} applyLabel={toolbar.applyFilters}
+        clearLabel={toolbar.clearFilters} onApply={values => change({ pipelineId: values.pipelineId, status: values.status as ChangeFilters["status"] })}
+        fields={[
+          { id: "pipelineId", label: labels("pipeline"), value: pipelineId, defaultValue: "",
+            disabled: pipelineOptions.length === 1 && !pipelineId, options: pipelineOptions },
+          { id: "status", label: t("checkStatus"), value: status, defaultValue: "",
+            options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
+        ]} />}
       refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, disabled: !result || invalid }}
       actions={focused ? <Button variant="ghost" data-action="all-changes"
         onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
           title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>} />
     <div className={styles.board}>
-      {!focused && <TableToolbar variant="plain" className={styles.queryBar} labels={toolbar}
+      {!focused && <TableToolbar variant="plain" className={styles.queryBar}
         controls={<NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
           onChange={event => visit(projectChanges(event.currentTarget.value), true)}>
           {directory.projects.map(p => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
-        </NativeSelect>}
-        filters={[
-          { id: "pipeline", label: labels("pipeline"), value: pipelineId, defaultValue: "", disabled: !pipelines.length,
-            onChange: value => change({ pipelineId: value }),
-            options: [{ value: "", label: t("allPipelines") }, ...pipelines.map(p => ({
-              value: p.id, label: p.name === p.id ? p.name : p.name + " · " + p.id
-            }))] },
-          { id: "status", label: t("checkStatus"), value: status, defaultValue: "",
-            onChange: value => change({ status: value as ChangeFilters["status"] }),
-            options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
-        ]}
-        onClearFilters={() => change({ pipelineId: "", status: "" })} />}
+        </NativeSelect>} />}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
       {invalid ? <p role="alert" className={styles.reason}>{t("invalidSearch")}</p> :
         result?.error ? <Alert status="warning">{result.error === "changed" ? t("changed") : labels(result.error)}</Alert> :

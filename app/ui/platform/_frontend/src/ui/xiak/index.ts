@@ -24,7 +24,7 @@ export { Table, TableSelectionCell, type TableCellShape } from "./table/Table";
 export { TableHistoryProvider, useTableHistory } from "./table/TableHistory";
 export { TablePagination, useCursorPagination, defaultTablePageSize, type CursorPageControls, type CursorPosition, type TablePaginationProps } from "./table/TablePagination";
 export { TableActions } from "./table/TableActions";
-export { TableToolbar, type TableFilter, type TableToolbarLabels } from "./table/TableToolbar";
+export { TableToolbar, ExpandableFilters, type TableFilter, type TableToolbarLabels } from "./table/TableToolbar";
 export { EmptyState } from "./empty-state/EmptyState";
 export { ExpandableSearch, SearchInput, type ExpandableSearchProps } from "./input/SearchInput";
 export { Alert, HelpDisclosure } from "./feedback/Alert";
