@@ -173,4 +173,9 @@ form:has(> .footer) :is(input, textarea, select, [role="combobox"]),
   gap: var(--xiak-space-16);
   padding-block: var(--xiak-spacing-comfortable);
 }
+@media (width < 48em) {
+  .editor { gap: 0; }
+  .editor .body { padding-block: var(--xiak-spacing-tight); }
+  .editor > form > nav { margin-block-start: var(--xiak-spacing-tight); }
+}
 }

@@ -130,6 +130,9 @@
   min-width: 0;
 }
 .picker { gap: .75rem; overflow-wrap: anywhere; }
+@media (width < 48em) {
+  .record:has(> [data-page-header] + [data-page-editor]) { row-gap: 0; }
+}
 .picker .row > input { flex: 1 1 10rem; }
 .picker .row > button { overflow-wrap: anywhere; white-space: normal; }
 .choices { padding: 0; list-style: none; max-height: min(42dvh, 25rem); overflow: auto; }

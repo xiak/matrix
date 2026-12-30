@@ -331,7 +331,7 @@ function Editor({ source, item, busy, save, cancel }: {
     notes: item?.notes ?? "", prerelease: item?.prerelease ?? false });
   const [checked, check] = useState(false);
   const fieldsValid = { tag: validTag(fields.tag), title: validText("title", fields.title), notes: validText("design", fields.notes) };
-  return <form noValidate className={styles.split} onSubmit={event => {
+  return <form noValidate data-page-editor="" className={styles.split} onSubmit={event => {
     event.preventDefault();
     check(true);
     const invalid = Object.entries(fieldsValid).find(([, valid]) => !valid)?.[0];

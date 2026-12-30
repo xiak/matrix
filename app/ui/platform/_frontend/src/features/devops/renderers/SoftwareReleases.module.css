@@ -63,6 +63,10 @@
   padding-top: 1.25rem;
 }
 .split fieldset { padding: 0; border: 0; gap: 1rem; }
+@media (width < 48em) {
+  .workspace:has(.split) { gap: 0; }
+  .split { padding-block-start: var(--xiak-spacing-tight); }
+}
 .split textarea { min-height: 10rem; resize: vertical; }
 .split :is(textarea, input) { min-width: 0; max-width: 100%; }
 .notes { white-space: pre-wrap; line-height: 1.75; }

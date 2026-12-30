@@ -11,9 +11,10 @@
   grid-column: 1 / -1;
 }
 .page {
+  --action-inset: var(--xiak-spacing-tight);
   border-block-start: var(--xiak-border-subtle);
   background: var(--xiak-color-bg-content);
-  padding-block: var(--xiak-spacing-tight) max(var(--xiak-spacing-tight), env(safe-area-inset-bottom));
+  padding-block: var(--action-inset) max(var(--action-inset), env(safe-area-inset-bottom));
 }
 /* Stay in the form's flow. Only the part below the scrollport needs to stick.
    Leave the full height to the fields in short windows and landscape. */
@@ -62,5 +63,20 @@
     inset-block: calc((var(--xiak-control-height) - var(--xiak-touch-target)) / 2 - 1px);
   }
   .row > [data-button-variant="secondary"]:enabled { border-color: var(--xiak-color-border-control); }
+}
+@media (width < 48em) {
+  /* Keep guidance at the end of the form. Only the controls stay on screen. */
+  .page { display: contents; --action-inset: .3rem; }
+  .page > .hint { padding-block-end: var(--xiak-space-8); }
+  .page > .row {
+    position: inherit;
+    inset-block-end: inherit;
+    z-index: inherit;
+    grid-column: inherit;
+    border-block-start: inherit;
+    padding-block: inherit;
+    background-color: inherit;
+  }
+  .page > .row > [data-button-variant] { --xiak-control-height: 1.6rem; }
 }
 }

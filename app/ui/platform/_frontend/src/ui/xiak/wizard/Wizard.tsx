@@ -79,7 +79,7 @@ function Page({ title, back, context, compact, progress, busy, onSubmit, childre
   progress?: { items: readonly { id: string; label: string }[]; current: number; onChange?(index: number): void };
   busy?: boolean; onSubmit?(form: HTMLFormElement): void; children: ReactNode; hint?: ReactNode; actions: ReactNode;
 }) {
-  return <div className={styles.editor} onKeyDown={event => {
+  return <div className={styles.editor} data-page-editor="" onKeyDown={event => {
     if (!back || busy || event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing) return;
     event.preventDefault();
     event.stopPropagation();

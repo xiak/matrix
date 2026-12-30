@@ -20,7 +20,11 @@ export function FormActions({ layout = "page", hint, children }: {
 FormActions.revealField = ({ currentTarget, target }: FocusEvent<HTMLFormElement | HTMLFieldSetElement>) => {
   if (!currentTarget.contains(target) || !target.matches('input, textarea, select, button, summary, a[href], [role="combobox"]')) return;
   const footer = currentTarget.closest("form")?.querySelector(":scope > footer");
-  if (footer && !footer.contains(target) && target.getBoundingClientRect().bottom > footer.getBoundingClientRect().top) {
+  if (!footer || footer.contains(target)) return;
+  const rect = footer.getBoundingClientRect();
+  // On narrow screens only the row has a box, so a multi-line hint scrolls with the fields.
+  const top = rect.height ? rect.top : footer.lastElementChild?.getBoundingClientRect().top;
+  if (top !== undefined && target.getBoundingClientRect().bottom > top) {
     target.scrollIntoView?.({ block: "center", inline: "nearest" });
   }
 };
