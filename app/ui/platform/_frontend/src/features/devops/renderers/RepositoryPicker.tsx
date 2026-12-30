@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, Checkbox, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, ChoiceGroup, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID } from "../repositories/delivery";
 import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
@@ -212,15 +212,15 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
               </FormField.Group>
             </Wizard.Options>}
           </> : <>
-            <span>{t("choosePage")}</span>
-            {!page.items.length && <span role="status">{t("emptyPage")}</span>}
-            {page.items.map(spec => <div className={styles.candidate} key={spec.externalRepositoryId}>
-              <Checkbox name="select-repository" value={spec.externalRepositoryId} checked={selected.includes(spec.externalRepositoryId)}
+            <ChoiceGroup legend={t("choosePage")}>
+              {!page.items.length && <span role="status">{t("emptyPage")}</span>}
+              {page.items.map(spec => <Checkbox key={spec.externalRepositoryId} className={styles.candidate}
+                name="select-repository" value={spec.externalRepositoryId} checked={selected.includes(spec.externalRepositoryId)}
                 onChange={e => setSelected(e.currentTarget.checked ? [...selected, spec.externalRepositoryId] :
                   selected.filter(id => id !== spec.externalRepositoryId))}>
                 <Identity spec={spec} />
-              </Checkbox>
-            </div>)}
+              </Checkbox>)}
+            </ChoiceGroup>
             {(query.page > 1 || page.hasMore) && <div className={styles.source}>
               <Button variant="secondary" disabled={query.page === 1} data-action="previous-repositories"
                 onClick={() => changePage({ source, page: query.page - 1 })}>{t("previousPage")}</Button>

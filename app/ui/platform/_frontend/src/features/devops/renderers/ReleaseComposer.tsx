@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { CheckCircle2, ClipboardCheck, GitBranch, LayoutTemplate, ListChecks, LockKeyhole, ShieldCheck, Workflow } from "lucide-react";
-import { RefreshButton, Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormActions, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
+import { RefreshButton, Alert, Badge, Button, Dialog, EmptyState, FormActions, FormField, Input, PageHeader, Skeleton, Spinner, Switch, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, sameGraph, type Graph, type TemplateOrigin } from "../domain/releaseGraph";
 import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
@@ -324,9 +324,9 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
             <Workflow aria-hidden />{t("parallel")}</Button>
           <Button size="small" variant="secondary" data-template="conditional" disabled={locked} onClick={() => replace("conditional")}>
             <GitBranch aria-hidden />{t("conditional")}</Button>
-          <Checkbox name="plan-required" checked={!!graph.planRequired} disabled={locked || pinned}
+          <Switch name="plan-required" checked={!!graph.planRequired} disabled={locked || pinned}
             onChange={(e) => edit(e.currentTarget.checked ? { ...graph, planRequired: true } :
-              { nodes: graph.nodes, edges: graph.edges })}>{planText("title")}</Checkbox>
+              { nodes: graph.nodes, edges: graph.edges })}>{planText("title")}</Switch>
         </div>}
         <span role="status">{issue ? t(issue) : pinned ? t("tasks.locked") : t(flow.state === "EMPTY" || draft ? "saveFirst" : "ready")}</span>
       </div> : <p role="status">{flow.inventoryCheck?.status === "BLOCKED" ?

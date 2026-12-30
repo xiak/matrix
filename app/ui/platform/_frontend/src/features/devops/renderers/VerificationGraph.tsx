@@ -3,7 +3,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, CheckCheck, ChevronRight, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, CreateButton, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { Alert, Badge, Button, Card, CreateButton, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, Switch, TextArea } from "@ui/xiak";
 import { TaskDetail } from "./TaskDetail";
 import { ScriptChecks } from "./ScriptChecks";
 import { addScript, fileLimit, previewWaves, type PreviewNode } from "../domain/verificationPreview";
@@ -209,8 +209,8 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
     </div> : <p className={styles.hint}>{t("try")}</p>}
     {target && !target.order && !instances && <p className={styles.hint}>{t("fixedHint")}</p>}
     <div>
-      <Checkbox name="merge-candidate" checked={trial} disabled={locked}
-        onChange={event => change(text, event.currentTarget.checked)}>{t("verifyTrial")}</Checkbox>
+      <Switch name="merge-candidate" checked={trial} disabled={locked}
+        onChange={event => change(text, event.currentTarget.checked)}>{t("verifyTrial")}</Switch>
       <p className={styles.hint}>{t(trial ? "trialHint" : "headHint")}</p>
     </div>
     {instances && script ? <ScriptChecks nodes={instances} task={script} locked={locked} onChange={editNodes} /> : <>

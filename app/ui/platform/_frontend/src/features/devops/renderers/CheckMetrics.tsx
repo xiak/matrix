@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Dialog, FormField, Spinner } from "@ui/xiak";
+import { Alert, Button, Checkbox, ChoiceGroup, Dialog, FormField, Spinner } from "@ui/xiak";
 import { checkHistory, checkMetrics, validWindow, type CheckHistory, type CheckMetrics, type CheckSample, type HistoryItem } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
@@ -250,20 +250,14 @@ export function CheckMetricsDialog({ project, projects, tenant, routes, pipeline
           invalidate(undefined);
           submit({ ...draft });
         }}>
-          {projects && <fieldset className={styles.projects}>
-            <legend>{t("projects")} · {chosen.length} / 8</legend>
-            <div>
-              {projects.map(p => <label key={p.id}>
-                <input name="history-project" type="checkbox" value={p.id} checked={chosen.includes(p.id)}
-                  disabled={chosen.length === 8 && !chosen.includes(p.id)} onChange={event => {
-                    submit(undefined);
-                    invalidate(undefined);
-                    choose(event.currentTarget.checked ? [...chosen, p.id] : chosen.filter(id => id !== p.id));
-                  }} />
-                <span>{p.name}{p.id !== p.name && <small>{p.id}</small>}</span>
-              </label>)}
-            </div>
-          </fieldset>}
+          {projects && <ChoiceGroup className={styles.projects} layout="grid" legend={t("projects") + " · " + chosen.length + " / 8"}>
+            {projects.map(p => <Checkbox key={p.id} name="history-project" value={p.id} checked={chosen.includes(p.id)}
+              description={p.id !== p.name && p.id} disabled={chosen.length === 8 && !chosen.includes(p.id)} onChange={event => {
+                submit(undefined);
+                invalidate(undefined);
+                choose(event.currentTarget.checked ? [...chosen, p.id] : chosen.filter(id => id !== p.id));
+              }}>{p.name}</Checkbox>)}
+          </ChoiceGroup>}
           <FormField.Group columns={2}>
             {(["from", "until"] as const).map(k => <FormField.DateTime label={t(k)} key={k}
               name={"metrics-" + k} required value={draft[k]} onChange={event => {

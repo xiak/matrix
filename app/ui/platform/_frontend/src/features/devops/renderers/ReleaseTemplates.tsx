@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, Copy, Pencil, Workflow } from "lucide-react";
-import { Alert, Button, Checkbox, CreateButton, Dialog, FormField, Input, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
+import { Alert, Button, CreateButton, Dialog, FormField, Input, PageHeader, Spinner, Switch, Table, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, sameGraph, templateName, type Graph } from "../domain/releaseGraph";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -178,9 +178,9 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
             <Input name="template-name" value={edit.name} autoComplete="off" disabled={saving} required
               placeholder={t("placeholder")} onChange={e => setEdit({ ...edit, name: e.currentTarget.value })} />
           </FormField>}
-        <Checkbox name="template-plan-required" checked={!!edit.graph.planRequired} disabled={saving || edit.graph.nodes.some(n => n.task)}
+        <Switch name="template-plan-required" checked={!!edit.graph.planRequired} disabled={saving || edit.graph.nodes.some(n => n.task)}
           onChange={e => setEdit({ ...edit, graph: e.currentTarget.checked ? { ...edit.graph, planRequired: true } :
-            { nodes: edit.graph.nodes, edges: edit.graph.edges } })}>{plan("title")}</Checkbox>
+            { nodes: edit.graph.nodes, edges: edit.graph.edges } })}>{plan("title")}</Switch>
         <p role="status">{issue ? flow(issue) : edit.graph.nodes.some(n => n.task) ? flow("tasks.locked") : t("separate")}</p>
         <TaskWarning tasks={tasks} />
       </div> : detail && latest && <>

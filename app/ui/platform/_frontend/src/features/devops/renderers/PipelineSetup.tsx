@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { RefreshButton, Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormActions, FormField, Input, PageHeader, Spinner, Steps, Typography } from "@ui/xiak";
+import { RefreshButton, Checkbox, ChoiceGroup, NativeSelect, Radio, Alert, Badge, Button, FormActions, FormField, Input, PageHeader, Spinner, Steps, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -217,29 +217,26 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
               <Typography.Text tone="muted">{t(`nodeState.${catalog.online ? n.state : "OFFLINE"}`)}</Typography.Text>
             </Checkbox>)}
           </div>
-          {managed && selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("recycle")}>
-            <strong>{t("recycle")}</strong>
+          {managed && selected.length > 0 && <ChoiceGroup layout="buttons" legend={t("recycle")}>
             {[30, 120, 600].map((seconds) =>
               <Button key={seconds} type="button" disabled={verifyResume} aria-pressed={policy.recycleSeconds === seconds}
                 variant="ghost"
                 onClick={() => setPolicy({ ...policy, recycleSeconds: seconds })}>{t("idle", { seconds })}</Button>)}
-          </div>}
-          {selected.length > 0 && <div className={styles.actions} role="group" aria-label={t("minNodes")}>
-            <strong>{t("minNodes")}</strong>
+          </ChoiceGroup>}
+          {selected.length > 0 && <ChoiceGroup layout="buttons" legend={t("minNodes")}>
             {managed && <Button type="button" disabled={verifyResume} aria-pressed={!policy.minNodes} variant="ghost"
               onClick={() => setPolicy({ ...policy, minNodes: undefined })}>{t("scaleZero")}</Button>}
             {Array.from({ length: policy.parallelism }, (_, i) => i + 1).map((count) =>
               <Button key={count} type="button" disabled={verifyResume} aria-pressed={policy.minNodes === count}
                 variant="ghost"
                 onClick={() => setPolicy({ ...policy, minNodes: count })}>{t("warm", { count })}</Button>)}
-          </div>}
+          </ChoiceGroup>}
         </>}
-        {maxNodes > 0 && <div className={styles.actions} role="group" aria-label={t("budget")}>
-          <strong>{t("budget")}</strong>
+        {maxNodes > 0 && <ChoiceGroup layout="buttons" legend={t("budget")}>
           {Array.from({ length: maxNodes }, (_, i) => i + 1).map((limit) => <Button key={limit} type="button" disabled={verifyResume} aria-pressed={policy.parallelism === limit}
             variant="ghost"
             onClick={() => setPolicy({ ...policy, parallelism: limit, ...(policy.minNodes ? { minNodes: Math.min(policy.minNodes, limit) } : {}) })}>{t("workers", { count: limit })}</Button>)}
-        </div>}
+        </ChoiceGroup>}
         {verifyResume ? <Typography.Text tone="muted" data-verify-resume>{t("verifyResume")}</Typography.Text>
           : <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>}
         <FormActions layout="inline" hint={!dirty && (policy.paused || catalog.online) &&
@@ -318,12 +315,12 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
         <div className={styles.fieldInfo}><strong>{t("destination")}</strong><p>Zot · {profile.repository}</p>
           <code title={profile.registryPin}>{profile.registryPin.slice(0, 23)}…</code></div>
       </FormField.Group>
-      <div className={styles.actions} role="group" aria-label={t("target")}>
+      <ChoiceGroup layout="buttons" legend={t("target")}>
         <Button type="button" disabled={busy} variant="ghost" aria-pressed={!draft.deploy}
           onClick={() => setDraft({ ...draft, deploy: false })}>{t("publishOnly")}</Button>
         <Button type="button" disabled={busy || !host} variant="ghost" aria-pressed={draft.deploy}
           onClick={() => setDraft({ ...draft, deploy: true })}>{t("autoDeploy")}</Button>
-      </div>
+      </ChoiceGroup>
       {draft.deploy && host ? <dl className={styles.properties}>
         <dt>{t("target")}</dt><dd>{host.applicationId} / {host.deploymentId} / {host.component}</dd>
         <dt>{t("generation")}</dt><dd>{host.generation} → {host.generation + 1}</dd>
@@ -368,33 +365,31 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
       <div className={styles.fieldInfo}><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
         <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
     </FormField.Group>
-    <fieldset className={styles.choices} disabled={busy}>
-      <legend>{t("permission")}</legend>
-      {options.repositories.map((b) => <Radio key={b.externalRepositoryId} className={styles.choice} name="repositoryId" value={b.externalRepositoryId} required
+    <ChoiceGroup legend={t("permission")} disabled={busy}>
+      {options.repositories.map((b) => <Radio key={b.externalRepositoryId} name="repositoryId" value={b.externalRepositoryId} required
+          description={<code>{b.trustedDefaultBranch}</code>}
           checked={b.externalRepositoryId === value.externalRepositoryId}
           onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })}>
-        <strong>{b.repositoryPath}</strong><code>{b.trustedDefaultBranch}</code>
+        <strong>{b.repositoryPath}</strong>
       </Radio>)}
-    </fieldset>
-    <div className={styles.actions} role="group" aria-label={t("target")}>
-      <strong>{t("target")}</strong>
+    </ChoiceGroup>
+    <ChoiceGroup layout="buttons" legend={t("target")}>
       {(["none","existing","new"] as const).map((mode) => <Button key={mode} type="button"
         disabled={busy || (mode !== "none" && (!hosting || !options.hosting)) || (mode === "new" && (!canProvision || !options.starter))}
         variant="ghost" aria-pressed={mode === value.hosting}
         onClick={() => mode === "existing" ? loadTargets() :
           patch({ hosting: mode, selectedTarget: undefined, applicationId: "", deploymentId: "", component: "web" })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
-    </div>
+    </ChoiceGroup>
     {!hosting && <Typography.Text tone="muted">{t("noHosting")}</Typography.Text>}
-    {value.hosting === "existing" && <fieldset className={styles.choices} disabled={busy}>
-      <legend>{t("liveHint")}</legend>
+    {value.hosting === "existing" && <ChoiceGroup legend={t("liveHint")} disabled={busy}>
       {!targets.length && <p>{t("noTargets")}</p>}
-      {targets.map((item) => <Radio className={styles.choice} key={item.deploymentId + "/" + item.component} name="hostTarget" required value={item.deploymentId + "/" + item.component}
+      {targets.map((item) => <Radio key={item.deploymentId + "/" + item.component} name="hostTarget" required value={item.deploymentId + "/" + item.component}
+          description={<code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>}
           checked={value.selectedTarget === item} onChange={() => patch({ applicationId: item.applicationId,
             deploymentId: item.deploymentId, component: item.component, selectedTarget: item })}>
         <strong>{item.applicationId} / {item.deploymentId} / {item.component}</strong>
-        <code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>
       </Radio>)}
-    </fieldset>}
+    </ChoiceGroup>}
     {value.hosting === "new" ? <>
       <FormField.Group columns={3}>
         {field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}
@@ -416,7 +411,7 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
           <code>{value.hosting === "none" ? t("publishOnly") : value.selectedTarget ?
             value.deploymentId + " / " + value.component : t("noSelection")}</code>
         </div>
-        <Checkbox className={styles.consent} name="authorizeRepository" required disabled={!selected || !value.executorId || !value.repository ||
+        <Checkbox name="authorizeRepository" required disabled={!selected || !value.executorId || !value.repository ||
             (value.hosting === "existing" && !value.selectedTarget)} checked={value.authorizeRepository}
             onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })}>
           <span>{t("authorizeRepository")} {value.selectedTarget && t("authorizeTarget")}</span>

@@ -30,7 +30,7 @@ export { EmptyState } from "./empty-state/EmptyState";
 export { ExpandableSearch, SearchInput, type ExpandableSearchProps } from "./input/SearchInput";
 export { Alert, HelpDisclosure } from "./feedback/Alert";
 export { ReadBoundary, type ReadBoundaryLabels, type ReadDiagnostic, type ReadStatus } from "./read-boundary/ReadBoundary";
-export { Radio, RadioGroup, Checkbox } from "./choice/Choice";
+export { ChoiceGroup, Radio, RadioGroup, Checkbox, Switch } from "./choice/Choice";
 export { usePopover, popoverSurface } from "./popover/Popover";
 export { Dialog, Drawer } from "./dialog/Dialog";
 export { Statistic } from "./statistic/Statistic";
