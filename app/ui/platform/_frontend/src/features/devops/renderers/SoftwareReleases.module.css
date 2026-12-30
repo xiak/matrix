@@ -1,4 +1,5 @@
 .workspace {
+  scroll-margin-block-start: var(--xiak-scroll-inset);
   container-type: inline-size;
   color: var(--xiak-color-text-base);
   display: grid;
