@@ -2271,8 +2271,15 @@ describe("live console authority and navigation", () => {
     await waitFor(() => expect(document.querySelector("[data-inbox=changed]")).toBeTruthy());
     expect(screen.queryByText("Deploy a")).toBeNull();
     result = "ready";
-    fireEvent.click(document.querySelector("[data-action=refresh-my-work]")!);
+    const refresh = document.querySelector<HTMLButtonElement>("[data-action=refresh-my-work]")!;
+    const icon = refresh.querySelector("svg");
+    fireEvent.click(refresh);
+    expect(refresh.disabled).toBe(true);
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(refresh);
     await screen.findByText("Deploy a");
+    expect(document.querySelector("[data-action=refresh-my-work] svg")).toBe(icon);
+    expect(refresh.disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(screen.getByText("Deploy i")).toBeTruthy();
     result = "denied";

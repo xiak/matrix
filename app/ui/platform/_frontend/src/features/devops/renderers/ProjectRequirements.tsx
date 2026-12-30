@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus } from "lucide-react";
 import {
   Alert, Badge, Button, ContentPage, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
   type CursorPosition
@@ -24,7 +24,7 @@ import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCale
 import { ReleaseBaseline } from "./ReleaseBaseline";
 import { PipelineEvidence, WorkflowTrace } from "./WorkflowRun";
 import { WorkflowVerification } from "./WorkflowVerification";
-import { useProjectRead } from "./useProjectRead";
+import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
 type Props = {
@@ -58,18 +58,25 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   const delivery = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
   const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
   const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant };
+  const after = pages.at(-1);
+  const read = useMemo(() => selection || denied ? undefined :
+    (signal: AbortSignal) => client.list(after, linked, signal, view.release), [selection, denied, client, after, linked, view.release]);
+  const result = useProjectRead<RequirementPage>(read, onExpired, ({ error }) => {
+    if (error === "denied") onDenied();
+  }, 0, revision);
   useEffect(() => { header.current?.focus(); }, [selection, denied]);
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
     aria-label={t("title")} className={styles.workspace}>
     {!selection && <PageHeader title={t("title")} context={project.name}
       back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
-      refresh={{ action: "refresh-requirements", label: t("refresh"), onClick: () => { deny(false); reload(revision + 1); } }}
-      actions={!denied && !salesClosed && !linked && <Button data-action="new-requirement" onClick={() => open("new")}>
-        <Plus aria-hidden />{t("new")}
+      refresh={{ action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
+        onClick: () => { deny(false); reload(revision + 1); } }}
+      actions={!denied && !salesClosed && !linked && <Button data-action="new-requirement" title={t("new")} onClick={() => open("new")}>
+        <Plus aria-hidden /><span>{t("new")}</span>
       </Button>} />}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
-      !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} revision={revision} pages={pages}
+      !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} result={result} pages={pages}
         initial={position} remember={remember} browse={browse} open={open} view={view} update={update} search={(release) => {
           update({ calendar: view.calendar, release });
           browse([]);
@@ -80,24 +87,18 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   </section>;
 }
 
-function Directory({ client, source, linked, revision, pages, browse, initial, remember, open, view, update, search, subjectId, salesClosed }: {
+function Directory({ client, source, linked, result, pages, browse, initial, remember, open, view, update, search, subjectId, salesClosed }: {
   initial?: CursorPosition; remember(position: CursorPosition): void;
   subjectId?: string; salesClosed: boolean;
-  client: Client; source: Source; linked?: ChangeReference; revision: number; pages: string[];
+  client: Client; source: Source; linked?: ChangeReference; result: ProjectReadResult<RequirementPage> | undefined; pages: string[];
   view: ScheduleView; update(view: ScheduleView): void; search(release?: string): void;
   browse(pages: string[]): void; open(selection: Selection): void;
 }) {
   const t = useTranslations("Requirements");
   const collection = useTranslations("Collection");
-  const after = pages.at(-1);
   const [inspecting, inspect] = useState(false);
   const [duty, showDuty] = useState(false);
   const [baseline, showBaseline] = useState(false);
-  const read = useMemo(() => (signal: AbortSignal) => client.list(after, linked, signal, view.release),
-    [client, after, linked, view.release]);
-  const result = useProjectRead<RequirementPage>(read, source.onExpired, ({ error }) => {
-    if (error === "denied") source.onDenied();
-  }, 0, revision);
   const { paginate, reset, pageSize, offsets } = useDirectoryPagination({
     cursors: pages, browse, initial, next: result?.data?.nextAfter,
     onChange: () => update({ calendar: view.calendar, release: view.release })
@@ -241,6 +242,9 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
     <PageHeader ref={header} title={t(editable ? item ? "edit" : "new" : "details")}
       back={{ label: t("returnList"), disabled: busy, onClick: () => open() }}
       context={item && <><State value={item.state} /><span>{item.id} · v{item.version}</span></>}
+      refresh={!history && (!editable || (item && problem)) && (item || selection !== "new") ? {
+        action: "refresh-requirement", label: t("refresh"), refreshing: !result && !item, disabled: busy, onClick: refresh
+      } : undefined}
       actions={(!editable || (item && problem)) && <>
         {item && latest && <>
           <Button size="small" disabled={busy || item.version <= 1} variant="ghost" data-action="previous-version"
@@ -252,10 +256,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
             onClick={() => open({ id: item.id, version: item.version + 1, latest })}>
             <span className={styles.toolLabel}>{t("next")}</span><ChevronRight aria-hidden /></Button>
         </>}
-        {(item || selection !== "new") && <Button size="small" variant="ghost" data-action="refresh-requirement" disabled={busy}
-          aria-label={t(history ? "latest" : "refresh")} title={t(history ? "latest" : "refresh")}
-          onClick={refresh}><RefreshCw aria-hidden /><span className={history ? undefined : styles.toolLabel}>
-            {t(history ? "latest" : "refresh")}</span></Button>}
+        {history && <Button size="small" variant="ghost" data-action="refresh-requirement" disabled={busy || !result}
+          onClick={refresh}>{t("latest")}</Button>}
         {item && !history && !salesClosed && !editing && !problem && item.state !== "ACCEPTED" &&
           <Button data-action="edit-requirement" variant="secondary" size="small" disabled={busy}
             aria-label={t("edit")} title={t("edit")} onClick={() => edit(true)}>

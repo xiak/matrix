@@ -2,7 +2,7 @@
 
 import { useMemo, useState, type RefObject } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Dialog, FormField, Input, NativeSelect, Spinner } from "@ui/xiak";
+import { RefreshButton, Alert, Button, Dialog, FormField, Input, NativeSelect, Spinner } from "@ui/xiak";
 import { planNodes, type Graph } from "../domain/releaseGraph";
 import { samePin, teamPin, validReason, type TeamPin } from "../domain/teamTask";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -44,8 +44,8 @@ export function TaskWarning({ tasks, armed = false }: { tasks: PlanTasks; armed?
   if (!tasks.issue) return null;
   return <div className={styles.line} data-task-issue={tasks.issue}>
     <span role="status">{t(armed && tasks.issue === "changed" ? tasks.excessive ? "excessive" : "needsUpdate" : tasks.issue)}</span>
-    {tasks.issue !== "loading" && <Button variant="ghost" size="small" data-action="refresh-plan-tasks"
-      onClick={tasks.refresh}>{t("refresh")}</Button>}
+    <RefreshButton data-action="refresh-plan-tasks" label={t("refresh")} refreshing={tasks.issue === "loading"}
+      onClick={tasks.refresh} />
   </div>;
 }
 
@@ -85,6 +85,8 @@ export function ChooseTask({ graph, tasks, replace, close, choose }: {
   const current = used.find(n => n.id === replace)?.task;
   const selected = options?.find(a => a.id === id);
   return <Dialog open title={t(replace ? "replace" : "add")} closeLabel={f("dismiss")} onClose={close}
+    headerActions={<RefreshButton data-action="reload-plan-options" label={t("refresh")} refreshing={!tasks.error && !options}
+      onClick={() => { select(""); tasks.refresh(); }} />}
     footer={<>
       <Button variant="secondary" onClick={close}>{f("dismiss")}</Button>
       <Button data-confirm="add-plan-check" disabled={!selected || samePin(current, selected)} onClick={() => {
@@ -107,8 +109,6 @@ export function ChooseTask({ graph, tasks, replace, close, choose }: {
         <TaskProof pin={selected} />
       </div>}
       <p>{t("gate")}</p>
-      {(tasks.error || options) && <Button variant="ghost" size="small" data-action="reload-plan-options"
-        onClick={() => { select(""); tasks.refresh(); }}>{t("refresh")}</Button>}
     </div>
   </Dialog>;
 }

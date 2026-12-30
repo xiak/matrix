@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Dialog, FormField, Input, UserReference } from "@ui/xiak";
+import { RefreshButton, Alert, Button, Dialog, FormField, Input, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validText } from "../domain/requirement";
 import {
@@ -82,10 +82,12 @@ export function ReleaseBaseline({ client, release, report, subjectId, onClose, o
   }
   const close = () => onClose(attempted.current);
   return <Dialog open busy={busy} title={t("title")} closeLabel={t("close")} onClose={close}
+    headerActions={!problem && !previous && !saved && <RefreshButton label={r("refresh")} data-action="refresh-baseline"
+      disabled={busy} refreshing={!result} onClick={() => load(channel)} />}
     footer={<>
       {problem ? <Button variant="secondary" data-action="back-integration" onClick={close}>{t("again")}</Button> :
-        <Button variant="secondary" data-action="refresh-baseline" disabled={busy || !result} onClick={() => load(channel)}>
-          {previous || saved ? r("latest") : r("refresh")}</Button>}
+        (previous || saved) && <Button variant="secondary" data-action="refresh-baseline" disabled={busy || !result}
+          onClick={() => load(channel)}>{r("latest")}</Button>}
       {available && <Button data-action="seal-baseline" onClick={() => ask(true)}>{t("seal")}</Button>}
     </>}>
     <section className={styles.integration} data-baseline-channel={channel} data-baseline-version={view?.version}

@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
+import { RefreshButton, Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -194,9 +194,8 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
         {nodes.length > 0 && <>
           <div className={styles.header}>
             <strong>{t("poolNodes", { selected: selected.length, total: nodes.length })}</strong>
-            {manage && <Button type="button" variant="ghost" disabled={dirty} onClick={() => void submit("refresh")}>
-              {t("refreshNodes")}
-            </Button>}
+            {manage && <RefreshButton disabled={dirty || busy} refreshing={stage === "discover"} label={t("refreshNodes")}
+              onClick={() => void submit("refresh")} />}
           </div>
           <Typography.Text tone="muted">{t(managed ? "hostHint" : "nodeHint")}</Typography.Text>
           <div className={styles.nodeList}>

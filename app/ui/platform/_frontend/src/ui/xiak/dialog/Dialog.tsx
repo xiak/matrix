@@ -110,6 +110,13 @@ export function Dialog({ open, title, closeLabel, onClose, busy = false, loading
     event.preventDefault();
     event.stopPropagation();
     if (!busy) onClose();
+  }} onClickCapture={event => {
+    // Reserve the current height only while a header refresh replaces the body with loading content.
+    const target = event.target;
+    const node = event.currentTarget;
+    if (target instanceof Element && target.closest("dialog") === node && target.closest("header [data-refresh]")) {
+      node.style.setProperty("--refresh-height", node.getBoundingClientRect().height + "px");
+    }
   }} onKeyDown={(event) => {
     // Modal keyboard interaction must not invoke global console shortcuts.
     event.stopPropagation();

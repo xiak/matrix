@@ -188,6 +188,10 @@ button.returnLink > svg {
   gap: var(--xiak-toolbar-gap);
   min-width: 0;
 }
+/* Reserve the refresh target in the action group even when the last filter disappears. */
+.pageHeader:has(.pageActions > .refresh) .pageSearch {
+  flex-basis: min(100%, calc(11rem - var(--xiak-control-height) - var(--xiak-toolbar-gap)));
+}
 .pageSearch .pageIdentity .pageTitle {
   white-space: nowrap;
   overflow: hidden;
@@ -207,16 +211,40 @@ button.returnLink > svg {
 }
 @container matrix-page-content (width < 38rem) {
   .pageIdentity:has(> select) { display: contents; }
-  .pageSearch > .pageIdentity .returnLink { width: var(--xiak-control-height); justify-content: center; }
-  .pageSearch > .pageIdentity .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
+  .pageHeader:has(.refresh, .pageSearch) .returnLink { width: var(--xiak-control-height); justify-content: center; }
+  .pageHeader:has(.refresh, .pageSearch) .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
 }
 @container matrix-page-content (width < 26rem) {
   .pageHeader { column-gap: var(--xiak-toolbar-gap); }
+  .pageHeader:has(.refresh) .pageIdentity:has(> bdi) {
+    flex-basis: 0;
+    flex-wrap: nowrap;
+    gap: var(--xiak-space-8);
+  }
+  .pageHeader:has(.refresh) .pageIdentity > bdi { flex: 1 1 0; }
+  .pageHeader:has(.refresh) .pageIdentity:has(> bdi) .pageTitle {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .pageActions > .refresh ~ button[title]:has(> svg + span) {
+    width: var(--xiak-control-height);
+    padding-inline: 0;
+  }
+  .pageActions > .refresh ~ button[title] > svg + span {
+    position: absolute;
+    width: .0625rem;
+    height: .0625rem;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
   /* The command portal stays mounted while a wizard replaces the directory. */
   .pageHeader:has(.pageActions > .refresh:only-child, .pageActions > .refresh:first-child + div:empty:last-child) .pageIdentity { flex-basis: 0; }
 }
 @container matrix-page-content (width < 16rem) {
-  .pageHeader:has([data-filter-toggle]) { --xiak-toolbar-gap: 0rem; }
+  .pageHeader:has(.pageSearch) { --xiak-toolbar-gap: 0rem; }
+  .pageHeader:has(.pageActions > .refresh) .pageSearch { flex-basis: 7rem; }
   .pageSearch:has([data-filter-toggle]) .pageTitle { font-size: var(--xiak-font-size-body); }
   .pageSearch > .pageIdentity > bdi { display: none; }
 }

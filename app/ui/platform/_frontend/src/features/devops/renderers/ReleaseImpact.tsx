@@ -2,8 +2,7 @@
 
 import { useCallback, useState } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshCw } from "lucide-react";
-import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { RefreshButton, Badge, Dialog, Table } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { Candidate, ReleaseFlow } from "../repositories/releaseFlow";
 import { releaseImpact } from "../repositories/releaseImpact";
@@ -22,7 +21,9 @@ export function ReleaseImpact({ flow, candidate, tenant, routes, credential, clo
     releaseImpact(routes, tenant, credential, flow, candidate.pipelineId, signal, onDenied),
   [routes, tenant, credential, flow, candidate.pipelineId, onDenied]);
   const result = useProjectRead(read, () => onDenied(401), undefined, 0, revision);
-  return <div className={styles.impactDialog}><Dialog open title={t("title")} closeLabel={t("close")} onClose={close}>
+  return <div className={styles.impactDialog}><Dialog open title={t("title")} closeLabel={t("close")} onClose={close}
+    headerActions={<RefreshButton data-action="refresh-impact" label={t("refresh")}
+      refreshing={!result} onClick={() => setRevision(v => v + 1)} />}>
     <div className={styles.preview} data-release-impact={candidate.pipelineId}
       data-impact-status={result?.error ?? (result ? "ready" : "loading")} aria-busy={!result}>
       <div className={styles.info}>
@@ -30,10 +31,6 @@ export function ReleaseImpact({ flow, candidate, tenant, routes, credential, clo
           <strong>{candidate.applicationId} / {candidate.deploymentId}</strong>
           <p>{t("component")} · {candidate.component}</p>
         </div>
-        <Button size="small" variant="ghost" data-action="refresh-impact" aria-disabled={!result}
-          aria-label={t("refresh")} title={t("refresh")} onClick={() => result && setRevision(v => v + 1)}>
-          {result ? <RefreshCw aria-hidden /> : <Spinner />}<span>{t("refresh")}</span>
-        </Button>
       </div>
       {!result ? <p role="status">{t("loading")}</p> : result.error ? <p role="alert">{t(result.error)}</p> :
         <ImpactDetails snapshot={result.data} candidate={candidate} />}

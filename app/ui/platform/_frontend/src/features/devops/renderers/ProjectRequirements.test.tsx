@@ -56,6 +56,28 @@ function decide(action: string) {
   fireEvent.click(confirm);
 }
 
+it("keeps one requirement refresh active and accepts another after a failed read", async () => {
+  const f = service(list);
+  let finish!: (response: Response) => void;
+  f.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; })).mockResolvedValueOnce(Response.json(list));
+  render(entry());
+  await screen.findByText(row.title);
+  const control = btn("refresh-requirements");
+  const icon = control.querySelector("svg");
+  fireEvent.click(control);
+  fireEvent.click(control);
+  expect(control.disabled).toBe(true);
+  expect(control.getAttribute("aria-busy")).toBe("true");
+  expect(btn("refresh-requirements").querySelector("svg")).toBe(icon);
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+  finish(Response.json({}, { status: 503 }));
+  await waitFor(() => expect(control.disabled).toBe(false));
+  fireEvent.click(control);
+  await screen.findByText(row.title);
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(control.hasAttribute("aria-busy")).toBe(false);
+});
+
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "reads only the chosen project and exact run on demand via $devops and clears on identity change", async (routes) => {
     const cursor = row.id + "." + "e".repeat(64);

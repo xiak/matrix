@@ -112,6 +112,28 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
       "Idempotency-Key": expect.stringMatching(/^console-[a-f0-9]{32}$/), Authorization: "Bearer session" } });
   });
 
+it("locks the release header only for the current list or record read", async () => {
+  const f = replies(page, page, draft, edited);
+  render(entry());
+  await screen.findByText(fields.title);
+  const directory = button("refresh-releases");
+  fireEvent.click(directory);
+  expect(directory.disabled).toBe(true);
+  fireEvent.click(directory);
+  await waitFor(() => expect(directory.disabled).toBe(false));
+  click("open-release");
+  await version(1);
+  const record = button("reload-release");
+  fireEvent.click(record);
+  expect(record.disabled).toBe(true);
+  expect(record.getAttribute("aria-busy")).toBe("true");
+  fireEvent.click(record);
+  await version(2);
+  expect(button("reload-release")).toBe(record);
+  expect(record.disabled).toBe(false);
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
 it("keeps cursor pages case-sensitive and clears the previous list on switching pipeline", async () => {
   const after = tag + "." + "0".repeat(64);
   const f = replies({ ...page, nextAfter: after }, { ...page, items: [summary(published)] },

@@ -186,13 +186,9 @@
   gap: .5rem .75rem;
   min-width: 0;
 }
-.integrationTools { container-type: inline-size; width: 100%; flex-wrap: nowrap; justify-content: flex-end; }
+.integrationTools { width: 100%; flex-wrap: nowrap; justify-content: flex-end; }
 .integrationTools > span { flex: 1 1 auto; overflow-wrap: anywhere; text-wrap: balance; }
 .integrationTools button { flex: none; }
-@container (max-width: 20rem) {
-  .integrationTools .refreshLabel { display: none; }
-  .integrationTools :is([data-action=refresh-integration], [data-action=refresh-release-integration], [data-action=refresh-duty]) { padding-inline: 0; width: 2.25rem; }
-}
 .summary { min-height: var(--xiak-badge-height); }
 .workflow {
   padding-top: .5rem;

@@ -30,8 +30,9 @@
   min-height: max(var(--xiak-touch-target), 2.15rem);
   justify-content: space-between;
 }
+.bar { --xiak-control-height-small: var(--xiak-control-height); gap: var(--xiak-toolbar-gap); }
 .bar > [data-expandable-search] { align-self: stretch; gap: inherit; }
-.bar > button:not([data-filter-toggle]), .heading button { color: var(--xiak-color-text-muted); }
+.heading button { color: var(--xiak-color-text-muted); }
 .heading button { margin-inline-start: auto; padding-inline-end: 0; font-weight: var(--xiak-font-weight-regular); }
 .heading button svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
 .tabs { align-self: stretch; border: 0; }

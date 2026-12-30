@@ -2,8 +2,8 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { History, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, Dialog, FormField, Input } from "@ui/xiak";
+import { History } from "lucide-react";
+import { RefreshButton, Alert, Badge, Button, Dialog, FormField, Input } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validText } from "../domain/requirement";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -140,8 +140,8 @@ export default function PlanPolicyDialog({ routes, tenant, project, credential, 
   </>;
   return <Dialog open title={t(confirming ? "confirmTitle" : "title")} busy={busy} footer={footer}
     closeLabel={t(confirming ? "cancel" : "close")} onClose={dismiss} loading={!result ? t("loading") : undefined}
-    headerActions={!confirming && <Button variant="ghost" iconOnly aria-label={t("refresh")} title={t("refresh")}
-      data-policy-action="REFRESH" disabled={!result} onClick={() => load()}><RefreshCw aria-hidden /></Button>}>
+    headerActions={!confirming && <RefreshButton data-policy-action="REFRESH" label={t("refresh")}
+      refreshing={!result} onClick={() => load()} />}>
     <div className={styles.content} data-policy-version={policy?.version} data-policy-source={policy?.source}>
       <div className={styles.summary} ref={heading} tabIndex={-1}>
         <strong>{project.name}{project.name !== project.id ? " · " + project.id : ""}</strong>

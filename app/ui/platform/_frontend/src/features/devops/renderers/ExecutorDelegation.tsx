@@ -2,8 +2,8 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Activity, Cable, CheckCircle2, GitPullRequest, Hammer, Link2, PackageCheck, RefreshCw, Shield, TriangleAlert } from "lucide-react";
-import { Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { Activity, Cable, CheckCircle2, GitPullRequest, Hammer, Link2, PackageCheck, Shield, TriangleAlert } from "lucide-react";
+import { RefreshButton, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -272,6 +272,8 @@ function GrantPanel(props: (Props | DeliveryProps) & {
         : title}
     </Button>
     {state && <Dialog open title={title} onClose={dismiss} closeLabel={scope("close")} busy={!!posting}
+      headerActions={!confirm && <RefreshButton ref={refresh} {...actionId("REFRESH")} label={label("refresh")}
+        disabled={!!posting} refreshing={state === "loading"} onClick={() => void run()} />}
       footer={confirm ? <>
         <Button variant="secondary" ref={cancel} onClick={dismiss}>{t("cancel")}</Button>
         <Button variant={confirm === "REVOKE" ? "danger" : "primary"}
@@ -293,9 +295,6 @@ function GrantPanel(props: (Props | DeliveryProps) & {
             <p>{delivery ? route("assignment", { name: props.timeline.projectId, version: props.timeline.executor!.version })
               : t("source") + " · " + props.catalog.capacity.sourceConnectionId}</p>
           </div>
-          {state !== "loading" && !confirm && <Button ref={refresh} iconOnly size="large" variant="ghost" title={label("refresh")}
-            {...actionId("REFRESH")} aria-label={label("refresh")} disabled={!!posting}
-            onClick={() => void run()}><RefreshCw aria-hidden /></Button>}
         </div>
         {typeof state === "string" ? <p role={state === "loading" ? "status" : "alert"} className={styles.delegationNotice}>
           {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{state === "changed" ? scope("changed") : label(state)}
@@ -408,7 +407,8 @@ export function PairedGrants(props: Props | (DeliveryProps & { kind: "build" | "
         {!(hosting && pending) && <p>{t("scope", { seconds: 60 })}</p>}
         {mismatch ? <>
           <p role="alert" className={styles.delegationNotice}><TriangleAlert aria-hidden />{t("mismatch")}</p>
-          <Button variant="secondary" {...{ ["data-" + (hosting ? "pair" : prefix) + "-action"]: "REFRESH" }} onClick={queryBoth}>{common("refresh")}</Button>
+          <RefreshButton {...{ ["data-" + (hosting ? "pair" : prefix) + "-action"]: "REFRESH" }}
+            label={common("refresh")} onClick={queryBoth} />
         </> : hosting ? delivery && <>
           <RoutePermitRow props={props} purpose="release" grant={first} hidden={!!second.confirm} locked={busy || second.state === "loading"} />
           <RoutePermitRow props={props} purpose="rollback" grant={second} hidden={!!first.confirm} locked={busy || first.state === "loading"} />
@@ -458,9 +458,8 @@ function GrantRow({ prefix, purpose, grant, locked, readOnly }: {
         <strong id={titleId}>{title}</strong>
         {plan && <Badge role="status" {...data("status", plan.status)} status={plan.status === "ACTIVE" ? "info" : "neutral"}>{common(plan.status)}</Badge>}
       </div>
-      <Button ref={refresh} {...data("action", "REFRESH")} variant="ghost" size="large" iconOnly disabled={locked || !!confirm || state === "loading"}
-        aria-label={t("refresh", { name: title })} title={t("refresh", { name: title })}
-        onClick={() => { restore.current = "refresh"; void run(); }}><RefreshCw aria-hidden /></Button>
+      <RefreshButton ref={refresh} {...data("action", "REFRESH")} disabled={locked || !!confirm} refreshing={state === "loading"}
+        label={t("refresh", { name: title })} onClick={() => { restore.current = "refresh"; void run(); }} />
     </div>
     {confirm ? <p role="alert" className={styles.delegationNotice}>
       <TriangleAlert aria-hidden />{purpose === "read" || purpose === "write"
@@ -535,9 +534,9 @@ function RoutePermitRow({ props, purpose, grant, locked, hidden }: {
         {plan && <Badge data-route-status={plan.status} role="status" status={plan.status === "ACTIVE" ? "info" :
           plan.status === "INCOMPLETE" ? "warning" : "neutral"}>{common(plan.status)}</Badge>}
       </div>
-      {!confirm && <Button variant="ghost" iconOnly size="large" ref={refresh} aria-label={scopeText("refresh", { name: title })}
-        data-pair-action="REFRESH" disabled={locked || state === "loading"}
-        onClick={() => { restore.current = "refresh"; void run(); }}><RefreshCw aria-hidden /></Button>}
+      {!confirm && <RefreshButton ref={refresh} label={scopeText("refresh", { name: title })}
+        data-pair-action="REFRESH" disabled={locked} refreshing={state === "loading"}
+        onClick={() => { restore.current = "refresh"; void run(); }} />}
     </div>
     {typeof state === "string" ? <p role={state === "loading" ? "status" : "alert"} className={styles.delegationNotice}>
       {state === "loading" ? <Spinner /> : <TriangleAlert aria-hidden />}{state === "changed" ? paired("changed") : common(state)}

@@ -114,6 +114,10 @@ it("opens the whole pipeline row, keeps focus and refreshes only the selected pi
   expect(orders.getAttribute("aria-current")).toBe("true");
   expect(orders.getAttribute("aria-description")).toMatch(/刷新|Refresh/);
   expect(dispatch.hasAttribute("aria-current")).toBe(false);
+  const refresh = orders.querySelector("svg:last-child");
+  fireEvent.click(orders);
+  expect(orders.getAttribute("aria-busy")).toBe("true");
+  expect(orders.querySelector("svg:last-child")).toBe(refresh);
   fireEvent.click(orders);
   await waitFor(() => expect(orders.getAttribute("aria-busy")).not.toBe("true"));
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("/api/platform/devops/v1/pipelines/orders/delivery?view=workbench"));
@@ -653,7 +657,8 @@ it("keeps the same pipeline visible while refreshing and clears it on loss of ac
   expect(fetcher).toHaveBeenCalledTimes(2);
   finish(Response.json({}, { status: 403 }));
   await waitFor(() => expect(current.isConnected).toBe(false));
-  expect(refresh).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("button", { name: /^刷新$|^Refresh$/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /^查看$|^View$/ })).toHaveProperty("disabled", false);
 });
 
 it("blocks paths, foreign receipts and expired sessions without retaining the previous success", async () => {

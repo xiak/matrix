@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { CheckCircle2, ClipboardCheck, GitBranch, LayoutTemplate, ListChecks, LockKeyhole, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
+import { CheckCircle2, ClipboardCheck, GitBranch, LayoutTemplate, ListChecks, LockKeyhole, ShieldCheck, Workflow } from "lucide-react";
+import { RefreshButton, Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, PageHeader, Skeleton, Spinner, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, sameGraph, type Graph, type TemplateOrigin } from "../domain/releaseGraph";
 import { planStatusAt, type ReleasePlan } from "../domain/releasePlan";
@@ -107,7 +107,8 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   const planStatus = usePlanStatus(flow);
   const [draft, setDraft] = useState<Graph>();
   const [intent, setIntent] = useState<Intent | "REPIN">();
-  const [pending, setPending] = useState(true);
+  const [operation, setOperation] = useState<"read" | "write" | undefined>("read");
+  const pending = !!operation;
   const [problem, setProblem] = useState<Failure>();
   const [saved, setSaved] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
@@ -143,7 +144,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       setPermissionsOpen(false);
       if (reviewLink) setFlow(undefined);
       setProblem("unavailable");
-      setPending(false);
+      setOperation(undefined);
     }, 30000);
     controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     try {
@@ -183,7 +184,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       clearTimeout(timeout);
       if (!controller.signal.aborted) {
         request.current = undefined;
-        setPending(false);
+        setOperation(undefined);
       }
     }
   }, [credential, deny, project.id, reviewLink, routes]);
@@ -233,7 +234,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       return edit({ ...graph, ...template(pipelines, action === "conditional") });
     }
     if (action === "reload") {
-      setPending(true);
+      setOperation("read");
       setSaved(false);
       void sync();
     } else if (flow && !locked) {
@@ -241,7 +242,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       if (action !== "SAVE" && !allowed(action, planStatusAt(flow, Date.now()))) return;
       if (action === "START" && !!flow.graph?.planRequired !== !!plan) return;
       if ((action === "APPROVE" || action === "REJECT") && expired(flow)) return expireApproval();
-      setPending(true);
+      setOperation("write");
       setSaved(false);
       const body: Command = action === "SAVE" ? { action, graph, ...(selected && { template: {
         templateId: selected.templateId, version: selected.version, contentDigest: selected.contentDigest
@@ -278,7 +279,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       context={<><bdi>{project.name}</bdi>
         {flow && !development && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
       </>}
-      refresh={{ action: "refresh", label: t("refresh"), disabled: pending, refreshing: pending, onClick: () => replace("reload") }}
+      refresh={{ action: "refresh", label: t("refresh"), disabled: pending, refreshing: operation === "read", onClick: () => replace("reload") }}
       actions={!development && <>
         {saved && <span role="status"><CheckCircle2 aria-hidden />{t("saved")}</span>}
         {draft && <span>{t("unsaved")}</span>}
@@ -358,7 +359,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       header={header} close={dismissIntent} confirm={(teamTasks, reason) => {
         if (!tasks.update || request.current) return;
         dismissIntent();
-        setPending(true);
+        setOperation("write");
         void sync({ action: "REPIN", expectedVersion: flow.version, teamTasks, reason }, undefined, flow);
       }} /> : intent === "START" && flow?.graph?.planRequired ?
       allowed("START") && <PlanStart project={project.id} tenant={tenant} routes={routes} credential={credential}
@@ -487,7 +488,7 @@ export function ProjectReview({ project, routes, credential, salesClosed, onExpi
     aria-label={t("review.title")} aria-busy={pending}>
     <PageHeader ref={header} title={t("review.title")} context={project.name}
       back={{ label: backLabel ?? t("back"), onClick: onBack, disabled: status === "submitting" }}
-      refresh={{ action: "refresh-review", label: t("refresh"), disabled: pending, onClick: refresh }}
+      refresh={{ action: "refresh-review", label: t("refresh"), refreshing: status === "loading", disabled: pending, onClick: refresh }}
       actions={batch && onCompose && <Button variant="ghost" data-action="review-compose"
         onClick={() => expired(batch) ? expire() : onCompose({ projectId: batch.projectId, version: batch.version,
           digest: batch.digest, expiresAt: batch.expiresAt })}><Workflow aria-hidden />{t("review.compose")}</Button>} />
@@ -634,6 +635,8 @@ function PermissionPreview({ flow, project, credential, routes, pending, dirty, 
     if (!event.repeat) dismiss();
   }}>
     <Dialog open title={t(confirming ? "confirmTitle" : "title")} closeLabel={t(confirming ? "cancelSwitch" : "close")}
+      headerActions={!confirming && (loading || preview !== "changed") && <RefreshButton ref={refresh} data-action="refresh-permissions"
+        label={t("refresh")} refreshing={loading} disabled={posting} onClick={() => setPreview("loading")} />}
       onClose={dismiss} busy={posting} fallbackFocusRef={header} footer={confirming ? <>
         <Button variant="secondary" disabled={posting} onClick={dismiss}>{t("back")}</Button>
         <Button variant="danger" data-confirm="enforce-permissions" loading={posting} disabled={!canSubmit}
@@ -650,10 +653,6 @@ function PermissionPreview({ flow, project, credential, routes, pending, dirty, 
             </div>
             <p>{flow.version ? t("saved", { version: flow.version }) : t("empty")}</p>
           </div>
-          {!confirming && (loading || preview !== "changed") && <Button ref={refresh} variant="ghost" size="small" data-action="refresh-permissions"
-            onClick={() => setPreview("loading")} aria-disabled={loading} aria-label={t(loading ? "loading" : "refresh")} title={t("refresh")}>
-            {loading ? <Spinner /> : <RefreshCw aria-hidden />}<span>{t("refresh")}</span>
-          </Button>}
         </div>
         {confirming ? <>
           <Alert status="warning">{t("impact")}</Alert>

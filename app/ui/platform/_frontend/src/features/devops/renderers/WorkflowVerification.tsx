@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, Network, RefreshCw } from "lucide-react";
-import { Alert, Badge, Button, Dialog, Spinner, Table } from "@ui/xiak";
+import { ChevronLeft, Network } from "lucide-react";
+import { RefreshButton, Alert, Badge, Button, Dialog, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { canVerify, verificationClient, type Verification, type VerificationLookup, type VerificationOrigin } from "../repositories/workflowVerification";
 import { useProjectRead } from "./useProjectRead";
@@ -100,10 +100,8 @@ function VerificationDialog({ routes, credential, tenant, project, item, ordinal
   return <Dialog open title={t(confirming ? "confirmTitle" : "title")} closeLabel={t("close")}
     size={timing && child && !confirming ? "wide" : "default"}
     busy={busy} onClose={close} loading={!result ? t("loading") : undefined}
-    headerActions={!confirming && <Button variant="ghost" iconOnly title={labels("refresh")} aria-label={labels("refresh")}
-      data-action="refresh-verification" aria-disabled={!result} onClick={() => result && refresh()}>
-      {result ? <RefreshCw aria-hidden /> : <Spinner />}
-    </Button>}
+    headerActions={!confirming && <RefreshButton data-action="refresh-verification" label={labels("refresh")}
+      refreshing={!result} onClick={() => refresh()} />}
     footer={confirming ? <>
       <Button variant="secondary" data-action="cancel-verification" disabled={busy} onClick={() => confirm(false)}>{labels("cancel")}</Button>
       <Button data-action="confirm-verification" disabled={busy || !mayStart} onClick={() => void submit()}>{t("confirm")}</Button>

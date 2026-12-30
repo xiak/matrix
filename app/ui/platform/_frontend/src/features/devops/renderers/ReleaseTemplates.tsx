@@ -141,19 +141,19 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
   return <section className={styles.composer} data-workflow-templates={project.id} aria-label={t("title")}>
     <PageHeader ref={header} title={edit ? t(edit.original ? "edit" : "new") : t("title")}
       context={project.name} back={{ label: directory ? t("back") : t("return"), disabled: saving, onClick: leave }}
-      search={directory && (search.value || (list?.data?.length ?? 0) > 1) ? search : undefined}
+      search={directory && (waiting || search.value || (list?.data?.length ?? 0) > 1) ? search : undefined}
       refresh={edit ? undefined : { action: "refresh-templates", label: t("refresh"), refreshing: waiting,
-        disabled: waiting, onClick: () => { if (directory) reset(); reload(); } }}
-      actions={!salesClosed && (directory ? !problem && list?.data && !full && <>
-        {current && <Button variant="secondary" data-action="copy-workflow" onClick={() => setEdit({ graph: current, name: "" })}>
-          <Copy aria-hidden />{t("copy")}</Button>}
-        <Button data-action="create-template" onClick={() => setEdit({ graph: template(pipelines, false), name: "" })}>
-          <Plus aria-hidden />{t("new")}</Button>
+        onClick: () => { if (directory) reset(); reload(); } }}
+      actions={!salesClosed && (directory ? !problem && !full && <>
+        {current && <Button variant="secondary" data-action="copy-workflow" disabled={waiting} title={t("copy")} onClick={() => setEdit({ graph: current, name: "" })}>
+          <Copy aria-hidden /><span>{t("copy")}</span></Button>}
+        <Button data-action="create-template" disabled={waiting} title={t("new")} onClick={() => setEdit({ graph: template(pipelines, false), name: "" })}>
+          <Plus aria-hidden /><span>{t("new")}</span></Button>
       </> : edit ? <Button data-action="save-template" disabled={!canSave}
         onClick={() => confirm("save-template")}>{t(edit.original ? "append" : "save")}</Button> :
-        detail && <>
-          {detail.version === latest?.version && <Button variant="secondary" data-action="edit-template"
-            onClick={() => { show(undefined); setEdit({ name: detail.name, graph: detail.graph, original: detail }); }}>
+        (detail || waiting) && <>
+          {selected?.version === latest?.version && <Button variant="secondary" data-action="edit-template" disabled={!detail}
+            onClick={() => { if (!detail) return; show(undefined); setEdit({ name: detail.name, graph: detail.graph, original: detail }); }}>
             <Pencil aria-hidden />{t("edit")}</Button>}
           {apply && <Button data-action="apply-template" disabled={!canApply}
             onClick={() => confirm("apply-template")}>{t("apply")}</Button>}
