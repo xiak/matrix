@@ -441,7 +441,6 @@
 }
 @container (max-width: 25rem) {
   .panel > .header .lookup button span, .full { display: none; }
-  .workspace[data-project-home] .project { flex: 1 0 100%; }
   .panel > .header .lookup button { min-width: var(--xiak-touch-target); }
   .compact { display: inline; }
   .executor { gap: .25rem; }

@@ -250,7 +250,7 @@ function History({ sample }: { sample: typeof samples[number] }) {
   </section>;
 }
 
-export default function PipelineRunPreview({ onBack, backLabel = "返回流水线" }: { onBack(): void; backLabel?: string }) {
+export default function PipelineRunPreview({ onBack, backLabel }: { onBack(): void; backLabel: string }) {
   const [number, setNumber] = useState<RunNumber>(() =>
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("diagram") === "130" ? 130 : 128);
   const [pick, setPick] = useState<Pick>(initial);

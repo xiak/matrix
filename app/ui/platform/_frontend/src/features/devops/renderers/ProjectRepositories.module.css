@@ -1,4 +1,5 @@
 .workspace {
+  scroll-margin-block-start: var(--xiak-scroll-inset);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;

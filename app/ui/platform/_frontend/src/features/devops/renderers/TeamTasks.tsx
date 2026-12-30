@@ -58,7 +58,7 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
         id: "task-state", label: collection("status"), value: filter, defaultValue: "", onChange: setStatus, disabled: loading,
         options: [{ value: "", label: collection("allStatuses") }, ...states.map(value => ({ value, label: t(value) }))]
       }} />}
-      back={{ label: m("title"), onClick: onBack }}
+      back={{ label: m("back"), onClick: onBack }}
       refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: loading, onClick: () => reload() }}
       actions={!salesClosed && tools.create && <CreateButton data-action="create-team-task" label={t("create")}
         disabled={!rows} aria-haspopup="dialog" onClick={() => select("new")} />} />

@@ -1036,7 +1036,6 @@
   },
   "VerificationGraph": {
     "title": "Source check graph",
-    "back": "Back to task market",
     "pipeline": "Pipeline",
     "sandbox": "Preview only",
     "reload": "Reload draft",
@@ -1093,6 +1092,7 @@
     "uncertain": "Result unknown. Reload the draft and check dependencies and the active revision."
   },
   "TaskMarket": {
+    "back": "Back to task market",
     "search": "Task name or ID",
     "REVIEWED_SCRIPT": "Reviewed shell script",
     "FILE_SIZE_RESULT": "Oversized file count",
@@ -2278,7 +2278,6 @@
     "workResults": "Page {page} of {pages}",
     "myProjects": "My projects",
     "allProjects": "All projects",
-    "backToWorkspace": "Back to workspace",
     "backToProjectWorkspace": "Back to project workspace",
     "backToWork": "Back to my work",
     "backToProjects": "Back to projects",
