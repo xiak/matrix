@@ -4,8 +4,8 @@
 :HL["/_next/static/chunks/2znzek2g2l39s.css","style"]
 :HL["/_next/static/chunks/43c3v4fccor9d.css","style"]
 :HL["/_next/static/chunks/149zduflzochf.css","style"]
-:HL["/_next/static/chunks/2oa-co4dhlzvq.css","style"]
+:HL["/_next/static/chunks/39l1h8sbspb_1.css","style"]
 :HL["/fonts/InterVariable.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"console","h":96,"c":"$Q2"}]]
-0:{"b":"matrix-4946f6d6161ff95e269a","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"matrix-7ef60198cf2882a684aa","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

@@ -2265,6 +2265,7 @@
     "myChanges": "我的重跑",
     "workReleases": "我的发布",
     "workSearch": "搜索标题、项目或 MR",
+    "collapseWorkSearch": "收起搜索",
     "workDeadline": "{time} 截止",
     "workResults": "{page} / {pages} 页",
     "myProjects": "我的项目",
