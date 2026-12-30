@@ -26,10 +26,8 @@
 .record { margin-inline-start: auto; }
 .record[open] { width: 100%; }
 .record code { display: block; user-select: all; }
-.fields { grid-template-columns: minmax(0, 21rem) minmax(0, 13rem); }
-.fields label { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--xiak-spacing-tight); }
-.fields label > span { font-weight: var(--xiak-font-weight-regular); }
-.fields > *, .inspector > * { min-width: 0; }
+.fields { max-width: 42rem; }
+.inspector > * { min-width: 0; }
 .editor, .node { background: var(--xiak-color-bg-panel); }
 .node { border: var(--xiak-border-subtle); }
 .editor {
@@ -697,7 +695,7 @@
   .needs { max-height: 16rem; overflow: auto; }
 }
 @container (width < 40rem) {
-  .fields, .products { grid-template-columns: minmax(0, 1fr); }
+  .products { grid-template-columns: minmax(0, 1fr); }
   .products .product, .inspector { padding: var(--xiak-spacing-default); }
   .products .glyph { width: 2.7rem; }
   .ports { display: grid; gap: 0; }

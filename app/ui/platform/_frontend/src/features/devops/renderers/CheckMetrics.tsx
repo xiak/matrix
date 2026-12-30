@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Button, Dialog, FormField, Input, Spinner } from "@ui/xiak";
+import { Alert, Button, Dialog, FormField, Spinner } from "@ui/xiak";
 import { checkHistory, checkMetrics, validWindow, type CheckHistory, type CheckMetrics, type CheckSample, type HistoryItem } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
@@ -264,13 +264,14 @@ export function CheckMetricsDialog({ project, projects, tenant, routes, pipeline
               </label>)}
             </div>
           </fieldset>}
-          {(["from", "until"] as const).map(k => <FormField label={t(k)} key={k}>
-            <Input name={"metrics-" + k} type="datetime-local" step="1" required value={draft[k]} onChange={event => {
-              submit(undefined);
-              invalidate(undefined);
-              edit({ ...draft, [k]: event.currentTarget.value });
-            }} />
-          </FormField>)}
+          <FormField.Group columns={2}>
+            {(["from", "until"] as const).map(k => <FormField.DateTime label={t(k)} key={k}
+              name={"metrics-" + k} required value={draft[k]} onChange={event => {
+                submit(undefined);
+                invalidate(undefined);
+                edit({ ...draft, [k]: event.currentTarget.value });
+              }} />)}
+          </FormField.Group>
           <Button type="submit" data-action={projects ? "run-history" : "refresh-check-metrics"} disabled={!canRead}>{t(projects ? "query" : "read")}</Button>
         </form>
         {!valid ? <p role="alert">{t("invalid")}</p> : error ? <Alert status="warning">{t(error)}</Alert> :

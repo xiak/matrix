@@ -267,9 +267,9 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
 }
 .jointHost {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: .5rem;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--xiak-form-gap);
+  align-items: end;
 }
 .jointHost > * { min-width: 0; }
 @container (max-width: 35rem) {
@@ -408,8 +408,6 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   grid-template-columns: minmax(0, 1fr);
 }
 .formGrid > * { min-width: 0; }
-.risk { width: min(100%, 16rem); }
-.formGrid input, .formGrid textarea { min-width: 0; max-width: 100%; }
 .formGrid textarea { min-height: 6rem; }
 @container (max-width: 52rem) {
   .split { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
@@ -425,7 +423,6 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   .record [data-action=next-version] { margin-inline-end: auto; }
   .header .row:first-child button { padding-inline-start: 0; }
   .workspace button:not([data-action=open-requirement]) { white-space: normal; }
-  .risk { width: 100%; }
   .reference { gap: .375rem; grid-template-columns: minmax(0, 1fr) auto; }
   .reference > svg { display: none; }
   .reference button { max-width: 8rem; }

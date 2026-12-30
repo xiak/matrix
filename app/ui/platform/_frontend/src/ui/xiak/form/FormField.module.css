@@ -16,11 +16,32 @@
   align-items: start;
   gap: var(--xiak-form-gap, var(--xiak-space-24)) var(--xiak-spacing-comfortable);
 }
-.grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
-@container xiak-fields (width < 32rem) {
-  .grid { grid-template-columns: minmax(0, 1fr); }
+.grid:not([data-columns]) > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.grid[data-columns] {
+  gap: var(--xiak-form-gap, var(--xiak-space-16));
 }
-.field, .implicit { display: grid; align-content: start; min-width: 0; gap: var(--xiak-form-label-gap, var(--xiak-spacing-narrow)); }
+.grid[data-columns] > * { min-width: 0; }
+/* Leave room for a complete date, seconds, AM/PM and the native picker. */
+@container xiak-fields (width >= 44rem) {
+  .grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container xiak-fields (width < 32rem) {
+  .grid:not([data-columns]) { grid-template-columns: minmax(0, 1fr); }
+}
+@container xiak-fields (width < 29rem) {
+  .grid[data-columns] { grid-template-columns: minmax(0, 1fr); }
+}
+.field, .implicit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  gap: var(--xiak-form-label-gap, var(--xiak-spacing-narrow));
+}
+.field[data-form-field="medium"] { width: min(100%, 32rem); }
+@media (width >= 48em) {
+  .field[data-form-field="short"] { width: min(100%, 16rem); }
+}
 .labelRow { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-narrow); }
 .field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-label); font-size: var(--xiak-form-label-size, var(--xiak-font-size-control)); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); }
 .required { display: none; margin-inline-start: var(--xiak-spacing-narrow); color: var(--xiak-color-danger-text); }

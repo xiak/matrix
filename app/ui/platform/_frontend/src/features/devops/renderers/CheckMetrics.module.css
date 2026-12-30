@@ -12,8 +12,7 @@
 .panel h3, .panel p, .panel dl, .panel dd { margin: 0; }
 .panel h3, .panel strong { font-size: inherit; font-weight: var(--xiak-font-weight-semibold); }
 .panel p, .panel dt, .panel time, .ids, .digest { font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
-.panel form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: .75rem; align-items: end; }
-.panel input, .panel form > * { min-width: 0; max-width: 100%; }
+.panel form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--xiak-form-gap); align-items: end; }
 .head, .panel summary { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; }
 .panel section { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .panel dl, .band { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .625rem; }
@@ -65,15 +64,14 @@
 .projects input { flex: none; margin: 0; width: 1rem; height: 1rem; }
 .projects small { display: block; color: var(--xiak-color-text-muted); }
 @container metrics (max-width: 40rem) {
-  .panel form { grid-template-columns: repeat(2, minmax(0,1fr)); }
-  .panel form button { grid-column: 1 / -1; }
+  .panel form { grid-template-columns: minmax(0, 1fr); }
+  .panel form button { justify-self: end; }
   .panel .outcomes { grid-template-columns: repeat(3, minmax(0,1fr)); }
   .band { grid-template-columns: minmax(0,1fr); }
   .band > div { display: flex; gap: .5rem; align-items: baseline; }
   .panel summary > :nth-child(2) { order: 1; width: 100%; padding-inline-start: 1.25rem; }
 }
 @container metrics (max-width: 30rem) {
-  .panel form { grid-template-columns: minmax(0,1fr); }
   .band dl { grid-template-columns: minmax(0,1fr); gap: .25rem; }
   .steps summary { column-gap: .5rem; }
   .band > div { flex-wrap: wrap; }

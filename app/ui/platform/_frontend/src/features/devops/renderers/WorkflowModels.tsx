@@ -202,14 +202,16 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
       </div>}
       {value && <>
         {!current && <div className={styles.fields}>
-          <FormField label={t("name")}><Input name="model-name" required value={value.name} autoComplete="off"
-            placeholder={t("placeholder")} title={value.name} invalid={!!value.name && !validName(value.name)} disabled={!editable} onChange={e => {
-              if (failure === "invalid") fail(undefined);
-              edit({ ...value, name: e.currentTarget.value });
-            }} /></FormField>
-          <ModelChoice label={t("subject")} t={t} name="model-subject" value={value.subject} disabled={!editable}
-            options={subjects.map(s => ({ value: s, label: t(`subjects.${s}`) }))}
-            change={subject => edit({ ...value, subject: subject as Definition["subject"] })} />
+          <FormField.Group columns={2}>
+            <FormField label={t("name")}><Input name="model-name" required value={value.name} autoComplete="off"
+              placeholder={t("placeholder")} title={value.name} invalid={!!value.name && !validName(value.name)} disabled={!editable} onChange={e => {
+                if (failure === "invalid") fail(undefined);
+                edit({ ...value, name: e.currentTarget.value });
+              }} /></FormField>
+            <ModelChoice label={t("subject")} t={t} name="model-subject" value={value.subject} disabled={!editable}
+              options={subjects.map(s => ({ value: s, label: t(`subjects.${s}`) }))}
+              change={subject => edit({ ...value, subject: subject as Definition["subject"] })} />
+          </FormField.Group>
         </div>}
         <WorkflowEditor key={reload} graph={value.graph} editable={editable} busy={busy} leave={leave}
           templates={salesClosed ? undefined : () => ask("fromTemplate")}

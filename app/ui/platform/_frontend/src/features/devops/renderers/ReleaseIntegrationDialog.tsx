@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { RefreshButton, Alert, Badge, Button, Dialog, NativeSelect, Table } from "@ui/xiak";
+import { RefreshButton, Alert, Badge, Button, Dialog, FormField, NativeSelect, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { canTestRelease, type ReleaseIntegration, type requirementsClient } from "../repositories/requirements";
 import { IntegrationRow } from "./IntegrationReviewDialog";
@@ -216,12 +216,13 @@ function JointPanel({ report, busy, confirm, salesClosed, ask, submit, changes }
     {running && <span>{t("pending")}</span>}
     {!salesClosed && canTestRelease(report) && <>
       <div className={styles.jointHost}>
-        <label htmlFor="joint-host">{t("host")}</label>
-        <NativeSelect id="joint-host" name="joint-host" value={host} disabled={busy || confirm}
-          onChange={(event) => select(event.currentTarget.value)}>
-          <option value="" disabled>{t("select")}</option>
-          {[...changes].map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-        </NativeSelect>
+        <FormField id="joint-host" label={t("host")}>
+          <NativeSelect id="joint-host" name="joint-host" value={host} disabled={busy || confirm}
+            onChange={(event) => select(event.currentTarget.value)}>
+            <option value="" disabled>{t("select")}</option>
+            {[...changes].map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </NativeSelect>
+        </FormField>
         {!confirm && <Button data-action="prepare-joint" variant="secondary" disabled={!host} onClick={() => ask(true)}>
           {j ? t("repeat") : t("start")}</Button>}
       </div>

@@ -65,15 +65,13 @@
 .facts > div { display: grid; grid-template-columns: min(32%, 12rem) minmax(0, 1fr); gap: var(--xiak-spacing-tight); align-items: baseline; }
 .facts dd { margin: 0; }
 .detail code { display: block; font-size: var(--xiak-font-size-small); user-select: all; }
-.window, .selection, .outcome, .check {
+.selection, .outcome, .check {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--xiak-spacing-tight);
   min-width: 0;
 }
-.window { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.window > * { min-width: 0; }
-.window input { max-width: 100%; }
+.detail[data-plan-form] { gap: var(--xiak-form-gap); }
 .selection { border: 0; padding: 0; margin: 0; gap: 0; }
 .selection legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
 .selection .hint { margin-inline-start: var(--xiak-spacing-narrow); }
@@ -95,7 +93,6 @@
 .check { padding: var(--xiak-spacing-tight); background: var(--xiak-color-bg-control); border-radius: var(--xiak-radius-small); }
 .check .line:first-child { justify-content: space-between; }
 @container (max-width: 31rem) {
-  .window { grid-template-columns: minmax(0, 1fr); }
   .selection .hint { display: block; margin: 0; }
 }
 @container (max-width: 41rem) {

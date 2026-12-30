@@ -167,7 +167,7 @@ function TaskEditor({ client, current, salesClosed, subjectId, onExpired, onClos
         {!current && <FormField label={t("name")} error={name && !validName(name) && t("nameError")}>
           <Input name="task-name" value={name} disabled={busy || uncertain} onChange={e => rename(e.currentTarget.value)} />
         </FormField>}
-        {action === "SUBMIT" ? <FormField label={t("minimum")} error={!/^[1-8]$/.test(count) && t("countError")}>
+        {action === "SUBMIT" ? <FormField width="short" label={t("minimum")} error={!/^[1-8]$/.test(count) && t("countError")}>
           <Input name="minimum-pipelines" type="number" min={1} max={8} step={1} value={count}
             disabled={busy || uncertain} onChange={e => setCount(e.currentTarget.value)} />
         </FormField> : target && <>

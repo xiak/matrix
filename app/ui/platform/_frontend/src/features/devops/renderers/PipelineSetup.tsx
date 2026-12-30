@@ -301,26 +301,23 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
         <Server aria-hidden />{profile.id}<Badge status="success">{t("online")}</Badge>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => { setSlot(undefined); setPool([]); setFailure(undefined); }}>{t("change")}</Button>
       </div>
-      <div className={styles.fields}>
-        <div><strong>{t("project")}</strong><code>{project}</code></div>
+      <FormField.Group columns={3}>
+        <div className={styles.fieldInfo}><strong>{t("project")}</strong><code>{project}</code></div>
         {(["binding", "pipeline"] as const).map((field) => <FormField key={field} label={t(field)}>
           <Input name={"new-" + field} required pattern={namePattern} maxLength={63} autoComplete="off" value={draft[field]}
             placeholder={field === "binding" ? "orders-repo" : "orders-release"} disabled={busy}
             onChange={(e) => setDraft({ ...draft, [field]: e.currentTarget.value })} />
         </FormField>)}
-      </div>
+      </FormField.Group>
       <Typography.Text tone="muted">{t("nameHint")}</Typography.Text>
-      <div className={styles.fields}>
-        <div>
-          <FormField label={t("entry")}><Input name="go-entry" value={draft.entry} required disabled={busy}
-            maxLength={69} pattern={entryPattern} onChange={(e) => setDraft({ ...draft, entry: e.currentTarget.value })} /></FormField>
-          <Typography.Text tone="muted">{t("entryHint")}</Typography.Text>
-        </div>
-        <div><strong>{t("verification")}</strong><p>Go 1.26 · Linux/amd64</p>
+      <FormField.Group columns={3}>
+        <FormField label={t("entry")} hint={t("entryHint")}><Input name="go-entry" value={draft.entry} required disabled={busy}
+          maxLength={69} pattern={entryPattern} onChange={(e) => setDraft({ ...draft, entry: e.currentTarget.value })} /></FormField>
+        <div className={styles.fieldInfo}><strong>{t("verification")}</strong><p>Go 1.26 · Linux/amd64</p>
           <code>go test ./... · go vet ./...</code></div>
-        <div><strong>{t("destination")}</strong><p>Zot · {profile.repository}</p>
+        <div className={styles.fieldInfo}><strong>{t("destination")}</strong><p>Zot · {profile.repository}</p>
           <code title={profile.registryPin}>{profile.registryPin.slice(0, 23)}…</code></div>
-      </div>
+      </FormField.Group>
       <div className={styles.actions} role="group" aria-label={t("target")}>
         <Button type="button" disabled={busy} variant="ghost" aria-pressed={!draft.deploy}
           onClick={() => setDraft({ ...draft, deploy: false })}>{t("publishOnly")}</Button>
@@ -357,10 +354,10 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
     <div className={styles.header}><strong><Server aria-hidden /> {t("register")}</strong>
       <Button type="button" variant="ghost" onClick={back}>{t("change")}</Button></div>
     <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
-    <div className={styles.fields}>
+    <FormField.Group columns={3}>
       {field("executorId", "orders-runner")}
       <FormField label={t("zotPath")}>{options.artifactRepositories ?
-        <NativeSelect className={styles.select} required disabled={busy} name="repository" value={value.repository}
+        <NativeSelect required disabled={busy} name="repository" value={value.repository}
           onChange={(e) => patch({ repository: e.currentTarget.value })}>
           <option value="">{t("pickRepository")}</option>
           {options.artifactRepositories.map((path) => <option key={path} value={path}
@@ -368,9 +365,9 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
         </NativeSelect> : <Input name="repository" required maxLength={128} autoComplete="off"
         disabled={busy} placeholder="team/orders" pattern="team/[a-z0-9]+(?:[._\-][a-z0-9]+)*"
         value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} />}</FormField>
-      <div><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
+      <div className={styles.fieldInfo}><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
         <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
-    </div>
+    </FormField.Group>
     <fieldset className={styles.choices} disabled={busy}>
       <legend>{t("permission")}</legend>
       {options.repositories.map((b) => <Radio key={b.externalRepositoryId} className={styles.choice} name="repositoryId" value={b.externalRepositoryId} required
@@ -399,7 +396,9 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
       </Radio>)}
     </fieldset>}
     {value.hosting === "new" ? <>
-      <div className={styles.fields}>{field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}</div>
+      <FormField.Group columns={3}>
+        {field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}
+      </FormField.Group>
       {options.starter && <div className={styles.line}>
         <Typography.Text tone="muted">{t("starterHint")}</Typography.Text>
         <code>{options.starter.placementPolicyId} · {options.starter.locator} · {options.starter.digest.slice(0,19)}…</code>

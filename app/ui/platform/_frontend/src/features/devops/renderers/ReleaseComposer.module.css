@@ -315,7 +315,6 @@
   margin-inline: -.85rem;
   padding-inline: .85rem;
 }
-.inspector select { font-size: var(--xiak-font-size-small); max-width: 100%; }
 .inspector p { font-size: var(--xiak-font-size-small); }
 .destination { display: grid; gap: .25rem; min-width: 0; color: var(--xiak-color-text-muted); }
 .destination button { max-width: 100%; padding-inline: .5rem; justify-content: space-between; text-align: start; }
@@ -355,7 +354,7 @@
   color: var(--xiak-color-text-muted);
   line-height: 1.6;
 }
-.planForm { gap: .75rem; }
+.planForm { gap: var(--xiak-form-gap); }
 .pinnedTask {
   display: grid;
   grid-column: 1 / -1;
@@ -383,14 +382,13 @@
   .planLayout { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
   .planLayout > .impact { margin: 0; border-inline-start: var(--xiak-border-subtle); padding-inline-start: 1rem; }
 }
-.versionLookup, .windowFields {
+.versionLookup {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: .75rem;
   align-items: end;
 }
-.windowFields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
-.planForm input, .windowFields > *, .versionLookup > * { width: 100%; max-width: 100%; min-width: 0; }
+.versionLookup > * { min-width: 0; }
 .planRows li {
   display: flex;
   align-items: center;
