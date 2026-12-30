@@ -319,6 +319,50 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		t.Fatal(f)
 	}
 
+	t.Run("delivery history keeps retry, failed deployment and confirmed recovery independent", func(t *testing.T) {
+		at := d.ObservedAt.Add(time.Second)
+		pair := r.Status.CompletedAt.Add(317 * time.Microsecond)
+		source := DeliveryEvidence{Enrollment: enrollment, MergeReceivedAt: pair, PushReceivedAt: *r.Status.CompletedAt, Artifact: &v, Records: slices.Clone(evidence.Records)}
+		for _, rec := range source.Records {
+			source.Stages = append(source.Stages, StageReceipt{SourceDigest: domain.ContentDigest([]byte(rec.Receipt.Signature)), ReceivedAt: rec.Delivery.ObservedAt, ProcessedAt: &at})
+		}
+		row := CheckRecord{Run: r, Delivery: &source}
+		var p HistoryProgress
+		sample, bad := p.reconcileDelivery(row, at)
+		if bad || sample == nil || p.DeliveryIndexed != 10 || sample.Steps[5].Attempt != 2 || sample.ArtifactID != v.ID {
+			t.Fatal("lost stage", p)
+		}
+		got, err := domain.SummarizeDeliveries([]domain.DeliverySample{*sample})
+		if err != nil || got.Tracked != 1 || got.Published != 1 || got.Deployed != 0 || got.DeployFailed != 1 || got.RolledBack != 1 ||
+			got.RollbackFailed != 0 || got.TimeToDeploy.P50 != nil || got.TimeToDeploy.Samples != 0 ||
+			*got.MergeWait.P50 != 317 || *got.TimeToPublish.P99 != source.Records[5].Delivery.ObservedAt.Sub(pair).Microseconds() ||
+			*got.TimeToRollback.P95 != 1000000 {
+			t.Fatal("mixed failed deployment and recovery", got, err)
+		}
+		for name, mutate := range map[string]func(*DeliveryEvidence){
+			"missing push":    func(x *DeliveryEvidence) { x.PushReceivedAt = time.Time{} },
+			"late pair":       func(x *DeliveryEvidence) { x.MergeReceivedAt = at },
+			"reordered":       func(x *DeliveryEvidence) { x.Records[1], x.Records[2] = x.Records[2], x.Records[1] },
+			"wrong signature": func(x *DeliveryEvidence) { x.Records[4].Receipt = x.Records[1].Receipt },
+			"absent artifact": func(x *DeliveryEvidence) { x.Artifact = nil },
+			"unknown revision": func(x *DeliveryEvidence) {
+				x.Enrollment.Destination.RevisionDigest = domain.ContentDigest([]byte("new"))
+			},
+			"receipt before observation": func(x *DeliveryEvidence) { x.Stages[3].ReceivedAt = pair },
+			"processing after snapshot":  func(x *DeliveryEvidence) { later := at.Add(time.Microsecond); x.Stages[2].ProcessedAt = &later },
+		} {
+			t.Run(name, func(t *testing.T) {
+				c := source
+				c.Records = slices.Clone(c.Records)
+				c.Stages = slices.Clone(c.Stages)
+				mutate(&c)
+				var p HistoryProgress
+				if sample, conflict := p.reconcileDelivery(CheckRecord{Run: r, Delivery: &c}, at); !conflict || sample != nil || p.DeliveryConflicts == 0 || p.DeliveryExpected != p.DeliveryConflicts+p.DeliveryIndexed {
+					t.Fatal("accepted conflicting evidence", p)
+				}
+			})
+		}
+	})
 	t.Run("historical project detail uses the original signed deployment and rollback", func(t *testing.T) {
 		now := Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: domain.ContentDigest([]byte("replacement"))}
 		repo := &changeArchive{now: now, evidence: evidence, enrollment: enrollment}

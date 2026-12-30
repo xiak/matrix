@@ -29,9 +29,10 @@ type CheckKey struct {
 }
 
 type CheckRecord struct {
-	Run     devops.PipelineRun
-	Tasks   []domain.CheckTaskWindow
-	Receipt *HistoryReceipt
+	Run      devops.PipelineRun
+	Tasks    []domain.CheckTaskWindow
+	Receipt  *HistoryReceipt
+	Delivery *DeliveryEvidence
 }
 
 // Only immutable admission keys are paged before per-instance authorization.

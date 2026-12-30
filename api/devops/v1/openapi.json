@@ -839,6 +839,7 @@
         "oneOf": [
           {
             "properties": {
+              "deliverySummary": false,
               "evidenceDigest": false,
               "items": {
                 "maxItems": 0
@@ -852,6 +853,7 @@
           },
           {
             "properties": {
+              "deliverySummary": false,
               "evidenceDigest": false,
               "items": {
                 "maxItems": 0
@@ -871,6 +873,9 @@
                 "properties": {
                   "conflicts": {
                     "const": 0
+                  },
+                  "deliveryConflicts": {
+                    "const": 0
                   }
                 }
               },
@@ -887,12 +892,16 @@
             },
             "required": [
               "summary",
+              "deliverySummary",
               "evidenceDigest",
               "progress"
             ]
           }
         ],
         "properties": {
+          "deliverySummary": {
+            "$ref": "#/components/schemas/DeliverySummary"
+          },
           "evidenceDigest": {
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
@@ -3272,6 +3281,181 @@
         ],
         "type": "object"
       },
+      "DeliverySample": {
+        "additionalProperties": false,
+        "description": "One signed delivery chain for this original check. The later of the two authenticated event arrivals is when the merge evidence became available. Absence means no verified delivery history.",
+        "else": {
+          "properties": {
+            "artifactId": false
+          }
+        },
+        "if": {
+          "properties": {
+            "steps": {
+              "contains": {
+                "properties": {
+                  "phase": {
+                    "const": "PUBLISHED"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "properties": {
+          "artifactId": {
+            "pattern": "^artifact-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "mergeReceivedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "pushReceivedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryStep"
+            },
+            "maxItems": 13,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "mergeCommit",
+          "mergeReceivedAt",
+          "pushReceivedAt",
+          "steps"
+        ],
+        "then": {
+          "required": [
+            "artifactId"
+          ]
+        },
+        "type": "object"
+      },
+      "DeliveryStep": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "phase": {
+            "enum": [
+              "BUILT",
+              "BUILDING",
+              "PUBLISHING",
+              "PUBLISHED",
+              "BUILD_FAILED",
+              "PUBLISH_FAILED",
+              "SUPERSEDED",
+              "DEPLOYING",
+              "DEPLOYED",
+              "DEPLOY_FAILED",
+              "ROLLING_BACK",
+              "ROLLED_BACK",
+              "ROLLBACK_FAILED"
+            ],
+            "type": "string"
+          },
+          "processedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "receivedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "sourceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 13,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt",
+          "observedAt",
+          "phase",
+          "processedAt",
+          "receivedAt",
+          "sourceDigest",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DeliverySummary": {
+        "additionalProperties": false,
+        "description": "Count each outcome once per verified run, including deployment before rollback. Measure check completion to paired source arrival, paired arrival to publication, publication to successful deployment, and rollback start to success.",
+        "properties": {
+          "deployFailed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deployed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mergeWait": {
+            "$ref": "#/components/schemas/CheckPercentiles"
+          },
+          "published": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rollbackFailed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rolledBack": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timeToDeploy": {
+            "$ref": "#/components/schemas/CheckPercentiles"
+          },
+          "timeToPublish": {
+            "$ref": "#/components/schemas/CheckPercentiles"
+          },
+          "timeToRollback": {
+            "$ref": "#/components/schemas/CheckPercentiles"
+          },
+          "tracked": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deployFailed",
+          "deployed",
+          "mergeWait",
+          "published",
+          "rollbackFailed",
+          "rolledBack",
+          "timeToDeploy",
+          "timeToPublish",
+          "timeToRollback",
+          "tracked"
+        ],
+        "type": "object"
+      },
       "DeliveryTarget": {
         "additionalProperties": false,
         "properties": {
@@ -4393,6 +4577,11 @@
       },
       "HistoryItem": {
         "additionalProperties": false,
+        "if": {
+          "required": [
+            "delivery"
+          ]
+        },
         "properties": {
           "check": {
             "allOf": [
@@ -4416,6 +4605,9 @@
                 ]
               }
             ]
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/DeliverySample"
           },
           "eventId": {
             "pattern": "^audit-[0-9a-f]{64}$",
@@ -4444,6 +4636,20 @@
           "receivedAt",
           "version"
         ],
+        "then": {
+          "properties": {
+            "check": {
+              "properties": {
+                "checkState": {
+                  "const": "SUCCEEDED"
+                },
+                "replay": {
+                  "const": false
+                }
+              }
+            }
+          }
+        },
         "type": "object"
       },
       "HistoryPosition": {
@@ -4471,6 +4677,21 @@
             "minimum": 0,
             "type": "integer"
           },
+          "deliveryConflicts": {
+            "maximum": 832,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deliveryExpected": {
+            "maximum": 832,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deliveryIndexed": {
+            "maximum": 832,
+            "minimum": 0,
+            "type": "integer"
+          },
           "expected": {
             "maximum": 64,
             "minimum": 0,
@@ -4490,6 +4711,9 @@
         },
         "required": [
           "conflicts",
+          "deliveryConflicts",
+          "deliveryExpected",
+          "deliveryIndexed",
           "expected",
           "indexed"
         ],
@@ -15119,7 +15343,7 @@
                 }
               }
             },
-            "description": "Visible terminal MR checks in descending admission order. GAP reports contiguous progress only. Above 64 visible checks LIMIT requires a narrower window. No partial totals."
+            "description": "Visible terminal MR checks in descending admission order with reconciled delivery receipts through observation time. GAP reports contiguous progress only. Above 64 visible checks LIMIT requires a narrower window. No partial totals."
           },
           "400": {
             "$ref": "#/components/responses/ProblemResponse"
@@ -15143,7 +15367,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Reconcile archived terminal MR checks for authorized projects over up to 31 days"
+        "summary": "Reconcile checks and subsequent delivery by authorized MR admission window of up to 31 days"
       }
     },
     "/v1/my-work": {

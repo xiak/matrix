@@ -2922,7 +2922,57 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					t.Fatal("stage signed deployment", err)
 				}
 			}
+
+			history := func(grant mainline.ProjectAuthorization) mainline.CheckHistory {
+				t.Helper()
+				a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "collection")
+				a.List = true
+				result, e := ledger.CheckHistory(ctx, a, pipelineList, []devopsv1.ResourceID{projectID},
+					domain.CheckWindow{From: window.From, Until: window.Until}, grant)
+				if e != nil || result.Progress == nil {
+					t.Fatal("delivery history", e)
+				}
+				return result
+			}
+			consume := func() {
+				t.Helper()
+				for range 64 {
+					n, e := devopspostgres.ProjectCheckHistory(ctx, workerPool)
+					if e != nil || n > 32 {
+						t.Fatal("history batch", n, e)
+					}
+					if n == 0 {
+						return
+					}
+				}
+				t.Fatal("history failed to catch up")
+			}
+			assertGap := func(missing, conflicts int) {
+				t.Helper()
+				report := history(reader)
+				p := report.Progress
+				if report.Status != "GAP" || p.Through != nil || p.LastProcessedAt != nil || p.Expected != 1 || p.Indexed != 0 ||
+					p.DeliveryExpected != int(stage.Version) || p.DeliveryConflicts != conflicts || p.DeliveryIndexed+missing+conflicts != int(stage.Version) ||
+					len(report.Items) != 0 || report.Summary != nil || report.DeliverySummary != nil || report.Digest != "" {
+					t.Fatalf("incomplete delivery leaked into metrics: %s %+v", report.Status, p)
+				}
+			}
+			assertGap(1, 0)
+			consume()
+			initial := history(reader)
+			if initial.Status != "READY" || initial.DeliverySummary == nil || initial.DeliverySummary.Tracked != 1 || initial.DeliverySummary.MergeWait.Samples != 1 ||
+				initial.DeliverySummary.TimeToPublish.Samples != 0 || initial.DeliverySummary.TimeToDeploy.P50 != nil ||
+				len(initial.Items) != 1 || initial.Items[0].Delivery == nil || initial.Items[0].Delivery.ArtifactID != "" || initial.Items[0].Delivery.MergeCommit != candidate.Commit {
+				t.Fatalf("expected original pair and build only: %+v", initial)
+			}
 			advance(false)
+			assertGap(2, 0)
+			consume()
+			published := history(reader)
+			if published.Status != "READY" || published.Digest == initial.Digest || published.Items[0].Delivery.ArtifactID != stage.Artifact.ID ||
+				published.DeliverySummary.Published != 1 || published.DeliverySummary.TimeToPublish.Samples != 1 || published.DeliverySummary.Deployed != 0 {
+				t.Fatal("subsequent publication was lost or counted as deployment")
+			}
 			const tag = "v1.4.0-rc.1"
 			t.Run("distribute the verified package without advancing the host", func(t *testing.T) {
 				assertDistribution(t, ctx, ledger, editor, r, *stage.Artifact, tag, permit)
@@ -2933,6 +2983,48 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 			})
 			advance(true)
+			assertGap(2, 0)
+			consume()
+			t.Run("authorized stage observations reconcile gaps independently of check completion", func(t *testing.T) {
+				ready := history(reader)
+				if ready.Status != "READY" || ready.Digest == published.Digest || ready.DeliverySummary == nil || ready.DeliverySummary.Deployed != 1 ||
+					ready.DeliverySummary.TimeToDeploy.Samples != 1 || ready.DeliverySummary.TimeToRollback.Samples != 0 || ready.Progress.DeliveryIndexed != 5 {
+					t.Fatalf("deployment facts missing: %+v", ready)
+				}
+				d := ready.Items[0].Delivery
+				if len(d.Steps) != 5 || d.Steps[4].Phase != domain.Deployed || d.Steps[2].Phase != domain.Published ||
+					*ready.DeliverySummary.TimeToDeploy.P95 != d.Steps[4].ObservedAt.Sub(d.Steps[2].ObservedAt).Microseconds() {
+					t.Fatal("used processing time instead of receipt observations")
+				}
+				remove := func() {
+					graphFixtureExec(t, ctx, admin, "DELETE FROM delivery.stage_history WHERE tenant_id=$1 AND run_id=$2 AND version=2", r.Scope.TenantID, r.ID)
+				}
+				remove()
+				assertGap(1, 0)
+				hidden := history(func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					if kind == iamv1.ResourcePipelineRun {
+						return port.Authorization{}, port.ErrPermissionDenied
+					}
+					return reader(action, kind, id)
+				})
+				if hidden.Status != "READY" || hidden.Progress.DeliveryExpected != 0 || hidden.DeliverySummary == nil || hidden.DeliverySummary.Tracked != 0 ||
+					hidden.Progress.LastProcessedAt != nil || len(hidden.Items) != 0 {
+					t.Fatal("invisible delivery leaked progress")
+				}
+				consume()
+				replayed := history(reader)
+				if replayed.Digest != ready.Digest || !replayed.Progress.LastProcessedAt.After(*ready.Progress.LastProcessedAt) {
+					t.Fatal("rebuild lost stable identity or did not expose delayed receipt")
+				}
+				graphFixtureExec(t, ctx, admin, "UPDATE delivery.stage_history SET source_digest=sha256('unrelated') WHERE tenant_id=$1 AND run_id=$2 AND version=2", r.Scope.TenantID, r.ID)
+				consume()
+				assertGap(0, 1)
+				remove()
+				consume()
+				if history(reader).Digest != ready.Digest {
+					t.Fatal("failed to rebuild from original ledger")
+				}
+			})
 			proof, err := ledger.SupplyChain(ctx, projectID, r.PipelineID, r.ID, auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, projectID), view, auth(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, r.ID))
 			if err != nil || proof.ArtifactID != stage.Artifact.ID || proof.InventoryStatus != "VERIFIED" || proof.Inventory == nil || len(proof.Inventory.Modules) != 1 || !proof.Inventory.Modules[0].Local || proof.Inventory.Modules[0].Path != "example.org/tax" {
 				t.Fatal("lost signed inventory", err)
@@ -3836,8 +3928,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				_, err := workerPool.Exec(ctx, "SELECT * FROM delivery.read_check_history('{}')")
 				return err
 			})
+			assertDenied(t, func() error {
+				_, err := workerPool.Exec(ctx, "SELECT * FROM delivery.read_stage_history('{}')")
+				return err
+			})
 			for _, p := range []*pgxpool.Pool{pool, workerPool} {
 				assertDenied(t, func() error { _, err := p.Exec(ctx, "SELECT * FROM delivery.check_history"); return err })
+				assertDenied(t, func() error { _, err := p.Exec(ctx, "SELECT * FROM delivery.stage_history"); return err })
 			}
 			// Include the latest failed replay and earlier real terminal events.
 			window := domain.CheckWindow{From: failed.CreatedAt.Truncate(time.Second).Add(-time.Hour), Until: failed.CreatedAt.Truncate(time.Second).Add(time.Second)}
@@ -3877,6 +3974,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					t.Fatalf("terminal history %s: %v", report.Status, e)
 				}
 				return report
+			}
+			// Earlier scenarios can already have consumed the original checks.
+			if _, err := admin.Exec(ctx, "DELETE FROM delivery.check_history WHERE tenant_id=$1 AND run_id=ANY($2::text[])", failed.Scope.TenantID, runs); err != nil {
+				t.Fatal(err)
 			}
 			checkGap := func(report mainline.CheckHistory, indexed, conflicts int) {
 				t.Helper()

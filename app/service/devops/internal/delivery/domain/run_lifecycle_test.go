@@ -10,6 +10,37 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestDeliveryIntervalsStartAtPairAndCountOnlyObservedOutcomes(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var rows []DeliverySample
+	for i := 0; i < 20; i++ {
+		paired := at.Add(time.Duration((i*7)%20) * time.Microsecond)
+		row := DeliverySample{CheckCompletedAt: at, MergeReceivedAt: at, PushReceivedAt: paired}
+		if i%2 == 1 {
+			row.MergeReceivedAt, row.PushReceivedAt = row.PushReceivedAt, row.MergeReceivedAt
+		}
+		row.Steps = []DeliveryStep{{Phase: Building, ObservedAt: paired}}
+		if i < 2 {
+			row.Steps = append(row.Steps, DeliveryStep{Phase: Publishing, ObservedAt: paired}, DeliveryStep{Phase: Published, ObservedAt: paired})
+		}
+		if i == 1 {
+			row.Steps = append(row.Steps, DeliveryStep{Phase: Deploying, ObservedAt: paired}, DeliveryStep{Phase: Deployed, ObservedAt: paired.Add(time.Second)}, DeliveryStep{Phase: RollingBack, ObservedAt: paired.Add(time.Minute)}, DeliveryStep{Phase: RollbackFailed, ObservedAt: paired.Add(2 * time.Minute)})
+		}
+		rows = append(rows, row)
+	}
+	s, err := SummarizeDeliveries(rows)
+	if err != nil || s.Tracked != 20 || s.Published != 2 || s.Deployed != 1 || s.RollbackFailed != 1 || s.RolledBack != 0 ||
+		s.MergeWait.Samples != 20 || *s.MergeWait.P50 != 9 || *s.MergeWait.P95 != 18 || *s.MergeWait.P99 != 19 ||
+		s.TimeToPublish.Samples != 2 || *s.TimeToPublish.P95 != 0 || s.TimeToDeploy.Samples != 1 || *s.TimeToDeploy.P50 != 1000000 ||
+		s.TimeToRollback.Samples != 0 || s.TimeToRollback.P50 != nil {
+		t.Fatal(s, err)
+	}
+	rows[1].Steps[4].ObservedAt = at
+	if _, err := SummarizeDeliveries(rows); !errors.Is(err, errCheckClock) {
+		t.Fatal("deployment predates publication", err)
+	}
+}
+
 func TestCheckSummaryRanksEachObservedSpanAndBindsItsEvidence(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	w := CheckWindow{From: start, Until: start.Add(31 * 24 * time.Hour)}

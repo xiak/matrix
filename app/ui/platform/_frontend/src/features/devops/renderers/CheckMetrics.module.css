@@ -31,12 +31,24 @@
   color: var(--xiak-color-text-muted);
   transform: rotate(45deg);
 }
-.panel details[open] summary::before { transform: rotate(135deg); }
+.panel details[open] > summary::before { transform: rotate(135deg); }
 .panel summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .panel summary > :first-child { flex: 1; }
 .panel .digest summary { justify-content: start; }
 .detail { display: grid; gap: .75rem; padding-block: .25rem .625rem; }
 .panel .ids { grid-template-columns: minmax(0, 1fr); }
+.steps { margin: 0; padding: 0; list-style: none; }
+.steps summary strong, .steps summary > :nth-child(2) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .375rem; }
+.steps summary strong span { white-space: nowrap; }
+.phase, .steps summary > :nth-child(2) { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
+.phase { display: block; }
+.steps summary > :nth-child(2) { column-gap: .25em; }
+.steps .ids { padding-block-end: var(--xiak-spacing-comfortable); }
+.panel[data-check-history] .ids dd { word-break: break-all; text-wrap: balance; }
+.panel[data-check-history] time { word-break: normal; text-wrap: balance; }
+.panel[data-check-history] p { text-wrap: pretty; }
+.panel[data-check-history] .outcomes > div { display: grid; grid-template-rows: subgrid; grid-row: span 2; row-gap: 0; }
+.panel [data-delivery-durations] > p { margin-block: .25rem .5rem; }
 .ids dd, .digest code { color: var(--xiak-color-text-base); user-select: all; }
 .projects { grid-column: 1 / -1; min-width: 0; border: 0; margin: 0; padding: 0; }
 .projects legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
@@ -62,6 +74,8 @@
 @container metrics (max-width: 30rem) {
   .panel form { grid-template-columns: minmax(0,1fr); }
   .band dl { grid-template-columns: minmax(0,1fr); gap: .25rem; }
+  .steps summary { column-gap: .5rem; }
+  .band > div { flex-wrap: wrap; }
   .band dl > div { display: flex; gap: .5rem; justify-content: space-between; }
   .panel .coverage { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }

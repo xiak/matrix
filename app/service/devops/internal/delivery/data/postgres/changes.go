@@ -158,7 +158,87 @@ func (t mainlineTx) CheckHistory(ctx context.Context, ids []devops.ResourceID) (
 		}
 		out = append(out, record)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, t.deliveryHistory(ctx, ids, out)
+}
+
+// Restrict both reads to instances already authorized by the use case. Read
+// the original ledger and its projection in the check's serializable snapshot.
+func (t mainlineTx) deliveryHistory(ctx context.Context, ids []devops.ResourceID, checks []mainline.CheckRecord) error {
+	byID := make(map[devops.ResourceID]*mainline.CheckRecord, len(checks))
+	for i := range checks {
+		byID[checks[i].Run.ID] = &checks[i]
+	}
+	rows, err := t.tx.Query(ctx, `
+	SELECT s.run_id,s.pipeline_id,s.source_digest,s.received_at,s.processed_at,s.conflict,
+	       h.document,h.receipt,v.document
+	FROM delivery.read_stage_history($2::text[]) s
+	JOIN delivery.mainline_history h ON h.tenant_id=$1 AND h.pipeline_id=s.pipeline_id
+	 AND h.run_id=s.run_id AND h.version=s.version
+	LEFT JOIN delivery.artifact_versions v ON v.tenant_id=h.tenant_id AND v.pipeline_id=h.pipeline_id AND v.run_id=h.run_id AND v.version=h.version
+	ORDER BY h.run_id,h.version`, t.auth.TenantID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var run, pipeline devops.ResourceID
+		var step mainline.StageReceipt
+		var raw, signed, artifact []byte
+		if err := rows.Scan(&run, &pipeline, &step.SourceDigest, &step.ReceivedAt, &step.ProcessedAt, &step.Conflict, &raw, &signed, &artifact); err != nil {
+			return err
+		}
+		r := byID[run]
+		if r == nil || r.Run.PipelineID != pipeline || r.Run.Scope.TenantID != t.auth.TenantID {
+			return domain.ErrPublicationDenied
+		}
+		if r.Delivery == nil {
+			r.Delivery = &mainline.DeliveryEvidence{}
+		}
+		e := r.Delivery
+		var entry mainline.RecordedTransition
+		if len(e.Records) >= mainline.MaxFlowSteps || decodeDocument("Delivery", raw, &entry.Delivery) != nil || decodeDocument("SignedTransition", signed, &entry.Receipt) != nil {
+			return domain.ErrPublicationDenied
+		}
+		if artifact != nil {
+			var v domain.ArtifactVersion
+			if e.Artifact != nil || decodeDocument("ArtifactVersion", artifact, &v) != nil {
+				return domain.ErrPublicationDenied
+			}
+			e.Artifact = &v
+		}
+		e.Records = append(e.Records, entry)
+		e.Stages = append(e.Stages, step)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	batch := &pgx.Batch{}
+	for _, r := range checks {
+		if d := r.Delivery; d != nil {
+			batch.Queue(historicalSourceSQL, historicalSourceArgs(r.Run, d.Records[0].Delivery.Candidate)...)
+		}
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	events := t.tx.SendBatch(ctx, batch)
+	defer events.Close()
+	for _, r := range checks {
+		if r.Delivery == nil {
+			continue
+		}
+		err := scanHistoricalSource(events.QueryRow(), r.Run, r.Delivery)
+		if errors.Is(err, domain.ErrPublicationDenied) {
+			// Missing enrollment or unmatched source events invalidate the chain.
+			r.Delivery.Enrollment = domain.Enrollment{}
+		} else if err != nil {
+			return err
+		}
+	}
+	return events.Close()
 }
 
 func (t mainlineTx) CheckEvidence(ctx context.Context, ids []devops.ResourceID) ([]mainline.CheckRecord, error) {
@@ -189,9 +269,7 @@ func (t mainlineTx) CheckEvidence(ctx context.Context, ids []devops.ResourceID) 
 // Reattach historical evidence to the original binding, never to the
 // current draft or branch. The two independent provider events must match
 // the signed merge and must have followed both enrollment and the check.
-func (t mainlineTx) HistoricalEnrollment(ctx context.Context, run devops.PipelineRun, c domain.Candidate) (domain.Enrollment, error) {
-	var raw []byte
-	err := t.tx.QueryRow(ctx, `SELECT a.document
+const historicalSourceSQL = `SELECT a.document,merged.received_at,push.received_at
 	FROM delivery.pipeline_runs r
 	JOIN delivery.mainline_enrollments a ON a.tenant_id=r.tenant_id AND a.pipeline_id=r.pipeline_id
 	 AND a.revision_digest=r.pipeline_revision_digest
@@ -205,20 +283,38 @@ func (t mainlineTx) HistoricalEnrollment(ctx context.Context, run devops.Pipelin
 	 AND NOT merged.is_push AND merged.delivery_id=$8 AND merged.prior_commit=$9 AND merged.change_number=$10
 	WHERE r.tenant_id=$1 AND r.pipeline_id=$2 AND r.project_id=$3 AND r.id=$4 AND r.state='SUCCEEDED'
 	 AND r.replay_of_run_id IS NULL AND r.completed_at<=least(push.received_at,merged.received_at)
-	 AND a.enrolled_at<=least(push.received_at,merged.received_at)`, t.auth.TenantID, t.auth.Resource.ID, run.ProjectID, run.ID,
-		c.PushID, c.Commit, c.Base, c.MergeID, c.Head, c.Number).Scan(&raw)
+	 AND a.enrolled_at<=least(push.received_at,merged.received_at)`
+
+func historicalSourceArgs(run devops.PipelineRun, c domain.Candidate) []any {
+	return []any{run.Scope.TenantID, run.PipelineID, run.ProjectID, run.ID, c.PushID, c.Commit, c.Base, c.MergeID, c.Head, c.Number}
+}
+
+func scanHistoricalSource(row pgx.Row, run devops.PipelineRun, source *mainline.DeliveryEvidence) error {
+	var raw []byte
+	err := row.Scan(&raw, &source.MergeReceivedAt, &source.PushReceivedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Enrollment{}, domain.ErrPublicationDenied
+		return domain.ErrPublicationDenied
 	}
 	if err != nil {
-		return domain.Enrollment{}, err
+		return err
 	}
-	var e domain.Enrollment
-	if decodeDocument("Enrollment", raw, &e) != nil || e.Validate() != nil || e.Destination.ProjectID != run.ProjectID ||
-		string(e.Destination.PipelineID) != t.auth.Resource.ID || e.Destination.Scope.TenantID != t.auth.TenantID || e.Destination.RevisionDigest != run.Input.PipelineRevisionDigest {
+	e := &source.Enrollment
+	if decodeDocument("Enrollment", raw, e) != nil || e.Validate() != nil || e.Destination.ProjectID != run.ProjectID ||
+		e.Destination.PipelineID != run.PipelineID || e.Destination.Scope != run.Scope || e.Destination.RevisionDigest != run.Input.PipelineRevisionDigest {
+		return domain.ErrPublicationDenied
+	}
+	return nil
+}
+
+func (t mainlineTx) HistoricalEnrollment(ctx context.Context, run devops.PipelineRun, c domain.Candidate) (domain.Enrollment, error) {
+	if run.Scope.TenantID != t.auth.TenantID || string(run.PipelineID) != t.auth.Resource.ID {
 		return domain.Enrollment{}, domain.ErrPublicationDenied
 	}
-	return e, nil
+	var source mainline.DeliveryEvidence
+	if err := scanHistoricalSource(t.tx.QueryRow(ctx, historicalSourceSQL, historicalSourceArgs(run, c)...), run, &source); err != nil {
+		return domain.Enrollment{}, err
+	}
+	return source.Enrollment, nil
 }
 
 // Select only projects that can have personal activity. Neither a repository

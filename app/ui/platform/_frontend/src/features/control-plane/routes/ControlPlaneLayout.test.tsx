@@ -2149,17 +2149,30 @@ describe("live console authority and navigation", () => {
       requests.push(projectIds);
       const at = window.from;
       const base = { scope, projectIds, window, observedAt: at };
-      if (requests.length === 2) return Response.json({ ...base, status: "GAP", items: [], progress: { expected: 1, indexed: 0, conflicts: 0 } });
+      if (requests.length === 2) return Response.json({ ...base, status: "GAP", items: [],
+        progress: { expected: 1, indexed: 0, conflicts: 1, deliveryExpected: 4, deliveryIndexed: 2, deliveryConflicts: 1 } });
       if (requests.length === 4) return new Response(null, { status: 403 });
+      const delivery = requests.length === 3 ? {
+        mergeCommit: "f".repeat(40), mergeReceivedAt: at, pushReceivedAt: at, artifactId: "artifact-" + "b".repeat(64),
+        steps: ["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK"].map((phase, i) =>
+          ({ phase, version: i + 1, attempt: 1, observedAt: at, receivedAt: at, processedAt: at, sourceDigest: digest }))
+      } : undefined;
+      const stepCount = delivery?.steps.length ?? 0;
+      const complete = delivery ? 1 : 0;
+      const zero = { samples: 1, p50Us: 0, p95Us: 0, p99Us: 0 };
+      const none = { samples: 0 };
       const check = { runId, pipelineId: "freight", repositoryBindingId: "freight-repo", inputDigest: digest,
-        revisionDigest: digest, changeNumber: 42, replay: false, checkState: "CANCELLED", reason: "CANCELLED", startedAt: at,
-        completedAt: at, elapsedUs: 0, coverage: "MISSING", attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0 };
+        revisionDigest: digest, changeNumber: 42, replay: false, checkState: delivery ? "SUCCEEDED" : "CANCELLED",
+        reason: delivery ? "COMPLETED" : "CANCELLED", startedAt: at, completedAt: at,
+        elapsedUs: 0, coverage: "MISSING", attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0 };
       return Response.json({ ...base, status: "READY", evidenceDigest: digest,
-        progress: { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: at, runId }, lastProcessedAt: at },
-        items: [{ projectId: "orders", check, eventId: "audit-" + "3".repeat(64), version: 2, receivedAt: at, processedAt: at }],
-        summary: { succeeded: 0, failed: 0, cancelled: 1, manual: 0, open: 0, replays: 0, complete: 0, partial: 0, missing: 1,
-          attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0, elapsed: { samples: 1, p50Us: 0, p95Us: 0, p99Us: 0 },
-          firstClaim: { samples: 0 }, tasks: { samples: 0 } } });
+        progress: { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: at, runId }, lastProcessedAt: at,
+          deliveryExpected: stepCount, deliveryIndexed: stepCount, deliveryConflicts: 0 },
+        items: [{ projectId: "orders", check, eventId: "audit-" + "3".repeat(64), version: 2, receivedAt: at, processedAt: at, delivery }],
+        summary: { succeeded: complete, failed: 0, cancelled: 1 - complete, manual: 0, open: 0, replays: 0, complete: 0, partial: 0, missing: 1,
+          attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0, elapsed: zero, firstClaim: none, tasks: none },
+        deliverySummary: { tracked: complete, published: complete, deployed: 0, deployFailed: complete, rolledBack: complete, rollbackFailed: 0,
+          mergeWait: delivery ? zero : none, timeToPublish: delivery ? zero : none, timeToDeploy: none, timeToRollback: delivery ? zero : none } });
     });
     vi.stubGlobal("fetch", read);
     window.history.replaceState(null, "", "/console/?service=devops");
@@ -2172,19 +2185,36 @@ describe("live console authority and navigation", () => {
     const run = () => fireEvent.click(document.querySelector("[data-action=run-history]")!);
     run();
     await wait("[data-history-project=orders]");
+    fireEvent.click(document.querySelector("[data-check-sample] > summary")!);
+    await wait("[data-delivery-unknown]");
     expect(requests).toEqual([["orders", "sales"]]);
     fireEvent.click(document.querySelector("[name=history-project][value=sales]")!);
-    expect(document.querySelector("[data-check-sample]")).toBeNull();
+    expect(document.querySelector("[data-check-sample],[data-delivery-summary],[data-delivery-unknown]")).toBeNull();
     run();
     await wait("[data-check-history=GAP]");
-    expect(document.querySelector("[data-check-duration]")).toBeNull();
+    expect(document.querySelector("[data-check-duration],[data-check-sample],[data-delivery-summary]")).toBeNull();
+    expect(document.querySelector('[data-delivery-progress="2"]')?.textContent).toContain("2 / 4");
     run();
     await wait("[data-check-history=READY]");
-    fireEvent.click(document.querySelector("[data-check-sample] summary")!);
+    expect(document.querySelector("[data-delivery-count=deployFailed]")?.textContent).toBe("1");
+    expect(document.querySelector("[data-delivery-count=rolledBack]")?.textContent).toBe("1");
+    fireEvent.click(document.querySelector("[data-delivery-durations] > summary")!);
+    expect(document.querySelector('[data-delivery-duration=timeToDeploy][data-samples="0"]')?.textContent).toContain("—");
+    expect(document.querySelector('[data-delivery-duration=timeToRollback][data-samples="1"]')?.textContent).toContain("0 µs");
+    expect(document.querySelector("[data-check-sample] > summary [data-last-delivery=ROLLED_BACK]")).toBeTruthy();
+    expect(document.querySelector("[data-history-delivery]")).toBeNull();
+    fireEvent.click(document.querySelector("[data-check-sample] > summary")!);
+    await wait('[data-history-delivery="' + runId + '"]');
+    const step = document.querySelector('[data-delivery-step="5"][data-phase=DEPLOY_FAILED][data-attempt="1"]')!;
+    fireEvent.click(step.querySelector("summary")!);
+    expect(step.textContent).toContain(digest);
+    expect(document.querySelectorAll("[data-delivery-step]")).toHaveLength(7);
+    expect(document.querySelector("[data-history-delivery]")?.textContent).toContain("artifact-" + "b".repeat(64));
+    expect(read.mock.calls.filter(([url]) => url.includes("/check-history?"))).toHaveLength(3);
     expect(document.querySelector("[data-check-sample]")?.textContent).toContain(runId);
     run();
     await wait("[data-check-history=denied]");
-    expect(document.querySelector("[data-check-sample],[data-history-progress]")).toBeNull();
+    expect(document.querySelector("[data-check-sample],[data-history-progress],[data-delivery-summary],[data-delivery-step]")).toBeNull();
     expect(requests.slice(1)).toEqual([["orders"], ["orders"], ["orders"]]);
   });
 

@@ -5801,29 +5801,118 @@ it.each([401, 403, 404, 409, 503])("removes old metrics after HTTP %s without re
   expect(reads.mock.calls.filter(([url]) => url.includes("/check-metrics"))).toHaveLength(2);
 });
 
+const noDeliveries = {
+  tracked: 0, published: 0, deployed: 0, deployFailed: 0, rolledBack: 0, rollbackFailed: 0,
+  mergeWait: { samples: 0 }, timeToPublish: { samples: 0 }, timeToDeploy: { samples: 0 }, timeToRollback: { samples: 0 }
+};
+const noSteps = { deliveryExpected: 0, deliveryIndexed: 0, deliveryConflicts: 0 };
+function readHistory(data: unknown, routes = installedRoutes) {
+  const fetcher = vi.fn<(url: string) => Promise<Response>>(async () => Response.json(data));
+  vi.stubGlobal("fetch", fetcher);
+  const result = checkHistory(routes, "browser", "tenant", ["sales", "cart"], week, new AbortController().signal);
+  expect(fetcher.mock.calls[0]?.[0]).toBe(routes.devops + "check-history?" + new URLSearchParams(week) + "&projectId=cart&projectId=sales");
+  return result;
+}
+
+// The check is in the window. Both events and every delivery receipt arrived the next day.
+const late = (us: number) => "2026-12-21T01:02:05." + String(us).padStart(6, "0") + "Z";
+function deliveryReport(phases: string[], totals: Partial<typeof noDeliveries>) {
+  let attempt = 0;
+  const steps = phases.map((phase, i) => ({
+    version: i + 1, phase, attempt: phase === "BUILDING" ? ++attempt : attempt,
+    observedAt: late(i + 3), receivedAt: late(i + 4), processedAt: late(i ? i + 5 : 55), sourceDigest
+  }));
+  const delivery = { mergeCommit: commit, mergeReceivedAt: late(2), pushReceivedAt: late(3),
+    artifactId: phases.includes("PUBLISHED") ? artifact.id : undefined, steps };
+  const item = { projectId: "sales", eventId: "audit-" + "1".repeat(64), version: 5, receivedAt: finished,
+    processedAt: finished, check: { ...checkSample, replay: false }, delivery };
+  return {
+    scope: archive.scope, window: week, projectIds: ["cart", "sales"], observedAt: late(56), evidenceDigest: digest,
+    status: "READY", items: [item], summary: { ...summary, replays: 0 },
+    progress: { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: observedAt, runId }, lastProcessedAt: late(55),
+      deliveryIndexed: steps.length, deliveryExpected: steps.length, deliveryConflicts: 0 },
+    deliverySummary: { ...noDeliveries, tracked: 1, mergeWait: band(86_400_000_002), ...totals }
+  };
+}
+
+it("counts each run once across retries, later delivery and rollback, accepting only successful duration endpoints", async () => {
+  const retry = ["BUILDING", "PUBLISHING", "PUBLISH_FAILED"];
+  const full = deliveryReport([...retry, ...retry, "BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOYED", "ROLLING_BACK", "ROLLED_BACK"],
+    { published: 1, deployed: 1, rolledBack: 1, timeToPublish: band(8), timeToDeploy: band(2), timeToRollback: band(1) });
+  await expect(readHistory(full)).resolves.toMatchObject({ status: "READY", deliverySummary: full.deliverySummary });
+  const failed = deliveryReport(["BUILDING", "BUILT", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLBACK_FAILED"],
+    { published: 1, deployFailed: 1, rollbackFailed: 1, timeToPublish: band(3) });
+  await expect(readHistory(failed)).resolves.toMatchObject({ status: "READY" });
+  await expect(readHistory({ ...failed, deliverySummary: { ...failed.deliverySummary, timeToDeploy: band(0) } })).rejects.toThrow();
+  await expect(readHistory({ ...full, deliverySummary: { ...full.deliverySummary, deployed: 0 } })).rejects.toThrow();
+  for (const phases of [["BUILDING"], ["BUILDING", "BUILD_FAILED", "BUILDING", "SUPERSEDED"],
+    ["BUILDING", "BUILDING", "PUBLISHING", "BUILDING", "BUILT"]]) {
+    await expect(readHistory(deliveryReport(phases, {}))).resolves.toMatchObject({ status: "READY" });
+  }
+});
+
+it("ranks separate runs of the same MR by receipt clocks and leaves unfinished delivery out of completed spans", async () => {
+  const report = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED"], { published: 1, timeToPublish: band(2) });
+  const row = report.items[0]!;
+  const second = { ...row, eventId: "audit-" + "2".repeat(64), check: { ...row.check, runId: "pipeline-run-" + "a".repeat(48) },
+    delivery: { ...row.delivery, artifactId: undefined, mergeReceivedAt: late(10),
+      steps: [{ ...row.delivery.steps[0], observedAt: late(10), receivedAt: late(13), processedAt: late(40) }] } };
+  const both = { ...report, items: [row, second], progress: { ...report.progress, expected: 2, indexed: 2, deliveryExpected: 4, deliveryIndexed: 4 },
+    summary: { ...report.summary, succeeded: 2, complete: 2, attempts: 6, elapsed: { ...summary.elapsed, samples: 2 },
+      firstClaim: { ...summary.firstClaim, samples: 2 }, tasks: { ...summary.tasks, samples: 2 } },
+    deliverySummary: { ...report.deliverySummary, tracked: 2, mergeWait: { ...band(86_400_000_009), samples: 2, p50Us: 86_400_000_002 } } };
+  await expect(readHistory(both)).resolves.toMatchObject({ status: "READY", deliverySummary: both.deliverySummary });
+  await expect(readHistory({ ...both, deliverySummary: { ...both.deliverySummary,
+    mergeWait: { ...both.deliverySummary.mergeWait, p50Us: 86_400_000_009 } } })).rejects.toThrow();
+});
+
+it("verifies every signed delivery transition and all receipt clocks before exposing the history", async () => {
+  const report = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED"], { published: 1, timeToPublish: band(2) });
+  const { items: [item], progress, deliverySummary } = report;
+  const { delivery } = item!;
+  const [first, second, third] = delivery.steps;
+  const change = (patch: object) => ({ items: [{ ...item, delivery: { ...delivery, ...patch } }] });
+  const middle = (patch: object) => change({ steps: [first, { ...second, ...patch }, third] });
+  for (const invalid of [
+    change({ mergeCommit: "a".repeat(64) }), change({ mergeReceivedAt: observedAt }), change({ pushReceivedAt: observedAt }),
+    change({ mergeReceivedAt: late(4) }), change({ artifactId: undefined }), change({ artifactId: "artifact-wrong" }),
+    change({ steps: [] }), middle({ version: 1 }), middle({ phase: "PENDING" }), middle({ phase: "DEPLOYING" }),
+    middle({ phase: "BUILD_FAILED" }), middle({ attempt: 2 }), middle({ sourceDigest: "unverified" }),
+    middle({ observedAt: late(2) }), middle({ receivedAt: late(3) }), middle({ processedAt: late(4) }),
+    middle({ processedAt: late(57) }), { items: [{ ...item, check: checkSample }], summary },
+    { progress: { ...progress, lastProcessedAt: late(7) } }, { progress: { ...progress, deliveryExpected: 4 } },
+    { progress: { ...progress, deliveryIndexed: 2, deliveryExpected: 2 } }, { deliverySummary: undefined },
+    { deliverySummary: { ...deliverySummary, mergeWait: band(86_400_000_001) } },
+    { deliverySummary: { ...deliverySummary, timeToPublish: band(3) } }
+  ]) await expect(readHistory({ ...report, ...invalid })).rejects.toThrow();
+  for (const phases of [["BUILD_FAILED"], ["BUILDING", "BUILDING", "BUILDING", "BUILDING"],
+    ["BUILDING", "SUPERSEDED", "BUILDING"], ["BUILDING", "BUILT", "PUBLISHING", "PUBLISH_FAILED"]]) {
+    await expect(readHistory(deliveryReport(phases, {}))).rejects.toThrow();
+  }
+  const active = deliveryReport(["BUILDING"], {});
+  await expect(readHistory({ ...active, items: [{ ...active.items[0], delivery: { ...active.items[0]!.delivery, artifactId: artifact.id } }] })).rejects.toThrow();
+});
+
 it("checks project membership, receipt identity, continuous progress and raw ranks for terminal history", async () => {
   const item = { projectId: "sales", eventId: "audit-" + "1".repeat(64), version: 5, processedAt: finished, receivedAt: finished, check: checkSample };
-  const progress = { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: observedAt, runId }, lastProcessedAt: finished };
+  const progress = { ...noSteps, expected: 1, indexed: 1, conflicts: 0, through: { startedAt: observedAt, runId }, lastProcessedAt: finished };
   const full = { scope: archive.scope, window: week, observedAt: finished, evidenceDigest: digest, status: "READY",
-    projectIds: ["cart", "sales"], items: [item], summary, progress };
-  const read = (data: unknown, routes = installedRoutes) => {
-    const fetcher = vi.fn<(url: string) => Promise<Response>>(async () => Response.json(data));
-    vi.stubGlobal("fetch", fetcher);
-    const result = checkHistory(routes, "browser", "tenant", ["sales", "cart"], week, new AbortController().signal);
-    expect(fetcher.mock.calls[0]?.[0]).toBe(routes.devops + "check-history?" + new URLSearchParams(week) + "&projectId=cart&projectId=sales");
-    return result;
-  };
-  await expect(read(full)).resolves.toMatchObject({ items: [checkSample], status: "READY" });
-  const gap = { ...full, status: "GAP", items: [], progress: { ...progress, expected: 3, conflicts: 1 }, summary: undefined, evidenceDigest: undefined };
-  await expect(read(gap, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" })).resolves.toMatchObject({ status: "GAP" });
+    projectIds: ["cart", "sales"], items: [item], summary, progress, deliverySummary: noDeliveries };
+  await expect(readHistory(full)).resolves.toMatchObject({ items: [checkSample], status: "READY" });
+  const gap = { ...full, status: "GAP", items: [], progress: { ...progress, expected: 3, conflicts: 1 }, summary: undefined, deliverySummary: undefined, evidenceDigest: undefined };
+  await expect(readHistory(gap, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" })).resolves.toMatchObject({ status: "GAP" });
+  const lateProgress = { expected: 1, indexed: 0, conflicts: 0, deliveryExpected: 3, deliveryIndexed: 3, deliveryConflicts: 0 };
+  await expect(readHistory({ ...gap, progress: lateProgress })).resolves.toMatchObject({ status: "GAP" });
   const limit = { ...gap, status: "LIMIT", progress: undefined };
-  await expect(read(limit)).resolves.toMatchObject({ status: "LIMIT" });
+  await expect(readHistory(limit)).resolves.toMatchObject({ status: "LIMIT" });
   for (const invalid of [{ projectIds: ["sales"] }, { items: [{ ...item, projectId: "other" }] }, { scope: { tenantId: "other" } },
     { summary: { ...summary, elapsed: band(42) } }, { progress: { ...progress, through: undefined } }, { progress: { ...progress, expected: 2 } },
     { progress: { ...progress, lastProcessedAt: observedAt } }, { items: [{ ...item, processedAt: observedAt }] },
     { items: [{ ...item, receivedAt: "2026-12-20T01:02:05Z" }] }, { items: [{ ...item, eventId: "other" }] },
-    { ...limit, progress }, { ...gap, items: [item] }, { ...gap, summary }, { ...gap, progress }]) {
-    await expect(read({ ...full, ...invalid })).rejects.toThrow();
+    { ...limit, progress }, { ...gap, deliverySummary: noDeliveries }, { ...limit, deliverySummary: noDeliveries },
+    { ...gap, progress: { ...lateProgress, deliveryConflicts: 1 } }, { ...gap, progress: { ...lateProgress, deliveryExpected: 14 } },
+    { progress: { ...progress, deliveryExpected: undefined } }, { ...gap, items: [item] }, { ...gap, summary }, { ...gap, progress }]) {
+    await expect(readHistory({ ...full, ...invalid })).rejects.toThrow();
   }
 });
 
