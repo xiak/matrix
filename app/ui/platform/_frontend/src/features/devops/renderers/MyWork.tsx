@@ -173,13 +173,13 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
             {!uniform && <Badge status={tone}>{status}</Badge>}
           </Button>;
         })}
-        {tab === "pending" && !complete && !refreshing && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
+        {tab === "pending" && !complete && !refreshing && !pendingTools && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
           aria-label={review("review.title")} onClick={() => openReview()}>
           <span className={styles.symbol}><ClipboardCheck aria-hidden /></span>
           <span className={styles.subject}><strong>{review("review.title")}</strong><small>{t("viewReviews")}</small></span>
           <ChevronRight aria-hidden />
         </Button>}
-        {!matches.length && (complete || term) && <Typography.Text tone="muted" className={styles.empty}>
+        {complete && !matches.length && <Typography.Text tone="muted" className={styles.empty}>
           {term ? collection("noMatchingItems") : t("emptyWork")}
         </Typography.Text>}
         {(pages > 1 || (tab === "changes" && !!changes.length)) && <div className={styles.foot}>

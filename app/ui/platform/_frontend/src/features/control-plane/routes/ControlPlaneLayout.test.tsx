@@ -2378,12 +2378,16 @@ describe("live console authority and navigation", () => {
     await screen.findByText("MR #106");
     expect(rows()[0]).toBe(document.activeElement);
     expect(screen.queryByText("Review b")).toBeNull();
+    fireEvent.click(document.querySelector("[data-action=filter-work]")!);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#106" } });
     fireEvent.click(document.querySelector("[data-action=refresh-my-work]")!);
     expect(rows()).toHaveLength(0);
+    expect(screen.queryByText("没有符合当前条件的记录")).toBeNull();
     expect(document.querySelector('[data-work-tab=changes][aria-selected=true]:disabled')).toBeTruthy();
     expect(document.querySelector('[data-search-toggle=work-search]:disabled')).toBeTruthy();
     expect(document.querySelector('[data-filter-toggle=work-changes]:disabled')).toBeTruthy();
     await screen.findByText("MR #106");
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("#106");
     expect(document.querySelector('[data-filter-toggle=work-changes]:enabled')).toBeTruthy();
   });
 
