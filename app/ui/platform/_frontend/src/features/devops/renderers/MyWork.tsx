@@ -33,10 +33,15 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const collection = useTranslations("Collection");
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
+  // Keep only the shape of the toolbar while access is checked again.
+  const [pendingTools, setPendingTools] = useState<{ sections: Tab[]; search: boolean; filter: boolean }>();
   const origin = useRef<HTMLButtonElement>(null);
   const request = useMemo(() => subjectId && !refreshing ? (signal: AbortSignal) =>
     personalWork(routes, tenant, credential, subjectId, projects, signal) : undefined, [routes, tenant, credential, subjectId, projects, refreshing]);
-  const response = useProjectRead(request, onExpired, () => setNow(Date.now));
+  const response = useProjectRead(request, onExpired, () => {
+    setPendingTools(undefined);
+    setNow(Date.now);
+  });
   const work = useMemo(() => response?.data ?? [], [response]);
   const complete = !!response?.data;
   const loading = refreshing || (!!request && !response);
@@ -65,10 +70,11 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const names = { pending: onlyReviews ? review("review.title") : onlyFailures ? t("fixCheck") : t("workQueue"),
     changes: t("myChanges"), releases: t("workReleases") };
   // One inbox, driven by the person's work, never by a role name or an implicit project.
-  const sections: Tab[] = [];
-  if (pending.length || !complete || (!changes.length && !releases.length)) sections.push("pending");
-  if (changes.length) sections.push("changes");
-  if (releases.length) sections.push("releases");
+  const available: Tab[] = [];
+  if (pending.length || !complete || (!changes.length && !releases.length)) available.push("pending");
+  if (changes.length) available.push("changes");
+  if (releases.length) available.push("releases");
+  const sections = pendingTools?.sections ?? available;
   const tab = view.tab && sections.includes(view.tab) ? view.tab : sections[0] ?? "pending";
   const query = tab === view.tab ? view.query : undefined;
   const source = tab === "changes" ? changes : tab === "releases" ? releases : pending;
@@ -103,9 +109,14 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   const ordered = Array.from(new Set([...visits.map(record => record.project.id), ...namedProjects.keys()]));
   const changeTab = (key: string) => setView({ tab: sections.find(section => section === key) });
   const count = complete && pending.length > 0 && <span className={styles.count}>{pending.length}</span>;
-  const showSearch = source.length > 1 || query !== undefined;
+  const showSearch = pendingTools?.search ?? (source.length > 1 || query !== undefined);
+  const showFilter = pendingTools?.filter ?? (options.length > 1);
+  function refreshWork() {
+    setPendingTools({ sections, search: showSearch, filter: showFilter });
+    refresh();
+  }
   const navigation = sections.length > 1 ? <Tabs.List variant="highlight" className={styles.tabs} aria-label={t("myWork")}>
-    {sections.map(key => <Tabs.Trigger key={key} value={key} data-work-tab={key}>
+    {sections.map(key => <Tabs.Trigger key={key} value={key} disabled={loading} data-work-tab={key}>
       {names[key]}{key === "pending" && count}
     </Tabs.Trigger>)}
   </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>;
@@ -114,16 +125,16 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
   return <div className={styles.desk} data-my-work data-inbox={complete ? "ready" : response?.error ?? (loading ? "loading" : "project")}>
     <Tabs.Root className={styles.primary} value={tab} onValueChange={changeTab}>
       <div className={styles.bar}>
-        <ExpandableSearch available={showSearch} name="work-search" toggleAction="filter-work" label={t("workSearch")}
+        <ExpandableSearch available={showSearch} disabled={loading} name="work-search" toggleAction="filter-work" label={t("workSearch")}
           labels={{ clearSearch: collection("clearSearch"), collapseSearch: collection("collapseSearch") }}
           expanded={query !== undefined} onExpandedChange={open => setView({ tab, filter, page: !open && term ? 1 : page, query: open ? "" : undefined })}
           maxLength={120} value={query ?? ""} onChange={query => setView({ tab, filter, query })}>{navigation}</ExpandableSearch>
-        {options.length > 1 && <ExpandableFilters key={tab} label={collection("filters")} filter={{
-          id: "work-" + tab, label: tab === "pending" ? t("workType") : collection("status"),
+        {showFilter && <ExpandableFilters key={tab} label={collection("filters")} filter={{
+          id: "work-" + tab, label: tab === "pending" ? t("workType") : collection("status"), disabled: loading,
           value: filter ?? "", defaultValue: "", onChange: value => setView({ tab, query, filter: value }),
           options: [{ value: "", label: tab === "pending" ? t("allWork") : collection("allStatuses") }, ...options]
         }} />}
-        {subjectId && <RefreshButton label={t("refresh")} data-action="refresh-my-work" refreshing={loading} onClick={refresh} />}
+        {subjectId && <RefreshButton label={t("refresh")} data-action="refresh-my-work" refreshing={loading} onClick={refreshWork} />}
       </div>
       <Tabs.Content value={tab} key={tab} inset="none" aria-label={names[tab]}>
         {loading && <Card.Loading label={t("loadingWork")} rows={3} />}
@@ -162,13 +173,13 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
             {!uniform && <Badge status={tone}>{status}</Badge>}
           </Button>;
         })}
-        {tab === "pending" && !complete && !refreshing && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
+        {tab === "pending" && !complete && !refreshing && !pendingTools && <Button variant="ghost" ref={reviewRef} className={styles.row} data-action="project-review"
           aria-label={review("review.title")} onClick={() => openReview()}>
           <span className={styles.symbol}><ClipboardCheck aria-hidden /></span>
           <span className={styles.subject}><strong>{review("review.title")}</strong><small>{t("viewReviews")}</small></span>
           <ChevronRight aria-hidden />
         </Button>}
-        {!matches.length && (complete || term) && <Typography.Text tone="muted" className={styles.empty}>
+        {complete && !matches.length && <Typography.Text tone="muted" className={styles.empty}>
           {term ? collection("noMatchingItems") : t("emptyWork")}
         </Typography.Text>}
         {(pages > 1 || (tab === "changes" && !!changes.length)) && <div className={styles.foot}>

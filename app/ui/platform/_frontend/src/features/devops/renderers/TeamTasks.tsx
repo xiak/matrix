@@ -25,7 +25,7 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const collection = useTranslations("Collection");
   const client = useMemo(() => teamClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [selected, select] = useState<TeamTask | "new" | "check">();
-  const [refresh, setRefresh] = useState<{ n: number; saved?: TeamTask }>({ n: 0 });
+  const [refresh, setRefresh] = useState<{ n: number; saved?: TeamTask; search?: boolean; filters?: boolean }>({ n: 0 });
   const [issue, setIssue] = useState<Issue>();
   const result = useProjectRead(issue ? undefined : client.list, onExpired, undefined, 0, refresh.n);
   const rows = result?.data;
@@ -35,6 +35,8 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
   const filter = states.length > 1 && states.some(state => state === status) ? status : "";
   const visible = rows?.filter(row => (!filter || filter === row.latest.state) && matches(row.name, row.id));
   const failure = issue ?? result?.error;
+  const loading = !failure && !result;
+  const tools = loading ? refresh : { search: !!search.value || (rows?.length ?? 0) > 1, filters: states.length > 1 };
   const saved = refresh.saved;
   const found = saved && rows?.find(row => row.id === saved.id);
   function invalidate(problem: Issue) {
@@ -45,17 +47,17 @@ export function TeamTasks({ routes, tenant, credential, project, subjectId, sale
     if (saved) { search.onChange(""); setStatus(""); }
     select(undefined);
     setIssue(undefined);
-    setRefresh({ n: refresh.n + 1, saved });
+    setRefresh({ n: refresh.n + 1, saved, search: tools.search, filters: tools.filters });
   }
   return <section className={styles.workspace} data-team-tasks={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="team-tasks" focus
-      search={search.value || (rows?.length ?? 0) > 1 ? search : undefined}
-      filters={states.length > 1 && <ExpandableFilters label={collection("filters")} filter={{
-        id: "task-state", label: collection("status"), value: filter, defaultValue: "", onChange: setStatus,
+      search={tools.search ? { ...search, disabled: loading } : undefined}
+      filters={tools.filters && <ExpandableFilters label={collection("filters")} filter={{
+        id: "task-state", label: collection("status"), value: filter, defaultValue: "", onChange: setStatus, disabled: loading,
         options: [{ value: "", label: collection("allStatuses") }, ...states.map(value => ({ value, label: t(value) }))]
       }} />}
       back={{ label: m("title"), onClick: onBack }}
-      refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: !failure && !result, onClick: () => reload() }} />
+      refresh={{ action: "refresh-team-tasks", label: m("refresh"), refreshing: loading, onClick: () => reload() }} />
     {failure ? <Alert status="warning"><span role="alert">{t(failure === "missing" ? "denied" : failure)}</span></Alert> :
       !rows ? <Card.Loading label={m("loading")} /> : <>
         <div className={styles.line}>

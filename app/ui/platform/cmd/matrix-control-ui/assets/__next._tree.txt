@@ -6,4 +6,4 @@
 :HL["/_next/static/chunks/43c3v4fccor9d.css","style"]
 :HL["/fonts/InterVariable.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
 1:[["children",{"s":"__PAGE__","h":160}]]
-0:{"b":"matrix-bf629839b7f0c2a0322f","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"matrix-a53e8b74c208d7bff4d7","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

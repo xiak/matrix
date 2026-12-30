@@ -48,6 +48,7 @@ export function ExpandableFilters(props: { label: string } & ({ filter: TableFil
   const icon = <><Filter aria-hidden />{active.length > 0 && <span aria-hidden>{active.length}</span>}</>;
   if ("filter" in props) {
     const { filter } = props;
+    if (filter.disabled) return <Button {...button} disabled>{icon}</Button>;
     return <SelectionMenu asChild label={filter.label} options={filter.options} value={filter.value}
       onValueChange={value => { if (value !== filter.value) filter.onChange(value); }}>
       <Button {...button}>{icon}</Button>

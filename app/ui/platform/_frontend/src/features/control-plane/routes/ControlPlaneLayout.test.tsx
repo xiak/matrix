@@ -2378,6 +2378,17 @@ describe("live console authority and navigation", () => {
     await screen.findByText("MR #106");
     expect(rows()[0]).toBe(document.activeElement);
     expect(screen.queryByText("Review b")).toBeNull();
+    fireEvent.click(document.querySelector("[data-action=filter-work]")!);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#106" } });
+    fireEvent.click(document.querySelector("[data-action=refresh-my-work]")!);
+    expect(rows()).toHaveLength(0);
+    expect(screen.queryByText("没有符合当前条件的记录")).toBeNull();
+    expect(document.querySelector('[data-work-tab=changes][aria-selected=true]:disabled')).toBeTruthy();
+    expect(document.querySelector('[data-search-toggle=work-search]:disabled')).toBeTruthy();
+    expect(document.querySelector('[data-filter-toggle=work-changes]:disabled')).toBeTruthy();
+    await screen.findByText("MR #106");
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("#106");
+    expect(document.querySelector('[data-filter-toggle=work-changes]:enabled')).toBeTruthy();
   });
 
   it("hands the product shell back to the portal without rendering a third menu while the router waits", async () => {
@@ -2616,6 +2627,10 @@ describe("live console authority and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "我的审批" }));
     expect(screen.getByRole("heading", { name: /选择项目 · 我的审批/ })).toBeTruthy();
     expect(read.mock.calls.filter(([path]) => path.endsWith("/release-review"))).toHaveLength(1);
+    fireEvent.click(document.querySelector("[data-page-header] [data-refresh]")!);
+    expect(document.querySelector("[data-filter-toggle=project-pipelines]:disabled")).toBeTruthy();
+    expect(document.querySelector("[data-enter-project]")).toBeNull();
+    await waitFor(() => expect(document.querySelector("[data-filter-toggle=project-pipelines]:enabled")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "返回我的工作" }));
     expect(document.querySelector("[data-my-work]")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /打开账号菜单/ }));

@@ -4804,9 +4804,12 @@ it("clears task market data at refresh, denial and session expiry without backgr
   const pending = delayedDirectory();
   const f = await visitMarket([pending.promise, catalogPage(), refused(401)]);
   fireEvent.click(projectAction("refresh-task-market"));
+  expect(document.querySelector("[data-search-toggle=task-search]:disabled")).toBeTruthy();
+  expect(document.querySelector("[data-filter-toggle=input]:disabled")).toBeTruthy();
   expect(taskCount()).toBe(0);
   pending.resolve(refused());
   await screen.findByRole("alert");
+  expect(document.querySelector("[data-filter-toggle=input]")).toBeNull();
   expect(taskCount()).toBe(0);
   fireEvent.click(projectAction("refresh-task-market"));
   await waitFor(() => expect(taskCount()).toBe(6));
@@ -4905,7 +4908,7 @@ const teamInput = (name: string, value: string) =>
 it("combines team task filters with the local keyword without changing the active check set", async () => {
   const otherId = "team-" + "2".repeat(32);
   const pending = { ...submittedTask, id: otherId, name: "预审", latest: { ...proposal, id: otherId } };
-  const reads = await visitMarket([teamPage(approvedTask, pending)]);
+  const reads = await visitMarket([teamPage(approvedTask, pending), teamPage(approvedTask)]);
   fireEvent.click(projectAction("team-tasks"));
   await waitFor(() => expect(teamCard()).toBeTruthy());
   const filter = screen.getByRole("button", { name: filterName });
@@ -4918,6 +4921,13 @@ it("combines team task filters with the local keyword without changing the activ
   chooseOption(filter, /全部状态|All statuses/);
   expect(teamCard().dataset.teamTask).toBe(teamId);
   expect(reads).toHaveBeenCalledTimes(4);
+  fireEvent.click(projectAction("refresh-team-tasks"));
+  expect(teamCard()).toBeNull();
+  expect(document.querySelector("[data-filter-toggle=task-state]:disabled")).toBeTruthy();
+  expect((screen.getByRole("searchbox") as HTMLInputElement).disabled).toBe(true);
+  await waitFor(() => expect(teamCard()?.dataset.teamTask).toBe(teamId));
+  expect(document.querySelector("[data-filter-toggle=task-state]")).toBeNull();
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("联调");
 });
 
 it("submits only project parameters, retries one unknown result with the same key and reads current membership", async () => {
@@ -5932,7 +5942,10 @@ it("counts linked versions per visible project and follows an older digest after
   expect(currentUsage()).toBe("0");
   authorized = false;
   fireEvent.click(projectAction("refresh-usage"));
+  expect(document.querySelector("[data-filter-toggle=module-version]:disabled")).toBeTruthy();
+  expect(document.querySelector("[data-module-artifact]")).toBeNull();
   await waitFor(() => expect(document.querySelector("[data-module-usage] [role=alert]")).toBeTruthy());
+  expect(document.querySelector("[data-filter-toggle=module-version]")).toBeNull();
   expect(builds()).toBeUndefined();
   expect(currentUsage()).toBeUndefined();
   expect(document.querySelector("[data-module-artifact]")).toBeNull();

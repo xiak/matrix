@@ -45,11 +45,12 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
     if (view === "script") scriptButton.current?.focus();
     if (view === "teamBack") teamButton.current?.focus();
   }, [view]);
-  const [revision, reload] = useState(0);
+  const [refresh, reload] = useState({ n: 0, search: false, filters: false });
   const [selected, select] = useState<CatalogTask["id"]>();
   const read = useCallback((signal: AbortSignal) => taskCatalog(routes, tenant, project.id, credential, signal),
     [routes, tenant, project.id, credential]);
-  const result = useProjectRead(read, onExpired, undefined, 0, revision);
+  const result = useProjectRead(read, onExpired, undefined, 0, refresh.n);
+  const tools = result ? { search: !!search.value || (result.data?.length ?? 0) > 1, filters: !!result.data } : refresh;
   const detail = result?.data?.find(task => task.id === selected);
   const visible = result?.data?.filter(task => (filter === "ALL" || task.input === filter)
     && matches(task.id, t(`names.${task.id}`))) ?? [];
@@ -66,14 +67,14 @@ export default function TaskMarket({ routes, tenant, project, credential, backLa
   return <section className={styles.workspace} aria-label={t("title")} data-task-market={project.id}>
     <PageHeader title={t("title")} context={<><bdi title={project.name}>{project.name}</bdi>
       {result?.data && <Badge className={styles.official} status="info">{t("official")}</Badge>}</>} scrollKey="task-market" focus={view === "market"}
-      search={search.value || (result?.data?.length ?? 0) > 1 ? search : undefined}
-      filters={result?.data && <ExpandableFilters label={toolbar.filters} filter={{
-        id: "input", label: t("input"), value: filter, defaultValue: "ALL", onChange: setFilter,
+      search={tools.search ? { ...search, disabled: !result } : undefined}
+      filters={tools.filters && <ExpandableFilters label={toolbar.filters} filter={{
+        id: "input", label: t("input"), value: filter, defaultValue: "ALL", onChange: setFilter, disabled: !result,
         options: [{ value: "ALL", label: t("ALL") }, ...inputs.map(input => ({ value: input, label: t(input) }))]
       }} />}
       back={{ label: backLabel, onClick: onBack }}
       refresh={{ action: "refresh-task-market", label: t("refresh"), refreshing: !result,
-        onClick: () => { select(undefined); reload(n => n + 1); } }} />
+        onClick: () => { select(undefined); reload({ ...tools, n: refresh.n + 1 }); } }} />
     {!result ? <Card.Loading label={t("loading")} /> : result.error ?
       <Alert status="warning"><span role="alert">{t(result.error === "denied" || result.error === "missing" ? "denied" : "unavailable")}</span></Alert> :
       search.value.trim() && !visible.length ? <EmptyState compact {...empty} /> :
