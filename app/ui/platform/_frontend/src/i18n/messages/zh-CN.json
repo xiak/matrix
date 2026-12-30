@@ -335,6 +335,9 @@
     "resolve": "请联系管理员核对来源。"
   },
   "WorkflowModels": {
+    "resizeStage": "调整阶段大小",
+    "resizeNode": "调整节点大小",
+    "resizeHint": "拖动或按方向键调整大小，双击或按 Home 恢复。仅用于本次编辑。",
     "filterOptions": "搜索名称或编号",
     "filterPipelines": "搜索流水线名称或 ID",
     "clearFilter": "清空搜索",

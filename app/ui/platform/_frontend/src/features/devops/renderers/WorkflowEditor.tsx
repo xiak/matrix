@@ -1,10 +1,11 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type MouseEvent, type PointerEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Trash2, X } from "lucide-react";
 import { ActionMenu, Button, Checkbox, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
 import { canReorder, connectionIssue, defaultParameters, nextId, nodeCodes, nodeKinds, validName, type NodeKind, type WorkflowGraph, type WorkflowNode } from "../domain/workflowModel";
+import type { Size } from "./jobLayout";
 import type { Camera, TextWidth } from "./PipelineJobGraph";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { ModelChoice, NodeActions, NodeIcon, NodeLibrary, ParametersForm, pipelineChoices, type CanvasPoint } from "./WorkflowNodes";
@@ -42,8 +43,77 @@ const portType: Record<NodeKind, string> = {
   EXECUTION_ORIGIN: "report", JOIN: "report"
 };
 
-function NodeCard({ node, selected, select, commands, kind, label, summary, t, inline, pipelines, change, incoming }: {
-  node: WorkflowNode; selected: boolean; select(): void; commands?: Commands; kind: string; label: string; summary: string;
+// Use the rendered scale at pointer-down. Screen coordinates remain stable
+// when the SDK moves other stages or the pointer leaves the corner.
+function ResizeGrip({ stage, node, label, hint, value, change }: {
+  stage?: string; node?: string; label: string; hint: string; value?: Size; change(value?: Size): void;
+}) {
+  const drag = useRef<{ pointer: number; x: number; y: number; scale: number; size: Size; original?: Size }>(undefined);
+  function dimensions(element: HTMLElement) {
+    const box = element.closest<HTMLElement>("[data-frame-height]")!;
+    return { scale: box.getBoundingClientRect().width / box.offsetWidth,
+      size: { width: box.offsetWidth, height: Number(box.dataset.frameHeight) } };
+  }
+  function cancel(button: HTMLButtonElement) {
+    const start = drag.current;
+    if (!start) return;
+    drag.current = undefined;
+    if (button.hasPointerCapture(start.pointer)) button.releasePointerCapture(start.pointer);
+    change(start.original);
+  }
+  function pointer(e: PointerEvent<HTMLButtonElement>, finish: boolean) {
+    const start = drag.current;
+    if (!start || e.pointerId !== start.pointer) return;
+    e.stopPropagation();
+    if (finish) drag.current = undefined;
+    const dx = Math.round((e.clientX - start.x) / start.scale);
+    const dy = Math.round((e.clientY - start.y) / start.scale);
+    change(!dx && !dy ? start.original : {
+      width: dx ? start.size.width + dx : start.original?.width ?? 0,
+      height: dy ? start.size.height + dy : start.original?.height ?? 0
+    });
+  }
+  return <Button variant="ghost" size="small" iconOnly className={styles.resizeGrip}
+    data-resize-stage={stage} data-resize-node={node} aria-label={label} title={hint}
+    onPointerDown={e => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      const metrics = dimensions(e.currentTarget);
+      if (!(metrics.scale > 0)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.focus({ preventScroll: true });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current = { ...metrics, pointer: e.pointerId, x: e.clientX, y: e.clientY, original: value };
+    }}
+    onPointerMove={e => pointer(e, false)} onPointerUp={e => pointer(e, true)}
+    onPointerCancel={e => cancel(e.currentTarget)} onLostPointerCapture={e => cancel(e.currentTarget)}
+    onKeyDown={e => {
+      if (e.key === "Escape" && drag.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel(e.currentTarget);
+        return;
+      }
+      if (drag.current) return;
+      const delta = e.shiftKey ? 32 : 8;
+      const dx = e.key === "ArrowRight" ? delta : e.key === "ArrowLeft" ? -delta : 0;
+      const dy = e.key === "ArrowDown" ? delta : e.key === "ArrowUp" ? -delta : 0;
+      if (!dx && !dy && e.key !== "Home") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const { size } = dimensions(e.currentTarget);
+      change(e.key === "Home" ? undefined : {
+        width: dx ? size.width + dx : value?.width ?? 0,
+        height: dy ? size.height + dy : value?.height ?? 0
+      });
+    }}
+    onClick={e => { if (!e.detail) change(); }} onDoubleClick={() => change()}>
+    <svg viewBox="0 0 12 12" aria-hidden><path d="M2 10 10 2M7 10 10 7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+  </Button>;
+}
+
+function NodeCard({ grip, node, selected, select, commands, kind, label, summary, t, inline, pipelines, change, incoming }: {
+  grip?: ReactNode; node: WorkflowNode; selected: boolean; select(): void; commands?: Commands; kind: string; label: string; summary: string;
   t: ReturnType<typeof useTranslations<"WorkflowModels">>; inline: boolean; pipelines: ReturnType<typeof pipelineChoices>;
   change(node: WorkflowNode): void; incoming?: string;
 }) {
@@ -84,6 +154,7 @@ function NodeCard({ node, selected, select, commands, kind, label, summary, t, i
         <ActionMenu label={commands.label} iconOnly size="small" actions={commands.actions} />
       </>}
     </div>}
+    {!folded && grip}
   </div>;
 }
 
@@ -111,6 +182,23 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   const [list, toggle] = useState(false);
   const [inspecting, inspect] = useState(false);
   const camera = useRef<Camera>(undefined);
+  // Presentation belongs to the open editor. No version, command or dependency changes.
+  const [sizes, setSizes] = useState(() => new Map<string, Size>());
+  function size(key: string, value?: Size) {
+    setSizes(old => {
+      const next = new Map(old);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      return next;
+    });
+  }
+  function grip(id: string, label: string, stage: boolean) {
+    if (grouped || !editable) return;
+    const key = (stage ? "stage-" : "job-") + id;
+    return <ResizeGrip stage={stage ? id : undefined} node={stage ? undefined : id}
+      label={t(stage ? "resizeStage" : "resizeNode") + " · " + label}
+      hint={t("resizeHint")} value={sizes.get(key)} change={value => size(key, value)} />;
+  }
   const [width, resize] = useState(0);
   const surface = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
@@ -245,6 +333,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   function erase(node: WorkflowNode) {
     cancelLink();
     remove(undefined);
+    size("job-" + node.id);
     onChange({ stages, nodes: nodes.filter(n => n !== node).map(n => ({ ...n, needs: n.needs.filter(id => id !== node.id) })) });
     focusName({ stage: node.stageId });
   }
@@ -288,15 +377,15 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     }
     return Math.max(title, ports, field);
   }
-  function heading(stage: Stage, position: number, items: WorkflowNode[]) {
+  function heading(stage: Stage, position: number) {
     const step = t("stageStep", { index: position + 1 });
-    return <div className={styles.stage} data-stage-header={stage.id} data-size={Math.max(items.length, 1)}
-      data-extra-row={items.at(-1)?.kind === "PIPELINE"}>
+    return <div className={styles.stage} data-stage-header={stage.id}>
       <Button size="small" variant="ghost" aria-pressed={!selected && stage === current} title={stage.name}
         data-model-stage={stage.id} onClick={() => focusName({ stage: stage.id })}>
         <strong>{!grouped && stage.name && step !== stage.name && <>{step} · </>}{stage.name || step}</strong></Button>
       {editable && <Button iconOnly variant="ghost" size="small" data-add-node={stage.id} disabled={full}
         aria-label={t("newNode") + " · " + stage.name} title={t("newNode")} onClick={() => showLibrary({ stage: stage.id })}><Plus /></Button>}
+      {grip(stage.id, stage.name || step, true)}
     </div>;
   }
   const label = (n: WorkflowNode) => n.name + (nodes.some(other => other.id !== n.id && other.name === n.name) ? " · " + n.id : "");
@@ -324,10 +413,11 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
       text(t("stageStep", { index: i + 1 }) + " · " + s.name, 14) + 28,
       ...stageNodes.map(n => cardWidth(n, text))
     );
-    return { name: s.name, measure, heading: heading(s, i, stageNodes), jobs: stageNodes.map(n => ({
+    return { name: s.name, measure, requested: sizes.get("stage-" + s.id), heading: heading(s, i), jobs: stageNodes.map(n => ({
+      requested: sizes.get("job-" + n.id), twoRows: n.kind === "PIPELINE",
       id: "job-" + n.id, state: "defined", after: n.needs.map(id => "job-" + id),
       wire: "var(--wire-" + portType[n.kind] + ")",
-      content: <NodeCard node={n} selected={menuNode ? menuNode === n : (grouped || inspecting) && selected === n} kind={t(`kind.${n.kind}`)} label={label(n)} summary={summary(n)}
+      content: <NodeCard grip={grip(n.id, label(n), false)} node={n} selected={menuNode ? menuNode === n : (grouped || inspecting) && selected === n} kind={t(`kind.${n.kind}`)} label={label(n)} summary={summary(n)}
         t={t} inline={!grouped} pipelines={choices} change={update} incoming={n.needs.length ? portType[nodes.find(p => p.id === n.needs[0])!.kind] : undefined}
         select={() => focusName({ stage: s.id, node: n.id })} commands={editable ? commands(n, i) : undefined} />
     })) };
@@ -438,6 +528,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
             })}
             <Button size="small" variant="ghost" iconOnly disabled={!!siblings.length || stages.length <= 1}
               title={t("deleteStage")} aria-label={t("deleteStage")} onClick={() => {
+                size("stage-" + current.id);
                 const next = stages.filter(s => s !== current);
                 onChange({ stages: next, nodes });
                 focusName({ stage: next[Math.max(0, index - 1)]!.id });

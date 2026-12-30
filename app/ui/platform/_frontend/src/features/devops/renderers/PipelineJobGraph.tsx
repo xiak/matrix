@@ -10,14 +10,14 @@ import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, ProtectWheel
 import { LINE_PADDING } from "@flowgram.ai/free-lines-plugin";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
-import { jobLayout, modelCardWidth, modelingBounds, modelingFit, stageWidth, type JobDependency, type JobLane } from "./jobLayout";
+import { jobLayout, modelFrame, modelingBounds, modelingFit, type JobDependency, type JobLane, type Size } from "./jobLayout";
 import styles from "./PipelineRun.module.css";
 
-type Job = JobDependency & { state: string; content: ReactNode; wire?: string; cardWidth?: number };
+type Job = JobDependency & { state: string; content: ReactNode; wire?: string; twoRows?: boolean; requested?: Size; frame?: Size };
 export type TextWidth = (text: string, size?: number) => number;
 type Column = {
   name: string; heading?: ReactNode; jobs: Job[];
-  measure?(text: TextWidth): number; cardWidth?: number;
+  measure?(text: TextWidth): number; requested?: Size; frame?: ReturnType<typeof modelFrame>;
 };
 export type Camera = { scrollX: number; scrollY: number; zoom: number };
 type Diagram = {
@@ -55,21 +55,32 @@ class CrossColumnLine implements WorkflowLineRenderContribution {
   constructor(readonly entity: WorkflowLineEntity) {}
 
   update({ fromPos, toPos }: { fromPos: IPoint; toPos: IPoint }) {
-    const { lane, bend }: JobLane = this.entity.lineData;
+    const { lane, bend, lead = 0 }: JobLane = this.entity.lineData;
     const { shrink } = this.entity.uiState;
     const x1 = fromPos.x + shrink, x2 = toPos.x - shrink;
     const y1 = fromPos.y, y2 = toPos.y;
+    const left = LINE_PADDING, right = x2 - x1 + LINE_PADDING;
+    const start = x1 + lead;
+    if (lane === undefined) {
+      const top = Math.min(y1, y2);
+      const a = y1 - top + LINE_PADDING, b = y2 - top + LINE_PADDING;
+      const mid = (left + lead + right) / 2;
+      this.bounds = new Rectangle(x1, top, x2 - x1, Math.abs(y2 - y1));
+      this.path = `M ${left} ${a} H ${left + lead} C ${mid} ${a} ${mid} ${b} ${right} ${b}`;
+      this.points = [fromPos, { x: start, y: y1 }, toPos];
+      return;
+    }
     const top = Math.min(y1, y2, lane);
     this.bounds = new Rectangle(x1, top, x2 - x1, Math.max(y1, y2, lane) - top);
     this.points = [
-      { x: x1, y: y1 }, { x: x1 + bend, y: y1 }, { x: x1 + bend, y: lane },
+      { x: x1, y: y1 }, { x: start + bend, y: y1 }, { x: start + bend, y: lane },
       { x: x2 - bend, y: lane }, { x: x2 - bend, y: y2 }, { x: x2, y: y2 }
     ];
-    const left = LINE_PADDING, right = x2 - x1 + LINE_PADDING;
+    const turn = left + lead + bend;
     const a = y1 - top + LINE_PADDING, b = y2 - top + LINE_PADDING, rail = lane - top + LINE_PADDING;
     const r = lane < y1 ? -6 : 6;
-    this.path = `M ${left} ${a} Q ${left + bend} ${a} ${left + bend} ${a + r} V ${rail - r}` +
-      ` Q ${left + bend} ${rail} ${left + bend + 6} ${rail} H ${right - bend - 6}` +
+    this.path = `M ${left} ${a} H ${left + lead} Q ${turn} ${a} ${turn} ${a + r} V ${rail - r}` +
+      ` Q ${turn} ${rail} ${turn + 6} ${rail} H ${right - bend - 6}` +
       ` Q ${right - bend} ${rail} ${right - bend} ${rail - r} V ${b + r}` +
       ` Q ${right - bend} ${b} ${right} ${b}`;
   }
@@ -96,9 +107,12 @@ function JobArrow({ id, pos, hide }: { id: string; pos: { x: number; y: number }
 
 // FlowGram owns the outer frame and does not forward DOM attributes. Let it
 // measure a content-sized frame around the live width of this stage.
-function modelContent(content: ReactNode, width?: number) {
-  if (!width) return content;
-  return <div className={styles.modelContent} ref={el => el?.style.setProperty("--model-width", width + "px")}>
+function modelContent(content: ReactNode, frame?: Size) {
+  if (!frame) return content;
+  return <div className={styles.modelContent} data-frame-height={frame.height} ref={el => {
+    el?.style.setProperty("--model-width", frame.width + "px");
+    el?.style.setProperty("--model-height", frame.height + "px");
+  }}>
     {content}
   </div>;
 }
@@ -110,11 +124,11 @@ function GraphNode({ node }: WorkflowNodeProps) {
     const column = columns[Number(node.id.slice(7))];
     return column && <WorkflowNodeRenderer className={styles.columnLabel} node={node}>
       {modelContent(column.heading ?? <><strong>{column.name}</strong><span>{column.jobs.length}</span></>,
-        column.cardWidth ? stageWidth(column.cardWidth) : undefined)}
+        column.frame)}
     </WorkflowNodeRenderer>;
   }
   return <WorkflowNodeRenderer node={node} className={styles.jobFrame} portClassName={styles.pin}>
-    {!hidden && modelContent(job.content, job.cardWidth)}
+    {!hidden && modelContent(job.content, job.frame)}
   </WorkflowNodeRenderer>;
 }
 
@@ -147,8 +161,17 @@ function JobCanvas({ fitted, bounds, layout }: {
     if (!layout || !fitted) return;
     for (const { id, meta } of layout.nodes) {
       const node = ctx.document.getNode(id);
-      if (node && meta?.position && node.transform.position.x !== meta.position.x) {
+      if (node && meta?.position && (node.transform.position.x !== meta.position.x ||
+          node.transform.position.y !== meta.position.y)) {
         node.transform.position = meta.position;
+      }
+    }
+    const routes = new Map(layout.edges.map(e => [e.sourceNodeID + "/" + e.targetNodeID, e.data]));
+    for (const line of ctx.document.linesManager.getAllLines()) {
+      const route = routes.get(line.info.from + "/" + line.info.to);
+      if (line.lineData?.lane !== route?.lane || line.lineData?.lead !== route?.lead) {
+        line.lineData = route;
+        line.fireRender();
       }
     }
   }, [ctx, layout, fitted]);
@@ -165,12 +188,13 @@ function JobCanvas({ fitted, bounds, layout }: {
       size.observe(graph.current!);
       return () => {
         size.disconnect();
-        modeling.current = { ...config.scrollData, zoom: config.zoom };
+        // A discarded initial render has no user pan to restore.
+        if (fitted) modeling.current = { ...config.scrollData, zoom: config.zoom };
       };
     }
     const resize = ctx.playground.onResize(() => { void ctx.tools.fitView(false); });
     return () => resize.dispose();
-  }, [ctx, modeling]);
+  }, [ctx, modeling, fitted]);
   function fit() {
     if (!bounds) return void ctx.tools.fitView(false);
     const config = ctx.playground.config;
@@ -266,7 +290,7 @@ function RunCanvas(props: GraphProps) {
       background={false} nodeEngine={{ enable: false }} scroll={{ disableScrollBar: true }}
       nodeRegistries={registry}
       materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
-      setLineRenderType={(_, line) => line.lineData?.lane !== undefined ? CrossColumnLine.type : undefined}
+      setLineRenderType={(_, line) => line.lineData?.lane !== undefined || line.lineData?.lead ? CrossColumnLine.type : undefined}
       onBind={({ bind }) => {
         // Let the enclosing page or dialog scroll past a tall read-only run.
         if (props.detailed) bind(ProtectWheelArea).toConstantValue(() => true);
@@ -299,8 +323,8 @@ function sizeColumns(columns: Column[], ctx: CanvasRenderingContext2D, family: s
     return ctx.measureText(value).width;
   };
   return columns.map(c => {
-    const cardWidth = modelCardWidth(c.measure?.(text) ?? 0);
-    return { ...c, cardWidth, jobs: c.jobs.map(job => ({ ...job, cardWidth })) };
+    const frame = modelFrame(c.measure?.(text) ?? 0, c.requested, c.jobs);
+    return { ...c, frame, jobs: c.jobs.map((job, i) => ({ ...job, frame: frame.cards[i] })) };
   });
 }
 
