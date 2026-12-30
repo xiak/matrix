@@ -6,7 +6,7 @@ import { Alert, Button, Dialog, FormField, Input, Spinner } from "@ui/xiak";
 import { checkHistory, checkMetrics, validWindow, type CheckHistory, type CheckMetrics, type CheckSample, type HistoryItem } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
-import { Outcome } from "./DeliveryWorkbench";
+import { Outcome, runMarkers } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./CheckMetrics.module.css";
 
@@ -97,7 +97,9 @@ function DeliveryHistory({ item }: { item: HistoryItem }) {
   </section>;
 }
 
-function CheckEntry({ row, source, inspect }: { row: CheckSample; source?: HistoryItem; inspect(row: CheckSample): void }) {
+function CheckEntry({ row, marker, source, inspect }: {
+  row: CheckSample; marker?: string; source?: HistoryItem; inspect(row: CheckSample): void;
+}) {
   const t = useTranslations("CheckMetrics");
   const timing = useTranslations("ChangeTiming");
   const pipeline = useTranslations("PipelineConsole");
@@ -110,6 +112,7 @@ function CheckEntry({ row, source, inspect }: { row: CheckSample; source?: Histo
     <summary>
       <span>
         <strong>{source && source.projectId + " · "}MR #{row.changeNumber} · {row.pipelineId}</strong>{row.replay && " · " + t("replay")}
+        {marker && <> <code title={row.runId} data-workflow-run={row.runId}>{marker}</code></>}
         {last && <small className={styles.phase} data-last-delivery={last.phase}>{t("deliveryTitle")} · {pipeline(last.phase)}</small>}
       </span>
       <span>{stamp(row.startedAt)} · {time(row.elapsedUs)}</span>
@@ -142,6 +145,10 @@ function CheckEntry({ row, source, inspect }: { row: CheckSample; source?: Histo
 function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample): void }) {
   const t = useTranslations("CheckMetrics");
   const { summary, items } = report;
+  const markers = runMarkers(items, row => {
+    const project = "receipts" in report ? report.receipts.get(row.runId)?.projectId : report.projectId;
+    return [project, row.pipelineId, row.changeNumber].join("/");
+  });
   return <>
     <div className={styles.head}>
       <h3>{t("checks", { count: items.length })}</h3>
@@ -167,7 +174,7 @@ function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample
       {"deliverySummary" in report && <DeliverySummary summary={report.deliverySummary} />}
       <section>
         <h3>{t("runs")}</h3>
-        {items.map(row => <CheckEntry key={row.runId} row={row} inspect={inspect}
+        {items.map(row => <CheckEntry key={row.runId} row={row} marker={markers.get(row.runId)} inspect={inspect}
           source={"receipts" in report ? report.receipts.get(row.runId) : undefined} />)}
       </section>
     </>}

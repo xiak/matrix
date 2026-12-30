@@ -10,13 +10,14 @@ import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, risks, validText } from "../domain/requirement";
 import { validSearch, type ChangeReference, type deliveryClient } from "../repositories/delivery";
 import type { Requirement, RequirementContent } from "../repositories/requirements";
+import { runMarkers } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
 type Source = {
   delivery: ReturnType<typeof deliveryClient>; project: string; onExpired(): void; onDenied(): void;
 };
-const shortRun = (ref: ChangeReference) => ref.pipelineId + " · …" + ref.runId.slice(-10);
+const shortRun = (ref: ChangeReference, marker?: string) => ref.pipelineId + " · " + (marker ?? "…" + ref.runId.slice(-10));
 
 function ChangePicker({ source, selected, onApply, onCancel }: {
   source: Source; selected: ChangeReference[]; onApply(refs: ChangeReference[]): void; onCancel(): void;
@@ -37,6 +38,7 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
     if (error === "denied") source.onDenied();
   }, 0, revision);
   const page = result?.data;
+  const markers = runMarkers(page?.items ?? [], row => row.pipelineId + "/" + row.changeNumber);
   const remove = (id: string) => pick(picked.filter((ref) => ref.runId !== id));
   return <Dialog open size="wide" title={t("choose")} closeLabel={t("cancel")} onClose={onCancel}
     footer={<><Button variant="secondary" onClick={onCancel}>{t("cancel")}</Button>
@@ -52,8 +54,8 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
       {!validSearch(search) && <Alert status="warning">{t("searchFormat")}</Alert>}
       {!!picked.length && <div className={styles.row}>{picked.map((ref) =>
         <Button key={ref.runId} size="small" variant="secondary" title={ref.runId}
-          aria-label={t("remove") + " " + shortRun(ref)} onClick={() => remove(ref.runId)}>
-          {shortRun(ref)} <X aria-hidden /></Button>)}</div>}
+          aria-label={t("remove") + " " + shortRun(ref, markers.get(ref.runId))} onClick={() => remove(ref.runId)}>
+          {shortRun(ref, markers.get(ref.runId))} <X aria-hidden /></Button>)}</div>}
       {!result ? <Spinner /> : !page ? <Alert status="warning">{t(result.error!)}</Alert> :
         !page.items.length ? <p role="status">{t("noRuns")}</p> : <ul className={styles.choices}>
           {page.items.map(({ pipelineId, runId, changeNumber, repositoryBindingId, headCommit, inputDigest }) => {
@@ -63,7 +65,9 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
               <Checkbox checked={checked} disabled={!checked && (!!prior || picked.length >= 8)}
                 onChange={() => checked ? remove(runId) : pick([...picked, { pipelineId, runId, inputDigest }])}>
                 <strong>MR #{changeNumber} · {pipelineId}</strong>
-                <small>{repositoryBindingId} · {headCommit.slice(0, 10)} · …{runId.slice(-10)}</small>
+                <small>{repositoryBindingId} · {headCommit.slice(0, 10)} ·{" "}
+                  <span title={runId} data-workflow-run={runId}>{markers.get(runId) ?? "…" + runId.slice(-10)}</span>
+                </small>
               </Checkbox>
             </li>;
           })}

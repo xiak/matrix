@@ -66,6 +66,8 @@
 .sources { position: sticky; left: 0; z-index: 3; min-width: 0; }
 .sources .repo { height: 68px; }
 .sources .repo > div { min-width: 0; }
+.sources .repo [data-workflow-run] { font-family: var(--xiak-font-mono); color: var(--ink); }
+.detail .caption strong, .members p { overflow-wrap: anywhere; }
 .sources .repo :is(strong, small), .flowNode :is(strong, small) {
   display: block;
   white-space: nowrap;
@@ -145,6 +147,7 @@
 }
 @container run (width < 730px) {
   .flowLanes { --source: 96px; }
+  .sources .repo:has([data-workflow-run]) > svg { display: none; }
   .flowHeaders > .stage:last-child { clip-path: none; }
   .root .flowNode, .root [data-columns="6"] .flowNode {
     max-width: 44px;
@@ -164,6 +167,7 @@
 }
 @container run (width < 440px) {
   .flowLanes { --source: 25%; min-width: 0; }
+  .flowLanes:has([data-workflow-run]) { --source: max(25%, 78px); }
   .sources .repo, .flowLanes .repoHeading { padding-inline: 5px; }
   .sources .repo strong, .flowHeaders .stage b { font-size: 12px; }
   .sources .repo small { font-size: 11px; }

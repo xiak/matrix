@@ -3,7 +3,7 @@
 import { lazy, Suspense, useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { CalendarCheck2, ChevronLeft, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleStop, CircleX, GitBranch, LoaderCircle, Network, PackageCheck, RefreshCw } from "lucide-react";
-import { Button, NativeSelect, Spinner } from "@ui/xiak";
+import { Button, NativeSelect, Spinner, Table } from "@ui/xiak";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { Edge } from "../domain/releaseGraph";
 import type { Candidate, ReleaseFlow } from "../repositories/releaseFlow";
@@ -11,7 +11,7 @@ import { requirementsClient, type IntegrationReview, type ReleaseIntegration } f
 import type { ResourceChoice } from "../repositories/provisioning";
 import { deliveryClient, stages, type ChangeEvidence, type ChangeReference, type DeliveryRoutes } from "../repositories/delivery";
 import { changeTiming } from "../repositories/changeTiming";
-import { moveSelection, RunDetails } from "./DeliveryWorkbench";
+import { moveSelection, RunDetails, runMarkers } from "./DeliveryWorkbench";
 import { stepProgress } from "./ReleaseCanvas";
 import { InventoryEvidence } from "./ReleaseInventory";
 import { PlanEvidence } from "./ReleasePlan";
@@ -25,7 +25,7 @@ type Stage = typeof stages[number];
 type Progress = ChangeEvidence["flow"]["stages"][number]["state"] | "REJECTED" | "AWAITING_REVIEW" | "UNKNOWN";
 type Point = { key: string; label: string; state: Progress; status: string; pipeline?: string; stage?: Stage; branch?: string };
 type Column = { title: string; short: string; nodes: Point[] };
-type Row = { id: string; name: string; source: string; check?: { id: string; kind: "PLAN_CHECK" | "INVENTORY_CHECK" } };
+type Row = { id: string; name: string; source: string; marker?: string; check?: { id: string; kind: "PLAN_CHECK" | "INVENTORY_CHECK" } };
 const marks = { SUCCEEDED: CircleCheck, WAITING: CircleDashed, RUNNING: LoaderCircle, SKIPPED: CircleMinus,
   FAILED: CircleX, REJECTED: CircleX, CANCELLED: CircleMinus, BLOCKED: CircleStop, AWAITING_REVIEW: CircleDashed,
   UNKNOWN: CircleDashed };
@@ -34,6 +34,11 @@ function tone(state: Progress) {
   if (state === "RUNNING") return "active";
   if (state === "REJECTED" || state === "FAILED") return "failed";
   return state === "BLOCKED" || state === "SKIPPED" || state === "CANCELLED" ? "blocked" : "waiting";
+}
+
+export function workflowRunMarkers(items: Pick<ChangeReference, "pipelineId" | "runId">[], pipelines?: ResourceChoice[]) {
+  const labels = new Map(pipelines?.map(p => [p.id, p.name]));
+  return runMarkers(items, item => labels.get(item.pipelineId) ?? item.pipelineId);
 }
 
 function Board({ rows, columns, edges, selected, choose, children }: {
@@ -46,10 +51,11 @@ function Board({ rows, columns, edges, selected, choose, children }: {
   })));
   const byId = new Map(points.map(p => [p.key, p]));
   const current = selected && byId.get(selected);
+  const heading = rows.some(row => row.check) ? "inputs" : rows.some(row => row.marker) ? "runs" : "repositories";
   return <div className={styles.root} data-workflow>
     <section className={styles.scroller} aria-label={t("title")} onKeyDown={e => moveSelection(e, "focus")}>
       <div className={styles.flowLanes} data-columns={columns.length}>
-        <div className={styles.repoHeading}>{t(rows.some(row => row.check) ? "inputs" : "repositories")} <small>{rows.length}</small></div>
+        <div className={styles.repoHeading}>{t(heading)} <small>{rows.length}</small></div>
         <div className={styles.flowHeaders}>
           {columns.map(({ title, short, nodes }, index) => {
             const tones = nodes.map(n => tone(n.state));
@@ -66,7 +72,8 @@ function Board({ rows, columns, edges, selected, choose, children }: {
             {row.check?.kind === "INVENTORY_CHECK" ? <PackageCheck aria-hidden /> :
               row.check ? <CalendarCheck2 aria-hidden /> : <GitBranch aria-hidden />}
             <div><strong title={row.name}>{row.name}</strong>
-              <small title={row.source}>{row.source}</small></div>
+              <small title={row.source}>{row.source}</small>
+              {row.marker && <small data-workflow-run={row.id} title={row.id}>{row.marker}</small>}</div>
           </div>)}
         </div>
         <div className={styles.flowBody}>
@@ -83,8 +90,8 @@ function Board({ rows, columns, edges, selected, choose, children }: {
           {columns.map(column => <div key={column.title} className={styles.flowColumn}>
           {column.nodes.map(({ key, label, status, state, branch, pipeline, stage }) => {
             const Icon = marks[state];
-            const name = rows.find(r => r.id === pipeline)?.name;
-            const title = [name, branch, label, status].filter(Boolean).join(" · ");
+            const row = rows.find(r => r.id === pipeline);
+            const title = [row?.name, row?.marker, branch, label, status].filter(Boolean).join(" · ");
             return <Button key={key} className={styles.flowNode} variant="ghost" aria-label={title} title={title}
               aria-controls={pane} aria-pressed={key === selected} data-node-id={key} data-pipeline={pipeline}
               data-workflow-stage={stage} data-step-state={state} onClick={() => choose(key)}>
@@ -115,13 +122,14 @@ async function observedChange(client: ReturnType<typeof deliveryClient>, project
 }
 
 // Evidence for an existing MR is always read under the caller's own permissions.
-export function PipelineEvidence({ project, source, observation, name, verification, ...access }: Access & { project: string; name: string } & (
+export function PipelineEvidence({ project, source, observation, name, marker, verification, ...access }: Access & { project: string; name: string; marker?: string } & (
   { source: Candidate | ChangeEvidence; observation?: never; verification?: never } |
   { source?: never; observation: CheckedItem; verification?(detail: ChangeEvidence): ReactNode }
 )) {
   const { routes, credential, tenant, onExpired } = access;
   const t = useTranslations("ChangeTiming");
   const runs = useTranslations("PipelineRuns");
+  const pipeline = useTranslations("PipelineConsole");
   const workflow = useTranslations("Requirements.integration.workflow");
   const [revision, refresh] = useState(0);
   const read = useCallback(async (signal: AbortSignal) => {
@@ -139,7 +147,7 @@ export function PipelineEvidence({ project, source, observation, name, verificat
   const moved = observation && result?.error === "changed";
   const evidence = <div data-workflow-pipeline={(observation ?? source).pipelineId} aria-busy={!result}>
     <div className={styles.bar}>
-      <div className={styles.caption}><Network aria-hidden /><strong>{name} · {runs("ci")}</strong>
+      <div className={styles.caption}><Network aria-hidden /><strong>{name}{marker && " · " + marker} · {runs("ci")}</strong>
         {data && <><span>MR #{data.detail.flow.changeNumber}</span>
           <code title={data.detail.flow.headCommit}>{data.detail.flow.headCommit.slice(0, 10)}</code></>}
       </div>
@@ -151,6 +159,7 @@ export function PipelineEvidence({ project, source, observation, name, verificat
     </div>
     <div className={styles.flowPanel} data-change-timing={result?.error ?? (data ? "ready" : "loading")}>
       {data ? <Suspense fallback={<p role="status">{t("loading")}</p>}>
+        {marker && <div className={styles.caption}>{pipeline("run")}<Table.Identifier value={data.detail.flow.runId} /></div>}
         {!data.timing.execution && <p>{runs("noTopology")}</p>}
         <Summary timing={data.timing} embedded routes={routes} credential={credential} onExpired={onExpired} />
       </Suspense> : result?.error ? <p role="alert">{moved ? workflow("changed") : t(result.error)}</p> : <p role="status">{t("loading")}</p>}
@@ -272,24 +281,25 @@ function RequirementScope(props: Access & Pick<Scope, "project" | "pipelines">) 
         onClick={() => setVersion(!version)}>{version ? t("byRequirement") : t("byVersion")} · {row.release}</Button>}
     </div>
     {selected?.error ? <p role="alert">{r(selected.error)}</p> : row && !source ? <Spinner /> :
-      source && ("items" in source ? <VersionSummary report={source} /> :
+      source && ("items" in source ? <VersionSummary report={source} pipelines={props.pipelines} /> :
         <p>{source.id} · {r(source.state)} · {source.release}</p>)}
     {members && (members.length > 0 ? <DevelopmentRun {...props} members={members} /> :
       !version && <p>{r("noChanges")}</p>)}
   </>;
 }
 
-function VersionSummary({ report }: { report: ReleaseIntegration }) {
+function VersionSummary({ report, pipelines }: { report: ReleaseIntegration; pipelines?: ResourceChoice[] }) {
   const t = useTranslations("Requirements.releaseIntegration");
   const r = useTranslations("Requirements");
   const { status, members, items, policy, conflicts } = report;
   if (status === "EMPTY") return <p role="status">{t("empty")}</p>;
   if (status === "LIMIT") return <p role="status">{t("limit", { count: policy.limits.maxRequirements })}</p>;
+  const markers = workflowRunMarkers(items, pipelines);
   return <details className={styles.members}>
     <summary>{report.release} · {t("counts", { count: members.length, total: items.length })} · {t(status)}
       {!!conflicts.length && " · " + t("conflict")}</summary>
     {members.map(item => <p key={item.id}>{item.title} · v{item.version} · {r(item.state)} · {
-      item.runIds.map(run => items.find(row => row.runId === run)!.pipelineId).join(", ") || r("noChanges")}</p>)}
+      item.runIds.map(run => [items.find(row => row.runId === run)!.pipelineId, markers.get(run)].filter(Boolean).join(" · ")).join(", ") || r("noChanges")}</p>)}
   </details>;
 }
 
@@ -332,10 +342,11 @@ function DevelopmentRun({ project, members, pipelines, ...access }: Access & Sco
   const changes = result?.data;
   if (!changes) return result?.error ? <p role="alert">{timing(result.error)}</p> :
     <div className={styles.pending} role="status"><Spinner />{t("loading")}</div>;
+  const markers = workflowRunMarkers(changes.map(({ pipelineId, flow }) => ({ pipelineId, runId: flow.runId })), pipelines);
   const rows = changes.map(({ pipelineId, flow, repositoryBindingId }, i) => {
     const member = members[i]!;
     const source = "repository" in member ? member.repository : repositoryBindingId;
-    return { id: flow.runId, name: pipelines?.find(p => p.id === pipelineId)?.name ?? pipelineId,
+    return { id: flow.runId, marker: markers.get(flow.runId), name: pipelines?.find(p => p.id === pipelineId)?.name ?? pipelineId,
       source: "MR #" + flow.changeNumber + " · " + source };
   });
   const columns: Column[] = stages.map((stage, i) => {
@@ -354,9 +365,9 @@ function DevelopmentRun({ project, members, pipelines, ...access }: Access & Sco
   const row = rows.find(r => r.id === node?.pipeline);
   return <Board rows={rows} columns={columns} edges={edges} selected={selected} choose={select}>
     {node && detail && row ? node.stage === "CHECK" ?
-      <PipelineEvidence key={node.key} source={detail} name={row.name} project={project} {...access} /> :
+      <PipelineEvidence key={node.key} source={detail} name={row.name} marker={row.marker} project={project} {...access} /> :
       <div key={node.key} className={styles.flowPanel} data-workflow-receipt={node.stage}>
-        <div className={styles.caption}><strong>{row.name}</strong>{row.source}</div>
+        <div className={styles.caption}><strong>{row.name}{row.marker && " · " + row.marker}</strong>{row.source}</div>
         <RunDetails review={{ evidence: detail, stage: node.stage, inlineStage: true }} pending={false}
           onExpired={onExpired} readLog={deliveryClient(tenant, credential, routes).log} />
       </div> : <div className={styles.bar} role="status">{t("selectStage")}</div>}

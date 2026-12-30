@@ -246,7 +246,8 @@ it("does not display evidence with a mismatched input digest", async () => {
 });
 
 it("selects exact change references, excludes other runs of the same pipeline and saves only the chosen input", async () => {
-  const f = service({ ...base, items: [] }, catalog);
+  const other = "pipeline-run-" + "d" + "a".repeat(47);
+  const f = service({ ...base, items: [] }, { ...catalog, items: [changeRow, { ...changeRow, runId: other }] });
   f.mockImplementationOnce((url: string) => Promise.resolve(Response.json({ ...draft, id: url.split("/").at(-1) })));
   render(entry("operator"));
   await screen.findByText(/项目暂无需求/);
@@ -259,6 +260,8 @@ it("selects exact change references, excludes other runs of the same pipeline an
   })) fill(name, value);
   click("choose-changes");
   const [first, second] = await screen.findAllByRole("checkbox") as HTMLInputElement[];
+  const option = (id: string) => document.querySelector(`[data-run-id="${id}"]`)!.textContent;
+  expect(option(change.runId)).not.toBe(option(other));
   fireEvent.click(first!);
   expect(second!.disabled).toBe(true);
   click("apply-changes");
@@ -623,6 +626,24 @@ it("reads the whole version only on request, shares an MR across members and ope
   expect(document.querySelector("[data-history=true]")).toBeTruthy();
   expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + root + "/freight?version=2");
   expect(f.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+});
+
+it("matches each version member to its own run when two checks share the pipeline and MR", async () => {
+  const checks = [releaseReview.items[0]!, { ...releaseReview.items[0]!, runId: second.runId }];
+  const members = [member, { ...shared, runIds: [second.runId] }];
+  const reads = service(list, list, { ...releaseReview, members, items: checks });
+  await selectVersion();
+  click("release-integration");
+  await releaseState("READY");
+  for (const [index, item] of checks.entries()) {
+    const label = "…" + item.runId.slice(-8);
+    const ref = document.querySelector(`[data-integration-member="${members[index]!.id}"]`)!;
+    expect(ref.textContent).toContain(label);
+    const detail = document.querySelector(`[data-integration-run="${item.runId}"]`)!;
+    expect(detail.querySelector("summary")!.textContent).toContain(label);
+    expect(detail.querySelector("dl")!.textContent).toContain(item.runId);
+  }
+  expect(reads).toHaveBeenCalledTimes(3);
 });
 
 it("distinguishes competing changes and missing trial snapshots, discarding stale and forbidden reports", async () => {

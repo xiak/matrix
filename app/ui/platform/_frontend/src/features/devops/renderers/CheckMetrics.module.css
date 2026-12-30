@@ -34,6 +34,7 @@
 .panel details[open] > summary::before { transform: rotate(135deg); }
 .panel summary:focus-visible { outline: .125rem solid var(--xiak-color-border-focus); }
 .panel summary > :first-child { flex: 1; }
+.panel summary [data-workflow-run] { white-space: nowrap; }
 .panel .digest summary { justify-content: start; }
 .detail { display: grid; gap: .75rem; padding-block: .25rem .625rem; }
 .panel .ids { grid-template-columns: minmax(0, 1fr); }

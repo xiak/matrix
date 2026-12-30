@@ -137,6 +137,7 @@
 .choices label { width: 100%; min-height: 2.75rem; padding-block: .5rem; }
 .choices label > span { min-width: 0; display: grid; gap: .125rem; }
 .choices small { display: block; }
+.choices [data-workflow-run] { white-space: nowrap; }
 .footer, .split { border-top: var(--xiak-border-subtle); padding-block-start: 1rem; }
 .footer p { flex: 1 1 16rem; line-height: 1.65; }
 .split {
@@ -372,6 +373,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
 .changeName { flex-wrap: nowrap; gap: .5rem; }
 .changeName strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mr { font-variant-numeric: tabular-nums; }
+.runMarker { display: block; overflow-wrap: anywhere; font-family: var(--xiak-font-mono); }
 .finding { gap: .375rem .625rem; }
 .finding [data-status] { max-width: 100%; white-space: normal; line-height: 1.45; padding-block: .125rem; }
 .integrationRow dl {

@@ -16,7 +16,7 @@ import {
 import type { Directory } from "../repositories/provisioning";
 import { releaseSource, type ReleaseSource } from "../repositories/softwareReleases";
 import { emptyFilters, projectChanges, type ChangeLocation, type Visit } from "./changeNavigation";
-import { moveSelection, Outcome, RunDetails } from "./DeliveryWorkbench";
+import { moveSelection, Outcome, RunDetails, runMarkers } from "./DeliveryWorkbench";
 import styles from "./DeliveryWorkbench.module.css";
 
 type Props = {
@@ -68,6 +68,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   }, []);
   const page = result?.data;
   const rows = page?.items ?? [];
+  const markers = runMarkers(rows, row => row.pipelineId + "/" + row.changeNumber);
   const selected = rows.find((row) => row.runId === selection?.runId && row.pipelineId === selection.pipelineId);
   const search = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -142,7 +143,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
                   <span><strong><GitPullRequest aria-hidden />MR #{row.changeNumber}</strong>
                     <span className={styles.check}>{t("check")} <Outcome value={row.checkState} /></span></span>
                   <span className={styles.binding}>{row.repositoryBindingId}
-                    <code title={row.runId}>…{row.runId.slice(-8)}</code></span>
+                    <code title={row.runId} data-workflow-run={row.runId}>{markers.get(row.runId) ?? "…" + row.runId.slice(-8)}</code></span>
                   <span>{row.pipelineId}
                     <time dateTime={row.startedAt} title={new Date(row.startedAt).toLocaleString(locale)}>{new Date(row.startedAt).toLocaleString(locale,
                       { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></span>
@@ -153,7 +154,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
               previous={after ? () => browse(cursors.slice(0, -1)) : undefined}
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>}
-          {selected ? <Evidence key={selected.runId} row={selected} location={location} visit={visit}
+          {selected ? <Evidence key={selected.runId} row={selected} marker={markers.get(selected.runId)} location={location} visit={visit}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
@@ -165,9 +166,9 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   </section>;
 }
 
-function Evidence({ row, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
+function Evidence({ row, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
   Pick<Props, "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
-  { row: ProjectChange; client: Client; listed: boolean }) {
+  { row: ProjectChange; marker?: string; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const chain = useTranslations("SupplyChain");
@@ -194,7 +195,7 @@ function Evidence({ row, location, visit, client, onExpired, onRelated, onCreate
   const source = asset && releaseSource(asset);
   return <>
     {invalid ? <Alert status="warning">{chain(invalid)}</Alert> :
-      <RunDetails pending={false} readLog={client.log} onExpired={onExpired}
+      <RunDetails marker={marker} pending={false} readLog={client.log} onExpired={onExpired}
         review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
           changeActions: <>
             <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
