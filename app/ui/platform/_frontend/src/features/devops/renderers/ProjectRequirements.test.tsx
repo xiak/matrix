@@ -275,6 +275,7 @@ it("selects exact change references, excludes other runs of the same pipeline an
   await screen.findByText(/项目暂无需求/);
   click("new-requirement");
   click("SAVE");
+  expect(document.activeElement).toBe(document.querySelector('[name="title"]'));
   expect(f).toHaveBeenCalledTimes(1);
   for (const [name, value] of Object.entries({
     title: row.title, release: row.release, plannedAt: row.plannedAt.slice(0, 16),

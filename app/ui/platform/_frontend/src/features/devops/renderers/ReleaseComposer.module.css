@@ -46,7 +46,7 @@
 }
 .composer p { margin: 0; line-height: 1.6; }
 .composer strong, .batch summary:hover { color: var(--xiak-color-text-strong); }
-.reviewScope, .reviewActions {
+.reviewScope {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -57,8 +57,6 @@
 .reviewScope strong { font-size: var(--xiak-font-size-body); }
 .reviewScope > span:not([data-status]) { color: var(--xiak-color-text-muted); }
 .reviewScope > span:last-child { margin-inline-start: auto; }
-.reviewActions { justify-content: space-between; }
-.reviewActions p { flex: 1 1 18rem; }
 .reviewResult { display: grid; place-items: center; min-height: 12rem; border-top: var(--xiak-border-subtle); }
 .permissionDialog { display: contents; }
 .preview {
@@ -449,8 +447,6 @@
   .composer[data-review-status] .people { gap: .5rem; }
   .composer[data-review-status] .candidate { gap: .25rem; }
   .composer[data-review-status] .candidate > span:nth-child(3) { font-size: var(--xiak-font-size-caption); }
-  .reviewActions .line { width: 100%; }
-  .reviewActions button { min-height: var(--xiak-touch-target); flex: 1; }
   .people { gap: .25rem .75rem; }
   .people > div { flex-direction: column; align-items: flex-start; gap: 0; }
   .reason { flex-direction: column; gap: .25rem; }

@@ -1,6 +1,7 @@
 export { App } from "./app/App";
 export { Brand } from "./brand/Brand";
 export { FormField } from "./form/FormField";
+export { FormActions } from "./form/FormActions";
 export { PasswordInput, type PasswordInputProps } from "./input/PasswordInput";
 export { SelectionMenu } from "./selection-menu/SelectionMenu";
 export { ActionMenu, type ActionMenuItem } from "./action-menu/ActionMenu";

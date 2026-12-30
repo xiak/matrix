@@ -94,8 +94,6 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
   const [changes, setChanges] = useState(item?.changes ?? []);
   const [picker, showPicker] = useState(false);
   const [checked, check] = useState(false);
-  const valid = !!plannedAt &&
-    (Object.keys(fields) as (keyof typeof fields)[]).every((key) => validText(key, fields[key]));
   function field(key: keyof typeof fields) {
     const Control = key === "design" || key === "criteria" ? TextArea : Input;
     const invalid = checked && !validText(key, fields[key]);
@@ -108,10 +106,14 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
   return <>
     <Wizard.Page title={t(item ? "edit" : "new")} busy={busy} hint={t("draftHint")} actions={<>
       <Button variant="secondary" disabled={busy} data-action="cancel-edit" onClick={onCancel}>{t("cancel")}</Button>
-      <Button type="submit" data-action="SAVE" disabled={busy || stale}>{busy && <Spinner />}{t("SAVE")}</Button>
-    </>} onSubmit={() => {
+      <Button type="submit" data-action="SAVE" loading={busy} disabled={stale}>{t("SAVE")}</Button>
+    </>} onSubmit={form => {
+      if (busy || stale || picker) return;
       check(true);
-      if (valid && plannedAt && !busy && !stale && !picker) onSave({ ...fields, plannedAt, risk, changes });
+      const invalid = (["title", "release", "plannedAt", "design", "criteria"] as const)
+        .find(key => key === "plannedAt" ? !plannedAt : !validText(key, fields[key]));
+      if (invalid) form.querySelector<HTMLElement>(`[name="${invalid}"]`)?.focus();
+      else if (plannedAt) onSave({ ...fields, plannedAt, risk, changes });
     }}>
       <fieldset className={styles.formGrid} disabled={busy || stale}>
         {field("title")}

@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, Boxes, CheckCheck, GitBranch, Server } from "lucide-react";
-import { RefreshButton, Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
+import { RefreshButton, Checkbox, NativeSelect, Radio, Alert, Badge, Button, FormActions, FormField, Input, Spinner, Steps, Typography } from "@ui/xiak";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes, Timeline } from "../repositories/delivery";
@@ -164,7 +164,8 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
       if (!signal.aborted && current.current === controller) { current.current = null; setStage(undefined); }
     }
   };
-  return <form className={styles.setup} onSubmit={(event) => { event.preventDefault(); void submit(selection.hosting === "new" && catalog ? "provision" : undefined); }}
+  return <form className={styles.setup} onFocus={FormActions.revealField}
+    onSubmit={(event) => { event.preventDefault(); void submit(selection.hosting === "new" && catalog ? "provision" : undefined); }}
     aria-label={t(manage ? "manage" : "create")} aria-busy={busy}>
     <div className={styles.header}>
       <h2 tabIndex={-1} ref={heading}><GitBranch aria-hidden />{t(manage ? "manage" : "create")}</h2>
@@ -232,14 +233,13 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
         </div>}
         {verifyResume ? <Typography.Text tone="muted" data-verify-resume>{t("verifyResume")}</Typography.Text>
           : <Typography.Text tone="muted">{t("poolHint")}</Typography.Text>}
-        <div className={styles.actions}>
-          <Button type="button" variant="ghost" data-action="toggle-pool-pause" aria-pressed={policy.paused}
+        <FormActions layout="inline" hint={!dirty && (policy.paused || catalog.online) &&
+          <Badge status={policy.paused ? "warning" : "success"}>{t(policy.paused ? "poolPaused" : "poolSaved")}</Badge>}>
+          <Button type="button" variant="secondary" data-action="toggle-pool-pause" aria-pressed={policy.paused}
             disabled={!!saved?.paused && policy.paused && (salesClosed || (!catalog.online && !verifyResume))}
             onClick={() => setPolicy({ ...policy, paused: !policy.paused })}>{t(policy.paused ? "resumePool" : "pausePool")}</Button>
-          <Button type="button" data-action="save-pool" disabled={!canSave} onClick={() => void submit("save")}>{t("savePool")}</Button>
-          {!dirty && (policy.paused || catalog.online) &&
-            <Badge status={policy.paused ? "warning" : "success"}>{t(policy.paused ? "poolPaused" : "poolSaved")}</Badge>}
-        </div>
+          <Button type="button" data-action="save-pool" loading={stage === "savingPool"} disabled={!canSave} onClick={() => void submit("save")}>{t("savePool")}</Button>
+        </FormActions>
       </fieldset>
       {manage ? <>
         <Typography.Text tone="muted">{t("membersHint")}</Typography.Text>
@@ -321,8 +321,9 @@ function SetupForm({ routes, project, connections, hosting, canProvision, salesC
         <dt>{t("generation")}</dt><dd>{host.generation} → {host.generation + 1}</dd>
       </dl> : <Typography.Text tone="muted">{host ? t("noHandoff") : t("noGrant")}</Typography.Text>}
       <Typography.Text tone="muted">{t("triggerHint")}</Typography.Text>
-      <div className={styles.actions}><Button type="submit" disabled={busy}>
-        <CheckCheck aria-hidden />{t("confirm")}</Button></div>
+      <FormActions>
+        <Button type="submit" loading={busy}><CheckCheck aria-hidden />{t("confirm")}</Button>
+      </FormActions>
     </>}
     {stage && <p role="status">{t(stage)}…</p>}
     {failure && <Alert status="warning">{t(failure)}</Alert>}
@@ -393,9 +394,9 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
         <code>{options.starter.placementPolicyId} · {options.starter.locator} · {options.starter.digest.slice(0,19)}…</code>
         <code>{options.starter.secretId} / {options.starter.secretVersion}</code>
       </div>}
-      <div className={styles.actions}>
+      <FormActions>
         <Button type="submit" disabled={busy || !canProvision || !value.applicationId || !value.deploymentId || !value.component}>{t("provision")}</Button>
-      </div>
+      </FormActions>
     </> : <>
       <fieldset className={styles.choices} disabled={busy}>
         <legend>{t("reviewAccess")}</legend>
@@ -411,9 +412,9 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
           <span>{t("authorizeRepository")} {value.selectedTarget && t("authorizeTarget")}</span>
         </Checkbox>
       </fieldset>
-      <div className={styles.actions}>
+      <FormActions>
         <Button type="submit" disabled={busy || !value.authorizeRepository}>{t("grant")}<ArrowRight aria-hidden /></Button>
-      </div>
+      </FormActions>
     </>}
   </>;
 }

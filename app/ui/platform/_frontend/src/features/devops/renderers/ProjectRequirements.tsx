@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil } from "lucide-react";
 import {
-  Alert, Badge, Button, ContentPage, CreateButton, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
+  Alert, Badge, Button, ContentPage, CreateButton, Dialog, EmptyState, FormActions, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
   type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
@@ -287,15 +287,13 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
                 readOnly={salesClosed || !subjectId} /> : undefined} />}
           onDenied={source.onDenied} onClose={(stale) => { review(false); if (stale) fail("changed"); }}
           onReload={() => { review(false); refresh(); }} />}
-        {!history && !salesClosed && <div className={styles.footer}>
-          <p>{subjectId === item.owner && decisions[item.state].length ? t("separation") : t(`hint.${item.state}`)}</p>
-          <div className={styles.row}>
-            {decisions[item.state].map((action) => <Button key={action} data-action={action} aria-haspopup="dialog"
-              variant={action === "APPROVE" || action === "ACCEPT" ? "primary" : "secondary"}
-              disabled={busy || problem === "changed" || (action !== "DEFER" && subjectId === item.owner) ||
-                (action === "ACCEPT" && !item.changes.length)} onClick={() => decide(action)}>{t(action)}</Button>)}
-          </div>
-        </div>}
+        {!history && !salesClosed && <FormActions layout="inline"
+          hint={subjectId === item.owner && decisions[item.state].length ? t("separation") : t(`hint.${item.state}`)}>
+          {[...decisions[item.state]].reverse().map((action) => <Button key={action} data-action={action} aria-haspopup="dialog"
+            variant={action === "APPROVE" || action === "ACCEPT" ? "primary" : "secondary"}
+            disabled={busy || problem === "changed" || (action !== "DEFER" && subjectId === item.owner) ||
+              (action === "ACCEPT" && !item.changes.length)} onClick={() => decide(action)}>{t(action)}</Button>)}
+        </FormActions>}
         {decision && !salesClosed && !history && <DecisionPrompt action={decision} item={item} close={() => decide(undefined)}
           onConfirm={(reason) => void submit({ action: decision, expectedVersion: item.version, reason })} />}
       </>}

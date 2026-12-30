@@ -30,7 +30,6 @@
 .bar { gap: .75rem 1rem; justify-content: space-between; }
 .bar > *, .line > * { min-width: 0; max-width: 100%; }
 .line select { width: 14rem; max-width: 100%; }
-.workspace .record button { min-height: 2rem; }
 .labels { gap: .375rem; }
 .tag { flex-wrap: nowrap; color: var(--xiak-color-accent-text); font-weight: var(--xiak-font-weight-medium); }
 .tag bdi { min-width: 0; }
@@ -99,7 +98,6 @@
   .asset { padding-inline: 0; border-inline: none; border-top: var(--xiak-border-subtle); padding-top: 1rem; }
   .bar > .line:has(select) { width: 100%; }
   .line select { flex: 1 1 8rem; }
-  .workspace .record button { min-height: 2.25rem; }
 }
 @container (max-width: 26rem) {
   .bar { gap: .5rem; }

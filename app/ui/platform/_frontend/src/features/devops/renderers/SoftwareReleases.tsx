@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslations } from "next-intl";
 import { GitCommitHorizontal, Package, Pencil, Tag } from "lucide-react";
 import {
-  Alert, Badge, Button, Checkbox, CreateButton, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
+  Alert, Badge, Button, Checkbox, CreateButton, Dialog, EmptyState, FormActions, FormField, Input, NativeSelect, RegionSpinner,
   PageHeader, Table, TableToolbar, TextArea, UserReference, useTableHistory, type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
@@ -338,7 +338,7 @@ function Editor({ source, item, busy, save, cancel }: {
     if (invalid) event.currentTarget.querySelector<HTMLElement>("#release-" + invalid)?.focus();
     else if (!busy) save(fields);
   }}>
-    <fieldset disabled={busy} className={styles.stack}>
+    <fieldset disabled={busy} className={styles.stack} onFocus={FormActions.revealField}>
       <h3>{t(item ? "edit" : "create")}</h3>
       {(["tag", "title", "notes"] as const).map(name => {
         const Control = name === "notes" ? TextArea : Input;
@@ -354,10 +354,10 @@ function Editor({ source, item, busy, save, cancel }: {
         onChange={event => set({ ...fields, prerelease: event.currentTarget.checked })}>{t("markPrerelease")}</Checkbox>
     </fieldset>
     <aside className={styles.asset}><Asset source={source} /><p className={styles.muted}>{t("scope")}</p></aside>
-    <div className={styles.line}>
-      <Button type="submit" loading={busy} data-action="save-release">{t("save")}</Button>
+    <FormActions>
       <Button variant="secondary" disabled={busy} data-action="cancel-release" onClick={cancel}>{t("cancel")}</Button>
-    </div>
+      <Button type="submit" loading={busy} data-action="save-release">{t("save")}</Button>
+    </FormActions>
   </form>;
 }
 

@@ -1,0 +1,66 @@
+@layer base, xiak, features;
+
+@layer xiak {
+.page, .inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--xiak-space-8) var(--xiak-space-16);
+  min-width: 0;
+  grid-column: 1 / -1;
+}
+.page {
+  border-block-start: var(--xiak-border-subtle);
+  background: var(--xiak-color-bg-content);
+  padding-block: var(--xiak-spacing-tight) max(var(--xiak-spacing-tight), env(safe-area-inset-bottom));
+}
+/* Stay in the form's flow. Only the part below the scrollport needs to stick.
+   Leave the full height to the fields in short windows and landscape. */
+@media (min-height: 30em) {
+  .page {
+    position: sticky;
+    inset-block-end: calc(-1 * var(--xiak-scroll-inset, 0rem));
+    z-index: 1;
+  }
+}
+.hint {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--xiak-space-8);
+  min-width: 0;
+  max-width: 100%;
+}
+.inline > .row:empty { display: none; }
+.row:has(> [data-button-variant]:first-child + [data-button-variant]:last-child) { flex-wrap: nowrap; }
+.row > [data-button-variant] {
+  min-width: 3.2rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@media (width < 48em), (pointer: coarse) {
+  .row > [data-button-variant] {
+    position: relative;
+    --xiak-control-height: 1.8rem;
+    --xiak-font-size-control: var(--xiak-font-size-body);
+    padding-inline: var(--xiak-spacing-tight);
+  }
+  /* Extend the tap area vertically without enlarging the visible button. */
+  .row > [data-button-variant]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: calc((var(--xiak-control-height) - var(--xiak-touch-target)) / 2 - 1px);
+  }
+  .row > [data-button-variant="secondary"]:enabled { border-color: var(--xiak-color-border-control); }
+}
+}
