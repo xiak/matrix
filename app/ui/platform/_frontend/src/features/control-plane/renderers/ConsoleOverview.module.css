@@ -1,4 +1,16 @@
 .stack, .inventory { display: grid; gap: var(--xiak-space-24); min-width: 0; }
+.inventory {
+  --xiak-form-gap: var(--xiak-space-16);
+  --xiak-form-label-gap: .3rem;
+}
+@media (width < 48em) {
+  .inventory {
+    --xiak-form-gap: var(--xiak-spacing-tight);
+    --xiak-form-label-gap: .2rem;
+    --xiak-form-label-size: var(--xiak-font-size-small);
+  }
+  .inventory [data-form-field] { --xiak-form-control-height: 1.8rem; }
+}
 .heading, .link, .entries a { display: flex; align-items: center; gap: var(--xiak-spacing-tight); }
 .heading { min-width: 0; overflow-wrap: anywhere; }
 .heading svg, .link svg, .entries svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); flex: none; }

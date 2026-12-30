@@ -77,6 +77,32 @@ describe("shared themed controls", () => {
     expect(tenant.queryByRole("alert")).toBeNull();
   });
 
+  it("preserves local date and second precision while switching from a hint to an error", () => {
+    function PlanWindow({ error }: { error?: string }) {
+      return <form aria-label="Plan">
+        <FormField.Group columns={2}>
+          <FormField.DateTime name="start" label="Start" min="2000-01-01T00:00:00" required hint="UTC" error={error} />
+          <FormField.DateTime name="end" label="End" disabled />
+        </FormField.Group>
+      </form>;
+    }
+    const { rerender } = render(<PlanWindow />);
+    const start = screen.getByLabelText("Start") as HTMLInputElement;
+    expect(start.id).not.toBe(screen.getByLabelText("End").id);
+    expect(document.getElementById(start.getAttribute("aria-describedby")!)?.textContent).toBe("UTC");
+    expect(start.validity.valueMissing).toBe(true);
+    fireEvent.change(start, { target: { value: "1999-12-31T23:59:59" } });
+    expect(start.validity.rangeUnderflow).toBe(true);
+    fireEvent.change(start, { target: { value: "2026-12-31T23:59:59" } });
+    expect(start.validity.valid).toBe(true);
+    rerender(<PlanWindow error="Outside the release window" />);
+    expect(screen.getByLabelText("Start")).toBe(start);
+    expect(start.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("alert").id).toBe(start.getAttribute("aria-describedby"));
+    expect(start.value).toMatch(/^2026-12-31T23:59:59(?:\.000)?$/);
+    expect([...new FormData(start.form!)]).toEqual([["start", start.value]]);
+  });
+
   it("locks only the submitting action, retains its name and releases it on retry", async () => {
     const user = userEvent.setup(), save = vi.fn();
     const { rerender } = render(<Button loading onClick={save}>Save</Button>);

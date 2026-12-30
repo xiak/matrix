@@ -106,15 +106,7 @@
 }
 .instance > strong { min-width: 0; text-wrap: balance; }
 .instance > button { flex: none; }
-.params {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-width: 42rem;
-  gap: var(--xiak-spacing-default);
-}
-.params > *, .needs { min-width: 0; }
-.params :is(input, select) { max-width: 100%; }
-.needs { border: 0; margin: 0; padding: 0; }
+.needs { min-width: 0; border: 0; margin: 0; padding: 0; }
 .needs legend { padding: 0; font-weight: var(--xiak-font-weight-semibold); }
 .needs .line { column-gap: var(--xiak-space-16); }
 .dependencies {
@@ -173,7 +165,6 @@
   .resolved > summary span { grid-column: 2 / -1; }
 }
 @container (max-width: 32rem) {
-  .params { grid-template-columns: minmax(0, 1fr); }
   .resolved > summary { grid-template-columns: auto minmax(0, 1fr); }
   .resolved > summary code { grid-column: 2; }
   .resolved > summary span { flex-wrap: wrap; }

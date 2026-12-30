@@ -117,20 +117,16 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
     }}>
       <fieldset className={styles.formGrid} disabled={busy || stale}>
         {field("title")}
-        <FormField.Group>
+        <FormField.Group columns={3}>
           {field("release")}
-          <FormField id="plannedAt" label={t("plannedAt")} error={checked && !plannedAt ? t("timeError") : undefined}>
-            <Input id="plannedAt" type="datetime-local" step="1" name="plannedAt" value={plan} required
-              invalid={checked && !plannedAt} onChange={(e) => setPlan(e.currentTarget.value)} />
-          </FormField>
-        </FormField.Group>
-        <div className={styles.risk}>
+          <FormField.DateTime id="plannedAt" name="plannedAt" label={t("plannedAt")} value={plan} required
+            error={checked && !plannedAt ? t("timeError") : undefined} onChange={(e) => setPlan(e.currentTarget.value)} />
           <FormField label={t("risk")} id="risk">
             <NativeSelect id="risk" name="risk" value={risk} required onChange={(e) => setRisk(e.currentTarget.value as typeof risk)}>
               {risks.map((level) => <option key={level} value={level}>{t(level)}</option>)}
             </NativeSelect>
           </FormField>
-        </div>
+        </FormField.Group>
         {field("design")}
         {field("criteria")}
         <section>

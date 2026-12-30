@@ -163,7 +163,7 @@ export default function PlanPolicyDialog({ routes, tenant, project, credential, 
               <dt>{t(field)}</dt>
               <dd>{(confirming || history) && <>{current.limits[field]} → </>}<strong>{limits[field]}</strong></dd>
             </div>)}
-          </dl> : <div className={styles.fields}>
+          </dl> : <FormField.Group columns={2}>
             {fields.map(field => {
               const fieldId = id + field;
               const max = policy.platformLimits[field];
@@ -175,7 +175,7 @@ export default function PlanPolicyDialog({ routes, tenant, project, credential, 
                   value={value(field)} onChange={e => edit({ ...edits, [field]: e.currentTarget.value })} />
               </FormField>;
             })}
-          </div>}
+          </FormField.Group>}
           {confirming ? <FormField label={t("reason")} id={id + "reason"} hint={t("reasonHint")}>
             <Input id={id + "reason"} ref={input} name="policy-reason" required autoComplete="off"
               aria-describedby={id + "reason-hint"} invalid={!!reason && !validText("reason", reason)} disabled={busy}

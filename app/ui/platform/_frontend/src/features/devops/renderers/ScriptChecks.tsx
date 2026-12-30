@@ -54,7 +54,7 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
           }}><Trash2 size={16} aria-hidden /></Button>}
       </div>
       {params && <>
-        <div className={styles.params}>
+        <FormField.Group columns={2}>
           <FormField label={t("script.fileSet")}>
             <NativeSelect name="script-scope" value={params.fileSet} disabled={locked}
               onChange={e => {
@@ -70,7 +70,7 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
               value={params.maxFileKiB} invalid={!fileLimit(params.maxFileKiB, task.script)}
               onChange={e => replace({ ...current, parameters: { ...params, maxFileKiB: e.currentTarget.value } })} />
           </FormField>
-        </div>
+        </FormField.Group>
         <p className={styles.hint}>{t(params.fileSet === "GO" ? "script.rules" : "script.allRule")}</p>
       </>}
       <fieldset className={styles.needs}>

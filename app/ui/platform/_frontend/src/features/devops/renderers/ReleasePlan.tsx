@@ -114,16 +114,12 @@ export function PlanStart({ project, tenant, credential, routes, header, childre
       </div>
       {release && !valid && <Alert status="warning">{r("textError", { count: 64 })}</Alert>}
       {query && result?.error && <Alert status="warning">{r(result.error)}</Alert>}
-      <div className={styles.windowFields}>
-        <FormField label={t("opensAt")} id="plan-opens-at">
-          <Input name="plan-opens-at" type="datetime-local" id="plan-opens-at" required step="1" value={opens}
-            onChange={(e) => open(e.currentTarget.value)} />
-        </FormField>
-        <FormField label={t("closesAt")} id="plan-closes-at">
-          <Input name="plan-closes-at" type="datetime-local" id="plan-closes-at" required step="1" value={closes}
-            onChange={(e) => close(e.currentTarget.value)} />
-        </FormField>
-      </div>
+      <FormField.Group columns={2}>
+        <FormField.DateTime label={t("opensAt")} id="plan-opens-at" name="plan-opens-at" required value={opens}
+          onChange={e => open(e.currentTarget.value)} />
+        <FormField.DateTime label={t("closesAt")} id="plan-closes-at" name="plan-closes-at" required value={closes}
+          onChange={e => close(e.currentTarget.value)} />
+      </FormField.Group>
       <p>{t("rules")}</p>
       {page && <>
         <strong>{t("included", { count: page.items.length })}</strong>

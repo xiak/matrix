@@ -52,20 +52,15 @@
 .setup > :not([data-page-header]) { width: min(100%, 58rem); justify-self: center; }
 .setup[data-compact] > :not([data-page-header]) { max-width: 34rem; }
 .setup h3, .setup p { margin: 0; }
-.fields, .route {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: start;
-  gap: 1rem;
-}
-.fields > div, .route > div {
+.fieldInfo, .route > div {
   min-width: 0;
   display: grid;
-  gap: 0.45rem;
+  gap: var(--xiak-form-label-gap);
   justify-items: start;
 }
-.fields > div > * { width: 100%; min-width: 0; }
 .route {
+  display: grid;
+  gap: var(--xiak-form-gap);
   align-items: center;
   grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
   border-top: var(--xiak-border-subtle);
@@ -92,8 +87,7 @@
 }
 .setup .line { border-top: none; padding: 0; }
 @container (max-width: 46rem) {
-  .fields, .route { grid-template-columns: minmax(0, 1fr); gap: var(--xiak-form-gap, 1rem); }
-  .setup .fields > div { gap: var(--xiak-form-label-gap, var(--xiak-spacing-narrow)); }
+  .route { grid-template-columns: minmax(0, 1fr); }
   .setup .choices { padding: var(--xiak-spacing-tight); gap: var(--xiak-space-8); }
   .workspace .setup .header, .workspace .setup .actions { gap: var(--xiak-space-8); }
 }
@@ -196,7 +190,6 @@
 .hostingActions .deliveryScope dd { min-width: 0; }
 .hostingActions .deliveryScope time { font-variant-numeric: tabular-nums; }
 .hostingActions time span { display: inline-block; }
-.hostingObserver input[type=datetime-local] { width: 100%; min-width: 0; }
 .hostingActions .verificationActions summary { min-height: 2.25rem; }
 .hostingActions .verificationActions button { align-self: start; }
 .hostingActions [data-route-permit]:only-child { border-top: 0; padding-top: 0; }
@@ -449,27 +442,4 @@
   .executor button { padding-inline: .375rem; }
   .workspace .panel > .header .lookup > :first-child { flex: 1 1 0; }
   .workspace .panel > .header .actions, .executor { width: 100%; justify-content: space-between; }
-}
-@media (forced-colors: none) {
-  /* Keep the native picker. Its built-in arrow ignores the inline padding. */
-  .panel > .header > .lookup label:has(> .select) {
-    position: relative;
-    & > .select {
-      appearance: none;
-      padding-inline-end: calc(var(--xiak-control-chevron-size) + 2 * var(--xiak-control-padding-inline));
-      text-overflow: ellipsis;
-    }
-    &::after {
-      content: "";
-      position: absolute;
-      pointer-events: none;
-      inset-inline-end: .65rem;
-      inset-block-end: calc(var(--xiak-control-height) / 2 - .1rem);
-      width: .35rem;
-      height: .35rem;
-      border: solid var(--xiak-color-text-muted);
-      border-width: 0 .1rem .1rem 0;
-      transform: rotate(45deg);
-    }
-  }
 }

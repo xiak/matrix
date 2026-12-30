@@ -174,7 +174,7 @@ export default function ReleaseTemplates({ tenant, project, pipelines, credentia
       {waiting && <Spinner />}
       {edit ? <div className={styles.templateEdit}>
         {edit.original ? <strong>{edit.name} · v{edit.original.version}</strong> :
-          <FormField label={t("name")} hint={edit.name && !templateName(edit.name) ? t("invalidName") : undefined}>
+          <FormField width="medium" label={t("name")} hint={edit.name && !templateName(edit.name) ? t("invalidName") : undefined}>
             <Input name="template-name" value={edit.name} autoComplete="off" disabled={saving} required
               placeholder={t("placeholder")} onChange={e => setEdit({ ...edit, name: e.currentTarget.value })} />
           </FormField>}

@@ -1,6 +1,5 @@
-import { useId } from "react";
 import { useTranslations } from "next-intl";
-import { FormField, Input } from "@ui/xiak";
+import { FormField } from "@ui/xiak";
 import { planTime } from "../domain/requirement";
 import { validExpiry } from "../repositories/hostingObserver";
 
@@ -19,9 +18,6 @@ export function HostingExpiry({ name, until, onChange, invalid, disabled }: {
   name: string; until: string; onChange: (value: string) => void; invalid: boolean; disabled: boolean;
 }) {
   const t = useTranslations("PipelineConsole.hostingObserver");
-  const field = useId();
-  return <FormField label={t("until")} id={field} hint={t("expiryHint")} error={invalid && t("expiryError")} replaceHintOnError>
-    <Input name={name} type="datetime-local" step="1" required value={until} id={field} disabled={disabled}
-      aria-invalid={invalid} aria-describedby={field + (invalid ? "-error" : "-hint")} onChange={event => onChange(event.target.value)} />
-  </FormField>;
+  return <FormField.DateTime label={t("until")} hint={t("expiryHint")} error={invalid && t("expiryError")}
+    name={name} required value={until} disabled={disabled} onChange={event => onChange(event.target.value)} />;
 }

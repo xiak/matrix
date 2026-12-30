@@ -147,7 +147,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     <div ref={region} className={styles.picker} tabIndex={-1} data-repository-picker={project.id}>
       <strong>{t("project")} <bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
       {!query ? <>
-        {manual ? <FormField label={t("connectionId")}>
+        {manual ? <FormField width="medium" label={t("connectionId")}>
           <Input name="source-connection-id" autoComplete="off" value={source} maxLength={128}
             onChange={e => setSource(e.currentTarget.value)} />
         </FormField> : !directory ? <span role="status">{t("loadingSources")}</span> :
@@ -156,7 +156,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
             <Button variant="secondary" className={styles.mode} data-action="load-sources"
               onClick={() => changeSources([])}>{t("retry")}</Button>
           </> : <>
-            {connections?.length ? <FormField label={t("connection")}>
+            {connections?.length ? <FormField width="medium" label={t("connection")}>
               <NativeSelect name="repository-source" value={source} onChange={e => setSource(e.currentTarget.value)}>
                 <option value="">{t("choose")}</option>
                 {connections.map(item => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id && " · " + item.id}</option>)}
@@ -191,13 +191,15 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
               </div>}
             </div>)}
             {!submitted && <Wizard.Options label={t("bindingOptions")} invalid={!valid}>
-              {choices.map(row => <FormField key={row.key} label={row.spec.repositoryPath} error={invalid(row) && t("invalidBinding")}>
-                <Input name="binding-id" autoComplete="off" maxLength={63} value={row.binding} invalid={invalid(row)}
-                  onChange={e => {
-                    const binding = e.currentTarget.value;
-                    review(choices.map(item => item === row ? { ...item, binding } : item));
-                  }} />
-              </FormField>)}
+              <FormField.Group columns={2}>
+                {choices.map(row => <FormField key={row.key} label={row.spec.repositoryPath} error={invalid(row) && t("invalidBinding")}>
+                  <Input name="binding-id" autoComplete="off" maxLength={63} value={row.binding} invalid={invalid(row)}
+                    onChange={e => {
+                      const binding = e.currentTarget.value;
+                      review(choices.map(item => item === row ? { ...item, binding } : item));
+                    }} />
+                </FormField>)}
+              </FormField.Group>
             </Wizard.Options>}
           </> : <>
             <span>{t("choosePage")}</span>

@@ -20,18 +20,15 @@
   font-size: var(--xiak-font-size-small);
   line-height: 1.6;
 }
-.fields, .history {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--xiak-spacing-comfortable);
-}
-.fields > *, .history > * { min-width: 0; }
 .history {
+  display: grid;
+  gap: var(--xiak-form-gap);
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   padding-top: var(--xiak-spacing-comfortable);
   border-top: var(--xiak-border-subtle);
 }
+.history > * { min-width: 0; }
 .record { gap: var(--xiak-spacing-narrow); }
 .comparison {
   padding: var(--xiak-spacing-comfortable);
@@ -48,7 +45,6 @@
 .comparison dd { font-variant-numeric: tabular-nums; text-align: end; }
 .comparison dt { text-wrap: balance; }
 @container (max-width: 24rem) {
-  .fields { grid-template-columns: minmax(0, 1fr); }
-  .history { gap: var(--xiak-spacing-tight); }
+  .history { grid-template-columns: minmax(0, 1fr); }
   .history button svg { display: none; }
 }
