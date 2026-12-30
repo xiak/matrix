@@ -2,6 +2,7 @@ package mainline
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -43,8 +44,9 @@ type ReleaseActor struct {
 }
 
 type ReleaseView struct {
-	PlanChecks []domain.ReleasePlanCheck     `json:"planChecks,omitempty"`
-	Template   *domain.ReleaseTemplateOrigin `json:"template,omitempty"`
+	InventoryCheck *domain.ReleaseInventoryCheck `json:"inventoryCheck,omitempty"`
+	PlanChecks     []domain.ReleasePlanCheck     `json:"planChecks,omitempty"`
+	Template       *domain.ReleaseTemplateOrigin `json:"template,omitempty"`
 
 	PlanPolicy  *domain.PlanPolicy   `json:"planPolicy,omitempty"`
 	Plan        *domain.ReleasePlan  `json:"plan,omitempty"`
@@ -70,6 +72,7 @@ func releaseView(f domain.ReleaseFlow, current []domain.ReleaseMember, sources [
 	v := ReleaseView{PlanPolicy: f.PlanPolicy, Plan: f.Plan, PlanStatus: f.PlanStatus(state, now), Project: f.Project, Version: f.Version, State: state, Graph: f.Graph, Author: f.Author, ActivatedBy: f.ActivatedBy, StartedBy: f.StartedBy, ApprovedBy: f.ApprovedBy, Reason: f.Reason, Digest: f.Digest, Expires: f.Expires, Steps: f.Steps(state), Candidates: []ReleaseCandidate{}}
 	v.Template = f.Template
 	v.PlanChecks = f.PlanChecks
+	v.InventoryCheck = f.InventoryCheck()
 	members := current
 	if f.Digest != "" {
 		members = f.Members
@@ -191,18 +194,54 @@ func releaseSources(ctx context.Context, tx Transaction, project devops.Resource
 	return sources, nil
 }
 
-// Only planned batches include signed input digests in their frozen members.
-// Existing approval receipts must reproduce the exact bytes frozen at START.
-func verifyBatch(ctx context.Context, tenant devops.TenantID, sources []ReleaseSource, planned bool) ([]domain.ReleaseMember, error) {
+// Enrich candidates only after the entire delivery history has verified.
+// Graphs without these checks retain their original batch digest.
+func verifyBatch(ctx context.Context, tenant devops.TenantID, sources []ReleaseSource, graph *domain.ReleaseGraph, planned bool) ([]domain.ReleaseMember, error) {
 	members, err := verifyRelease(ctx, tenant, sources)
-	if err == nil && planned {
-		for i, src := range sources {
-			if len(src.Timeline.Deliveries) > 0 {
-				members[i].Input = src.Timeline.Deliveries[0].Candidate.Input
+	if err != nil {
+		return nil, err
+	}
+	inventory := graph.InventoryNode().ID != ""
+	for i, src := range sources {
+		if len(src.Timeline.Deliveries) == 0 {
+			continue
+		}
+		m := &members[i]
+		if planned {
+			m.Input = src.Timeline.Deliveries[0].Candidate.Input
+		}
+		if !inventory || m.ArtifactID == "" {
+			continue
+		}
+		if len(src.Evidence) != 1 || src.Evidence[0].Run.ID != m.Run {
+			return nil, errEvidence
+		}
+		// project() verified one matching run, including every signed transition.
+		// Hosting steps may follow publication, so the last receipt need not
+		// carry the inventory.
+		for _, r := range src.Evidence[0].Records {
+			if r.Receipt.Change.Phase != domain.Published {
+				continue
+			}
+			signature, err := hex.DecodeString(r.Receipt.Signature)
+			if err != nil || m.SignatureDigest != "" {
+				return nil, errEvidence
+			}
+			m.SignatureDigest = domain.ContentDigest(signature)
+			if v := r.Receipt.Change.Inventory; v != nil {
+				m.InventoryPresent = true
+				for _, mod := range v.Modules {
+					if mod.Local {
+						m.LocalReplacements++
+					}
+				}
 			}
 		}
+		if m.SignatureDigest == "" {
+			return nil, errEvidence
+		}
 	}
-	return members, err
+	return members, nil
 }
 
 // Read all heads in the same serializable snapshot as the batch. Comparing
@@ -379,7 +418,7 @@ func (l Ledger) ProjectReview(ctx context.Context, project devops.ResourceID, a 
 			if err != nil {
 				return err
 			}
-			members, err := verifyBatch(ctx, a.TenantID, sources, flow.Plan != nil)
+			members, err := verifyBatch(ctx, a.TenantID, sources, flow.Graph, flow.Plan != nil)
 			if err != nil {
 				return err
 			}
@@ -660,7 +699,7 @@ func (l Ledger) release(ctx context.Context, credential string, project devops.R
 			return err
 		}
 		plannedStart := cmd != nil && prior == "" && cmd.Plan != nil
-		members, err := verifyBatch(ctx, a.TenantID, sources, f.Plan != nil || plannedStart)
+		members, err := verifyBatch(ctx, a.TenantID, sources, graph, f.Plan != nil || plannedStart)
 		if err != nil {
 			return err
 		}

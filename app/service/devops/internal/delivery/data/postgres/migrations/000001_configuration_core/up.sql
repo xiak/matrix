@@ -2470,14 +2470,18 @@ CREATE TABLE IF NOT EXISTS delivery.release_template_revisions (
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (tenant_id,project_id,template_id,version),
     UNIQUE (tenant_id,project_id,actor_id,key_digest),
-    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id)
+);
+-- Eight repositories, four planned checks, one inventory check and up to
+-- four nodes for the branch, human decisions and release. Upgrade in place.
+ALTER TABLE delivery.release_template_revisions DROP CONSTRAINT IF EXISTS release_template_revisions_check;
+ALTER TABLE delivery.release_template_revisions ADD CONSTRAINT release_template_revisions_check
     CHECK ((document#>>'{scope,tenantId}'=tenant_id AND document->>'projectId'=project_id
         AND document->>'templateId'=template_id AND document->>'name'=name
         AND (document->>'version')::bigint=version AND (document->>'savedAt')::timestamptz=recorded_at
         AND document->>'digest' ~ '^sha256:[a-f0-9]{64}$'
-        AND jsonb_array_length(document#>'{graph,nodes}') BETWEEN 4 AND 16
-        AND jsonb_array_length(document#>'{graph,edges}') BETWEEN 3 AND 32) IS TRUE)
-);
+        AND jsonb_array_length(document#>'{graph,nodes}') BETWEEN 4 AND 17
+        AND jsonb_array_length(document#>'{graph,edges}') BETWEEN 3 AND 32) IS TRUE);
 CREATE UNIQUE INDEX IF NOT EXISTS release_template_names
     ON delivery.release_template_revisions(tenant_id,project_id,name) WHERE version=1;
 ALTER TABLE delivery.release_template_revisions ENABLE ROW LEVEL SECURITY;
@@ -2570,6 +2574,10 @@ DECLARE
     position_idx integer := 0;
     receipt_idx integer := 0;
     blocked boolean := false;
+    inventory_policy text;
+    inventory jsonb;
+    local_count integer;
+    pipelines jsonb;
     instant timestamptz;
 BEGIN
     IF TG_TABLE_NAME='release_flow_versions' THEN
@@ -2613,6 +2621,59 @@ BEGIN
         ELSIF NEW.action<>'SAVE' AND (NEW.document->'template' IS DISTINCT FROM prior->'template'
             OR (prior ? 'template' AND NEW.document->'graph' IS DISTINCT FROM prior->'graph')) THEN
             RAISE EXCEPTION 'release template changed' USING ERRCODE='40001';
+        END IF;
+        -- Freeze the verified publication for every selected candidate. A writer
+        -- with an older graph vocabulary cannot discard a gate after activation.
+        IF (NEW.document#>'{graph,nodes}') @> '[{"kind":"INVENTORY_CHECK"}]'
+            OR (prior#>'{graph,nodes}') @> '[{"kind":"INVENTORY_CHECK"}]' THEN
+            IF NEW.version<>COALESCE((prior->>'version')::bigint,0)+1
+                OR (NEW.action='SAVE' AND (NEW.document->>'state'<>'DRAFT'
+                    OR (prior IS NOT NULL AND prior->>'state'<>'DRAFT')))
+                OR (NEW.action NOT IN ('SAVE','REPIN') AND NEW.document->'graph' IS DISTINCT FROM prior->'graph')
+                OR (NEW.action IN ('APPROVE','REJECT','CANCEL','RELEASE') AND
+                    (prior->>'state'='BLOCKED' OR NEW.document->'members' IS DISTINCT FROM prior->'members'
+                     OR NEW.document->'digest' IS DISTINCT FROM prior->'digest'
+                     OR NEW.document->'expiresAt' IS DISTINCT FROM prior->'expiresAt')) THEN
+                RAISE EXCEPTION 'release inventory gate changed' USING ERRCODE='40001';
+            END IF;
+            FOR n IN SELECT value FROM jsonb_array_elements(NEW.document#>'{graph,nodes}') WHERE value->>'kind'='INVENTORY_CHECK' LOOP
+                IF inventory_policy IS NOT NULL OR (n->>'inventoryPolicy' IN
+                        ('REQUIRE_INVENTORY_V1','NO_LOCAL_REPLACEMENTS_V1')) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'invalid release inventory policy' USING ERRCODE='40001';
+                END IF;
+                inventory_policy := n->>'inventoryPolicy';
+            END LOOP;
+            IF NEW.action='START' THEN
+                SELECT jsonb_agg(value->'pipelineId' ORDER BY (value->>'pipelineId') COLLATE "C") INTO pipelines
+                  FROM jsonb_array_elements(NEW.document#>'{graph,nodes}') WHERE value->>'kind'='VERIFY';
+                IF (prior->>'state'='ARMED' AND NEW.document->>'state' IN ('BLOCKED','WAITING_APPROVAL')
+                    AND jsonb_array_length(pipelines) BETWEEN 2 AND 8
+                    AND pipelines=(SELECT jsonb_agg(value->'pipelineId' ORDER BY ordinality)
+                        FROM jsonb_array_elements(NEW.document->'members') WITH ORDINALITY)) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'incomplete release inventory' USING ERRCODE='40001';
+                END IF;
+                FOR n IN SELECT value FROM jsonb_array_elements(NEW.document->'members') LOOP
+                    SELECT h.receipt#>'{change,inventory}' INTO inventory
+                      FROM delivery.artifact_versions v JOIN delivery.mainline_history h USING (tenant_id,pipeline_id,run_id,version)
+                     WHERE v.tenant_id=NEW.tenant_id AND v.id=n->>'artifactId' AND v.run_id=n->>'runId'
+                       AND v.pipeline_id=n->>'pipelineId' AND h.revision_digest=n->>'revisionDigest'
+                       AND v.document#>>'{input,destination,projectId}'=NEW.project_id
+                       AND v.document#>>'{input,mergeCommit}'=n->>'mergeCommit'
+                       AND v.document->>'manifestDigest'=n->>'manifestDigest'
+                       AND h.phase='PUBLISHED' AND h.receipt#>'{change,artifact}'=v.document
+                       AND h.document->'artifact'=v.document AND h.receipt->>'signature' ~ '^[0-9a-fA-F]{128}$'
+                       AND 'sha256:'||encode(sha256(decode(h.receipt->>'signature','hex')),'hex')=n->>'signatureDigest';
+                    IF NOT FOUND OR inventory IS NOT NULL AND jsonb_typeof(inventory->'modules') IS DISTINCT FROM 'array' THEN
+                        RAISE EXCEPTION 'unconfirmed release publication' USING ERRCODE='40001';
+                    END IF;
+                    SELECT count(*) INTO local_count FROM jsonb_array_elements(inventory->'modules') WHERE value->'local'='true'::jsonb;
+                    IF COALESCE(n->'inventoryPresent','false'::jsonb)<>to_jsonb(inventory IS NOT NULL)
+                        OR COALESCE(n->'localReplacements','0'::jsonb)<>to_jsonb(local_count) THEN
+                        RAISE EXCEPTION 'wrong release inventory evidence' USING ERRCODE='40001';
+                    END IF;
+                    blocked := blocked OR inventory IS NULL OR (inventory_policy='NO_LOCAL_REPLACEMENTS_V1' AND local_count>0);
+                END LOOP;
+            END IF;
         END IF;
         -- A writer unaware of the gate cannot omit a result, substitute
         -- another version or send a blocked batch to approval.
@@ -2658,7 +2719,7 @@ BEGIN
         ELSIF (receipt_idx=0 AND NEW.document ? 'planChecks') OR
             (receipt_idx>0 AND jsonb_array_length(NEW.document->'planChecks') IS DISTINCT FROM receipt_idx)
             OR (blocked AND NEW.document->>'state' IS DISTINCT FROM 'BLOCKED') THEN
-            RAISE EXCEPTION 'invalid plan check result' USING ERRCODE='40001';
+            RAISE EXCEPTION 'invalid release check result' USING ERRCODE='40001';
         END IF;
         IF NEW.action='START' AND NEW.document ? 'plan' THEN
             SELECT document INTO active_limits FROM delivery.plan_policy_revisions

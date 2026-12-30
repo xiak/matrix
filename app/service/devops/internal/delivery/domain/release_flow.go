@@ -21,13 +21,14 @@ type ReleaseGraph struct {
 	Edges        []ReleaseEdge `json:"edges"`
 }
 type ReleaseNode struct {
-	ID        string            `json:"id"`
-	Kind      string            `json:"kind"`
-	X         int               `json:"x"`
-	Y         int               `json:"y"`
-	Pipeline  devops.ResourceID `json:"pipelineId,omitempty"`
-	Condition string            `json:"condition,omitempty"`
-	Task      *TeamTaskRef      `json:"task,omitempty"`
+	ID              string            `json:"id"`
+	Kind            string            `json:"kind"`
+	X               int               `json:"x"`
+	Y               int               `json:"y"`
+	Pipeline        devops.ResourceID `json:"pipelineId,omitempty"`
+	Condition       string            `json:"condition,omitempty"`
+	Task            *TeamTaskRef      `json:"task,omitempty"`
+	InventoryPolicy string            `json:"inventoryPolicy,omitempty"`
 }
 type ReleaseEdge struct {
 	From string `json:"from"`
@@ -50,6 +51,23 @@ func (g ReleaseGraph) Pipelines() []devops.ResourceID {
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids)
+}
+
+const (
+	requireInventory    = "REQUIRE_INVENTORY_V1"
+	noLocalReplacements = "NO_LOCAL_REPLACEMENTS_V1"
+)
+
+// InventoryNode returns the single policy governing the whole batch.
+func (g *ReleaseGraph) InventoryNode() ReleaseNode {
+	if g != nil {
+		for _, n := range g.Nodes {
+			if n.Kind == "INVENTORY_CHECK" {
+				return n
+			}
+		}
+	}
+	return ReleaseNode{}
 }
 
 func (g ReleaseGraph) clone() ReleaseGraph {
@@ -93,7 +111,7 @@ func (g ReleaseGraph) ValidateTasks(tenant devops.TenantID, project devops.Resou
 }
 
 func (g ReleaseGraph) Validate(activate bool) error {
-	if len(g.Nodes) == 0 || len(g.Nodes) > 16 || g.Edges == nil || len(g.Edges) > 32 {
+	if len(g.Nodes) == 0 || len(g.Nodes) > 17 || g.Edges == nil || len(g.Edges) > 32 {
 		return ErrInvalidFlow
 	}
 	nodes := make(map[string]ReleaseNode)
@@ -102,10 +120,15 @@ func (g ReleaseGraph) Validate(activate bool) error {
 		if !nodeName.MatchString(n.ID) || nodes[n.ID].ID != "" || n.X < 0 || n.Y < 0 || n.X > 4096 || n.Y > 4096 {
 			return ErrInvalidFlow
 		}
-		if n.Kind != "VERIFY" && n.Pipeline != "" || n.Kind != "CONDITION" && n.Condition != "" || (n.Kind == "PLAN_CHECK") != (n.Task != nil) {
+		if n.Kind != "VERIFY" && n.Pipeline != "" || n.Kind != "CONDITION" && n.Condition != "" || (n.Kind == "PLAN_CHECK") != (n.Task != nil) ||
+			n.Kind != "INVENTORY_CHECK" && n.InventoryPolicy != "" {
 			return ErrInvalidFlow
 		}
 		switch n.Kind {
+		case "INVENTORY_CHECK":
+			if count[n.Kind] > 0 || n.InventoryPolicy != requireInventory && n.InventoryPolicy != noLocalReplacements {
+				return ErrInvalidFlow
+			}
 		case "PLAN_CHECK":
 			if !g.PlanRequired {
 				return ErrInvalidFlow
@@ -155,12 +178,12 @@ func (g ReleaseGraph) Validate(activate bool) error {
 	if roots < 2 || roots > 8 || len(g.Pipelines()) != roots || count["CONDITION"] > 1 || count["RELEASE"] != 1 || count["APPROVAL"] < 1 {
 		return ErrInvalidFlow
 	}
-	roots += count["PLAN_CHECK"]
+	roots += count["PLAN_CHECK"] + count["INVENTORY_CHECK"]
 	var join string
 	for _, n := range g.Nodes {
 		out, in := next[n.ID], incoming[n.ID]
 		switch n.Kind {
-		case "VERIFY", "PLAN_CHECK":
+		case "VERIFY", "PLAN_CHECK", "INVENTORY_CHECK":
 			if in != 0 || len(out) != 1 || join != "" && join != out[""] {
 				return ErrInvalidFlow
 			}
@@ -463,6 +486,11 @@ type ReleaseMember struct {
 	Attempt    uint64            `json:"attempt,omitempty"`
 	Phase      string            `json:"phase"`
 	Target     DeliveryTarget    `json:"target"`
+	// Only an inventory gate freezes publication evidence. Keep members
+	// comparable so review and deployment check the same immutable facts.
+	SignatureDigest   string `json:"signatureDigest,omitempty"`
+	InventoryPresent  bool   `json:"inventoryPresent,omitempty"`
+	LocalReplacements int    `json:"localReplacements,omitempty"`
 }
 
 type ReleaseFlow struct {
@@ -491,6 +519,76 @@ type ReleaseFlow struct {
 
 	// Never persisted. A fresh snapshot must establish this at every gate.
 	PlanVerified bool `json:"-"`
+}
+
+type ReleaseInventoryCheck struct {
+	NodeID string                 `json:"nodeId"`
+	Policy string                 `json:"policy"`
+	Status string                 `json:"status"`
+	Items  []ReleaseInventoryItem `json:"items"`
+}
+
+type ReleaseInventoryItem struct {
+	Pipeline          devops.ResourceID `json:"pipelineId"`
+	Run               devops.ResourceID `json:"runId"`
+	Manifest          string            `json:"manifestDigest"`
+	SignatureDigest   string            `json:"signatureDigest"`
+	Status            string            `json:"status"`
+	Reason            string            `json:"reason"`
+	LocalReplacements *int              `json:"localReplacements,omitempty"`
+}
+
+// Derive the decision from the versioned policy and frozen evidence. Neither
+// the current pipeline nor a second, independently writable report is needed.
+func (m ReleaseMember) inventoryReason(policy string) string {
+	if !m.InventoryPresent {
+		return "NO_INVENTORY"
+	}
+	if policy == noLocalReplacements && m.LocalReplacements > 0 {
+		return "LOCAL_REPLACEMENT"
+	}
+	return "VERIFIED"
+}
+
+func (f ReleaseFlow) InventoryCheck() *ReleaseInventoryCheck {
+	n := f.Graph.InventoryNode()
+	if n.ID == "" || f.Digest == "" {
+		return nil
+	}
+	report := &ReleaseInventoryCheck{NodeID: n.ID, Policy: n.InventoryPolicy, Status: "PASSED"}
+	for _, m := range f.Members {
+		item := ReleaseInventoryItem{Pipeline: m.Pipeline, Run: m.Run, Manifest: m.Manifest, SignatureDigest: m.SignatureDigest,
+			Reason: m.inventoryReason(report.Policy), Status: "PASSED"}
+		if m.InventoryPresent {
+			item.LocalReplacements = &m.LocalReplacements
+		}
+		if item.Reason != "VERIFIED" {
+			item.Status, report.Status = "BLOCKED", "BLOCKED"
+		}
+		report.Items = append(report.Items, item)
+	}
+	return report
+}
+
+func (f ReleaseFlow) ValidInventory() bool {
+	policy := f.Graph.InventoryNode().InventoryPolicy
+	if policy != "" && f.Digest != "" && !f.Graph.accepts(f.Members) {
+		return false
+	}
+	for _, m := range f.Members {
+		if policy == "" {
+			if m.SignatureDigest != "" || m.InventoryPresent || m.LocalReplacements != 0 {
+				return false
+			}
+			continue
+		}
+		if f.Digest == "" || devops.ValidateDigest("signatureDigest", m.SignatureDigest) != nil ||
+			m.LocalReplacements < 0 || m.LocalReplacements > MaxLinkedModules || !m.InventoryPresent && m.LocalReplacements != 0 ||
+			m.inventoryReason(policy) != "VERIFIED" && f.State != "BLOCKED" {
+			return false
+		}
+	}
+	return true
 }
 
 // IndependentReviewer applies to both the task list and the write gate.
@@ -596,7 +694,7 @@ func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
 	}
 	if f.State != "WAITING_APPROVAL" || f.Version == 0 || f.Reason != "" || f.ApprovedBy != "" ||
 		f.Author == "" || f.ActivatedBy == "" || f.StartedBy == "" || f.Expires.IsZero() ||
-		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) || !f.ValidPlanChecks(tenant) ||
+		f.Graph == nil || f.Graph.Validate(true) != nil || !f.Graph.accepts(f.Members) || !f.ValidPlanChecks(tenant) || !f.ValidInventory() ||
 		f.Template != nil && !f.Template.ValidFor(tenant, f.Project) ||
 		f.Graph.PlanRequired != (f.Plan != nil) || f.Plan != nil && (!f.Plan.valid() || !f.Expires.After(f.Plan.OpensAt) || f.Expires.After(f.Plan.ClosesAt)) {
 		return false
@@ -711,7 +809,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 		}
 		f.ActivatedBy, f.State, f.Reason = "", "DRAFT", ""
 	case "START":
-		if state != "ARMED" || len(current) != len(c.Inputs) || !f.Graph.accepts(current) {
+		if state != "ARMED" || f.Graph == nil || f.Graph.Validate(true) != nil || len(current) != len(c.Inputs) || !f.Graph.accepts(current) {
 			return fail(ErrFlowConflict)
 		}
 		inputs := map[devops.ResourceID]devops.ResourceID{}
@@ -753,10 +851,16 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 				f.Expires = p.ClosesAt
 			}
 		}
-		if _, stop := f.branch(); stop {
+		policy := f.Graph.InventoryNode().InventoryPolicy
+		if _, stop := f.branch(); stop || policy != "" && slices.ContainsFunc(f.Members, func(m ReleaseMember) bool {
+			return m.inventoryReason(policy) != "VERIFIED"
+		}) {
 			f.State = "BLOCKED"
 		}
 		f.Digest = f.checksum(tenant)
+		if !f.ValidInventory() {
+			return fail(ErrFlowConflict)
+		}
 	case "APPROVE", "REJECT":
 		if state != "WAITING_APPROVAL" {
 			return fail(ErrFlowConflict)
@@ -806,7 +910,10 @@ func (f ReleaseFlow) AllowsDeployment(g Enrollment, d Delivery, h Handoff, now t
 	if f.State != "RELEASING" || !now.Before(f.Expires) || f.ApprovedBy == "" || f.Project != g.Destination.ProjectID || d.Artifact == nil {
 		return false
 	}
-	if (f.Graph.PlanRequired || f.Plan != nil) && (f.PlanStatus(f.State, now) != "OPEN" || !f.FrozenBatchMatches(g.Destination.Scope.TenantID)) {
+	if (f.Graph.PlanRequired || f.Plan != nil) && f.PlanStatus(f.State, now) != "OPEN" {
+		return false
+	}
+	if (f.Graph.PlanRequired || f.Plan != nil || f.Graph.InventoryNode().ID != "") && !f.FrozenBatchMatches(g.Destination.Scope.TenantID) {
 		return false
 	}
 	for _, m := range f.Members {
@@ -832,11 +939,17 @@ func (f ReleaseFlow) Steps(state string) []ReleaseStep {
 		return steps
 	}
 	chosen, stop := f.branch()
-	failed := slices.ContainsFunc(f.PlanChecks, func(c ReleasePlanCheck) bool { return c.Status == "BLOCKED" })
+	inventory := f.InventoryCheck()
+	failed := inventory != nil && inventory.Status == "BLOCKED" || slices.ContainsFunc(f.PlanChecks, func(c ReleasePlanCheck) bool { return c.Status == "BLOCKED" })
 	for _, n := range f.Graph.Nodes {
 		status := "WAITING"
 		if f.Digest != "" {
 			switch {
+			case n.Kind == "INVENTORY_CHECK":
+				status = "BLOCKED"
+				if inventory != nil && inventory.Status == "PASSED" {
+					status = "SUCCEEDED"
+				}
 			case n.Kind == "PLAN_CHECK":
 				status = "BLOCKED"
 				for _, c := range f.PlanChecks {

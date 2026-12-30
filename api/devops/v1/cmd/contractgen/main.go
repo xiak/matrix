@@ -1150,12 +1150,15 @@ func deliverySchemas(s object) {
 	list := func(name string, min, max int) object {
 		return object{"type": "array", "minItems": min, "maxItems": max, "items": ref(name)}
 	}
-	closed("ReleaseNode", object{"id": nodeID, "kind": enum("VERIFY", "PLAN_CHECK", "CONDITION", "APPROVAL", "STOP", "RELEASE"), "x": position, "y": position, "pipelineId": id, "condition": enum("HAS_RETRY", "ALL_FIRST_PASS"), "task": ref("TeamTaskRef")}, "pipelineId", "condition", "task")
+	inventoryPolicy := enum("REQUIRE_INVENTORY_V1", "NO_LOCAL_REPLACEMENTS_V1")
+	inventoryNode := object{"properties": object{"kind": enum("INVENTORY_CHECK")}, "required": []string{"kind"}}
+	closed("ReleaseNode", object{"id": nodeID, "kind": enum("VERIFY", "PLAN_CHECK", "INVENTORY_CHECK", "CONDITION", "APPROVAL", "STOP", "RELEASE"), "x": position, "y": position, "pipelineId": id, "condition": enum("HAS_RETRY", "ALL_FIRST_PASS"), "task": ref("TeamTaskRef"), "inventoryPolicy": inventoryPolicy}, "pipelineId", "condition", "task", "inventoryPolicy")
 	isPlanNode := object{"properties": object{"kind": enum("PLAN_CHECK")}, "required": []string{"kind"}}
 	node := s["ReleaseNode"].(object)
 	node["if"] = isPlanNode
 	node["then"] = object{"required": []string{"task"}, "properties": object{"pipelineId": false, "condition": false}}
 	node["else"] = object{"properties": object{"task": false}}
+	node["allOf"] = []any{object{"if": inventoryNode, "then": object{"required": []string{"inventoryPolicy"}, "properties": object{"pipelineId": false, "condition": false}}, "else": object{"properties": object{"inventoryPolicy": false}}}}
 	closed("ReleaseEdge", object{"from": nodeID, "to": nodeID, "on": enum("TRUE", "FALSE")}, "on")
 	workloadID := pattern("^pool-[a-f0-9]{64}$")
 	bindingID := pattern("^wrb-[a-f0-9]{64}$")
@@ -1333,13 +1336,15 @@ func deliverySchemas(s object) {
 		}}, "required": []string{"flow"}},
 		object{"properties": object{"status": enum("NONE", "SELF", "DENIED", "CLOSED", "EXPIRED", "BLOCKED"), "flow": false}},
 	}
-	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 16},
+	closed("ReleasePermissionPreview", object{"projectId": id, "version": n, "mode": enum("PREVIEW", "ENFORCED"), "pipelineCount": object{"type": "integer", "minimum": 0, "maximum": 17},
 		"currentAction": enum("devops.pipeline.activate", "devops.project.create"), "currentGranted": object{"type": "boolean"}, "permissions": list("ReleasePermission", 8, 8)})
-	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 16), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
+	closed("ReleaseGraph", object{"nodes": list("ReleaseNode", 1, 17), "edges": list("ReleaseEdge", 0, 32), "planRequired": object{"type": "boolean", "const": true}}, "planRequired")
 	graphSchema := s["ReleaseGraph"].(object)
+	graphNodes := graphSchema["properties"].(object)["nodes"].(object)
+	graphNodes["contains"], graphNodes["minContains"], graphNodes["maxContains"] = inventoryNode, 0, 1
 	graphSchema["if"] = object{"properties": object{"nodes": object{"contains": isPlanNode}}}
 	graphSchema["then"] = object{"required": []string{"planRequired"}, "properties": object{"nodes": object{"contains": isPlanNode, "maxContains": 4}}}
-	graphSchema["description"] = "PLAN_CHECK pins distinct active project tasks on a scheduled release. All plan and verification roots must feed the same gate before activation."
+	graphSchema["description"] = "PLAN_CHECK pins distinct active project tasks on a scheduled release. At most one INVENTORY_CHECK applies its versioned policy to every signed Go publication, with or without a schedule. All checks and verification roots must join before approval."
 	templateID := pattern("^tpl-[0-9a-f]{32}$")
 	templateName := object{"type": "string", "minLength": 1, "maxLength": 64}
 	templateVersion := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
@@ -1719,8 +1724,20 @@ func deliverySchemas(s object) {
 	}
 	closed("SoftwareReleaseView", software, "actors")
 	closed("ReleaseActor", object{"id": id, "username": object{"type": "string", "pattern": "^[a-z][a-z0-9._-]{2,63}$"}})
-	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateOrigin"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 16), "steps": list("ReleaseStep", 0, 16), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED"), "planChecks": list("ReleasePlanCheck", 1, 4)}, "template", "planChecks", "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
-	s["ReleaseView"].(object)["dependentRequired"] = object{"template": []string{"graph"}, "planChecks": []string{"graph", "digest", "plan", "planPolicy"}}
+	closed("ReleaseInventoryItem", object{"pipelineId": id, "runId": run, "manifestDigest": digest, "signatureDigest": digest, "status": enum("PASSED", "BLOCKED"), "reason": enum("VERIFIED", "NO_INVENTORY", "LOCAL_REPLACEMENT"), "localReplacements": object{"type": "integer", "minimum": 0, "maximum": 256}}, "localReplacements")
+	s["ReleaseInventoryItem"].(object)["oneOf"] = []any{
+		object{"properties": object{"reason": enum("NO_INVENTORY"), "status": enum("BLOCKED"), "localReplacements": false}},
+		object{"properties": object{"reason": enum("LOCAL_REPLACEMENT"), "status": enum("BLOCKED"), "localReplacements": object{"minimum": 1}}, "required": []string{"localReplacements"}},
+		object{"properties": object{"reason": enum("VERIFIED"), "status": enum("PASSED")}, "required": []string{"localReplacements"}},
+	}
+	closed("ReleaseInventoryCheck", object{"nodeId": nodeID, "policy": inventoryPolicy, "status": enum("PASSED", "BLOCKED"), "items": list("ReleaseInventoryItem", 2, 8)})
+	s["ReleaseInventoryCheck"].(object)["description"] = "Frozen candidate order. signatureDigest is SHA-256 of the verified PUBLISHED signature bytes. Only absent inventories omit the local replacement count. This gate does not assess vulnerabilities or licenses."
+	closed("ReleaseView", object{"projectId": id, "version": n, "state": enum("EMPTY", "DRAFT", "ARMED", "WAITING_APPROVAL", "APPROVED", "BLOCKED", "REJECTED", "EXPIRED", "RELEASING", "SUCCEEDED", "FAILED", "CANCELLED"), "graph": ref("ReleaseGraph"), "template": ref("ReleaseTemplateOrigin"), "author": id, "activatedBy": id, "startedBy": id, "approvedBy": id, "actors": list("ReleaseActor", 1, 4), "reason": reason, "digest": digest, "expiresAt": stamp, "candidates": list("ReleaseCandidate", 0, 17), "steps": list("ReleaseStep", 0, 17), "planPolicy": ref("PlanPolicy"), "plan": ref("ReleasePlan"), "planStatus": enum("UPCOMING", "OPEN", "EXPIRED", "CHANGED", "COMPLETED"), "planChecks": list("ReleasePlanCheck", 1, 4), "inventoryCheck": ref("ReleaseInventoryCheck")}, "template", "inventoryCheck", "planChecks", "planPolicy", "plan", "planStatus", "graph", "author", "activatedBy", "startedBy", "approvedBy", "actors", "reason", "digest", "expiresAt")
+	s["ReleaseView"].(object)["dependentRequired"] = object{"template": []string{"graph"}, "planChecks": []string{"graph", "digest", "plan", "planPolicy"}, "inventoryCheck": []string{"graph", "digest"}}
+	view := s["ReleaseView"].(object)
+	view["if"] = object{"required": []string{"digest", "graph"}, "properties": object{"graph": object{"properties": object{"nodes": object{"contains": inventoryNode}}}}}
+	view["then"] = object{"required": []string{"inventoryCheck"}}
+	view["else"] = object{"properties": object{"inventoryCheck": false}}
 	closed("ProjectChange", object{
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
