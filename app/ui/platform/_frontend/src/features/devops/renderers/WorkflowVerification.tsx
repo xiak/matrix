@@ -98,6 +98,7 @@ function VerificationDialog({ routes, credential, tenant, project, item, ordinal
   const entry = view?.entry ?? 0;
   const refresh = () => load(view && exact ? { ...lookup, operationId: view.operationId, child } : { ...lookup });
   return <Dialog open title={t(confirming ? "confirmTitle" : "title")} closeLabel={t("close")}
+    size={timing && child && !confirming ? "wide" : "default"}
     busy={busy} onClose={close} loading={!result ? t("loading") : undefined}
     headerActions={!confirming && <Button variant="ghost" iconOnly title={labels("refresh")} aria-label={labels("refresh")}
       data-action="refresh-verification" aria-disabled={!result} onClick={() => result && refresh()}>

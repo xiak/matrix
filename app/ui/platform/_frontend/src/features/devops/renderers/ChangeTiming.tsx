@@ -9,6 +9,7 @@ import { logID, logNode, type LogNode, type LogPosition } from "../repositories/
 import { changeTiming, stepID, type ChangeTiming, type CheckSnapshot, type NodeReceipt } from "../repositories/changeTiming";
 import { isScript, type CheckID } from "../domain/verificationPreview";
 import { inspectGraph } from "../repositories/verificationGraph";
+import { runGraphDensity } from "./jobLayout";
 import { VerificationPath } from "./VerificationPath";
 import { moveSelection } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
@@ -164,19 +165,20 @@ function RunGraph({ execution, layout, tasks, show, selected, follow, embedded, 
   const graph = useTranslations("VerificationGraph");
   const runs = useTranslations("PipelineRuns");
   const host = useRef<HTMLElement>(null);
-  const [wide, setWide] = useState(false);
+  const [density, setDensity] = useState<ReturnType<typeof runGraphDensity>>("list");
+  const wide = density !== "list";
   const [list, setList] = useState(false);
   const { nodes, waves, order } = layout;
-  const minWidth = Math.max(680, (waves.length + 2) * 138);
+  const columnCount = waves.length + 2;
   useLayoutEffect(() => {
     if (!embedded || typeof ResizeObserver === "undefined") return;
     const element = host.current!;
-    const measure = () => setWide(element.clientWidth >= minWidth);
+    const measure = () => setDensity(runGraphDensity(element.clientWidth, columnCount));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [embedded, minWidth]);
+  }, [embedded, columnCount]);
   const latest = (stage: Attempt["stage"]) => tasks.filter(item => item.stage === stage).at(-1);
   const fetch = latest("FETCH"), verify = latest("VERIFY"), report = latest("REPORT");
   const status = (item: Attempt | undefined, confirmed: boolean) =>
@@ -231,7 +233,7 @@ function RunGraph({ execution, layout, tasks, show, selected, follow, embedded, 
     </div>
     <div onKeyDown={event => moveSelection(event, "focus")}>
       {wide && !list ? <Suspense fallback={<div className={styles.loadingGraph} role="status">{t("loading")}</div>}>
-        <JobGraph key={execution.revisionDigest} detailed dense={false} hidden={false}
+        <JobGraph key={execution.revisionDigest + density} detailed dense={density === "compact"} hidden={false}
           columns={columns} directTo={order === "custom" ? direct?.id : undefined} />
       </Suspense> : order === "custom" ? <div className={styles.compact} data-graph-layout={order}>
         {columns.map(column => <div key={column.name}>
@@ -263,6 +265,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
   const last = tasks.at(-1);
   const returned = workflow && last?.stage === "REPORT" && last.completedAt &&
     (timing.checkState === "SUCCEEDED" || timing.checkState === "FAILED") ? last : undefined;
+  const panel = useRef<HTMLDivElement>(null);
   const records = useRef<HTMLOListElement>(null);
   const [selected, select] = useState<Selection>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -272,11 +275,19 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
     select(current => current?.mode === mode && logID(current.node) === logID(node) &&
       current.node.attempt === node.attempt ? undefined : { node, mode });
   }
+  function closeLog() {
+    // A resize can replace the graph button while its stream stays open.
+    const button = trigger.current?.isConnected ? trigger.current :
+      panel.current?.querySelector<HTMLButtonElement>('button[data-run-node][aria-expanded="true"]');
+    select(undefined);
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
   function follow(node: LogNode) {
     return <Suspense fallback={<p role="status"><Spinner /> {t("output.loading")}</p>}>
       <NodeLogPanel reader={deliveryClient(timing.scope.tenantId, access.credential, access.routes).log.follow}
         runId={timing.runId} node={node} onExpired={access.onExpired}
-        close={() => { select(undefined); trigger.current?.focus({ preventScroll: true }); }} />
+        close={closeLog} />
     </Suspense>;
   }
   function output(node: LogNode, reserved: boolean) {
@@ -318,7 +329,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
       </dl>}
       <p>{workflow && coverage === "COMPLETE" ? t("workflowNote") : t(`note.${coverage}`)}</p>
     </section>;
-  return <div className={styles.panel} data-embedded={embedded}>
+  return <div ref={panel} className={styles.panel} data-embedded={embedded}>
     {!embedded && span}
     {timing.execution && layout && <RunGraph layout={layout} execution={timing.execution} tasks={tasks} show={show} embedded={embedded}
       reportLabel={reportLabel} returned={returned}

@@ -115,7 +115,7 @@
   font-size: var(--xiak-font-size-small);
 }
 .workspace p, .picker p, .meta dl, .meta dd, .choices, .content h4, .meta h4 { margin: 0; }
-.workspace svg:not(button *), .picker svg:not(button *) { flex: none; width: 1rem; height: 1rem; }
+.linked > svg, .reference > svg { flex: none; width: 1rem; height: 1rem; }
 .header, .integrationTools { --xiak-control-height-small: var(--xiak-control-height); }
 .table { --xiak-table-status-min: 5.75rem; }
 .table small bdi { word-break: break-all; }
@@ -153,7 +153,7 @@
 .meta dl + h4 { margin-block-start: 1rem; padding-block-start: 1rem; border-top: var(--xiak-border-subtle); }
 .meta dl > div { display: grid; gap: .5rem; grid-template-columns: minmax(0, 38%) minmax(0, 1fr); align-items: baseline; }
 .meta dt, .meta dd, .reference details { font-size: var(--xiak-font-size-small); }
-.meta dt, .reference svg { color: var(--xiak-color-text-muted); }
+.meta dt, .reference > svg { color: var(--xiak-color-text-muted); }
 .meta dd { min-width: 0; }
 .reference {
   display: grid;
@@ -206,7 +206,8 @@
 .gates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
 .join { display: flex; justify-content: center; align-items: center; }
 .route { grid-template-columns: minmax(0, 1.2fr) auto minmax(0, 1fr); align-items: stretch; }
-.diagram svg { width: 1rem; height: 1rem; align-self: center; flex: none; }
+/* Only the admission controls own these icons. Nested run diagrams size their own SVG viewports. */
+.route > svg, .join > svg, .node > span > svg { width: 1rem; height: 1rem; align-self: center; flex: none; }
 .node {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -256,7 +257,7 @@ button.node:focus-visible { outline: 2px solid var(--xiak-color-accent-text); ou
   .runPanel { grid-column: 1 / -1; grid-row: -1; margin-top: .5rem; }
 }
 @container (width <= 48rem) {
-  .join svg { transform: rotate(90deg); }
+  .join > svg { transform: rotate(90deg); }
 }
 @container (max-width: 28rem) {
   .integration button[data-action=admission-workflow], .workflow .receipt summary { min-height: var(--xiak-touch-target); }
