@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Alert, Button, Dialog, FormField, Input, Spinner } from "@ui/xiak";
-import { checkHistory, checkMetrics, validWindow, type CheckHistory, type CheckMetrics, type CheckSample } from "../repositories/checkMetrics";
+import { checkHistory, checkMetrics, validWindow, type CheckHistory, type CheckMetrics, type CheckSample, type HistoryItem } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
 import { Outcome } from "./DeliveryWorkbench";
@@ -24,16 +24,123 @@ function defaultWindow(anchor?: string) {
 }
 
 const utc = (value: string) => value + (value.length === 16 ? ":00Z" : "Z");
-const stamp = (value: string) => <time dateTime={value}>{value.slice(0, 19).replace("T", " ")} UTC</time>;
+const stamp = (value: string, precise = false) => <time dateTime={value}>{value.slice(0, precise ? -1 : 19).replace("T", " ")} UTC</time>;
 const time = (value?: number) => value === undefined ? "—" : duration(value);
 const spans = ["elapsed", "firstClaim", "tasks"] as const;
 const outcomes = ["succeeded", "failed", "cancelled", "manual", "open", "replays"] as const;
 const coverage = ["complete", "partial", "missing"] as const;
 const counts = ["attempts", "retriedAttempts", "reclaimedAttempts"] as const;
 
-function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample): void }) {
+const deliveryCounts = ["tracked", "published", "deployed", "deployFailed", "rolledBack", "rollbackFailed"] as const;
+const deliverySpans = ["mergeWait", "timeToPublish", "timeToDeploy", "timeToRollback"] as const;
+type HistoryReady = Extract<CheckHistory, { status: "READY" }>;
+
+function Distribution({ label, band, metric, delivery }: {
+  label: string; band: Ready["summary"]["elapsed"]; metric?: typeof spans[number]; delivery?: typeof deliverySpans[number];
+}) {
+  const t = useTranslations("CheckMetrics");
+  return <div className={styles.band} data-check-duration={metric} data-delivery-duration={delivery} data-samples={band.samples}>
+    <div><strong>{label}</strong><p>{t("samples", { count: band.samples })}</p></div>
+    <dl>
+      <div><dt>P50</dt><dd>{time(band.p50Us)}</dd></div>
+      <div><dt>P95</dt><dd>{time(band.p95Us)}</dd></div>
+      <div><dt>P99</dt><dd>{time(band.p99Us)}</dd></div>
+    </dl>
+  </div>;
+}
+
+function DeliverySummary({ summary }: { summary: HistoryReady["deliverySummary"] }) {
+  const t = useTranslations("CheckMetrics");
+  return <section data-delivery-summary="">
+    <h3>{t("deliveryTitle")}</h3>
+    <p>{t(summary.tracked ? "deliveryRule" : "unknown")}</p>
+    <dl className={styles.outcomes}>
+      {deliveryCounts.map(k => <div key={k}><dt>{t(k)}</dt><dd data-delivery-count={k}>{summary[k]}</dd></div>)}
+    </dl>
+    <details data-delivery-durations="">
+      <summary><strong>{t("deliveryDurations")}</strong></summary>
+      <p>{t("deliveryRank")}</p>
+      {deliverySpans.map(k => <Distribution key={k} delivery={k} label={t(k)} band={summary[k]} />)}
+    </details>
+  </section>;
+}
+
+function DeliveryHistory({ item }: { item: HistoryItem }) {
+  const t = useTranslations("CheckMetrics");
+  const pipeline = useTranslations("PipelineConsole");
+  const { check, delivery } = item;
+  if (!delivery) return <p data-delivery-unknown="">{t("unknown")}</p>;
+  return <section data-history-delivery={check.runId}>
+    <strong>{t("deliveryTitle")}</strong>
+    <dl className={styles.ids}>
+      <div><dt>{t("mergeCommit")}</dt><dd>{delivery.mergeCommit}</dd></div>
+      <div><dt>{t("mergeReceivedAt")}</dt><dd>{stamp(delivery.mergeReceivedAt, true)}</dd></div>
+      <div><dt>{t("pushReceivedAt")}</dt><dd>{stamp(delivery.pushReceivedAt, true)}</dd></div>
+      {delivery.artifactId && <div><dt>{t("artifactId")}</dt><dd>{delivery.artifactId}</dd></div>}
+    </dl>
+    <ol className={styles.steps} aria-label={t("deliverySteps")}>
+      {delivery.steps.map(step => <li key={step.version} data-delivery-step={step.version} data-phase={step.phase} data-attempt={step.attempt}>
+        <details>
+          <summary>
+            <strong>v{step.version}<span>{pipeline("attemptNumber", { count: step.attempt })}</span></strong>
+            <span>{t("stepObserved")} {stamp(step.observedAt, true)}</span>
+            <Outcome value={step.phase} />
+          </summary>
+          <dl className={styles.ids}>
+            <div><dt>{t("stepReceived")}</dt><dd>{stamp(step.receivedAt, true)}</dd></div>
+            <div><dt>{t("processed")}</dt><dd>{stamp(step.processedAt, true)}</dd></div>
+            <div><dt>{t("sourceDigest")}</dt><dd>{step.sourceDigest}</dd></div>
+          </dl>
+        </details>
+      </li>)}
+    </ol>
+  </section>;
+}
+
+function CheckEntry({ row, source, inspect }: { row: CheckSample; source?: HistoryItem; inspect(row: CheckSample): void }) {
   const t = useTranslations("CheckMetrics");
   const timing = useTranslations("ChangeTiming");
+  const pipeline = useTranslations("PipelineConsole");
+  const last = source?.delivery?.steps.at(-1);
+  const [expanded, expand] = useState(false);
+  return <details data-check-sample={row.runId} data-history-project={source?.projectId}
+    onToggle={source ? event => {
+      if (event.currentTarget === event.target) expand(event.currentTarget.open);
+    } : undefined}>
+    <summary>
+      <span>
+        <strong>{source && source.projectId + " · "}MR #{row.changeNumber} · {row.pipelineId}</strong>{row.replay && " · " + t("replay")}
+        {last && <small className={styles.phase} data-last-delivery={last.phase}>{t("deliveryTitle")} · {pipeline(last.phase)}</small>}
+      </span>
+      <span>{stamp(row.startedAt)} · {time(row.elapsedUs)}</span>
+      <Outcome value={row.checkState} />
+    </summary>
+    <div className={styles.detail}>
+      <div className={styles.head}>
+        <strong>{timing(`coverage.${row.coverage}`)}</strong>
+        <Button data-action="sample-timing" onClick={() => inspect(row)}>{timing("title")}</Button>
+      </div>
+      <dl className={styles.coverage}>
+        {counts.map(k => <div key={k}><dt>{t(k)}</dt><dd>{row[k]}</dd></div>)}
+      </dl>
+      <dl className={styles.ids}>
+        {source && <>
+          <div><dt>{t("event")}</dt><dd>{source.eventId}</dd></div>
+          <div><dt>{t("runVersion")}</dt><dd>{source.version}</dd></div>
+          <div><dt>{t("received")}</dt><dd>{stamp(source.receivedAt, true)}</dd></div>
+          <div><dt>{t("processed")}</dt><dd>{stamp(source.processedAt, true)}</dd></div>
+        </>}
+        {row.reason && <div><dt>{t("reason")}</dt><dd>{row.reason}</dd></div>}
+        {(["runId", "repositoryBindingId", "revisionDigest", "inputDigest"] as const).map(k =>
+          <div key={k}><dt>{t(k)}</dt><dd>{row[k]}</dd></div>)}
+      </dl>
+      {expanded && source && <DeliveryHistory item={source} />}
+    </div>
+  </details>;
+}
+
+function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample): void }) {
+  const t = useTranslations("CheckMetrics");
   const { summary, items } = report;
   return <>
     <div className={styles.head}>
@@ -47,14 +154,7 @@ function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample
       <section>
         <h3>{t("distributions")}</h3>
         <p>{t("rank")}</p>
-        {spans.map(k => <div className={styles.band} key={k} data-check-duration={k} data-samples={summary[k].samples}>
-          <div><strong>{t(k)}</strong><p>{t("samples", { count: summary[k].samples })}</p></div>
-          <dl>
-            <div><dt>P50</dt><dd>{time(summary[k].p50Us)}</dd></div>
-            <div><dt>P95</dt><dd>{time(summary[k].p95Us)}</dd></div>
-            <div><dt>P99</dt><dd>{time(summary[k].p99Us)}</dd></div>
-          </dl>
-        </div>)}
+        {spans.map(k => <Distribution key={k} metric={k} label={t(k)} band={summary[k]} />)}
         <p>{t("spans")}</p>
       </section>
       <section>
@@ -64,38 +164,11 @@ function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample
         </dl>
         <p>{t("attemptRule")}</p>
       </section>
+      {"deliverySummary" in report && <DeliverySummary summary={report.deliverySummary} />}
       <section>
         <h3>{t("runs")}</h3>
-        {items.map(row => {
-          const source = "receipts" in report ? report.receipts.get(row.runId) : undefined;
-          return <details key={row.runId} data-check-sample={row.runId} data-history-project={source?.projectId}>
-          <summary>
-            <span><strong>{source && source.projectId + " · "}MR #{row.changeNumber} · {row.pipelineId}</strong>{row.replay && " · " + t("replay")}</span>
-            <span>{stamp(row.startedAt)} · {time(row.elapsedUs)}</span>
-            <Outcome value={row.checkState} />
-          </summary>
-          <div className={styles.detail}>
-            <div className={styles.head}>
-              <strong>{timing(`coverage.${row.coverage}`)}</strong>
-              <Button data-action="sample-timing" onClick={() => inspect(row)}>{timing("title")}</Button>
-            </div>
-            <dl className={styles.coverage}>
-              {counts.map(k => <div key={k}><dt>{t(k)}</dt><dd>{row[k]}</dd></div>)}
-            </dl>
-            <dl className={styles.ids}>
-              {source && <>
-                <div><dt>{t("event")}</dt><dd>{source.eventId}</dd></div>
-                <div><dt>{t("runVersion")}</dt><dd>{source.version}</dd></div>
-                <div><dt>{t("received")}</dt><dd>{stamp(source.receivedAt)}</dd></div>
-                <div><dt>{t("processed")}</dt><dd>{stamp(source.processedAt)}</dd></div>
-              </>}
-              {row.reason && <div><dt>{t("reason")}</dt><dd>{row.reason}</dd></div>}
-              {(["runId", "repositoryBindingId", "revisionDigest", "inputDigest"] as const).map(k =>
-                <div key={k}><dt>{t(k)}</dt><dd>{row[k]}</dd></div>)}
-            </dl>
-          </div>
-        </details>;
-        })}
+        {items.map(row => <CheckEntry key={row.runId} row={row} inspect={inspect}
+          source={"receipts" in report ? report.receipts.get(row.runId) : undefined} />)}
       </section>
     </>}
     <details className={styles.digest}><summary>{t("digest")}</summary><code>{report.evidenceDigest}</code></details>
@@ -104,15 +177,22 @@ function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample
 
 function HistoryProgress({ report }: { report: Exclude<CheckHistory, { status: "LIMIT" }> }) {
   const t = useTranslations("CheckMetrics");
-  const { expected, indexed, through, conflicts, lastProcessedAt } = report.progress;
+  const { expected, indexed, through, conflicts, lastProcessedAt, deliveryExpected, deliveryIndexed, deliveryConflicts } = report.progress;
+  const missing = expected - indexed - conflicts;
+  const missingSteps = deliveryExpected - deliveryIndexed - deliveryConflicts;
+  const pending = [missing && t("pending", { count: missing }), missingSteps && t("stepsPending", { count: missingSteps })]
+    .filter(Boolean).join(" · ");
+  const issues = [conflicts && t("conflicts", { count: conflicts }), deliveryConflicts && t("stepsConflict", { count: deliveryConflicts })]
+    .filter(Boolean).join(" · ");
   return <section data-history-progress={indexed} role="status">
     <div className={styles.head}>
       <strong>{t("indexed")} {indexed} / {expected}</strong>
-      {lastProcessedAt && <p>{t("processed")} {stamp(lastProcessedAt)}</p>}
+      <strong data-delivery-progress={deliveryIndexed}>{t("deliveryProgress")} {deliveryIndexed} / {deliveryExpected}</strong>
+      {lastProcessedAt && <p>{t("processed")} {stamp(lastProcessedAt, true)}</p>}
     </div>
     {report.status === "GAP" && <>
-      <p>{t("pending", { count: expected - indexed - conflicts })}</p>
-      {conflicts > 0 && <Alert status="warning">{t("conflicts", { count: conflicts })}</Alert>}
+      {pending && <p>{pending}</p>}
+      {issues && <Alert status="warning">{issues}<br />{t("resolve")}</Alert>}
       <p>{t("gap")}</p>
     </>}
     {through && <details className={styles.digest}>

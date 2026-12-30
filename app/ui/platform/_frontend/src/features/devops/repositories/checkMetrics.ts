@@ -1,5 +1,5 @@
 import { requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { pipelineID, states, validReference, type DeliveryRoutes, type ProjectChange } from "./delivery";
+import { pipelineID, states, validReference, type ChangeFlow, type DeliveryRoutes, type ProjectChange } from "./delivery";
 import { checkSpan, type ChangeTiming, type CheckSnapshot } from "./changeTiming";
 import { isUTCInstant } from "./releaseImpact";
 
@@ -106,20 +106,96 @@ function verifySamples(window: CheckWindow, items: CheckSample[], summary: Summa
   checkSummary(summary, items);
 }
 
+type DeliveryStep = Pick<ChangeFlow["history"][number], "version" | "phase" | "attempt" | "observedAt"> & {
+  receivedAt: string; processedAt: string; sourceDigest: string;
+};
+type DeliverySummary = {
+  tracked: number; published: number; deployed: number; deployFailed: number; rolledBack: number; rollbackFailed: number;
+  mergeWait: Band; timeToPublish: Band; timeToDeploy: Band; timeToRollback: Band;
+};
 export type HistoryItem = {
   projectId: string; eventId: string; version: number; receivedAt: string; processedAt: string; check: CheckSample;
+  delivery?: { mergeCommit: string; mergeReceivedAt: string; pushReceivedAt: string; artifactId?: string; steps: DeliveryStep[] };
 };
 type Progress = {
   expected: number; indexed: number; conflicts: number; lastProcessedAt?: string;
+  deliveryExpected: number; deliveryIndexed: number; deliveryConflicts: number;
   through?: { startedAt: string; runId: string };
 };
 type HistoryResponse = {
   scope: { tenantId: string }; window: CheckWindow; observedAt: string; projectIds: string[]; items: HistoryItem[];
-} & ({ status: "READY"; progress: Progress; summary: Summary; evidenceDigest: string } |
-  { status: "GAP"; progress: Progress; summary?: never; evidenceDigest?: never } |
-  { status: "LIMIT"; progress?: never; summary?: never; evidenceDigest?: never });
+} & ({ status: "READY"; progress: Progress; summary: Summary; deliverySummary: DeliverySummary; evidenceDigest: string } |
+  { status: "GAP"; progress: Progress; summary?: never; deliverySummary?: never; evidenceDigest?: never } |
+  { status: "LIMIT"; progress?: never; summary?: never; deliverySummary?: never; evidenceDigest?: never });
 
 const instant = (startedAt: string) => checkSpan({ startedAt }).start;
+type Phase = DeliveryStep["phase"];
+const successors: Record<Phase | "PENDING", Phase[]> = {
+  PENDING: ["BUILDING"],
+  BUILDING: ["BUILDING", "BUILT", "PUBLISHING", "BUILD_FAILED", "SUPERSEDED"],
+  BUILT: ["PUBLISHING"],
+  BUILD_FAILED: ["BUILDING"],
+  SUPERSEDED: [],
+  PUBLISHING: ["BUILDING", "PUBLISH_FAILED", "PUBLISHED"],
+  PUBLISH_FAILED: ["BUILDING"],
+  PUBLISHED: ["DEPLOYING"],
+  DEPLOYING: ["DEPLOYED", "DEPLOY_FAILED"],
+  DEPLOYED: ["ROLLING_BACK"],
+  DEPLOY_FAILED: ["ROLLING_BACK"],
+  ROLLING_BACK: ["ROLLED_BACK", "ROLLBACK_FAILED"],
+  ROLLED_BACK: [],
+  ROLLBACK_FAILED: []
+};
+
+function elapsed(from: bigint, until: bigint) {
+  const us = Number(until - from);
+  if (!count(us, Number.MAX_SAFE_INTEGER)) invalid();
+  return us;
+}
+
+function checkDelivery(d: NonNullable<HistoryItem["delivery"]>, completed: bigint, observed: bigint) {
+  const merge = instant(d.mergeReceivedAt);
+  const push = instant(d.pushReceivedAt);
+  if (merge < completed || push < completed || typeof d.mergeCommit !== "string" || !/^[0-9a-f]{40}$/.test(d.mergeCommit) ||
+      !Array.isArray(d.steps) || !d.steps.length || d.steps.length > 13) invalid();
+  // Event reception is the evidence boundary. Neither event supplies the actual merge time.
+  const ready = merge > push ? merge : push;
+  const times: Partial<Record<Phase, bigint>> = {};
+  let previous: Phase | "PENDING" = "PENDING";
+  let attempt = 0;
+  let last = ready;
+  let latest = ready;
+  for (const [i, step] of d.steps.entries()) {
+    const at = instant(step.observedAt);
+    const received = instant(step.receivedAt);
+    const processed = instant(step.processedAt);
+    if (step.phase === "BUILDING") attempt++;
+    if (step.version !== i + 1 || !successors[previous].includes(step.phase) || step.attempt !== attempt || attempt > 3 ||
+        (previous === "PUBLISHING" && times.BUILT !== undefined && step.phase !== "PUBLISHED") ||
+        at < last || at > received || received > processed || processed > observed || !digest(step.sourceDigest)) invalid();
+    last = at;
+    previous = step.phase;
+    times[step.phase] = at;
+    if (processed > latest) latest = processed;
+  }
+  if (times.PUBLISHED === undefined ? d.artifactId !== undefined :
+    typeof d.artifactId !== "string" || !/^artifact-[0-9a-f]{64}$/.test(d.artifactId)) invalid();
+  return {
+    latest, mergeWait: elapsed(completed, ready),
+    timeToPublish: times.PUBLISHED === undefined ? undefined : elapsed(ready, times.PUBLISHED),
+    timeToDeploy: times.DEPLOYED === undefined ? undefined : elapsed(times.PUBLISHED!, times.DEPLOYED),
+    timeToRollback: times.ROLLED_BACK === undefined ? undefined : elapsed(times.ROLLING_BACK!, times.ROLLED_BACK),
+    deployFailed: times.DEPLOY_FAILED !== undefined,
+    rollbackFailed: times.ROLLBACK_FAILED !== undefined
+  };
+}
+
+function checkDeliverySummary(s: DeliverySummary, rows: ReturnType<typeof checkDelivery>[]) {
+  if (!s || s.tracked !== rows.length || s.published !== rows.filter(r => r.timeToPublish !== undefined).length ||
+      s.deployed !== rows.filter(r => r.timeToDeploy !== undefined).length || s.rolledBack !== rows.filter(r => r.timeToRollback !== undefined).length ||
+      s.deployFailed !== rows.filter(r => r.deployFailed).length || s.rollbackFailed !== rows.filter(r => r.rollbackFailed).length) invalid();
+  for (const key of ["mergeWait", "timeToPublish", "timeToDeploy", "timeToRollback"] as const) checkBand(s[key], rows.map(r => r[key]));
+}
 
 export async function checkHistory(routes: DeliveryRoutes, credential: string, tenant: string,
   projects: string[], window: CheckWindow, signal: AbortSignal) {
@@ -134,7 +210,8 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
       report.window?.from !== window.from || report.window.until !== window.until || report.window.pipelineId !== undefined ||
       !Array.isArray(report.projectIds) || report.projectIds.length !== expected.length ||
       report.projectIds.some((p, i) => p !== expected[i]) || !Array.isArray(report.items) || report.items.length > 64) invalid();
-  if (report.status !== "READY" && (report.items.length || report.summary !== undefined || report.evidenceDigest !== undefined)) invalid();
+  if (report.status !== "READY" && (report.items.length || report.summary !== undefined ||
+      report.deliverySummary !== undefined || report.evidenceDigest !== undefined)) invalid();
   if (report.status === "LIMIT") {
     if (report.progress !== undefined) invalid();
     return { ...report, items: [] as CheckSample[] };
@@ -142,6 +219,8 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
   const p = report.progress;
   const observed = instant(report.observedAt);
   if (!p || !count(p.expected, 64) || !count(p.indexed, p.expected) || !count(p.conflicts, p.expected - p.indexed) ||
+      !count(p.deliveryExpected, p.expected * 13) || !count(p.deliveryIndexed, p.deliveryExpected) ||
+      !count(p.deliveryConflicts, p.deliveryExpected - p.deliveryIndexed) ||
       (p.indexed > 0) !== (p.lastProcessedAt !== undefined) || (p.lastProcessedAt !== undefined && instant(p.lastProcessedAt) > observed) ||
       (p.through !== undefined && (!p.indexed || !/^pipeline-run-[a-f0-9]{48}$/.test(p.through.runId) ||
         instant(p.through.startedAt) < instant(window.from) || instant(p.through.startedAt) >= instant(window.until)))) invalid();
@@ -150,12 +229,14 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
     return { ...report, items: [] as CheckSample[] };
   }
   if (report.status !== "READY" || !digest(report.evidenceDigest) || p.indexed !== p.expected ||
-      p.expected !== report.items.length || p.through?.runId !== report.items[0]?.check.runId ||
+      p.deliveryExpected !== p.deliveryIndexed || p.expected !== report.items.length || p.through?.runId !== report.items[0]?.check.runId ||
       p.through?.startedAt !== report.items[0]?.check.startedAt || report.summary.open) invalid();
   const items = report.items.map(r => r.check);
   verifySamples(window, items, report.summary);
   const receipts = new Map<string, HistoryItem>();
   const events = new Set<string>();
+  const deliveries: ReturnType<typeof checkDelivery>[] = [];
+  let steps = 0;
   let latest: bigint | undefined;
   for (const r of report.items) {
     const received = instant(r.receivedAt);
@@ -166,8 +247,16 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
     events.add(r.eventId);
     receipts.set(r.check.runId, r);
     if (latest === undefined || processed > latest) latest = processed;
+    if (r.delivery !== undefined) {
+      if (!r.delivery || r.check.checkState !== "SUCCEEDED" || r.check.replay) invalid();
+      const delivery = checkDelivery(r.delivery, received, observed);
+      deliveries.push(delivery);
+      steps += r.delivery.steps.length;
+      if (delivery.latest > latest) latest = delivery.latest;
+    }
   }
-  if (latest !== undefined && latest !== instant(p.lastProcessedAt!)) invalid();
+  if (steps !== p.deliveryExpected || (latest !== undefined && latest !== instant(p.lastProcessedAt!))) invalid();
+  checkDeliverySummary(report.deliverySummary, deliveries);
   return { ...report, items, receipts };
 }
 
