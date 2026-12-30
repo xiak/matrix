@@ -3,7 +3,7 @@ import { changeResource, type ChangeEvidence, type ChangeFlow, type DeliveryRout
 import { validCheckout, type CheckoutStep } from "./taskCatalog";
 import { isUTCInstant } from "./releaseImpact";
 import { isCheck, isScript, type CheckID, type ScriptID } from "../domain/verificationPreview";
-import { inspectGraph, nodeKey, type Graph } from "./verificationGraph";
+import { inspectGraph, nodeKey, validSourceDirectory, type Graph } from "./verificationGraph";
 
 const stages = ["FETCH", "VERIFY", "REPORT"] as const;
 type Span = { startedAt: string; completedAt?: string; elapsedUs?: number };
@@ -40,6 +40,7 @@ type Task = Span & {
 };
 export type ChangeTiming = Span & Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> &
   Pick<ChangeFlow, "runId" | "checkState"> & {
+    sourceDirectory?: string;
     execution?: { revision: number; revisionDigest: string; checkout: CheckoutStep; graph: Graph };
     coverage: "COMPLETE" | "PARTIAL" | "OPEN" | "MISSING";
     firstClaimUs?: number; taskUs?: number; gapUs?: number; tasks: Task[];
@@ -246,6 +247,8 @@ export async function changeTiming(routes: DeliveryRoutes, credential: string, d
     priorStage = current;
     priorAttempt = attempt;
   }
+  if (data.sourceDirectory !== undefined && (!validSourceDirectory(data.sourceDirectory) ||
+      data.execution?.graph.mergeCandidate || tasks.some(task => task.checkout?.mode === "MERGE_CANDIDATE"))) invalid();
   checkExecution(data, flow.revisionDigest);
   const first = tasks[0];
   if (first?.stage === "FETCH" && first.attempt === 1) {

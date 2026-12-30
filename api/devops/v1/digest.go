@@ -29,6 +29,10 @@ func PipelineDraftSpecDigest(value PipelineDraftSpec) string {
 	writeString(digest, string(value.DependencyEgress))
 	writeString(digest, string(value.ReporterPolicy))
 	writeOptionalGraph(digest, value.VerificationGraph)
+	if value.SourceDirectory != "" {
+		writeString(digest, "source-directory-v1")
+		writeString(digest, value.SourceDirectory)
+	}
 	return digest.sum()
 }
 
@@ -62,6 +66,10 @@ func PipelineRevisionSpecDigest(value PipelineRevisionSpec) string {
 	}
 	writeVerificationLimits(digest, value.Limits)
 	writeOptionalGraph(digest, value.VerificationGraph)
+	if value.SourceDirectory != "" {
+		writeString(digest, "source-directory-v1")
+		writeString(digest, value.SourceDirectory)
+	}
 	return digest.sum()
 }
 

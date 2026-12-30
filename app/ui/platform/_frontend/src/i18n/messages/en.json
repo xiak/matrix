@@ -678,6 +678,7 @@
     "show": "View workflow"
   },
   "ChangeTiming": {
+    "sourceDirectory": "Only this directory was selected for the check.",
     "title": "Check timing and results",
     "close": "Close check timing",
     "refresh": "Refresh check timing",
@@ -1288,6 +1289,7 @@
     "lastUpdated": "Last updated"
   },
   "VerificationGraph": {
+    "sourceDirectory": "This pipeline checks only the following directory at the source commit.",
     "title": "Source check graph",
     "pipeline": "Pipeline",
     "sandbox": "Preview only",

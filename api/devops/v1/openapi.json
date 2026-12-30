@@ -802,6 +802,11 @@
           "scope": {
             "$ref": "#/components/schemas/ResourceScope"
           },
+          "sourceDirectory": {
+            "maxLength": 128,
+            "pattern": "^([A-Za-z0-9][A-Za-z0-9_-]{0,47}/){0,7}[A-Za-z0-9][A-Za-z0-9_-]{0,47}$",
+            "type": "string"
+          },
           "startedAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -6115,6 +6120,19 @@
       },
       "PipelineDraftSpec": {
         "additionalProperties": false,
+        "dependentSchemas": {
+          "sourceDirectory": {
+            "properties": {
+              "verificationGraph": {
+                "properties": {
+                  "mergeCandidate": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        },
         "else": {
           "properties": {
             "verificationGraph": false
@@ -6136,6 +6154,12 @@
           },
           "repositoryBindingId": {
             "$ref": "#/components/schemas/ResourceID"
+          },
+          "sourceDirectory": {
+            "description": "Optional external GitLab HEAD subtree. Omit to check the entire repository.",
+            "maxLength": 128,
+            "pattern": "^([A-Za-z0-9][A-Za-z0-9_-]{0,47}/){0,7}[A-Za-z0-9][A-Za-z0-9_-]{0,47}$",
+            "type": "string"
           },
           "triggerPolicy": {
             "$ref": "#/components/schemas/TriggerPolicy"
@@ -6241,6 +6265,19 @@
       },
       "PipelineRevisionSpec": {
         "additionalProperties": false,
+        "dependentSchemas": {
+          "sourceDirectory": {
+            "properties": {
+              "verificationGraph": {
+                "properties": {
+                  "mergeCandidate": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        },
         "else": {
           "properties": {
             "verificationGraph": false
@@ -6272,6 +6309,12 @@
           },
           "repositoryBindingId": {
             "$ref": "#/components/schemas/ResourceID"
+          },
+          "sourceDirectory": {
+            "description": "Optional external GitLab HEAD subtree. Omit to check the entire repository.",
+            "maxLength": 128,
+            "pattern": "^([A-Za-z0-9][A-Za-z0-9_-]{0,47}/){0,7}[A-Za-z0-9][A-Za-z0-9_-]{0,47}$",
+            "type": "string"
           },
           "steps": {
             "items": false,

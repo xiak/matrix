@@ -92,6 +92,9 @@ type Result struct {
 }
 
 func ValidateCommand(value Command) error {
+	if value.Revision.Spec.SourceDirectory != "" && value.Connection.Spec.AdapterID != devopsv1.GitLabAdapterID {
+		return ErrInvalidCommand
+	}
 	var problems []error
 	problems = append(problems,
 		runlifecycle.ValidateLease(value.Lease),

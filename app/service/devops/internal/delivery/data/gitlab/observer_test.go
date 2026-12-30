@@ -505,3 +505,62 @@ func TestPersonalAccessRequiresBothPrincipalsAndFencesGrants(t *testing.T) {
 		t.Fatal("revoke failed")
 	}
 }
+
+func TestBoundMergeRequestRequiresCurrentSameProjectAndDefaultTarget(t *testing.T) {
+	const tip = "2222222222222222222222222222222222222222"
+	const mr = `{"iid":14,"project_id":9007199254740993,"source_project_id":9007199254740993,"target_project_id":9007199254740993,"state":"opened","source_branch":"feat/proof","target_branch":"release/stable","sha":"` + tip + `"}`
+	for _, tt := range []struct {
+		old, replacement string
+		valid            bool
+	}{
+		{"", "", true}, {"opened", "closed", false}, {`"iid":14`, `"iid":15`, false},
+		{`source_project_id":9007199254740993`, `source_project_id":3`, false},
+		{`target_project_id":9007199254740993`, `target_project_id":5`, false},
+		{"release/stable", "main", false}, {"feat/proof", "../proof", false},
+		{tip, strings.Repeat("0", 40), false}, {tip, strings.Repeat("1", 40), false},
+		{tip, tip + "1", false}, {`"state":`, `"state":"closed","state":`, false},
+	} {
+		o, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.EscapedPath() {
+			case single:
+				fmt.Fprint(w, row)
+			case head:
+				fmt.Fprint(w, proof)
+			case single + "/merge_requests/14":
+				fmt.Fprint(w, strings.Replace(mr, tt.old, tt.replacement, 1))
+			default:
+				t.Error("unexpected provider read")
+				w.WriteHeader(404)
+			}
+		})
+		spec := candidate(c)
+		q := domain.RepositoryLookup{Confirm: &spec, MergeRequest: 14}
+		result := o.ReadRepositories(t.Context(), c, q)
+		if !result.Valid(c.Metadata.ID, q) || (result.Status == domain.SourceReadable) != tt.valid {
+			t.Fatalf("mutation %s returned %+v", tt.old, result)
+		}
+		if tt.valid && (result.Change == nil || result.Change.HeadCommit != tip || result.Change.TrustedBaseCommit != strings.Repeat("1", 40)) {
+			t.Fatal("missing verified tips")
+		}
+		if result.Valid(c.Metadata.ID, domain.RepositoryLookup{Confirm: &spec}) && tt.valid {
+			t.Fatal("MR fields accepted on a binding lookup")
+		}
+		q.Actor, q.Project = "reader", "project"
+		if q.Valid(c.Metadata.ID) {
+			t.Fatal("personal grants cannot drive checks")
+		}
+	}
+}
+
+func TestProjectWriteNeverFallsBackToTheReadCredential(t *testing.T) {
+	o, c := fixture(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected provider request") })
+	if s, _ := openService(t.Context(), c, o.credentials, o.trust, candidate(c).ExternalRepositoryID); s != nil {
+		s.close()
+		t.Fatal("read reference accepted for report")
+	}
+	c.Spec.GitLabAccess = devops.GitLabPaused
+	if s, _ := openService(t.Context(), c, o.credentials, o.trust, ""); s != nil {
+		s.close()
+		t.Fatal("paused service opened")
+	}
+}

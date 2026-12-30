@@ -1947,8 +1947,9 @@ func deliverySchemas(s object) {
 		"checkState": ref("PipelineRunState"), "startedAt": stamp, "completedAt": stamp, "elapsedUs": micros,
 		"firstClaimUs": micros, "taskUs": micros, "gapUs": micros,
 		"coverage": enum("COMPLETE", "PARTIAL", "MISSING", "OPEN"), "tasks": list("CheckTaskTiming", 0, 300),
-		"execution": ref("CheckExecution"),
-	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs", "execution")
+		"execution":       ref("CheckExecution"),
+		"sourceDirectory": object{"type": "string", "pattern": devopsv1.SourceDirectoryPattern, "maxLength": devopsv1.MaxSourceDirectoryLength},
+	}, "completedAt", "elapsedUs", "firstClaimUs", "taskUs", "gapUs", "execution", "sourceDirectory")
 	timing := s["ChangeTiming"].(object)
 	timing["dependentRequired"] = timestamps
 	timing["if"] = object{"properties": object{"tasks": object{"contains": object{"required": []string{"nodeReceipts"}}}}}
@@ -2144,6 +2145,8 @@ func applySemanticOverlays(schemas object) {
 	revision := schemas["PipelineRevisionSpec"].(object)["properties"].(object)
 	for _, name := range []string{"PipelineDraftSpec", "PipelineRevisionSpec"} {
 		spec := schemas[name].(object)
+		spec["properties"].(object)["sourceDirectory"] = object{"type": "string", "pattern": devopsv1.SourceDirectoryPattern, "maxLength": devopsv1.MaxSourceDirectoryLength, "description": "Optional external GitLab HEAD subtree. Omit to check the entire repository."}
+		spec["dependentSchemas"] = object{"sourceDirectory": object{"properties": object{"verificationGraph": object{"properties": object{"mergeCandidate": object{"const": false}}}}}}
 		spec["if"] = object{"properties": object{"verificationProfile": object{"const": string(devopsv1.VerificationGo126OfflineDAGV1)}}}
 		spec["then"] = object{"required": []string{"verificationGraph"}}
 		spec["else"] = object{"properties": object{"verificationGraph": false}}

@@ -357,3 +357,82 @@ func mustAdmissionUsecase(t *testing.T, repository Repository, attempts int) *Us
 	}
 	return usecase
 }
+
+type mrReader func(devopsv1.SourceConnection, domain.RepositoryLookup) domain.RepositoryObservation
+
+func (read mrReader) LookupRepositories(_ context.Context, c devopsv1.SourceConnection, q domain.RepositoryLookup) (domain.RepositoryObservation, time.Time, error) {
+	return read(c, q), time.Time{}, nil
+}
+
+func TestGitLabSyncPinsBindingAndBothTipsAcrossTheObserverBoundary(t *testing.T) {
+	repo := readyAdmissionRepository(t, 2)
+	u := mustAdmissionUsecase(t, repo, 2)
+	spec := repo.connection.Spec
+	spec.AdapterID = devopsv1.GitLabAdapterID
+	spec.WebhookSecretRef, spec.ReportCredentialRef = "", ""
+	repo.connection.Spec = spec
+	binding := repo.binding
+	live := admissionCommand().Change.Change
+	live.Action = devopsv1.ChangeUpdated
+	calls := 0
+	var duringLookup func()
+	read := mrReader(func(c devopsv1.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
+		calls++
+		if c.Metadata.ID != binding.Spec.SourceConnectionID || q.Confirm == nil || *q.Confirm != binding.Spec || q.Account != nil || q.Actor != "" || q.MergeRequest != 42 {
+			t.Fatal("unbound lookup")
+		}
+		if duringLookup != nil {
+			duringLookup()
+		}
+		return domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{binding.Spec}, Change: &live}
+	})
+	sync := func(project devopsv1.ResourceID) (Result, error) {
+		return u.SyncGitLabMR(t.Context(), read, binding.Metadata.Scope.TenantID, project, binding.Spec.SourceConnectionID, binding.Spec.ExternalRepositoryID, 42)
+	}
+	if _, err := sync("another-project"); err == nil || calls != 0 {
+		t.Fatal("cross-project lookup")
+	}
+	repo.connection.Spec.GitLabAccess = devopsv1.GitLabPaused
+	if _, err := sync(binding.ProjectID); err == nil || calls != 0 {
+		t.Fatal("paused connection reached GitLab")
+	}
+	repo.connection.Spec = spec
+	live.Number++
+	if _, err := sync(binding.ProjectID); err == nil {
+		t.Fatal("different MR accepted")
+	}
+	live.Number--
+	duringLookup = func() { repo.binding.Metadata.ID = "different-binding" }
+	if _, err := sync(binding.ProjectID); err == nil || repo.successfulCommits != 0 {
+		t.Fatal("binding changed during observation")
+	}
+	repo.binding = binding
+	duringLookup = func() { repo.connection.Metadata.ResourceVersion++ }
+	if _, err := sync(binding.ProjectID); err == nil || repo.successfulCommits != 0 {
+		t.Fatal("connection changed during observation")
+	}
+	duringLookup = nil
+	first, err := sync(binding.ProjectID)
+	if err != nil || first.Replayed || len(first.Admission.Runs) != 2 {
+		t.Fatal("initial admission", err)
+	}
+	replay, err := sync(binding.ProjectID)
+	if err != nil || !replay.Replayed || replay.Admission.Event.ID != first.Admission.Event.ID || repo.successfulCommits != 1 {
+		t.Fatal("duplicate admission", err)
+	}
+	live.HeadCommit = strings.Repeat("6", 40)
+	second, err := sync(binding.ProjectID)
+	if err != nil || second.Replayed || second.Admission.Event.ID == first.Admission.Event.ID {
+		t.Fatal("new head lost", err)
+	}
+	live.TrustedBaseCommit = strings.Repeat("7", 40)
+	third, err := sync(binding.ProjectID)
+	if err != nil || third.Replayed || third.Admission.Event.ID == second.Admission.Event.ID {
+		t.Fatal("new target lost", err)
+	}
+	repo.activations = nil
+	live.TrustedBaseCommit = strings.Repeat("8", 40)
+	if _, err := sync(binding.ProjectID); err == nil || repo.successfulCommits != 3 {
+		t.Fatal("consumed a delivery without a matching pipeline")
+	}
+}

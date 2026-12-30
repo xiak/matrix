@@ -29,6 +29,7 @@ type protocol struct {
 type sourceProtocols map[devopsv1.ResourceID]protocol
 
 var protocols = sourceProtocols{
+	devopsv1.GitLabAdapterID: {numericCheckStatus: true},
 	GiteaAdapterID: {
 		relayPath:          GiteaRelayPath,
 		required:           []string{GiteaEvent, GiteaDelivery, GiteaSignature},

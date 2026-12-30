@@ -653,3 +653,24 @@ func assertClosedRequestType(t *testing.T, contract reflect.Type, seen map[refle
 		}
 	}
 }
+
+func TestSourceDirectoryIsBoundToAnExactHeadOnlyScope(t *testing.T) {
+	draft, revision := validDraftSpec(), validRevisionSpec()
+	rootDraft, rootRevision := PipelineDraftSpecDigest(draft), PipelineRevisionSpecDigest(revision)
+	for _, dir := range []string{"pkg/test-1", "service_A", strings.Repeat("abc/", 7) + "test"} {
+		draft.SourceDirectory, revision.SourceDirectory = dir, dir
+		if ValidatePipelineDraftSpec(draft) != nil || ValidatePipelineRevisionSpec(revision) != nil ||
+			PipelineDraftSpecDigest(draft) == rootDraft || PipelineRevisionSpecDigest(revision) == rootRevision {
+			t.Fatalf("missing scope %q", dir)
+		}
+	}
+	if validateSourceDirectory("pkg", &VerificationGraph{MergeCandidate: true}) == nil {
+		t.Fatal("directory accepted on merge candidate")
+	}
+	for _, dir := range []string{".", "/abs", "pkg/../test", "pkg//example", "abc/", "pkg\\test", "pkg%2ftest", ".git", "a b", strings.Repeat("abc/", 8) + "x", strings.Repeat("a", 49), strings.Repeat(strings.Repeat("a", 44)+"/", 3) + "xx"} {
+		draft.SourceDirectory, revision.SourceDirectory = dir, dir
+		if ValidatePipelineDraftSpec(draft) == nil || ValidatePipelineRevisionSpec(revision) == nil {
+			t.Fatalf("accepted %q", dir)
+		}
+	}
+}

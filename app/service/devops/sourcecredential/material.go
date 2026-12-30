@@ -27,11 +27,12 @@ const (
 type Purpose string
 
 const (
-	PurposeWebhook     Purpose = "WEBHOOK"
-	PurposeFetch       Purpose = "FETCH"
-	PurposeGitLabAPI   Purpose = "GITLAB_API"
-	PurposeGitLabOAuth Purpose = "GITLAB_OAUTH"
-	PurposeReport      Purpose = "REPORT"
+	PurposeWebhook      Purpose = "WEBHOOK"
+	PurposeFetch        Purpose = "FETCH"
+	PurposeGitLabAPI    Purpose = "GITLAB_API"
+	PurposeGitLabReport Purpose = "GITLAB_REPORT"
+	PurposeGitLabOAuth  Purpose = "GITLAB_OAUTH"
+	PurposeReport       Purpose = "REPORT"
 )
 
 // Material is a copied credential set. Call Clear as soon as the values are
@@ -50,7 +51,7 @@ type materialDocument struct {
 
 func ValidatePurpose(value Purpose) error {
 	switch value {
-	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI, PurposeGitLabOAuth:
+	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI, PurposeGitLabReport, PurposeGitLabOAuth:
 		return nil
 	default:
 		return errors.New("source credential purpose is invalid")
@@ -166,6 +167,20 @@ func GitLabAPIReference(connection devopsv1.ResourceID, origin string, ref devop
 	return devopsv1.ResourceID(hex.EncodeToString(h.Sum(nil))), nil
 }
 
+// GitLabReportReference grants status writes only for one GitLab project
+// on the service connection. Installing the API credential never opts in.
+func GitLabReportReference(connection devopsv1.ResourceID, origin string, ref, repository devopsv1.ResourceID) (devopsv1.ResourceID, error) {
+	api, err := GitLabAPIReference(connection, origin, ref)
+	if err != nil || !devopsv1.RepositoryMatchesSource(devopsv1.GitLabAdapterID, devopsv1.RepositoryBindingSpec{ExternalRepositoryID: repository}) {
+		return "", errors.New("invalid GitLab report route")
+	}
+	h := sha256.New()
+	writeFramed(h, "matrix-gitlab-report-v1")
+	writeFramed(h, string(api))
+	writeFramed(h, string(repository))
+	return devopsv1.ResourceID(hex.EncodeToString(h.Sum(nil))), nil
+}
+
 // GitLabApplication is operator-provisioned. A public OAuth client uses
 // PKCE. The key seals the observer's own grants, it is never sent to GitLab.
 type GitLabApplication struct {
@@ -211,7 +226,7 @@ func validValue(purpose Purpose, value []byte) bool {
 		return err == nil
 	}
 	minimum := 32
-	if purpose == PurposeGitLabAPI {
+	if purpose == PurposeGitLabAPI || purpose == PurposeGitLabReport {
 		// Self-managed GitLab also issues 20-character tokens without a prefix.
 		minimum = 20
 	}

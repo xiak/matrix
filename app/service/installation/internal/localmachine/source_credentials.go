@@ -176,7 +176,7 @@ func sourceCredentialMaterialPath(
 		root = layout.DevOpsWebhookCredentialRoot
 	case sourcecredential.PurposeFetch, sourcecredential.PurposeGitLabAPI, sourcecredential.PurposeGitLabOAuth:
 		root = layout.DevOpsFetchCredentialRoot
-	case sourcecredential.PurposeReport:
+	case sourcecredential.PurposeReport, sourcecredential.PurposeGitLabReport:
 		root = layout.DevOpsReportCredentialRoot
 	default:
 		return "", errors.New("source credential purpose is invalid")

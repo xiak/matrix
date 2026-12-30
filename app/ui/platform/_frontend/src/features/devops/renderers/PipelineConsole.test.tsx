@@ -4565,6 +4565,25 @@ it("requires preview of the exact trial input and rejects a head-only readback w
   expect(document.querySelector("[data-graph-saved]")).toBeNull();
 });
 
+it("keeps GitLab HEAD scope on preview and save and rejects a whole-repository readback", async () => {
+  const sourceDirectory = "components/checkout";
+  const scoped = (version: number, graph = false) => {
+    const pipeline = sourcePipeline(version, graph);
+    return { ...pipeline, draft: { ...pipeline.draft, spec: { ...pipeline.draft.spec, sourceDirectory } } };
+  };
+  const f = await openSourceGraph(scoped(3), sourcePlan(), Response.json(scoped(4, true)), Response.json(sourcePipeline(4, true)));
+  expect(document.querySelector("[data-source-directory]")?.textContent).toContain(sourceDirectory);
+  expect((document.querySelector('[name="merge-candidate"]') as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(projectAction("preview-graph"));
+  await waitFor(() => expect(projectAction("save-graph").disabled).toBe(false));
+  fireEvent.click(projectAction("save-graph"));
+  expect(document.querySelector("dialog [data-source-directory]")?.textContent).toContain(sourceDirectory);
+  fireEvent.click(document.querySelector('[data-confirm="save-graph"]')!);
+  await waitFor(() => expect(document.querySelector("[data-graph-error]")).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[6]![1].body).draft.sourceDirectory).toBe(sourceDirectory);
+  expect(document.querySelector("[data-graph-saved]")).toBeNull();
+});
+
 async function editSourceGraph(...replies: Response[]) {
   const f = await openSourceGraph(sourcePipeline(3), sourcePlan(), ...replies);
   fireEvent.click(projectAction("preview-graph"));

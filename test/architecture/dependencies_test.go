@@ -652,6 +652,7 @@ func buildWorkerAuthority(imported string) bool {
 		modulePath + "app/service/devops/internal/delivery/data/executorspoolfile",
 		modulePath + "app/service/devops/internal/delivery/data/gitea",
 		modulePath + "app/service/devops/internal/delivery/data/gitlab",
+		modulePath + "app/service/devops/internal/delivery/data/sourcegit",
 		modulePath + "app/service/devops/internal/delivery/data/iamhttp",
 		modulePath + "app/service/devops/internal/delivery/data/paashttp",
 		modulePath + "app/service/devops/internal/delivery/data/runnerjournalfile",
@@ -676,26 +677,24 @@ func checkReporterAuthority(imported string) bool {
 		strings.HasPrefix(imported, "k8s.io/") {
 		return true
 	}
-	for _, forbidden := range []string{
-		modulePath + "app/service/paas/",
-		modulePath + "app/service/iam/",
-		modulePath + "app/service/audit/",
-		modulePath + "app/service/devops/internal/delivery/data/audithttp",
-		modulePath + "app/service/devops/internal/delivery/data/executorgatewayhttp",
-		modulePath + "app/service/devops/internal/delivery/data/executorspoolfile",
-		modulePath + "app/service/devops/internal/delivery/data/gitlab",
-		modulePath + "app/service/devops/internal/delivery/data/iamhttp",
-		modulePath + "app/service/devops/internal/delivery/data/paashttp",
-		modulePath + "app/service/devops/internal/delivery/data/runnerjournalfile",
-		modulePath + "app/service/devops/internal/delivery/data/runnersandboxdocker",
-		modulePath + "app/service/devops/internal/delivery/data/runnerworkspacefile",
-		modulePath + "app/service/devops/internal/delivery/data/sourcearchivefile",
-	} {
-		if strings.HasPrefix(imported, forbidden) {
-			return true
-		}
+	// Only the reviewed providers are wired into this process. In particular
+	// it cannot import a fetch, observer, account or execution use case.
+	if !strings.HasPrefix(imported, modulePath+"app/service/") {
+		return false
 	}
-	return false
+	switch imported {
+	case modulePath + "app/service/devops/internal/delivery/data/gitea",
+		modulePath + "app/service/devops/internal/delivery/data/gitlab",
+		modulePath + "app/service/devops/internal/delivery/data/postgres",
+		modulePath + "app/service/devops/internal/delivery/data/sourcecredentialfile",
+		modulePath + "app/service/devops/internal/delivery/data/sourcetrustfile",
+		modulePath + "app/service/devops/internal/delivery/usecase/checkreporting",
+		modulePath + "app/service/devops/sourcecredential",
+		modulePath + "app/service/internal/processconfig",
+		modulePath + "app/service/internal/processhttp":
+		return false
+	}
+	return true
 }
 
 func executorGatewaySource(source string) bool {
@@ -728,6 +727,7 @@ func executorGatewayAuthority(imported string) bool {
 		modulePath + "app/service/devops/internal/delivery/data/audithttp",
 		modulePath + "app/service/devops/internal/delivery/data/gitea",
 		modulePath + "app/service/devops/internal/delivery/data/gitlab",
+		modulePath + "app/service/devops/internal/delivery/data/sourcegit",
 		modulePath + "app/service/devops/internal/delivery/data/iamhttp",
 		modulePath + "app/service/devops/internal/delivery/data/paashttp",
 		modulePath + "app/service/devops/internal/delivery/data/postgres",

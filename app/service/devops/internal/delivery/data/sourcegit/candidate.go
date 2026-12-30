@@ -1,4 +1,4 @@
-package gitea
+package sourcegit
 
 import (
 	"context"
@@ -92,7 +92,7 @@ func archiveCandidate(ctx context.Context, repo *git.Repository, target, head *o
 		return empty, err
 	}
 	if base.Hash == target.Hash {
-		content, err := archiveCommit(ctx, repo, head, out)
+		content, err := ArchiveCommit(ctx, repo, head, out)
 		if err != nil {
 			return empty, err
 		}
@@ -103,11 +103,11 @@ func archiveCandidate(ctx context.Context, repo *git.Repository, target, head *o
 	for i, c := range []*object.Commit{base, target, head} {
 		tree, err := c.Tree()
 		if err != nil {
-			return empty, fetchFailure(ctx, err)
+			return empty, Failure(ctx, err)
 		}
 		var state treeWalkState
 		if err := collectSourceFiles(ctx, repo, tree, "", 0, &state); err != nil {
-			return empty, fetchFailure(ctx, err)
+			return empty, Failure(ctx, err)
 		}
 		snapshots[i] = state.files
 	}
@@ -116,11 +116,11 @@ func archiveCandidate(ctx context.Context, repo *git.Repository, target, head *o
 		if errors.Is(err, sourcearchive.ErrPathConflict) {
 			return empty, sourcearchive.ErrPathConflict
 		}
-		return empty, fetchFailure(ctx, err)
+		return empty, Failure(ctx, err)
 	}
 	content, err := sourcearchive.Write(ctx, out, files)
 	if err != nil {
-		return empty, fetchFailure(ctx, err)
+		return empty, Failure(ctx, err)
 	}
 	content.MergeBase = base.Hash.String()
 	return content, nil

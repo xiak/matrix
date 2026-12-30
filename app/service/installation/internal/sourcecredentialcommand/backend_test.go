@@ -345,11 +345,12 @@ func credentialMaterialPath(
 		t.Fatal(err)
 	}
 	relativeRoot := map[sourcecredential.Purpose]string{
-		sourcecredential.PurposeWebhook:     layout.DevOpsWebhookCredentialRoot,
-		sourcecredential.PurposeFetch:       layout.DevOpsFetchCredentialRoot,
-		sourcecredential.PurposeGitLabAPI:   layout.DevOpsFetchCredentialRoot,
-		sourcecredential.PurposeGitLabOAuth: layout.DevOpsFetchCredentialRoot,
-		sourcecredential.PurposeReport:      layout.DevOpsReportCredentialRoot,
+		sourcecredential.PurposeWebhook:      layout.DevOpsWebhookCredentialRoot,
+		sourcecredential.PurposeFetch:        layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeGitLabAPI:    layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeGitLabReport: layout.DevOpsReportCredentialRoot,
+		sourcecredential.PurposeGitLabOAuth:  layout.DevOpsFetchCredentialRoot,
+		sourcecredential.PurposeReport:       layout.DevOpsReportCredentialRoot,
 	}[purpose]
 	return filepath.Join(
 		root, filepath.FromSlash(relativeRoot), directory, sourcecredential.MaterialFilename,
@@ -426,5 +427,39 @@ func TestGitLabOAuthApplicationUsesScopedPurpose(t *testing.T) {
 	defer m.Clear()
 	if string(m.Current) != data || len(m.Previous) > 0 {
 		t.Fatal("OAuth application changed in transit")
+	}
+}
+
+func TestGitLabCommitStatusRequiresAnExplicitProjectWriteRoute(t *testing.T) {
+	root, _ := installedFixture(t, true, false)
+	b := newBackend(t)
+	r := cli.SourceCredentialRequest{Operation: cli.SourceCredentialApply, Root: root, TenantID: "tenant:one", ConnectionID: "external", EndpointOrigin: "https://lab.test", Reference: "team-api", Purpose: sourcecredential.PurposeGitLabReport, FromFile: writeInput(t, bytes.Repeat([]byte{'x'}, 20))}
+	for _, bad := range []string{"", "0", "0042", "org/repo", "-2", "42/43"} {
+		r.RepositoryID = bad
+		if _, err := b.RunSourceCredential(t.Context(), r); err == nil {
+			t.Fatalf("accepted GitLab write route %q", bad)
+		}
+	}
+	r.RepositoryID = "42"
+	if got, err := b.RunSourceCredential(t.Context(), r); err != nil || got.State != "APPLIED" {
+		t.Fatal("apply report", err)
+	}
+	ref, err := sourcecredential.GitLabReportReference("external", r.EndpointOrigin, "team-api", "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, _ := sourcecredential.GitLabReportReference("external", r.EndpointOrigin, "team-api", "43")
+	read, _ := sourcecredential.GitLabAPIReference("external", r.EndpointOrigin, "team-api")
+	if ref == read || ref == sibling {
+		t.Fatal("write route not bound to repository")
+	}
+	material := readMaterial(t, root, r.Purpose, r.TenantID, string(ref))
+	defer material.Clear()
+	if !bytes.Equal(material.Current, bytes.Repeat([]byte{'x'}, 20)) {
+		t.Fatal("wrong write credential")
+	}
+	r.Purpose = sourcecredential.PurposeGitLabAPI
+	if _, err := b.RunSourceCredential(t.Context(), r); err == nil {
+		t.Fatal("read route accepted a write selector")
 	}
 }

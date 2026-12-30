@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "runadmission",
     srcs = [
+        "gitlab.go",
         "service.go",
         "types.go",
     ],

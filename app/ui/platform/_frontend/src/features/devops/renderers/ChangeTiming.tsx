@@ -322,6 +322,9 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
         </Badge>
       </div>
       <TimeRange {...timing} />
+      {timing.sourceDirectory && <p data-source-directory={timing.sourceDirectory}>
+        {t("sourceDirectory")} <code>{timing.sourceDirectory}</code>
+      </p>}
       {firstClaimUs !== undefined && <dl className={styles.totals}>
         <div><dt>{t("first")}</dt><dd>{duration(firstClaimUs)}</dd></div>
         {taskUs !== undefined && <div><dt>{t("tasks")}</dt><dd>{duration(taskUs)}</dd></div>}

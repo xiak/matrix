@@ -83,6 +83,7 @@ type SourceCredentialRequest struct {
 	TenantID       string
 	Purpose        sourcecredential.Purpose
 	ConnectionID   string
+	RepositoryID   string
 	EndpointOrigin string
 	Reference      string
 	FromFile       string

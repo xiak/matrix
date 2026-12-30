@@ -209,6 +209,9 @@ type Result struct {
 }
 
 func ValidateCommand(value Command) error {
+	if value.Revision.Spec.SourceDirectory != "" && value.Connection.Spec.AdapterID != devopsv1.GitLabAdapterID && value.WorkflowOperationID == "" {
+		return ErrInvalidCommand
+	}
 	var problems []error
 	problems = append(problems,
 		runlifecycle.ValidateLease(value.Lease),
@@ -290,11 +293,15 @@ func CheckOutcome(value Command) (CheckState, string, error) {
 	if err := ValidateCommand(value); err != nil {
 		return "", "", err
 	}
+	scope := ""
+	if dir := value.Revision.Spec.SourceDirectory; dir != "" {
+		scope = " (directory: " + dir + ")"
+	}
 	switch value.verdict() {
 	case devopsbuildv1.ConclusionPassed:
-		return CheckSuccess, PassedDescription, nil
+		return CheckSuccess, PassedDescription + scope, nil
 	case devopsbuildv1.ConclusionFailed:
-		return CheckFailure, FailedDescription, nil
+		return CheckFailure, FailedDescription + scope, nil
 	default:
 		return "", "", ErrInvalidCommand
 	}
