@@ -276,12 +276,6 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
         </NativeSelect>
       </FormField>
       <Typography.Text tone="muted">{t("sourceHint")}</Typography.Text>
-      <FormActions layout={pool.length ? "inline" : "page"}>
-        <Button type="submit" variant={pool.length ? "secondary" : "primary"} loading={stage === "discover"}
-          disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
-        {pool.length > 0 && <Button type="button" disabled={busy}
-          onClick={() => void submit("add")}>{t("joinPool")}<ArrowRight aria-hidden /></Button>}
-      </FormActions>
       {pool.map((item) => <div className={styles.route} key={item.profile.id}>
         <div><strong><GitBranch aria-hidden /> {item.profile.binding.repositoryPath}</strong>
           <code>{item.profile.binding.trustedDefaultBranch}</code></div>
@@ -295,6 +289,12 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
             deploy: item.assignment?.command.deploy ?? false, entry: item.assignment?.command.package || "." }));
         }}>{item.assignment ? t("continueSetup") : t("choose")}<ArrowRight aria-hidden /></Button>
       </div>)}
+      <FormActions>
+        <Button type="submit" variant={pool.length ? "secondary" : "primary"} loading={stage === "discover"}
+          disabled={busy || !alias}>{t(manage ? "openPool" : "discover")}</Button>
+        {pool.length > 0 && <Button type="button" disabled={busy}
+          onClick={() => void submit("add")}>{t("joinPool")}<ArrowRight aria-hidden /></Button>}
+      </FormActions>
     </> : <>
       <div className={styles.line}>
         <GitBranch aria-hidden /><strong>{profile.binding.repositoryPath}</strong><code>{profile.binding.trustedDefaultBranch}</code>

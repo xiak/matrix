@@ -407,7 +407,7 @@ it("keeps filter and focus, pins separate save and activation commands and only 
   fireEvent.click(query("[data-confirm=discard-model]"));
   await ready("open-model");
   expect(field("model-search").value).toBe("Media");
-  expect(document.activeElement).toBe(action("open-model"));
+  await waitFor(() => expect(document.activeElement).toBe(action("open-model")));
   expect(api.mock.calls.filter(([url]) => url.endsWith("workflow-node-types"))).toHaveLength(1);
 });
 
