@@ -84,7 +84,6 @@ go_test(
     deps = [
         ":postgres",
         "//api/adapter/devopsbuild/v1:devopsbuild",
-        "//api/adapter/devopssource/v1:devopssource",
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
@@ -112,6 +111,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//api/adapter/devopssource/v1:devopssource",
             "//app/service/audit/migration",
             "//app/service/devops/internal/delivery/data/executorgatewayhttp",
             "//app/service/devops/internal/delivery/data/executorspoolfile",
@@ -123,6 +123,7 @@ go_test(
             "//app/service/iam/migration",
         ],
         "@rules_go//go/platform:linux": [
+            "//api/adapter/devopssource/v1:devopssource",
             "//app/service/audit/migration",
             "//app/service/devops/internal/delivery/data/executorgatewayhttp",
             "//app/service/devops/internal/delivery/data/executorspoolfile",
