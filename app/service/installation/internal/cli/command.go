@@ -480,12 +480,12 @@ func newSourceCredentialOperationCommand(
 	flags := command.Flags()
 	flags.StringVar(&options.root, "root", "", "absolute Matrix installation root")
 	flags.StringVar(&options.tenantID, "tenant", "", "Matrix tenant identity")
-	flags.StringVar(&options.purpose, "purpose", "", "credential purpose (WEBHOOK, FETCH, REPORT or GITLAB_API)")
+	flags.StringVar(&options.purpose, "purpose", "", "credential purpose (WEBHOOK, FETCH, REPORT, GITLAB_API or GITLAB_OAUTH)")
 	flags.StringVar(&options.reference, "reference", "", "opaque source credential reference")
 	if operation == SourceCredentialApply {
 		flags.StringVar(&options.fromFile, "from-file", "", "private source credential input file")
-		flags.StringVar(&options.connectionID, "connection-id", "", "approved GitLab source connection ID for GITLAB_API")
-		flags.StringVar(&options.endpointOrigin, "endpoint-origin", "", "approved GitLab HTTPS origin for GITLAB_API")
+		flags.StringVar(&options.connectionID, "connection-id", "", "approved GitLab source connection ID for GITLAB_API or GITLAB_OAUTH")
+		flags.StringVar(&options.endpointOrigin, "endpoint-origin", "", "approved GitLab HTTPS origin for GITLAB_API or GITLAB_OAUTH")
 	}
 	return command
 }
@@ -500,7 +500,7 @@ func validateSourceCredentialFlags(
 		return errors.New("source credential identity is required")
 	}
 	purpose := sourcecredential.Purpose(options.purpose)
-	if purpose == sourcecredential.PurposeGitLabAPI {
+	if purpose == sourcecredential.PurposeGitLabAPI || purpose == sourcecredential.PurposeGitLabOAuth {
 		if options.connectionID == "" || options.endpointOrigin == "" {
 			return errors.New("GitLab connection and origin are required")
 		}

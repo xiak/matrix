@@ -70,7 +70,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'), ('gitlab_grants'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks'),
             ('source_fetcher_heartbeat'), ('source_observer_heartbeat'),
@@ -105,7 +105,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'), ('gitlab_grants'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks')
      ) AS required(table_name)
@@ -627,6 +627,7 @@ BEGIN
             ('append_build_logs',
              'requested_tenant_id text, requested_run_id text, requested_command_id text, requested_worker_id text, expected_fencing_token bigint, submitted_batch jsonb'),
             ('request_repositories','request_ticket text, requested_source text, expected_version bigint, query_spec jsonb'),
+            ('access_gitlab_grant','requested_tenant text, request_ticket text, expected_revision bigint, sealed_value bytea'),
             ('claim_repository_lookup',''),
             ('reply_repository_lookup','requested_tenant text, request_ticket text, observation jsonb'),
             ('take_repository_lookup','request_ticket text, abandon boolean'),
@@ -696,6 +697,9 @@ BEGIN
             OR has_table_privilege(role_name,'delivery.repository_lookups','DELETE,TRUNCATE,TRIGGER')
             OR has_function_privilege(role_name,'delivery.request_repositories(text,text,bigint,jsonb)','EXECUTE') <> (role_name='matrix_devops_api')
             OR has_function_privilege(role_name,'delivery.take_repository_lookup(text,boolean)','EXECUTE') <> (role_name='matrix_devops_api')
+            OR has_any_column_privilege(role_name,'delivery.gitlab_grants','SELECT,INSERT,UPDATE,REFERENCES')
+            OR has_table_privilege(role_name,'delivery.gitlab_grants','DELETE,TRUNCATE,TRIGGER')
+            OR has_function_privilege(role_name,'delivery.access_gitlab_grant(text,text,bigint,bytea)','EXECUTE') <> (role_name='matrix_devops_source_observer')
             OR has_function_privilege(role_name,'delivery.claim_repository_lookup()','EXECUTE') <> (role_name='matrix_devops_source_observer')
             OR has_function_privilege(role_name,'delivery.reply_repository_lookup(text,text,jsonb)','EXECUTE') <> (role_name='matrix_devops_source_observer')
     ) THEN RAISE EXCEPTION 'repository discovery boundary is invalid'; END IF;
@@ -1244,7 +1248,7 @@ BEGIN
         'repository_binding_revisions', 'pipelines', 'pipeline_revisions',
         'source_events', 'pipeline_runs', 'pipeline_run_tasks',
         'source_archives', 'build_receipts', 'check_receipts',
-        'pipeline_run_logs', 'check_history', 'stage_history', 'repository_lookups', 'mutations',
+        'pipeline_run_logs', 'check_history', 'stage_history', 'repository_lookups', 'gitlab_grants', 'mutations',
         'audit_operations', 'audit_outbox', 'source_observation_tasks',
         'source_fetcher_heartbeat', 'source_observer_heartbeat',
         'build_worker_heartbeat', 'check_reporter_heartbeat'
@@ -1271,7 +1275,7 @@ BEGIN
         IF table_name NOT IN (
             'pipeline_run_tasks', 'audit_outbox', 'audit_operations',
             'source_archives', 'build_receipts', 'check_receipts',
-            'pipeline_run_logs', 'check_history', 'stage_history', 'repository_lookups',
+            'pipeline_run_logs', 'check_history', 'stage_history', 'repository_lookups', 'gitlab_grants',
             'source_observation_tasks',
             'source_fetcher_heartbeat', 'source_observer_heartbeat',
             'build_worker_heartbeat', 'check_reporter_heartbeat'
@@ -1316,6 +1320,7 @@ BEGIN
                 to_regprocedure(
                     'delivery.complete_source_observation(text,text,text,bigint,text,bigint,jsonb,jsonb)'
                 ),
+                to_regprocedure('delivery.access_gitlab_grant(text,text,bigint,bytea)'),
                 to_regprocedure('delivery.claim_repository_lookup()'),
                 to_regprocedure('delivery.reply_repository_lookup(text,text,jsonb)'),
                 to_regprocedure('delivery.source_observer_readiness()')

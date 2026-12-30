@@ -27,10 +27,11 @@ const (
 type Purpose string
 
 const (
-	PurposeWebhook   Purpose = "WEBHOOK"
-	PurposeFetch     Purpose = "FETCH"
-	PurposeGitLabAPI Purpose = "GITLAB_API"
-	PurposeReport    Purpose = "REPORT"
+	PurposeWebhook     Purpose = "WEBHOOK"
+	PurposeFetch       Purpose = "FETCH"
+	PurposeGitLabAPI   Purpose = "GITLAB_API"
+	PurposeGitLabOAuth Purpose = "GITLAB_OAUTH"
+	PurposeReport      Purpose = "REPORT"
 )
 
 // Material is a copied credential set. Call Clear as soon as the values are
@@ -49,7 +50,7 @@ type materialDocument struct {
 
 func ValidatePurpose(value Purpose) error {
 	switch value {
-	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI:
+	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI, PurposeGitLabOAuth:
 		return nil
 	default:
 		return errors.New("source credential purpose is invalid")
@@ -165,7 +166,50 @@ func GitLabAPIReference(connection devopsv1.ResourceID, origin string, ref devop
 	return devopsv1.ResourceID(hex.EncodeToString(h.Sum(nil))), nil
 }
 
+// GitLabApplication is operator-provisioned. A public OAuth client uses
+// PKCE. The key seals the observer's own grants, it is never sent to GitLab.
+type GitLabApplication struct {
+	ClientID    string `json:"clientId"`
+	RedirectURI string `json:"redirectUri"`
+	Key         []byte `json:"key"`
+}
+
+const GitLabApplicationLimit = 640
+
+func ParseGitLabApplication(data []byte) (GitLabApplication, error) {
+	var app GitLabApplication
+	invalid := errors.New("invalid GitLab OAuth application")
+	if len(data) == 0 || len(data) > GitLabApplicationLimit {
+		return app, invalid
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	if first, e := d.Token(); e != nil || first != json.Delim('{') {
+		return app, invalid
+	}
+	fields := map[any]any{"key": &app.Key, "clientId": &app.ClientID, "redirectUri": &app.RedirectURI}
+	for d.More() {
+		name, e := d.Token()
+		if e != nil || fields[name] == nil || d.Decode(fields[name]) != nil {
+			clear(app.Key)
+			return GitLabApplication{}, invalid
+		}
+		delete(fields, name)
+	}
+	if last, e := d.Token(); e != nil || last != json.Delim('}') || requireJSONEnd(d) != nil ||
+		len(fields) > 0 || len(app.Key) != 32 || bytes.Equal(app.Key, make([]byte, 32)) ||
+		!devopsv1.ValidateGitLabApplication(app.ClientID, app.RedirectURI) {
+		clear(app.Key)
+		return GitLabApplication{}, invalid
+	}
+	return app, nil
+}
+
 func validValue(purpose Purpose, value []byte) bool {
+	if purpose == PurposeGitLabOAuth {
+		app, err := ParseGitLabApplication(value)
+		clear(app.Key)
+		return err == nil
+	}
 	minimum := 32
 	if purpose == PurposeGitLabAPI {
 		// Self-managed GitLab also issues 20-character tokens without a prefix.

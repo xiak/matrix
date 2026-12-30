@@ -410,3 +410,12 @@ func TestHandlerRejectsAmbiguousStaticRequestAndUnknownAsset(t *testing.T) {
 		t.Fatalf("missing asset status=%d headers=%v", missing.Code, missing.Header())
 	}
 }
+
+func TestGitLabReturnIsIsolatedAndNeverEchoesCodes(t *testing.T) {
+	w := httptest.NewRecorder()
+	web.NewHandler(content).ServeHTTP(w, httptest.NewRequest("GET", "/console/gitlab-return/?state="+strings.Repeat("d", 64)+"&code=private-code-example", nil))
+	body := w.Body.String()
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sha256-") || strings.Contains(body, "private-code-example") || strings.Contains(body, "<script src") || !strings.Contains(body, "history.replaceState") || !strings.Contains(body, "BroadcastChannel") {
+		t.Fatal("OAuth return leaked or rendered the console")
+	}
+}

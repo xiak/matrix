@@ -78,7 +78,8 @@ func (u *Usecase) DiscoverRepositories(ctx context.Context, q DiscoverRepositori
 	if err != nil {
 		return empty, err
 	}
-	return u.readRepositories(ctx, q, grant, request, 0)
+	result, err := u.readRepositories(ctx, q, grant, request, 0)
+	return result.candidates, err
 }
 
 // The selection may have stayed open for several observation cycles. A
@@ -101,8 +102,27 @@ func requireConnectionVersion(ctx context.Context, tx Transaction, c devops.Sour
 	return nil
 }
 
-func (u *Usecase) readRepositories(ctx context.Context, q DiscoverRepositoriesQuery, grant port.Authorization, request domain.RepositoryLookup, version uint64) (devops.RepositoryCandidates, error) {
-	var empty devops.RepositoryCandidates
+// GitLabAccount uses the same project and source grants as discovery. The
+// browser never supplies the Matrix subject or receives provider credentials.
+func (u *Usecase) GitLabAccount(ctx context.Context, q DiscoverRepositoriesQuery, request devops.GitLabAccountRequest) (devops.GitLabAccountView, error) {
+	if !request.Valid() || q.Page != 0 || devops.ValidateID("source", string(q.SourceID)) != nil {
+		return devops.GitLabAccountView{}, ErrInvalidArgument
+	}
+	grant, err := q.access()
+	if err != nil {
+		return devops.GitLabAccountView{}, err
+	}
+	result, err := u.readRepositories(ctx, q, grant, domain.RepositoryLookup{Account: &request}, 0)
+	return result.account, err
+}
+
+type lookupResult struct {
+	candidates devops.RepositoryCandidates
+	account    devops.GitLabAccountView
+}
+
+func (u *Usecase) readRepositories(ctx context.Context, q DiscoverRepositoriesQuery, grant port.Authorization, request domain.RepositoryLookup, version uint64) (lookupResult, error) {
+	var empty lookupResult
 	if _, err := u.GetProject(ctx, GetProjectQuery{Authorization: q.ProjectRead, ProjectID: q.ProjectID}); err != nil {
 		return empty, err
 	}
@@ -125,6 +145,16 @@ func (u *Usecase) readRepositories(ctx context.Context, q DiscoverRepositoriesQu
 	}
 	if u.config.Discoveries == nil {
 		return empty, ErrRepositoryUnavailable
+	}
+	if request.Account != nil || c.Spec.GitLabAccess == devops.GitLabPersonal {
+		if c.Spec.AdapterID != devops.GitLabAdapterID {
+			return empty, ErrRepositoryUnsupported
+		}
+		request.Actor = q.ProjectRead.Subject.ID
+		request.Project = q.ProjectID
+	}
+	if c.Spec.GitLabAccess == devops.GitLabPaused && (request.Account == nil || request.Account.Action != "DISCONNECT") {
+		return empty, ErrRepositoryChanged
 	}
 	result, at, err := u.config.Discoveries.LookupRepositories(ctx, c, request)
 	if err != nil || !result.Valid(q.SourceID, request) {
@@ -160,7 +190,10 @@ func (u *Usecase) readRepositories(ctx context.Context, q DiscoverRepositoriesQu
 	if at.IsZero() || at.Before(c.Metadata.CreatedAt) {
 		return empty, ErrRepositoryUnavailable
 	}
-	return devops.RepositoryCandidates{Scope: c.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, SourceConnectionVersion: c.Metadata.ResourceVersion, ObservedAt: at.UTC(), Page: q.Page, HasMore: result.HasMore, Items: append([]devops.RepositoryBindingSpec{}, result.Items...)}, nil
+	if request.Account != nil {
+		return lookupResult{account: devops.GitLabAccountView{Scope: c.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, EndpointOrigin: c.Spec.EndpointOrigin, Account: *result.Account}}, nil
+	}
+	return lookupResult{candidates: devops.RepositoryCandidates{Scope: c.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, SourceConnectionVersion: c.Metadata.ResourceVersion, ObservedAt: at.UTC(), Page: q.Page, HasMore: result.HasMore, Items: append([]devops.RepositoryBindingSpec{}, result.Items...)}}, nil
 }
 
 func (u *Usecase) bindingConfirmation(command CreateRepositoryBindingCommand) (func(context.Context) error, error) {

@@ -174,7 +174,7 @@ func installedAPISIXMainConfig(manifest release.Manifest) []byte {
 	if release.IsLegacyProductlessManifest(manifest) {
 		return legacyProductlessAPISIXMainConfig()
 	}
-	return apisixMainConfig(manifest.IncludesProduct(release.ProductApplicationPaaS))
+	return apisixMainConfig(manifest.IncludesProduct(release.ProductApplicationPaaS), manifest.IncludesProduct(release.ProductDevOps))
 }
 
 type configurationFile struct {
@@ -269,7 +269,14 @@ func artifactCatalogConfig(manifest release.Manifest) ([]byte, error) {
 	return catalog, nil
 }
 
-func apisixMainConfig(withEnrollment bool) []byte {
+func apisixMainConfig(withEnrollment, withDevOps bool) []byte {
+	// The default format includes both original and upstream query strings,
+	// and the referrer. OAuth callbacks must never record codes or state.
+	logFormat := ""
+	if withDevOps {
+		logFormat = `    access_log_format: '$remote_addr [$time_local] $http_host "$request_method $uri $server_protocol" $status $body_bytes_sent $request_time $upstream_addr $upstream_status $upstream_response_time "$apisix_request_id"'
+`
+	}
 	listener, server := "", ""
 	if withEnrollment {
 		listener = fmt.Sprintf(`    - ip: 127.0.0.1
@@ -330,7 +337,7 @@ nginx_config:
   error_log: /dev/stderr
   http:
     access_log: /dev/stdout
-  http_configuration_snippet: |
+` + logFormat + `  http_configuration_snippet: |
     client_body_temp_path /tmp/client_body_temp;
     proxy_temp_path /tmp/proxy_temp;
     fastcgi_temp_path /tmp/fastcgi_temp;

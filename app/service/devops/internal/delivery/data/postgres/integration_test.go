@@ -4233,6 +4233,19 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		})
 	})
 
+	t.Run("GitLab grants follow only live tenant and member tickets", func(t *testing.T) {
+		observers, err := pgxpool.New(ctx, sourceObserverDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer observers.Close()
+		worker, err := devopspostgres.NewSourceObservationRepository(observers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testGitLabTicketAccess(t, ctx, usecase, pool, observers, repository, worker)
+	})
+
 }
 
 type integrationProbe domain.MergeObservation
@@ -6136,6 +6149,95 @@ func assertSourceObservationPersistenceAndFencing(
 		)
 	}
 	return refreshedConnection.Metadata.ResourceVersion
+}
+
+func testGitLabTicketAccess(t *testing.T, ctx context.Context, configuration *pipelineconfiguration.Usecase, apiPool, observerPool *pgxpool.Pool, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.SourceObservationRepository) {
+	t.Helper()
+	for _, pool := range []*pgxpool.Pool{apiPool, observerPool} {
+		assertDenied(t, func() error { _, err := pool.Exec(ctx, "SELECT * FROM delivery.gitlab_grants"); return err })
+	}
+	assertDenied(t, func() error {
+		_, err := apiPool.Exec(ctx, "SELECT * FROM delivery.access_gitlab_grant('a','b',NULL,NULL)")
+		return err
+	})
+	const id devopsv1.ResourceID = "personal-source"
+	created, err := configuration.CreateSourceConnection(ctx, pipelineconfiguration.CreateSourceConnectionCommand{
+		Authorization:  auth(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, id),
+		Request:        devopsv1.CreateSourceConnectionRequest{ID: id, Name: "personal-source", Spec: devopsv1.SourceConnectionSpec{AdapterID: devopsv1.GitLabAdapterID, EndpointOrigin: "https://git.example.test", FetchCredentialRef: "project-service", GitLabOAuthRef: "operator-app", GitLabAccess: devopsv1.GitLabPersonal}},
+		IdempotencyKey: "create-source-personal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := created.Value
+	tenant := c.Metadata.Scope.TenantID
+	for index, actor := range []string{"alice", "bob", "alice"} {
+		q := domain.RepositoryLookup{Actor: actor, Project: "project-integration", Account: &devopsv1.GitLabAccountRequest{Action: "STATUS"}}
+		limit, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		done := make(chan error, 1)
+		go func() {
+			r, _, err := api.LookupRepositories(limit, c, q)
+			if err == nil && (r.Account == nil || r.Account.Status != "UNLINKED") {
+				err = errors.New("wrong public account reply")
+			}
+			done <- err
+		}()
+		var work sourceobservation.Lookup
+		for {
+			item, ok, err := worker.ClaimLookup(limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok {
+				work = item
+				break
+			}
+			select {
+			case e := <-done:
+				t.Fatalf("unclaimed account lookup: %v", e)
+			case <-time.After(time.Millisecond * 10):
+			}
+		}
+		if work.Request.Actor != actor || work.Request.Project != q.Project {
+			t.Fatal("actor or project changed")
+		}
+		if _, _, err := worker.GitLabGrant(ctx, "another-tenant", work.Ticket, nil, nil); err == nil {
+			t.Fatal("cross tenant ticket")
+		}
+		v, data, err := worker.GitLabGrant(ctx, tenant, work.Ticket, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index == 0 && v == 0 && len(data) == 0 {
+			payload := []byte(strings.Repeat("opaque", 12))
+			if n, _, err := worker.GitLabGrant(ctx, tenant, work.Ticket, &v, payload); err != nil || n != 1 {
+				t.Fatal("insert grant", n, err)
+			}
+			if _, _, err := worker.GitLabGrant(ctx, tenant, work.Ticket, &v, payload); err == nil {
+				t.Fatal("duplicate insert accepted")
+			}
+			v = 1
+			payload[0] = 'x'
+			if n, _, err := worker.GitLabGrant(ctx, tenant, work.Ticket, &v, payload); err != nil || n != 2 {
+				t.Fatal("replace grant", n, err)
+			}
+			if _, _, err := worker.GitLabGrant(ctx, tenant, work.Ticket, &v, payload); err == nil {
+				t.Fatal("stale grant replacement")
+			}
+		} else if actor == "bob" && (v != 0 || len(data) > 0) || actor == "alice" && (v != 2 || len(data) != 72 || data[0] != 'x') {
+			t.Fatal("grant scope not isolated", v)
+		}
+		if err := worker.ReplyLookup(ctx, work, domain.RepositoryObservation{Status: domain.SourceReadable, Account: &devopsv1.GitLabAccount{Status: "UNLINKED"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := worker.GitLabGrant(ctx, tenant, work.Ticket, nil, nil); err == nil {
+			t.Fatal("completed ticket still opens grant")
+		}
+		stop()
+	}
 }
 
 func assertSourceRecheckAuditFacts(t *testing.T, ctx context.Context, admin *pgx.Conn) {

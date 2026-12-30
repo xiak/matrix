@@ -389,7 +389,7 @@ func TestCallerOwnedRequestsContainNoServerAuthorityOrEscapeHatch(t *testing.T) 
 	}
 }
 
-func TestGitLabConnectionAcceptsOnlyAnAPIReference(t *testing.T) {
+func TestGitLabConnectionRequiresPurposeSpecificReferences(t *testing.T) {
 	spec := validSourceConnectionSpec()
 	spec.WebhookSecretRef, spec.ReportCredentialRef = "", ""
 	if ValidateSourceConnectionSpec(spec) == nil {
@@ -400,6 +400,10 @@ func TestGitLabConnectionAcceptsOnlyAnAPIReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mutate := range []func(*SourceConnectionSpec){
+		func(s *SourceConnectionSpec) { s.GitLabAccess = GitLabPersonal },
+		func(s *SourceConnectionSpec) { s.GitLabAccess = "UNKNOWN" },
+		func(s *SourceConnectionSpec) { s.GitLabOAuthRef = s.FetchCredentialRef },
+		func(s *SourceConnectionSpec) { s.GitLabOAuthRef = "glpat-pasted" },
 		func(s *SourceConnectionSpec) { s.WebhookSecretRef = "hook" },
 		func(s *SourceConnectionSpec) { s.ReportCredentialRef = "report" },
 		func(s *SourceConnectionSpec) { s.FetchCredentialRef = "" },

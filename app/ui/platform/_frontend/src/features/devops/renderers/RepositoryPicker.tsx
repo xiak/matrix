@@ -6,6 +6,7 @@ import { pipelineID } from "../repositories/delivery";
 import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
 import { validGitLabOrigin, validGitLabRef, type GitLabSource, type RepositoryCandidates, type repositoryBindingsClient } from "../repositories/repositoryBindings";
 import { useProjectRead } from "./useProjectRead";
+import { GitLabAccessPage, GitLabPolicy } from "./GitLabAccess";
 import styles from "./ProjectRepositories.module.css";
 
 type Props = {
@@ -33,6 +34,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
   const [source, setSource] = useState("");
   const [manual, setManual] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [managing, manage] = useState(false);
   const [created, setCreated] = useState("");
   const [cursors, browse] = useState<string[]>([]);
   const [query, setQuery] = useState<Selection>();
@@ -46,8 +48,8 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
   const checkAccess = ({ error }: { error?: string }) => {
     if (error === "denied" || error === "missing") onDenied();
   };
-  const loadSources = useMemo(() => manual || query ? undefined :
-    (signal: AbortSignal) => client.sources(cursors.at(-1), signal), [client, cursors, manual, query]);
+  const loadSources = useMemo(() => manual || query || managing ? undefined :
+    (signal: AbortSignal) => client.sources(cursors.at(-1), signal), [client, cursors, manual, query, managing]);
   const directory = useProjectRead(loadSources, onExpired, checkAccess);
   const connections = directory?.data?.items;
   const next = directory?.data?.nextAfter;
@@ -66,7 +68,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     browse(anchors);
     focus();
   }
-  useEffect(() => { if (!connecting) focus(); }, [focus, query, confirming, result, connecting]);
+  useEffect(() => { if (!connecting && !managing) focus(); }, [focus, query, confirming, result, connecting, managing]);
   useLayoutEffect(() => () => active.current?.abort(), []);
   const changePage = (next?: Selection) => {
     setSelected([]);
@@ -118,6 +120,8 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     setBusy(false);
     focus();
   }
+  if (managing) return <GitLabAccessPage key={source} client={client} source={source} project={project.id}
+    onExpired={onExpired} onDenied={onDenied} onBack={() => manage(false)} />;
   if (connecting) return <GitLabConnection client={client} onExpired={onExpired} onDenied={onDenied} onBack={id => {
     setConnecting(false);
     if (id) { setSource(id); setCreated(id); setManual(true); }
@@ -180,6 +184,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
         <div className={styles.source}>
           <Button variant="secondary" data-action="toggle-source"
             onClick={() => changeSources([], !manual)}>{t(manual ? "useDirectory" : "useId")}</Button>
+          {ready && <Button variant="secondary" data-action="manage-gitlab" onClick={() => manage(true)}>{t("accessTitle")}</Button>}
           <Button variant="secondary" data-action="connect-gitlab" onClick={() => setConnecting(true)}>{t("gitLabTitle")}</Button>
         </div>
         <span>{t("notice")}</span>
@@ -257,7 +262,8 @@ function GitLabConnection({ client, onExpired, onDenied, onBack }: Pick<Props, "
     return () => { active.current?.abort(); active.current = undefined; };
   }, []);
   const { connectionId, endpointOrigin, fetchCredentialRef } = draft;
-  const valid = validName.test(connectionId) && validGitLabOrigin(endpointOrigin) && validGitLabRef(fetchCredentialRef);
+  const valid = validName.test(connectionId) && validGitLabOrigin(endpointOrigin) && validGitLabRef(fetchCredentialRef) &&
+    (draft.gitLabAccess !== "PERSONAL" || !!draft.gitLabOAuthRef && draft.gitLabOAuthRef !== fetchCredentialRef && validGitLabRef(draft.gitLabOAuthRef));
   function update(field: keyof GitLabSource, value: string) {
     intent.current = undefined;
     setError(undefined);
@@ -305,6 +311,11 @@ function GitLabConnection({ client, onExpired, onDenied, onBack }: Pick<Props, "
         <Input name="gitlab-ref" required autoComplete="off" placeholder="gitlab-project-api" value={fetchCredentialRef} maxLength={128}
           onChange={e => update("fetchCredentialRef", e.currentTarget.value)} />
       </FormField>
+      <GitLabPolicy policy={draft.gitLabAccess ?? "TEAM"} team={fetchCredentialRef} oauth={draft.gitLabOAuthRef ?? ""}
+        onPolicy={value => {
+          intent.current = undefined; setError(undefined);
+          setDraft({ connectionId, endpointOrigin, fetchCredentialRef, ...(value !== "TEAM" ? { gitLabAccess: value } : {}) });
+        }} onApp={value => update("gitLabOAuthRef", value)} />
       {error && <Alert status="warning"><span role="alert">{t(error)}</span></Alert>}
     </div>
   </Wizard.Page>;

@@ -113,6 +113,9 @@ func buildDocument() object {
 			"ResourceMetadata":               openapi31.StructType[devopsv1.ResourceMetadata](),
 			"DevOpsProject":                  openapi31.StructType[devopsv1.DevOpsProject](),
 			"CreateDevOpsProjectRequest":     openapi31.StructType[devopsv1.CreateDevOpsProjectRequest](),
+			"GitLabAccountRequest":           openapi31.StructType[devopsv1.GitLabAccountRequest](),
+			"GitLabAccount":                  openapi31.StructType[devopsv1.GitLabAccount](),
+			"GitLabAccountView":              openapi31.StructType[devopsv1.GitLabAccountView](),
 			"SourceConnectionSpec":           openapi31.StructType[devopsv1.SourceConnectionSpec](),
 			"SourceConnectionStatus":         openapi31.StructType[devopsv1.SourceConnectionStatus](),
 			"SourceConnection":               openapi31.StructType[devopsv1.SourceConnection](),
@@ -167,23 +170,24 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                      object{"get": softwareReleaseOperation(false, false)},
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
-		"/v1/projects/{projectId}/requirements":                                         object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/release-integration":                                  object{"get": releaseIntegrationOperation(), "post": jointOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":           workflowVerifications(),
-		"/v1/projects/{projectId}/requirements/{requirementId}/integration":             object{"get": integrationOperation(), "post": integrationDecisionOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}":                         object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
-		"/v1/projects/{projectId}/source-connections":                                   object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
-		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories": object{"get": repositoryCandidatesOperation()},
-		"/v1/projects/{projectId}/repository-bindings":                                  object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
-		"/v1/projects/{projectId}/go-module-usage":                                      object{"get": moduleUsageOperation()},
-		"/v1/projects/{projectId}/check-metrics":                                        object{"get": checkMetricsOperation()},
-		"/v1/projects/{projectId}/changes":                                              object{"get": projectChangesOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                         object{"get": supplyOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/timing":                               object{"get": timingOperation()},
-		"/v1/projects/{projectId}/changes/{runId}/sbom":                                 object{"get": supplyOperation(true)},
-		"/v1/projects/{projectId}/changes/{runId}":                                      object{"get": projectChangesOperation(true)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                        object{"get": softwareReleaseOperation(false, false)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                  object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
+		"/v1/projects/{projectId}/requirements":                                           object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/release-integration":                                    object{"get": releaseIntegrationOperation(), "post": jointOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":             workflowVerifications(),
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration":               object{"get": integrationOperation(), "post": integrationDecisionOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}":                           object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/source-connections":                                     object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": object{"post": gitLabAccountOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":   object{"get": repositoryCandidatesOperation()},
+		"/v1/projects/{projectId}/repository-bindings":                                    object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
+		"/v1/projects/{projectId}/go-module-usage":                                        object{"get": moduleUsageOperation()},
+		"/v1/projects/{projectId}/check-metrics":                                          object{"get": checkMetricsOperation()},
+		"/v1/projects/{projectId}/changes":                                                object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                           object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/timing":                                 object{"get": timingOperation()},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":                                   object{"get": supplyOperation(true)},
+		"/v1/projects/{projectId}/changes/{runId}":                                        object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
 			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
@@ -896,6 +900,14 @@ func requirementOperation(detail, write bool) object {
 	responses["200"] = response("Authorized project requirements.", schema, nil)
 	op["parameters"] = params
 	return op
+}
+
+func gitLabAccountOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "429", "500", "503")
+	responses["200"] = response("Personal GitLab authorization in this Matrix project. Credentials never appear in this view.", "GitLabAccountView", nil)
+	return object{"operationId": "gitLabAccount", "summary": "Inspect, authorize, exchange or disconnect the signed-in user's GitLab account",
+		"parameters":  []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("sourceConnectionId")},
+		"requestBody": openapi31.JSONRequestBody("GitLabAccountRequest"), "responses": responses}
 }
 
 func repositoryCandidatesOperation() object {
@@ -2068,9 +2080,33 @@ func applySemanticOverlays(schemas object) {
 	source["if"] = object{"properties": object{"adapterId": object{"const": devopsv1.GitLabAdapterID}}}
 	source["then"] = object{"properties": object{
 		"webhookSecretRef": false, "reportCredentialRef": false,
+		"gitLabOAuthRef":     object{"not": object{"pattern": "^[Gg][Ll][Pp][Aa][Tt]-"}},
 		"fetchCredentialRef": object{"not": object{"pattern": "^[Gg][Ll][Pp][Aa][Tt]-"}},
 	}}
-	source["else"] = object{"required": []string{"webhookSecretRef", "reportCredentialRef"}}
+	source["else"] = object{"properties": object{"gitLabOAuthRef": false, "gitLabAccess": false}, "required": []string{"webhookSecretRef", "reportCredentialRef"}}
+	source["properties"].(object)["gitLabAccess"] = object{"type": "string", "enum": []string{devopsv1.GitLabPersonal, devopsv1.GitLabPaused}}
+	source["allOf"] = []object{{"if": object{"required": []string{"gitLabAccess"}, "properties": object{"gitLabAccess": object{"const": devopsv1.GitLabPersonal}}}, "then": object{"required": []string{"gitLabOAuthRef"}}}}
+	req := schemas["GitLabAccountRequest"].(object)
+	req["properties"].(object)["action"] = object{"type": "string", "enum": []string{"STATUS", "AUTHORIZE", "EXCHANGE", "DISCONNECT"}}
+	req["properties"].(object)["code"] = object{"type": "string", "pattern": "^[A-Za-z0-9_-]{20,256}$"}
+	req["properties"].(object)["state"] = object{"type": "string", "pattern": "^[0-9a-f]{64}$"}
+	req["if"] = object{"properties": object{"action": object{"const": "EXCHANGE"}}}
+	req["then"] = object{"required": []string{"state", "code"}}
+	req["else"] = object{"properties": object{"state": false, "code": false}}
+	grant := schemas["GitLabAccount"].(object)
+	gp := grant["properties"].(object)
+	gp["status"] = object{"type": "string", "enum": []string{"LINKED", "UNLINKED", "REVOKE_UNCONFIRMED", "AUTHORIZE"}}
+	gp["userId"] = object{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}
+	gp["username"] = object{"type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,255}$"}
+	gp["expiresAt"] = object{"type": "integer", "minimum": 1, "maximum": 253402300799}
+	gp["state"] = req["properties"].(object)["state"]
+	gp["clientId"] = object{"type": "string", "pattern": "^[a-zA-Z0-9_-]{20,256}$"}
+	gp["challenge"] = object{"type": "string", "pattern": "^[a-zA-Z0-9_-]{43}$"}
+	gp["redirectUri"] = object{"type": "string", "pattern": "^https://[a-z0-9.:-]+/console/gitlab-return/$"}
+	grant["allOf"] = []object{
+		{"if": object{"properties": object{"status": object{"const": "LINKED"}}}, "then": object{"required": []string{"userId", "username", "expiresAt"}}, "else": object{"properties": object{"userId": false, "username": false, "expiresAt": false}}},
+		{"if": object{"properties": object{"status": object{"const": "AUTHORIZE"}}}, "then": object{"required": []string{"state", "clientId", "redirectUri", "challenge"}}, "else": object{"properties": object{"state": false, "clientId": false, "redirectUri": false, "challenge": false}}},
+	}
 	candidates := schemas["RepositoryCandidates"].(object)["properties"].(object)
 	candidates["items"].(object)["maxItems"] = devopsv1.RepositoryDiscoveryPageSize
 	candidates["page"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}

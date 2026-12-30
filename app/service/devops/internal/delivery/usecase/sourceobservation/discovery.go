@@ -32,6 +32,9 @@ func (s *Service) DiscoverOnce(ctx context.Context, queue LookupQueue) (bool, er
 		return false, err
 	}
 	c, q := work.Source, work.Request
+	if q.Actor != "" {
+		q.Ticket = work.Ticket
+	}
 	result := domain.RepositoryObservation{Status: domain.SourceChanged}
 	if work.Scope == c.Metadata.Scope && work.Version == c.Metadata.ResourceVersion && devops.ValidateSourceConnection(c) == nil && q.Valid(c.Metadata.ID) {
 		result.Status = domain.SourceUnsupported

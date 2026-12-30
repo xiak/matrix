@@ -380,6 +380,80 @@ func (f testDiscovery) LookupRepositories(_ context.Context, c devopsv1.SourceCo
 	return f(c, q), c.Metadata.UpdatedAt, nil
 }
 
+func TestGitLabAccountIsBoundToProjectUserAndLivePermissions(t *testing.T) {
+	u, repo := repositoryProject(t)
+	ctx := t.Context()
+	ref := devopsv1.ResourceID("lab")
+	spec := devopsv1.SourceConnectionSpec{AdapterID: devopsv1.GitLabAdapterID, EndpointOrigin: "https://lab.example", FetchCredentialRef: "team-api", GitLabOAuthRef: "lab-app", GitLabAccess: devopsv1.GitLabPersonal}
+	if _, err := u.CreateSourceConnection(ctx, CreateSourceConnectionCommand{Authorization: authorization(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, ref),
+		Request: devopsv1.CreateSourceConnectionRequest{ID: ref, Name: "lab", Spec: spec}, IdempotencyKey: "source-lab"}); err != nil {
+		t.Fatal(err)
+	}
+	deny := false
+	q := DiscoverRepositoriesQuery{ProjectRead: authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "checkout"), ProjectID: "checkout", SourceID: ref, Authorize: func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if deny && a == iamv1.ActionDevOpsSourceConnectionDiscover {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		return authorization(a, k, id), nil
+	}}
+	req := devopsv1.GitLabAccountRequest{Action: "STATUS"}
+	asked := 0
+	u.config.Discoveries = testDiscovery(func(c devopsv1.SourceConnection, in domain.RepositoryLookup) domain.RepositoryObservation {
+		if !repo.mu.TryLock() {
+			t.Fatal("provider called inside transaction")
+		}
+		repo.mu.Unlock()
+		asked++
+		if in.Actor != "user-one" || in.Project != "checkout" || in.Ticket != "" || in.Account == nil || *in.Account != req || c.Spec != spec {
+			t.Fatal("actor or connection forged")
+		}
+		deny = asked == 2
+		return domain.RepositoryObservation{Status: domain.SourceReadable, Account: &devopsv1.GitLabAccount{Status: "LINKED", Username: "reader", UserID: "7", ExpiresAt: 2000000000}}
+	})
+	if view, e := u.GitLabAccount(ctx, q, req); e != nil || view.Account.UserID != "7" || view.ProjectID != q.ProjectID || view.SourceConnectionID != ref || view.EndpointOrigin != spec.EndpointOrigin {
+		t.Fatalf("wrong identity %v", e)
+	}
+	for range 2 {
+		if view, e := u.GitLabAccount(ctx, q, req); !errors.Is(e, port.ErrPermissionDenied) || view.Account.UserID != "" || asked != 2 {
+			t.Fatalf("authorization changed: %v", e)
+		}
+	}
+	deny = false
+	other := q
+	other.ProjectRead.Subject.ID = "other"
+	if _, e := u.GitLabAccount(ctx, other, req); !errors.Is(e, port.ErrAuthorizationUnavailable) || asked != 2 {
+		t.Fatalf("mixed callers: %v", e)
+	}
+	bind := repositoryRequest("one", "checkout", ref, "org/sub/app", "main")
+	bind.Spec.ExternalRepositoryID = "77"
+	if _, e := u.CreateRepositoryBinding(ctx, CreateRepositoryBindingCommand{Authorization: authorization(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, bind.ID), Request: bind, IdempotencyKey: "manual-direct"}); !errors.Is(e, ErrRepositoryChanged) {
+		t.Fatalf("bypassed personal grant: %v", e)
+	}
+	edit := func(next devopsv1.SourceConnectionSpec, key string, version uint64) error {
+		_, err := u.UpdateSourceConnection(ctx, UpdateSourceConnectionCommand{Authorization: authorization(iamv1.ActionDevOpsSourceConnectionUpdate, iamv1.ResourceSourceConnection, ref), SourceConnectionID: ref, ExpectedResourceVersion: version, Request: devopsv1.UpdateSourceConnectionRequest{Spec: next}, IdempotencyKey: key})
+		return err
+	}
+	changed := spec
+	changed.GitLabOAuthRef = "other-client"
+	if err := edit(changed, "substitute-app", 1); err == nil {
+		t.Fatal("swapped OAuth application")
+	}
+	paused := spec
+	paused.GitLabAccess = devopsv1.GitLabPaused
+	if err := edit(paused, "pause-source", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := u.GitLabAccount(ctx, q, req); !errors.Is(e, ErrRepositoryChanged) || asked != 2 {
+		t.Fatal("contacted paused service")
+	}
+	if err := edit(spec, "stale-settings", 1); err == nil {
+		t.Fatal("stale service write")
+	}
+	if err := edit(spec, "resume-source", 2); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRepositoryDiscoveryReauthorizesAndConfirmsTheExactSelectionOnce(t *testing.T) {
 	u, repo := repositoryProject(t)
 	ctx := t.Context()

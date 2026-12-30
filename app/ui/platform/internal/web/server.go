@@ -55,9 +55,33 @@ func NewHandler(content embed.FS) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", serveReadiness)
+	mux.HandleFunc("GET /console/gitlab-return/{$}", serveGitLabReturn)
 	mux.HandleFunc("GET /_matrix/bad-request.css", serveBadRequestStyle)
 	mux.HandleFunc("GET /", serveStatic(assets))
 	return securityHeaders(mux)
+}
+
+// Keep the redirect separate from application code and storage. The opener
+// listens only while the corresponding state is pending in this origin.
+func serveGitLabReturn(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet || r.ContentLength > 0 || len(r.TransferEncoding) > 0 || len(r.URL.RawQuery) > 4096 || r.URL.EscapedPath() != "/console/gitlab-return/" {
+		writeProblem(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return
+	}
+	const page = `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Matrix · GitLab</title>
+<p>请返回 Matrix 查看授权状态。 Return to Matrix to check your connection.</p>
+<script>(() => {
+const q = new URLSearchParams(location.search);
+history.replaceState(null, "", location.pathname);
+const state = q.get("state"), code = q.get("code");
+if (q.getAll("state").length !== 1 || !/^[a-f0-9]{64}$/.test(state || "") || !window.BroadcastChannel) return;
+const accepted = !q.has("error") && q.getAll("code").length === 1 && /^[A-Za-z0-9_-]{20,256}$/.test(code || "");
+const channel = new BroadcastChannel("matrix.gitlab." + state);
+channel.postMessage({state, code: accepted ? code : ""});
+channel.close();
+})();</script></html>`
+	writeStatic(w, http.StatusOK, "gitlab-return.html", []byte(page))
 }
 
 func serveStatic(assets fs.FS) http.HandlerFunc {

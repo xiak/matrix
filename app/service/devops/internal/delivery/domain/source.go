@@ -68,7 +68,8 @@ func UpdateSourceConnection(
 		return devopsv1.SourceConnection{}, err
 	}
 	if current.Spec.AdapterID != request.Spec.AdapterID ||
-		current.Spec.EndpointOrigin != request.Spec.EndpointOrigin {
+		current.Spec.EndpointOrigin != request.Spec.EndpointOrigin ||
+		current.Spec.GitLabOAuthRef != "" && current.Spec.GitLabOAuthRef != request.Spec.GitLabOAuthRef {
 		return devopsv1.SourceConnection{}, ErrImmutableConnectionIdentity
 	}
 	if equalSourceConnectionSpec(current.Spec, request.Spec) {
@@ -288,9 +289,5 @@ func validateMutation(
 }
 
 func equalSourceConnectionSpec(left, right devopsv1.SourceConnectionSpec) bool {
-	return left.AdapterID == right.AdapterID &&
-		left.EndpointOrigin == right.EndpointOrigin &&
-		left.WebhookSecretRef == right.WebhookSecretRef &&
-		left.FetchCredentialRef == right.FetchCredentialRef &&
-		left.ReportCredentialRef == right.ReportCredentialRef
+	return left == right
 }

@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
+import { Alert, Badge, Button, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
+import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import { validGitLabRef, type ConnectionReceipt, type GitLabAccount, type GitLabAction,
+  type GitLabAccess, type repositoryBindingsClient } from "../repositories/repositoryBindings";
+import { useProjectRead } from "./useProjectRead";
+import styles from "./ProjectRepositories.module.css";
+
+type Props = {
+  client: ReturnType<typeof repositoryBindingsClient>;
+  source: string;
+  project: string;
+  onExpired(): void;
+  onDenied(): void;
+  onBack(): void;
+};
+
+export function GitLabPolicy({ policy, oauth, team, locked, onPolicy, onApp }: {
+  policy: GitLabAccess; oauth: string; team: string; locked?: boolean;
+  onPolicy(value: GitLabAccess): void; onApp(value: string): void;
+}) {
+  const t = useTranslations("ProjectRepositories");
+  return <>
+    <FormField width="medium" label={t("accessPolicy")} hint={t(policy === "PERSONAL" ? "personalHint" : policy === "PAUSED" ? "pausedHint" : "teamHint")}>
+      <NativeSelect name="gitlab-policy" value={policy} onChange={e => onPolicy(e.currentTarget.value as GitLabAccess)}>
+        <option value="TEAM">{t("TEAM")}</option>
+        <option value="PERSONAL">{t("PERSONAL")}</option>
+        <option value="PAUSED">{t("PAUSED")}</option>
+      </NativeSelect>
+    </FormField>
+    {policy === "PERSONAL" && <FormField width="medium" label={t("appRef")} hint={t(locked ? "appLocked" : "appRefHint")}
+      error={oauth && (!validGitLabRef(oauth) || team === oauth) ? t("invalidApp") : undefined}>
+      <Input name="gitlab-app" autoComplete="off" value={oauth} required maxLength={128} readOnly={locked}
+        onChange={e => onApp(e.currentTarget.value)} />
+    </FormField>}
+  </>;
+}
+
+export function GitLabAccessPage(props: Props) {
+  const { client, source, onExpired, onDenied, onBack } = props;
+  const t = useTranslations("ProjectRepositories");
+  const [revision, refresh] = useState(0);
+  const read = useCallback((signal: AbortSignal) => client.gitLabConnection(source, signal), [client, source]);
+  const result = useProjectRead(read, onExpired, ({ error }) => {
+    if (error === "denied" || error === "missing") onDenied();
+  }, 0, revision);
+  if (result?.data) return <AccessSettings {...props} initial={result.data} reload={() => refresh(v => v + 1)} />;
+  return <Wizard.Page title={t("accessTitle")} back={{ label: t("choose"), onClick: onBack }}
+    actions={<Button variant="secondary" onClick={onBack}>{t("previous")}</Button>}>
+    {!result ? <span role="status">{t("loadingSources")}</span> : <div className={styles.picker}>
+      <Alert status="warning"><span role="alert">{t("accessUnavailable")}</span></Alert>
+      <Button className={styles.mode} variant="secondary" onClick={() => refresh(v => v + 1)}>{t("retry")}</Button>
+    </div>}
+  </Wizard.Page>;
+}
+
+type Command = GitLabAction | { action: "SAVE" } | { action: "RECHECK" };
+type Notice = "accessChanged" | "accessUnknown" | "recheckSent" | "linkStopped" | "disconnected" | "unconfirmed";
+type Pending = Extract<GitLabAccount, { status: "AUTHORIZE" }>;
+
+function AuthorizationLink({ pending, origin, finish }: {
+  pending: Pending; origin: string; finish(code?: string): void;
+}) {
+  const t = useTranslations("ProjectRepositories");
+  const handler = useRef(finish);
+  useLayoutEffect(() => { handler.current = finish; });
+  useEffect(() => {
+    const channel = new BroadcastChannel("matrix.gitlab." + pending.state);
+    const timeout = setTimeout(() => handler.current(), 300000);
+    channel.onmessage = ({ data }) => {
+      if (data?.state !== pending.state) return;
+      clearTimeout(timeout);
+      channel.close();
+      handler.current(typeof data.code === "string" && /^[\w-]{20,256}$/.test(data.code) ? data.code : undefined);
+    };
+    return () => { channel.close(); clearTimeout(timeout); };
+  }, [pending]);
+  const target = new URL("/oauth/authorize", origin);
+  target.search = new URLSearchParams({ client_id: pending.clientId, redirect_uri: pending.redirectUri,
+    response_type: "code", scope: "read_api", state: pending.state, code_challenge: pending.challenge,
+    code_challenge_method: "S256" }).toString();
+  return <div className={styles.picker}>
+    <span>{t("authorizationHint")}</span>
+    <div className={styles.source}>
+      <Button asChild><a data-action="visit-gitlab" href={target.href} target="_blank" rel="noreferrer noopener">{t("visitGitLab")}</a></Button>
+      <Button variant="secondary" onClick={() => finish()}>{t("cancel")}</Button>
+    </div>
+  </div>;
+}
+
+function AccessSettings({ initial, project, source, client, reload, onBack, onDenied, onExpired }: Props & {
+  initial: ConnectionReceipt; reload(): void;
+}) {
+  const t = useTranslations("ProjectRepositories");
+  const { spec, metadata, status } = initial;
+  const [policy, setPolicy] = useState<GitLabAccess>(spec.gitLabAccess ?? "TEAM");
+  const [team, setTeam] = useState(spec.fetchCredentialRef);
+  const [app, setApp] = useState(spec.gitLabOAuthRef ?? "");
+  const [editing, edit] = useState(false);
+  const [account, setAccount] = useState<GitLabAccount>();
+  const [notice, setNotice] = useState<Notice>();
+  const [confirm, setConfirm] = useState<"SAVE" | "DISCONNECT">();
+  const [busy, setBusy] = useState(false);
+  const intent = useRef<{ operation: string; key: string }>(undefined);
+  const active = useRef<AbortController>(undefined);
+  const panel = useRef<HTMLDivElement>(null);
+  const personal = spec.gitLabAccess === "PERSONAL";
+  const paused = spec.gitLabAccess === "PAUSED";
+  const waiting = account?.status === "AUTHORIZE";
+  const application = spec.gitLabOAuthRef || (policy === "PERSONAL" ? app : undefined);
+  const valid = validGitLabRef(team) && (!application || validGitLabRef(application) && application !== team) &&
+    (policy !== "PERSONAL" || !!application) && (team !== spec.fetchCredentialRef || policy !== (spec.gitLabAccess ?? "TEAM"));
+  useLayoutEffect(() => {
+    panel.current?.focus();
+    return () => { active.current?.abort(); active.current = undefined; };
+  }, []);
+  useEffect(() => { if (!busy) panel.current?.focus({ preventScroll: true }); }, [busy, editing, confirm]);
+  async function run(command: Command) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setNotice(undefined);
+    setConfirm(undefined);
+    setAccount(undefined);
+    const deadline = setTimeout(() => controller.abort(), 20000);
+    try {
+      if (command.action === "SAVE" || command.action === "RECHECK") {
+        const replacement = command.action === "SAVE" ? {
+          fetchCredentialRef: team, ...(policy !== "TEAM" ? { gitLabAccess: policy } : {}),
+          ...(application ? { gitLabOAuthRef: application } : {})
+        } : undefined;
+        const operation = JSON.stringify([command.action, replacement]);
+        if (intent.current?.operation !== operation) intent.current = { operation, key: requestToken("console-") };
+        await client.configureGitLab(initial, replacement, intent.current.key, controller.signal);
+        if (active.current !== controller) return;
+        if (controller.signal.aborted) throw new Error();
+        if (replacement) { reload(); return; }
+        intent.current = undefined;
+        setNotice("recheckSent");
+      } else {
+        const result = await client.gitLabAccount(initial, command, controller.signal);
+        if (active.current !== controller) return;
+        if (controller.signal.aborted) throw new Error();
+        setAccount(result);
+        if (command.action === "DISCONNECT") setNotice(result.status === "REVOKE_UNCONFIRMED" ? "unconfirmed" : "disconnected");
+      }
+    } catch (e) {
+      if (active.current !== controller) return;
+      const status = e instanceof HttpProblem ? e.status : 0;
+      if (status === 401) { onExpired(); return; }
+      if (status === 403 || status === 404) { onDenied(); return; }
+      setNotice(status === 409 || status === 412 ? "accessChanged" : "accessUnknown");
+    } finally {
+      clearTimeout(deadline);
+      if (active.current === controller) { active.current = undefined; setBusy(false); }
+    }
+  }
+  const cancel = () => {
+    setPolicy(spec.gitLabAccess ?? "TEAM");
+    setTeam(spec.fetchCredentialRef);
+    setApp(spec.gitLabOAuthRef ?? "");
+    setConfirm(undefined); setNotice(undefined); edit(false);
+  };
+  return <Wizard.Page title={t("accessTitle")} back={{ label: t("choose"), onClick: onBack }} busy={busy}
+    actions={<Button variant="secondary" disabled={busy} onClick={onBack}>{t("previous")}</Button>}>
+    <div className={styles.picker} tabIndex={-1} ref={panel} data-gitlab-access={source}>
+      <div className={styles.source}>
+        <strong><bdi>{metadata.name}</bdi> · v{metadata.resourceVersion}</strong>
+        <Badge status={paused ? "neutral" : status.health === "READY" ? "success" : status.health === "UNAVAILABLE" ? "warning" : "info"}>
+          {t(paused ? "PAUSED" : status.health === "READY" ? "accessReady" : status.health === "UNAVAILABLE" ? "accessDown" : "accessPending")}
+        </Badge>
+      </div>
+      <bdi>{spec.endpointOrigin}</bdi>
+      {notice && <Alert status={notice === "recheckSent" || notice === "disconnected" ? "info" : "warning"}>
+        <span role="status">{t(notice)}</span></Alert>}
+      {confirm ? <div className={styles.candidate}>
+        <strong>{t(confirm === "SAVE" ? "confirmTeam" : "confirmUnlink")}</strong>
+        {confirm === "SAVE" && <span>{t(policy)} · <bdi>{team}</bdi>{application && <> · <bdi>{application}</bdi></>}</span>}
+        <div className={styles.source}>
+          <Button variant="secondary" onClick={() => setConfirm(undefined)}>{t("cancel")}</Button>
+          <Button data-confirm={confirm} onClick={() => run({ action: confirm })}>{t(confirm === "SAVE" ? "saveTeam" : "unlink")}</Button>
+        </div>
+      </div> : editing ? <>
+        <span>{t("teamImpact")}</span>
+        <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")}>
+          <Input name="team-ref" required autoComplete="off" maxLength={128} disabled={busy} value={team}
+            onChange={e => setTeam(e.currentTarget.value)} />
+        </FormField>
+        <GitLabPolicy policy={policy} team={team} oauth={app} locked={!!spec.gitLabOAuthRef} onPolicy={setPolicy} onApp={setApp} />
+        <div className={styles.source}>
+          <Button variant="secondary" disabled={busy} onClick={cancel}>{t("cancel")}</Button>
+          <Button data-action="save-team" disabled={busy || !valid || notice === "accessChanged"}
+            onClick={() => setConfirm("SAVE")}>{t("saveTeam")}</Button>
+        </div>
+      </> : <>
+        <section className={styles.candidate}>
+          <strong>{t("teamConnection")} · {t(spec.gitLabAccess ?? "TEAM")}</strong>
+          <span>{t("gitLabRef")} · <bdi>{spec.fetchCredentialRef}</bdi></span>
+          <span>{t(personal ? "personalHint" : paused ? "pausedHint" : "teamHint")}</span>
+          <div className={styles.source}>
+            <Button variant="secondary" data-action="manage-team" disabled={busy || waiting}
+              onClick={() => { setAccount(undefined); setNotice(undefined); edit(true); }}>{t("editTeam")}</Button>
+            {!paused && <Button variant="secondary" data-action="recheck-team" disabled={busy || waiting}
+              onClick={() => run({ action: "RECHECK" })}>{t("recheckTeam")}</Button>}
+          </div>
+        </section>
+        {spec.gitLabOAuthRef && <section className={styles.candidate} data-gitlab-account={account?.status ?? "UNKNOWN"}>
+          <strong>{t("myGrant")} · <bdi>{project}</bdi></strong>
+          {personal && <span>{t("grantHint")}</span>}
+          {account?.status === "LINKED" && <span><bdi>@{account.username}</bdi> · ID {account.userId} · {t("tokenUntil")}{" "}
+            <time dateTime={new Date(account.expiresAt * 1000).toISOString()}>{new Date(account.expiresAt * 1000).toISOString().slice(0, 19).replace("T", " ")} UTC</time></span>}
+          {personal && account?.status === "UNLINKED" && <span>{t("notLinked")}</span>}
+          {waiting ? <AuthorizationLink pending={account} origin={spec.endpointOrigin} finish={code => {
+            if (code) void run({ action: "EXCHANGE", code, state: account.state });
+            else { setAccount(undefined); setNotice("linkStopped"); }
+          }} /> : <div className={styles.source}>
+            {personal && <Button disabled={busy} variant="secondary" data-action="grant-status"
+              onClick={() => run({ action: "STATUS" })}>{t("checkGrant")}</Button>}
+            {personal && account?.status === "UNLINKED" && <Button data-action="begin-grant" disabled={busy || typeof BroadcastChannel === "undefined"}
+              onClick={() => run({ action: "AUTHORIZE" })}>{t("beginGrant")}</Button>}
+            {account?.status !== "UNLINKED" && account?.status !== "REVOKE_UNCONFIRMED" &&
+              <Button variant="secondary" disabled={busy} data-action="disconnect-gitlab"
+                onClick={() => setConfirm("DISCONNECT")}>{t("unlink")}</Button>}
+          </div>}
+        </section>}
+      </>}
+      {!confirm && <Button className={styles.mode} variant="secondary" disabled={busy || waiting}
+        data-action="reload-gitlab" onClick={reload}>{t("reloadAccess")}</Button>}
+    </div>
+  </Wizard.Page>;
+}

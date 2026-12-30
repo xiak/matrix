@@ -106,11 +106,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	projects, err := gitlab.NewObserver(gitlabCredentials, trust)
+	apps, err := sourcecredentialfile.NewResolver(sourcecredential.PurposeGitLabOAuth, config.fetchRoot)
 	if err != nil {
 		return err
 	}
 	repository, err := devopspostgres.NewSourceObservationRepository(pool)
+	if err != nil {
+		return err
+	}
+	projects, err := gitlab.NewObserver(gitlabCredentials, trust, apps, repository)
 	if err != nil {
 		return err
 	}

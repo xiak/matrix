@@ -170,6 +170,26 @@ func TestLogStreamSchemaSupportsExactSelectionAndWholeRun(t *testing.T) {
 	}
 }
 
+func TestGitLabAuthorizationIsAnExplicitClosedCommand(t *testing.T) {
+	document := loadDevOpsOpenAPI(t)
+	schema := compileDevOpsOpenAPISchema(t, document, "GitLabAccountRequest")
+	for _, m := range []map[string]any{
+		{"action": "EXCHANGE"}, {"action": "AUTHORIZE", "state": strings.Repeat("f", 64)}, {"action": "STATUS", "projectId": "other"},
+		{"action": "DISCONNECT", "actor": "bob"}, {"action": "STATUS", "accessToken": "unused"},
+	} {
+		if schema.Validate(m) == nil {
+			t.Fatalf("accepted unexpected authority or missing exchange %v", m["action"])
+		}
+	}
+	if e := schema.Validate(map[string]any{"action": "EXCHANGE", "state": strings.Repeat("b", 64), "code": strings.Repeat("c", 42)}); e != nil {
+		t.Fatal(e)
+	}
+	reply := compileDevOpsOpenAPISchema(t, document, "GitLabAccount")
+	if reply.Validate(map[string]any{"status": "LINKED"}) == nil || reply.Validate(map[string]any{"status": "UNLINKED", "username": "old"}) == nil {
+		t.Fatal("accepted incomplete or stale account")
+	}
+}
+
 func TestDevOpsSchemasRejectAuthorityAndTrustedProfileDrift(t *testing.T) {
 	document := loadDevOpsOpenAPI(t)
 	createSchema := compileDevOpsOpenAPISchema(t, document, "CreatePipelineRequest")
@@ -190,6 +210,14 @@ func TestDevOpsSchemasRejectAuthorityAndTrustedProfileDrift(t *testing.T) {
 	config["adapterId"] = string(GitLabAdapterID)
 	if err := connectionSchema.Validate(connection); err != nil {
 		t.Fatalf("GitLab configuration rejected: %v", err)
+	}
+	config["gitLabAccess"] = GitLabPersonal
+	if connectionSchema.Validate(connection) == nil {
+		t.Fatal("allowed personal access without a declared application")
+	}
+	config["gitLabOAuthRef"] = "operator-app"
+	if err := connectionSchema.Validate(connection); err != nil {
+		t.Fatal("rejected personal access", err)
 	}
 	config["webhookSecretRef"] = "unused"
 	if connectionSchema.Validate(connection) == nil {

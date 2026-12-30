@@ -26,6 +26,9 @@ func (effects *Effects) ApplySourceCredential(
 		return "", err
 	}
 	maximum := int64(256)
+	if plan.Purpose == sourcecredential.PurposeGitLabOAuth {
+		maximum = sourcecredential.GitLabApplicationLimit
+	}
 	if plan.Purpose == sourcecredential.PurposeWebhook {
 		maximum = 128
 	}
@@ -171,7 +174,7 @@ func sourceCredentialMaterialPath(
 	switch purpose {
 	case sourcecredential.PurposeWebhook:
 		root = layout.DevOpsWebhookCredentialRoot
-	case sourcecredential.PurposeFetch, sourcecredential.PurposeGitLabAPI:
+	case sourcecredential.PurposeFetch, sourcecredential.PurposeGitLabAPI, sourcecredential.PurposeGitLabOAuth:
 		root = layout.DevOpsFetchCredentialRoot
 	case sourcecredential.PurposeReport:
 		root = layout.DevOpsReportCredentialRoot
