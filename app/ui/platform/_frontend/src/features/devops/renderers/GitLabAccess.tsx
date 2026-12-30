@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Alert, Badge, Button, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
+import { ArrowUpRight, Clock3, Eye, GitBranch, Link2, LockKeyhole, UserRound } from "lucide-react";
+import { Alert, Badge, Brand, Button, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { validGitLabRef, type ConnectionReceipt, type GitLabAccount, type GitLabAction,
   type GitLabAccess, type repositoryBindingsClient } from "../repositories/repositoryBindings";
@@ -11,6 +12,7 @@ type Props = {
   client: ReturnType<typeof repositoryBindingsClient>;
   source: string;
   project: string;
+  matrixLogin?: string;
   onExpired(): void;
   onDenied(): void;
   onBack(): void;
@@ -59,11 +61,18 @@ type Command = GitLabAction | { action: "SAVE" } | { action: "RECHECK" };
 type Notice = "accessChanged" | "accessUnknown" | "recheckSent" | "linkStopped" | "disconnected" | "unconfirmed";
 type Pending = Extract<GitLabAccount, { status: "AUTHORIZE" }>;
 
-function AuthorizationLink({ pending, origin, finish }: {
+function AccountAvatar({ login }: { login?: string }) {
+  const initial = Array.from(login?.trim() ?? "")[0]?.toUpperCase();
+  return <span aria-hidden="true" className={styles.accountAvatar}>{initial || <UserRound size={20} />}</span>;
+}
+
+function AuthorizationLink({ pending, origin, project, source, matrixLogin, finish }: {
   pending: Pending; origin: string; finish(code?: string): void;
-}) {
+} & Pick<Props, "project" | "source" | "matrixLogin">) {
   const t = useTranslations("ProjectRepositories");
   const handler = useRef(finish);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => { heading.current?.focus(); }, []);
   useLayoutEffect(() => { handler.current = finish; });
   useEffect(() => {
     const channel = new BroadcastChannel("matrix.gitlab." + pending.state);
@@ -80,16 +89,46 @@ function AuthorizationLink({ pending, origin, finish }: {
   target.search = new URLSearchParams({ client_id: pending.clientId, redirect_uri: pending.redirectUri,
     response_type: "code", scope: "read_api", state: pending.state, code_challenge: pending.challenge,
     code_challenge_method: "S256" }).toString();
-  return <div className={styles.picker}>
-    <span>{t("authorizationHint")}</span>
-    <div className={styles.source}>
-      <Button asChild><a data-action="visit-gitlab" href={target.href} target="_blank" rel="noreferrer noopener">{t("visitGitLab")}</a></Button>
-      <Button variant="secondary" onClick={() => finish()}>{t("cancel")}</Button>
+  return <section className={styles.consent} aria-label={t("consentTitle")} data-gitlab-access={source}
+    data-gitlab-account="AUTHORIZE" onKeyDown={event => { if (event.key === "Escape") finish(); }}>
+    <header>
+      <div className={styles.services} aria-hidden="true">
+        <Brand variant="symbol" decorative /> Matrix <Link2 size={16} /> <GitBranch size={18} /> GitLab
+      </div>
+      <h2 tabIndex={-1} ref={heading}>{t("consentTitle")}</h2>
+      <p>{t("consentProject")} <bdi>{project}</bdi> · {t("teamConnection")} <bdi>{source}</bdi></p>
+    </header>
+    <div className={styles.consentAccounts}>
+      <div className={styles.account} data-matrix-account="">
+        <AccountAvatar login={matrixLogin} />
+        <div><small>{t("matrixAccount")}</small><strong><bdi>{matrixLogin || t("currentAccount")}</bdi></strong></div>
+      </div>
+      <div className={styles.account} data-gitlab-pending="">
+        <AccountAvatar />
+        <div><small>{t("pendingGitLab")}</small><strong><bdi>{target.host}</bdi></strong></div>
+      </div>
     </div>
-  </div>;
+    <div>
+      <div className={styles.permissionTitle}><h3>{t("consentScope")}</h3><Badge status="info">read_api</Badge></div>
+      <ul className={styles.permissions}>
+        <li><Eye size={18} aria-hidden="true" /><div><strong>{t("readScope")}</strong><p>{t("readScopeHint")}</p></div></li>
+        <li><GitBranch size={18} aria-hidden="true" /><div><strong>{t("scopeUse")}</strong><p>{t("scopeUseHint")}</p></div></li>
+        <li><LockKeyhole size={18} aria-hidden="true" /><div><strong>{t("noWrite")}</strong><p>{t("noWriteHint")}</p></div></li>
+      </ul>
+    </div>
+    <div className={styles.consentFooter}>
+      <p><Clock3 size={16} aria-hidden="true" />{t("authorizationHint")}</p>
+      <div>
+        <Button variant="secondary" data-action="cancel-grant" onClick={() => finish()}>{t("cancel")}</Button>
+        <Button asChild><a data-action="visit-gitlab" href={target.href} target="_blank" rel="noreferrer noopener">
+          {t("visitGitLab")}<ArrowUpRight aria-hidden="true" size={16} />
+        </a></Button>
+      </div>
+    </div>
+  </section>;
 }
 
-function AccessSettings({ initial, project, source, client, reload, onBack, onDenied, onExpired }: Props & {
+function AccessSettings({ initial, project, source, matrixLogin, client, reload, onBack, onDenied, onExpired }: Props & {
   initial: ConnectionReceipt; reload(): void;
 }) {
   const t = useTranslations("ProjectRepositories");
@@ -115,7 +154,7 @@ function AccessSettings({ initial, project, source, client, reload, onBack, onDe
     panel.current?.focus();
     return () => { active.current?.abort(); active.current = undefined; };
   }, []);
-  useEffect(() => { if (!busy) panel.current?.focus({ preventScroll: true }); }, [busy, editing, confirm]);
+  useEffect(() => { if (!busy) panel.current?.focus({ preventScroll: true }); }, [busy, editing, confirm, waiting]);
   async function run(command: Command) {
     if (active.current) return;
     const controller = new AbortController();
@@ -163,6 +202,11 @@ function AccessSettings({ initial, project, source, client, reload, onBack, onDe
     setApp(spec.gitLabOAuthRef ?? "");
     setConfirm(undefined); setNotice(undefined); edit(false);
   };
+  if (waiting) return <AuthorizationLink pending={account} origin={spec.endpointOrigin} project={project}
+    source={source} matrixLogin={matrixLogin} finish={code => {
+      if (code) void run({ action: "EXCHANGE", code, state: account.state });
+      else { setAccount(undefined); setNotice("linkStopped"); }
+    }} />;
   return <Wizard.Page title={t("accessTitle")} back={{ label: t("choose"), onClick: onBack }} busy={busy}
     actions={<Button variant="secondary" disabled={busy} onClick={onBack}>{t("previous")}</Button>}>
     <div className={styles.picker} tabIndex={-1} ref={panel} data-gitlab-access={source}>
@@ -200,22 +244,26 @@ function AccessSettings({ initial, project, source, client, reload, onBack, onDe
           <span>{t("gitLabRef")} · <bdi>{spec.fetchCredentialRef}</bdi></span>
           <span>{t(personal ? "personalHint" : paused ? "pausedHint" : "teamHint")}</span>
           <div className={styles.source}>
-            <Button variant="secondary" data-action="manage-team" disabled={busy || waiting}
+            <Button variant="secondary" data-action="manage-team" disabled={busy}
               onClick={() => { setAccount(undefined); setNotice(undefined); edit(true); }}>{t("editTeam")}</Button>
-            {!paused && <Button variant="secondary" data-action="recheck-team" disabled={busy || waiting}
+            {!paused && <Button variant="secondary" data-action="recheck-team" disabled={busy}
               onClick={() => run({ action: "RECHECK" })}>{t("recheckTeam")}</Button>}
           </div>
         </section>
         {spec.gitLabOAuthRef && <section className={styles.candidate} data-gitlab-account={account?.status ?? "UNKNOWN"}>
           <strong>{t("myGrant")} · <bdi>{project}</bdi></strong>
           {personal && <span>{t("grantHint")}</span>}
-          {account?.status === "LINKED" && <span><bdi>@{account.username}</bdi> · ID {account.userId} · {t("tokenUntil")}{" "}
-            <time dateTime={new Date(account.expiresAt * 1000).toISOString()}>{new Date(account.expiresAt * 1000).toISOString().slice(0, 19).replace("T", " ")} UTC</time></span>}
+          {account?.status === "LINKED" && <div className={styles.account} data-gitlab-linked="">
+            <AccountAvatar login={account.username} />
+            <div>
+              <strong><bdi>@{account.username}</bdi> · ID {account.userId}</strong>
+              <small>{t("tokenUntil")}{" "}
+                <time dateTime={new Date(account.expiresAt * 1000).toISOString()}>{new Date(account.expiresAt * 1000).toISOString().slice(0, 19).replace("T", " ")} UTC</time>
+              </small>
+            </div>
+          </div>}
           {personal && account?.status === "UNLINKED" && <span>{t("notLinked")}</span>}
-          {waiting ? <AuthorizationLink pending={account} origin={spec.endpointOrigin} finish={code => {
-            if (code) void run({ action: "EXCHANGE", code, state: account.state });
-            else { setAccount(undefined); setNotice("linkStopped"); }
-          }} /> : <div className={styles.source}>
+          <div className={styles.source}>
             {personal && <Button disabled={busy} variant="secondary" data-action="grant-status"
               onClick={() => run({ action: "STATUS" })}>{t("checkGrant")}</Button>}
             {personal && account?.status === "UNLINKED" && <Button data-action="begin-grant" disabled={busy || typeof BroadcastChannel === "undefined"}
@@ -223,10 +271,10 @@ function AccessSettings({ initial, project, source, client, reload, onBack, onDe
             {account?.status !== "UNLINKED" && account?.status !== "REVOKE_UNCONFIRMED" &&
               <Button variant="secondary" disabled={busy} data-action="disconnect-gitlab"
                 onClick={() => setConfirm("DISCONNECT")}>{t("unlink")}</Button>}
-          </div>}
+          </div>
         </section>}
       </>}
-      {!confirm && <Button className={styles.mode} variant="secondary" disabled={busy || waiting}
+      {!confirm && <Button className={styles.mode} variant="secondary" disabled={busy}
         data-action="reload-gitlab" onClick={reload}>{t("reloadAccess")}</Button>}
     </div>
   </Wizard.Page>;

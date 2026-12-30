@@ -34,7 +34,7 @@ const SoftwareReleases = lazy(() => import("./SoftwareReleases"));
 const interactivePreview = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_MATRIX_DEVOPS_RUN_PREVIEW === "1";
 const RunExample = interactivePreview ? lazy(() => import("./PipelineRunPreview")) : null;
 type WorkspaceProps = {
-  sessionId?: string; subjectId?: string;
+  sessionId?: string; subjectId?: string; matrixLogin?: string;
   view?: DevOpsView; changeView?: (view: DevOpsView) => void;
   routes?: DeliveryRoutes; tenant: string; credential: string; version: string; salesClosed: boolean;
   git: boolean; zot: boolean; hosting: boolean; canProvision: boolean;
@@ -72,7 +72,7 @@ export default function DevOpsWorkspace(props: WorkspaceProps) {
   return <Workspace key={JSON.stringify([props.tenant, props.credential, props.sessionId, props.subjectId, props.routes?.devops, props.routes?.hosting, props.version])} {...props} />;
 }
 
-function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId, subjectId }: WorkspaceProps) {
+function Workspace({ view = "overview", changeView, routes = installedRoutes, tenant, credential, version, salesClosed, git, zot, hosting, canProvision, sessionId, subjectId, matrixLogin }: WorkspaceProps) {
   const publishMenu = useContext(Sider.MenuContext);
   const messages = useMessages();
   const t = useTranslations("PipelineConsole");
@@ -482,7 +482,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "project-repositories" && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectRepositories key={project} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <ProjectRepositories key={project} matrixLogin={matrixLogin} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "repositories"; backToParent(); }} />
       </Suspense>;

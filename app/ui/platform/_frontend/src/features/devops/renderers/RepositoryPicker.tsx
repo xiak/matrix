@@ -12,6 +12,7 @@ import styles from "./ProjectRepositories.module.css";
 type Props = {
   client: ReturnType<typeof repositoryBindingsClient>;
   project: ResourceChoice;
+  matrixLogin?: string;
   onExpired(): void;
   onDenied(): void;
   onClose(submitted: boolean): void;
@@ -29,7 +30,7 @@ function suggestedId(spec: RepositoryBindingSpec) {
   return part(spec.sourceConnectionId).slice(0, 62 - suffix.length).replace(/-$/, "") + "-" + suffix;
 }
 
-export function RepositoryPicker({ client, project, onExpired, onDenied, onClose }: Props) {
+export function RepositoryPicker({ client, project, matrixLogin, onExpired, onDenied, onClose }: Props) {
   const t = useTranslations("ProjectRepositories");
   const [source, setSource] = useState("");
   const [manual, setManual] = useState(false);
@@ -120,7 +121,7 @@ export function RepositoryPicker({ client, project, onExpired, onDenied, onClose
     setBusy(false);
     focus();
   }
-  if (managing) return <GitLabAccessPage key={source} client={client} source={source} project={project.id}
+  if (managing) return <GitLabAccessPage key={source} client={client} source={source} project={project.id} matrixLogin={matrixLogin}
     onExpired={onExpired} onDenied={onDenied} onBack={() => manage(false)} />;
   if (connecting) return <GitLabConnection client={client} onExpired={onExpired} onDenied={onDenied} onBack={id => {
     setConnecting(false);

@@ -14,13 +14,13 @@ import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
 type Props = {
-  routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
+  routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; matrixLogin?: string;
   salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, backLabel, onBack, onExpired, salesClosed }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, matrixLogin, backLabel, onBack, onExpired, salesClosed }: Props) {
   const t = useTranslations("ProjectRepositories");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [cursors, browse] = useState<string[]>([]);
@@ -84,7 +84,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   const error = problem && <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert>;
   if (adding && page && !salesClosed) return <section className={styles.workspace} data-project-repositories={project.id}>
     <ContentPage.Heading title={t("title")} scrollKey="add-repository" />
-    <RepositoryPicker client={client} project={project}
+    <RepositoryPicker client={client} project={project} matrixLogin={matrixLogin}
       onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
       onClose={submitted => {
         setAdding(false);
