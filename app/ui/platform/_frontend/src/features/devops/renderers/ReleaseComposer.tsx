@@ -283,7 +283,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
       actions={!development && <>
         {saved && <span role="status"><CheckCircle2 aria-hidden />{t("saved")}</span>}
         {draft && <span>{t("unsaved")}</span>}
-        {flow && <Button variant="ghost" size="small" data-action="preview-permissions" aria-haspopup="dialog"
+        {flow && <Button variant="ghost" size="small" data-compact-action="" data-action="preview-permissions" aria-haspopup="dialog"
           title={t("preview.title")} aria-label={t("preview.title")}
           disabled={pending} onClick={() => setPermissionsOpen(true)}><ShieldCheck aria-hidden /><span>{t("preview.title")}</span></Button>}
         {flow && permissionsOpen && !intent && <PermissionPreview flow={flow} project={project} credential={credential}

@@ -2,8 +2,8 @@
 
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, CheckCheck, ChevronRight, FileCode2, FlaskConical, Plus, ScanSearch } from "lucide-react";
-import { Alert, Badge, Button, Card, Checkbox, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
+import { ArrowRight, CheckCheck, ChevronRight, FileCode2, FlaskConical, ScanSearch } from "lucide-react";
+import { Alert, Badge, Button, Card, Checkbox, CreateButton, PageHeader, TableToolbar, Dialog, FormField, NativeSelect, TextArea } from "@ui/xiak";
 import { TaskDetail } from "./TaskDetail";
 import { ScriptChecks } from "./ScriptChecks";
 import { addScript, fileLimit, previewWaves, type PreviewNode } from "../domain/verificationPreview";
@@ -216,10 +216,8 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
       <div className={styles.line} role="group" aria-label={t("dependency")}>
         {orders.map(item => <Button key={item} variant="secondary" size="small" aria-pressed={order === item}
           data-graph-order={item} disabled={locked} onClick={() => change(graphText(item))}>{t(item)}</Button>)}
-        {script && <Button ref={add} data-action="add-script" variant="secondary" size="small" disabled={locked || !order}
-          onClick={() => order && editNodes(addScript(goNodes(order), "script-1"))}>
-          <Plus size={16} aria-hidden />{scriptText("add")}
-        </Button>}
+        {script && <CreateButton ref={add} data-action="add-script" variant="secondary" label={scriptText("add")}
+          disabled={locked || !order} onClick={() => order && editNodes(addScript(goNodes(order), "script-1"))} />}
       </div>
       {order ? <Drawing order={order} trial={trial} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
       <details className={styles.text}>

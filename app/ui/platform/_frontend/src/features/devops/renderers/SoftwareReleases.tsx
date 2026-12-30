@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { GitCommitHorizontal, Package, Pencil, Plus, Tag } from "lucide-react";
+import { GitCommitHorizontal, Package, Pencil, Tag } from "lucide-react";
 import {
-  Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
+  Alert, Badge, Button, Checkbox, CreateButton, Dialog, EmptyState, FormField, Input, NativeSelect, RegionSpinner,
   PageHeader, Table, TableToolbar, TextArea, UserReference, useTableHistory, type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
@@ -80,8 +80,8 @@ export default function SoftwareReleases(props: Props) {
       back={{ label: props.source ? t("changes") : props.backLabel ?? t("back"), disabled: busy, onClick: onBack }}
       refresh={pipeline ? { action: "refresh-releases", label: t("refresh"), refreshing: canRead && !result,
         onClick: () => { deny(false); refresh(revision + 1); } } : undefined}
-      actions={pipeline && !denied && !salesClosed && <Button data-action="new-release" title={t("create")} aria-haspopup="dialog" onClick={() => pick(true)}>
-        <Plus aria-hidden /><span>{t("create")}</span></Button>} />}
+      actions={pipeline && !denied && !salesClosed && <CreateButton data-action="new-release" label={t("create")}
+        aria-haspopup="dialog" onClick={() => pick(true)} />} />}
     {pipeline && list && <TableToolbar variant="plain" controls={
       <NativeSelect name="release-pipeline" value={pipeline.id} aria-label={t("pipeline")} title={pipeline.id}
         onChange={(event) => {

@@ -179,6 +179,7 @@ button.returnLink > svg {
 }
 .pageIdentity > bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pageActions { margin-inline-start: auto; justify-content: flex-end; }
+.pageActions [data-create] { flex: none; white-space: nowrap; }
 .pageActions:empty { display: none; }
 .pageHeader:has(.pageSearch) { column-gap: var(--xiak-toolbar-gap); }
 .pageSearch {
@@ -197,7 +198,8 @@ button.returnLink > svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pageSearch .pageIdentity:not(:has(> bdi)), .pageSearch:has([data-filter-toggle]) .pageIdentity { flex-wrap: nowrap; }
+.pageSearch .pageIdentity:not(:has(> bdi)), .pageSearch:has([data-filter-toggle]) .pageIdentity,
+.pageHeader:has([data-create]) .pageSearch .pageIdentity { flex-wrap: nowrap; }
 .pageSearch:has([data-filter-toggle]) > .pageIdentity { flex: 1 1 0; }
 @container xiak-search (width > 32rem) {
   .pageSearch .pageIdentity { flex-wrap: nowrap; }
@@ -207,10 +209,15 @@ button.returnLink > svg {
   .pageSearch .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
 }
 @container xiak-search (width < 12rem) {
-  .pageSearch:has([data-filter-toggle]) .pageIdentity > bdi { display: none; }
+  .pageSearch .pageIdentity > bdi { display: none; }
 }
 @container matrix-page-content (width < 38rem) {
   .pageIdentity:has(> select) { display: contents; }
+  .pageIdentity:has(> [data-page-picker]) { display: contents; }
+  .pageIdentity > [data-page-picker] { order: 1; flex: 1 0 100%; }
+  /* Leave space for the primary action before collapsing its label. */
+  .pageActions [data-compact-action] { width: var(--xiak-control-height); padding-inline: 0; }
+  .pageActions [data-compact-action] > span { display: none; }
   .pageHeader:has(.refresh, .pageSearch) .returnLink { width: var(--xiak-control-height); justify-content: center; }
   .pageHeader:has(.refresh, .pageSearch) .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
 }
@@ -228,24 +235,16 @@ button.returnLink > svg {
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .pageActions > .refresh ~ button[title]:has(> svg + span) {
-    width: var(--xiak-control-height);
-    padding-inline: 0;
-  }
-  .pageActions > .refresh ~ button[title] > svg + span {
-    position: absolute;
-    width: .0625rem;
-    height: .0625rem;
-    clip-path: inset(50%);
-    overflow: hidden;
-  }
+  .pageActions [data-create] { width: var(--xiak-control-height); padding-inline: 0; }
+  .pageActions [data-create] > span { display: none; }
   /* The command portal stays mounted while a wizard replaces the directory. */
   .pageHeader:has(.pageActions > .refresh:only-child, .pageActions > .refresh:first-child + div:empty:last-child) .pageIdentity { flex-basis: 0; }
 }
 @container matrix-page-content (width < 16rem) {
   .pageHeader:has(.pageSearch) { --xiak-toolbar-gap: 0rem; }
   .pageHeader:has(.pageActions > .refresh) .pageSearch { flex-basis: 7rem; }
-  .pageSearch:has([data-filter-toggle]) .pageTitle { font-size: var(--xiak-font-size-body); }
+  .pageSearch:has([data-filter-toggle]) .pageTitle,
+  .pageHeader:has([data-create]) .pageSearch .pageTitle { font-size: var(--xiak-font-size-body); }
   .pageSearch > .pageIdentity > bdi { display: none; }
 }
 

@@ -4,7 +4,7 @@ import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { useTranslations } from "next-intl";
 import { Ban, CalendarCheck2, CheckCircle2, ChevronRight, CircleDashed, CircleStop, CircleX, GitBranch, GitPullRequest,
   LayoutGrid, ListTree, LoaderCircle, PackageCheck, PanelRight, Plus, Rocket, SkipForward, SlidersHorizontal, Trash2, UserCheck, Workflow } from "lucide-react";
-import { Button, FormField, NativeSelect } from "@ui/xiak";
+import { Button, CreateButton, FormField, NativeSelect } from "@ui/xiak";
 import {
   connect, coordinate, inventoryPolicies, isRoot, kinds, outputs, planNodes, releaseNodeLimit, targets,
   type Branch, type Graph, type InventoryPolicy, type Kind, type ReleaseNode
@@ -248,8 +248,8 @@ export function ReleaseCanvas({ graph: saved, steps, state: batchState, pipeline
   }}>
     <div className={styles.canvasColumn} ref={canvas}>
       <div className={styles.palette}>
-        {narrow && editable && <Button size="small" variant="ghost" aria-expanded={toolsOpen}
-          onClick={() => setToolsOpen(!toolsOpen)}><Plus aria-hidden />{t("nodes")}</Button>}
+        {narrow && editable && <CreateButton variant="ghost" aria-expanded={toolsOpen}
+          label={t("nodes")} onClick={() => setToolsOpen(!toolsOpen)} />}
         {editable && <div className={styles.kinds} hidden={narrow && !toolsOpen} role="group" aria-label={t("nodes")}>
           {kinds.map(kind => {
             const Icon = icons[kind];

@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil } from "lucide-react";
 import {
-  Alert, Badge, Button, ContentPage, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
+  Alert, Badge, Button, ContentPage, CreateButton, Dialog, EmptyState, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
   type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
@@ -72,9 +72,7 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
       back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
       refresh={{ action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
         onClick: () => { deny(false); reload(revision + 1); } }}
-      actions={!denied && !salesClosed && !linked && <Button data-action="new-requirement" title={t("new")} onClick={() => open("new")}>
-        <Plus aria-hidden /><span>{t("new")}</span>
-      </Button>} />}
+      actions={!denied && !salesClosed && !linked && <CreateButton data-action="new-requirement" label={t("new")} onClick={() => open("new")} />} />}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
       !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} result={result} pages={pages}
         initial={position} remember={remember} browse={browse} open={open} view={view} update={update} search={(release) => {

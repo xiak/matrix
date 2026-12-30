@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Checkbox, FormField, Input, NativeSelect } from "@ui/xiak";
+import { Trash2 } from "lucide-react";
+import { Badge, Button, Checkbox, CreateButton, FormField, Input, NativeSelect } from "@ui/xiak";
 import { addScript, fileLimit, nextScript, previewWaves, removeScript, type CheckID, type PreviewNode } from "../domain/verificationPreview";
 import type { ScriptTask } from "../repositories/taskCatalog";
 import styles from "./VerificationGraph.module.css";
@@ -40,10 +40,8 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
         aria-pressed={node.id === current.id} aria-controls={panel} onClick={() => select(node.id)}>
         {node.id}
       </Button>)}
-      <Button data-action="add-script" size="small" variant="secondary" disabled={locked || !available}
-        onClick={() => available && resize(addScript(nodes, available), available)}>
-        <Plus size={16} aria-hidden />{t("script.add")}
-      </Button>
+      <CreateButton data-action="add-script" variant="secondary" label={t("script.add")} disabled={locked || !available}
+        onClick={() => available && resize(addScript(nodes, available), available)} />
     </div>
     <div id={panel} className={styles.config} data-graph-node={current.id} data-script-node={params && current.id}>
       <div className={styles.instance}>

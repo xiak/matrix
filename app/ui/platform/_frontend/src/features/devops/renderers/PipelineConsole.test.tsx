@@ -4921,11 +4921,18 @@ it("combines team task filters with the local keyword without changing the activ
   chooseOption(filter, /全部状态|All statuses/);
   expect(teamCard().dataset.teamTask).toBe(teamId);
   expect(reads).toHaveBeenCalledTimes(4);
+  const add = projectAction("create-team-task");
+  expect(add.disabled).toBe(false);
   fireEvent.click(projectAction("refresh-team-tasks"));
+  expect(add.disabled).toBe(true);
+  fireEvent.click(add);
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(teamCard()).toBeNull();
   expect(document.querySelector("[data-filter-toggle=task-state]:disabled")).toBeTruthy();
   expect((screen.getByRole("searchbox") as HTMLInputElement).disabled).toBe(true);
   await waitFor(() => expect(teamCard()?.dataset.teamTask).toBe(teamId));
+  expect(projectAction("create-team-task")).toBe(add);
+  expect(add.disabled).toBe(false);
   expect(document.querySelector("[data-filter-toggle=task-state]")).toBeNull();
   expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("联调");
 });

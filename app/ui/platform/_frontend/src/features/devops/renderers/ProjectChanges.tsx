@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ChartNoAxesCombined, GitPullRequest } from "lucide-react";
-import { Alert, Button, EmptyState, ExpandableFilters, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
+import { Alert, Button, CreateButton, EmptyState, ExpandableFilters, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
@@ -201,8 +201,8 @@ function Evidence({ row, marker, location, visit, client, onExpired, onRelated, 
               onClick={() => setOpen("timing")}>{timing("title")}</Button>
             {asset && <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
               onClick={() => setOpen("supply")}>{chain("title")}</Button>}
-            {source && listed && onCreateRelease && <Button data-action="create-release" size="small" variant="secondary"
-              onClick={() => onCreateRelease(source)}>{releases("create")}</Button>}
+            {source && listed && onCreateRelease && <CreateButton data-action="create-release" variant="secondary"
+              label={releases("create")} onClick={() => onCreateRelease(source)} />}
           </>,
           choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
           openPipeline: listed ? () => visit({ ...location, mode: "pipeline" }, true) : undefined }} />}

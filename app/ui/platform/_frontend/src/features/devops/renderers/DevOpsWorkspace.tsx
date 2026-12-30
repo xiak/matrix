@@ -2,8 +2,8 @@
 
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
-import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, GitBranch, Plus, Server, X } from "lucide-react";
-import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, Dialog, FormField, Input, Sider, LoadingNotice,
+import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, FolderPlus, GitBranch, Server, X } from "lucide-react";
+import { NativeSelect, ContentPage, Card, useTableHistory, Alert, Badge, Button, CreateButton, Dialog, FormField, Input, Sider, LoadingNotice,
   ExpandableFilters, PageHeader, Table, defaultTablePageSize, Typography } from "@ui/xiak";
 import { DirectoryTable } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
@@ -634,12 +634,13 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const projectAction = direct ? <Button variant="ghost" iconOnly={!managing} data-action="switch-project-id" aria-expanded={switching}
     aria-label={t("switchProject")} title={t("switchProject")} onClick={() => { setLookup(""); setSwitching(!switching); }}>
     <ArrowLeftRight aria-hidden />{managing && t("switchProject")}
-  </Button> : !salesClosed && <Button variant={managing ? "primary" : "ghost"} iconOnly={!managing} ref={setAddTrigger}
-    className={managing ? styles.createProject : undefined}
-    disabled={locked} aria-label={t("addProject")} title={t("addProject")} onClick={() => setAdding(true)}>
-    <Plus aria-hidden />{managing && <span>{t("addProject")}</span>}</Button>;
+  </Button> : !salesClosed && (managing
+    ? <CreateButton ref={setAddTrigger} label={t("addProject")} disabled={locked} onClick={() => setAdding(true)} />
+    : <Button variant="ghost" iconOnly ref={setAddTrigger} disabled={locked} aria-label={t("addProject")}
+      title={t("addProject")} onClick={() => setAdding(true)}><FolderPlus aria-hidden /></Button>);
   const pageView = projectHome ? "overview" : view;
-  const projectPicker = !managing && ((directory && active) || (projectHome && refreshing)) && pageView !== "environments" && <div className={styles.project}>
+  const projectPicker = !managing && ((directory && active) || (projectHome && refreshing)) && pageView !== "environments" &&
+    <div className={styles.project} data-page-picker={pageView === "pipelines" || undefined}>
     <NativeSelect aria-label={t("project")} ref={projectSelect} className={styles.projectSelect} name="project" value={project} title={project}
       disabled={locked} onChange={(event) => selectProject(event.currentTarget.value)}>
       {!directory ? <option value={project} disabled>{t("loadingWorkspace")}</option> :
