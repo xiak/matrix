@@ -103,7 +103,8 @@ func NewRepositoryBinding(
 		return devopsv1.RepositoryBinding{}, err
 	}
 	if request.ProjectID != project.Metadata.ID ||
-		request.Spec.SourceConnectionID != connection.Metadata.ID {
+		request.Spec.SourceConnectionID != connection.Metadata.ID ||
+		!devopsv1.RepositoryMatchesSource(connection.Spec.AdapterID, request.Spec) {
 		return devopsv1.RepositoryBinding{}, ErrReferenceMismatch
 	}
 	binding := devopsv1.RepositoryBinding{
@@ -151,7 +152,8 @@ func UpdateRepositoryBinding(
 		current.ProjectID != project.Metadata.ID ||
 		current.Spec.SourceConnectionID != connection.Metadata.ID ||
 		request.Spec.SourceConnectionID != current.Spec.SourceConnectionID ||
-		request.Spec.ExternalRepositoryID != current.Spec.ExternalRepositoryID {
+		request.Spec.ExternalRepositoryID != current.Spec.ExternalRepositoryID ||
+		!devopsv1.RepositoryMatchesSource(connection.Spec.AdapterID, request.Spec) {
 		return devopsv1.RepositoryBinding{}, ErrReferenceMismatch
 	}
 	if err := validateMutation(current.Metadata, expectedResourceVersion, updatedAt); err != nil {

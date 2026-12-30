@@ -21,11 +21,31 @@ export type RepositoryCandidates = {
   scope: Scope; projectId: string; sourceConnectionId: string; sourceConnectionVersion: number;
   observedAt: string; page: number; hasMore: boolean; items: RepositoryBindingSpec[];
 };
+export type GitLabSource = { connectionId: string; endpointOrigin: string; fetchCredentialRef: string };
+type ConnectionReceipt = {
+  apiVersion: string; kind: string; metadata: RepositoryBinding["metadata"];
+  spec: { adapterId: string; endpointOrigin: string; fetchCredentialRef: string };
+  status: { health: string; reason: string; observedAt: string };
+};
 type Page<T> = { scope: Scope; projectId: string; items: T[]; nextAfter?: string };
 
 const name = new RegExp("^" + namePattern + "$");
 const id = (value: string) => typeof value === "string" && pipelineID.test(value);
 function reject(): never { throw new Error("INVALID_REPOSITORY_BINDING"); }
+
+export function validGitLabOrigin(value: string) {
+  if (value.length > 512 || !/^https:\/\/[a-z0-9.-]+(?::[1-9]\d{0,4})?$/.test(value)) return false;
+  try {
+    const { hostname, host } = new URL(value);
+    return ("https://" + host === value || "https://" + host + ":443" === value) &&
+      hostname !== "localhost" && !hostname.endsWith(".localhost") && hostname.length <= 253 &&
+      hostname.split(".").every(part => name.test(part));
+  } catch { return false; }
+}
+
+export function validGitLabRef(ref: string) {
+  return id(ref) && !/^glpat-/i.test(ref);
+}
 
 function stamp(value: string) {
   if (!isUTCInstant(value) || value.length > 27) reject();
@@ -94,6 +114,22 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
         if (!id(item?.id) || typeof item.name !== "string" || !name.test(item.name) || Object.keys(item).length !== 2) reject();
         return item.id;
       });
+    },
+    async connectGitLab({ connectionId, endpointOrigin, fetchCredentialRef }: GitLabSource, key: string, signal: AbortSignal) {
+      if (!tenant || !credential || !id(project) || !key || !name.test(connectionId) || !validGitLabOrigin(endpointOrigin) ||
+          !validGitLabRef(fetchCredentialRef)) reject();
+      const spec = { adapterId: "source-adapter-gitlab-v1", endpointOrigin, fetchCredentialRef };
+      const { body, status } = await requestJSONResponse<ConnectionReceipt>(routes.devops + "source-connections", {
+        method: "POST", signal, headers: { ...headers, "Idempotency-Key": key, "Content-Type": "application/json" },
+        body: JSON.stringify({ id: connectionId, name: connectionId, spec })
+      });
+      const meta = body?.metadata;
+      if (status !== 201 || body?.apiVersion !== "devops.matrix.xiak.com/v1" || body.kind !== "SourceConnection" ||
+          meta?.scope?.tenantId !== tenant || meta.id !== connectionId || meta.name !== connectionId || meta.resourceVersion !== 1 ||
+          body.spec?.adapterId !== spec.adapterId || body.spec.endpointOrigin !== endpointOrigin ||
+          body.spec.fetchCredentialRef !== fetchCredentialRef || Object.keys(body.spec).length !== 3 ||
+          body.status?.health !== "PENDING" || body.status.reason !== "CONFIGURATION_CHANGED" ||
+          stamp(meta.createdAt) !== stamp(meta.updatedAt) || stamp(meta.createdAt) !== stamp(body.status.observedAt)) reject();
     },
     async discover(source: string, number: number, signal: AbortSignal) {
       if (!credential || !tenant || !id(project) || !id(source) || !Number.isSafeInteger(number) || number < 1 || number > 10000) reject();

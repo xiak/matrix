@@ -1,0 +1,310 @@
+// Package gitlab adapts GitLab REST v4 projects and branches for the
+// source observer. It does not register ingress, execution or publication.
+package gitlab
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcehttp"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/sourcecredential"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
+)
+
+type CredentialResolver interface {
+	Resolve(context.Context, devops.ResourceScope, devops.ResourceID) (sourcecredential.Material, error)
+}
+type TrustResolver interface {
+	Resolve(context.Context, devops.ResourceScope, string) (*x509.CertPool, bool, error)
+}
+
+type Observer struct {
+	credentials CredentialResolver
+	trust       TrustResolver
+}
+
+func NewObserver(credentials CredentialResolver, trust TrustResolver) (*Observer, error) {
+	if credentials == nil || trust == nil {
+		return nil, errors.New("GitLab source resolvers are required")
+	}
+	return &Observer{credentials: credentials, trust: trust}, nil
+}
+
+func (*Observer) ID() devops.ResourceID { return devops.GitLabAdapterID }
+
+type session struct {
+	client     *http.Client
+	origin     string
+	credential sourcecredential.Material
+}
+
+func (s *session) close() {
+	s.client.CloseIdleConnections()
+	s.credential.Clear()
+}
+
+func (o *Observer) open(ctx context.Context, c devops.SourceConnection) (*session, devops.SourceConnectionHealthReason) {
+	origin, scope := c.Spec.EndpointOrigin, c.Metadata.Scope
+	if _, managed := sourcetrust.PublicOrigin(origin); managed {
+		return nil, devops.SourceConnectionReasonProviderUnsupported
+	}
+	ref, err := sourcecredential.GitLabAPIReference(c.Metadata.ID, origin, c.Spec.FetchCredentialRef)
+	if err != nil {
+		return nil, devops.SourceConnectionReasonSecretUnavailable
+	}
+	roots, custom, err := o.trust.Resolve(ctx, scope, origin)
+	if err != nil || custom != (roots != nil) || custom && len(roots.Subjects()) == 0 {
+		return nil, devops.SourceConnectionReasonProviderUnavailable
+	}
+	material, err := o.credentials.Resolve(ctx, scope, ref)
+	if err != nil || len(material.Current) == 0 || len(material.Previous) != 0 {
+		material.Clear()
+		return nil, devops.SourceConnectionReasonSecretUnavailable
+	}
+	return &session{client: sourcehttp.ReadClient(roots), origin: origin, credential: material}, ""
+}
+
+// The server may omit pagination counts. A Link is only a continuation
+// signal. Neither that URL nor a project URL is ever a request destination.
+func (s *session) get(ctx context.Context, path string, target any, page uint64) (string, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.origin+"/api/v4/"+path, nil)
+	if err != nil {
+		return domain.SourceUnavailable, false
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("PRIVATE-TOKEN", string(s.credential.Current))
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return domain.SourceUnavailable, false
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return domain.SourceDenied, false
+	case http.StatusTooManyRequests:
+		return domain.SourceThrottled, false
+	case http.StatusNotFound:
+		return domain.SourceChanged, false
+	case http.StatusOK:
+	default:
+		return domain.SourceUnavailable, false
+	}
+	if !sourcehttp.ValidJSONMediaType(resp.Header.Get("Content-Type")) {
+		return domain.SourceUnavailable, false
+	}
+	// Full GitLab project metadata includes permissions and optional settings.
+	const limit = 512 * 1024
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	defer clear(data)
+	if err != nil || len(data) > limit || sourcehttp.RejectAmbiguousJSON(data) != nil || json.Unmarshal(data, target) != nil {
+		return domain.SourceUnavailable, false
+	}
+	more := strings.Contains(strings.Join(resp.Header.Values("Link"), ","), `rel="next"`)
+	next := resp.Header.Values("X-Next-Page")
+	if len(next) > 1 || len(next) == 1 && next[0] != "" && next[0] != strconv.FormatUint(page+1, 10) {
+		return domain.SourceUnavailable, false
+	}
+	if len(next) == 1 && next[0] != "" {
+		more = true
+	}
+	if page == 0 && more || page != 0 && !pageMatches(resp.Header, page) {
+		return domain.SourceUnavailable, false
+	}
+	return domain.SourceReadable, more
+}
+
+func pageMatches(h http.Header, page uint64) bool {
+	for k, want := range map[string]uint64{"X-Page": page, "X-Per-Page": devops.RepositoryDiscoveryPageSize} {
+		if v := h.Values(k); len(v) > 1 || len(v) == 1 && v[0] != strconv.FormatUint(want, 10) {
+			return false
+		}
+	}
+	return true
+}
+
+func (o *Observer) ObserveSourceConnection(ctx context.Context, c devops.SourceConnection) (domain.SourceConnectionHealthObservation, error) {
+	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil {
+		return domain.SourceConnectionHealthObservation{}, errors.New("invalid GitLab source connection")
+	}
+	s, reason := o.open(ctx, c)
+	if s != nil {
+		defer s.close()
+		var user struct {
+			ID    int64  `json:"id"`
+			State string `json:"state"`
+		}
+		status, _ := s.get(ctx, "user", &user, 0)
+		switch {
+		case status == domain.SourceDenied || status == domain.SourceReadable && user.ID > 0 && user.State != "active":
+			reason = devops.SourceConnectionReasonCredentialRejected
+		case status == domain.SourceReadable && user.ID > 0 && user.State == "active":
+			return domain.SourceConnectionHealthObservation{Health: devops.SourceConnectionReady, Reason: devops.SourceConnectionReasonObserved}, nil
+		default:
+			reason = devops.SourceConnectionReasonProviderUnavailable
+		}
+	}
+	return domain.SourceConnectionHealthObservation{Health: devops.SourceConnectionUnavailable, Reason: reason}, ctx.Err()
+}
+
+type access struct {
+	Level int `json:"access_level"`
+}
+type project struct {
+	ID               int64  `json:"id"`
+	Path             string `json:"path_with_namespace"`
+	DefaultBranch    string `json:"default_branch"`
+	Archived         *bool  `json:"archived"`
+	Empty            *bool  `json:"empty_repo"`
+	RepositoryAccess string `json:"repository_access_level"`
+	Permissions      struct {
+		Project access `json:"project_access"`
+		Group   access `json:"group_access"`
+	} `json:"permissions"`
+}
+
+func (p project) spec(connection devops.ResourceID) (devops.RepositoryBindingSpec, string) {
+	r := devops.RepositoryBindingSpec{SourceConnectionID: connection, ExternalRepositoryID: devops.ResourceID(strconv.FormatInt(p.ID, 10)), RepositoryPath: p.Path, TrustedDefaultBranch: p.DefaultBranch}
+	switch {
+	case p.ID <= 0 || p.Path == "" || p.Archived == nil || p.Empty == nil:
+		return r, domain.SourceUnavailable
+	case *p.Archived || *p.Empty || p.DefaultBranch == "" || p.RepositoryAccess == "disabled":
+		return r, domain.SourceDenied
+	case p.RepositoryAccess != "enabled" && p.RepositoryAccess != "private":
+		return r, domain.SourceUnavailable
+	case devops.ValidateRepositoryBindingSpec(r) != nil:
+		return r, domain.SourceUnsupported
+	default:
+		return r, domain.SourceReadable
+	}
+}
+
+var objectID = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
+
+// A visible project may be empty or have a disabled or restricted repository.
+// Require a readable current default branch. Never consume a web or clone URL.
+func (s *session) branch(ctx context.Context, r devops.RepositoryBindingSpec) string {
+	var b struct {
+		Name    string `json:"name"`
+		Default *bool  `json:"default"`
+		Commit  struct {
+			ID string `json:"id"`
+		} `json:"commit"`
+	}
+	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID)+"/repository/branches/"+url.PathEscape(r.TrustedDefaultBranch), &b, 0)
+	if status != domain.SourceReadable {
+		return status
+	}
+	if b.Default == nil || !objectID.MatchString(b.Commit.ID) || strings.Trim(b.Commit.ID, "0") == "" {
+		return domain.SourceUnavailable
+	}
+	if !*b.Default || b.Name != r.TrustedDefaultBranch {
+		return domain.SourceChanged
+	}
+	return domain.SourceReadable
+}
+
+func (s *session) confirm(ctx context.Context, r devops.RepositoryBindingSpec) string {
+	var p project
+	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID), &p, 0)
+	if status != domain.SourceReadable {
+		return status
+	}
+	actual, status := p.spec(r.SourceConnectionID)
+	if status == domain.SourceUnavailable {
+		return status
+	}
+	if actual != r {
+		return domain.SourceChanged
+	}
+	if status != domain.SourceReadable {
+		return status
+	}
+	if max(p.Permissions.Project.Level, p.Permissions.Group.Level) < 20 {
+		return domain.SourceDenied
+	}
+	return s.branch(ctx, r)
+}
+
+func (o *Observer) ReadRepositories(ctx context.Context, c devops.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
+	fail := func(status string) domain.RepositoryObservation { return domain.RepositoryObservation{Status: status} }
+	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil || !q.Valid(c.Metadata.ID) || q.Confirm != nil && !devops.RepositoryMatchesSource(o.ID(), *q.Confirm) {
+		return fail(domain.SourceUnsupported)
+	}
+	s, _ := o.open(ctx, c)
+	if s == nil {
+		return fail(domain.SourceUnavailable)
+	}
+	defer s.close()
+	out := domain.RepositoryObservation{Status: domain.SourceReadable}
+	if q.Confirm != nil {
+		if status := s.confirm(ctx, *q.Confirm); status != domain.SourceReadable {
+			return fail(status)
+		}
+		out.Items = []devops.RepositoryBindingSpec{*q.Confirm}
+		return out
+	}
+	path := "projects?membership=true&min_access_level=20&archived=false&order_by=id&sort=asc&page=" + strconv.FormatUint(q.Page, 10) + "&per_page=" + strconv.Itoa(devops.RepositoryDiscoveryPageSize)
+	var rows []project
+	status, more := s.get(ctx, path, &rows, q.Page)
+	if status == domain.SourceChanged {
+		return fail(domain.SourceUnavailable)
+	}
+	if status != domain.SourceReadable {
+		return fail(status)
+	}
+	if rows == nil || len(rows) > devops.RepositoryDiscoveryPageSize || more && len(rows) == 0 {
+		return fail(domain.SourceUnavailable)
+	}
+	out.HasMore = more
+	for i, p := range rows {
+		if i > 0 && p.ID <= rows[i-1].ID {
+			return fail(domain.SourceUnavailable)
+		}
+		r, status := p.spec(c.Metadata.ID)
+		if status == domain.SourceDenied || status == domain.SourceUnsupported {
+			continue
+		}
+		if status != domain.SourceReadable {
+			return fail(status)
+		}
+		switch status = s.branch(ctx, r); status {
+		case domain.SourceReadable:
+			out.Items = append(out.Items, r)
+		case domain.SourceChanged:
+			continue
+		default:
+			return fail(status)
+		}
+	}
+	if !out.Valid(c.Metadata.ID, q) {
+		return fail(domain.SourceUnavailable)
+	}
+	return out
+}
+
+func (o *Observer) ObserveRepositoryBinding(ctx context.Context, c devops.SourceConnection, b devops.RepositoryBinding) (domain.RepositoryBindingHealthObservation, error) {
+	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil || devops.ValidateRepositoryBinding(b) != nil || b.Metadata.Scope != c.Metadata.Scope || b.Spec.SourceConnectionID != c.Metadata.ID {
+		return domain.RepositoryBindingHealthObservation{}, errors.New("invalid GitLab repository binding")
+	}
+	status := o.ReadRepositories(ctx, c, domain.RepositoryLookup{Confirm: &b.Spec}).Status
+	reason := devops.RepositoryBindingReasonRepositoryUnavailable
+	switch status {
+	case domain.SourceReadable:
+		return domain.RepositoryBindingHealthObservation{Health: devops.RepositoryBindingReady, Reason: devops.RepositoryBindingReasonObserved}, nil
+	case domain.SourceChanged, domain.SourceUnsupported:
+		reason = devops.RepositoryBindingReasonIdentityMismatch
+	case domain.SourceDenied:
+		reason = devops.RepositoryBindingReasonFetchPermissionDenied
+	}
+	return domain.RepositoryBindingHealthObservation{Health: devops.RepositoryBindingUnavailable, Reason: reason}, ctx.Err()
+}

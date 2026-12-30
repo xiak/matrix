@@ -27,9 +27,10 @@ const (
 type Purpose string
 
 const (
-	PurposeWebhook Purpose = "WEBHOOK"
-	PurposeFetch   Purpose = "FETCH"
-	PurposeReport  Purpose = "REPORT"
+	PurposeWebhook   Purpose = "WEBHOOK"
+	PurposeFetch     Purpose = "FETCH"
+	PurposeGitLabAPI Purpose = "GITLAB_API"
+	PurposeReport    Purpose = "REPORT"
 )
 
 // Material is a copied credential set. Call Clear as soon as the values are
@@ -48,7 +49,7 @@ type materialDocument struct {
 
 func ValidatePurpose(value Purpose) error {
 	switch value {
-	case PurposeWebhook, PurposeFetch, PurposeReport:
+	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI:
 		return nil
 	default:
 		return errors.New("source credential purpose is invalid")
@@ -150,8 +151,26 @@ func DirectoryName(
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
+// GitLabAPIReference locks an API token to an operator-approved connection
+// and HTTPS authority. DirectoryName also partitions by tenant and purpose.
+func GitLabAPIReference(connection devopsv1.ResourceID, origin string, ref devopsv1.ResourceID) (devopsv1.ResourceID, error) {
+	if devopsv1.ValidateID("connection", string(connection)) != nil || devopsv1.ValidateEndpointOrigin(origin) != nil || devopsv1.ValidateGitLabCredentialRef(ref) != nil {
+		return "", errors.New("invalid GitLab credential route")
+	}
+	h := sha256.New()
+	writeFramed(h, "matrix-gitlab-api-v1")
+	writeFramed(h, string(connection))
+	writeFramed(h, origin)
+	writeFramed(h, string(ref))
+	return devopsv1.ResourceID(hex.EncodeToString(h.Sum(nil))), nil
+}
+
 func validValue(purpose Purpose, value []byte) bool {
 	minimum := 32
+	if purpose == PurposeGitLabAPI {
+		// Self-managed GitLab also issues 20-character tokens without a prefix.
+		minimum = 20
+	}
 	maximum := 256
 	if purpose == PurposeWebhook {
 		maximum = 128

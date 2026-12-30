@@ -10259,7 +10259,10 @@
           "repositoryPath": {
             "maxLength": 257,
             "minLength": 3,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?)+$",
             "type": "string"
           },
           "sourceConnectionId": {
@@ -14057,6 +14060,19 @@
       },
       "SourceConnectionSpec": {
         "additionalProperties": false,
+        "else": {
+          "required": [
+            "webhookSecretRef",
+            "reportCredentialRef"
+          ]
+        },
+        "if": {
+          "properties": {
+            "adapterId": {
+              "const": "source-adapter-gitlab-v1"
+            }
+          }
+        },
         "properties": {
           "adapterId": {
             "$ref": "#/components/schemas/ResourceID"
@@ -14084,10 +14100,19 @@
         "required": [
           "adapterId",
           "endpointOrigin",
-          "fetchCredentialRef",
-          "reportCredentialRef",
-          "webhookSecretRef"
+          "fetchCredentialRef"
         ],
+        "then": {
+          "properties": {
+            "fetchCredentialRef": {
+              "not": {
+                "pattern": "^[Gg][Ll][Pp][Aa][Tt]-"
+              }
+            },
+            "reportCredentialRef": false,
+            "webhookSecretRef": false
+          }
+        },
         "type": "object"
       },
       "SourceConnectionStatus": {

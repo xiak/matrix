@@ -1562,6 +1562,18 @@
     "targetUnavailable": "暂时无法核对"
   },
   "ProjectRepositories": {
+    "gitLabTitle": "接入外部 GitLab",
+    "gitLabCreate": "创建连接",
+    "gitLabCreated": "连接已创建。查找仓库时将核对 GitLab 访问权限。",
+    "gitLabNotice": "此操作会创建租户级连接，需要连接管理权限。创建后可选择仓库，只有确认后才会关联当前项目。",
+    "gitLabOrigin": "GitLab 实例地址",
+    "gitLabOriginHint": "请输入 HTTPS 地址，可含端口，请去掉项目路径、账号和查询参数。",
+    "gitLabRef": "API 凭据引用",
+    "gitLabRefHint": "填写管理员为此连接和实例配置的 GITLAB_API 引用。请勿粘贴令牌。",
+    "gitLabIdHint": "使用小写字母、数字和中划线，首尾用字母或数字。",
+    "gitLabConflict": "连接 ID 已存在。请返回选择已有连接，或更换 ID。",
+    "gitLabInvalid": "请核对连接 ID、实例地址和凭据引用。",
+    "gitLabFailed": "暂时无法确认创建结果。可保留当前内容重试，或返回查看已有连接。",
     "returnList": "返回代码仓库",
     "loadingSources": "正在读取已授权的连接…",
     "sourcesChanged": "连接目录已变化，请从第一页重新读取。",

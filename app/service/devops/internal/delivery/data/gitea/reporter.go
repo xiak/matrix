@@ -14,6 +14,7 @@ import (
 	"time"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcehttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/checkreporting"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runlifecycle"
 	"github.com/xiak/matrix/app/service/devops/sourcecredential"
@@ -142,7 +143,7 @@ func (reporter *CheckReporter) Create(
 		return checkreporting.Receipt{}, checkreporting.ErrReportUnavailable
 	}
 	if response.StatusCode != http.StatusCreated || contentErr != nil ||
-		!validJSONMediaType(response.Header.Get("Content-Type")) {
+		!sourcehttp.ValidJSONMediaType(response.Header.Get("Content-Type")) {
 		return checkreporting.Receipt{}, checkreporting.ErrOutcomeUnknown
 	}
 	status, err := decodeCheckStatus(content)
@@ -220,7 +221,7 @@ func (reporter *CheckReporter) Observe(
 		return checkreporting.Receipt{}, false, checkreporting.ErrReportUnavailable
 	}
 	if response.StatusCode != http.StatusOK || contentErr != nil ||
-		!validJSONMediaType(response.Header.Get("Content-Type")) {
+		!sourcehttp.ValidJSONMediaType(response.Header.Get("Content-Type")) {
 		return checkreporting.Receipt{}, false, checkreporting.ErrOutcomeUnknown
 	}
 	statuses, err := decodeCheckStatuses(content)
@@ -388,7 +389,7 @@ func decodeCheckStatuses(content []byte) ([]checkStatus, error) {
 
 func decodeStrictProviderJSON(content []byte, target any) error {
 	if len(content) == 0 || len(content) > maximumResponseBody ||
-		rejectAmbiguousJSON(content) != nil {
+		sourcehttp.RejectAmbiguousJSON(content) != nil {
 		return errors.New("provider response JSON is invalid")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(content))

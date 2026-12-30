@@ -389,6 +389,30 @@ func TestCallerOwnedRequestsContainNoServerAuthorityOrEscapeHatch(t *testing.T) 
 	}
 }
 
+func TestGitLabConnectionAcceptsOnlyAnAPIReference(t *testing.T) {
+	spec := validSourceConnectionSpec()
+	spec.WebhookSecretRef, spec.ReportCredentialRef = "", ""
+	if ValidateSourceConnectionSpec(spec) == nil {
+		t.Fatal("non-GitLab source accepted incomplete credentials")
+	}
+	spec.AdapterID = GitLabAdapterID
+	if err := ValidateSourceConnectionSpec(spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*SourceConnectionSpec){
+		func(s *SourceConnectionSpec) { s.WebhookSecretRef = "hook" },
+		func(s *SourceConnectionSpec) { s.ReportCredentialRef = "report" },
+		func(s *SourceConnectionSpec) { s.FetchCredentialRef = "" },
+		func(s *SourceConnectionSpec) { s.FetchCredentialRef = "glpat-pasted" },
+	} {
+		invalid := spec
+		mutate(&invalid)
+		if ValidateSourceConnectionSpec(invalid) == nil {
+			t.Fatal("GitLab accepted an invalid credential configuration")
+		}
+	}
+}
+
 func TestSourceAndRepositoryContractsFailClosed(t *testing.T) {
 	connection := validSourceConnectionSpec()
 	for name, mutate := range map[string]func(*SourceConnectionSpec){
@@ -412,10 +436,11 @@ func TestSourceAndRepositoryContractsFailClosed(t *testing.T) {
 	}
 	binding := validRepositoryBindingSpec()
 	for name, mutate := range map[string]func(*RepositoryBindingSpec){
-		"repository traversal": func(value *RepositoryBindingSpec) { value.RepositoryPath = "../api" },
-		"extra path segment":   func(value *RepositoryBindingSpec) { value.RepositoryPath = "org/team/api" },
-		"unsafe branch":        func(value *RepositoryBindingSpec) { value.TrustedDefaultBranch = "feature/../main" },
-		"lock branch":          func(value *RepositoryBindingSpec) { value.TrustedDefaultBranch = "refs/main.lock" },
+		"repository traversal":    func(value *RepositoryBindingSpec) { value.RepositoryPath = "../api" },
+		"empty namespace segment": func(value *RepositoryBindingSpec) { value.RepositoryPath = "org//api" },
+		"missing namespace":       func(value *RepositoryBindingSpec) { value.RepositoryPath = "api" },
+		"unsafe branch":           func(value *RepositoryBindingSpec) { value.TrustedDefaultBranch = "feature/../main" },
+		"lock branch":             func(value *RepositoryBindingSpec) { value.TrustedDefaultBranch = "refs/main.lock" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			value := binding

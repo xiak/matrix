@@ -1111,7 +1111,8 @@ it("requires explicit managed source identity and unambiguous repository numbers
     { ...source, webhookSecretRef: source.fetchCredentialRef }, { ...source, reportCredentialRef: "" }, { ...source, extra: "field" }];
   const invalidBindings = [
     ...["0", "01", "1000000000000000000", 1, "1e4"].map(externalRepositoryId => ({ ...binding, externalRepositoryId })),
-    { ...binding, sourceConnectionId: "other" }, { ...binding, repositoryPath: "team/../other" }, { ...binding, trustedDefaultBranch: ".hidden" }
+    { ...binding, sourceConnectionId: "other" }, { ...binding, repositoryPath: "team/../other" },
+    { ...binding, repositoryPath: "team/apps/other" }, { ...binding, trustedDefaultBranch: ".hidden" }
   ];
   for (const fields of [...invalidSources.map(source => ({ source })), ...invalidBindings.map(b => ({ repositories: [b] })),
     { repositories: [binding, { ...binding, repositoryPath: "team/other" }] }]) {
@@ -5453,6 +5454,72 @@ async function openPicker() {
   await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
   fireEvent.click(projectAction("add-repository"));
 }
+const gitLabSpec = { adapterId: "source-adapter-gitlab-v1", endpointOrigin: "https://git.example:8443", fetchCredentialRef: "team-api" };
+const gitLabConnection = {
+  apiVersion: "devops.matrix.xiak.com/v1", kind: "SourceConnection", spec: gitLabSpec,
+  metadata: { ...projectRecord("team-git", "team-git").metadata, resourceVersion: 1, updatedAt: "2027-01-26T01:02:03Z" },
+  status: { health: "PENDING", reason: "CONFIGURATION_CHANGED", observedAt: "2027-01-26T01:02:03Z" }
+};
+
+async function openGitLab() {
+  await openPicker();
+  await waitFor(() => expect(projectAction("connect-gitlab")).toBeTruthy());
+  fireEvent.click(projectAction("connect-gitlab"));
+  const change = (field: string, value: string) => fireEvent.change(
+    document.querySelector<HTMLInputElement>('input[name="gitlab-' + field + '"]')!, { target: { value } });
+  change("id", "team-git");
+  change("ref", gitLabSpec.fetchCredentialRef);
+  for (const invalid of ["http://git.example", "https://git.example/acme/api", "https://name@git.example", "https://localhost"]) {
+    change("origin", invalid);
+    expect(projectAction("create-gitlab").disabled).toBe(true);
+  }
+  change("origin", gitLabSpec.endpointOrigin + "/");
+  change("ref", "glpat-invalid");
+  expect(projectAction("create-gitlab").disabled).toBe(true);
+  change("ref", gitLabSpec.fetchCredentialRef);
+  expect(projectAction("create-gitlab").disabled).toBe(false);
+  fireEvent.click(projectAction("create-gitlab"));
+}
+
+it("connects GitLab by reference and binds only the confirmed subgroup repository", async () => {
+  const spec = { sourceConnectionId: "team-git", externalRepositoryId: "9007199254740993",
+    repositoryPath: "shop/eu/shipping", trustedDefaultBranch: "release/stable" };
+  const key = "team-git-" + spec.externalRepositoryId;
+  const item = { ...repoItem(key), metadata: { ...repoItem(key).metadata, name: key }, spec };
+  const f = await visitRepositories([repoPage([]), repoPage([]), refused(503), Response.json(gitLabConnection, { status: 201 }),
+    Response.json({ ...discoveryPage, sourceConnectionId: "team-git", items: [spec] }), Response.json(item, { status: 201 })]);
+  await openGitLab();
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(f.mock.calls[4]![0]).toBe(installedRoutes.devops + "source-connections");
+  expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ id: "team-git", name: "team-git", spec: gitLabSpec });
+  fireEvent.click(projectAction("create-gitlab"));
+  await waitFor(() => expect(projectAction("discover-repositories")?.disabled).toBe(false));
+  expect(f.mock.calls[5]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[4]![1].headers["Idempotency-Key"]);
+  expect(f).toHaveBeenCalledTimes(6);
+  fireEvent.click(projectAction("discover-repositories"));
+  await waitFor(() => expect(selectedRepositories()).toHaveLength(1));
+  expect(f.mock.calls[6]![0]).toBe(sourceDirectoryPath + "/team-git/repositories?page=1");
+  fireEvent.click(selectedRepositories()[0]!);
+  fireEvent.click(projectAction("review-repositories"));
+  expect(f).toHaveBeenCalledTimes(7);
+  fireEvent.click(projectAction("confirm-repositories"));
+  await waitFor(() => expect(document.querySelector('[data-binding-result="added"]')).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[7]![1].body)).toEqual({ id: key, name: key, projectId: "sales", sourceConnectionVersion: 7, spec });
+});
+
+it("rejects a different GitLab origin on creation and clears the form on lost permission", async () => {
+  const f = await visitRepositories([repoPage([]), repoPage([sourceEast]),
+    Response.json({ ...gitLabConnection, spec: { ...gitLabSpec, endpointOrigin: "https://different.example" } }, { status: 201 }),
+    refused(403)]);
+  await openGitLab();
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(projectAction("discover-repositories")).toBeNull();
+  fireEvent.click(projectAction("create-gitlab"));
+  await waitFor(() => expect(document.querySelector("[data-gitlab-connection]")).toBeNull());
+  expect(f).toHaveBeenCalledTimes(6);
+  expect(document.body.textContent).not.toContain(gitLabSpec.fetchCredentialRef);
+});
+
 it("offers sources to a single project reader without a delivery directory or remote read", async () => {
   const f = await visitRepositories([repoPage([]), repoPage([sourceEast, sourceWest]), Response.json(discoveryPage)]);
   expect(f).toHaveBeenCalledTimes(3);
