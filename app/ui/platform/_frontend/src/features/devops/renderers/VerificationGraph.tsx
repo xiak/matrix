@@ -35,6 +35,7 @@ type Action = keyof typeof actions;
 
 export default function VerificationGraph({ project, pipelines, onBack, ...props }: Props) {
   const t = useTranslations("VerificationGraph");
+  const market = useTranslations("TaskMarket");
   const [selection, select] = useState("");
   const [reload, bump] = useState(0);
   const [saving, busy] = useState(false);
@@ -65,7 +66,7 @@ export default function VerificationGraph({ project, pipelines, onBack, ...props
   }
   return <section className={styles.workspace} aria-label={t("title")} data-verification-graph={project.id}>
     <PageHeader title={t("title")} context={project.name} scrollKey="verification-graph" focus
-      back={{ label: t("back"), onClick: () => navigate(onBack) }} />
+      back={{ label: market("back"), disabled: saving, onClick: () => navigate(onBack) }} />
     <TableToolbar variant="plain" controls={<label>{t("pipeline")}
       <NativeSelect name="graph-pipeline" value={id ?? ""} disabled={saving}
         onChange={e => { const next = e.currentTarget.value; navigate(() => reset(next)); }}>

@@ -20,7 +20,7 @@
   gap: 16px;
   container: run / inline-size;
 }
-.root :is(button, .entry, .problem, .repo, .stage, .meta) svg, .logDialog svg { width: 16px; height: 16px; flex: none; }
+.root :is(button:not(:where([data-page-header] *)), .entry, .problem, .repo, .stage, .meta) svg, .logDialog svg { width: 16px; height: 16px; flex: none; }
 .root [data-mark], .logDialog [data-mark] { stroke-width: 2.2; }
 .root [data-mark=passed], .logDialog [data-mark=passed] { color: var(--pass); }
 .root [data-mark=failed], .logDialog [data-mark=failed], .counts [data-count=failed] { color: var(--fail); }

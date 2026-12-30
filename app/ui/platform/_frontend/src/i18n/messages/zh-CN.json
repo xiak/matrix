@@ -1036,7 +1036,6 @@
   },
   "VerificationGraph": {
     "title": "源码检查编排",
-    "back": "返回任务市场",
     "pipeline": "流水线",
     "sandbox": "仅预览",
     "reload": "重读草稿",
@@ -1093,6 +1092,7 @@
     "uncertain": "未能核实操作结果。请重读草稿，核对依赖和生效修订。"
   },
   "TaskMarket": {
+    "back": "返回任务市场",
     "search": "搜索任务名称或 ID",
     "REVIEWED_SCRIPT": "已审核的 Shell 脚本",
     "FILE_SIZE_RESULT": "超限文件数",
@@ -2278,7 +2278,6 @@
     "workResults": "{page} / {pages} 页",
     "myProjects": "我的项目",
     "allProjects": "全部项目",
-    "backToWorkspace": "返回工作台",
     "backToProjectWorkspace": "返回项目工作台",
     "backToWork": "返回我的工作",
     "backToProjects": "返回项目管理",

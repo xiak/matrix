@@ -64,7 +64,9 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   const result = useProjectRead<RequirementPage>(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
-  useEffect(() => { header.current?.focus(); }, [selection, denied]);
+  useEffect(() => {
+    if (!selection) header.current?.focus({ preventScroll: true });
+  }, [selection, denied]);
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
     aria-label={t("title")} className={styles.workspace}>

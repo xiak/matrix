@@ -59,7 +59,7 @@ function ContentPageRoot({ className, children, utility, pending = false, rechec
   </ScrollPositionContext.Provider></HeaderStateContext.Provider></HeadingSlotContext.Provider></RecheckContext.Provider>;
 }
 function ReturnLink({ label, action, disabled, onClick, ref }: BackAction & { ref?: Ref<HTMLButtonElement> }) {
-  return <Button ref={ref} data-action={action} className={styles.returnLink} disabled={disabled}
+  return <Button ref={ref} data-action={action} className={styles.returnLink} title={label} disabled={disabled}
     onClick={onClick} variant="ghost" size="small">
     <ChevronLeft aria-hidden="true" /><span data-page-parent="">{label}</span>
   </Button>;
@@ -179,7 +179,7 @@ export function PageHeader({ title, back, context, search, filters, refresh, act
   const hasTools = !!(search || filters);
   const identity = <div className={styles.pageIdentity}>
     {back && <ReturnLink action="back" {...back} />}
-    <Title className={styles.pageTitle} title={hasTools || refresh ? title : undefined} aria-hidden={registered || undefined}
+    <Title className={styles.pageTitle} title={back || hasTools || refresh ? title : undefined} aria-hidden={registered || undefined}
       ref={heading} tabIndex={focus && !registered ? -1 : undefined}>{title}</Title>
     {typeof context === "string" ? <bdi title={context}>{context}</bdi> : context}
   </div>;

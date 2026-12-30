@@ -151,6 +151,17 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const managing = position.tab === "projects" && !projectHome;
   const [showExample, showRun] = useState(() => !!RunExample && typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).has("diagram"));
+  const returningFromRun = useRef(false);
+  const closeRun = () => {
+    returningFromRun.current = true;
+    showRun(false);
+  };
+  const restoreRunTrigger = useCallback((button: HTMLButtonElement | null) => {
+    if (button && returningFromRun.current) {
+      returningFromRun.current = false;
+      button.focus();
+    }
+  }, []);
   const [chooseReview, setChooseReview] = useState(false);
   const tab = position.tab;
   const needsProject = verified ? !position.project && verified.projects.length > 1 || !verified.projects.some(p => p.id === project) : refreshing;
@@ -366,7 +377,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     focusAfterBack.current = undefined;
   }, [location, project]);
   const backLabel = projectHome || !publishMenu ? t("backToProjectWorkspace")
-    : view === "overview" ? t("backToWorkspace") : t("returnTo", { page: t(`views.${view}`) });
+    : view === "overview" ? t("backToWork") : t("returnTo", { page: t(`views.${view}`) });
   const backToParent = () => write(projectHome ? { tab: "projects", project, home: true } : {});
   const openPage = useCallback((page: string, id?: string) => {
     if (!verified || opening) return;
@@ -494,7 +505,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (releasePage && verified && selected && (releasePage === "review" || pipelinesReady)) {
       if (RunExample && selected.id === "checkout" && showExample && releasePage === "compose") {
         return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-          <RunExample backLabel={t("returnTo", { page: composer("title") })} onBack={() => showRun(false)} />
+          <RunExample backLabel={t("returnTo", { page: composer("title") })} onBack={closeRun} />
         </Suspense>;
       }
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
@@ -504,7 +515,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
             onCompose={pipelinesReady ? setReleasePage : undefined} /> :
           <ReleaseComposer key={project} backLabel={backLabel} subjectId={subjectId} routes={routes} credential={credential} project={selected} tenant={tenant}
             example={RunExample && selected.id === "checkout" && releasePage === "compose" && <Button variant="ghost"
-              size="small" data-action="workflow-example" onClick={() => showRun(true)}>多仓样例</Button>}
+              ref={restoreRunTrigger} size="small" data-action="workflow-example" onClick={() => showRun(true)}>多仓样例</Button>}
             pipelines={verified.pipelines.filter((p) => p.projectId === project)} salesClosed={salesClosed}
             reviewLink={releasePage === "compose" ? undefined : releasePage}
             onExpired={expire} onBack={() => releasePage === "compose" ? backToParent() : setReleasePage("review")} />}
@@ -524,7 +535,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const sampleAvailable = view === "pipelines" && currentPage === "pipelines" && selected?.id === "checkout";
   if (RunExample && sampleAvailable && showExample) {
     return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-      <RunExample onBack={() => showRun(false)} />
+      <RunExample backLabel={t("returnTo", { page: t("views.pipelines") })} onBack={closeRun} />
     </Suspense>;
   }
   const linked = routes.devops !== installedRoutes.devops;
@@ -549,8 +560,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     return <DevOpsWorkspaceLoading view={view} />;
   }
   const review = <Button ref={reviewTrigger} data-action="project-review" variant="secondary" disabled={locked || !selected}
+    data-compact-action="" aria-label={composer("review.title")} title={composer("review.title")}
     size="small" onClick={() => { setExpectedReview(undefined); setReleasePage("review"); }}>
-    <ClipboardCheck aria-hidden />{composer("review.title")}
+    <ClipboardCheck aria-hidden /><span>{composer("review.title")}</span>
   </Button>;
   function enter(id: string) {
     if (!verified?.projects.some(item => item.id === id) || locked) return;
@@ -578,7 +590,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   if ((work || destination) && ((verified && active) || refreshing)) {
     const label = destination === "project-review" ? composer("review.title") : menu.items.find(item => item.id === destination)?.label;
     return <div className={styles.workspace} data-project-directory={projectState}>
-      <ContentPage.Heading title={label && destination !== "project-review" ? label : t("myWork")} focus={!!label}
+      <ContentPage.Heading key={destination} title={label && destination !== "project-review" ? label : t("myWork")} focus
         scrollKey={label ? "choose-" + destination : "my-work"} />
       {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
       {destination && label ? <>
@@ -640,7 +652,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       title={t("addProject")} onClick={() => setAdding(true)}><FolderPlus aria-hidden /></Button>);
   const pageView = projectHome ? "overview" : view;
   const projectPicker = !managing && ((directory && active) || (projectHome && refreshing)) && pageView !== "environments" &&
-    <div className={styles.project} data-page-picker={pageView === "pipelines" || undefined}>
+    <div className={styles.project} data-page-picker={projectHome || pageView === "pipelines" || undefined}>
     <NativeSelect aria-label={t("project")} ref={projectSelect} className={styles.projectSelect} name="project" value={project} title={project}
       disabled={locked} onChange={(event) => selectProject(event.currentTarget.value)}>
       {!directory ? <option value={project} disabled>{t("loadingWorkspace")}</option> :
@@ -650,7 +662,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     {pipelinesReady && selected && directory && <Typography.Text tone="muted">{t("pipelineCount", { count: directory.pipelines.filter((item) => item.projectId === project).length })}</Typography.Text>}
     {projectAction}
   </div>;
-  const sample = RunExample && sampleAvailable && <Button variant="ghost" data-action="run-example" onClick={() => showRun(true)}>
+  const sample = RunExample && sampleAvailable && <Button ref={restoreRunTrigger} variant="ghost" data-action="run-example" onClick={() => showRun(true)}>
     <GitBranch aria-hidden />多仓流水线 · 交互样例
   </Button>;
   return <div className={styles.workspace} data-project-directory={projectState} data-project-home={projectHome || undefined}>

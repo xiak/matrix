@@ -370,7 +370,7 @@ it("keeps overlapping lines in place and shows repeated new lines once per occur
 it("keeps run history selected while switching from dependencies to another task's logs", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const { default: PipelineRunPreview } = await import("./PipelineRunPreview");
-  render(<LocaleProvider><PipelineRunPreview onBack={() => {}} /></LocaleProvider>);
+  render(<LocaleProvider><PipelineRunPreview backLabel="返回流水线" onBack={() => {}} /></LocaleProvider>);
   const commits = screen.getByRole("tab", { name: /关联提交/ });
   fireEvent.keyDown(commits, { key: "Enter" });
   expect(screen.getByRole("tabpanel", { name: /关联提交/ }).textContent).toContain("调整免运费门槛");
@@ -4935,6 +4935,8 @@ it("combines team task filters with the local keyword without changing the activ
   expect(add.disabled).toBe(false);
   expect(document.querySelector("[data-filter-toggle=task-state]")).toBeNull();
   expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("联调");
+  fireEvent.click(screen.getByRole("button", { name: /返回任务市场|Back to task market/ }));
+  expect(document.activeElement).toBe(projectAction("team-tasks"));
 });
 
 it("submits only project parameters, retries one unknown result with the same key and reads current membership", async () => {

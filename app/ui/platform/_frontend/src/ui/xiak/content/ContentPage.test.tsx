@@ -8,6 +8,28 @@ import { ContentPage, PageHeader, useContentPageRecheck, type PageCommandsHandle
 afterEach(cleanup);
 
 describe("ContentPage context heading", () => {
+  it("keeps a single named back button before form actions and uses the current destination", async () => {
+    const user = userEvent.setup();
+    const stale = vi.fn(), leave = vi.fn(), submit = vi.fn();
+    const form = (busy: boolean) => <form onSubmit={e => { e.preventDefault(); submit(); }}>
+      <PageHeader title="Edit template"
+        back={{ label: busy ? "Back to workflow" : "Back to templates", disabled: busy, onClick: busy ? stale : leave }}
+        actions={<button type="submit">Save</button>} />
+    </form>;
+    const view = render(form(true));
+    const parent = screen.getByRole("button", { name: "Back to workflow" });
+    await user.click(parent);
+    expect(stale).not.toHaveBeenCalled();
+    view.rerender(form(false));
+    expect(screen.getByRole("button", { name: "Back to templates" })).toBe(parent);
+    expect(parent.title).toBe("Back to templates");
+    await user.tab();
+    expect(document.activeElement).toBe(parent);
+    await user.keyboard("{Enter}");
+    expect(leave).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("keeps the named create action after refresh and never submits its surrounding form", async () => {
     const user = userEvent.setup();
     const create = vi.fn(), submit = vi.fn(), refresh = vi.fn();

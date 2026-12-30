@@ -125,16 +125,17 @@
 button.returnLink {
   flex: none;
   max-width: 100%;
-  margin-inline-start: calc(-1 * var(--xiak-spacing-compact));
-  padding-inline: 0 var(--xiak-spacing-narrow);
-  gap: var(--xiak-spacing-micro);
-  font-size: var(--xiak-font-size-control);
   font-weight: var(--xiak-font-weight-regular);
   color: color-mix(in srgb, var(--xiak-color-text-subtle) 92%, var(--xiak-color-bg-panel));
   text-align: start;
   overflow-wrap: anywhere;
 }
-button.returnLink > svg {
+.identity > .returnLink {
+  margin-inline-start: calc(-1 * var(--xiak-spacing-compact));
+  padding-inline: 0 var(--xiak-spacing-narrow);
+  gap: var(--xiak-spacing-micro);
+}
+.identity > .returnLink > svg {
   width: 1rem;
   height: 1rem;
   stroke-width: 2.4;
@@ -168,7 +169,16 @@ button.returnLink > svg {
 }
 .pageIdentity { flex-grow: 1; }
 .pageIdentity > *, .pageActions > * { min-width: 0; max-width: 100%; }
-.pageIdentity .returnLink { font-size: var(--xiak-font-size-small); }
+/* Align the leading icon with the content edge, retaining a full hit target.
+   The button's shared size and icon gap follow the other page commands. */
+.pageIdentity > .returnLink {
+  margin-inline-start: calc(-1 * var(--xiak-space-8));
+  padding-inline: var(--xiak-space-8);
+  font-size: var(--xiak-font-size-small);
+  white-space: nowrap;
+}
+.pageIdentity > .returnLink > svg { stroke-width: 2.25; }
+.pageIdentity > .returnLink > span { overflow: hidden; text-overflow: ellipsis; }
 .pageIdentity .pageTitle {
   margin: 0;
   color: var(--xiak-color-text-strong);
@@ -204,32 +214,36 @@ button.returnLink > svg {
 @container xiak-search (width > 32rem) {
   .pageSearch .pageIdentity { flex-wrap: nowrap; }
 }
-@container xiak-search (width < 20rem) {
-  .pageSearch .returnLink { width: var(--xiak-control-height); justify-content: center; }
-  .pageSearch .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
-}
 @container xiak-search (width < 12rem) {
   .pageSearch .pageIdentity > bdi { display: none; }
 }
+/* Use the page width so adding search or filters cannot move the back button. */
 @container matrix-page-content (width < 38rem) {
-  .pageIdentity:has(> select) { display: contents; }
-  .pageIdentity:has(> [data-page-picker]) { display: contents; }
+  .pageIdentity > .returnLink {
+    width: var(--xiak-control-height);
+    margin-inline-start: calc((var(--xiak-control-icon-size) - var(--xiak-control-height)) / 2);
+    padding-inline: 0;
+  }
+  .pageIdentity > .returnLink > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .pageIdentity:has(> select, > [data-page-picker]) { display: contents; }
+  .pageIdentity:has(> [data-page-picker]) .pageTitle { flex: 1 1 0; }
   .pageIdentity > [data-page-picker] { order: 1; flex: 1 0 100%; }
   /* Leave space for the primary action before collapsing its label. */
   .pageActions [data-compact-action] { width: var(--xiak-control-height); padding-inline: 0; }
   .pageActions [data-compact-action] > span { display: none; }
-  .pageHeader:has(.refresh, .pageSearch) .returnLink { width: var(--xiak-control-height); justify-content: center; }
-  .pageHeader:has(.refresh, .pageSearch) .returnLink span { position: absolute; width: .0625rem; height: .0625rem; clip-path: inset(50%); overflow: hidden; }
 }
 @container matrix-page-content (width < 26rem) {
   .pageHeader { column-gap: var(--xiak-toolbar-gap); }
-  .pageHeader:has(.refresh) .pageIdentity:has(> bdi) {
+  .pageIdentity:has(> .returnLink, > bdi) {
     flex-basis: 0;
     flex-wrap: nowrap;
     gap: var(--xiak-space-8);
   }
-  .pageHeader:has(.refresh) .pageIdentity > bdi { flex: 1 1 0; }
-  .pageHeader:has(.refresh) .pageIdentity:has(> bdi) .pageTitle {
+  /* Wrap a long action group before it can displace the back button and title. */
+  .pageHeader > .pageIdentity:has(> .returnLink) { flex-basis: min(100%, 6rem); }
+  .pageHeader > .pageIdentity:has(> [data-status]) { flex-basis: auto; flex-wrap: wrap; }
+  .pageIdentity > bdi { flex: 1 1 0; }
+  .pageIdentity:has(> .returnLink, > bdi) .pageTitle {
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
@@ -243,9 +257,10 @@ button.returnLink > svg {
 @container matrix-page-content (width < 16rem) {
   .pageHeader:has(.pageSearch) { --xiak-toolbar-gap: 0rem; }
   .pageHeader:has(.pageActions > .refresh) .pageSearch { flex-basis: 7rem; }
+  .pageIdentity > .returnLink + .pageTitle,
   .pageSearch:has([data-filter-toggle]) .pageTitle,
   .pageHeader:has([data-create]) .pageSearch .pageTitle { font-size: var(--xiak-font-size-body); }
-  .pageSearch > .pageIdentity > bdi { display: none; }
+  .pageSearch > .pageIdentity > bdi, .pageHeader:has(.pageActions) .pageIdentity > bdi { display: none; }
 }
 
 .body {
