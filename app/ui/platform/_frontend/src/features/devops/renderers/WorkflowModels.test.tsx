@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
@@ -7,8 +7,13 @@ import { installedRoutes } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
 import WorkflowModels from "./WorkflowModels";
 import TaskMarket from "./TaskMarket";
-import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, placement, readPlacements, stageAt, stageWidth, type Placements } from "./jobLayout";
-import type { StageDrag } from "./useStageDrag";
+import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, placement, stageAt, stageWidth, type Placements } from "./jobLayout";
+import { useStageDrag, type StageDrag } from "./useStageDrag";
+
+const sdk = vi.hoisted(() => ({ current: undefined as unknown }));
+vi.mock("@flowgram.ai/free-layout-editor", () => ({
+  useClientContext: () => sdk.current, WorkflowDragService: "drag", WorkflowSelectService: "selection"
+}));
 
 // Isolate editor behavior from the SDK's browser-only viewport and render all real cards.
 const canvas = vi.hoisted(() => vi.fn<(move?: StageDrag, placed?: Placements) => void>());
@@ -139,6 +144,44 @@ function desktopCanvas() {
   });
 }
 
+it("repeated stage drags move the same group without leaving a hit-blocking multi-selection", () => {
+  const layout = jobLayout({ modeling: true, dense: false, columns: [
+    { stageId: "a", jobs: [{ id: "job-a", after: [] }] }, { stageId: "b", jobs: [{ id: "job-b", after: [] }] }
+  ] });
+  const selection = { selection: [] as string[], clear() { this.selection = []; } };
+  const groups: string[][] = [];
+  let notify: (e: object) => void;
+  const drag = {
+    onNodesDrag(fn: typeof notify) { notify = fn; return { dispose() {} }; },
+    startDragSelectedNodes() {
+      groups.push([...selection.selection]);
+      notify({ type: "onDragStart", dragger: { stop() {} } });
+      notify({ type: "onDragEnd", nodes: [{ transform: { position: { x: 8, y: 6 } } }],
+        startPositions: [{ x: 0, y: 0 }], dragEvent: { scale: 1, clientX: 15, clientY: 15 } });
+    }
+  };
+  sdk.current = { get: (key: string) => key === "drag" ? drag : selection, document: { getNode: (id: string) => id } };
+  const place = vi.fn(), pan = vi.fn();
+  function Surface() {
+    const ref = useRef<HTMLDivElement>(null);
+    const { start } = useStageDrag(ref, layout, { allowed: () => true, place, arrange() {}, arrangeLabel: "" });
+    return <div ref={ref} data-test-surface onPointerDownCapture={e => { if (!start(e) && e.target === ref.current) pan(); }}>
+      <div data-stage-header="a"><button data-model-stage="a">Stage</button><button data-add-node="a">+</button></div>
+    </div>;
+  }
+  render(<Surface />);
+  const surface = query("[data-test-surface]");
+  surface.getBoundingClientRect = () => new DOMRect(0, 0, 800, 480);
+  for (const target of [query("[data-model-stage]"), query("[data-model-stage]"), query("[data-stage-header]"),
+    query("[data-add-node]"), surface]) {
+    fireEvent.pointerDown(target, { isPrimary: true, button: 0 });
+    expect(selection.selection).toHaveLength(0);
+  }
+  expect(groups).toEqual(Array(3).fill(["column-0", "job-a"]));
+  expect(place).toHaveBeenCalledTimes(3);
+  expect(pan).toHaveBeenCalledOnce();
+});
+
 it("moves across stages only when all upstream and downstream dependencies survive the drop", async () => {
   desktopCanvas();
   const expanded = { ...graph, stages: [...graph.stages.slice(0, 2), { id: "extra", name: "Parallel" }, ...graph.stages.slice(2)] };
@@ -171,38 +214,73 @@ it("moves across stages only when all upstream and downstream dependencies survi
   });
 });
 
-it("restores layout for the same reader without writing a definition or leaking unsaved placements", async () => {
+it("saves position and size together, restores them for another reader and protects the original revision", async () => {
   desktopCanvas();
-  const open = async (subjectId: string) => {
-    const api = service([first], catalog, [{ ...first, graph }]);
-    render(<LocaleProvider><WorkflowModels {...props} subjectId={subjectId} /></LocaleProvider>);
-    await ready("open-model");
-    click("open-model");
-    await waitFor(() => expect(query("[data-resize-node=n2]")).toBeTruthy());
-    return api;
-  };
+  const position = { x: -470, y: 42 };
+  const arranged: WorkflowGraph = structuredClone(graph);
+  arranged.stages[1]!.layout = { position, height: 224 };
+  arranged.nodes[1]!.layout = { position: { x: 17, y: 0 }, height: 122 };
+  const latest = { ...first, version: 2, revision: 2, digest: "sha256:" + "b".repeat(64) };
+  const api = service([first], catalog, [{ ...first, graph }, { ...latest, graph: arranged }]);
   const drag = () => canvas.mock.lastCall![0]!;
-  const saved = () => canvas.mock.lastCall![1]!.get("job-n2");
-  const point = { x: -470, y: 42 };
-  const api = await open("alice");
-  act(() => drag().place("job-n2", point));
-  expect(action("save-model").disabled).toBe(true);
-  fireEvent.click(query("[data-model-node=n2]"));
-  fill("node-name", "Changed");
-  act(() => drag().place("job-n2", { x: 1, y: 2 }));
+  const placed = () => canvas.mock.lastCall![1]!;
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await waitFor(() => expect(query("[data-resize-node=n2]")).toBeTruthy());
+  act(() => drag().place("stage-s2", position));
+  expect(action("save-model").disabled).toBe(false);
+  expect(action("activate-model").disabled).toBe(true);
+  act(() => drag().place("job-n2", { x: 16.75, y: 0 }));
+  fireEvent.keyDown(query("[data-resize-stage=s2]"), { key: "ArrowDown", shiftKey: true });
+  fireEvent.keyDown(query("[data-resize-node=n2]"), { key: "ArrowDown" });
   expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  click("save-model");
+  await waitFor(() => expect(action("previous-revision").disabled).toBe(false));
+  const posts = api.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(String(posts[0]![1].body))).toEqual({
+    action: "SAVE", expectedRevision: 1, name: first.name, subject: first.subject, id, graph: arranged
+  });
   cleanup();
-  await open("bob");
-  expect(saved()).toBeUndefined();
-  cleanup();
-  await open("alice");
-  expect(saved()).toEqual(point);
-  act(() => drag().arrange());
-  expect(saved()).toBeUndefined();
+  const reads = service([latest], catalog, [{ ...latest, graph: arranged }, { ...first, graph }]);
+  render(<LocaleProvider><WorkflowModels {...props} credential="another-reader" /></LocaleProvider>);
+  await ready("open-model");
+  click("open-model");
+  await waitFor(() => expect(query("[data-resize-node=n2]")).toBeTruthy());
+  expect(placed().get("stage-s2")).toEqual(position);
+  expect(placed().get("job-n2")).toEqual({ x: 17, y: 0 });
+  expect(query("[data-resize-node=n2]").closest("[data-frame-height]")?.getAttribute("data-frame-height")).toBe("122");
   expect(action("save-model").disabled).toBe(true);
+  click("previous-revision");
+  await waitFor(() => expect(placed().size).toBe(0));
+  expect(canvas.mock.lastCall![0]).toBeUndefined();
+  expect(reads.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });
 
-it("resizes individual stages and nodes without editing the saved definition or its dependencies", async () => {
+it("carries the original layout into a copy and saves an explicit return to automatic placement", async () => {
+  desktopCanvas();
+  const arranged = structuredClone(graph);
+  arranged.stages[0]!.layout = { position: { x: -112, y: 0 }, width: 400 };
+  const api = service([first], catalog, [{ ...first, graph: arranged }]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready("copy-model");
+  click("copy-model");
+  expect(canvas.mock.lastCall![1]?.get("stage-s1")).toEqual({ x: -112, y: 0 });
+  act(() => canvas.mock.lastCall![0]!.arrange());
+  fill("model-name", "Copy");
+  click("save-model");
+  const post = api.mock.calls.find(([, init]) => init.method === "POST");
+  const body = JSON.parse(String(post?.[1].body));
+  expect(body.graph.stages[0].layout).toEqual({ width: 400 });
+  expect(body.expectedRevision).toBe(0);
+  expect(arranged.stages[0]!.layout.position).toEqual({ x: -112, y: 0 });
+  await screen.findByRole("alert");
+});
+
+it("marks a resize as dirty and resets it without changing dependencies", async () => {
   desktopCanvas();
   const api = service([first], catalog, [{ ...first, graph }]);
   render(view());
@@ -215,7 +293,7 @@ it("resizes individual stages and nodes without editing the saved definition or 
   fireEvent.keyDown(stage, { key: "ArrowDown", shiftKey: true });
   fireEvent.keyDown(node, { key: "ArrowDown" });
   expect([height(stage), height(node)]).toEqual([initial[0]! + 32, initial[1]! + 8]);
-  expect(action("save-model").disabled).toBe(true);
+  expect(action("save-model").disabled).toBe(false);
   fireEvent.keyDown(stage, { key: "Home" });
   fireEvent.doubleClick(node);
   expect([height(stage), height(node)]).toEqual(initial);
@@ -563,10 +641,19 @@ it("moves the whole group, hit-tests its full frame and fits a detached node wit
   expect(after.edges).toEqual([{ sourceNodeID: "job-a", targetNodeID: "job-b" }]);
 });
 
-it("ignores malformed or excessive stored coordinates", () => {
-  localStorage.setItem("broken", '[["job-n1",null,5],["job-n2",1e80,4],["not-an-id",1,2]]');
-  expect(readPlacements("broken").size).toBe(0);
-  localStorage.removeItem("broken");
+it("rejects invalid geometry, extraneous fields and responses that lost a requested position", async () => {
+  for (const layout of [null, {}, { width: 0 }, { height: 16385 }, { zoom: 2 }, { position: { x: 5 } },
+    { position: { x: .5, y: 0 } }, { position: { x: -100001, y: 0 } }, { position: { x: 0, y: 0, extra: true } }]) {
+    const wrong = structuredClone(graph);
+    Object.assign(wrong.nodes[0]!, { layout });
+    expect(draftIssue(wrong)).toBeTruthy();
+  }
+  const changed = structuredClone(graph);
+  changed.nodes[0]!.layout = { position: { x: 0, y: -30 } };
+  service([], catalog, [{ ...first, graph }]);
+  const client = workflowModels("tenant", project.id, "author", installedRoutes);
+  await expect(client.write({ action: "SAVE", definition: { name: first.name, subject: "RELEASE", graph: changed } },
+    "request", new AbortController().signal)).rejects.toMatchObject({ code: "WORKFLOW_MODEL_MISMATCH" });
 });
 
 it("lets stages grow independently while keeping their children and routing lanes clear", () => {

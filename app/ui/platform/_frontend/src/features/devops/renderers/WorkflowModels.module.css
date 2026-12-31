@@ -254,12 +254,13 @@
 .viewport .stage > button:first-child { padding-inline-start: 20px; }
 .viewport .stage strong { font-size: 13px; font-weight: var(--xiak-font-weight-medium); }
 .stage > button:first-child { min-width: 0; flex: 1; justify-content: start; }
-.surface:has(.wire) .viewport :is([data-model-stage], [data-model-node]) {
+.surface:has(.wire) .viewport .stage::after { pointer-events: auto; }
+.surface:has(.wire) .viewport :is(.stage, [data-model-stage], [data-model-node]) {
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
-.surface:has(.wire) .viewport :is([data-model-stage], [data-model-node]):active { cursor: grabbing; }
+.surface:has(.wire) .viewport :is(.stage, [data-model-stage], [data-model-node]):active { cursor: grabbing; }
 .viewport .stage[data-drop] { --drop-color: var(--xiak-color-accent-text); }
 .viewport .stage[data-drop=reject] { --drop-color: var(--xiak-color-danger-text); }
 .viewport .stage[data-drop]::after {

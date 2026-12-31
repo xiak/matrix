@@ -13,11 +13,15 @@ type Handle = { id: string; key: string; stage: string; node?: string };
 
 function handleAt(layout: WorkflowJSON, target: EventTarget): Handle | undefined {
   if (!(target instanceof Element)) return;
-  const el = target.closest<HTMLElement>("[data-model-node],[data-model-stage]");
+  // A stage owns its entire tinted frame, except its controls and the cards
+  // rendered above it. Only the canvas outside frames starts a pan.
+  const el = target.closest<HTMLElement>("button,[data-stage-header]");
   if (!el) return;
   const node = el.dataset.modelNode;
+  const stageId = el.dataset.modelStage ?? el.dataset.stageHeader;
+  if (!node && !stageId) return;
   const item = layout.nodes.find(n => node ? n.id === "job-" + node :
-    n.type === "label" && n.data?.stage === el.dataset.modelStage);
+    n.type === "label" && n.data?.stage === stageId);
   if (!item) return;
   const stage = item.data!.stage as string;
   return { id: item.id, key: node ? item.id : "stage-" + stage, node, stage };
@@ -51,6 +55,9 @@ export function useStageDrag(host: RefObject<HTMLDivElement | null>, layout?: Wo
       if (!handle || !drawing || !edit) return;
       const { dragEvent, nodes, startPositions } = event;
       if (event.type === "onDragStart") {
+        // FlowGram has captured the group in event.nodes. The temporary
+        // selection must not leave a marquee over the next pointer target.
+        if (!handle.node) ctx.get(WorkflowSelectService).clear();
         cancel = () => {
           cancel = undefined;
           event.dragger.stop(dragEvent.clientX, dragEvent.clientY);

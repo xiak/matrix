@@ -1389,7 +1389,13 @@ func deliverySchemas(s object) {
 	workflowID := pattern("^flow-[0-9a-f]{32}$")
 	workflowSubject := enum("CHANGE", "REQUIREMENT", "RELEASE")
 	localID := pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
-	closed("WorkflowStage", object{"id": localID, "name": templateName})
+	coord := object{"type": "integer", "minimum": -100000, "maximum": 100000}
+	extent := object{"type": "integer", "minimum": 1, "maximum": 16384}
+	closed("WorkflowPoint", object{"x": coord, "y": coord})
+	closed("WorkflowLayout", object{"position": ref("WorkflowPoint"), "width": extent, "height": extent}, "position", "width", "height")
+	s["WorkflowLayout"].(object)["minProperties"] = 1
+	s["WorkflowLayout"].(object)["description"] = "Shared top-left coordinates in unscaled canvas units. Stages use the canvas origin, nodes use the owning stage origin. Omitted fields use automatic layout. Visual only, never defines dependencies or a viewer's camera."
+	closed("WorkflowStage", object{"id": localID, "name": templateName, "layout": ref("WorkflowLayout")}, "layout")
 	closed("WorkflowChoice", object{"name": enum("base", "direction", "mode", "reportType"), "type": enum("ENUM"), "required": object{"const": true}, "options": object{"type": "array", "items": object{"type": "string"}, "minItems": 2, "maxItems": 2, "uniqueItems": true}})
 	closed("WorkflowInteger", object{"name": enum("minimumReviews", "timeoutHours"), "type": enum("INTEGER"), "required": object{"const": true}, "minimum": object{"const": 1}, "maximum": object{"type": "integer", "enum": []int{8, 168}}})
 	closed("WorkflowText", object{"name": enum("targetStatus"), "type": enum("TEXT"), "required": object{"const": true}, "maxLength": object{"const": 64}})
@@ -1403,7 +1409,8 @@ func deliverySchemas(s object) {
 		for k, v := range parameters {
 			props[k] = v
 		}
-		closed(name, props, optional...)
+		props["layout"] = ref("WorkflowLayout")
+		closed(name, props, append(optional, "layout")...)
 		kinds = append(kinds, ref(name))
 	}
 	workflowNode("WorkflowPipeline", enum("PIPELINE"), object{"mode": enum("OBSERVE", "INVOKE"), "pipelineId": id}, "pipelineId")

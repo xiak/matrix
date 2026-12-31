@@ -2159,6 +2159,9 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		request("workflow-models", strings.Replace(draft, `"id":"a"`, field+`,"id":"a"`, 1), 400, "model-save")
 	}
 	request("workflow-models", draft, 400)
+	for _, layout := range []string{`{}`, `null`, `{"width":0}`, `{"position":{"x":0}}`, `{"position":{"x":0.5,"y":0}}`, `{"position":{"x":0,"y":0},"zoom":2}`, `{"height":-1}`} {
+		request("workflow-models", strings.Replace(draft, `"id":"a"`, `"layout":`+layout+`,"id":"a"`, 1), 400, "model-layout")
+	}
 	request("workflow-models?revision=1", draft, 400, "model-save")
 	request("task-catalog", body, 405)
 	request(path, "", 405)
@@ -2228,6 +2231,7 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		t.Fatal("workflow node catalog", err)
 	}
 	request("workflow-models", draft, 403, "model-save")
+	request("workflow-models", strings.Replace(draft, `"id":"s"`, `"layout":{"position":{"x":-30,"y":0},"width":360},"id":"s"`, 1), 403, "model-layout")
 	digests := make(map[string]bool)
 	for _, definition := range catalog.Items {
 		digest := definition.DefinitionDigest

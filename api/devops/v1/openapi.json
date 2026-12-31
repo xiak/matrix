@@ -15663,6 +15663,9 @@
             "const": 1,
             "type": "integer"
           },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -15743,6 +15746,9 @@
           "kindVersion": {
             "const": 1,
             "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
           },
           "name": {
             "maxLength": 64,
@@ -16016,6 +16022,9 @@
             "const": 1,
             "type": "integer"
           },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -16063,6 +16072,9 @@
             "const": 1,
             "type": "integer"
           },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -16096,6 +16108,28 @@
           "stageId",
           "targetStatus"
         ],
+        "type": "object"
+      },
+      "WorkflowLayout": {
+        "additionalProperties": false,
+        "description": "Shared top-left coordinates in unscaled canvas units. Stages use the canvas origin, nodes use the owning stage origin. Omitted fields use automatic layout. Visual only, never defines dependencies or a viewer's camera.",
+        "minProperties": 1,
+        "properties": {
+          "height": {
+            "maximum": 16384,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "position": {
+            "$ref": "#/components/schemas/WorkflowPoint"
+          },
+          "width": {
+            "maximum": 16384,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [],
         "type": "object"
       },
       "WorkflowNode": {
@@ -16246,6 +16280,9 @@
             "const": 1,
             "type": "integer"
           },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
+          },
           "mode": {
             "enum": [
               "OBSERVE",
@@ -16283,6 +16320,26 @@
           "name",
           "needs",
           "stageId"
+        ],
+        "type": "object"
+      },
+      "WorkflowPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y"
         ],
         "type": "object"
       },
@@ -16355,6 +16412,9 @@
             "const": 1,
             "type": "integer"
           },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
+          },
           "minimumReviews": {
             "maximum": 8,
             "minimum": 1,
@@ -16406,6 +16466,9 @@
           "kindVersion": {
             "const": 1,
             "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
           },
           "name": {
             "maxLength": 64,
@@ -16468,6 +16531,9 @@
             "const": 1,
             "type": "integer"
           },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -16504,6 +16570,9 @@
           "id": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
             "type": "string"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/WorkflowLayout"
           },
           "name": {
             "maxLength": 64,

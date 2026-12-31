@@ -979,7 +979,7 @@ func TestWorkflowVersionsBindSceneAndTypedDependencies(t *testing.T) {
 		return current.Apply("one", "shop", actor, c, now)
 	}
 	graph := WorkflowGraph{
-		Stages: []WorkflowStage{{"source", "Prepare"}, {"verify", "Verify"}, {"gate", "Gate"}, {"done", "Done"}},
+		Stages: []WorkflowStage{{ID: "source", Name: "Prepare"}, {ID: "verify", Name: "Verify"}, {ID: "gate", Name: "Gate"}, {ID: "done", Name: "Done"}},
 		Nodes:  []WorkflowNode{},
 	}
 	save := WorkflowCommand{Action: "SAVE", Expected: &empty.Revision, Name: "Hotfix", Subject: "CHANGE", Graph: &graph}
@@ -1050,6 +1050,51 @@ func TestWorkflowVersionsBindSceneAndTypedDependencies(t *testing.T) {
 	}
 }
 
+func TestWorkflowLayoutIsVersionedIndependentlyOfActivation(t *testing.T) {
+	actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "editor"}
+	now := time.Now().UTC()
+	var empty WorkflowDefinition
+	g := WorkflowGraph{
+		Stages: []WorkflowStage{{ID: "one", Name: "CI"}},
+		Nodes:  []WorkflowNode{{ID: "check", Name: "Check", Stage: "one", Kind: "SOURCE_CHECK", KindVersion: 1, Needs: []string{}}},
+	}
+	save := WorkflowCommand{Action: "SAVE", Name: "Verify", Subject: "CHANGE", Expected: &empty.Revision, Graph: &g}
+	v1, err := empty.Apply("one", "shop", actor, save, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := v1.Apply("one", "shop", actor, WorkflowCommand{Action: "ACTIVATE", ID: v1.ID, Expected: &v1.Revision, Digest: v1.Digest}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save.ID, save.Expected = v1.ID, &active.Revision
+	g.Stages[0].Layout = &WorkflowLayout{Position: &WorkflowPoint{X: -80, Y: 0}, Width: 500}
+	g.Nodes[0].Layout = &WorkflowLayout{Position: &WorkflowPoint{X: 40, Y: -125}, Height: 168}
+	v2, err := active.Apply("one", "shop", actor, save, now)
+	if err != nil || v2.Version != 2 || !v2.ValidFor("one", "shop") || v2.Active == nil || *v2.Active != active.WorkflowVersion || active.Graph.Stages[0].Layout != nil {
+		t.Fatal("layout-only edit did not preserve the live model", err)
+	}
+	save.Expected = &v2.Revision
+	if _, err := v2.Apply("one", "shop", actor, save, now); !errors.Is(err, ErrFlowConflict) {
+		t.Fatal("repeated layout", err)
+	}
+	g.Nodes[0].Layout.Position.Y++
+	g.Stages[0].Layout.Width++
+	if !v2.ValidFor("one", "shop") {
+		t.Fatal("caller mutated the saved layout")
+	}
+	v2.Graph.Stages[0].Layout.Position.X++
+	if v2.ValidFor("one", "shop") {
+		t.Fatal("digest did not bind position")
+	}
+	for _, bad := range []WorkflowLayout{{}, {Width: -1}, {Height: 16385}, {Position: &WorkflowPoint{X: -100001}}, {Position: &WorkflowPoint{Y: 100001}}} {
+		g.Nodes[0].Layout = &bad
+		if g.Valid(false) {
+			t.Fatal("invalid layout accepted", bad)
+		}
+	}
+}
+
 func TestWorkflowLibraryBindsOnlyRegisteredParameters(t *testing.T) {
 	types := WorkflowNodeTypes()
 	codes, kinds := map[string]bool{}, map[string]bool{}
@@ -1100,7 +1145,7 @@ func TestWorkflowGraphLimits(t *testing.T) {
 	var last []string
 	for i, size := range []int{8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 1} {
 		stage := fmt.Sprintf("s%d", i)
-		g.Stages = append(g.Stages, WorkflowStage{stage, stage})
+		g.Stages = append(g.Stages, WorkflowStage{ID: stage, Name: stage})
 		next := make([]string, size)
 		for j := range next {
 			needs := []string{}
@@ -1119,7 +1164,7 @@ func TestWorkflowGraphLimits(t *testing.T) {
 		t.Fatal("cannot enable a connected 12-stage definition with 48 nodes")
 	}
 	extra := g.clone()
-	extra.Stages = append(extra.Stages, WorkflowStage{"extra", "Extra"})
+	extra.Stages = append(extra.Stages, WorkflowStage{ID: "extra", Name: "Extra"})
 	if extra.Valid(false) {
 		t.Fatal("accepted a thirteenth stage")
 	}
@@ -1162,7 +1207,7 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 	}
 	a, b, c := job("a", "first"), job("b", "first"), job("c", "second", "b")
 	join := WorkflowNode{ID: "join", Name: "Join", Stage: "end", Kind: "JOIN", KindVersion: 1, Needs: []string{"a", "c"}}
-	graph := WorkflowGraph{Stages: []WorkflowStage{{"first", "Parallel"}, {"second", "Dependent"}, {"end", "Result"}}, Nodes: []WorkflowNode{join, c, a, b}}
+	graph := WorkflowGraph{Stages: []WorkflowStage{{ID: "first", Name: "Parallel"}, {ID: "second", Name: "Dependent"}, {ID: "end", Name: "Result"}}, Nodes: []WorkflowNode{join, c, a, b}}
 	setup := func(g WorkflowGraph) (WorkflowDefinition, WorkflowStart) {
 		t.Helper()
 		zero := uint64(0)

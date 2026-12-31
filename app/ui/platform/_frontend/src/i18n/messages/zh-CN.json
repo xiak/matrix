@@ -338,7 +338,7 @@
   "WorkflowModels": {
     "resizeStage": "调整阶段大小",
     "resizeNode": "调整节点大小",
-    "resizeHint": "拖动或按方向键调整大小，双击或按 Home 恢复。仅用于本次编辑。",
+    "resizeHint": "拖动或按方向键调整大小，双击或按 Home 恢复。尺寸随模型保存。",
     "filterOptions": "搜索名称或编号",
     "filterPipelines": "搜索流水线名称或 ID",
     "clearFilter": "清空搜索",
@@ -360,7 +360,7 @@
     "stageStep": "阶段 {index}",
     "connection": "前置",
     "hand": "拖动画布平移，按方向键移动视图",
-    "dragHint": "拖动标题或按 Alt 加方向键移动节点和阶段。拖入其他阶段更改归属，放到空白处保留原阶段。拖动空白处平移画布。",
+    "dragHint": "拖动节点标题或阶段底色区域，或按 Alt 加方向键移动。拖入其他阶段更改归属。拖动画布空白处平移。布局随模型保存。",
     "dropConflict": "无法移入该阶段。节点必须在所有前置之后、后继之前。",
     "arrange": "自动整理并适应画布",
     "wait": "等待 {count} 小时",
