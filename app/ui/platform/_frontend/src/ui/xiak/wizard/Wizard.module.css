@@ -154,9 +154,16 @@ form:has(> .footer) :is(input, textarea, select, [role="combobox"]),
   min-width: 0;
   width: 100%;
 }
-.options { display: grid; min-width: 0; gap: var(--xiak-space-8); }
+.options { display: grid; min-width: 0; gap: var(--xiak-form-section-gap, var(--xiak-space-8)); }
 .options > div:not([hidden]) { display: grid; gap: var(--xiak-form-gap, var(--xiak-space-16)); min-width: 0; }
-.options > button { justify-self: start; max-width: 100%; padding-inline: 0; color: var(--xiak-color-text-muted); }
+.options > button {
+  justify-self: start;
+  max-width: 100%;
+  padding-inline: 0;
+  font-size: var(--xiak-form-section-size, var(--xiak-font-size-control));
+  color: var(--xiak-color-label);
+}
+.options > button[aria-expanded="true"] { color: var(--xiak-color-text-strong); }
 .options bdi { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .editor > form {
   width: 100%;

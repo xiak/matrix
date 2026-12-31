@@ -181,34 +181,37 @@ function TaskDialog({ task, team, onClose, onArrange, onStale, ...context }: Con
           submit(() => (signal: AbortSignal) => checkPlan(context.routes, context.tenant, context.project.id, context.credential,
             { release, opensAt, closesAt }, tasks, signal, team?.filter(row => chosen.includes(row.id)).map(row => row.active!)));
         }}>
-        <strong><bdi>{context.project.name}</bdi>{context.project.name !== context.project.id && <> · <bdi>{context.project.id}</bdi></>}</strong>
-        <FormField label={r("release")} error={release && !valid && r("textError", { count: limits.release })}>
-          <Input name="plan-release" ref={releaseField} autoComplete="off" required placeholder={plan("placeholder")}
-            value={release} onChange={e => setRelease(e.currentTarget.value)} />
-        </FormField>
-        <FormField.Group columns={2}>
-          <FormField.DateTime label={plan("opensAt")} name="plan-opens-at" required min="2000-01-01T00:00:00" max="9999-12-31T23:59:59"
-            error={from && opensAt?.length !== 20 && t("invalidTime")} value={from} onChange={e => setFrom(e.currentTarget.value)} />
-          <FormField.DateTime label={plan("closesAt")} name="plan-closes-at" required min="2000-01-01T00:00:00" max="9999-12-31T23:59:59"
-            error={until && (closesAt?.length !== 20 ? t("invalidTime") : opensAt?.length === 20 && !inOrder && t("windowOrder"))}
-            value={until} onChange={e => setUntil(e.currentTarget.value)} />
-        </FormField.Group>
-        {team && <span className={styles.hint}>{t("team.selection")}</span>}
-        {team && <ChoiceGroup legend={t("team.choose")}>
-          {team.map(row => <Checkbox key={row.id} name="check-team-task" value={row.id} checked={chosen.includes(row.id)}
-            description={t("team.inUse", { version: row.active!.version, count: row.active!.minimumPipelines })}
-            disabled={!chosen.includes(row.id) && chosen.length >= 4}
-            onChange={e => pick(e.currentTarget.checked ? [...chosen, row.id] : chosen.filter(value => value !== row.id))}>
-            <bdi>{row.name}</bdi>
-          </Checkbox>)}
-        </ChoiceGroup>}
-        <ChoiceGroup legend={t(team ? "team.official" : "choose")}>
-          {planTaskIds.map(id => <Checkbox key={id} name="check-task" value={id} checked={selected.includes(id)}
-            description={t(`summary.${id}`)}
-            onChange={e => select(e.currentTarget.checked ? [...selected, id] : selected.filter(value => value !== id))}>
-            {t(`names.${id}`)}
-          </Checkbox>)}
-        </ChoiceGroup>
+        <FormField.Section title={<><bdi>{context.project.name}</bdi>{context.project.name !== context.project.id && <> · <bdi>{context.project.id}</bdi></>}</>}>
+          <FormField label={r("release")} error={release && !valid && r("textError", { count: limits.release })}>
+            <Input name="plan-release" ref={releaseField} autoComplete="off" required placeholder={plan("placeholder")}
+              value={release} onChange={e => setRelease(e.currentTarget.value)} />
+          </FormField>
+          <FormField.Group columns={2}>
+            <FormField.DateTime label={plan("opensAt")} name="plan-opens-at" required min="2000-01-01T00:00:00" max="9999-12-31T23:59:59"
+              error={from && opensAt?.length !== 20 && t("invalidTime")} value={from} onChange={e => setFrom(e.currentTarget.value)} />
+            <FormField.DateTime label={plan("closesAt")} name="plan-closes-at" required min="2000-01-01T00:00:00" max="9999-12-31T23:59:59"
+              error={until && (closesAt?.length !== 20 ? t("invalidTime") : opensAt?.length === 20 && !inOrder && t("windowOrder"))}
+              value={until} onChange={e => setUntil(e.currentTarget.value)} />
+          </FormField.Group>
+        </FormField.Section>
+        <div className={styles.planChecks}>
+          {team && <span className={styles.hint}>{t("team.selection")}</span>}
+          {team && <ChoiceGroup legend={t("team.choose")}>
+            {team.map(row => <Checkbox key={row.id} name="check-team-task" value={row.id} checked={chosen.includes(row.id)}
+              description={t("team.inUse", { version: row.active!.version, count: row.active!.minimumPipelines })}
+              disabled={!chosen.includes(row.id) && chosen.length >= 4}
+              onChange={e => pick(e.currentTarget.checked ? [...chosen, row.id] : chosen.filter(value => value !== row.id))}>
+              <bdi>{row.name}</bdi>
+            </Checkbox>)}
+          </ChoiceGroup>}
+          <ChoiceGroup legend={t(team ? "team.official" : "choose")}>
+            {planTaskIds.map(id => <Checkbox key={id} name="check-task" value={id} checked={selected.includes(id)}
+              description={t(`summary.${id}`)}
+              onChange={e => select(e.currentTarget.checked ? [...selected, id] : selected.filter(value => value !== id))}>
+              {t(`names.${id}`)}
+            </Checkbox>)}
+          </ChoiceGroup>
+        </div>
         <p className={styles.hint}>{t("planHint")}</p>
         {result && <div ref={report} tabIndex={-1} className={styles.report}>
           {result.data ? <PlanReport data={result.data} team={team} /> : <Alert status="warning">

@@ -1,4 +1,4 @@
-.page, .editor, .layout, .surface, .inspector, .list, .list > section, .needs, .needs > div, .fields, .library,
+.page, .editor, .layout, .surface, .inspector, .list, .list > section, .stageNeeds, .fields, .library,
 .options, .presets, .products, .copy, .params, .example {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -220,9 +220,9 @@
   }
 }
 .heading, .destination { justify-content: space-between; }
-.needs { margin: 0; border: 0; padding: 0; }
-.needs legend { padding: 0; color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
-.needs > div { gap: var(--xiak-choice-row-gap); }
+.heading > strong { font-size: var(--xiak-form-section-size); line-height: var(--xiak-line-height-control); color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
+.stageNeeds { gap: var(--xiak-choice-row-gap); }
+.stageNeeds + .stageNeeds { margin-block-start: var(--xiak-form-section-gap); }
 .stage { width: 100%; flex-wrap: nowrap; gap: var(--xiak-spacing-micro); }
 .viewport .stage {
   --stage-fill: color-mix(in srgb, var(--xiak-color-diagram-stage) 40%, var(--model-paper));

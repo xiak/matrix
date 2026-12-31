@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type MouseEvent, type PointerEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Trash2, X } from "lucide-react";
-import { ActionMenu, Button, Checkbox, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
+import { ActionMenu, Button, Checkbox, ChoiceGroup, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
 import { canReorder, connectionIssue, defaultParameters, nextId, nodeCodes, nodeKinds, relocateNode, validName, type NodeKind, type WorkflowGraph, type WorkflowNode } from "../domain/workflowModel";
 import { readPlacements, rememberPlacements, type Point, type Size } from "./jobLayout";
 import type { Camera, TextWidth } from "./PipelineJobGraph";
@@ -583,11 +583,10 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
           <ModelChoice t={t} name="node-stage" label={t("stageName")} disabled={!editable} value={current.id}
             options={stages.map((s, i) => ({ value: s.id, label: (i + 1) + " · " + s.name, disabled: !allowed(selected.id, s.id) }))}
             change={stageId => changeStage(selected.id, stageId)} />
-          {index > 0 && <fieldset className={styles.needs}>
-            <legend>{t("needs")} · {selected.needs.length} / 8</legend>
+          {index > 0 && <ChoiceGroup className={styles.needs} legend={t("needs") + " · " + selected.needs.length + " / 8"}>
             {prior.map(stage => {
               const inputs = nodes.filter(n => n.stageId === stage.id);
-              return !!inputs.length && <div key={stage.id}><small>{stage.name}</small>
+              return !!inputs.length && <div key={stage.id} className={styles.stageNeeds}><small>{stage.name}</small>
                 {inputs.map(n => {
                   const checked = selected.needs.includes(n.id);
                   return <Checkbox key={n.id} name="node-needs" value={n.id} checked={checked}
@@ -597,7 +596,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
                 })}
               </div>;
             })}
-          </fieldset>}
+          </ChoiceGroup>}
           {editable && <div className={styles.actions}>
             {([-1, 1] as const).map(by => {
               const other = siblings[siblings.indexOf(selected) + by];

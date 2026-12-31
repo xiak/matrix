@@ -1570,6 +1570,7 @@
   },
   "ProjectRepositories": {
     "accessTitle": "GitLab 连接与授权",
+    "credentialsAndAccess": "凭据与访问权限",
     "accessPolicy": "仓库访问方式",
     "TEAM": "团队服务账号",
     "PERSONAL": "团队与个人共同授权",

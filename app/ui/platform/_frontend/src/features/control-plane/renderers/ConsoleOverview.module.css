@@ -1,6 +1,8 @@
 .stack, .inventory { display: grid; gap: var(--xiak-space-24); min-width: 0; }
 .inventory {
   --xiak-form-gap: var(--xiak-space-16);
+  --xiak-form-section-size: var(--xiak-font-size-subtitle);
+  --xiak-form-section-gap: var(--xiak-spacing-tight);
   --xiak-form-label-gap: .3rem;
   --xiak-form-feedback-gap: .2rem;
   --xiak-form-feedback-size: .65rem;
@@ -12,6 +14,7 @@
   --xiak-choice-column-gap: var(--xiak-space-16);
   --xiak-choice-row-gap: .2rem;
   --xiak-choice-font-size: var(--xiak-font-size-body);
+  --xiak-choice-label-color: var(--xiak-color-label);
 }
 @media (width < 48em), (pointer: coarse) {
   .inventory {
@@ -24,6 +27,8 @@
 @media (width < 48em) {
   .inventory {
     --xiak-form-gap: var(--xiak-spacing-tight);
+    --xiak-form-section-size: .75rem;
+    --xiak-form-section-gap: var(--xiak-space-8);
     --xiak-form-label-gap: .2rem;
     --xiak-form-label-size: var(--xiak-font-size-small);
   }

@@ -339,8 +339,7 @@ function Editor({ source, item, busy, save, cancel }: {
     if (invalid) event.currentTarget.querySelector<HTMLElement>("#release-" + invalid)?.focus();
     else if (!busy) save(fields);
   }}>
-    <fieldset disabled={busy} className={styles.stack} onFocus={FormActions.revealField}>
-      <h3>{t(item ? "edit" : "create")}</h3>
+    <FormField.Section disabled={busy} title={t(item ? "edit" : "create")} onFocus={FormActions.revealField}>
       {(["tag", "title", "notes"] as const).map(name => {
         const Control = name === "notes" ? TextArea : Input;
         const invalid = checked && !fieldsValid[name];
@@ -356,7 +355,7 @@ function Editor({ source, item, busy, save, cancel }: {
       })}
       <Checkbox name="release-prerelease" checked={fields.prerelease}
         onChange={event => set({ ...fields, prerelease: event.currentTarget.checked })}>{t("markPrerelease")}</Checkbox>
-    </fieldset>
+    </FormField.Section>
     <aside className={styles.asset}><Asset source={source} /><p className={styles.muted}>{t("scope")}</p></aside>
     <FormActions>
       <Button variant="secondary" disabled={busy} data-action="cancel-release" onClick={cancel}>{t("cancel")}</Button>

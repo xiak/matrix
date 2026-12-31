@@ -62,6 +62,32 @@ describe("shared themed controls", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("names sections independently of their actions and scopes disabled fields to the section", async () => {
+    const user = userEvent.setup();
+    const change = vi.fn();
+    function Editor({ locked }: { locked: boolean }) {
+      return <form aria-label="Pipeline">
+        <FormField.Section title="Executor" disabled={locked} actions={<Button onClick={change}>Change</Button>}>
+          <FormField label="Name"><Input name="executor" defaultValue="runner" /></FormField>
+        </FormField.Section>
+        <FormField.Section title="Review"><Checkbox name="grant" defaultChecked>Confirm</Checkbox></FormField.Section>
+      </form>;
+    }
+    const { rerender } = render(<Editor locked />);
+    const form = screen.getByRole<HTMLFormElement>("form", { name: "Pipeline" });
+    const group = within(screen.getByRole("group", { name: "Executor" }));
+    const button = group.getByRole("button", { name: "Change" });
+    expect(group.getByRole("heading", { name: "Executor" })).toBeTruthy();
+    await user.click(button);
+    expect(change).not.toHaveBeenCalled();
+    expect(new FormData(form).has("executor")).toBe(false);
+    expect(new FormData(form).has("grant")).toBe(true);
+    rerender(<Editor locked={false} />);
+    await user.click(button);
+    expect(change).toHaveBeenCalledOnce();
+    expect(new FormData(form).get("executor")).toBe("runner");
+  });
+
   it("names field groups and keeps help and errors associated with the right control", () => {
     render(<form><FormField.Group legend="Tenant">
       <FormField id="tenant" label="Name"><Input id="tenant" /></FormField>
