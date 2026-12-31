@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"time"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -61,16 +63,7 @@ func NewSourceEvent(
 		receivedAt.Before(binding.Metadata.UpdatedAt) {
 		return devopsv1.SourceEvent{}, ErrInvalidTime
 	}
-	spec := devopsv1.SourceEventSpec{
-		ProjectID:               binding.ProjectID,
-		SourceConnectionID:      connection.Metadata.ID,
-		RepositoryBindingID:     binding.Metadata.ID,
-		RepositoryBindingDigest: binding.ContentDigest,
-		ExternalRepositoryID:    binding.Spec.ExternalRepositoryID,
-		DeliveryID:              change.DeliveryID,
-		CanonicalPayloadDigest:  change.CanonicalPayloadDigest,
-		Change:                  change.Change,
-	}
+	spec := change.eventSpec(binding.ProjectID, binding.Metadata.ID, binding.ContentDigest)
 	eventID, err := devopsv1.SourceEventID(
 		change.Scope,
 		change.SourceConnectionID,
@@ -138,15 +131,7 @@ func NewPipelineRun(
 	if event.ReceivedAt.Before(revision.ActivatedAt) {
 		return devopsv1.PipelineRun{}, ErrInvalidTime
 	}
-	input := devopsv1.PipelineRunInput{
-		SourceEventID:           event.ID,
-		SourceEventDigest:       event.ContentDigest,
-		PipelineRevisionID:      revision.ID,
-		PipelineRevisionDigest:  revision.ContentDigest,
-		RepositoryBindingID:     event.Spec.RepositoryBindingID,
-		RepositoryBindingDigest: event.Spec.RepositoryBindingDigest,
-		Change:                  event.Spec.Change,
-	}
+	input := executionInput(event, revision.ID, revision.ContentDigest)
 	inputDigest := devopsv1.PipelineRunInputDigest(input)
 	runID, err := devopsv1.PipelineRunID(
 		event.Scope,
@@ -260,4 +245,39 @@ func ValidateNormalizedChange(value NormalizedChange) error {
 		return errors.New("normalized change is invalid")
 	}
 	return nil
+}
+
+// Replaying an invocation must produce the same identity as admission,
+// without consulting a later binding, activation or observation clock.
+func (change NormalizedChange) eventSpec(project, binding devopsv1.ResourceID, digest string) devopsv1.SourceEventSpec {
+	return devopsv1.SourceEventSpec{
+		ProjectID:               project,
+		SourceConnectionID:      change.SourceConnectionID,
+		RepositoryBindingID:     binding,
+		RepositoryBindingDigest: digest,
+		ExternalRepositoryID:    change.ExternalRepositoryID,
+		DeliveryID:              change.DeliveryID,
+		CanonicalPayloadDigest:  change.CanonicalPayloadDigest,
+		Change:                  change.Change,
+	}
+}
+func executionInput(event devopsv1.SourceEvent, revision devopsv1.ResourceID, digest string) devopsv1.PipelineRunInput {
+	return devopsv1.PipelineRunInput{
+		SourceEventID:           event.ID,
+		SourceEventDigest:       event.ContentDigest,
+		PipelineRevisionID:      revision,
+		PipelineRevisionDigest:  digest,
+		RepositoryBindingID:     event.Spec.RepositoryBindingID,
+		RepositoryBindingDigest: event.Spec.RepositoryBindingDigest,
+		Change:                  event.Spec.Change,
+	}
+}
+
+// DeliveryFingerprint binds an internal delivery ID and audit digest to one canonical payload.
+func DeliveryFingerprint(b []byte) (string, string) {
+	h := sha256.Sum256(b)
+	digest := fmt.Sprintf("sha256:%x", h)
+	h[6] = h[6]&0x0f | 0x50
+	h[8] = h[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", h[:4], h[4:6], h[6:8], h[8:10], h[10:16]), digest
 }

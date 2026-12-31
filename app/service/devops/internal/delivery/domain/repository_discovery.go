@@ -7,6 +7,7 @@ import (
 // RepositoryLookup carries one page, one binding or MR confirmation, or an account operation.
 // Only the authenticated use case sets the actor. The observer adds the ticket.
 type RepositoryLookup struct {
+	SourceBranch string                        `json:"sourceBranch,omitempty"`
 	MergeRequest uint64                        `json:"mergeRequest,omitempty"`
 	Actor        string                        `json:"actor,omitempty"`
 	Project      devops.ResourceID             `json:"project,omitempty"`
@@ -17,7 +18,10 @@ type RepositoryLookup struct {
 }
 
 func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
-	if q.MergeRequest != 0 && (q.MergeRequest > devops.MaximumContractInteger || q.Confirm == nil ||
+	if q.SourceBranch != "" && (q.MergeRequest != 0 || q.Confirm == nil || q.SourceBranch == q.Confirm.TrustedDefaultBranch || devops.ValidateTrustedDefaultBranch(q.SourceBranch) != nil) {
+		return false
+	}
+	if (q.MergeRequest != 0 || q.SourceBranch != "") && (q.MergeRequest > devops.MaximumContractInteger || q.Confirm == nil ||
 		!devops.RepositoryMatchesSource(devops.GitLabAdapterID, *q.Confirm) || q.Actor != "" || q.Project != "" || q.Account != nil) {
 		return false
 	}
@@ -36,11 +40,12 @@ func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
 }
 
 type RepositoryObservation struct {
-	Change  *devops.ChangeIdentity         `json:"change,omitempty"`
-	Account *devops.GitLabAccount          `json:"account,omitempty"`
-	Status  string                         `json:"status"`
-	HasMore bool                           `json:"hasMore,omitempty"`
-	Items   []devops.RepositoryBindingSpec `json:"items,omitempty"`
+	SourceBranch string                         `json:"sourceBranch,omitempty"`
+	Change       *devops.ChangeIdentity         `json:"change,omitempty"`
+	Account      *devops.GitLabAccount          `json:"account,omitempty"`
+	Status       string                         `json:"status"`
+	HasMore      bool                           `json:"hasMore,omitempty"`
+	Items        []devops.RepositoryBindingSpec `json:"items,omitempty"`
 }
 
 const (
@@ -53,12 +58,12 @@ const (
 )
 
 func (v RepositoryObservation) Valid(id devops.ResourceID, q RepositoryLookup) bool {
-	if !q.Valid(id) {
+	if !q.Valid(id) || v.SourceBranch != "" && v.Change == nil {
 		return false
 	}
 	if v.Change != nil {
-		if q.MergeRequest == 0 || v.Status != SourceReadable || v.Change.Action != devops.ChangeUpdated ||
-			v.Change.Number != q.MergeRequest || devops.ValidateChangeIdentity(*v.Change) != nil ||
+		if q.SourceBranch == "" && q.MergeRequest == 0 || q.SourceBranch != v.SourceBranch || v.Status != SourceReadable || v.Change.Action != devops.ChangeUpdated ||
+			q.MergeRequest != 0 && v.Change.Number != q.MergeRequest || devops.ValidateChangeIdentity(*v.Change) != nil ||
 			len(v.Change.HeadCommit) != 40 || len(v.Change.TrustedBaseCommit) != 40 || v.Change.HeadCommit == v.Change.TrustedBaseCommit {
 			return false
 		}

@@ -103,6 +103,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT SELECT (document) ON delivery.team_task_revisions TO matrix_devops_worker",
 		"GRANT UPDATE (document) ON delivery.workflow_definitions TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.workflow_definitions TO matrix_devops_worker",
+		"GRANT DELETE ON delivery.workflow_node_events TO matrix_devops_api",
+		"GRANT SELECT (document) ON delivery.workflow_instances TO matrix_devops_worker",
+		"ALTER TABLE delivery.workflow_instances NO FORCE ROW LEVEL SECURITY",
+		"ALTER POLICY tenant_isolation ON delivery.workflow_node_events WITH CHECK (true)",
 		"ALTER TABLE delivery.workflow_definitions DISABLE TRIGGER workflow_definition",
 		"ALTER TABLE delivery.workflow_definitions NO FORCE ROW LEVEL SECURITY",
 		"ALTER POLICY tenant_isolation ON delivery.workflow_definitions WITH CHECK (true)",
@@ -4246,6 +4250,194 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		testGitLabTicketAccess(t, ctx, usecase, pool, observers, repository, worker)
 	})
 
+	t.Run("workflow replays the activated graph and drains terminal events once", func(t *testing.T) {
+		testWorkflowRuntime(t, ctx, admin, repository, usecase, admissionUsecase)
+	})
+}
+
+type workflowSource struct{ head string }
+
+func (p workflowSource) LookupRepositories(_ context.Context, c devopsv1.SourceConnection, q domain.RepositoryLookup) (domain.RepositoryObservation, time.Time, error) {
+	if q.SourceBranch != "feature/dispatch" || q.Confirm == nil || q.Confirm.ExternalRepositoryID != "151" || q.MergeRequest != 0 || q.Actor != "" || c.Spec.AdapterID != devopsv1.GitLabAdapterID {
+		return domain.RepositoryObservation{}, time.Time{}, errors.New("wrong workflow scope")
+	}
+	r := domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{*q.Confirm}}
+	if p.head != "" {
+		r.SourceBranch = q.SourceBranch
+		r.Change = &devopsv1.ChangeIdentity{Number: 21, Action: devopsv1.ChangeUpdated, HeadCommit: p.head, TrustedBaseCommit: strings.Repeat("1", 40)}
+	}
+	return r, time.Now().UTC(), nil
+}
+
+func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, repository *devopspostgres.ControlPlaneRepository, config *pipelineconfiguration.Usecase, admission *runadmission.Usecase) {
+	t.Helper()
+	const tenant devopsv1.TenantID = "tenant-workflow"
+	const project, source, binding, pipeline devopsv1.ResourceID = "example", "source", "repository", "selected"
+	authorize := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) port.Authorization {
+		d := authForTenant(tenant, a, k, id)
+		d.DecisionID = string(a) + "-" + string(id)
+		return d
+	}
+	_, err := config.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{Authorization: authorize(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, project),
+		Request: devopsv1.CreateDevOpsProjectRequest{ID: project, Name: string(project)}, IdempotencyKey: "workflow-project-create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.CreateSourceConnection(ctx, pipelineconfiguration.CreateSourceConnectionCommand{
+		Authorization: authorize(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, source),
+		Request:       devopsv1.CreateSourceConnectionRequest{ID: source, Name: string(source), Spec: devopsv1.SourceConnectionSpec{AdapterID: devopsv1.GitLabAdapterID, EndpointOrigin: "https://git.example.test", FetchCredentialRef: "project-service"}}, IdempotencyKey: "workflow-source-create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bindingRequest(binding, project, source, "org/sample")
+	b.Spec.ExternalRepositoryID = "151"
+	bound, err := config.CreateRepositoryBinding(ctx, pipelineconfiguration.CreateRepositoryBindingCommand{Authorization: authorize(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, binding), Request: b, IdempotencyKey: "workflow-binding-create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only observation and runner outputs are fixtures. Use the real API role,
+	// active revisions, scoped admission, queue, serializable retries and RLS.
+	at := bound.Value.Metadata.UpdatedAt.Add(time.Microsecond)
+	ready, _, err := domain.ObserveSourceConnectionHealth(c.Value, 1, domain.SourceConnectionHealthObservation{Health: devopsv1.SourceConnectionReady, Reason: devopsv1.SourceConnectionReasonObserved}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, _, err := domain.ObserveRepositoryBindingHealth(bound.Value, 1, domain.RepositoryBindingHealthObservation{Health: devopsv1.RepositoryBindingReady, Reason: devopsv1.RepositoryBindingReasonObserved}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.source_connections SET document=$2,resource_version=2 WHERE tenant_id=$1`, tenant, ready)
+	graphFixtureExec(t, ctx, admin, `UPDATE delivery.repository_bindings SET document=$2,resource_version=2 WHERE tenant_id=$1`, tenant, repo)
+	for _, p := range []devopsv1.ResourceID{pipeline, "unselected"} {
+		draft, err := config.CreatePipeline(ctx, pipelineconfiguration.CreatePipelineCommand{Authorization: authorize(iamv1.ActionDevOpsPipelineCreate, iamv1.ResourcePipeline, p),
+			Request: devopsv1.CreatePipelineRequest{ID: p, Name: string(p), ProjectID: project, Draft: draft(binding)}, IdempotencyKey: "create-" + string(p)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = config.ActivatePipeline(ctx, pipelineconfiguration.ActivatePipelineCommand{Authorization: authorize(iamv1.ActionDevOpsPipelineActivate, iamv1.ResourcePipeline, p), PipelineID: p, ExpectedResourceVersion: draft.Value.Metadata.ResourceVersion, IdempotencyKey: "activate-" + string(p)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger := mainline.Ledger{Store: repository}
+	save := func(key string, c domain.WorkflowCommand) domain.WorkflowDefinition {
+		d, err := ledger.ReviseWorkflow(ctx, project, authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project), c, key, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			return authorize(a, k, id), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	zero := uint64(0)
+	g := domain.WorkflowGraph{Stages: []domain.WorkflowStage{{ID: "build", Name: "One"}, {ID: "test", Name: "Two"}}, Nodes: []domain.WorkflowNode{
+		{ID: "a", Stage: "build", Kind: "PIPELINE", Mode: "INVOKE", Pipeline: pipeline, Name: "First", KindVersion: 1, Needs: []string{}},
+		{ID: "b", Stage: "test", Kind: "PIPELINE", Mode: "INVOKE", Pipeline: pipeline, Name: "Second", KindVersion: 1, Needs: []string{"a"}},
+	}}
+	saved := save("create-definition", domain.WorkflowCommand{Action: "SAVE", Name: "Change", Subject: "CHANGE", Expected: &zero, Graph: &g})
+	active := save("activate-definition", domain.WorkflowCommand{Action: "ACTIVATE", ID: saved.ID, Expected: &saved.Revision, Digest: saved.Digest})
+	g.Nodes[0].Pipeline = "unselected"
+	newer := save("change-definition", domain.WorkflowCommand{Action: "SAVE", ID: saved.ID, Name: saved.Name, Subject: saved.Subject, Expected: &active.Revision, Graph: &g})
+	sub := runadmission.WorkflowSubscription{Tenant: tenant, Project: project, Source: source, Repository: "151", Branch: "feature/dispatch", Workflow: active.ID, Digest: active.Digest}
+	reader := workflowSource{strings.Repeat("2", 40)}
+	wrong := sub
+	wrong.Digest = newer.Digest
+	if _, err := admission.PollGitLabWorkflow(ctx, reader, wrong); !errors.Is(err, runadmission.ErrPreconditionFailed) {
+		t.Fatal("draft", err)
+	}
+	if changes, err := admission.PollGitLabWorkflow(ctx, workflowSource{}, sub); err != nil || len(changes) != 0 {
+		t.Fatal("no MR", err)
+	}
+	poll := func() domain.WorkflowInstance {
+		type result struct {
+			i   []domain.WorkflowInstance
+			err error
+		}
+		ch := make(chan result, 2)
+		for range 2 {
+			go func() {
+				worker, err := runadmission.NewUsecase(repository, runadmission.Config{MaxTransactionAttempts: 5})
+				if err != nil {
+					ch <- result{nil, err}
+					return
+				}
+				items, err := worker.PollGitLabWorkflow(ctx, reader, sub)
+				ch <- result{items, err}
+			}()
+		}
+		var out []domain.WorkflowInstance
+		for range 2 {
+			res := <-ch
+			if res.err != nil {
+				t.Error(res.err)
+			}
+			out = append(out, res.i...)
+		}
+		if len(out) != 1 {
+			t.Fatal("concurrent consumption", len(out))
+		}
+		i, err := admission.WorkflowInstance(ctx, tenant, project, out[0].Start.ID)
+		if err != nil || !reflect.DeepEqual(out[0], i) {
+			t.Fatal("restart replay", err)
+		}
+		return i
+	}
+	first := poll()
+	if len(first.Events) != 1 || first.State != "RUNNING" || first.Start.Revision != active.Revision || first.Steps["b"].State != "WAITING" {
+		t.Fatal(first)
+	}
+	if _, err := admission.WorkflowInstance(ctx, "another", project, first.Start.ID); err == nil {
+		t.Fatal("tenant crossed")
+	}
+	if _, err := admission.WorkflowInstance(ctx, tenant, "another", first.Start.ID); err == nil {
+		t.Fatal("project crossed")
+	}
+	succeed := func(id devopsv1.ResourceID) {
+		var r devopsv1.PipelineRun
+		if err := admin.QueryRow(ctx, `SELECT document FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id=$2`, tenant, id).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying, devopsv1.PipelineRunReporting, devopsv1.PipelineRunSucceeded} {
+			reason := devopsv1.PipelineRunReason("")
+			if state == devopsv1.PipelineRunSucceeded {
+				reason = devopsv1.PipelineRunReasonCompleted
+			}
+			r, err = domain.AdvancePipelineRun(r, state, reason, r.UpdatedAt.Add(time.Microsecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		graphFixtureExec(t, ctx, admin, `UPDATE delivery.pipeline_runs SET document=$3,state=$4,stage=$5,reason=$6,resource_version=$7,updated_at=$8,completed_at=$8 WHERE tenant_id=$1 AND id=$2`, tenant, id, r, r.Status.State, r.Status.Stage, r.Status.Reason, r.Status.ResourceVersion, r.UpdatedAt)
+	}
+	succeed(first.Steps["a"].Run)
+	if got, err := admission.PollGitLabWorkflow(ctx, reader, wrong); err == nil || len(got) != 0 {
+		t.Fatal("wrong subscription acknowledged completion", err)
+	}
+	second := poll()
+	if len(second.Events) != 3 || second.Steps["b"].Run == first.Steps["a"].Run || second.Steps["b"].State != "RUNNING" {
+		t.Fatal(second)
+	}
+	succeed(second.Steps["b"].Run)
+	final := poll()
+	if len(final.Events) != 4 || final.State != "SUCCEEDED" {
+		t.Fatal(final)
+	}
+	if out, err := admission.PollGitLabWorkflow(ctx, reader, sub); err != nil || len(out) != 0 {
+		t.Fatal("duplicated facts", err)
+	}
+	reader.head = strings.Repeat("3", 40)
+	fresh := poll()
+	if fresh.Start.ID == final.Start.ID {
+		t.Fatal("new tip reused old instance")
+	}
+	succeed(fresh.Steps["a"].Run)
+	reader = workflowSource{}
+	if stale := poll(); stale.Steps["b"].State != "BLOCKED" || stale.Steps["b"].Reason != "CHANGE_SUPERSEDED" || stale.State != "FAILED" {
+		t.Fatal("invoked after MR closed", stale)
+	}
+	var selected, extra int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE pipeline_id=$2),count(*) FILTER(WHERE pipeline_id<>$2) FROM delivery.pipeline_runs WHERE tenant_id=$1`, tenant, pipeline).Scan(&selected, &extra); err != nil || selected != 3 || extra != 0 {
+		t.Fatal("workflow scope", selected, extra, err)
+	}
 }
 
 type integrationProbe domain.MergeObservation

@@ -234,7 +234,7 @@ func (observer *Observer) ObserveRepositoryBinding(
 // Registration's stronger owner, hook and push requirements do not apply.
 func (observer *Observer) ReadRepositories(ctx context.Context, c devopsv1.SourceConnection, q domain.RepositoryLookup) domain.RepositoryObservation {
 	fail := func(status string) domain.RepositoryObservation { return domain.RepositoryObservation{Status: status} }
-	if observer == nil || observer.client == nil || devopsv1.ValidateSourceConnection(c) != nil || c.Spec.AdapterID != AdapterID || q.MergeRequest != 0 || !q.Valid(c.Metadata.ID) {
+	if observer == nil || observer.client == nil || devopsv1.ValidateSourceConnection(c) != nil || c.Spec.AdapterID != AdapterID || q.MergeRequest != 0 || q.SourceBranch != "" || !q.Valid(c.Metadata.ID) {
 		return fail(domain.SourceUnsupported)
 	}
 	material, err := observer.fetch.Resolve(ctx, c.Metadata.Scope, c.Spec.FetchCredentialRef)
