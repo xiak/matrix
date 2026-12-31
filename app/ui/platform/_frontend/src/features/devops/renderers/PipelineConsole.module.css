@@ -85,27 +85,15 @@
   font-weight: 600;
   border-bottom: 2px solid currentColor;
 }
-.setup .line { border-top: none; padding: 0; }
+.setup .line { gap: var(--xiak-space-8); border-top: none; padding: 0; }
+.setup .line > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 @container (max-width: 46rem) {
   .route { grid-template-columns: minmax(0, 1fr); }
-  .setup .choices { padding: var(--xiak-spacing-tight); gap: var(--xiak-space-8); }
   .workspace .setup .header, .workspace .setup .actions { gap: var(--xiak-space-8); }
 }
 
-.choices {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: .65rem;
-  min-width: 0;
-  margin: 0;
-  padding: .8rem 1rem;
-  border: var(--xiak-border-subtle);
-  border-radius: var(--xiak-radius-small);
-}
-.choices > legend { font-weight: 600; padding-inline: .35rem; }
 .choice > span { flex: 1 1 auto; flex-wrap: wrap; gap: var(--xiak-choice-row-gap) var(--xiak-choice-gap); }
-.choices > * { min-width: 0; }
-.choices code, .setup code { overflow-wrap: anywhere; white-space: normal; }
+.setup code { overflow-wrap: anywhere; white-space: normal; }
 .grantActions { display: flex; flex-wrap: wrap; gap: .35rem; }
 .delegation { --xiak-dialog-width: 28rem; display: flex; min-width: 0; }
 .delegation > button { min-height: 2rem; text-align: start; }
@@ -120,9 +108,18 @@
 .poolHeading, .delegationNotice { display: flex; align-items: center; gap: .5rem; }
 .poolHeading { justify-content: space-between; }
 .poolHeading > :first-child { min-width: 0; }
-.poolHeading strong { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
+.poolHeading strong {
+  font-size: var(--xiak-form-section-size, var(--xiak-font-size-subtitle));
+  line-height: var(--xiak-line-height-control);
+  color: var(--xiak-color-text-strong);
+  font-weight: var(--xiak-font-weight-semibold);
+}
 .poolHeading button, .delegationNotice svg { flex: none; }
-.delegationScope, .heartbeat { gap: .35rem; border-top: var(--xiak-border-subtle); padding-top: .75rem; }
+.delegationScope, .heartbeat {
+  gap: var(--xiak-form-section-gap, var(--xiak-space-8));
+  border-block-start: var(--xiak-border-subtle);
+  padding-block-start: var(--xiak-form-gap, var(--xiak-spacing-default));
+}
 .heartbeat .poolHeading { flex-wrap: wrap; }
 .delegationBody p, .delegationBody dt { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .delegationNotice { align-items: flex-start; }

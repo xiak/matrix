@@ -72,6 +72,13 @@
   min-width: 0;
 }
 .detail[data-plan-form] { gap: var(--xiak-form-gap); }
+.planChecks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-form-gap);
+  border-block-start: var(--xiak-border-subtle);
+  padding-block-start: var(--xiak-form-gap);
+}
 .report {
   scroll-margin-block: var(--xiak-spacing-default);
   outline: none;

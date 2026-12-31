@@ -124,8 +124,7 @@ export function PlanStart({ project, tenant, credential, routes, header, childre
           onChange={e => close(e.currentTarget.value)} />
       </FormField.Group>
       <p>{t("rules")}</p>
-      {page && <>
-        <strong>{t("included", { count: page.items.length })}</strong>
+      {page && <FormField.Section divided title={t("included", { count: page.items.length })}>
         {prepared && !windowError && <div role="status" data-plan-check={typeof prepared === "string" ? prepared : "ready"}>
           {typeof prepared === "string" ? <Alert status={prepared === "enterWindow" ? "info" : "warning"}>{t(prepared)}</Alert> :
             <p>{t("ready")}</p>}
@@ -139,7 +138,7 @@ export function PlanStart({ project, tenant, credential, routes, header, childre
               {item.state === "REVIEWED" && outside ? t("outOfWindow") : r(item.state)}</Badge>
           </li>;
         })}</ul>
-      </>}
+      </FormField.Section>}
     </div>
     {children}
     </div>

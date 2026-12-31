@@ -396,9 +396,10 @@
   justify-content: space-between;
   gap: .375rem 1rem;
   flex-wrap: wrap;
-  border-top: var(--xiak-border-subtle);
-  padding-block: .625rem;
+  padding-block: var(--xiak-form-section-gap);
 }
+.planRows li + li { border-block-start: var(--xiak-border-subtle); }
+.planRows li:first-child { padding-block-start: 0; }
 .planRows li > div { flex: 1 1 13rem; min-width: 0; }
 .planRows p { margin-block-start: .25rem; }
 .planRows time { display: inline-block; }

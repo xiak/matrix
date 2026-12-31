@@ -2,13 +2,57 @@
 
 @layer xiak {
 .group { container: xiak-fields / inline-size; margin: 0; padding: 0; min-width: 0; border: none; }
-.group > legend {
+.section, .sectionBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  align-content: start;
+  gap: var(--xiak-form-gap, var(--xiak-space-16));
+}
+.section { margin: 0; padding: 0; border: 0; gap: var(--xiak-form-section-gap, var(--xiak-spacing-tight)); }
+.section + .section, .section[data-divided]:not(:first-child) {
+  border-block-start: var(--xiak-border-subtle);
+  padding-block-start: var(--xiak-form-gap, var(--xiak-space-16));
+}
+.sectionHeader {
+  container: xiak-section / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--xiak-space-8);
+}
+.sectionHeader > *, .sectionBody > * { min-width: 0; max-width: 100%; }
+.sectionHeader > button { margin-inline-start: auto; }
+@media (width < 48em), (pointer: coarse) {
+  .sectionHeader > button {
+    position: relative;
+    min-height: 1.8rem;
+    padding-inline: var(--xiak-spacing-narrow);
+    font-size: var(--xiak-font-size-small);
+  }
+  .sectionHeader > button::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: calc((1.8rem - var(--xiak-touch-target)) / 2 - 1px);
+  }
+}
+@container xiak-section (width < 15.5rem) {
+  .sectionHeader > [data-create] { width: var(--xiak-touch-target); padding-inline: 0; }
+  .sectionHeader > [data-create] > span { display: none; }
+}
+.sectionBody:empty { display: none; }
+.sectionHeader h3, .group > legend {
   padding: 0;
-  margin-bottom: var(--xiak-space-16);
-  font-size: var(--xiak-font-size-subtitle);
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--xiak-form-section-size, var(--xiak-font-size-subtitle));
+  line-height: var(--xiak-line-height-control);
   font-weight: var(--xiak-font-weight-semibold);
   color: var(--xiak-color-text-strong);
 }
+.group > legend { max-width: 100%; margin-block-end: var(--xiak-form-section-gap, var(--xiak-space-16)); }
 .grid {
   --xiak-border-control: var(--xiak-border-subtle);
   display: grid;

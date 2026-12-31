@@ -64,7 +64,7 @@ type CreateButtonProps = Pick<ButtonProps, "disabled" | "aria-haspopup" | "aria-
   ref?: Ref<HTMLButtonElement>;
 };
 
-/** Page headers can collapse the label. Inline additions keep their context. */
+/** Page and section headers can collapse the label while retaining the accessible name. */
 export function CreateButton({ label, variant = "primary", ...props }: CreateButtonProps) {
   return <Button {...props} data-create="" variant={variant} size={variant === "primary" ? "default" : "small"}
     aria-label={label} title={label}>

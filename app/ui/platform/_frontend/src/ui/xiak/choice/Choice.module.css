@@ -72,7 +72,16 @@
   }
 }
 .group { min-width: 0; margin: 0; border: 0; padding: 0; }
-.group > legend { max-width: 100%; margin-bottom: var(--xiak-form-label-gap, var(--xiak-spacing-narrow)); padding: 0; color: var(--xiak-color-text-muted); font-size: var(--xiak-choice-font-size, var(--xiak-font-size-control)); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
+.group > legend {
+  max-width: 100%;
+  margin-bottom: var(--xiak-form-label-gap, var(--xiak-spacing-narrow));
+  padding: 0;
+  color: var(--xiak-choice-label-color, var(--xiak-color-text-muted));
+  font-size: var(--xiak-form-label-size, var(--xiak-choice-font-size, var(--xiak-font-size-control)));
+  font-weight: var(--xiak-font-weight-semibold);
+  line-height: var(--xiak-line-height-control);
+  overflow-wrap: anywhere;
+}
 .options {
   display: flex;
   flex-wrap: wrap;

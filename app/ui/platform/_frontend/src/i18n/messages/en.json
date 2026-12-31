@@ -1570,6 +1570,7 @@
   },
   "ProjectRepositories": {
     "accessTitle": "GitLab connection and access",
+    "credentialsAndAccess": "Credentials and access",
     "accessPolicy": "Repository access",
     "TEAM": "Team service account",
     "PERSONAL": "Team and personal access",
@@ -2717,7 +2718,7 @@
     "discover": "Find repositories",
     "choose": "Use repository",
     "continueSetup": "Continue setup",
-    "change": "Change selection",
+    "change": "Choose again",
     "project": "Project",
     "binding": "Repository binding name",
     "nameHint": "Use up to 63 lowercase letters, digits and hyphens. Existing resources must match your settings.",

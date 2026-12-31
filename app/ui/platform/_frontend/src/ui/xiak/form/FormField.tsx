@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement, useId, type AriaAttributes, type ReactNode } from "react";
+import { cloneElement, isValidElement, useId, type AriaAttributes, type FieldsetHTMLAttributes, type ReactNode } from "react";
 import { Input, type InputProps } from "../input/Input";
 import styles from "./FormField.module.css";
 
@@ -57,6 +57,24 @@ function Group({ legend, columns, children }: { legend?: string; columns?: 2 | 3
     <div className={styles.group}>{fields}</div>;
 }
 
+// A section names one task. Use Group alone for fields that only share a row.
+function Section({ title, actions, divided, children, ...props }: Omit<FieldsetHTMLAttributes<HTMLFieldSetElement>, "title" | "className"> & {
+  title: ReactNode;
+  actions?: ReactNode;
+  divided?: boolean;
+  children: ReactNode;
+}) {
+  const heading = useId();
+  return <fieldset {...props} className={styles.section} data-form-section="" data-divided={divided || undefined}
+    aria-labelledby={heading}>
+    <div className={styles.sectionHeader}>
+      <h3 id={heading}>{title}</h3>
+      {actions}
+    </div>
+    <div className={styles.sectionBody}>{children}</div>
+  </fieldset>;
+}
+
 // Keep wall-clock values intact. The owning form interprets the time zone.
 function DateTime({ id, label, hint, error, width, ...input }:
   Pick<FormFieldProps, "label" | "hint" | "error" | "width"> & Omit<InputProps, "type" | "step" | "controlSize">) {
@@ -67,4 +85,4 @@ function DateTime({ id, label, hint, error, width, ...input }:
   </Field>;
 }
 
-export const FormField = Object.assign(Field, { Group, DateTime, Feedback });
+export const FormField = Object.assign(Field, { Group, Section, DateTime, Feedback });

@@ -308,15 +308,17 @@ function GitLabConnection({ client, onExpired, onDenied, onBack }: Pick<Props, "
         <Input name="gitlab-origin" required type="url" autoComplete="off" placeholder="https://gitlab.example.com" value={endpointOrigin} maxLength={512}
           onChange={e => update("endpointOrigin", e.currentTarget.value.replace(/^(https:\/\/[^/]+)\/$/, "$1"))} />
       </FormField>
-      <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")} replaceHintOnError error={fetchCredentialRef && !validGitLabRef(fetchCredentialRef) ? t("gitLabRefError") : undefined}>
-        <Input name="gitlab-ref" required autoComplete="off" placeholder="gitlab-project-api" value={fetchCredentialRef} maxLength={128}
-          onChange={e => update("fetchCredentialRef", e.currentTarget.value)} />
-      </FormField>
-      <GitLabPolicy policy={draft.gitLabAccess ?? "TEAM"} team={fetchCredentialRef} oauth={draft.gitLabOAuthRef ?? ""}
-        onPolicy={value => {
-          intent.current = undefined; setError(undefined);
-          setDraft({ connectionId, endpointOrigin, fetchCredentialRef, ...(value !== "TEAM" ? { gitLabAccess: value } : {}) });
-        }} onApp={value => update("gitLabOAuthRef", value)} />
+      <FormField.Section title={t("credentialsAndAccess")} divided>
+        <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")} replaceHintOnError error={fetchCredentialRef && !validGitLabRef(fetchCredentialRef) ? t("gitLabRefError") : undefined}>
+          <Input name="gitlab-ref" required autoComplete="off" placeholder="gitlab-project-api" value={fetchCredentialRef} maxLength={128}
+            onChange={e => update("fetchCredentialRef", e.currentTarget.value)} />
+        </FormField>
+        <GitLabPolicy policy={draft.gitLabAccess ?? "TEAM"} team={fetchCredentialRef} oauth={draft.gitLabOAuthRef ?? ""}
+          onPolicy={value => {
+            intent.current = undefined; setError(undefined);
+            setDraft({ connectionId, endpointOrigin, fetchCredentialRef, ...(value !== "TEAM" ? { gitLabAccess: value } : {}) });
+          }} onApp={value => update("gitLabOAuthRef", value)} />
+      </FormField.Section>
       {error && <Alert status="warning"><span role="alert">{t(error)}</span></Alert>}
     </div>
   </Wizard.Page>;

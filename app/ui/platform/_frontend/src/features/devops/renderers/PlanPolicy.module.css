@@ -5,7 +5,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.content { container-type: inline-size; }
+.content { container-type: inline-size; gap: var(--xiak-form-gap); }
 .content p, .comparison, .comparison dd { margin: 0; }
 .summary {
   display: flex;
@@ -25,8 +25,8 @@
   gap: var(--xiak-form-gap);
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  padding-top: var(--xiak-spacing-comfortable);
-  border-top: var(--xiak-border-subtle);
+  padding-block-start: var(--xiak-form-gap);
+  border-block-start: var(--xiak-border-subtle);
 }
 .history > * { min-width: 0; }
 @container (width > 24rem) {

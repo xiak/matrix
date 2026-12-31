@@ -240,8 +240,7 @@ function AccessSettings({ initial, project, source, matrixLogin, client, reload,
             onClick={() => setConfirm("SAVE")}>{t("saveTeam")}</Button>
         </div>
       </> : <>
-        <section className={styles.candidate}>
-          <strong>{t("teamConnection")} · {t(spec.gitLabAccess ?? "TEAM")}</strong>
+        <FormField.Section divided title={t("teamConnection") + " · " + t(spec.gitLabAccess ?? "TEAM")}>
           <span>{t("gitLabRef")} · <bdi>{spec.fetchCredentialRef}</bdi></span>
           <span>{t(personal ? "personalHint" : paused ? "pausedHint" : "teamHint")}</span>
           <div className={styles.source}>
@@ -250,9 +249,9 @@ function AccessSettings({ initial, project, source, matrixLogin, client, reload,
             {!paused && <Button variant="secondary" data-action="recheck-team" disabled={busy}
               onClick={() => run({ action: "RECHECK" })}>{t("recheckTeam")}</Button>}
           </div>
-        </section>
-        {spec.gitLabOAuthRef && <section className={styles.candidate} data-gitlab-account={account?.status ?? "UNKNOWN"}>
-          <strong>{t("myGrant")} · <bdi>{project}</bdi></strong>
+        </FormField.Section>
+        {spec.gitLabOAuthRef && <FormField.Section data-gitlab-account={account?.status ?? "UNKNOWN"}
+          title={<>{t("myGrant")} · <bdi>{project}</bdi></>}>
           {personal && <span>{t("grantHint")}</span>}
           {account?.status === "LINKED" && <div className={styles.account} data-gitlab-linked="">
             <AccountAvatar login={account.username} />
@@ -273,7 +272,7 @@ function AccessSettings({ initial, project, source, matrixLogin, client, reload,
               <Button variant="secondary" disabled={busy} data-action="disconnect-gitlab"
                 onClick={() => setConfirm("DISCONNECT")}>{t("unlink")}</Button>}
           </div>
-        </section>}
+        </FormField.Section>}
       </>}
       {!confirm && <Button className={styles.mode} variant="secondary" disabled={busy}
         data-action="reload-gitlab" onClick={reload}>{t("reloadAccess")}</Button>}

@@ -132,17 +132,16 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
         </FormField.Group>
         {field("design")}
         {field("criteria")}
-        <section>
-          <div className={styles.row}><strong>{t("changes")} · {changes.length}/8</strong>
-            <CreateButton variant="secondary" data-action="choose-changes" aria-haspopup="dialog"
-              label={t("choose")} onClick={() => showPicker(true)} />
-          </div>
-          {changes.map((ref) => <div key={ref.runId} className={styles.reference}>
+        <FormField.Section divided title={t("changes") + " · " + changes.length + "/8"} actions={
+          <CreateButton variant="secondary" data-action="choose-changes" aria-haspopup="dialog"
+            label={t("choose")} onClick={() => showPicker(true)} />
+        }>
+          {changes.length > 0 && <div>{changes.map((ref) => <div key={ref.runId} className={styles.reference}>
             <GitPullRequest aria-hidden /><span title={ref.runId}>{shortRun(ref)}</span>
             <Button size="small" variant="ghost" aria-label={t("remove") + " " + shortRun(ref)}
               onClick={() => setChanges(changes.filter((r) => r !== ref))}>{t("remove")}</Button>
-          </div>)}
-        </section>
+          </div>)}</div>}
+        </FormField.Section>
       </fieldset>
     </Wizard.Page>
     {picker && <ChangePicker source={source} selected={changes} onCancel={() => showPicker(false)}

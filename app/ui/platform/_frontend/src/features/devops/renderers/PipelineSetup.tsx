@@ -188,9 +188,8 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
     {!manage && <Steps label={t("create")} current={slot ? busy ? 2 : 1 : 0}
       items={(["pickSource", "buildTarget", "activate"] as const).map((id) => ({ id, label: t(id) }))} />}
     {catalog ? <>
-      <fieldset className={styles.choices} disabled={busy}>
-        <legend>{t("sharedPool")}</legend>
-        <div className={styles.header}>
+      <FormField.Section title={t("sharedPool")} disabled={busy}>
+        <div className={styles.line}>
           <strong>{alias}</strong>
           <Badge data-pool-capacity={catalog.online ? "ONLINE" : "OFFLINE"} status={catalog.online ? "success" : "warning"}>
             {catalog.online ? t("online") : t("offline")}
@@ -203,7 +202,7 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
               tenant={tenant} credential={credential} catalog={catalog} salesClosed={salesClosed} />
           </Suspense> : null}
         </div>
-        <FormField label={t("poolName")} error={policy.id && !resourceName.test(policy.id) && t("resourceNameError")}>
+        <FormField width="medium" label={t("poolName")} error={policy.id && !resourceName.test(policy.id) && t("resourceNameError")}>
           <Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
             pattern={namePattern} maxLength={63} required autoComplete="off"
             onChange={(e) => setPolicy({ ...policy, id: e.currentTarget.value })} /></FormField>
@@ -252,7 +251,7 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
             onClick={() => setPolicy({ ...policy, paused: !policy.paused })}>{t(policy.paused ? "resumePool" : "pausePool")}</Button>
           <Button type="button" data-action="save-pool" loading={stage === "savingPool"} disabled={!canSave} onClick={() => void submit("save")}>{t("savePool")}</Button>
         </FormActions>
-      </fieldset>
+      </FormField.Section>
       {manage ? <>
         <Typography.Text tone="muted">{t("membersHint")}</Typography.Text>
         {catalog.members.map((m) => {
@@ -357,64 +356,65 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
       maxLength={key === "applicationId" && value.hosting === "new" ? 50 : 63} placeholder={hint}
       value={value[key]} onChange={(e) => patch({ [key]: e.currentTarget.value })}/></FormField>;
   return <>
-    <div className={styles.header}><strong><Server aria-hidden /> {t("register")}</strong>
-      <Button type="button" variant="ghost" onClick={back}>{t("change")}</Button></div>
-    <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
-    <FormField.Group columns={3}>
-      {field("executorId", "orders-runner")}
-      <FormField label={t("zotPath")} error={!options.artifactRepositories && value.repository &&
-        !repositoryPath.test(value.repository) && t("repositoryPathError")}>{options.artifactRepositories ?
-        <NativeSelect required disabled={busy} name="repository" value={value.repository}
-          onChange={(e) => patch({ repository: e.currentTarget.value })}>
-          <option value="">{t("pickRepository")}</option>
-          {options.artifactRepositories.map((path) => <option key={path} value={path}
-            disabled={catalog.members.some((item) => item.repository === path && item.id !== value.executorId)}>{path}</option>)}
-        </NativeSelect> : <Input name="repository" required maxLength={128} autoComplete="off"
-        disabled={busy} placeholder="team/orders" pattern={repositoryPattern}
-        value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} />}</FormField>
-      <div className={styles.fieldInfo}><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
-        <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
-    </FormField.Group>
-    <ChoiceGroup legend={t("permission")} required disabled={busy}>
-      {options.repositories.map((b) => <Radio key={b.externalRepositoryId} name="repositoryId" value={b.externalRepositoryId} required
-          description={<code>{b.trustedDefaultBranch}</code>}
-          checked={b.externalRepositoryId === value.externalRepositoryId}
-          onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })}>
-        <strong>{b.repositoryPath}</strong>
-      </Radio>)}
-    </ChoiceGroup>
-    <ChoiceGroup layout="buttons" legend={t("target")}>
-      {(["none","existing","new"] as const).map((mode) => <Button key={mode} type="button"
-        disabled={busy || (mode !== "none" && (!hosting || !options.hosting)) || (mode === "new" && (!canProvision || !options.starter))}
-        variant="ghost" aria-pressed={mode === value.hosting}
-        onClick={() => mode === "existing" ? loadTargets() :
-          patch({ hosting: mode, selectedTarget: undefined, applicationId: "", deploymentId: "", component: "web" })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
-    </ChoiceGroup>
-    {!hosting && <Typography.Text tone="muted">{t("noHosting")}</Typography.Text>}
-    {value.hosting === "existing" && <ChoiceGroup legend={t("liveHint")} required={targets.length > 0} disabled={busy}>
-      {!targets.length && <p>{t("noTargets")}</p>}
-      {targets.map((item) => <Radio key={item.deploymentId + "/" + item.component} name="hostTarget" required value={item.deploymentId + "/" + item.component}
-          description={<code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>}
-          checked={value.selectedTarget === item} onChange={() => patch({ applicationId: item.applicationId,
-            deploymentId: item.deploymentId, component: item.component, selectedTarget: item })}>
-        <strong>{item.applicationId} / {item.deploymentId} / {item.component}</strong>
-      </Radio>)}
-    </ChoiceGroup>}
-    {value.hosting === "new" ? <>
+    <FormField.Section title={t("register")} actions={
+      <Button type="button" variant="ghost" onClick={back}>{t("change")}</Button>
+    }>
+      <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
       <FormField.Group columns={3}>
-        {field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}
+        {field("executorId", "orders-runner")}
+        <FormField label={t("zotPath")} error={!options.artifactRepositories && value.repository &&
+          !repositoryPath.test(value.repository) && t("repositoryPathError")}>{options.artifactRepositories ?
+          <NativeSelect required disabled={busy} name="repository" value={value.repository}
+            onChange={(e) => patch({ repository: e.currentTarget.value })}>
+            <option value="">{t("pickRepository")}</option>
+            {options.artifactRepositories.map((path) => <option key={path} value={path}
+              disabled={catalog.members.some((item) => item.repository === path && item.id !== value.executorId)}>{path}</option>)}
+          </NativeSelect> : <Input name="repository" required maxLength={128} autoComplete="off"
+          disabled={busy} placeholder="team/orders" pattern={repositoryPattern}
+          value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} />}</FormField>
+        <div className={styles.fieldInfo}><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
+          <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
       </FormField.Group>
-      {options.starter && <div className={styles.line}>
-        <Typography.Text tone="muted">{t("starterHint")}</Typography.Text>
-        <code>{options.starter.placementPolicyId} · {options.starter.locator} · {options.starter.digest.slice(0,19)}…</code>
-        <code>{options.starter.secretId} / {options.starter.secretVersion}</code>
-      </div>}
-      <FormActions>
-        <Button type="submit" disabled={busy || !canProvision || !value.applicationId || !value.deploymentId || !value.component}>{t("provision")}</Button>
-      </FormActions>
-    </> : <>
-      <fieldset className={styles.choices} disabled={busy}>
-        <legend>{t("reviewAccess")}</legend>
+      <ChoiceGroup legend={t("permission")} required disabled={busy}>
+        {options.repositories.map((b) => <Radio key={b.externalRepositoryId} name="repositoryId" value={b.externalRepositoryId} required
+            description={<code>{b.trustedDefaultBranch}</code>}
+            checked={b.externalRepositoryId === value.externalRepositoryId}
+            onChange={() => patch({ externalRepositoryId: b.externalRepositoryId, authorizeRepository: false })}>
+          <strong>{b.repositoryPath}</strong>
+        </Radio>)}
+      </ChoiceGroup>
+      <ChoiceGroup layout="buttons" legend={t("target")}>
+        {(["none","existing","new"] as const).map((mode) => <Button key={mode} type="button"
+          disabled={busy || (mode !== "none" && (!hosting || !options.hosting)) || (mode === "new" && (!canProvision || !options.starter))}
+          variant="ghost" aria-pressed={mode === value.hosting}
+          onClick={() => mode === "existing" ? loadTargets() :
+            patch({ hosting: mode, selectedTarget: undefined, applicationId: "", deploymentId: "", component: "web" })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
+      </ChoiceGroup>
+      {!hosting && <Typography.Text tone="muted">{t("noHosting")}</Typography.Text>}
+      {value.hosting === "existing" && <ChoiceGroup legend={t("liveHint")} required={targets.length > 0} disabled={busy}>
+        {!targets.length && <p>{t("noTargets")}</p>}
+        {targets.map((item) => <Radio key={item.deploymentId + "/" + item.component} name="hostTarget" required value={item.deploymentId + "/" + item.component}
+            description={<code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>}
+            checked={value.selectedTarget === item} onChange={() => patch({ applicationId: item.applicationId,
+              deploymentId: item.deploymentId, component: item.component, selectedTarget: item })}>
+          <strong>{item.applicationId} / {item.deploymentId} / {item.component}</strong>
+        </Radio>)}
+      </ChoiceGroup>}
+      {value.hosting === "new" && <>
+        <FormField.Group columns={3}>
+          {field("applicationId","orders")}{field("deploymentId","orders-production")}{field("component","web")}
+        </FormField.Group>
+        {options.starter && <div className={styles.line}>
+          <Typography.Text tone="muted">{t("starterHint")}</Typography.Text>
+          <code>{options.starter.placementPolicyId} · {options.starter.locator} · {options.starter.digest.slice(0,19)}…</code>
+          <code>{options.starter.secretId} / {options.starter.secretVersion}</code>
+        </div>}
+      </>}
+    </FormField.Section>
+    {value.hosting === "new" ? <FormActions>
+      <Button type="submit" disabled={busy || !canProvision || !value.applicationId || !value.deploymentId || !value.component}>{t("provision")}</Button>
+    </FormActions> : <>
+      <FormField.Section title={t("reviewAccess")} disabled={busy}>
         <div className={styles.line}>
           <code>{catalog.policy.id} · {value.executorId || "—"}</code>
           <strong>{selected?.repositoryPath ?? "—"} → Zot / {value.repository || "—"}</strong>
@@ -426,7 +426,7 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
             onChange={(e) => patch({ authorizeRepository: e.currentTarget.checked })}>
           <span>{t("authorizeRepository")} {value.selectedTarget && t("authorizeTarget")}</span>
         </Checkbox>
-      </fieldset>
+      </FormField.Section>
       <FormActions>
         <Button type="submit" disabled={busy || !value.authorizeRepository}>{t("grant")}<ArrowRight aria-hidden /></Button>
       </FormActions>
