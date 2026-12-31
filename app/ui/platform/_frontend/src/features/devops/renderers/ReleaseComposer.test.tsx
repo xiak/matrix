@@ -38,7 +38,7 @@ const preview = {
 };
 const previewState = (state: string) => waitFor(() =>
   expect(document.querySelector("[data-release-permissions]")?.getAttribute("data-release-permissions")).toBe(state));
-const view = (closed = false, subjectId?: string) => <LocaleProvider><ReleaseComposer tenant="store" subjectId={subjectId} project={project} pipelines={pipelines}
+const view = (closed = false, subjectId?: string, plannedRelease?: string) => <LocaleProvider><ReleaseComposer plannedRelease={plannedRelease} tenant="store" subjectId={subjectId} project={project} pipelines={pipelines}
   routes={installedRoutes} credential="subject" onBack={() => {}} salesClosed={closed} onExpired={expire} /></LocaleProvider>;
 const action = (key: string) => document.querySelector<HTMLButtonElement>(`[data-action="${key}"]`)!;
 const choose = (name: string, value: string) => fireEvent.change(document.querySelector(`[name="${name}"]`)!, { target: { value } });
@@ -1953,4 +1953,21 @@ it("aborts confirmation on dismiss even if the old flow response arrives late", 
   await act(async () => finish(Response.json(impactFlow)));
   expect(f).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("loads the selected release without authorizing a write and never offers a decision on a different batch", async () => {
+  const f = service(scheduled, schedule, plannedBatch);
+  const { unmount } = render(view(false, "another", release));
+  await stage("ARMED");
+  fireEvent.click(action("START"));
+  await waitFor(() => expect(document.querySelectorAll("[data-plan-requirement]")).toHaveLength(2));
+  const field = document.querySelector<HTMLInputElement>('[name="plan-release"]')!;
+  expect(field.value).toBe(release);
+  expect(field.readOnly).toBe(true);
+  unmount();
+  render(view(false, "another", "other"));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(3));
+  await screen.findByText(/项目当前批次|The current project batch/i);
+  expect(action("APPROVE")).toBeNull();
+  expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });

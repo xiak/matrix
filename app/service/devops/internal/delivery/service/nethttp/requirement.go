@@ -21,6 +21,49 @@ func (v *handler) requirements(w http.ResponseWriter, r *http.Request) {
 	v.requirementQuery(w, r, false)
 }
 
+func (v *handler) releasePlans(w http.ResponseWriter, r *http.Request) {
+	v.releaseSchedule(w, r, false)
+}
+
+func (v *handler) releaseProgress(w http.ResponseWriter, r *http.Request) {
+	v.releaseSchedule(w, r, true)
+}
+
+func (v *handler) releaseSchedule(w http.ResponseWriter, r *http.Request, detail bool) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || r.URL.ForceQuery || len(r.Header.Values("Idempotency-Key")) != 0 || strings.Contains(r.URL.RawQuery, "&") ||
+		detail && (len(q) != 1 || !domain.ValidRequirementRelease(q.Get("release"))) ||
+		!detail && len(q) > 0 && (len(q) != 1 || q.Get("after") == "" || len(q.Get("after")) > 407) {
+		invalidRequirement(w, r)
+		return
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	check := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, target)
+	}
+	var result any
+	if detail {
+		result, err = v.config.Mainline.ReleaseProgress(r.Context(), project, q.Get("release"), a, check)
+	} else {
+		result, err = v.config.Mainline.ReleaseSchedules(r.Context(), project, a, q.Get("after"), check)
+	}
+	writeRequirement(w, r, result, err)
+}
+
 func (v *handler) integration(w http.ResponseWriter, r *http.Request) {
 	v.requirementQuery(w, r, true)
 }

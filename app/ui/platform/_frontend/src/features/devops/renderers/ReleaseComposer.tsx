@@ -87,8 +87,8 @@ function useApprovalDeadline(deadline: string | undefined, onExpire: () => void)
   }, [deadline, onExpire]);
 }
 
-export default function ReleaseComposer({ project, tenant, pipelines, credential, routes, salesClosed, backLabel, onBack, onExpired, reviewLink, subjectId, example }:
-  Props & { tenant: string; reviewLink?: ReviewLink; subjectId?: string; example?: ReactNode }) {
+export default function ReleaseComposer({ plannedRelease, project, tenant, pipelines, credential, routes, salesClosed, backLabel, onBack, onExpired, reviewLink, subjectId, example }:
+  Props & { plannedRelease?: string; tenant: string; reviewLink?: ReviewLink; subjectId?: string; example?: ReactNode }) {
   const t = useTranslations("ReleaseFlow");
   const runs = useTranslations("PipelineRuns");
   const library = useTranslations("ReleaseTemplates");
@@ -103,6 +103,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   }, [browsing]);
   const [view, setView] = useState<"run" | "design" | "development">("run");
   const planText = useTranslations("ReleasePlan");
+  const plans = useTranslations("ReleasePlans");
   const [flow, setFlow] = useState<ReleaseFlow>();
   const planStatus = usePlanStatus(flow);
   const [draft, setDraft] = useState<Graph>();
@@ -212,6 +213,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     if (locked || !flow || (salesClosed && !["CANCEL", "RESET", "DEACTIVATE"].includes(action))) return false;
     if ((action === "APPROVE" || action === "REJECT") &&
         (problem === "expired" || subjectId && [flow.author, flow.activatedBy, flow.startedBy].includes(subjectId))) return false;
+    if (plannedRelease && action === "START" && !flow.graph?.planRequired) return false;
     if (flow.plan && action === "RELEASE") return status === "OPEN";
     if (flow.plan && (action === "APPROVE" || action === "REJECT")) return status === "OPEN" || status === "UPCOMING";
     if (action === "ACTIVATE") return flow.state === "DRAFT" && !draft && !issue && !tasks.issue;
@@ -240,7 +242,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
     } else if (flow && !locked) {
       if (action === "SAVE" && (!editable || tasks.problem)) return;
       if (action !== "SAVE" && !allowed(action, planStatusAt(flow, Date.now()))) return;
-      if (action === "START" && !!flow.graph?.planRequired !== !!plan) return;
+      if (action === "START" && (!!flow.graph?.planRequired !== !!plan || plannedRelease && plan?.release !== plannedRelease)) return;
       if ((action === "APPROVE" || action === "REJECT") && expired(flow)) return expireApproval();
       setOperation("write");
       setSaved(false);
@@ -258,6 +260,10 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   }
   const tone = flow?.state === "SUCCEEDED" || flow?.state === "APPROVED" ? "success" :
     flow && ["BLOCKED", "FAILED", "REJECTED", "EXPIRED"].includes(flow.state) ? "danger" : editing ? "neutral" : "info";
+  if (plannedRelease && flow?.digest && flow.plan?.release !== plannedRelease) return <>
+    <PageHeader title={t("title")} context={project.name} back={{ label: backLabel ?? t("back"), onClick: onBack }} />
+    <Alert status="warning">{plans("otherBatch")}</Alert>
+  </>;
   if (browsing) return <ReleaseTemplates key={JSON.stringify([tenant, project.id, routes.devops])}
     project={project} tenant={tenant} pipelines={pipelines} routes={routes} credential={credential}
     current={draft ?? flow?.graph} salesClosed={salesClosed} onExpired={() => deny(401)}
@@ -276,7 +282,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
   return <section className={styles.composer} data-release-state={flow?.state} aria-label={t("title")} aria-busy={pending}>
     <PageHeader ref={header} className={styles.header} title={t("title")}
       back={{ label: reviewLink ? t("review.back") : backLabel ?? t("back"), disabled: pending && !!flow, onClick: () => replace("back") }}
-      context={<><bdi>{project.name}</bdi>
+      context={<><bdi>{project.name}</bdi>{plannedRelease && <bdi>{plannedRelease}</bdi>}
         {flow && !development && <Badge status={tone}>{t(`state.${flow.state}`)}{flow.version > 0 && ` · v${flow.version}`}</Badge>}
       </>}
       refresh={{ action: "refresh", label: t("refresh"), disabled: pending, refreshing: operation === "read", onClick: () => replace("reload") }}
@@ -339,6 +345,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         {canRepin && <Button size="small" variant="secondary" data-action="REPIN" aria-haspopup="dialog"
           onClick={() => { tasks.refresh(); setIntent("REPIN"); }}>{t("tasks.compare")}</Button>}
       </div>}
+      {plannedRelease && !graph.planRequired && <Alert status="warning">{plans("requirePlan")}</Alert>}
       {graph.planRequired && (editing || (flow.state === "ARMED" && !ready)) && <p>{planText("required")}</p>}
       {flow.plan && planStatus && <FrozenPlan plan={flow.plan} status={planStatus} state={flow.state} />}
       </>}
@@ -362,7 +369,7 @@ export default function ReleaseComposer({ project, tenant, pipelines, credential
         setOperation("write");
         void sync({ action: "REPIN", expectedVersion: flow.version, teamTasks, reason }, undefined, flow);
       }} /> : intent === "START" && flow?.graph?.planRequired ?
-      allowed("START") && <PlanStart project={project.id} tenant={tenant} routes={routes} credential={credential}
+      allowed("START") && <PlanStart plannedRelease={plannedRelease} project={project.id} tenant={tenant} routes={routes} credential={credential}
         header={header} dismiss={dismissIntent} onExpired={() => { dismissIntent(); deny(401); }}
         confirm={(plan) => run("START", "", plan)}><Impact flow={flow} tasks={tasks} /></PlanStart> :
       intent && <ActionConfirmation intent={intent} flow={flow} header={header}

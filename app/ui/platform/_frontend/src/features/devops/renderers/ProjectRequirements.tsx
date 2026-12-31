@@ -31,6 +31,7 @@ import styles from "./ProjectRequirements.module.css";
 const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 
 type Props = {
+  entry?: Selection & { release: string };
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: ChangeReference;
   subjectId?: string; salesClosed: boolean; backLabel?: string; onBack(): void; onExpired(): void;
 };
@@ -77,9 +78,9 @@ export function TaskGateSummary({ gate, accepted, missingChanges, alongsideDeliv
   </section>;
 }
 
-export default function ProjectRequirements({ routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
+export default function ProjectRequirements({ entry, routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
-  const [selection, open] = useState<Selection | "new">();
+  const [selection, open] = useState<Selection | "new" | undefined>(entry);
   const [jira, showJira] = useState(false);
   const [pages, browse] = useState<string[]>([]);
   const [position, remember] = useState<CursorPosition>();
@@ -92,8 +93,8 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
   const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
   const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant };
   const after = pages.at(-1);
-  const read = useMemo(() => selection || denied ? undefined :
-    (signal: AbortSignal) => client.list(after, linked, signal, view.release), [selection, denied, client, after, linked, view.release]);
+  const read = useMemo(() => selection || denied || entry ? undefined :
+    (signal: AbortSignal) => client.list(after, linked, signal, view.release), [selection, denied, entry, client, after, linked, view.release]);
   const result = useProjectRead<RequirementPage>(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
@@ -105,9 +106,9 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
     aria-label={t("title")} className={styles.workspace}>
     {!selection && <PageHeader title={t("title")} context={project.name}
       back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
-      refresh={{ action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
+      refresh={entry ? undefined : { action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
         onClick: () => { deny(false); reload(revision + 1); } }}
-      actions={!denied && !linked && <>
+      actions={!entry && !denied && !linked && <>
         <Button variant="secondary" data-action="jira-access" aria-haspopup="dialog" onClick={() => showJira(true)}>{t("jira.title")}</Button>
         {!salesClosed && <CreateButton data-action="new-requirement" label={t("new")} onClick={() => open("new")} />}
       </>} />}
@@ -121,7 +122,8 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
           reload(revision + 1);
         }} /> :
         <RecordPage project={project} key={JSON.stringify(selection)} client={client} source={source} selection={selection}
-          salesClosed={salesClosed} subjectId={subjectId} open={open} />}
+          salesClosed={salesClosed} subjectId={subjectId} returnLabel={entry && backLabel} fromRelease={entry?.release}
+          open={next => entry && !next ? onBack() : open(next)} />}
   </section>;
 }
 
@@ -223,14 +225,19 @@ function DeliverySummary({ check }: { check: RequirementDelivery }) {
   </section>;
 }
 
-function RecordPage({ client, source, selection, salesClosed, subjectId, open, project }: {
+function RecordPage({ client, source, selection, salesClosed, subjectId, open, project, returnLabel, fromRelease }: {
+  returnLabel?: string; fromRelease?: string;
   project: ResourceChoice;
   client: Client; source: Source; selection: Selection | "new"; salesClosed: boolean; subjectId?: string;
   open(selection?: Selection): void;
 }) {
   const t = useTranslations("Requirements");
-  const read = useMemo(() => async (signal: AbortSignal) => selection === "new" ? null :
-    client.get(selection.id, selection.version, signal), [selection, client]);
+  const read = useMemo(() => async (signal: AbortSignal) => {
+    if (selection === "new") return null;
+    const current = await client.get(selection.id, selection.version, signal);
+    if (fromRelease && !selection.version && current.release !== fromRelease) throw new HttpProblem(409, "REQUIREMENT_MOVED");
+    return current;
+  }, [selection, client, fromRelease]);
   const [revision, reload] = useState(0);
   const result = useProjectRead(read, source.onExpired, ({ error }) => {
     if (error === "denied") source.onDenied();
@@ -321,7 +328,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
   return <article className={styles.record} data-requirement-state={item?.state} data-requirement-version={item?.version}
     data-history={history || undefined}>
     <PageHeader ref={header} title={t(editable ? item ? "edit" : "new" : "details")}
-      back={{ label: t("returnList"), disabled: busy, onClick: () => open() }}
+      back={{ action: fromRelease ? "back-progress" : "back", label: returnLabel ?? t("returnList"), disabled: busy, onClick: () => open() }}
       context={item && <><State value={item.state} /><span>{item.id} · v{item.version}</span></>}
       refresh={!history && (!editable || (item && problem)) && (item || selection !== "new") ? {
         action: "refresh-requirement", label: t("refresh"), refreshing: !result && !item, disabled: busy, onClick: refresh

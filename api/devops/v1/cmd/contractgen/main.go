@@ -263,6 +263,8 @@ func buildPaths() object {
 			"get":  deliveryOperation("getReleaseTemplates", "List visible project templates or read one immutable revision", "", "ReleaseTemplateRead"),
 			"post": deliveryOperation("saveReleaseTemplate", "Create a named project graph or append a revision", "SaveReleaseTemplate", "ReleaseTemplate"),
 		},
+		"/v1/projects/{projectId}/release-plans":          object{"get": deliveryOperation("listReleasePlans", "Group current requirements by exact business release across all pages", "", "ReleaseSchedules")},
+		"/v1/projects/{projectId}/release-progress":       object{"get": deliveryOperation("getReleaseProgress", "Reconcile a business release with the latest recorded batch, current deployment checks and signed acceptance receipts", "", "ReleaseProgress")},
 		"/v1/projects/{projectId}/release-flow":           object{"get": deliveryOperation("getReleaseFlow", "Inspect a project release and its verified multi-repository candidates", "", "ReleaseView"), "post": deliveryOperation("executeReleaseCommand", "Edit or advance a versioned project release", "ReleaseCommand", "ReleaseView")},
 		"/v1/pipelines/{pipelineId}/delivery":             object{"get": deliveryOperation("getDeliveryTimeline", "Read recent verification, publication and artifact history", "", "DeliveryRead")},
 		"/v1/pipelines/{pipelineId}/delivery/activate":    object{"post": deliveryOperation("activateDelivery", "Bind a destination and receipt signing key to the current revision", "DeliveryEnrollment", "DeliveryEnrollment")},
@@ -1027,6 +1029,14 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "ReleaseSchedules" || output == "ReleaseProgress" {
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+		filter := object{"name": "after", "in": "query", "schema": openapi31.Ref("ReleaseCursor")}
+		if output == "ReleaseProgress" {
+			filter = object{"name": "release", "in": "query", "required": true, "schema": object{"type": "string", "minLength": 1, "maxLength": 64}}
+		}
+		params = []any{openapi31.PathIDParameter("projectId"), filter}
+	}
 	if output == "WorkflowNodeCatalog" || output == "TaskCatalog" || output == "ProjectVerificationPlan" || output == "PlanCheckResult" || output == "PlanPolicyRevision" || output == "ReleaseView" || output == "ProjectReview" || output == "ReleasePermissionPreview" || output == "ReleaseEnforcement" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 	}
@@ -1842,6 +1852,22 @@ func deliverySchemas(s object) {
 	deliveryView["else"] = object{"required": []string{"digest"}, "properties": object{"items": object{"not": object{"contains": blocked}}}}
 	summary["taskStartVersion"] = rev
 	closed("RequirementSummary", summary, "taskStartVersion")
+	s["ReleaseCursor"] = pattern("^[A-Za-z0-9_-]{2,342}[.][0-9a-f]{64}$")
+	closed("ReleaseSchedule", object{"release": release, "firstPlannedAt": stamp, "lastPlannedAt": stamp, "total": rev, "reviewed": n, "accepted": n})
+	closed("ReleaseSchedules", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ReleaseSchedule", 0, 20), "nextAfter": ref("ReleaseCursor")}, "nextAfter")
+	closed("PlannedBatch", object{"version": rev, "state": enum("WAITING_APPROVAL", "BLOCKED", "CANCELLED", "APPROVED", "REJECTED", "RELEASING"), "recordedAt": stamp, "archived": flag, "matches": flag, "digest": digest, "approvedBy": id, "plan": ref("ReleasePlan")}, "approvedBy")
+	progressMember := object{"changes": changes, "taskGate": ref("RequirementTaskGate"), "deliveryCheck": ref("RequirementDelivery")}
+	for k, v := range summary {
+		progressMember[k] = v
+	}
+	closed("ReleaseProgressMember", progressMember, "taskStartVersion", "taskGate", "deliveryCheck")
+	closed("ReleaseProgress", object{"scope": ref("ResourceScope"), "projectId": id, "release": release, "observedAt": stamp, "status": enum("EMPTY", "LIMIT", "IN_PROGRESS", "READY", "CONFLICT", "ACCEPTED"), "members": list("ReleaseProgressMember", 0, 20), "batch": ref("PlannedBatch"), "acceptanceDigest": digest}, "batch", "acceptanceDigest")
+	progress := s["ReleaseProgress"].(object)
+	progress["description"] = "Business acceptance is computed over the current ordered heads and their original receipts. An archived batch is the last recorded decision, never proof of deployment."
+	progress["allOf"] = []any{
+		object{"if": object{"properties": object{"status": enum("EMPTY", "LIMIT")}}, "then": object{"properties": object{"members": list("ReleaseProgressMember", 0, 0), "batch": false}}, "else": object{"properties": object{"members": list("ReleaseProgressMember", 1, 20)}}},
+		object{"if": object{"properties": object{"status": enum("ACCEPTED")}}, "then": object{"required": []string{"acceptanceDigest"}, "properties": object{"members": object{"items": object{"required": []string{"deliveryCheck"}, "properties": object{"state": enum("ACCEPTED"), "deliveryCheck": object{"properties": object{"status": enum("ACCEPTED")}}}}}}}, "else": object{"properties": object{"acceptanceDigest": false}}},
+	}
 	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
 	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}
 	for key, field := range summary {

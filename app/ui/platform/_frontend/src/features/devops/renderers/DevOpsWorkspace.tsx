@@ -21,6 +21,7 @@ import { DevOpsWorkspaceLoading } from "./DevOpsWorkspaceLoading";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
+const ReleasePlans = lazy(() => import("./ReleasePlans"));
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const WorkflowModels = lazy(() => import("./WorkflowModels"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
@@ -284,7 +285,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   // The personal landing page has no dependency on Git or pipeline setup.
   const showDelivery = !!verified && !direct && (view !== "overview" || projectHome);
   const needPipelines = !!verified && !direct && (showDelivery || !!location || managing ||
-    !!destination || !!distribution || !!releasePage || tab === "software-releases" || tab === "task-market");
+    !!destination || !!distribution || !!releasePage || tab === "software-releases" || tab === "release-plans" || tab === "task-market");
   const loadOptional = useEffectEvent((kind: OptionalDirectory) => {
     if (!pending.current.has(kind)) retry(kind);
   });
@@ -481,6 +482,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />
+      </Suspense>;
+    }
+    if (tab === "release-plans" && selected) {
+      return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+        <ReleasePlans key={JSON.stringify([partition, selected.id])} project={selected} subjectId={subjectId}
+          routes={routes} tenant={tenant} credential={credential} backLabel={backLabel} salesClosed={salesClosed}
+          pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === selected.id) : undefined}
+          onExpired={() => { invalidate("denied"); expire(credential); }} onBack={backToParent} />
       </Suspense>;
     }
     if ((tab === "task-management" || tab === "test-management") && selected) {

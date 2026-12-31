@@ -65,15 +65,16 @@ export function FrozenPlan({ plan, status, state, checks }: {
   </section>;
 }
 
-export function PlanStart({ project, tenant, credential, routes, header, children, dismiss, onExpired, confirm }: {
+export function PlanStart({ plannedRelease, project, tenant, credential, routes, header, children, dismiss, onExpired, confirm }: {
   project: string; tenant: string; credential: string; routes: DeliveryRoutes; header: RefObject<HTMLElement | null>;
+  plannedRelease?: string;
   children: ReactNode; dismiss(): void; onExpired(): void; confirm(plan: ReleasePlan): void;
 }) {
   const t = useTranslations("ReleasePlan");
   const f = useTranslations("ReleaseFlow");
   const r = useTranslations("Requirements");
-  const [release, setRelease] = useState("");
-  const [query, search] = useState<string>();
+  const [release, setRelease] = useState(plannedRelease ?? "");
+  const [query, search] = useState<string | undefined>(plannedRelease);
   const [attempt, reload] = useState(0);
   const [opens, open] = useState("");
   const [closes, close] = useState("");
@@ -107,7 +108,7 @@ export function PlanStart({ project, tenant, credential, routes, header, childre
       <p>{t("instructions")}</p>
       <div className={styles.versionLookup}>
         <FormField label={r("release")} id="plan-release" error={release && !valid && r("textError", { count: 64 })}>
-          <Input name="plan-release" id="plan-release" autoComplete="off" placeholder={t("placeholder")} value={release}
+          <Input readOnly={!!plannedRelease} name="plan-release" id="plan-release" autoComplete="off" placeholder={t("placeholder")} value={release}
             required onChange={(e) => { setRelease(e.currentTarget.value); search(undefined); }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); lookup(); } }} />
         </FormField>

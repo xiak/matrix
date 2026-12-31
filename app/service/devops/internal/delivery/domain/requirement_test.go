@@ -1252,3 +1252,50 @@ func TestRequirementVerificationBindsRevisionAndReturnAddress(t *testing.T) {
 		t.Fatal("overlapping entry", err)
 	}
 }
+
+func TestReleaseProgressReconcilesSharedReceipts(t *testing.T) {
+	s := IntegrationSet{Scope: devops.ResourceScope{TenantID: "one"}, Project: "shop", Release: "April", Policy: NewPlanPolicy("one", "shop", 0, PlatformPlanLimits())}
+	link := RequirementChange{Pipeline: "cart", Run: "pipeline-run-" + devops.ResourceID(strings.Repeat("a", 48)), InputDigest: ContentDigest([]byte("cart"))}
+	for _, id := range []string{"coupon", "tax"} {
+		s.Members = append(s.Members, Requirement{Scope: s.Scope, Project: s.Project, RequirementSummary: RequirementSummary{Release: s.Release, ID: id, State: "ACCEPTED", Version: 3}, Changes: []RequirementChange{link}})
+	}
+	signed := func(i int, op string) *RequirementDelivery {
+		t.Helper()
+		item := s.Members[i].Changes[0]
+		check, e := s.Members[i].CheckDelivery([]CheckedChange{{RequirementChange: item, Status: "DEPLOYED", Receipt: &DeploymentReceipt{
+			Run: item.Run, Version: 4, Operation: devops.ResourceID(op), Manifest: ContentDigest([]byte("manifest"))}}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return check
+	}
+	now := time.Now()
+	checks := []*RequirementDelivery{signed(0, "one"), signed(1, "one")}
+	got, e := s.Progress(checks, now)
+	if e != nil || got.Status != "ACCEPTED" || got.AcceptanceDigest == "" {
+		t.Fatal("matching receipts", got, e)
+	}
+	checks[1] = signed(1, "two")
+	if val, e := s.Progress(checks, now); e != nil || val.Status != "CONFLICT" || val.AcceptanceDigest != "" {
+		t.Fatal("conflicting operations", val, e)
+	}
+	checks[1] = signed(1, "one")
+	s.Members[1].Version++
+	if _, e := s.Progress(checks, now); !errors.Is(e, ErrRequirementConflict) {
+		t.Fatal("stale receipt", e)
+	}
+	checks[1] = signed(1, "one")
+	if val, e := s.Progress(checks, now); e != nil || val.AcceptanceDigest == got.AcceptanceDigest {
+		t.Fatal("signature reused across revisions", e)
+	}
+	s.Members[1].Changes[0].Run = "pipeline-run-" + devops.ResourceID(strings.Repeat("b", 48))
+	checks[1] = signed(1, "one")
+	if val, e := s.Progress(checks, now); e != nil || val.Status != "CONFLICT" || val.AcceptanceDigest != "" {
+		t.Fatal("multiple deployments of the same service", e)
+	}
+	s.Members[1].State = "DRAFT"
+	checks[1] = nil
+	if val, e := s.Progress(checks, now); e != nil || val.Status != "IN_PROGRESS" || val.AcceptanceDigest != "" {
+		t.Fatal("draft in a signed release", e)
+	}
+}

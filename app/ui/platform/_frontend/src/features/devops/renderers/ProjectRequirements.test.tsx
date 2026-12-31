@@ -6,6 +6,7 @@ import { installedRoutes } from "../repositories/delivery";
 import { requirementsClient } from "../repositories/requirements";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import ProjectRequirements from "./ProjectRequirements";
+import ReleasePlans from "./ReleasePlans";
 
 const expire = vi.fn();
 vi.mock("@/features/auth/application/RoleSessionProvider", () => ({ useExpireEffectiveCredential: () => expire }));
@@ -1973,4 +1974,70 @@ it("rejects a changed source connection on read-back and cross-lane history", as
   await waitFor(() => expect(document.querySelector("[data-baseline-state=unavailable]")).toBeTruthy());
   expect(f.mock.calls[8]![0]).toBe(currentBaseline.replace("NORMAL", "HOTFIX"));
   expect(document.querySelector("[data-baseline-run]")).toBeNull();
+});
+
+const planList = { ...base, items: [{ release: row.release, firstPlannedAt: row.plannedAt, lastPlannedAt: row.plannedAt,
+  total: 1, reviewed: 0, accepted: 1 }] };
+const planProgress = { ...base, release: row.release, observedAt: row.updatedAt, status: "ACCEPTED",
+  acceptanceDigest: "sha256:" + "a".repeat(64), members: [accepted], batch: {
+    version: 6, state: "RELEASING", archived: true, matches: true, approvedBy: "ops", recordedAt: row.updatedAt,
+    digest: "sha256:" + "2".repeat(64), plan: { release: row.release, opensAt: row.plannedAt, closesAt: "2027-02-12T12:00:00Z",
+      requirements: [{ id: row.id, version: 2 }] }
+  } };
+const workspace = <LocaleProvider><ReleasePlans project={project} routes={installedRoutes} tenant="store"
+  credential="session" subjectId="reviewer" onExpired={expire} onBack={() => {}} salesClosed={false} /></LocaleProvider>;
+
+it("opens the original acceptance from a plan, rechecks on return and clears the whole snapshot after access loss", async () => {
+  const f = service(planList, planProgress, accepted, planProgress, 403, planList);
+  render(workspace);
+  await waitFor(() => expect(btn("open-plan")).toBeTruthy());
+  click("open-plan");
+  await waitFor(() => expect(document.querySelector("[data-acceptance-digest]")).toBeTruthy());
+  expect(document.querySelector("[data-plan-batch=RELEASING]")).toBeTruthy();
+  click("plan-requirement");
+  await state("ACCEPTED");
+  expect(document.querySelector("[data-deployment-receipt]")).toBeTruthy();
+  click("back-progress");
+  await waitFor(() => expect(document.querySelector("[data-acceptance-digest]")).toBeTruthy());
+  click("refresh-progress");
+  expect(document.querySelector("[data-plan-member]")).toBeNull();
+  expect(document.querySelector("[data-plan-batch]")).toBeNull();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(5));
+  click("back-plans");
+  await waitFor(() => expect(document.activeElement).toBe(btn("open-plan")));
+  expect(f.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("prevents acceptance on a requirement moved while opening a version", async () => {
+  service(planList, planProgress, { ...readyForAcceptance, release: "other" });
+  render(workspace);
+  await waitFor(() => expect(btn("open-plan")).toBeTruthy());
+  click("open-plan");
+  await waitFor(() => expect(btn("plan-requirement")).toBeTruthy());
+  click("plan-requirement");
+  await screen.findByText(/存在版本冲突|conflict/i);
+  expect(btn("ACCEPT")).toBeNull();
+  expect(document.querySelector("[data-delivery-check]")).toBeNull();
+});
+
+it("rejects forged release scopes, foreign members, stale frozen revisions and mismatched sign-offs", async () => {
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const signal = new AbortController().signal;
+  const a = planProgress;
+  const conflict = { ...accepted, id: "tax", deliveryCheck: { ...accepted.deliveryCheck,
+    items: [{ ...deployed, receipt: { ...deployed.receipt, operationId: "later" } }] } };
+  const members = [accepted, conflict];
+  const failures = [{ ...a, scope: { tenantId: "foreign" } }, { ...a, members: [{ ...accepted, release: "foreign" }] },
+    { ...a, members: [] }, { ...a, members: [accepted, accepted] }, { ...a, status: "LIMIT" }, { ...a, acceptanceDigest: undefined },
+    { ...a, members: [readyForAcceptance] }, { ...a, members: [{ ...accepted, deliveryCheck: undefined }] },
+    { ...a, members, batch: undefined }, { ...a, batch: { ...a.batch, plan: { ...a.batch.plan, requirements: [{ id: row.id, version: 1 }] } } }];
+  const name = "March + 1/2";
+  const f = service({ ...planList, items: [{ ...planList.items[0], reviewed: 1 }] }, ...failures,
+    { ...a, status: "CONFLICT", members, batch: undefined, acceptanceDigest: undefined },
+    { ...base, status: "LIMIT", release: name, members: [], observedAt: row.updatedAt });
+  await expect(client.releasePlans(undefined, signal)).rejects.toThrow();
+  for (let i = 0; i < failures.length; i++) await expect(client.releaseProgress(row.release, signal)).rejects.toThrow();
+  expect((await client.releaseProgress(row.release, signal)).status).toBe("CONFLICT");
+  expect((await client.releaseProgress(name, signal)).status).toBe("LIMIT");
+  expect(f.mock.calls.at(-1)?.[0]).toBe(installedRoutes.devops + "projects/sales/release-progress?release=March+%2B+1%2F2");
 });

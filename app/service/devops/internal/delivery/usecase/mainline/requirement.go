@@ -159,8 +159,16 @@ func checkRequirementLink(ctx context.Context, tx Transaction, link domain.Requi
 // The same signed history check drives the preview and the serializable write.
 // A mismatch is visible only on the selected link, never as another run's identity.
 func checkDeployments(ctx context.Context, tx Transaction, r domain.Requirement, reads map[devops.ResourceID]port.Authorization) (*domain.RequirementDelivery, error) {
+	return checkDeliverySnapshot(ctx, tx, r, reads, make(map[domain.RequirementChange]domain.CheckedChange))
+}
+
+func checkDeliverySnapshot(ctx context.Context, tx Transaction, r domain.Requirement, reads map[devops.ResourceID]port.Authorization, cache map[domain.RequirementChange]domain.CheckedChange) (*domain.RequirementDelivery, error) {
 	items := make([]domain.CheckedChange, 0, len(r.Changes))
 	for _, link := range r.Changes {
+		if row, ok := cache[link]; ok {
+			items = append(items, row)
+			continue
+		}
 		src, err := tx.ReleaseSource(ctx, r.Project, reads[link.Pipeline], "")
 		if err != nil {
 			return nil, err
@@ -181,7 +189,8 @@ func checkDeployments(ctx context.Context, tx Transaction, r domain.Requirement,
 				verified = err == nil
 			}
 		}
-		items = append(items, link.CheckDeployment(current, t.Rollback != nil, verified))
+		cache[link] = link.CheckDeployment(current, t.Rollback != nil, verified)
+		items = append(items, cache[link])
 	}
 	return r.CheckDelivery(items)
 }
