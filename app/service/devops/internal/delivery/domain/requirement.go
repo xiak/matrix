@@ -26,17 +26,19 @@ type RequirementChange struct {
 }
 
 type RequirementSummary struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Release   string    `json:"release"`
-	PlannedAt time.Time `json:"plannedAt"`
-	State     string    `json:"state"`
-	Version   uint64    `json:"version"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	TaskStartVersion uint64    `json:"taskStartVersion,omitempty"`
+	ID               string    `json:"id"`
+	Title            string    `json:"title"`
+	Release          string    `json:"release"`
+	PlannedAt        time.Time `json:"plannedAt"`
+	State            string    `json:"state"`
+	Version          uint64    `json:"version"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 type Requirement struct {
-	Jira TicketRevision `json:"jira,omitzero"`
+	TaskGate *TaskGate      `json:"taskGate,omitempty"`
+	Jira     TicketRevision `json:"jira,omitzero"`
 	RequirementSummary
 	Scope    devops.ResourceScope `json:"scope"`
 	Project  devops.ResourceID    `json:"projectId"`
@@ -51,17 +53,18 @@ type Requirement struct {
 }
 
 type RequirementCommand struct {
-	Jira      TicketRevision      `json:"jira,omitzero"`
-	Action    string              `json:"action"`
-	Expected  *uint64             `json:"expectedVersion"`
-	Title     string              `json:"title,omitempty"`
-	Release   string              `json:"release,omitempty"`
-	PlannedAt time.Time           `json:"plannedAt,omitzero"`
-	Design    string              `json:"design,omitempty"`
-	Criteria  string              `json:"criteria,omitempty"`
-	Risk      string              `json:"risk,omitempty"`
-	Changes   []RequirementChange `json:"changes,omitzero"`
-	Reason    string              `json:"reason,omitempty"`
+	TaskDigest string              `json:"taskDigest,omitempty"`
+	Jira       TicketRevision      `json:"jira,omitzero"`
+	Action     string              `json:"action"`
+	Expected   *uint64             `json:"expectedVersion"`
+	Title      string              `json:"title,omitempty"`
+	Release    string              `json:"release,omitempty"`
+	PlannedAt  time.Time           `json:"plannedAt,omitzero"`
+	Design     string              `json:"design,omitempty"`
+	Criteria   string              `json:"criteria,omitempty"`
+	Risk       string              `json:"risk,omitempty"`
+	Changes    []RequirementChange `json:"changes,omitzero"`
+	Reason     string              `json:"reason,omitempty"`
 }
 
 func validProjectText(s string, limit int, lines bool) bool {
@@ -79,6 +82,9 @@ func validProjectText(s string, limit int, lines bool) bool {
 func ValidRequirementRelease(name string) bool { return validProjectText(name, 64, false) }
 
 func (c RequirementCommand) Validate() error {
+	if c.TaskDigest != "" && (c.Action != "ACCEPT" || devops.ValidateDigest("taskDigest", c.TaskDigest) != nil) {
+		return ErrInvalidRequirement
+	}
 	if c.Jira != (TicketRevision{}) && (c.Action != "SAVE" || !c.Jira.Valid()) || c.Expected == nil || *c.Expected >= devops.MaximumContractInteger {
 		return ErrInvalidRequirement
 	}
@@ -127,6 +133,15 @@ func (r Requirement) Apply(actor devops.SubjectRef, c RequirementCommand, now ti
 		if r.State == "ACCEPTED" {
 			return Requirement{}, ErrRequirementConflict
 		}
+		// Development can start before any run exists. Adding only the first
+		// delivery references requires fresh review of the same tested scope.
+		first := uint64(0)
+		if (r.State == "DRAFT" || r.State == "REVIEWED") && len(r.Changes) == 0 && len(c.Changes) > 0 &&
+			actor.ID == r.Owner && r.Title == c.Title && r.Design == c.Design && r.Criteria == c.Criteria &&
+			r.Release == c.Release && r.PlannedAt.Equal(c.PlannedAt) && r.Risk == c.Risk && r.Jira == c.Jira {
+			first = r.FirstTaskRevision()
+		}
+		r.TaskStartVersion = first
 		r.Jira = c.Jira
 		r.Title, r.Release, r.PlannedAt = c.Title, c.Release, c.PlannedAt.UTC()
 		r.Risk, r.Design, r.Criteria = c.Risk, c.Design, c.Criteria
@@ -146,7 +161,8 @@ func (r Requirement) Apply(actor devops.SubjectRef, c RequirementCommand, now ti
 		}
 		r.State = "DEFERRED"
 	case "ACCEPT":
-		if r.State != "REVIEWED" || len(r.Changes) == 0 {
+		if r.State != "REVIEWED" || len(r.Changes) == 0 || !r.TaskGate.Allows(r.Version) ||
+			(r.TaskGate == nil && c.TaskDigest != "") || (r.TaskGate != nil && c.TaskDigest != r.TaskGate.Digest) {
 			return Requirement{}, ErrRequirementConflict
 		}
 		r.State = "ACCEPTED"
@@ -155,6 +171,9 @@ func (r Requirement) Apply(actor devops.SubjectRef, c RequirementCommand, now ti
 			return Requirement{}, ErrRequirementConflict
 		}
 		r.State = "DEFECT"
+	}
+	if c.Action != "ACCEPT" {
+		r.TaskGate = nil
 	}
 	r.Actor, r.Action, r.Reason, r.UpdatedAt = actor.ID, c.Action, c.Reason, now.UTC()
 	r.Version++

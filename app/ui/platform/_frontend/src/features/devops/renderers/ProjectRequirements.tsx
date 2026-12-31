@@ -48,6 +48,35 @@ function State({ value }: { value: RequirementState }) {
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
+export function TaskGateSummary({ gate, accepted, missingChanges }: {
+  gate: NonNullable<Requirement["taskGate"]>; accepted?: boolean; missingChanges?: boolean;
+}) {
+  const t = useTranslations("Requirements.tasks");
+  const stale = gate.status === "STALE";
+  const ready = gate.status === "READY";
+  const reasons = [
+    ["unmerged", gate.total - gate.merged], ["untested", gate.untested],
+    ["pending", gate.pending], ["returned", gate.returned]
+  ] as const;
+  return <section data-task-gate={gate.status} className={styles.taskGate} aria-label={t("title")}>
+    <div className={styles.row}>
+      <strong>{t(accepted ? "snapshot" : "title")}</strong>
+      <Badge status={ready ? "success" : "warning"}>{t(gate.status)}</Badge>
+      {!stale && <>
+        <span>{t("merged", { count: gate.merged, total: gate.total })}</span>
+        <span>{t("passed", { count: gate.passed, total: gate.total })}</span>
+        <span data-open-defects={gate.openDefects}>{t("defects", { count: gate.openDefects })}</span>
+      </>}
+    </div>
+    {stale ? <p>{t("relink")}</p> : ready ?
+      <p>{accepted ? t("sealed", { version: gate.requirementVersion }) : t(missingChanges ? "link" : "sign")}</p> :
+      <div className={styles.row}>
+        {reasons.map(([key, count]) => count > 0 && <span key={key}>{t(key, { count })}</span>)}
+        {gate.openDefects > 0 && <span>{t("retest")}</span>}
+      </div>}
+  </section>;
+}
+
 export default function ProjectRequirements({ routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new">();
@@ -180,6 +209,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
   const [tasks, showTasks] = useState(false);
   const taskText = useTranslations("DevelopmentTasks");
   const item = receipt ?? result?.data;
+  const canAccept = !!item?.changes.length && (!item.taskGate || item.taskGate.status === "READY");
   const history = selection !== "new" && selection.version !== undefined;
   const [editing, edit] = useState(selection === "new");
   const [evidence, inspect] = useState<ChangeReference>();
@@ -200,7 +230,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
     if (command.action === "SAVE") {
       if (!editing || item?.state === "ACCEPTED") return;
     } else if (!item || !(decisions[item.state] as readonly Decision[]).includes(command.action) ||
-        (command.action !== "DEFER" && subjectId === item.owner) || (command.action === "ACCEPT" && !item.changes.length)) return;
+        (command.action !== "DEFER" && subjectId === item.owner) || (command.action === "ACCEPT" && !canAccept)) return;
+    if (command.action === "ACCEPT" && item?.taskGate) command = { ...command, taskDigest: item.taskGate.digest };
     const controller = new AbortController();
     request.current = controller;
     // Keep the same resource for retries, including an unconfirmed first save.
@@ -296,6 +327,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
       }}
       onSave={content => void submit({ action: "SAVE", expectedVersion: item?.version ?? 0, ...content })} /> :
       item && <>
+        {item.taskGate && !problem && <TaskGateSummary gate={item.taskGate} accepted={item.state === "ACCEPTED"}
+          missingChanges={!item.changes.length} />}
         {item.changes.length > 0 && !problem && !busy && !reviewing && !decision &&
           <WorkflowTrace key={item.version} {...source} members={item.changes} />}
         <Details item={item} busy={busy} inspect={inspect}
@@ -313,7 +346,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
           {[...decisions[item.state]].reverse().map((action) => <Button key={action} data-action={action} aria-haspopup="dialog"
             variant={action === "APPROVE" || action === "ACCEPT" ? "primary" : "secondary"}
             disabled={busy || problem === "changed" || (action !== "DEFER" && subjectId === item.owner) ||
-              (action === "ACCEPT" && !item.changes.length)} onClick={() => decide(action)}>{t(action)}</Button>)}
+              (action === "ACCEPT" && !canAccept)} onClick={() => decide(action)}>{t(action)}</Button>)}
         </FormActions>}
         {decision && !salesClosed && !history && <DecisionPrompt action={decision} item={item} close={() => decide(undefined)}
           onConfirm={(reason) => void submit({ action: decision, expectedVersion: item.version, reason })} />}

@@ -165,11 +165,12 @@ export default function DevelopmentTasks(props: Props) {
   });
   const warning = error && <Alert status="warning"><span role="alert">{testing && error === "denied" ? qa("denied") : t(error)}</span></Alert>;
   const action = task && task.defect?.status !== "STALE" && task.ownerId === page?.ownerId && task.version < 5 ? task.version < 3 ? "start" : "submit" : undefined;
-  const placement = page && plannedIteration(page, { requirementId: link?.id, requirementVersion: link?.version });
-  const stale = page?.plan.requirements.some(r => r.requirementId === link?.id && r.requirementVersion !== link?.version);
+  const scheduled = page?.plan.requirements.find(r => r.requirementId === link?.id);
+  const stale = !!scheduled && !sameContent(link, scheduled.requirementVersion);
+  const placement = stale ? undefined : page?.plan.iterations.find(i => i.id === scheduled?.iterationId);
   const valid = !stale && title.trim() && [...title.trim()].length <= 120;
   const rows = page?.items.filter(row => !props.requirement ||
-    row.requirementId === props.requirement.id && row.requirementVersion === props.requirement.version) ?? [];
+    row.requirementId === props.requirement.id && sameContent(props.requirement, row.requirementVersion)) ?? [];
   const defects = new Map<string, Task>();
   for (const row of rows) {
     const issue = row.defect;
@@ -337,6 +338,15 @@ function TaskDetails({ task, page, children }: { task: Task; page: TaskPage; chi
     </div>}
   </div>;
 }
+// The first delivery links can preserve a tested scope across a new review.
+function sameContent(link: RequirementSummary | undefined, version?: number) {
+  if (!link || !version) return false;
+  const reviewed = link.state === "ACCEPTED" ? link.version - 1 : link.version;
+  if (link.state !== "DRAFT" && link.state !== "REVIEWED" && link.state !== "ACCEPTED") return version === link.version;
+  const first = link.taskStartVersion ?? (link.state === "DRAFT" ? reviewed : reviewed - 1);
+  return version >= first && version <= reviewed;
+}
+
 function PlanEditor({ page, link, busy, change }: { page: TaskPage; link?: RequirementSummary; busy: boolean;
   change(cmd: PlanCommand): void }) {
   const t = useTranslations("DevelopmentTasks");
@@ -347,7 +357,7 @@ function PlanEditor({ page, link, busy, change }: { page: TaskPage; link?: Requi
   const existing = page.plan.requirements.find(r => r.requirementId === link?.id);
   const current = existing?.iterationId ?? "";
   const [iteration, choose] = useState(current);
-  const stale = existing && existing.requirementVersion !== link?.version;
+  const stale = existing && !sameContent(link, existing.requirementVersion);
   const creating = draft || !page.plan.iterations.length;
   const expectedPlanVersion = page.plan.version;
   const invalid = !title.trim() || !start || !end || end < start || end >= String(Number(start.slice(0, 4)) + 1).padStart(4, "0") + start.slice(4);

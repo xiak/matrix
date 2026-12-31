@@ -1498,6 +1498,7 @@
     "uncertain": "未能核实操作结果。请重读草稿，核对依赖和生效修订。"
   },
   "TaskMarket": {
+    "taskBlockers": "这些需求还有未完成的任务验收",
     "back": "返回任务市场",
     "search": "搜索任务名称或 ID",
     "REVIEWED_SCRIPT": "已审核的 Shell 脚本",
@@ -1926,6 +1927,25 @@
     "unconfirmed": "已收到保存回执，暂时无法核实当前版本，请刷新。"
   },
   "Requirements": {
+    "tasks": {
+      "title": "任务验收",
+      "snapshot": "验收时的任务记录",
+      "READY": "测试通过",
+      "STALE": "待关联",
+      "BLOCKED": "待处理",
+      "merged": "已合入 {count}/{total}",
+      "passed": "测试通过 {count}/{total}",
+      "defects": "未关闭缺陷 {count}",
+      "unmerged": "待合入 {count}",
+      "untested": "待提测 {count}",
+      "pending": "待测试 {count}",
+      "returned": "已退回 {count}",
+      "relink": "需求已更新。请为当前版本关联任务，旧版测试记录仅供查阅。",
+      "retest": "修复合入后，需由独立测试人员复测通过。",
+      "link": "关联交付变更后，才能进行业务验收。",
+      "sign": "业务验收时还将核对每项变更的部署回执。",
+      "sealed": "已按需求 v{version} 的任务和部署回执完成业务验收。"
+    },
     "baseline": {
       "history": "历史基线",
       "duty": "值守记录",

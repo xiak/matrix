@@ -41,7 +41,7 @@ func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, 
 		return out, nil
 	}
 	r := &out.Item
-	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || r.Jira != (domain.TicketRevision{}) && !r.Jira.Valid() || len(out.Decisions) < 3 || r.Changes == nil || len(r.Changes) > 8 {
+	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || r.Jira != (domain.TicketRevision{}) && !r.Jira.Valid() || len(out.Decisions) < 3 || r.Changes == nil || len(r.Changes) > 8 || r.TaskGate != nil && (r.Action != "ACCEPT" || !r.TaskGate.Allows(v-1)) {
 		return mainline.RequirementRecord{}, domain.ErrPublicationDenied
 	}
 	return out, nil
@@ -59,7 +59,7 @@ const currentRequirements = ` FROM delivery.requirement_revisions r
 // transfer design notes, reasons or identities to a polling executor.
 func (t mainlineTx) ReleaseRequirements(ctx context.Context, project devops.ResourceID, release string) ([]domain.Requirement, error) {
 	rows, err := t.tx.Query(ctx, `SELECT tenant_id,project_id,requirement_id,version,document->>'release',
-        document->>'state',document->>'plannedAt',document->'changes'`+currentRequirements+
+        document->>'state',document->>'plannedAt',document->'changes',coalesce((document->>'taskStartVersion')::bigint,0)`+currentRequirements+
 		` AND document->>'release'=$4 ORDER BY requirement_id LIMIT $5`,
 		t.auth.TenantID, project, "", release, domain.MaximumPlannedRequirements+1)
 	if err != nil {
@@ -71,7 +71,7 @@ func (t mainlineTx) ReleaseRequirements(ctx context.Context, project devops.Reso
 		var r domain.Requirement
 		var at string
 		var raw []byte
-		if err := rows.Scan(&r.Scope.TenantID, &r.Project, &r.ID, &r.Version, &r.Release, &r.State, &at, &raw); err != nil {
+		if err := rows.Scan(&r.Scope.TenantID, &r.Project, &r.ID, &r.Version, &r.Release, &r.State, &at, &raw, &r.TaskStartVersion); err != nil {
 			return nil, err
 		}
 		// PostgreSQL timestamptz rounds to microseconds. Preserve a planned
@@ -82,7 +82,15 @@ func (t mainlineTx) ReleaseRequirements(ctx context.Context, project devops.Reso
 		}
 		heads = append(heads, r)
 	}
-	return heads, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(heads) <= domain.MaximumPlannedRequirements {
+		if err := t.AssessRequirementTasks(ctx, project, heads); err != nil {
+			return nil, err
+		}
+	}
+	return heads, nil
 }
 
 func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.RequirementFilter, limit int) ([]domain.RequirementSummary, error) {
@@ -94,7 +102,7 @@ func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.R
 		return nil, domain.ErrPublicationDenied
 	}
 	rows, err := t.tx.Query(ctx, `SELECT requirement_id,version,document->>'title',document->>'release',
- document->>'plannedAt',document->>'state',recorded_at`+currentRequirements+
+ document->>'plannedAt',document->>'state',recorded_at,coalesce((document->>'taskStartVersion')::bigint,0)`+currentRequirements+
 		` AND ($4::text='' OR document->>'release'=$4)
    AND ($5::text='' OR document->'changes' @> jsonb_build_array(jsonb_build_object('runId',$5::text,'pipelineId',$6::text)))
  ORDER BY requirement_id LIMIT $7`, t.auth.TenantID, t.auth.Resource.ID, after, q.Release, q.Run, q.Pipeline, limit)
@@ -106,7 +114,7 @@ func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.R
 	for rows.Next() {
 		var item domain.RequirementSummary
 		var at string
-		if err := rows.Scan(&item.ID, &item.Version, &item.Title, &item.Release, &at, &item.State, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Version, &item.Title, &item.Release, &at, &item.State, &item.UpdatedAt, &item.TaskStartVersion); err != nil {
 			return nil, err
 		}
 		if item.PlannedAt.UnmarshalText([]byte(at)) != nil {

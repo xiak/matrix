@@ -107,6 +107,18 @@
   gap: .5rem;
   min-width: 0;
 }
+.taskGate {
+  display: grid;
+  gap: .375rem;
+  padding-block: .75rem;
+  border-block-end: var(--xiak-border-subtle);
+  font-size: var(--xiak-font-size-small);
+  line-height: 1.5;
+}
+.taskGate p { margin: 0; color: var(--xiak-color-text-muted); }
+.taskGate strong { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-body); }
+.taskGate .row { gap: .25rem .875rem; }
+.taskGate .row > [data-open-defects]:not([data-open-defects="0"]) { color: var(--xiak-color-text-strong); font-weight: var(--xiak-font-weight-semibold); }
 .row > * { min-width: 0; max-width: 100%; }
 .header { justify-content: space-between; gap: .75rem; }
 .row > span:not([data-status]), .linked, .workspace p, .picker p {

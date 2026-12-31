@@ -121,7 +121,7 @@ func (s *Development) Test(ctx context.Context, p devops.ResourceID, a port.Auth
 		if err != nil {
 			return err
 		}
-		if v != d.RequirementVersion {
+		if !v.IncludesTaskRevision(d.RequirementVersion) {
 			return domain.ErrFlowConflict
 		}
 		rows, err := t.DevelopmentRecords(ctx, d.DevelopmentRoute, d.ID)

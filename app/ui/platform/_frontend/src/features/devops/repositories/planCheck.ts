@@ -14,6 +14,7 @@ export type PlanCheck = PlanWindow & {
   status: "PASSED" | "BLOCKED" | "EMPTY" | "LIMIT";
   requirements: { id: string; version: number }[];
   checks: (Task & { status: "PASSED" | "BLOCKED"; failedIds: string[] })[];
+  taskBlockers?: string[];
   inputDigest?: string;
 };
 
@@ -25,7 +26,7 @@ function verified(result: PlanCheck, tasks: Task[]) {
   if (!policy || !Number.isSafeInteger(policy.version) || policy.version < 0 || !digest(policy.digest) ||
       !validLimits(policy.limits) || !Array.isArray(requirements) || !Array.isArray(checks)) return false;
   if (status === "EMPTY" || status === "LIMIT") {
-    return !requirements.length && !checks.length && result.inputDigest === undefined;
+    return !requirements.length && !checks.length && result.inputDigest === undefined && result.taskBlockers === undefined;
   }
   if (!requirements.length || requirements.length > policy.limits.maxRequirements ||
       Date.parse(result.closesAt) - Date.parse(result.opensAt) > policy.limits.maxWindowMinutes * 60000 ||
@@ -37,7 +38,10 @@ function verified(result: PlanCheck, tasks: Task[]) {
     included.add(item.id);
     last = item.id;
   }
-  let blocked = false;
+  const blockers = result.taskBlockers;
+  if (blockers !== undefined && (!Array.isArray(blockers) || !blockers.length ||
+      blockers.some((id, i) => !included.has(id) || (blockers[i - 1] ?? "") >= id))) return false;
+  let blocked = !!blockers?.length;
   for (const [index, check] of checks.entries()) {
     if (!check || check.id !== tasks[index]?.id || check.version !== tasks[index]?.version ||
         check.definitionDigest !== tasks[index]?.definitionDigest || !validCheckResult(check, included)) return false;

@@ -46,6 +46,7 @@ type Transaction interface {
 	IntegrationRecord(context.Context, domain.Requirement, string) (IntegrationRecord, error)
 	SaveIntegrationRecord(context.Context, IntegrationRecord) error
 	Requirement(context.Context, string, uint64, string) (RequirementRecord, error)
+	AssessRequirementTasks(context.Context, devops.ResourceID, []domain.Requirement) error
 	PlanPolicy(context.Context, devops.ResourceID, *uint64, string) (PlanPolicyRecord, error)
 	SavePlanPolicy(context.Context, PlanPolicyRecord) error
 	ReleaseRequirements(context.Context, devops.ResourceID, string) ([]domain.Requirement, error)

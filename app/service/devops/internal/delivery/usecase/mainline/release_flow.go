@@ -255,7 +255,7 @@ func currentRelease(ctx context.Context, tx Transaction, tenant devops.TenantID,
 	if err != nil {
 		return domain.ReleaseFlow{}, "", err
 	}
-	flow.PlanVerified = flow.Plan.Current(tenant, project, heads, flow.PlanChecks...)
+	flow.PlanVerified = flow.TaskDigest == domain.PlanTaskDigest(heads) && flow.Plan.Current(tenant, project, heads, flow.PlanChecks...)
 	return flow, prior, nil
 }
 

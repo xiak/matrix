@@ -81,6 +81,18 @@ const scheduled = { version: 2, iterations: [iteration], requirements: [{ ...shi
 const available = { testStatus: "AVAILABLE" as const };
 const merged = { ...done, ...shipping, ...available, tests: { current: true, criteria: "Confirm threshold", events: [] }, merge: { mergeRequest: 17, headCommit: mr.headCommit, mergeCommit: "d".repeat(40),
   mergedAt: "2027-01-04T12:00:00Z" } };
+it("finds tasks created before the delivery links and both reviews without including older work", async () => {
+  const req = { id: "shipping", state: "REVIEWED" as const, title: "Orders", release: "winter",
+    plannedAt: draft.updatedAt, updatedAt: draft.updatedAt, version: 5, taskStartVersion: 2 };
+  const current = { ...draft, ...shipping, requirementVersion: 2 };
+  const previousId = "task-" + "a".repeat(32);
+  const older = { ...draft, ...shipping, title: "Older", id: previousId, sourceBranch: "feat/devops-candidates/" + previousId };
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [current, older] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} requirement={req} /></LocaleProvider>);
+  await screen.findByText(draft.title);
+  expect(screen.queryByText(older.title)).toBeNull();
+});
+
 it("keeps an assignee's task in the same directory and prevents the planner starting their branch", async () => {
   const assisted = { ...draft, ...shipping, ownerId: "member", assignedBy: "user" };
   vi.stubGlobal("fetch", async () => Response.json({ ...page, plan: scheduled, canPlan: true,

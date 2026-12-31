@@ -233,6 +233,10 @@ function PlanReport({ data, team }: { data: PlanCheck; team?: TeamTask[] }) {
     <p className={styles.hint} data-check-policy={policy.version}>{t("policy", {
       version: policy.version, count: policy.limits.maxRequirements, minutes: policy.limits.maxWindowMinutes
     })}</p>
+    {data.taskBlockers && <Alert status="warning"><div className={styles.line}>
+      <span>{t("taskBlockers")}</span>
+      {data.taskBlockers.map(id => <code key={id} data-task-blocker={id}>{id}</code>)}
+    </div></Alert>}
     {checks.map(check => <div key={check.id} data-check-task={check.id} data-check-status={check.status} className={styles.check}>
       <div className={styles.line}>
         <strong><bdi>{check.definitionDigest ? team?.find(row => row.id === check.id)?.name : t(`names.${check.id as PlanTaskId}`)}</bdi> · v{check.version}</strong>

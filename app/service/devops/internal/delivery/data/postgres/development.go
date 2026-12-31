@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
@@ -25,13 +26,15 @@ func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.Dev
 		return nil, domain.ErrPublicationDenied
 	}
 	rows, err := t.tx.Query(ctx, `SELECT d.task_id,d.version,d.key_digest,d.request_digest,d.document,m.evidence,coalesce(m.instance_id,''),
- coalesce(req.version=latest.version AND latest.action NOT IN ('ACCEPT','DEFER'),false),
+ coalesce((req.version=latest.version AND latest.action NOT IN ('ACCEPT','DEFER')) OR
+   (latest.action='APPROVE' AND req.version+1=latest.version) OR
+   (latest.action IN ('SAVE','APPROVE') AND req.version BETWEEN latest.first_task AND latest.version),false),
  coalesce(req.document->>'criteria',''), history.events
  FROM delivery.development_tasks d LEFT JOIN delivery.development_merges m
  ON (d.tenant_id,d.project_id,d.owner_id,d.task_id,d.version)=(m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)
  LEFT JOIN delivery.requirement_revisions req
  ON (req.tenant_id,req.project_id,req.requirement_id,req.version)=(d.tenant_id,d.project_id,d.document->>'requirementId',(d.document->>'requirementVersion')::bigint)
- LEFT JOIN LATERAL (SELECT version,action FROM delivery.requirement_revisions l
+ LEFT JOIN LATERAL (SELECT version,action,(document->>'taskStartVersion')::bigint first_task FROM delivery.requirement_revisions l
    WHERE (l.tenant_id,l.project_id,l.requirement_id)=(req.tenant_id,req.project_id,req.requirement_id)
    ORDER BY version DESC LIMIT 1) latest ON true
  LEFT JOIN LATERAL (SELECT jsonb_agg(e.document ORDER BY e.version) events FROM delivery.development_tests e
@@ -201,18 +204,17 @@ func (t *admissionTransaction) AppendDevelopment(ctx context.Context, rec runadm
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.tenantID, d.Project, d.Owner, d.ID, d.Version, d.Binding, rec.Key, rec.Request, decision, d)
 	return err
 }
-func (t *admissionTransaction) DevelopmentRequirement(ctx context.Context, r domain.DevelopmentRoute, id string) (uint64, error) {
+func (t *admissionTransaction) DevelopmentRequirement(ctx context.Context, r domain.DevelopmentRoute, id string) (domain.Requirement, error) {
 	if r.Tenant != t.tenantID || !domain.ValidRequirementID(id) {
-		return 0, domain.ErrPublicationDenied
+		return domain.Requirement{}, domain.ErrPublicationDenied
 	}
-	var v uint64
-	var action string
-	err := t.tx.QueryRow(ctx, `SELECT version,action FROM delivery.requirement_revisions
- WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=$3 ORDER BY version DESC LIMIT 1`, t.tenantID, r.Project, id).Scan(&v, &action)
-	if errors.Is(err, pgx.ErrNoRows) || action == "ACCEPT" || action == "DEFER" {
-		return 0, domain.ErrFlowConflict
+	var item domain.Requirement
+	err := t.tx.QueryRow(ctx, `SELECT version,document->>'state',action,coalesce((document->>'taskStartVersion')::bigint,0) FROM delivery.requirement_revisions
+ WHERE tenant_id=$1 AND project_id=$2 AND requirement_id=$3 ORDER BY version DESC LIMIT 1`, t.tenantID, r.Project, id).Scan(&item.Version, &item.State, &item.Action, &item.TaskStartVersion)
+	if errors.Is(err, pgx.ErrNoRows) || item.Action == "ACCEPT" || item.Action == "DEFER" {
+		return domain.Requirement{}, domain.ErrFlowConflict
 	}
-	return v, err
+	return item, err
 }
 func (t *admissionTransaction) AppendTaskMerge(ctx context.Context, d domain.DevelopmentTask, m domain.TaskMerge) error {
 	if d.Tenant != t.tenantID || !d.ConfirmedBy(m) {
@@ -281,4 +283,87 @@ func (t *admissionTransaction) AppendTaskTest(ctx context.Context, d domain.Deve
 	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.development_tests(tenant_id,project_id,owner_id,task_id,version,reviewer_id,actor_id,decision_id,key_digest,document)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.tenantID, d.Project, d.Owner, d.ID, e.Expected+1, e.Reviewer, e.Actor, decision, key, e)
 	return err
+}
+
+// AssessRequirementTasks reads all owners in one project-scoped snapshot.
+// The caller has already checked requirement access. No task rows cross the
+// aggregate boundary. Absence of current work differs from never having any.
+func (t mainlineTx) AssessRequirementTasks(ctx context.Context, project devops.ResourceID, heads []domain.Requirement) error {
+	if len(heads) == 0 {
+		return nil
+	}
+	ids := make([]string, len(heads))
+	first, last := make([]int64, len(heads)), make([]int64, len(heads))
+	for i, r := range heads {
+		if r.Scope.TenantID != t.auth.TenantID || r.Project != project || !domain.ValidRequirementID(r.ID) || r.Version == 0 || r.Version > devops.MaximumContractInteger {
+			return domain.ErrPublicationDenied
+		}
+		ids[i], first[i], last[i] = r.ID, int64(r.FirstTaskRevision()), int64(r.Version)
+	}
+	rows, err := t.tx.Query(ctx, `
+ SELECT r.seq,coalesce(f.task_id,''),f.document,m.evidence,coalesce(m.instance_id,''),
+    (SELECT jsonb_agg(e.document ORDER BY e.version) FROM delivery.development_tests e
+     WHERE (e.tenant_id,e.project_id,e.owner_id,e.task_id)=(m.tenant_id,m.project_id,m.owner_id,m.task_id)),
+    CASE WHEN f.task_id IS NULL THEN EXISTS (
+      SELECT FROM delivery.development_tasks p WHERE p.tenant_id=$1 AND p.project_id=$2
+         AND p.document ? 'requirementId' AND p.document->>'requirementId'=r.id)
+    ELSE false END
+ FROM unnest($3::text[],$4::bigint[],$5::bigint[]) WITH ORDINALITY r(id,lo,hi,seq)
+ LEFT JOIN LATERAL (
+    SELECT DISTINCT ON (d.task_id,d.owner_id) d.* FROM delivery.development_tasks d
+    WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.document ? 'requirementId'
+      AND d.document->>'requirementId'=r.id AND (d.document->>'requirementVersion')::bigint BETWEEN r.lo AND r.hi
+    ORDER BY d.task_id,d.owner_id,d.version DESC
+ ) f ON true
+ LEFT JOIN delivery.development_merges m ON
+   (f.tenant_id,f.project_id,f.owner_id,f.task_id,f.version)=(m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)`,
+		t.auth.TenantID, project, ids, first, last)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	evidence := make([][]domain.TaskEvidence, len(heads))
+	tracked := make([]bool, len(heads))
+	for rows.Next() {
+		var seq int
+		var taskID, instance string
+		var raw, merge, events []byte
+		var past bool
+		if err := rows.Scan(&seq, &taskID, &raw, &merge, &instance, &events, &past); err != nil {
+			return err
+		}
+		i := seq - 1
+		if i < 0 || i >= len(heads) {
+			return domain.ErrRequirementConflict
+		}
+		if taskID == "" {
+			tracked[i] = past
+			continue
+		}
+		var e domain.TaskEvidence
+		if decodeDocument("DevelopmentTask", raw, &e.Task) != nil || e.Task.ID != taskID {
+			return domain.ErrRequirementConflict
+		}
+		if merge != nil {
+			e.Merge = &domain.TaskMerge{}
+			if decodeDocument("TaskMerge", merge, e.Merge) != nil || instance != e.Task.InstanceID() {
+				return domain.ErrRequirementConflict
+			}
+		}
+		if events != nil && decodeDocument("TaskTestEvent", events, &e.Events) != nil {
+			return domain.ErrRequirementConflict
+		}
+		evidence[i] = append(evidence[i], e)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i, r := range heads {
+		gate, err := r.AssessTasks(evidence[i], tracked[i])
+		if err != nil {
+			return err
+		}
+		heads[i].TaskGate = gate
+	}
+	return nil
 }
