@@ -3,6 +3,7 @@ package pipelineconfiguration
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -23,6 +24,7 @@ type RepositoryDiscovery interface {
 }
 type RepositoryAuthorization func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error)
 type DiscoverRepositoriesQuery struct {
+	Address             *devops.RepositoryAddress
 	ProjectRead         port.Authorization
 	ProjectID, SourceID devops.ResourceID
 	Page                uint64
@@ -68,9 +70,17 @@ func (authorize RepositoryAuthorization) source(owner port.Authorization, id dev
 	return authorize.check(owner, iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, id)
 }
 
+func canonicalOrigin(origin string) string { return strings.TrimSuffix(origin, ":443") }
+
 func (u *Usecase) DiscoverRepositories(ctx context.Context, q DiscoverRepositoriesQuery) (devops.RepositoryCandidates, error) {
 	request := domain.RepositoryLookup{Page: q.Page}
 	var empty devops.RepositoryCandidates
+	if a := q.Address; a != nil {
+		if !a.Valid() {
+			return empty, ErrInvalidArgument
+		}
+		request.RepositoryPath = a.RepositoryPath
+	}
 	if devops.ValidateID("source", string(q.SourceID)) != nil || !request.Valid(q.SourceID) {
 		return empty, ErrInvalidArgument
 	}
@@ -105,7 +115,7 @@ func requireConnectionVersion(ctx context.Context, tx Transaction, c devops.Sour
 // GitLabAccount uses the same project and source grants as discovery. The
 // browser never supplies the Matrix subject or receives provider credentials.
 func (u *Usecase) GitLabAccount(ctx context.Context, q DiscoverRepositoriesQuery, request devops.GitLabAccountRequest) (devops.GitLabAccountView, error) {
-	if !request.Valid() || q.Page != 0 || devops.ValidateID("source", string(q.SourceID)) != nil {
+	if !request.Valid() || q.Address != nil || q.Page != 0 || devops.ValidateID("source", string(q.SourceID)) != nil {
 		return devops.GitLabAccountView{}, ErrInvalidArgument
 	}
 	grant, err := q.access()
@@ -142,6 +152,12 @@ func (u *Usecase) readRepositories(ctx context.Context, q DiscoverRepositoriesQu
 	c, err := load(grant, version)
 	if err != nil {
 		return empty, err
+	}
+	// Match the approved connection again after directory selection. The observer
+	// only receives the validated path and the stored connection.
+	if a := q.Address; a != nil && (canonicalOrigin(a.EndpointOrigin) != canonicalOrigin(c.Spec.EndpointOrigin) || a.Provider != devops.RepositoryProvider(c.Spec.AdapterID) ||
+		a.Provider == devops.RepositoryProviderGitLab && c.Spec.GitLabAccess != devops.GitLabPersonal) {
+		return empty, ErrRepositoryChanged
 	}
 	if u.config.Discoveries == nil {
 		return empty, ErrRepositoryUnavailable

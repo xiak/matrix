@@ -1,15 +1,15 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { BookMarked } from "lucide-react";
-import { Alert, Badge, Button, ContentPage, CreateButton, PageHeader, Table } from "@ui/xiak";
+import { Alert, Badge, Button, CreateButton, PageHeader, Table } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { repositoryBindingsClient, type RepositoryBinding } from "../repositories/repositoryBindings";
 import { DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
-import { RepositoryPicker } from "./RepositoryPicker";
+import { RepositoryBrowser, RepositoryPicker } from "./RepositoryPicker";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRepositories.module.css";
 
@@ -25,11 +25,15 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [cursors, browse] = useState<string[]>([]);
   const [revision, reload] = useState(0);
-  const [adding, setAdding] = useState(false);
+  const [connected, setConnected] = useState<string>();
+  const [adding, setAdding] = useState<"address" | "browse">();
   const [blocked, block] = useState<Block>();
   const [accepted, markAccepted] = useState<Set<string>>(() => new Set());
   const attempts = useRef(new Map<string, string>());
   const top = useRef<HTMLElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const browseButton = useRef<HTMLButtonElement>(null);
+  const restoreAdd = useRef<"address" | "browse">(undefined);
   const after = cursors.at(-1);
   const read = useCallback((signal: AbortSignal) => client.list(after, signal), [client, after]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
@@ -39,6 +43,16 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   const problem = blocked ?? result?.error;
   const reset = problem === "denied" || problem === "missing" || problem === "changed";
   const page = blocked ? undefined : result?.data;
+  useEffect(() => {
+    if (adding || !restoreAdd.current || !result) return;
+    // The console frame registers and focuses its heading when the list remounts.
+    const frame = requestAnimationFrame(() => {
+      const trigger = restoreAdd.current === "browse" ? browseButton : addButton;
+      restoreAdd.current = undefined;
+      trigger.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [adding, result]);
   const pagination = useDirectoryPagination({
     cursors, browse, next: page?.nextAfter, onChange() {
       top.current?.focus();
@@ -60,6 +74,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     pagination.reset();
   }
   function refresh() {
+    setConnected(undefined);
     if (reset) restart();
     block(undefined);
     reload(value => value + 1);
@@ -82,21 +97,27 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   }
 
   const error = problem && <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert>;
+  const Editor = adding === "browse" ? RepositoryBrowser : RepositoryPicker;
   if (adding && page && !salesClosed) return <section className={styles.workspace} data-project-repositories={project.id}>
-    <ContentPage.Heading title={t("title")} scrollKey="add-repository" />
-    <RepositoryPicker client={client} project={project} matrixLogin={matrixLogin}
-      onExpired={onExpired} onDenied={() => { setAdding(false); stop("denied"); }}
-      onClose={submitted => {
-        setAdding(false);
-        if (submitted) { restart(); refresh(); }
+    <Editor client={client} project={project} matrixLogin={matrixLogin}
+      onExpired={onExpired} onDenied={() => { setAdding(undefined); stop("denied"); }}
+      onClose={(submitted, addedPath) => {
+        restoreAdd.current = adding;
+        setAdding(undefined);
+        if (submitted) { restart(); refresh(); setConnected(addedPath); }
       }} />
   </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
     <PageHeader title={t("title")} scrollKey="project-repositories" focus
       back={{ label: backLabel, onClick: onBack }} context={project.name}
       refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }}
-      actions={!salesClosed && (page || !result) && <CreateButton data-action="add-repository" label={t("add")}
-        disabled={!page} onClick={() => setAdding(true)} />} />
+      actions={!salesClosed && (page || !result) && <>
+        <Button variant="ghost" ref={browseButton} data-action="browse-repositories" disabled={!page}
+          onClick={() => { setConnected(undefined); setAdding("browse"); }}>{t("browse")}</Button>
+        <CreateButton ref={addButton} data-action="add-repository" label={t("add")}
+          disabled={!page} onClick={() => { setConnected(undefined); setAdding("address"); }} />
+      </>} />
+    {connected && page && <Alert status="success"><span role="status">{t("connected", { path: connected })}</span></Alert>}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {reset ? error :
       <DirectoryTable aria-label={t("title")} columns={columns} className={styles.table} page={visible} loading={!result}

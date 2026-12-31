@@ -1,6 +1,6 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
-import { namePattern, sameBindingSpec, validBindingSpec, type RepositoryBindingSpec, type ResourceChoice } from "./provisioning";
+import { namePattern, sameBindingSpec, validBindingSpec, validRepositoryPath, type RepositoryBindingSpec, type ResourceChoice } from "./provisioning";
 import { isUTCInstant } from "./releaseImpact";
 
 const reasons = {
@@ -10,6 +10,8 @@ const reasons = {
 } as const;
 type Health = keyof typeof reasons;
 type Scope = { tenantId: string };
+export type RepositorySource = ResourceChoice & { provider: "GITLAB" | "GIT"; personal?: true };
+type RepositoryAddress = { endpointOrigin: string; repositoryPath: string; provider: RepositorySource["provider"] };
 export type RepositoryBinding = {
   apiVersion: "devops.matrix.xiak.com/v1"; kind: "RepositoryBinding"; projectId: string;
   metadata: { scope: Scope; id: string; name: string; resourceVersion: number; createdAt: string; updatedAt: string };
@@ -47,6 +49,20 @@ export function validGitLabOrigin(value: string) {
       hostname !== "localhost" && !hostname.endsWith(".localhost") && hostname.length <= 253 &&
       hostname.split(".").every(part => name.test(part));
   } catch { return false; }
+}
+
+// Split the original text before URL normalization can silently remove a
+// path component. Never forward userinfo, query strings or fragments.
+export function repositoryAddress(value: string, provider: RepositorySource["provider"]): RepositoryAddress | undefined {
+  const parts = /^(https:\/\/[^/?#\\]+)\/([^?#\\]+)$/i.exec(value.trim());
+  if (!parts?.[1] || !parts[2]) return;
+  const origin = parts[1].toLowerCase();
+  if (!validGitLabOrigin(origin)) return;
+  const endpointOrigin = origin.replace(/:443$/, "");
+  const repositoryPath = parts[2].replace(/\/$/, "").replace(/\.git$/, "");
+  if (!validRepositoryPath(repositoryPath) ||
+    provider === "GIT" && repositoryPath.split("/").length !== 2) return;
+  return { endpointOrigin, repositoryPath, provider };
 }
 
 export function validGitLabRef(ref: string) {
@@ -155,11 +171,16 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
     return verifiedSource(body, tenant, source);
   }
   async function directory<T>(kind: "repository-bindings" | "source-connections", after: string | undefined,
-    signal: AbortSignal, verifiedId: (item: T) => string) {
+    signal: AbortSignal, verifiedId: (item: T) => string, origin?: string) {
     if (!tenant || !credential || !id(project) || (after !== undefined && !id(after))) reject();
     const path = routes.devops + "projects/" + encodeURIComponent(project) + "/" + kind;
-    const { body, status } = await requestJSONResponse<Page<T>>(path + (after ? "?after=" + encodeURIComponent(after) : ""),
-      { method: "GET", headers, signal });
+    const params = new URLSearchParams();
+    if (after) params.set("after", after);
+    if (origin !== undefined) {
+      if (kind !== "source-connections" || !validGitLabOrigin(origin)) reject();
+      params.set("origin", origin);
+    }
+    const { body, status } = await requestJSONResponse<Page<T>>(path + (params.size ? "?" + params : ""), { method: "GET", headers, signal });
     if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
         !Array.isArray(body.items) || body.items.length > 24) reject();
     let previous = after ?? "";
@@ -176,11 +197,14 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
       return directory<RepositoryBinding>("repository-bindings", after, signal, item =>
         validBinding(item, tenant, project) ? item.metadata.id : reject());
     },
-    sources(after: string | undefined, signal: AbortSignal) {
-      return directory<ResourceChoice>("source-connections", after, signal, item => {
-        if (!id(item?.id) || typeof item.name !== "string" || !name.test(item.name) || Object.keys(item).length !== 2) reject();
+    sources(after: string | undefined, signal: AbortSignal, origin?: string) {
+      return directory<RepositorySource>("source-connections", after, signal, item => {
+        if (!id(item?.id) || typeof item.name !== "string" || !name.test(item.name) ||
+            (item.provider !== "GIT" && item.provider !== "GITLAB") ||
+            (item.personal !== undefined && (item.personal !== true || item.provider !== "GITLAB")) ||
+            Object.keys(item).length !== (item.personal ? 4 : 3)) reject();
         return item.id;
-      });
+      }, origin);
     },
     gitLabConnection,
     async configureGitLab(current: ConnectionReceipt, replace: GitLabSettings | undefined, key: string, signal: AbortSignal) {
@@ -206,11 +230,18 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
         next.metadata.name !== current.metadata.name || next.metadata.createdAt !== current.metadata.createdAt) reject();
       return next;
     },
-    async gitLabAccount(connection: ConnectionReceipt, command: GitLabAction, signal: AbortSignal) {
-      const source = connection.metadata.id;
-      verifiedSource(connection, tenant, source);
-      if (!tenant || !credential || !id(project) || !id(source) || !connection.spec.gitLabOAuthRef ||
-        command.action !== "DISCONNECT" && connection.spec.gitLabAccess !== "PERSONAL") reject();
+    async gitLabAccount(connection: ConnectionReceipt | { id: string; endpointOrigin: string }, command: GitLabAction, signal: AbortSignal) {
+      // Address-based onboarding never needs to fetch connection settings.
+      const direct = "endpointOrigin" in connection;
+      const source = direct ? connection.id : connection.metadata.id;
+      const origin = direct ? connection.endpointOrigin : connection.spec.endpointOrigin;
+      if (!tenant || !credential || !id(project) || !id(source) || !validGitLabOrigin(origin)) reject();
+      if (direct) {
+        if (command.action === "DISCONNECT") reject();
+      } else {
+        verifiedSource(connection, tenant, source);
+        if (!connection.spec.gitLabOAuthRef || command.action !== "DISCONNECT" && connection.spec.gitLabAccess !== "PERSONAL") reject();
+      }
       const path = routes.devops + "projects/" + encodeURIComponent(project) + "/source-connections/" +
         encodeURIComponent(source) + "/gitlab-account";
       const { status, body } = await requestJSONResponse<{ scope: Scope; projectId: string; sourceConnectionId: string;
@@ -218,7 +249,8 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
         method: "POST", signal, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(command)
       });
       if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
-        body.sourceConnectionId !== source || body.endpointOrigin !== connection.spec.endpointOrigin || Object.keys(body).length !== 5) reject();
+        body.sourceConnectionId !== source || !validGitLabOrigin(body.endpointOrigin) ||
+        body.endpointOrigin.replace(/:443$/, "") !== origin.replace(/:443$/, "") || Object.keys(body).length !== 5) reject();
       return checkedAccount(body.account, command.action);
     },
     async connectGitLab({ connectionId, endpointOrigin, fetchCredentialRef, gitLabAccess, gitLabOAuthRef }: GitLabSource, key: string, signal: AbortSignal) {
@@ -236,6 +268,18 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
           !sameSourceSpec(body.spec, spec) ||
           body.status?.health !== "PENDING" || body.status.reason !== "CONFIGURATION_CHANGED" ||
           stamp(meta.createdAt) !== stamp(meta.updatedAt) || stamp(meta.createdAt) !== stamp(body.status.observedAt)) reject();
+    },
+    async resolve(source: string, address: RepositoryAddress, signal: AbortSignal) {
+      if (!credential || !tenant || !id(project) || !id(source) || !validGitLabOrigin(address.endpointOrigin) ||
+        !validRepositoryPath(address.repositoryPath)) reject();
+      const path = routes.devops + "projects/" + encodeURIComponent(project) + "/source-connections/" +
+        encodeURIComponent(source) + "/repositories";
+      const { body, status } = await requestJSONResponse<RepositoryCandidates>(path, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" }, signal, body: JSON.stringify(address)
+      });
+      if (status !== 200 || !matches(body, tenant, project, source, 1) || body.hasMore ||
+        body.items.length !== 1 || body.items[0]?.repositoryPath !== address.repositoryPath) reject();
+      return { page: body, spec: body.items[0] };
     },
     async discover(source: string, number: number, signal: AbortSignal) {
       if (!credential || !tenant || !id(project) || !id(source) || !Number.isSafeInteger(number) || number < 1 || number > 10000) reject();

@@ -134,6 +134,14 @@ type Submission struct {
 	AuditEvent auditv1.Event
 }
 
+// SourceLabel is the only stored connection data needed after directory authorization.
+type SourceLabel struct {
+	Personal  bool
+	ID        devopsv1.ResourceID
+	Name      string
+	AdapterID devopsv1.ResourceID
+}
+
 type Transaction interface {
 	TransactionTime(context.Context) (time.Time, error)
 	FindMutation(context.Context, string) (StoredMutation, bool, error)
@@ -141,8 +149,8 @@ type Transaction interface {
 	LoadProject(context.Context, devopsv1.ResourceID) (devopsv1.DevOpsProject, bool, error)
 	LoadSourceConnection(context.Context, devopsv1.ResourceID) (devopsv1.SourceConnection, bool, error)
 	SourceConfigurationVersion(context.Context, devopsv1.ResourceID) (uint64, error)
-	SourceConnectionIDs(context.Context, devopsv1.ResourceID, int) ([]devopsv1.ResourceID, error)
-	LoadSourceLabels(context.Context, []devopsv1.ResourceID) ([]devopsv1.WorkspaceResource, error)
+	SourceConnectionIDs(context.Context, devopsv1.ResourceID, int, string) ([]devopsv1.ResourceID, error)
+	LoadSourceLabels(context.Context, []devopsv1.ResourceID) ([]SourceLabel, error)
 	ProjectBindingIDs(context.Context, devopsv1.ResourceID, devopsv1.ResourceID, int) ([]devopsv1.ResourceID, error)
 	LoadProjectBindings(context.Context, devopsv1.ResourceID, []devopsv1.ResourceID) ([]devopsv1.RepositoryBinding, error)
 	LoadRepositoryBinding(context.Context, devopsv1.ResourceID) (devopsv1.RepositoryBinding, bool, error)
@@ -193,6 +201,7 @@ type GetSourceConnectionQuery struct {
 }
 
 type RepositoryDirectoryQuery struct {
+	Origin      string
 	ProjectID   devopsv1.ResourceID
 	After       devopsv1.ResourceID
 	ProjectRead port.Authorization

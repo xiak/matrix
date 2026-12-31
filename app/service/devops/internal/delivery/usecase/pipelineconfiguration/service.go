@@ -60,7 +60,7 @@ func (usecase *Usecase) GetSourceConnection(
 // page by visible IDs even when large stretches of candidates are denied.
 func (usecase *Usecase) repositoryIDs(ctx context.Context, q RepositoryDirectoryQuery, kind iamv1.ResourceKind) ([]devopsv1.ResourceID, devopsv1.ResourceID, error) {
 	a := q.Directory
-	if q.Authorize == nil || (q.After != "" && devopsv1.ValidateID("after", string(q.After)) != nil) {
+	if q.Origin != "" && (kind != iamv1.ResourceSourceConnection || devopsv1.ValidateEndpointOrigin(q.Origin) != nil) || q.Authorize == nil || (q.After != "" && devopsv1.ValidateID("after", string(q.After)) != nil) {
 		return nil, "", ErrInvalidArgument
 	}
 	if port.ValidateAuthorizationForRequest(a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID) != nil ||
@@ -85,7 +85,7 @@ scan:
 				var err error
 				switch kind {
 				case iamv1.ResourceSourceConnection:
-					rows, err = tx.SourceConnectionIDs(ctx, lower, batch+1)
+					rows, err = tx.SourceConnectionIDs(ctx, lower, batch+1, canonicalOrigin(q.Origin))
 				case iamv1.ResourceRepositoryBinding:
 					rows, err = tx.ProjectBindingIDs(ctx, q.ProjectID, lower, batch+1)
 				default:
@@ -149,11 +149,11 @@ func (usecase *Usecase) ListRepositorySources(ctx context.Context, q RepositoryD
 			return empty, err
 		}
 	}
-	page := devopsv1.RepositorySourcePage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, NextAfter: next, Items: []devopsv1.WorkspaceResource{}}
+	page := devopsv1.RepositorySourcePage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, NextAfter: next, Items: make([]devopsv1.RepositorySource, 0, len(ids))}
 	if len(ids) == 0 {
 		return page, nil
 	}
-	values, err := readConfiguration(ctx, usecase, a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID, func(ctx context.Context, tx Transaction) ([]devopsv1.WorkspaceResource, bool, error) {
+	values, err := readConfiguration(ctx, usecase, a, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, q.ProjectID, func(ctx context.Context, tx Transaction) ([]SourceLabel, bool, error) {
 		labels, err := tx.LoadSourceLabels(ctx, ids)
 		return labels, true, err
 	})
@@ -164,11 +164,12 @@ func (usecase *Usecase) ListRepositorySources(ctx context.Context, q RepositoryD
 		return empty, ErrRepositoryCursor
 	}
 	for i, label := range values {
-		if label.ID != ids[i] || label.Name == "" || label.ProjectID != "" {
+		if label.ID != ids[i] || label.Name == "" || devopsv1.ValidateID("adapterId", string(label.AdapterID)) != nil {
 			return empty, errors.New("stored source does not match the authorized directory")
 		}
+		provider := devopsv1.RepositoryProvider(label.AdapterID)
+		page.Items = append(page.Items, devopsv1.RepositorySource{ID: label.ID, Name: label.Name, Provider: provider, Personal: label.Personal})
 	}
-	page.Items = values
 	return page, nil
 }
 

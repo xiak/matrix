@@ -332,6 +332,28 @@ func (o *Observer) teamLookup(ctx context.Context, c devops.SourceConnection, q 
 		out.Items = []devops.RepositoryBindingSpec{*q.Confirm}
 		return out
 	}
+	if q.RepositoryPath != "" {
+		var p project
+		status, _ := s.get(ctx, "projects/"+url.PathEscape(q.RepositoryPath), &p, 0)
+		if status != domain.SourceReadable {
+			return fail(status)
+		}
+		spec, status := p.spec(c.Metadata.ID)
+		if status != domain.SourceReadable {
+			return fail(status)
+		}
+		if spec.RepositoryPath != q.RepositoryPath {
+			return fail(domain.SourceChanged)
+		}
+		if max(p.Permissions.Project.Level, p.Permissions.Group.Level) < 20 {
+			return fail(domain.SourceDenied)
+		}
+		if status = s.branch(ctx, spec); status != domain.SourceReadable {
+			return fail(status)
+		}
+		out.Items = []devops.RepositoryBindingSpec{spec}
+		return out
+	}
 	path := "projects?membership=true&min_access_level=20&archived=false&order_by=id&sort=asc&page=" + strconv.FormatUint(q.Page, 10) + "&per_page=" + strconv.Itoa(devops.RepositoryDiscoveryPageSize)
 	var rows []project
 	status, more := s.get(ctx, path, &rows, q.Page)

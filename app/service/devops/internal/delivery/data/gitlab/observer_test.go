@@ -157,6 +157,38 @@ func TestProjectDiscoveryConfirmationAndBinding(t *testing.T) {
 	}
 }
 
+func TestLookupExactGitLabProjectNeverListsOrFollowsRenamedPaths(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"exact", row, domain.SourceReadable},
+		{"moved", strings.Replace(row, "acme/back/services", "acme/back/renamed", 1), domain.SourceChanged},
+		{"no membership", strings.Replace(row, "level\":20", "level\":10", 1), domain.SourceDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.EscapedPath() {
+				case "/api/v4/user":
+					fmt.Fprint(w, `{"id":17,"state":"active"}`)
+				case "/api/v4/projects/acme%2Fback%2Fservices":
+					fmt.Fprint(w, tc.body)
+				case head:
+					if tc.want != domain.SourceReadable {
+						t.Error("branch read before path and membership checks")
+					}
+					fmt.Fprint(w, proof)
+				default:
+					t.Errorf("unexpected request %s", r.RequestURI)
+					w.WriteHeader(404)
+				}
+			})
+			q := domain.RepositoryLookup{Page: 1, RepositoryPath: candidate(c).RepositoryPath}
+			got := o.ReadRepositories(t.Context(), c, q)
+			if got.Status != tc.want || !got.Valid(c.Metadata.ID, q) || tc.want == domain.SourceReadable && got.Items[0] != candidate(c) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 func TestGitLabRecheckRejectsStaleIdentityAndUnavailableEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, branch, status string
@@ -355,6 +387,11 @@ func TestPersonalAccessRequiresBothPrincipalsAndFencesGrants(t *testing.T) {
 				t.Error("queried unrelated personal projects")
 			}
 			fmt.Fprint(w, "["+row+"]")
+		case "/api/v4/projects/acme%2Fback%2Fservices":
+			if token == "" {
+				t.Error("personal project lookup must be verified by stable id")
+			}
+			fmt.Fprint(w, row)
 		case single:
 			if missingMembership.Load() && token == "" {
 				fmt.Fprint(w, strings.Replace(row, "level\":20", "level\":10", 1))
@@ -439,7 +476,15 @@ func TestPersonalAccessRequiresBothPrincipalsAndFencesGrants(t *testing.T) {
 	if got := o.ReadRepositories(ctx, c, page); len(got.Items) != 1 || got.Items[0] != candidate(c) {
 		t.Fatalf("bad intersection %v", got.Status)
 	}
+	exact := page
+	exact.RepositoryPath = candidate(c).RepositoryPath
+	if got := o.ReadRepositories(ctx, c, exact); got.Status != domain.SourceReadable || !got.Valid(c.Metadata.ID, exact) {
+		t.Fatalf("personal address: %+v", got)
+	}
 	missingMembership.Store(true)
+	if got := o.ReadRepositories(ctx, c, exact); got.Status != domain.SourceDenied || len(got.Items) != 0 {
+		t.Fatal("exact lookup escaped personal permissions")
+	}
 	if got := o.ReadRepositories(ctx, c, page); len(got.Items) != 0 || got.Status != domain.SourceReadable {
 		t.Fatal("leaked service-only project")
 	}

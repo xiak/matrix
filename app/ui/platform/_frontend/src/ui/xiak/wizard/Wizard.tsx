@@ -74,8 +74,8 @@ function Review({ children }: { children: ReactNode }) {
 }
 
 /** An editor replaces its parent list. Steps are present only for a multi-step task. */
-function Page({ title, back, context, compact, progress, busy, onSubmit, children, hint, actions }: {
-  title: string; back?: { label: string; onClick(): void }; context?: ReactNode; compact?: boolean;
+function Page({ title, back, context, scrollKey, compact, fullWidthSteps, progress, busy, onSubmit, children, hint, actions }: {
+  title: string; back?: { label: string; onClick(): void }; context?: ReactNode; scrollKey?: string; compact?: boolean; fullWidthSteps?: boolean;
   progress?: { items: readonly { id: string; label: string }[]; current: number; onChange?(index: number): void };
   busy?: boolean; onSubmit?(form: HTMLFormElement): void; children: ReactNode; hint?: ReactNode; actions: ReactNode;
 }) {
@@ -85,12 +85,12 @@ function Page({ title, back, context, compact, progress, busy, onSubmit, childre
     event.stopPropagation();
     back.onClick();
   }}>
-    {(back || context) && <PageHeader title={title} back={back && { ...back, disabled: busy }} actions={context} />}
+    {(back || context || scrollKey) && <PageHeader title={title} scrollKey={scrollKey} back={back && { ...back, disabled: busy }} actions={context} />}
     <form data-compact={compact || undefined} noValidate aria-label={title} aria-busy={busy} onSubmit={event => {
       event.preventDefault();
       if (!busy) onSubmit?.(event.currentTarget);
     }}>
-      {progress && <Steps label={title} {...progress} disabled={busy} />}
+      {progress && <Steps label={title} {...progress} fullWidth={fullWidthSteps} disabled={busy} />}
       <fieldset className={styles.body} disabled={busy} onFocus={FormActions.revealField}>{children}</fieldset>
       <FormActions hint={hint}>{actions}</FormActions>
     </form>

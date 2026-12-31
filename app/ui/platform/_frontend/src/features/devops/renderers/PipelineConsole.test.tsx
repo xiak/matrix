@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { TableHistoryProvider } from "@ui/xiak";
+import { ContentPage, TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes, readNodeLog } from "../repositories/delivery";
 import { moduleUsage } from "../repositories/moduleUsage";
@@ -17,6 +17,7 @@ import { hostingObserver } from "../repositories/hostingObserver";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 import ProjectCreation from "./ProjectCreation";
+import ProjectRepositories from "./ProjectRepositories";
 import { WorkflowTrace } from "./WorkflowRun";
 import { jobLayout, runGraphDensity } from "./jobLayout";
 
@@ -5426,13 +5427,15 @@ const addedRepository = (index: number) => {
 };
 async function discoverById() {
   await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
-  fireEvent.click(projectAction("add-repository"));
+  fireEvent.click(projectAction("browse-repositories"));
   expect(document.querySelector("[data-project-repositories] table")).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.querySelector('[aria-current="step"]')).toBeTruthy();
   await waitFor(() => expect(projectAction("load-sources")).toBeTruthy());
   fireEvent.click(projectAction("toggle-source"));
+  expect(document.activeElement).toBe(document.querySelector('input[name="source-connection-id"]'));
   fireEvent.change(document.querySelector('input[name="source-connection-id"]')!, { target: { value: "gitea-east" } });
+  expect(projectAction("manage-gitlab")).toBeTruthy();
   fireEvent.click(projectAction("discover-repositories"));
 }
 
@@ -5472,16 +5475,30 @@ it("discovers repositories by exact source and retries only the unconfirmed bind
   expect(keys[1]).toBe(keys[2]);
   fireEvent.click(projectAction("finish-repositories"));
   await waitFor(() => expect(bindingRow(second.metadata.id)).toBeTruthy());
+  await waitFor(() => expect(document.activeElement).toBe(projectAction("browse-repositories")));
   expect(f).toHaveBeenCalledTimes(9);
   expect(f.mock.calls[8]![0]).toBe(repositoryPath);
 });
 
 const sourceDirectoryPath = installedRoutes.devops + "projects/sales/source-connections";
-const sourceSelect = () => document.querySelector<HTMLSelectElement>('select[name="repository-source"]');
-const sourceEast = { id: "gitea-east", name: "east" }, sourceWest = { id: "gitea-west", name: "west" };
+const sourceChoices = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"][name="repository-source"]'));
+const sourceEast = { id: "gitea-east", name: "east", provider: "GIT" };
+const sourceWest = { id: "gitea-west", name: "west", provider: "GIT" };
+const teamSource = { id: "team-git", name: "team-git", provider: "GITLAB" };
+function expectPickerStep(number: number) {
+  const root = document.querySelector("[data-project-repositories]")!;
+  expect(root.querySelectorAll("[data-page-header]")).toHaveLength(1);
+  expect(root.querySelector("table")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(root.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(String(number));
+  expect(root.querySelectorAll('nav [aria-current="step"]')).toHaveLength(1);
+}
 async function openPicker() {
-  await waitFor(() => expect(projectAction("add-repository")).toBeTruthy());
-  fireEvent.click(projectAction("add-repository"));
+  await waitFor(() => expect(projectAction("add-repository")?.disabled).toBe(false));
+  fireEvent.click(projectAction("browse-repositories"));
+  expectPickerStep(1);
+  expect(screen.getByRole("heading", { name: /从连接选择仓库|Select from connections/, level: 1 })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: /^(代码仓库|Repositories)$/ })).toBeNull();
 }
 const gitLabSpec = { adapterId: "source-adapter-gitlab-v1", endpointOrigin: "https://git.example:8443", fetchCredentialRef: "team-api" };
 const gitLabConnection = {
@@ -5492,8 +5509,9 @@ const gitLabConnection = {
 
 async function openGitLab() {
   await openPicker();
-  await waitFor(() => expect(projectAction("connect-gitlab")).toBeTruthy());
+  await waitFor(() => expect(screen.queryByText(/正在读取已授权的连接|Loading authorized connections/)).toBeNull());
   fireEvent.click(projectAction("connect-gitlab"));
+  expectPickerStep(1);
   const change = (field: string, value: string) => fireEvent.change(
     document.querySelector<HTMLInputElement>('input[name="gitlab-' + field + '"]')!, { target: { value } });
   change("id", "team-git");
@@ -5523,6 +5541,10 @@ it("connects GitLab by reference and binds only the confirmed subgroup repositor
   expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ id: "team-git", name: "team-git", spec: gitLabSpec });
   fireEvent.click(projectAction("create-gitlab"));
   await waitFor(() => expect(projectAction("discover-repositories")?.disabled).toBe(false));
+  expectPickerStep(1);
+  expect(sourceChoices().map(input => [input.value, input.checked])).toEqual([["team-git", true]]);
+  expect(document.querySelector('[name="source-connection-id"]')).toBeNull();
+  expect(projectAction("manage-gitlab")).toBeTruthy();
   expect(f.mock.calls[5]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[4]![1].headers["Idempotency-Key"]);
   expect(f).toHaveBeenCalledTimes(6);
   fireEvent.click(projectAction("discover-repositories"));
@@ -5557,13 +5579,139 @@ const personalGitLab = { ...gitLabConnection, spec: { ...gitLabSpec, gitLabAcces
 const gitLabPersonalView = (account: object) => Response.json({
   scope: discoveryPage.scope, projectId: "sales", sourceConnectionId: "team-git", endpointOrigin: gitLabSpec.endpointOrigin, account
 });
+const urlForRepository = "https://git.example:8443/shop/checkout.git";
+const addressInput = () => document.querySelector<HTMLInputElement>('[name="repository-address"]')!;
+const personalSource = { ...teamSource, personal: true };
+const linkedGitLab = () => gitLabPersonalView({ status: "LINKED", userId: "17", username: "alice", expiresAt: 2020000000 });
+const verifiedGitLab = () => Response.json({ ...discoveryPage, sourceConnectionId: teamSource.id,
+  items: [repoItem("repo", teamSource.id).spec] });
+function connectedGitLab() {
+  const item = repoItem("team-git-42", teamSource.id);
+  return { ...item, metadata: { ...item.metadata, name: item.metadata.id } };
+}
+
+async function enterAddress(url = urlForRepository) {
+  await waitFor(() => expect(projectAction("add-repository")?.disabled).toBe(false));
+  fireEvent.click(projectAction("add-repository"));
+  expectPickerStep(1);
+  expect(document.querySelector<HTMLInputElement>('input[name="repository-type"][value="GITLAB"]')!.checked).toBe(true);
+  expect(document.querySelector('[name="source-connection-id"],[name="gitlab-ref"]')).toBeNull();
+  fireEvent.change(addressInput(), { target: { value: url } });
+}
+
+it("connects a GitLab repository from an empty project using just its URL, then returns to the refreshed list", async () => {
+  const item = connectedGitLab();
+  const f = await visitRepositories([repoPage([]), repoPage([personalSource]), linkedGitLab(), verifiedGitLab(),
+    Response.json(item, { status: 201 }), repoPage([item])]);
+  await enterAddress();
+  expect(f).toHaveBeenCalledTimes(3);
+  fireEvent.click(projectAction("connect-repository"));
+  await waitFor(() => expect(bindingRow(item.metadata.id)).toBeTruthy());
+  expect(f.mock.calls.slice(3).map(([path]) => path)).toEqual([
+    sourceDirectoryPath + "?origin=https%3A%2F%2Fgit.example%3A8443",
+    sourceDirectoryPath + "/team-git/gitlab-account",
+    sourceDirectoryPath + "/team-git/repositories", installedRoutes.devops + "repository-bindings", repositoryPath
+  ]);
+  expect(JSON.parse(f.mock.calls[5]![1].body)).toEqual({ endpointOrigin: gitLabSpec.endpointOrigin, provider: "GITLAB", repositoryPath: "shop/checkout" });
+  expect(JSON.parse(f.mock.calls[6]![1].body)).toEqual({ id: item.metadata.id, name: item.metadata.id, projectId: "sales",
+    sourceConnectionVersion: 7, spec: item.spec });
+  expect(document.querySelector("[data-repository-address]")).toBeNull();
+});
+
+it.each([{ items: [] }, { items: [teamSource] }])("never substitutes a team account for an unavailable personal GitLab connection (%#)", async ({ items }) => {
+  const f = await visitRepositories([repoPage([]), repoPage(items)]);
+  await enterAddress();
+  fireEvent.click(projectAction("connect-repository"));
+  await waitFor(() => expect(repositoryError()?.textContent).toMatch(/个人接入|Personal access/));
+  expect(addressInput().value).toBe(urlForRepository);
+  expect(projectAction("connect-gitlab")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
+it("does not send credentials, a query, traversal or a revision URL to any repository service", async () => {
+  const f = await visitRepositories([repoPage([])]);
+  await enterAddress();
+  for (const url of ["http://untrusted.example/a/repo", "https://user:example@git.example/a/b", urlForRepository + "?access=1",
+    urlForRepository + "#test", urlForRepository + "/../another", urlForRepository + "/-/tree/main", "https://git.example/group%2Frepo"]) {
+    fireEvent.change(addressInput(), { target: { value: url } });
+    fireEvent.click(projectAction("connect-repository"));
+    expect(document.activeElement).toBe(addressInput());
+  }
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("offers overlapping repository identities without picking one, invalidates stale choices and rejects a mismatched result", async () => {
+  const f = await visitRepositories([repoPage([]), repoPage([sourceEast, personalSource], { nextAfter: teamSource.id }),
+    repoPage([{ ...personalSource, id: "team-git-b" }]), repoPage([sourceEast]), Response.json({ ...discoveryPage, items: [discoveryPage.items[1]] })]);
+  await enterAddress();
+  fireEvent.click(projectAction("connect-repository"));
+  await waitFor(() => expect(sourceChoices()).toHaveLength(2));
+  expect(projectAction("connect-repository").disabled).toBe(true);
+  fireEvent.click(sourceChoices()[0]!);
+  fireEvent.click(document.querySelector('input[name="repository-type"][value="GIT"]')!);
+  expect(sourceChoices()).toHaveLength(0);
+  fireEvent.click(projectAction("connect-repository"));
+  await waitFor(() => expect(repositoryError()).toBeTruthy());
+  expect(f.mock.calls.at(-1)![0]).toBe(sourceDirectoryPath + "/gitea-east/repositories");
+  expect(f).toHaveBeenCalledTimes(7);
+});
+
+it("retries only the original unconfirmed repository binding, then drops all evidence on denial", async () => {
+  const f = await visitRepositories([repoPage([]), repoPage([personalSource]), linkedGitLab(), verifiedGitLab(), refused(503), refused()]);
+  await enterAddress();
+  fireEvent.click(projectAction("connect-repository"));
+  await waitFor(() => expect(addressInput()?.readOnly).toBe(true));
+  expect(projectAction("browse-repositories")).toBeNull();
+  fireEvent.click(projectAction("connect-repository"));
+  await waitFor(() => expect(addressInput()).toBeNull());
+  expect(f.mock.calls[7]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[6]![1].headers["Idempotency-Key"]);
+  expect(f.mock.calls[7]![1].body).toBe(f.mock.calls[6]![1].body);
+  expect(f).toHaveBeenCalledTimes(8);
+  expect(document.body.textContent).not.toContain("shop/checkout");
+});
+
+it.each(["existing", "grant", "cancel"])("checks the personal GitLab grant for one repository URL (%s)", async scenario => {
+  const state = "d".repeat(64);
+  const close = vi.fn();
+  let notify!: (code: string) => void;
+  vi.stubGlobal("BroadcastChannel", class {
+    onmessage?: (message: { data: { state: string; code: string } }) => void;
+    close = close;
+    constructor() { notify = code => this.onmessage?.({ data: { state, code } }); }
+  });
+  const linked = { status: "LINKED", userId: "17", username: "alice", expiresAt: 2020000000 };
+  const item = connectedGitLab();
+  const f = await visitRepositories([repoPage([]), repoPage([{ ...teamSource, personal: true }]),
+    ...(scenario === "existing" ? [] : [gitLabPersonalView({ status: "UNLINKED" }), gitLabPersonalView({ status: "AUTHORIZE",
+      clientId: "public-gitlab-application", state, redirectUri: "https://console.example/console/gitlab-return/", challenge: "a".repeat(43) })]), gitLabPersonalView(linked), verifiedGitLab(), Response.json(item, { status: 201 }), repoPage([item])]);
+  await enterAddress();
+  vi.stubGlobal("location", new URL("https://console.example/console/"));
+  fireEvent.click(projectAction("connect-repository"));
+  if (scenario !== "existing") {
+    await waitFor(() => expect(document.querySelector('a[data-action="visit-gitlab"]')).toBeTruthy());
+    expect(f).toHaveBeenCalledTimes(6);
+    expect(document.querySelector("[data-gitlab-access] header")?.textContent).toContain("shop/checkout");
+    if (scenario === "cancel") {
+      fireEvent.click(projectAction("cancel-grant"));
+      expect(addressInput().value).toBe(urlForRepository);
+      expect(close).toHaveBeenCalled();
+      return;
+    }
+    await act(async () => notify("grant".repeat(8)));
+  }
+  await waitFor(() => expect(bindingRow(item.metadata.id)).toBeTruthy());
+  expect(f.mock.calls.filter(([path]) => path.endsWith("/gitlab-account")).map(([, r]) => JSON.parse(r.body).action))
+    .toEqual(scenario === "existing" ? ["STATUS"] : ["STATUS", "AUTHORIZE", "EXCHANGE"]);
+});
+
 async function accessGitLab(responses: Response[]) {
-  const f = await visitRepositories([repoPage([]), repoPage([{ id: "team-git", name: "team-git" }]), ...responses]);
+  const f = await visitRepositories([repoPage([]), repoPage([teamSource]), ...responses]);
   await openPicker();
-  await waitFor(() => expect(document.querySelector('[name="repository-source"]')).toBeTruthy());
-  fireEvent.change(document.querySelector('[name="repository-source"]')!, { target: { value: "team-git" } });
+  await waitFor(() => expect(sourceChoices()).toHaveLength(1));
+  fireEvent.click(sourceChoices()[0]!);
   await accessButton("manage-gitlab");
   await waitFor(() => expect(document.querySelector("[data-gitlab-access]")).toBeTruthy());
+  expectPickerStep(1);
   return f;
 }
 
@@ -5679,11 +5827,13 @@ it("offers sources to a single project reader without a delivery directory or re
   const f = await visitRepositories([repoPage([]), repoPage([sourceEast, sourceWest]), Response.json(discoveryPage)]);
   expect(f).toHaveBeenCalledTimes(3);
   await openPicker();
-  await waitFor(() => expect(sourceSelect()?.options).toHaveLength(3));
+  await waitFor(() => expect(sourceChoices().map(input => input.value)).toEqual([sourceEast.id, sourceWest.id]));
   expect(f.mock.calls[3]![0]).toBe(sourceDirectoryPath);
   expect(f.mock.calls[3]![1]).toMatchObject({ method: "GET", headers: { Authorization: "Bearer browser" } });
   expect(projectAction("discover-repositories").disabled).toBe(true);
-  fireEvent.change(sourceSelect()!, { target: { value: "gitea-east" } });
+  fireEvent.click(screen.getByText(sourceEast.name));
+  expect(sourceChoices()[0]?.checked).toBe(true);
+  expect(projectAction("manage-gitlab")).toBeNull();
   expect(f).toHaveBeenCalledTimes(4);
   fireEvent.click(projectAction("discover-repositories"));
   await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
@@ -5691,22 +5841,98 @@ it("offers sources to a single project reader without a delivery directory or re
   expect(f).toHaveBeenCalledTimes(5);
 });
 
+it("keeps one repository editor heading in the console and restores the original list page and focus on return", async () => {
+  const items = Array.from({ length: 12 }, (_, i) => repoItem("git:east-" + (10 + i)));
+  const http = vi.fn().mockResolvedValueOnce(repoPage(items)).mockResolvedValueOnce(repoPage([sourceEast]));
+  vi.stubGlobal("fetch", http);
+  render(<LocaleProvider><ContentPage>
+    <ContentPage.Header title="DevOps" moduleTitle="Repositories" />
+    <ContentPage.Body>
+      <ProjectRepositories routes={installedRoutes} tenant="tenant" credential="browser" project={{ id: "sales", name: "Sales" }}
+        salesClosed={false} backLabel="Back to project" onBack={vi.fn()} onExpired={expire} />
+    </ContentPage.Body>
+  </ContentPage></LocaleProvider>);
+  await waitFor(() => expect(bindingRow("git:east-10")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
+  expect(bindingRow("git:east-20")).toBeTruthy();
+  await openPicker();
+  await waitFor(() => expect(sourceChoices()).toHaveLength(1));
+  expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /返回代码仓库|Back to repositories/ }));
+  expect(bindingRow("git:east-20")).toBeTruthy();
+  expect(bindingRow("git:east-10")).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(projectAction("browse-repositories")));
+  expect(http).toHaveBeenCalledTimes(2);
+});
+
+it("uses the authorized provider for each connection option and revisits selections without issuing writes", async () => {
+  const sources = () => repoPage([{ ...sourceEast, name: "gitlab-mirror" }, teamSource]);
+  const f = await visitRepositories([repoPage([]), sources(), Response.json(discoveryPage), sources()]);
+  await openPicker();
+  await waitFor(() => expect(sourceChoices()).toHaveLength(2));
+  const [git, gitLab] = sourceChoices();
+  expect(git?.getAttribute("data-provider")).toBe("GIT");
+  fireEvent.click(screen.getByText(teamSource.name));
+  expect(gitLab?.checked).toBe(true);
+  expect(projectAction("manage-gitlab")).toBeTruthy();
+  fireEvent.click(screen.getByText("gitlab-mirror"));
+  expect(git?.checked).toBe(true);
+  expect(gitLab?.checked).toBe(false);
+  expect(screen.getByText(sourceEast.id)).toBeTruthy();
+  expect(projectAction("manage-gitlab")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.submit(git!.form!);
+  await waitFor(() => expect(selectedRepositories()).toHaveLength(2));
+  expectPickerStep(2);
+  fireEvent.click(selectedRepositories()[1]!);
+  fireEvent.click(projectAction("review-repositories"));
+  expectPickerStep(3);
+  expect(screen.getByText(discoveryPage.items[1]!.repositoryPath)).toBeTruthy();
+  fireEvent.click(projectAction("edit-selection"));
+  expectPickerStep(2);
+  expect(selectedRepositories().map(input => input.checked)).toEqual([false, true]);
+  expect(f).toHaveBeenCalledTimes(5);
+  fireEvent.click(projectAction("change-source"));
+  await waitFor(() => expect(sourceChoices()[0]?.checked).toBe(true));
+  expectPickerStep(1);
+  fireEvent.keyDown(sourceChoices()[0]!, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(projectAction("browse-repositories")));
+  expect(f).toHaveBeenCalledTimes(6);
+  expect(f.mock.calls.slice(3).map(([, init]) => init.method)).toEqual(["GET", "GET", "GET"]);
+});
+
+it("distinguishes same-name repository connections before selection and cancels without discovery", async () => {
+  const f = await visitRepositories([repoPage([repoItem()]), repoPage([
+    { ...sourceEast, name: "shared" }, { ...teamSource, name: "shared" }
+  ])]);
+  await openPicker();
+  await waitFor(() => expect(sourceChoices()).toHaveLength(2));
+  expect(screen.getByText("shared · gitea-east")).toBeTruthy();
+  fireEvent.click(screen.getByText("shared · team-git"));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /shared · team-git · GitLab/ }).checked).toBe(true);
+  expect(projectAction("manage-gitlab")).toBeTruthy();
+  fireEvent.click(projectAction("cancel-repositories"));
+  await waitFor(() => expect(document.activeElement).toBe(projectAction("browse-repositories")));
+  expect(bindingRow()).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
 it("clears the selected connection while paging sources and restarts only on demand after a stale anchor", async () => {
   const first = () => repoPage([sourceEast], { nextAfter: sourceEast.id });
   const f = await visitRepositories([repoPage([]), first(), repoPage([sourceWest]), first(), refused(409), repoPage([])]);
   await openPicker();
-  await waitFor(() => expect(sourceSelect()).toBeTruthy());
-  fireEvent.change(sourceSelect()!, { target: { value: sourceEast.id } });
+  await waitFor(() => expect(sourceChoices()).toHaveLength(1));
+  fireEvent.click(sourceChoices()[0]!);
   fireEvent.click(projectAction("next-sources"));
-  expect(sourceSelect()).toBeNull();
-  await waitFor(() => expect(sourceSelect()?.options[1]?.value).toBe(sourceWest.id));
-  expect(sourceSelect()!.value).toBe("");
+  expect(sourceChoices()).toHaveLength(0);
+  await waitFor(() => expect(sourceChoices()[0]?.value).toBe(sourceWest.id));
+  expect(sourceChoices()[0]?.checked).toBe(false);
   expect(projectAction("discover-repositories").disabled).toBe(true);
   fireEvent.click(projectAction("previous-sources"));
-  await waitFor(() => expect(sourceSelect()?.options[1]?.value).toBe(sourceEast.id));
+  await waitFor(() => expect(sourceChoices()[0]?.value).toBe(sourceEast.id));
   fireEvent.click(projectAction("next-sources"));
   await waitFor(() => expect(projectAction("load-sources")).toBeTruthy());
-  expect(sourceSelect()).toBeNull();
+  expect(sourceChoices()).toHaveLength(0);
   expect(f).toHaveBeenCalledTimes(7);
   fireEvent.click(projectAction("load-sources"));
   await screen.findByText(/没有可选连接|No connections available/);
@@ -5722,7 +5948,7 @@ it("ignores a late source page after switching to ID and purges the project on a
   fireEvent.click(projectAction("toggle-source"));
   expect(f.mock.calls[3]![1].signal.aborted).toBe(true);
   await act(async () => { slow.resolve(repoPage([sourceEast])); await slow.promise; });
-  expect(sourceSelect()).toBeNull();
+  expect(sourceChoices()).toHaveLength(0);
   expect(document.querySelector('input[name="source-connection-id"]')).toBeTruthy();
   fireEvent.click(projectAction("toggle-source"));
   await waitFor(() => expect(repositoryError()).toBeTruthy());
@@ -5731,7 +5957,7 @@ it("ignores a late source page after switching to ID and purges the project on a
   expect(f.mock.calls.slice(3).map(([url]) => url)).toEqual([sourceDirectoryPath, sourceDirectoryPath]);
 });
 
-it("rejects source pages from another project or tenant, hidden cursors and non-label fields", async () => {
+it("rejects source pages from another project or tenant, hidden cursors, unknown providers and extra fields", async () => {
   const f = vi.fn();
   vi.stubGlobal("fetch", f);
   const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
@@ -5740,7 +5966,9 @@ it("rejects source pages from another project or tenant, hidden cursors and non-
     { projectId: "other" }, { scope: { tenantId: "other" } }, { nextAfter: "not-visible" }, { items: null },
     { items: [sourceWest, sourceEast] }, { items: [sourceEast, sourceEast] }, { items: [{ ...sourceEast, id: "bad/path" }] },
     { items: [{ ...sourceEast, name: 5 }] }, { items: [{ ...sourceEast, projectId: "other" }] },
-    { items: [{ ...sourceEast, spec: {} }] }, { items: [], nextAfter: "anchor" }
+    { items: [{ id: sourceEast.id, name: sourceEast.name }] }, { items: [{ ...sourceEast, provider: "JIRA" }] },
+    { items: [{ ...sourceEast, adapterId: "source-adapter-gitlab-v1" }] }, { items: [{ ...sourceEast, spec: {} }] },
+    { items: [], nextAfter: "anchor" }
   ]) {
     f.mockResolvedValueOnce(repoPage([sourceEast], patch));
     await expect(client.sources(undefined, signal)).rejects.toThrow();

@@ -103,8 +103,8 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account", value.gitLabAccount)
 	routes.HandleFunc("/v1/projects/{projectId}/jira", value.jira)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories", value.discoverRepositories)
-	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", repositoryDirectory(value, value.workflow.ListRepositoryBindings))
-	routes.HandleFunc("/v1/projects/{projectId}/source-connections", repositoryDirectory(value, value.workflow.ListRepositorySources))
+	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", repositoryDirectory(value, false, value.workflow.ListRepositoryBindings))
+	routes.HandleFunc("/v1/projects/{projectId}/source-connections", repositoryDirectory(value, true, value.workflow.ListRepositorySources))
 	routes.HandleFunc("/v1/projects/{projectId}/go-module-usage", value.moduleUsage)
 	routes.HandleFunc("/v1/projects/{projectId}/check-metrics", value.checkMetrics)
 	routes.HandleFunc("/v1/projects/{projectId}/changes", value.changes)
@@ -396,7 +396,22 @@ func (value *handler) gitLabAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (value *handler) discoverRepositories(w http.ResponseWriter, r *http.Request) {
-	if !value.acceptQueryEnvelope(w, r, http.MethodGet) {
+	w.Header().Set("Cache-Control", "no-store")
+	var address *devopsv1.RepositoryAddress
+	if r.Method == http.MethodPost {
+		if !value.acceptEnvelope(w, r, http.MethodPost, true) {
+			return
+		}
+		a, ok := decodeJSON[devopsv1.RepositoryAddress](w, r)
+		if !ok {
+			return
+		}
+		if !a.Valid() {
+			writeWorkflowError(w, requestID(r), pipelineconfiguration.ErrInvalidArgument)
+			return
+		}
+		address = &a
+	} else if !value.acceptQueryEnvelope(w, r, http.MethodGet) {
 		return
 	}
 	project, ok := pathID(w, r, "projectId")
@@ -407,17 +422,21 @@ func (value *handler) discoverRepositories(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	page, err := strconv.ParseUint(r.URL.Query().Get("page"), 10, 32)
-	if err != nil || page < 1 || page > devopsv1.MaxRepositoryPage || r.URL.RawQuery != "page="+strconv.FormatUint(page, 10) {
-		writeProblem(w, requestID(r), 400, devopsv1.ErrorInvalidArgument, "Invalid argument", "a single positive repository page is required", false)
-		return
+	page := uint64(1)
+	if address == nil {
+		var err error
+		page, err = strconv.ParseUint(r.URL.Query().Get("page"), 10, 32)
+		if err != nil || page < 1 || page > devopsv1.MaxRepositoryPage || r.URL.RawQuery != "page="+strconv.FormatUint(page, 10) {
+			writeProblem(w, requestID(r), 400, devopsv1.ErrorInvalidArgument, "Invalid argument", "a single positive repository page is required", false)
+			return
+		}
 	}
 	read, ok := value.authorize(w, r, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
 	if !ok {
 		return
 	}
 	result, err := value.workflow.DiscoverRepositories(r.Context(), pipelineconfiguration.DiscoverRepositoriesQuery{
-		ProjectID: project, SourceID: source, ProjectRead: read, Page: page, Authorize: value.repositoryAccess(r, read),
+		ProjectID: project, SourceID: source, ProjectRead: read, Address: address, Page: page, Authorize: value.repositoryAccess(r, read),
 	})
 	if err != nil {
 		writeWorkflowError(w, requestID(r), err)
@@ -426,7 +445,7 @@ func (value *handler) discoverRepositories(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, result)
 }
 
-func repositoryDirectory[T any](value *handler, load func(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (T, error)) http.HandlerFunc {
+func repositoryDirectory[T any](value *handler, sources bool, load func(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !value.acceptQueryEnvelope(w, r, http.MethodGet) {
 			return
@@ -437,7 +456,19 @@ func repositoryDirectory[T any](value *handler, load func(context.Context, pipel
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		after := query.Get("after")
-		if err != nil || r.URL.ForceQuery || (r.URL.RawQuery != "" && (strings.Contains(r.URL.RawQuery, "&") || devopsv1.ValidateID("after", after) != nil)) {
+		origin := query.Get("origin")
+		valid := err == nil && !r.URL.ForceQuery && (r.URL.RawQuery == "" || len(query) == 1+strings.Count(r.URL.RawQuery, "&"))
+		for key, values := range query {
+			switch key {
+			case "after":
+				valid = valid && len(values) == 1 && devopsv1.ValidateID("after", after) == nil
+			case "origin":
+				valid = valid && sources && len(values) == 1 && devopsv1.ValidateEndpointOrigin(origin) == nil
+			default:
+				valid = false
+			}
+		}
+		if !valid {
 			writeProblem(w, requestID(r), 400, devopsv1.ErrorInvalidArgument, "Invalid argument", "invalid project repository cursor", false)
 			return
 		}
@@ -451,7 +482,7 @@ func repositoryDirectory[T any](value *handler, load func(context.Context, pipel
 			return
 		}
 		page, err := load(r.Context(), pipelineconfiguration.RepositoryDirectoryQuery{
-			ProjectID: project, After: devopsv1.ResourceID(after), ProjectRead: read, Directory: list,
+			ProjectID: project, After: devopsv1.ResourceID(after), Origin: origin, ProjectRead: read, Directory: list,
 			Authorize: value.repositoryAccess(r, read),
 		})
 		switch {

@@ -150,13 +150,41 @@ type RepositoryBinding struct {
 
 const RepositoryDirectoryPageSize = 24
 
+// RepositoryAddress selects a repository within an already authorized connection.
+// EndpointOrigin is only an equality constraint, never a request destination.
+type RepositoryAddress struct {
+	EndpointOrigin string `json:"endpointOrigin"`
+	RepositoryPath string `json:"repositoryPath"`
+	Provider       string `json:"provider"`
+}
+
+func RepositoryProvider(adapter ResourceID) string {
+	if adapter == GitLabAdapterID {
+		return RepositoryProviderGitLab
+	}
+	return RepositoryProviderGit
+}
+
+// RepositorySource is a picker entry, not an execution or authorization grant.
+// The public provider label excludes adapter IDs, hosts and credential references.
+type RepositorySource struct {
+	ID       ResourceID `json:"id"`
+	Name     string     `json:"name"`
+	Provider string     `json:"provider"`
+	Personal bool       `json:"personal,omitempty"`
+}
+
+const (
+	RepositoryProviderGit    = "GIT"
+	RepositoryProviderGitLab = "GITLAB"
+)
+
 // RepositorySourcePage is a project-scoped choice of tenant connections.
-// Every item exposes only the approved connection's ID and name.
 type RepositorySourcePage struct {
-	Scope     ResourceScope       `json:"scope"`
-	ProjectID ResourceID          `json:"projectId"`
-	Items     []WorkspaceResource `json:"items"`
-	NextAfter ResourceID          `json:"nextAfter,omitempty"`
+	Scope     ResourceScope      `json:"scope"`
+	ProjectID ResourceID         `json:"projectId"`
+	Items     []RepositorySource `json:"items"`
+	NextAfter ResourceID         `json:"nextAfter,omitempty"`
 }
 
 type RepositoryBindingPage struct {

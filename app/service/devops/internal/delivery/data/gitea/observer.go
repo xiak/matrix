@@ -262,7 +262,7 @@ func (observer *Observer) ReadRepositories(ctx context.Context, c devopsv1.Sourc
 			return domain.SourceDenied
 		case code == http.StatusTooManyRequests:
 			return domain.SourceThrottled
-		case code == http.StatusNotFound && q.Confirm != nil && strings.HasPrefix(path, "/api/v1/repos/"):
+		case code == http.StatusNotFound && (q.Confirm != nil || q.RepositoryPath != "") && strings.HasPrefix(path, "/api/v1/repos/"):
 			return domain.SourceChanged
 		default:
 			return domain.SourceUnavailable
@@ -277,7 +277,7 @@ func (observer *Observer) ReadRepositories(ctx context.Context, c devopsv1.Sourc
 	}
 	out := domain.RepositoryObservation{Status: domain.SourceReadable}
 	var rows []repositoryResponse
-	if q.Confirm == nil {
+	if q.Confirm == nil && q.RepositoryPath == "" {
 		path := "/api/v1/user/repos?page=" + strconv.FormatUint(q.Page, 10) + "&limit=" + strconv.Itoa(devopsv1.RepositoryDiscoveryPageSize)
 		if status := read(path, &rows, &out.HasMore); status != domain.SourceReadable {
 			return fail(status)
@@ -286,7 +286,11 @@ func (observer *Observer) ReadRepositories(ctx context.Context, c devopsv1.Sourc
 			return fail(domain.SourceUnavailable)
 		}
 	} else {
-		parts := strings.Split(q.Confirm.RepositoryPath, "/")
+		path := q.RepositoryPath
+		if q.Confirm != nil {
+			path = q.Confirm.RepositoryPath
+		}
+		parts := strings.Split(path, "/")
 		if len(parts) != 2 {
 			return fail(domain.SourceUnsupported)
 		}
@@ -294,7 +298,7 @@ func (observer *Observer) ReadRepositories(ctx context.Context, c devopsv1.Sourc
 		if status := read("/api/v1/repos/"+url.PathEscape(parts[0])+"/"+url.PathEscape(parts[1]), &row, nil); status != domain.SourceReadable {
 			return fail(status)
 		}
-		if !repositoryMatches(c, devopsv1.RepositoryBinding{Spec: *q.Confirm}, row) {
+		if row.FullName != path || q.Confirm != nil && !repositoryMatches(c, devopsv1.RepositoryBinding{Spec: *q.Confirm}, row) {
 			return fail(domain.SourceChanged)
 		}
 		if row.Permissions == nil || !row.Permissions.Pull || row.Empty {

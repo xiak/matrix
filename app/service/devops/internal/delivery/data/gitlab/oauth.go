@@ -367,7 +367,7 @@ func (o *Observer) personalLookup(ctx context.Context, c devops.SourceConnection
 		case domain.SourceReadable:
 			visible = append(visible, r)
 		case domain.SourceChanged, domain.SourceDenied:
-			if q.Confirm != nil {
+			if q.Confirm != nil || q.RepositoryPath != "" {
 				return rejected(status)
 			}
 		default:
