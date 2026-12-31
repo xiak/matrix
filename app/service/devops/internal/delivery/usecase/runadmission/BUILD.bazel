@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "development.go",
         "development_plan.go",
+        "development_testing.go",
         "gitlab.go",
         "jira.go",
         "service.go",

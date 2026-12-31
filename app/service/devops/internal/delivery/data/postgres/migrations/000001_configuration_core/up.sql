@@ -2662,6 +2662,33 @@ CREATE TABLE IF NOT EXISTS delivery.development_merges (
 ALTER TABLE delivery.development_merges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.development_merges FORCE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS delivery.development_tests (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    owner_id text COLLATE "C" NOT NULL,
+    task_id text COLLATE "C" NOT NULL,
+    version integer NOT NULL CHECK (version BETWEEN 1 AND 64),
+    predecessor integer GENERATED ALWAYS AS (nullif(version-1,0)) STORED,
+    reviewer_id text COLLATE "C" NOT NULL CHECK (reviewer_id<>'' AND reviewer_id<>owner_id),
+    actor_id text COLLATE "C" NOT NULL,
+    decision_id text NOT NULL CHECK (decision_id<>''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    PRIMARY KEY (tenant_id,project_id,owner_id,task_id,version),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id,owner_id,task_id)
+        REFERENCES delivery.development_merges(tenant_id,project_id,owner_id,task_id),
+    FOREIGN KEY (tenant_id,project_id,owner_id,task_id,predecessor)
+        REFERENCES delivery.development_tests(tenant_id,project_id,owner_id,task_id,version),
+    CHECK ((document->>'id'=task_id AND document->>'actorId'=actor_id AND document->>'reviewerId'=reviewer_id AND
+        (document->>'expectedVersion')::int=version-1 AND (document->>'recordedAt')::timestamptz=transaction_timestamp() AND
+        ((version%2=1 AND actor_id=owner_id AND document->>'action'='REQUEST') OR
+         (version%2=0 AND actor_id=reviewer_id AND document->>'action' IN ('PASS','RETURN')))) IS TRUE)
+);
+ALTER TABLE delivery.development_tests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.development_tests FORCE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS development_tests_inbox ON delivery.development_tests(tenant_id,project_id,reviewer_id,task_id);
+
 CREATE TABLE IF NOT EXISTS delivery.workflow_instances (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3340,7 +3367,7 @@ BEGIN
         'repository_lookups', 'gitlab_grants', 'jira_grants', 'jira_grant_log',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'development_plans', 'development_merges', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'development_plans', 'development_merges', 'development_tests', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -11640,7 +11667,7 @@ GRANT INSERT ON delivery.jira_grant_log TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.team_task_revisions, delivery.workflow_definitions,
     delivery.workflow_instances, delivery.workflow_node_events, delivery.development_tasks,
-    delivery.development_plans, delivery.development_merges TO matrix_devops_api;
+    delivery.development_plans, delivery.development_merges, delivery.development_tests TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;

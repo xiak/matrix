@@ -15,6 +15,12 @@ import (
 )
 
 func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
+	v.taskRequest(w, r, false)
+}
+func (v *handler) testRequests(w http.ResponseWriter, r *http.Request) {
+	v.taskRequest(w, r, true)
+}
+func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bool) {
 	write := r.Method == http.MethodPost
 	if write {
 		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
@@ -29,6 +35,7 @@ func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	var key, id string
 	var cmd domain.DevelopmentCommand
+	var test domain.TaskTestCommand
 	if write {
 		key, ok = idempotencyKey(w, r)
 		if !ok {
@@ -38,7 +45,7 @@ func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !exactProjectDocument(raw, &cmd) || !cmd.Valid() {
+		if testing && (!exactProjectDocument(raw, &test) || !test.Valid()) || !testing && (!exactProjectDocument(raw, &cmd) || !cmd.Valid()) {
 			writeDelivery(w, r, nil, domain.ErrDevelopment)
 			return
 		}
@@ -59,7 +66,11 @@ func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any
 	var err error
-	if write && cmd.Planning() {
+	if testing && write {
+		result, err = v.config.Development.Test(r.Context(), project, a, test, key, authorize)
+	} else if testing {
+		result, err = v.config.Development.Tests(r.Context(), project, a, id, authorize)
+	} else if write && cmd.Planning() {
 		result, err = v.config.Development.Plan(r.Context(), project, a, cmd, key, authorize)
 	} else if write {
 		result, err = v.config.Development.Change(r.Context(), project, a, cmd, key, authorize)

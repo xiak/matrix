@@ -65,7 +65,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('team_task_revisions'), ('workflow_definitions'), ('workflow_instances'), ('workflow_node_events'), ('development_tasks'), ('development_plans'), ('development_merges'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('team_task_revisions'), ('workflow_definitions'), ('workflow_instances'), ('workflow_node_events'), ('development_tasks'), ('development_plans'), ('development_merges'), ('development_tests'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -100,7 +100,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('team_task_revisions'), ('workflow_definitions'), ('workflow_instances'), ('workflow_node_events'), ('development_tasks'), ('development_plans'), ('development_merges'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('team_task_revisions'), ('workflow_definitions'), ('workflow_instances'), ('workflow_node_events'), ('development_tasks'), ('development_plans'), ('development_merges'), ('development_tests'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -146,7 +146,7 @@ BEGIN
       OR NOT has_table_privilege('matrix_devops_api','delivery.hosting_observations','INSERT')
       OR has_table_privilege('matrix_devops_api','delivery.hosting_observations','UPDATE,DELETE,TRUNCATE')
       OR has_any_column_privilege('matrix_devops_api','delivery.hosting_observations','UPDATE')
-      OR EXISTS (SELECT FROM unnest(ARRAY['hosting_observations','workflow_definitions','workflow_instances','workflow_node_events','development_tasks','development_plans','development_merges','jira_grants','jira_grant_log']) target(name)
+      OR EXISTS (SELECT FROM unnest(ARRAY['hosting_observations','workflow_definitions','workflow_instances','workflow_node_events','development_tasks','development_plans','development_merges','development_tests','jira_grants','jira_grant_log']) target(name)
             WHERE (SELECT count(*) FROM pg_policies WHERE schemaname='delivery' AND tablename=target.name) <> 1
                OR NOT EXISTS (SELECT FROM pg_policies WHERE schemaname='delivery' AND tablename=target.name
                     AND policyname='tenant_isolation' AND cmd='ALL'
@@ -175,10 +175,10 @@ BEGIN
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.team_task_revisions'::regclass AND tgname='team_task_revision' AND tgenabled='O')
       OR EXISTS (SELECT FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_fetcher',
             'matrix_devops_source_observer','matrix_devops_check_reporter']) r(name)
-            CROSS JOIN unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events','development_tasks','development_plans','development_merges','jira_grants','jira_grant_log']) target(name)
+            CROSS JOIN unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events','development_tasks','development_plans','development_merges','development_tests','jira_grants','jira_grant_log']) target(name)
             WHERE has_table_privilege(r.name,'delivery.'||target.name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
                OR has_any_column_privilege(r.name,'delivery.'||target.name,'SELECT,INSERT,UPDATE'))
-      OR EXISTS (SELECT FROM unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events','development_tasks','development_plans','development_merges']) target(name)
+      OR EXISTS (SELECT FROM unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events','development_tasks','development_plans','development_merges','development_tests']) target(name)
             WHERE NOT has_table_privilege('matrix_devops_api','delivery.'||target.name,'SELECT')
                OR NOT has_table_privilege('matrix_devops_api','delivery.'||target.name,'INSERT')
                OR has_table_privilege('matrix_devops_api','delivery.'||target.name,'UPDATE,DELETE,TRUNCATE')

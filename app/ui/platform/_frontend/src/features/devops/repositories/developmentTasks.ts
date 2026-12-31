@@ -17,8 +17,17 @@ export type PlanCommand = { expectedPlanVersion: number } & (
   { action: "SCHEDULE"; requirementId: string; requirementVersion: number; iterationId?: string });
 type PlanReceipt = { scope: { tenantId: string }; projectId: string; actorId: string; version: number };
 type RequirementLink = { requirementId?: string; requirementVersion?: number };
+const testStates = ["AVAILABLE", "PENDING", "PASSED", "RETURNED", "STALE"] as const;
+export type TestCommand = {
+  action: "REQUEST" | "RETURN" | "PASS"; id: string; requirementId: string; requirementVersion: number;
+  mergeCommit: string; reviewerId: string; note: string; expectedVersion: number;
+};
+type TestEvent = TestCommand & { actorId: string; recordedAt: string };
+type TestReceipt = { scope: { tenantId: string }; projectId: string; event: TestEvent };
 export type Task = RequirementLink & {
   assignedBy?: string;
+  testStatus?: typeof testStates[number]; testReviewerId?: string; testUpdatedAt?: string;
+  tests?: { current: boolean; criteria: string; events: TestEvent[] };
   merge?: { mergeRequest: number; headCommit: string; mergeCommit: string; mergedAt: string };
   id: string; title: string; state: typeof phases[number]; version: number; updatedAt: string;
   tenantId: string; projectId: string; ownerId: string; sourceConnectionId: string; externalRepositoryId: string;
@@ -29,6 +38,7 @@ export type Task = RequirementLink & {
 export type TaskCommand = { action: "CREATE"; title: string; assigneeId?: string; expectedPlanVersion?: number } & RequirementLink |
   { action: "START"; id: string; expectedVersion: 1 } | { action: "SUBMIT"; id: string; expectedVersion: 3 };
 export type TaskPage = {
+  testing?: true; reviewerIds?: string[];
   scope: { tenantId: string }; projectId: string; ownerId: string; repositoryPath: string; targetBranch: string;
   workflowName: string; plan: Plan; canPlan: boolean; assigneeIds: string[]; items: Task[];
 };
@@ -89,10 +99,49 @@ function checkRuns(task: Task, detail: boolean) {
       (workflowState === "RUNNING") !== runs.some(r => ["READY", "RUNNING", "WAITING"].includes(r.state))) invalid();
 }
 
+export function validTestNote(value: string) {
+  return typeof value === "string" && value.length > 0 && value === value.trim() && [...value].length <= 600 &&
+    !/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value.replaceAll("\n", ""));
+}
+
+function checkTesting(task: Task, detail: boolean, reviewer?: string) {
+  const { tests, testStatus: status, testReviewerId: who, testUpdatedAt: at } = task;
+  if (!task.merge || !task.requirementId) {
+    if (reviewer || tests !== undefined || status !== undefined || who !== undefined || at !== undefined) invalid();
+    return;
+  }
+  if (!status || !testStates.includes(status) || reviewer && reviewer !== who ||
+    (who === undefined ? at !== undefined || status !== "AVAILABLE" && status !== "STALE" :
+      !text(who) || who === task.ownerId || who === task.assignedBy || status === "AVAILABLE" || !at || !isUTCInstant(at))) invalid();
+  if (!detail) {
+    if (tests !== undefined) invalid();
+    return;
+  }
+  if (!tests || typeof tests.current !== "boolean" || !tests.criteria || typeof tests.criteria !== "string" ||
+    !Array.isArray(tests.events) || tests.events.length > 64) invalid();
+  let last: TestEvent | undefined;
+  for (const [i, e] of tests.events.entries()) {
+    if (!e || e.expectedVersion !== i || e.id !== task.id || e.requirementId !== task.requirementId ||
+      e.requirementVersion !== task.requirementVersion || e.mergeCommit !== task.merge.mergeCommit ||
+      !text(e.reviewerId) || e.reviewerId === task.ownerId || e.reviewerId === task.assignedBy ||
+      !isUTCInstant(e.recordedAt) || last && Date.parse(e.recordedAt) < Date.parse(last.recordedAt) ||
+      !validTestNote(e.note)) invalid();
+    if (e.action === "REQUEST") {
+      if (last && last.action !== "RETURN" || e.actorId !== task.ownerId) invalid();
+    } else if (!["RETURN", "PASS"].includes(e.action) || last?.action !== "REQUEST" ||
+      last.reviewerId !== e.reviewerId || e.actorId !== e.reviewerId) invalid();
+    last = e;
+  }
+  const expected = !tests.current ? "STALE" : !last ? "AVAILABLE" :
+    last.action === "REQUEST" ? "PENDING" : last.action === "PASS" ? "PASSED" : "RETURNED";
+  if (status !== expected || last?.reviewerId !== who || last?.recordedAt !== at) invalid();
+}
+
 export function developmentTasks(tenant: string, project: string, owner: string | undefined, credential: string, routes: DeliveryRoutes) {
   const root = routes.devops + "projects/" + project + "/development-tasks";
-  function validate(d: Task, detail: boolean, viewer: string | undefined, assignees: string[]) {
-    if (!d || d.tenantId !== tenant || d.projectId !== project || !text(d.ownerId) || d.ownerId !== viewer && (!viewer || d.assignedBy !== viewer || !assignees.includes(d.ownerId)) ||
+  const tests = routes.devops + "projects/" + project + "/test-requests";
+  function validate(d: Task, detail: boolean, viewer: string | undefined, assignees: string[], testing = false) {
+    if (!d || d.tenantId !== tenant || d.projectId !== project || !text(d.ownerId) || !testing && d.ownerId !== viewer && (!viewer || d.assignedBy !== viewer || !assignees.includes(d.ownerId)) ||
         d.assignedBy !== undefined && (!text(d.assignedBy) || d.assignedBy === d.ownerId) ||
         !idPattern.test(d.id) || !text(d.title) || [...d.title].length > 120 || !isUTCInstant(d.updatedAt) ||
         !positive(d.version) || d.state !== phases[d.version - 1] || d.version > phases.length ||
@@ -108,28 +157,46 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       d.merge.headCommit !== d.headCommit || !sha(d.merge.mergeCommit) || d.merge.mergeCommit === d.baseCommit ||
       !isUTCInstant(d.merge.mergedAt) || detail && d.workflowState !== "SUCCEEDED")) invalid();
     checkRuns(d, detail);
+    checkTesting(d, detail, testing ? viewer : undefined);
   }
   function headers() {
     if (!tenant || !credential || !identifier(project)) invalid();
     return { Authorization: "Bearer " + credential };
   }
   return {
-    async read(signal: AbortSignal, id?: string) {
+    async read(signal: AbortSignal, id?: string, testing = false) {
       if (id !== undefined && !idPattern.test(id)) invalid();
-      const { body, status } = await requestJSONResponse<TaskPage>(root + (id ? "?id=" + id : ""), {
+      const { body, status } = await requestJSONResponse<TaskPage>((testing ? tests : root) + (id ? "?id=" + id : ""), {
         signal, method: "GET", headers: headers()
       });
       if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || !text(body.ownerId) ||
         owner && body.ownerId !== owner || !text(body.workflowName) || !text(body.repositoryPath) || !text(body.targetBranch) ||
-        !Array.isArray(body.items) || body.items.length > 200 || id && body.items.length !== 1 ||
+        !Array.isArray(body.items) || body.testing !== (testing || undefined) || body.items.length > (testing ? 25600 : 200) || id && body.items.length !== 1 ||
         new Set(body.items.map(d => d.id)).size !== body.items.length) invalid();
       checkPlan(body);
       for (const d of body.items) {
-        validate(d, !!id, body.ownerId, body.assigneeIds);
+        validate(d, !!id, body.ownerId, body.assigneeIds, testing);
         if (id && d.id !== id || d.repositoryPath !== body.repositoryPath ||
           d.targetBranch !== body.targetBranch) invalid();
       }
+      const ids = body.reviewerIds;
+      if (ids !== undefined) {
+        const row = body.items[0];
+        if (testing || !id || !row || row.ownerId !== body.ownerId || !["AVAILABLE", "RETURNED"].includes(row.testStatus ?? "") ||
+          !Array.isArray(ids) || ids.length > 255 || new Set(ids).size !== ids.length ||
+          ids.some(v => !text(v) || [...v].length > 128 || v === row.ownerId || v === row.assignedBy)) invalid();
+      }
       return body;
+    },
+    async test(signal: AbortSignal, cmd: TestCommand, key: string, actorId: string) {
+      const { body, status } = await requestJSONResponse<TestReceipt>(tests, {
+        signal, method: "POST", body: JSON.stringify(cmd), headers: { ...headers(),
+          "Content-Type": "application/json", "Idempotency-Key": key }
+      });
+      const event = body?.event;
+      if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || event?.actorId !== actorId ||
+        owner && actorId !== owner || !isUTCInstant(event.recordedAt) ||
+        (Object.keys(cmd) as (keyof TestCommand)[]).some(k => event[k] !== cmd[k])) invalid();
     },
     async plan(signal: AbortSignal, cmd: PlanCommand, key: string, actorId: string) {
       const { body, status } = await requestJSONResponse<PlanReceipt>(root, {

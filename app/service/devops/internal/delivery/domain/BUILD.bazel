@@ -9,6 +9,7 @@ matrix_go_library(
         "check_metrics.go",
         "development.go",
         "development_plan.go",
+        "development_testing.go",
         "doc.go",
         "execution_origin.go",
         "executor.go",

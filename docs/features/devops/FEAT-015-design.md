@@ -290,6 +290,9 @@
 | 恢复 | [开发用例](../../../app/service/devops/internal/delivery/usecase/runadmission/development.go)先在 PostgreSQL 追加待确认记录，再通过 [GitLab](../../../app/service/devops/internal/delivery/data/gitlab/development.go) 写入并回读。远程调用在可串行化事务外。重试按原意图核对已创建对象，分支身份不符、多个 MR 或已关闭均不新建。第 2、4 版表示待确认，第 3、5 版记录确认结果。只追加的表按租户强制行隔离，记录授权决定与命令摘要 |
 | 推进 | 服务每 15 秒复核待处理的 MR、分支、双端提交及绑定，匹配后交给[变更流程运行时](#变更流程运行时)。流程限已启用的 `CHANGE`、显式流水线调用与汇合。结果只从对应实例及节点读取。详情等待检查时每 5 秒刷新，成功后每 15 秒等待合入，确认合入或失去访问权后停止 |
 | 合入 | [合入核对](../../../app/service/devops/internal/delivery/usecase/runadmission/development_plan.go)要求精确的流程实例成功，以项目凭据只读核对同项目 MR 编号、双端仓库和分支、已检查的提交及合入时间。允许源分支已删除。缺少独立合入提交时，仅在 GitLab 明确未压缩、无压缩提交且目标分支仍指向已检查提交时确认快进。事务内复核当前授权路由、绑定、流程及任务，按任务和实例唯一追加合入记录。第 5 版任务和流水线结果保持原样，页面依据合入记录显示「已合入」 |
+| 提测 | [提测与验证](../../../app/service/devops/internal/delivery/usecase/runadmission/development_testing.go)沿用任务的仓库、流程、需求和每个运行的读取授权。项目接口 `test-requests` 的 POST 要求幂等键。任务负责人需有需求编辑权，`REQUEST` 指定同一开发范围且路由中显式授予 `canTest` 的成员，排除本人和派单人。提交时复核需求当前修订、任务第 5 版、合入回执与已成功的流程，不调用 GitLab 或执行器 |
+| 独立验证 | 测试人还需有需求评审权。GET 仅返回本人当前受派的任务，指定 `id` 可读原验收标准和各轮记录。待测项优先。每条[验证事件](../../../app/service/devops/internal/delivery/domain/development_testing.go)固定任务、需求修订、合入提交、测试人、操作者、时刻和 1 至 600 字说明。只有本轮测试人能提交一次 `PASS` 或 `RETURN`，退回后才能发起复测，最多 32 轮。通过后封存。需求改版、延期或验收后保留历史并标明失效 |
+| 并发与回写 | 同一事务核对最新修订并按事件版本追加，强制租户隔离，保存 IAM 决定。相同身份与幂等键重复提交相同命令返回原回执，换用不同命令或旧轮次写入冲突。任务与需求关联列表从同一事件序列读取进度，按当前可见任务汇总，保持需求版本、合入记录及发布决定不变 |
 
 运维通过 `MATRIX_DEVOPS_TASK_ROUTES_FILE` 配置 [DevelopmentRoute](../../../app/service/devops/internal/delivery/domain/development.go) 数组，逐项限定租户、项目、成员、来源、GitLab 项目号、流程及启用摘要。缺省不开启。写入使用 `MATRIX_DEVOPS_TASK_GITLAB_ROOT` 下独立的 `GITLAB_DEVELOPMENT` 凭据投影，按租户和 [GitLabDevelopmentReference](../../../app/service/devops/sourcecredential/material.go) 解析。使用受信 HTTPS，私有 CA 由 `MATRIX_DEVOPS_TASK_TRUST_ROOT` 提供。需要具备开发权限的项目服务连接，个人授权不用于代写，观察、取源和状态上报沿用各自的权限边界。
 

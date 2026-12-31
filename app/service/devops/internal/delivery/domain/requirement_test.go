@@ -114,6 +114,41 @@ func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
 	if d.Trigger().Change.TrustedBaseCommit != basis || d.Trigger().Change.HeadCommit != head || !ValidWorkflowInstanceID(d.InstanceID()) {
 		t.Fatal("unbound result")
 	}
+	t.Run("only an independent reviewer can verify the frozen merge", func(t *testing.T) {
+		m := TaskMerge{MR: d.MR, Head: d.Head, Commit: strings.Repeat("c", 40), MergedAt: now}
+		d.AssignedBy = "planner"
+		c := TaskTestCommand{ID: d.ID, Action: "REQUEST", Requirement: d.Requirement, Revision: d.RequirementVersion, Commit: m.Commit, Reviewer: "qa", Note: "Check both addresses"}
+		v := TaskVerification{Current: true}
+		record := func(c TaskTestCommand, actor string) error {
+			return v.Record(d, m, TaskTestEvent{TaskTestCommand: c, Actor: actor, At: now})
+		}
+		for _, invalid := range []func(*TaskTestCommand){
+			func(c *TaskTestCommand) { c.Note = " " }, func(c *TaskTestCommand) { c.Revision++ },
+			func(c *TaskTestCommand) { c.Reviewer = d.Owner }, func(c *TaskTestCommand) { c.Reviewer = d.AssignedBy },
+			func(c *TaskTestCommand) { c.Note = strings.Repeat("文", 601) }, func(c *TaskTestCommand) { c.Action = "PASS" },
+		} {
+			bad := c
+			invalid(&bad)
+			if record(bad, d.Owner) == nil {
+				t.Fatal("accepted invalid request", bad)
+			}
+		}
+		if record(c, d.Owner) != nil || v.Status() != "PENDING" {
+			t.Fatal("no request")
+		}
+		c.Expected, c.Action = 1, "PASS"
+		if record(c, "other") == nil || record(c, d.Owner) == nil || record(c, "qa") != nil || v.Status() != "PASSED" {
+			t.Fatal("incorrect sign off")
+		}
+		c.Expected, c.Action = 2, "REQUEST"
+		if record(c, d.Owner) == nil {
+			t.Fatal("reopened pass")
+		}
+		v.Current = false
+		if v.Status() != "STALE" || len(v.Events) != 2 {
+			t.Fatal("lost history")
+		}
+	})
 }
 
 func TestRequirementTracksDesignDeferralAndAcceptanceSeparately(t *testing.T) {

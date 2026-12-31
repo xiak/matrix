@@ -12,14 +12,36 @@ import (
 // Read the complete, bounded history of each task. A missing predecessor or
 // an altered identity must not become a new remote command.
 func (t *admissionTransaction) DevelopmentRecords(ctx context.Context, route domain.DevelopmentRoute, id string) ([]runadmission.DevelopmentRecord, error) {
+	return t.taskRecords(ctx, route, id, false)
+}
+func (t *admissionTransaction) ReviewRecords(ctx context.Context, route domain.DevelopmentRoute, id string) ([]runadmission.DevelopmentRecord, error) {
+	if !route.CanTest {
+		return nil, domain.ErrPublicationDenied
+	}
+	return t.taskRecords(ctx, route, id, true)
+}
+func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.DevelopmentRoute, id string, testing bool) ([]runadmission.DevelopmentRecord, error) {
 	if route.Tenant != t.tenantID {
 		return nil, domain.ErrPublicationDenied
 	}
-	rows, err := t.tx.Query(ctx, `SELECT d.task_id,d.version,d.key_digest,d.request_digest,d.document,m.evidence,coalesce(m.instance_id,'')
+	rows, err := t.tx.Query(ctx, `SELECT d.task_id,d.version,d.key_digest,d.request_digest,d.document,m.evidence,coalesce(m.instance_id,''),
+ coalesce(req.version=latest.version AND latest.action NOT IN ('ACCEPT','DEFER'),false),
+ coalesce(req.document->>'criteria',''), history.events
  FROM delivery.development_tasks d LEFT JOIN delivery.development_merges m
  ON (d.tenant_id,d.project_id,d.owner_id,d.task_id,d.version)=(m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)
- WHERE d.tenant_id=$1 AND d.project_id=$2 AND (d.owner_id=$3 OR ($5 AND d.document->>'assignedBy'=$3)) AND ($4='' OR d.task_id=$4)
- ORDER BY d.task_id,d.version`, t.tenantID, route.Project, route.Owner, id, route.CanPlan)
+ LEFT JOIN delivery.requirement_revisions req
+ ON (req.tenant_id,req.project_id,req.requirement_id,req.version)=(m.tenant_id,m.project_id,d.document->>'requirementId',(d.document->>'requirementVersion')::bigint)
+ LEFT JOIN LATERAL (SELECT version,action FROM delivery.requirement_revisions l
+   WHERE (l.tenant_id,l.project_id,l.requirement_id)=(req.tenant_id,req.project_id,req.requirement_id)
+   ORDER BY version DESC LIMIT 1) latest ON true
+ LEFT JOIN LATERAL (SELECT jsonb_agg(e.document ORDER BY e.version) events FROM delivery.development_tests e
+   WHERE (e.tenant_id,e.project_id,e.owner_id,e.task_id)=(m.tenant_id,m.project_id,m.owner_id,m.task_id)) history ON true
+ WHERE d.tenant_id=$1 AND d.project_id=$2 AND ($4='' OR d.task_id=$4)
+ AND CASE WHEN $6 THEN $3=(SELECT e.reviewer_id FROM delivery.development_tests e
+    WHERE (e.tenant_id,e.project_id,e.owner_id,e.task_id)=(d.tenant_id,d.project_id,d.owner_id,d.task_id)
+    ORDER BY version DESC LIMIT 1)
+ ELSE d.owner_id=$3 OR ($5 AND d.document->>'assignedBy'=$3) END
+ ORDER BY d.task_id,d.version`, t.tenantID, route.Project, route.Owner, id, route.CanPlan, testing)
 	if err != nil {
 		return nil, err
 	}
@@ -29,13 +51,15 @@ func (t *admissionTransaction) DevelopmentRecords(ctx context.Context, route dom
 		var k string
 		var v uint64
 		var rec runadmission.DevelopmentRecord
-		var raw, merge []byte
+		var raw, merge, events []byte
+		var current bool
+		var criteria string
 		var instance string
-		if err := rows.Scan(&k, &v, &rec.Key, &rec.Request, &raw, &merge, &instance); err != nil {
+		if err := rows.Scan(&k, &v, &rec.Key, &rec.Request, &raw, &merge, &instance, &current, &criteria, &events); err != nil {
 			return nil, err
 		}
 		d := &rec.Task
-		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.ID != k || d.Version != v || d.Tenant != t.tenantID || d.Project != route.Project || d.Owner != route.Owner && (!route.CanPlan || d.AssignedBy != route.Owner) {
+		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.ID != k || d.Version != v || d.Tenant != t.tenantID || d.Project != route.Project || !testing && d.Owner != route.Owner && (!route.CanPlan || d.AssignedBy != route.Owner) {
 			return nil, domain.ErrFlowConflict
 		}
 		if merge != nil {
@@ -44,6 +68,23 @@ func (t *admissionTransaction) DevelopmentRecords(ctx context.Context, route dom
 				return nil, domain.ErrFlowConflict
 			}
 			rec.Merge = &m
+			if d.Requirement != "" {
+				if criteria == "" {
+					return nil, domain.ErrFlowConflict
+				}
+				v := &domain.TaskVerification{Current: true, Criteria: criteria, Events: []domain.TaskTestEvent{}}
+				var history []domain.TaskTestEvent
+				if events != nil && decodeDocument("TaskTestEvent", events, &history) != nil {
+					return nil, domain.ErrFlowConflict
+				}
+				for _, e := range history {
+					if v.Record(*d, m, e) != nil {
+						return nil, domain.ErrFlowConflict
+					}
+				}
+				v.Current = current
+				rec.Tests = v
+			}
 		}
 		if v > 1 {
 			if len(out) == 0 {
@@ -122,5 +163,34 @@ func (t *admissionTransaction) AppendPlan(ctx context.Context, r domain.Developm
 	}
 	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.development_plans(tenant_id,project_id,version,actor_id,decision_id,key_digest,requirement_id,revision,command)
  VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8::bigint,0),$9)`, r.Tenant, r.Project, e.Version, e.Actor, decision, e.Key, e.Command.Requirement, e.Command.RequirementVersion, e.Command)
+	return err
+}
+
+func (t *admissionTransaction) PreviousTaskTest(ctx context.Context, r domain.DevelopmentRoute, key string) (domain.TaskTestEvent, bool, error) {
+	var event domain.TaskTestEvent
+	if r.Tenant != t.tenantID {
+		return event, false, domain.ErrPublicationDenied
+	}
+	var raw []byte
+	err := t.tx.QueryRow(ctx, `SELECT document FROM delivery.development_tests
+    WHERE tenant_id=$1 AND project_id=$2 AND actor_id=$3 AND key_digest=$4`, r.Tenant, r.Project, r.Owner, key).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return event, false, nil
+	}
+	if err != nil {
+		return event, false, err
+	}
+	if decodeDocument("TaskTestEvent", raw, &event) != nil {
+		return event, false, domain.ErrFlowConflict
+	}
+	return event, true, nil
+}
+
+func (t *admissionTransaction) AppendTaskTest(ctx context.Context, d domain.DevelopmentTask, e domain.TaskTestEvent, key, decision string) error {
+	if d.Tenant != t.tenantID || d.ID != e.ID {
+		return domain.ErrPublicationDenied
+	}
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.development_tests(tenant_id,project_id,owner_id,task_id,version,reviewer_id,actor_id,decision_id,key_digest,document)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.tenantID, d.Project, d.Owner, d.ID, e.Expected+1, e.Reviewer, e.Actor, decision, key, e)
 	return err
 }
