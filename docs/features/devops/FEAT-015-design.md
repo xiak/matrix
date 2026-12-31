@@ -283,11 +283,13 @@
 
 | 边界 | 规则 |
 | --- | --- |
-| 可见性 | 项目接口 `development-tasks` 的 GET 返回本人的目录，指定 `id` 读取详情。服务端核对租户、项目、主体、需求、仓库绑定和定义所引用的流水线权限，详情还逐个核对运行读权限。写入须有项目需求编辑权和运维明确授予的开发范围。页面不能指定代用身份 |
-| 建立 | POST 携带幂等键。首次 `CREATE` 确定标题、可选需求及修订、来源规格摘要、绑定摘要、目标分支和启用的流程摘要。每个成员在同一项目限定一条开发路由，最多 100 个任务。来源例行健康观察不改变任务归属 |
+| 可见性 | 项目接口 `development-tasks` 的 GET 返回项目排期、本人的任务和可分派人选，指定 `id` 读取详情。服务端核对租户、项目、主体、需求、仓库绑定和定义引用的流水线权限，详情逐个核对运行读权限。写入须具备需求编辑、发布启动权限及明确配置的开发范围 |
+| 排期 | 服务端 `MATRIX_DEVOPS_TASK_ROUTES_FILE` 内每条开发路由的 `canPlan` 默认为关闭。[排期规则](../../../app/service/devops/internal/delivery/domain/development_plan.go)限制迭代名称唯一、起止日期在一年内，最多 64 个迭代、500 项排期和 4096 次变更。`CREATE_ITERATION`、`SCHEDULE` 检查项目排期版本和操作人幂等键，按版本追加记录。仅关联当前需求修订，空迭代表示移回未排期。按需求 ID 和修订查询任务所属迭代，调整排期不改任务的 Git 事实 |
+| 建立 | POST 携带幂等键。首次 `CREATE` 确定标题、可选需求及修订、来源规格摘要、绑定摘要、目标分支和启用的流程摘要。关联已排期需求须匹配排期版本。每位成员在同一项目限定一条开发路由，最多负责 100 项任务。排期人还可查看自己分派给同一开发范围成员的任务，分派上限 100 项。服务端保留分派人，只有负责人能开始开发和提交 MR |
 | 开发 | `START` 只接受第 1 版，确认默认分支后从该提交创建 `feat/devops-candidates/<任务 ID>`。开发者自行提交变更。`SUBMIT` 只接受第 3 版，重新读取目标和分支提交，无新提交时返回 412。一次任务只确认一个草稿 MR 和一个源提交 |
 | 恢复 | [开发用例](../../../app/service/devops/internal/delivery/usecase/runadmission/development.go)先在 PostgreSQL 追加待确认记录，再通过 [GitLab](../../../app/service/devops/internal/delivery/data/gitlab/development.go) 写入并回读。远程调用在可串行化事务外。重试按原意图核对已创建对象，分支身份不符、多个 MR 或已关闭均不新建。第 2、4 版表示待确认，第 3、5 版记录确认结果。只追加的表按租户强制行隔离，记录授权决定与命令摘要 |
-| 推进 | 服务每 15 秒复核待处理的 MR、分支、双端提交及绑定，匹配后交给[变更流程运行时](#变更流程运行时)。流程限已启用的 `CHANGE`、显式流水线调用与汇合。结果只从对应实例及节点读取。页面在等待和运行时每 5 秒刷新，不参与调度。任务保留待评审状态 |
+| 推进 | 服务每 15 秒复核待处理的 MR、分支、双端提交及绑定，匹配后交给[变更流程运行时](#变更流程运行时)。流程限已启用的 `CHANGE`、显式流水线调用与汇合。结果只从对应实例及节点读取。详情等待检查时每 5 秒刷新，成功后每 15 秒等待合入，确认合入或失去访问权后停止 |
+| 合入 | [合入核对](../../../app/service/devops/internal/delivery/usecase/runadmission/development_plan.go)要求精确的流程实例成功，以项目凭据只读核对同项目 MR 编号、双端仓库和分支、已检查的提交及合入时间。允许源分支已删除。缺少独立合入提交时，仅在 GitLab 明确未压缩、无压缩提交且目标分支仍指向已检查提交时确认快进。事务内复核当前授权路由、绑定、流程及任务，按任务和实例唯一追加合入记录。第 5 版任务和流水线结果保持原样，页面依据合入记录显示「已合入」 |
 
 运维通过 `MATRIX_DEVOPS_TASK_ROUTES_FILE` 配置 [DevelopmentRoute](../../../app/service/devops/internal/delivery/domain/development.go) 数组，逐项限定租户、项目、成员、来源、GitLab 项目号、流程及启用摘要。缺省不开启。写入使用 `MATRIX_DEVOPS_TASK_GITLAB_ROOT` 下独立的 `GITLAB_DEVELOPMENT` 凭据投影，按租户和 [GitLabDevelopmentReference](../../../app/service/devops/sourcecredential/material.go) 解析。使用受信 HTTPS，私有 CA 由 `MATRIX_DEVOPS_TASK_TRUST_ROOT` 提供。需要具备开发权限的项目服务连接，个人授权不用于代写，观察、取源和状态上报沿用各自的权限边界。
 

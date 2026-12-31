@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -15,15 +16,20 @@ import (
 
 type DevelopmentRecord struct {
 	Task         domain.DevelopmentTask
+	Merge        *domain.TaskMerge
 	Key, Request string
 }
 type developmentTransaction interface {
 	WorkflowTransaction
+	PlanEntries(context.Context, domain.DevelopmentRoute) ([]PlanEntry, error)
+	AppendPlan(context.Context, domain.DevelopmentRoute, PlanEntry, string) error
+	AppendTaskMerge(context.Context, domain.DevelopmentTask, domain.TaskMerge) error
 	DevelopmentRecords(context.Context, domain.DevelopmentRoute, string) ([]DevelopmentRecord, error)
 	AppendDevelopment(context.Context, DevelopmentRecord, string) error
 	DevelopmentRequirement(context.Context, domain.DevelopmentRoute, string) (uint64, error)
 }
 type DevelopmentGit interface {
+	Merged(context.Context, devops.SourceConnection, domain.DevelopmentTask) (*domain.TaskMerge, error)
 	Prepare(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, string, error)
 	Apply(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, uint64, error)
 }
@@ -56,18 +62,22 @@ type DevelopmentRun struct {
 }
 type DevelopmentView struct {
 	domain.DevelopmentTask
-	Instance    string           `json:"instanceId,omitempty"`
-	StateOfFlow string           `json:"workflowState,omitempty"`
-	Runs        []DevelopmentRun `json:"runs,omitempty"`
+	Merge       *domain.TaskMerge `json:"merge,omitempty"`
+	Instance    string            `json:"instanceId,omitempty"`
+	StateOfFlow string            `json:"workflowState,omitempty"`
+	Runs        []DevelopmentRun  `json:"runs,omitempty"`
 }
 type DevelopmentPage struct {
-	Scope      devops.ResourceScope `json:"scope"`
-	Project    devops.ResourceID    `json:"projectId"`
-	Owner      string               `json:"ownerId"`
-	Repository string               `json:"repositoryPath"`
-	Target     string               `json:"targetBranch"`
-	Workflow   string               `json:"workflowName"`
-	Items      []DevelopmentView    `json:"items"`
+	Plan       domain.DevelopmentPlan `json:"plan"`
+	CanPlan    bool                   `json:"canPlan"`
+	Assignees  []string               `json:"assigneeIds"`
+	Scope      devops.ResourceScope   `json:"scope"`
+	Project    devops.ResourceID      `json:"projectId"`
+	Owner      string                 `json:"ownerId"`
+	Repository string                 `json:"repositoryPath"`
+	Target     string                 `json:"targetBranch"`
+	Workflow   string                 `json:"workflowName"`
+	Items      []DevelopmentView      `json:"items"`
 }
 type developmentAccess struct {
 	route      domain.DevelopmentRoute
@@ -183,14 +193,14 @@ func (x developmentAccess) verify(ctx context.Context, t WorkflowTransaction, wr
 	}
 	return nil
 }
-func latestTasks(rows []DevelopmentRecord) []domain.DevelopmentTask {
-	tasks := []domain.DevelopmentTask{}
+func latestTasks(rows []DevelopmentRecord) []DevelopmentRecord {
+	tasks := []DevelopmentRecord{}
 	for j, r := range rows {
 		if j+1 == len(rows) || r.Task.ID != rows[j+1].Task.ID {
-			tasks = append(tasks, r.Task)
+			tasks = append(tasks, r)
 		}
 	}
-	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Updated.After(tasks[j].Updated) })
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Task.Updated.After(tasks[j].Task.Updated) })
 	return tasks
 }
 func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Authorization, id string, auth TaskAuthorization) (DevelopmentPage, error) {
@@ -203,7 +213,7 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 		return zero, err
 	}
 	r := x.route
-	page := DevelopmentPage{Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Repository: x.binding.Spec.RepositoryPath, Target: x.binding.Spec.TrustedDefaultBranch, Workflow: x.definition.Name}
+	page := DevelopmentPage{Plan: domain.NewDevelopmentPlan(), CanPlan: r.CanPlan, Assignees: s.eligible(r), Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Repository: x.binding.Spec.RepositoryPath, Target: x.binding.Spec.TrustedDefaultBranch, Workflow: x.definition.Name}
 	err = s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
 		t, ok := tx.(developmentTransaction)
 		if !ok {
@@ -216,12 +226,19 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 		if err != nil {
 			return err
 		}
+		page.Plan, _, err = readPlan(ctx, t, r)
+		if err != nil {
+			return err
+		}
 		page.Items = []DevelopmentView{}
-		for _, d := range latestTasks(rows) {
-			if !d.Matches(r, x.binding, x.connection) {
+		for _, record := range latestTasks(rows) {
+			d := record.Task
+			owner := r.Execution()
+			owner.Owner = d.Owner
+			if !slices.Contains(page.Assignees, d.Owner) || d.Owner != r.Owner && d.AssignedBy != r.Owner || !d.Matches(owner, x.binding, x.connection) {
 				continue
 			}
-			view := DevelopmentView{DevelopmentTask: d}
+			view := DevelopmentView{DevelopmentTask: d, Merge: record.Merge}
 			if id != "" && d.State == domain.TaskInReview {
 				i, found, err := t.LoadWorkflow(ctx, p, d.InstanceID())
 				if err != nil {
@@ -240,6 +257,9 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 						}
 					}
 				}
+			}
+			if id != "" && view.Merge != nil && view.StateOfFlow != "SUCCEEDED" {
+				return ErrReplayConflict
 			}
 			page.Items = append(page.Items, view)
 		}
@@ -265,12 +285,15 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 
 func (s *Development) Change(ctx context.Context, p devops.ResourceID, a port.Authorization, cmd domain.DevelopmentCommand, key string, auth TaskAuthorization) (domain.DevelopmentTask, error) {
 	var zero domain.DevelopmentTask
-	if key == "" || !cmd.Valid() {
+	if key == "" || !cmd.Valid() || cmd.Planning() {
 		return zero, domain.ErrDevelopment
 	}
 	x, err := s.access(ctx, p, a, auth, true)
 	if err != nil {
 		return zero, err
+	}
+	if cmd.Assignee != "" && (!slices.Contains(s.eligible(x.route), cmd.Assignee) || cmd.Assignee == x.route.Owner) {
+		return zero, port.ErrPermissionDenied
 	}
 	raw, _ := json.Marshal(cmd)
 	rec := DevelopmentRecord{Key: domain.ContentDigest([]byte(key)), Request: domain.ContentDigest(raw)}
@@ -323,23 +346,47 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 		if err := x.verify(ctx, t, true); err != nil {
 			return err
 		}
-		rows, err := t.DevelopmentRecords(ctx, r, "")
+		query := r.Execution()
+		var alternate string
+		if cmd.Action == "CREATE" {
+			query = r
+			// Assigned creations share a task owner with other issuers. Scope
+			// their stored digest to the issuer, but reject a key reused to
+			// change between assigning to a colleague and creating for self.
+			buf, _ := json.Marshal([]string{"assigned", r.Owner, rec.Key})
+			alternate = domain.ContentDigest(buf)
+			if cmd.Assignee != "" {
+				rec.Key, alternate = alternate, rec.Key
+			}
+		}
+		rows, err := t.DevelopmentRecords(ctx, query, "")
 		if err != nil {
 			return err
 		}
 		var last DevelopmentRecord
 		draft := rec
-		count := 0
+		count, assigned := 0, 0
 		for _, row := range rows {
 			d := row.Task
 			if d.Version == 1 {
-				count++
+				if d.Owner == r.Owner {
+					count++
+				} else {
+					assigned++
+				}
 			}
 			if d.ID == cmd.ID {
 				last = row
 			}
+			if row.Key == alternate && (d.Owner == r.Owner && d.AssignedBy == "" || d.AssignedBy == r.Owner) {
+				return domain.ErrFlowConflict
+			}
 			if row.Key == rec.Key {
-				if rec.Request != row.Request || !d.Matches(r, x.binding, x.connection) {
+				owner := r.Execution()
+				if cmd.Assignee != "" {
+					owner.Owner = cmd.Assignee
+				}
+				if rec.Request != row.Request || !d.Matches(owner, x.binding, x.connection) || d.Owner != r.Owner && d.AssignedBy != r.Owner {
 					return domain.ErrFlowConflict
 				}
 				if d.Version == 1 || d.Version == cmd.Expected+2 {
@@ -349,11 +396,30 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 			}
 		}
 		if cmd.Action == "CREATE" {
+			owner := r.Execution()
+			if cmd.Assignee != "" {
+				if assigned >= 100 {
+					return ErrPreconditionFailed
+				}
+				owner.Owner = cmd.Assignee
+				mine, e := t.DevelopmentRecords(ctx, owner, "")
+				if e != nil {
+					return e
+				}
+				count = len(latestTasks(mine))
+			}
 			if count >= 100 {
 				return ErrPreconditionFailed
 			}
 			var revision uint64
 			if cmd.Requirement != "" {
+				plan, _, e := readPlan(ctx, t, r)
+				if e != nil {
+					return e
+				}
+				if e = plan.CheckSelection(cmd); e != nil {
+					return e
+				}
 				revision, err = t.DevelopmentRequirement(ctx, r, cmd.Requirement)
 				if err != nil {
 					return err
@@ -362,7 +428,10 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 			if cmd.RequirementVersion != revision {
 				return domain.ErrFlowConflict
 			}
-			out, err = domain.NewDevelopmentTask(r, x.binding, x.connection, cmd, revision, rec.Key, at)
+			out, err = domain.NewDevelopmentTask(owner, x.binding, x.connection, cmd, revision, rec.Key, at)
+			if cmd.Assignee != "" && err == nil {
+				out.AssignedBy = r.Owner
+			}
 		} else {
 			d := last.Task
 			if !d.Matches(r, x.binding, x.connection) || d.Version < cmd.Expected || d.Version > cmd.Expected+2 {
@@ -414,18 +483,21 @@ func (s *Development) Poll(ctx context.Context) error {
 	var problems []error
 	for _, r := range s.routes {
 		var pending []domain.DevelopmentTask
+		var ready []domain.DevelopmentTask
+		var connection devops.SourceConnection
 		err := s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
 			t, ok := tx.(developmentTransaction)
 			if !ok {
 				return ErrPreconditionFailed
 			}
-			records, err := t.DevelopmentRecords(ctx, r, "")
+			records, err := t.DevelopmentRecords(ctx, r.Execution(), "")
 			if err != nil {
 				return err
 			}
-			pending = nil
-			for _, d := range latestTasks(records) {
-				if d.DevelopmentRoute != r || d.State != domain.TaskInReview {
+			pending, ready = nil, nil
+			for _, row := range latestTasks(records) {
+				d := row.Task
+				if row.Merge != nil || d.DevelopmentRoute != r.Execution() || d.State != domain.TaskInReview {
 					continue
 				}
 				i, ok, err := t.LoadWorkflow(ctx, r.Project, d.InstanceID())
@@ -434,6 +506,16 @@ func (s *Development) Poll(ctx context.Context) error {
 				}
 				if !ok || i.State == "RUNNING" {
 					pending = append(pending, d)
+				} else if i.State == "SUCCEEDED" {
+					c, e := s.mergeSource(ctx, t, d)
+					if errors.Is(e, domain.ErrFlowConflict) {
+						continue
+					}
+					if e != nil {
+						return e
+					}
+					connection = c
+					ready = append(ready, d)
 				}
 			}
 			return nil
@@ -451,6 +533,11 @@ func (s *Development) Poll(ctx context.Context) error {
 			}
 			if _, e := s.admission.driveWorkflow(ctx, w, obs, err); e != nil {
 				problems = append(problems, e)
+			}
+		}
+		for _, d := range ready {
+			if err := s.reconcileMerge(ctx, d, connection); err != nil {
+				problems = append(problems, err)
 			}
 		}
 	}

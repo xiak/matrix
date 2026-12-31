@@ -9,7 +9,7 @@ const id = "task-" + "4".repeat(32);
 const digest = "sha256:" + "e".repeat(64);
 const props = { tenant: "tenant", project: { id: "shop", name: "Shop" }, credential: "test", routes: installedRoutes,
   subjectId: "user", salesClosed: false, onExpired: vi.fn(), onBack: vi.fn(), backLabel: "Back" };
-const page = { scope: { tenantId: "tenant" }, projectId: "shop", ownerId: "user", repositoryPath: "shop/app",
+const page = { plan: { version: 0, iterations: [], requirements: [] }, canPlan: false, assigneeIds: ["user"], scope: { tenantId: "tenant" }, projectId: "shop", ownerId: "user", repositoryPath: "shop/app",
   targetBranch: "main", workflowName: "Check changes" };
 const draft: Task = { id, sourceConnectionId: "external", externalRepositoryId: "151", sourceDigest: digest, bindingDigest: digest,
   bindingId: "repo", sourceBranch: "feat/devops-candidates/" + id, tenantId: "tenant", projectId: "shop", ownerId: "user",
@@ -73,4 +73,48 @@ it.each([{ tenantId: "other" }, { projectId: "other" }, { ownerId: "peer" }, { s
   vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [{ ...done, ...mismatch }] }));
   const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
   await expect(api.read(new AbortController().signal, id)).rejects.toMatchObject({ status: 409 });
+});
+
+const iteration = { id: "iteration-" + "c".repeat(32), title: "January", startDate: "2027-01-01", endDate: "2027-01-15" };
+const shipping = { requirementId: "shipping", requirementVersion: 1 };
+const scheduled = { version: 2, iterations: [iteration], requirements: [{ ...shipping, iterationId: iteration.id }] };
+const merged = { ...done, ...shipping, merge: { mergeRequest: 17, headCommit: mr.headCommit, mergeCommit: "d".repeat(40),
+  mergedAt: "2027-01-04T12:00:00Z" } };
+it("keeps an assignee's task in the same directory and prevents the planner starting their branch", async () => {
+  const assisted = { ...draft, ...shipping, ownerId: "member", assignedBy: "user" };
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, plan: scheduled, canPlan: true,
+    assigneeIds: ["user", "member"], items: [assisted] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  await waitFor(() => expect(document.querySelector("[data-task-detail]")).toBeTruthy());
+  expect(document.querySelector("[data-task-detail]")?.textContent).toContain(iteration.title);
+  expect(button("start-development")).toBeNull();
+});
+
+it("shows the confirmed merge and workflow together on the original task", async () => {
+  vi.stubGlobal("fetch", async (url: string) => Response.json({ ...page, plan: scheduled,
+    items: [url.includes("?id=") ? merged : { ...mr, ...shipping, merge: merged.merge }] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  await screen.findByText("unit");
+  expect(document.querySelector("[data-task-merge]")?.getAttribute("data-task-merge")).toBe(merged.merge.mergeCommit);
+  expect(document.querySelector("[data-task-workflow]")?.getAttribute("data-task-workflow")).toBe("SUCCEEDED");
+  expect(button("submit-mr")).toBeNull();
+});
+
+it.each([{ mergeRequest: 18 }, { headCommit: started.baseCommit }, { mergeCommit: started.baseCommit }, { mergedAt: "later" }])(
+  "rejects mismatched merge evidence %j", async mismatch => {
+    vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [{ ...merged, merge: { ...merged.merge, ...mismatch } }] }));
+    const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
+    await expect(api.read(new AbortController().signal, id)).rejects.toMatchObject({ status: 409 });
+  });
+
+it("rejects an unknown iteration and a plan acknowledgement for a different actor", async () => {
+  const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
+  const signal = new AbortController().signal;
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, plan: { ...scheduled, iterations: [] }, items: [draft] }));
+  await expect(api.read(signal)).rejects.toMatchObject({ status: 409 });
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, version: 3, actorId: "other" }));
+  await expect(api.plan(signal, { action: "SCHEDULE", expectedPlanVersion: 2, ...shipping }, "schedule", "user"))
+    .rejects.toMatchObject({ status: 409 });
 });

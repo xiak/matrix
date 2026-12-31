@@ -8,6 +8,7 @@ matrix_go_library(
         "admission_workflow.go",
         "check_metrics.go",
         "development.go",
+        "development_plan.go",
         "doc.go",
         "execution_origin.go",
         "executor.go",
