@@ -2248,6 +2248,14 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("workflow-models?id=all", "", 400)
 	request("development-tasks?id=all", "", 400)
 	request("development-tasks?owner=other", "", 400)
+	request("test-requests?reviewerId=other", "", 400)
+	request("test-requests?id=all", "", 400)
+	testRequest := `{"action":"REQUEST","id":"task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requirementId":"req","requirementVersion":1,"mergeCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewerId":"qa","note":"verify","expectedVersion":0}`
+	request("test-requests", testRequest, 400)
+	for _, extra := range []string{`"actorId":"other"`, `"note":"extra"`, `"tests":null`, `"version":1`} {
+		request("test-requests", strings.TrimSuffix(testRequest, "}")+","+extra+"}", 400, "test")
+	}
+	request("development-tasks", testRequest, 400, "test")
 	request("development-tasks", `{"action":"CREATE","title":"dev"}`, 400)
 	for _, extra := range []string{`"sourceBranch":"main"`, `"mergeRequest":12`, `"ownerId":"other"`, `"headCommit":"123"`, `"title":"duplicate"`, `"workflowState":"SUCCEEDED"`} {
 		request("development-tasks", `{"action":"CREATE","title":"dev",`+extra+`}`, 400, "task")
@@ -2330,6 +2338,8 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		t.Fatal("workflow node catalog", err)
 	}
 	request("workflow-models", draft, 403, "model-save")
+	request("test-requests", testRequest, 403, "test")
+	request("test-requests", "", 403)
 	request("development-tasks", `{"action":"CREATE","title":"dev"}`, 403, "task")
 	request("workflow-models", strings.Replace(draft, `"id":"s"`, `"layout":{"position":{"x":-30,"y":0},"width":360},"id":"s"`, 1), 403, "model-layout")
 	digests := make(map[string]bool)

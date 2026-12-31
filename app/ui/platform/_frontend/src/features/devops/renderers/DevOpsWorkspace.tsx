@@ -93,15 +93,16 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const releasePage = reviewPage ?? (position.tab === "compose" ? "compose" : undefined);
   const [expectedReview, setExpectedReview] = useState<ReviewLink>();
   const reviewTrigger = useRef<HTMLButtonElement>(null);
+  const testingTrigger = useRef<HTMLButtonElement>(null);
   const developmentTrigger = useRef<HTMLButtonElement>(null);
   const requirementsTrigger = useRef<HTMLButtonElement>(null);
   const repositoriesTrigger = useRef<HTMLButtonElement>(null);
   const usageTrigger = useRef<HTMLButtonElement>(null);
   const marketTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterBack = useRef<"review" | "requirements" | "development" | "repositories" | "market" | "usage" | undefined>(undefined);
+  const focusAfterBack = useRef<"review" | "requirements" | "development" | "testing" | "repositories" | "market" | "usage" | undefined>(undefined);
   useEffect(() => {
     if (!releasePage && !planning && (!position.tab || position.tab === "projects") && focusAfterBack.current) {
-      const triggers = { review: reviewTrigger, development: developmentTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger, market: marketTrigger, usage: usageTrigger };
+      const triggers = { review: reviewTrigger, development: developmentTrigger, testing: testingTrigger, requirements: requirementsTrigger, repositories: repositoriesTrigger, market: marketTrigger, usage: usageTrigger };
       const trigger = triggers[focusAfterBack.current].current;
       if (trigger?.closest("[inert]")) projectSelect.current?.focus();
       else trigger?.focus();
@@ -435,7 +436,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         const pick = !!destination || personal && (managing || currentPage === "overview" && !releasePage);
         const needsPipelines = id === "software-releases";
         return {
-          ref: id === "task-management" ? developmentTrigger : id === "requirements" ? requirementsTrigger : id === "project-repositories" ? repositoriesTrigger
+          ref: id === "test-management" ? testingTrigger : id === "task-management" ? developmentTrigger : id === "requirements" ? requirementsTrigger : id === "project-repositories" ? repositoriesTrigger
             : id === "module-usage" ? usageTrigger : id === "task-market" ? marketTrigger : undefined,
           pending: projectPending || needsPipelines && status.pipelines === "loading",
           disabled: locked || (!pick && !selected) || needsPipelines && !canLoadPipelines,
@@ -482,12 +483,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />
       </Suspense>;
     }
-    if (tab === "task-management" && selected) {
+    if ((tab === "task-management" || tab === "test-management") && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <DevelopmentTasks key={JSON.stringify([partition, selected.id])} project={selected} subjectId={subjectId}
+        <DevelopmentTasks testing={tab === "test-management"} key={JSON.stringify([partition, selected.id, tab])} project={selected} subjectId={subjectId}
           routes={routes} tenant={tenant} credential={credential} backLabel={backLabel} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
-          onBack={() => { focusAfterBack.current = "development"; backToParent(); }} />
+          onBack={() => { focusAfterBack.current = tab === "test-management" ? "testing" : "development"; backToParent(); }} />
       </Suspense>;
     }
     if (tab === "project-repositories" && selected) {

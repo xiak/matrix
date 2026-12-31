@@ -78,7 +78,8 @@ it.each([{ tenantId: "other" }, { projectId: "other" }, { ownerId: "peer" }, { s
 const iteration = { id: "iteration-" + "c".repeat(32), title: "January", startDate: "2027-01-01", endDate: "2027-01-15" };
 const shipping = { requirementId: "shipping", requirementVersion: 1 };
 const scheduled = { version: 2, iterations: [iteration], requirements: [{ ...shipping, iterationId: iteration.id }] };
-const merged = { ...done, ...shipping, merge: { mergeRequest: 17, headCommit: mr.headCommit, mergeCommit: "d".repeat(40),
+const available = { testStatus: "AVAILABLE" as const };
+const merged = { ...done, ...shipping, ...available, tests: { current: true, criteria: "Confirm threshold", events: [] }, merge: { mergeRequest: 17, headCommit: mr.headCommit, mergeCommit: "d".repeat(40),
   mergedAt: "2027-01-04T12:00:00Z" } };
 it("keeps an assignee's task in the same directory and prevents the planner starting their branch", async () => {
   const assisted = { ...draft, ...shipping, ownerId: "member", assignedBy: "user" };
@@ -93,7 +94,7 @@ it("keeps an assignee's task in the same directory and prevents the planner star
 
 it("shows the confirmed merge and workflow together on the original task", async () => {
   vi.stubGlobal("fetch", async (url: string) => Response.json({ ...page, plan: scheduled,
-    items: [url.includes("?id=") ? merged : { ...mr, ...shipping, merge: merged.merge }] }));
+    items: [url.includes("?id=") ? merged : { ...mr, ...shipping, ...available, merge: merged.merge }] }));
   render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
   fireEvent.click(await screen.findByText(draft.title));
   await screen.findByText("unit");
@@ -118,3 +119,75 @@ it("rejects an unknown iteration and a plan acknowledgement for a different acto
   await expect(api.plan(signal, { action: "SCHEDULE", expectedPlanVersion: 2, ...shipping }, "schedule", "user"))
     .rejects.toMatchObject({ status: 409 });
 });
+
+const request = { action: "REQUEST", id, ...shipping, mergeCommit: merged.merge.mergeCommit, reviewerId: "qa",
+  note: "Check shipping threshold", expectedVersion: 0 } as const;
+const sent = { ...request, actorId: "user", recordedAt: "2027-01-04T12:01:00Z" };
+const review = { testStatus: "PENDING", testReviewerId: "qa", testUpdatedAt: sent.recordedAt } as const;
+const reviewTask = { ...merged, ...review, tests: { ...merged.tests, events: [sent] } };
+const queue = { ...page, ownerId: "qa", assigneeIds: ["qa"], testing: true };
+
+it("requests QA from the merged task and follows the same immutable merge after an uncertain write", async () => {
+  const keys: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      expect(url.endsWith("/test-requests")).toBe(true);
+      expect(JSON.parse(String(init.body))).toEqual(request);
+      keys.push(new Headers(init.headers).get("Idempotency-Key")!);
+      if (keys.length === 1) return Response.json({}, { status: 503 });
+      return Response.json({ ...page, event: sent });
+    }
+    return Response.json({ ...page, ...(url.includes("?id=") ? keys.length ?
+      { items: [reviewTask] } : { reviewerIds: ["qa"], items: [merged] } :
+      { items: [{ ...mr, ...shipping, ...available, merge: merged.merge }] }) });
+  });
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  const note = await screen.findByRole("textbox");
+  expect(button("request-testing")?.disabled).toBe(true);
+  fireEvent.change(note, { target: { value: request.note } });
+  await press("request-testing");
+  await screen.findByRole("alert");
+  await press("request-testing");
+  await waitFor(() => expect(document.querySelector('[data-task-testing="PENDING"]')).toBeTruthy());
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(button("pass-testing")).toBeNull();
+});
+
+it.each(["PASS", "RETURN"])("records an independent %s on the assigned QA page", async action => {
+  let saved = false;
+  const verdict = { ...request, action, expectedVersion: 1, note: "Checked both cases" };
+  const event = { ...verdict, actorId: "qa", recordedAt: "2027-01-04T12:02:00Z" };
+  const result = { ...reviewTask, testStatus: action === "PASS" ? "PASSED" : "RETURNED",
+    testUpdatedAt: event.recordedAt, tests: { ...merged.tests, events: [sent, event] } };
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    expect(url.includes("/test-requests")).toBe(true);
+    if (init.method === "POST") {
+      expect(JSON.parse(String(init.body))).toEqual(verdict);
+      saved = true;
+      return Response.json({ ...queue, event });
+    }
+    return Response.json({ ...queue, items: [url.includes("?id=") ? saved ? result : reviewTask :
+      { ...mr, ...shipping, ...review, merge: merged.merge }] });
+  });
+  render(<LocaleProvider><DevelopmentTasks {...props} subjectId="qa" testing /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  await screen.findByText(request.note);
+  expect(button("create-task")).toBeNull();
+  expect(button("request-testing")).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: verdict.note } });
+  await press(action === "PASS" ? "pass-testing" : "return-testing");
+  await screen.findByText(verdict.note);
+  expect(button("pass-testing")).toBeNull();
+  expect(button("return-testing")).toBeNull();
+});
+
+it.each([{ id: "other" }, { requirementVersion: 2 }, { actorId: "qa" }, { reviewerId: "other" },
+  { mergeCommit: started.baseCommit }, { expectedVersion: 2 }, { action: "PASS" }])(
+  "rejects QA records detached from the task or assigned tester %j", async mismatch => {
+    vi.stubGlobal("fetch", async () => Response.json({ ...queue, items: [{ ...reviewTask,
+      tests: { ...merged.tests, events: [{ ...sent, ...mismatch }] } }] }));
+    const api = developmentTasks("tenant", "shop", "qa", "test", installedRoutes);
+    await expect(api.read(new AbortController().signal, id, true)).rejects.toMatchObject({ status: 409 });
+  });

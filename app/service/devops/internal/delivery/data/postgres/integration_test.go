@@ -109,6 +109,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT UPDATE (command) ON delivery.development_plans TO matrix_devops_api",
 		"GRANT SELECT (evidence) ON delivery.development_merges TO matrix_devops_worker",
 		"GRANT DELETE ON delivery.development_merges TO matrix_devops_api",
+		"GRANT UPDATE (document) ON delivery.development_tests TO matrix_devops_api",
+		"GRANT SELECT ON delivery.development_tests TO matrix_devops_worker",
 		"GRANT SELECT (document) ON delivery.workflow_definitions TO matrix_devops_worker",
 		"GRANT DELETE ON delivery.workflow_node_events TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.workflow_instances TO matrix_devops_worker",
@@ -4671,6 +4673,85 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			d.Subject = another.Subject
 			return d, nil
 		}
+		peer.CanTest = true
+		qa, e := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{lead, peer}, provider, provider)
+		if e != nil {
+			t.Fatal(e)
+		}
+		handoff := domain.TaskTestCommand{Action: "REQUEST", ID: review.ID, Requirement: "address", Revision: 1, Commit: get().Merge.Commit, Reviewer: peer.Owner, Note: "Check alternate shipping address"}
+		if p, e := qa.Read(ctx, project, actor, review.ID, permit); e != nil || len(p.Reviewers) != 1 || p.Reviewers[0] != peer.Owner || p.Items[0].TestStatus != "AVAILABLE" || p.Items[0].Tests.Criteria != "check address" {
+			t.Fatal("testing eligibility", e)
+		}
+		if p, e := qa.Tests(ctx, project, another, "", asPeer); e != nil || len(p.Items) != 0 {
+			t.Fatal("leaked unsubmitted work", e)
+		}
+		if _, e := team.Test(ctx, project, actor, handoff, "test", permit); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("unconfigured QA", e)
+		}
+		wrong := handoff
+		wrong.Commit = review.Base
+		if _, e := qa.Test(ctx, project, actor, wrong, "test", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("substituted merge", e)
+		}
+		first, e := qa.Test(ctx, project, actor, handoff, "test", permit)
+		if e != nil || first.Event.Actor != lead.Owner {
+			t.Fatal("handoff", e)
+		}
+		if _, e := team.Tests(ctx, project, another, review.ID, asPeer); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("revoked QA route", e)
+		}
+		refused := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if a == iamv1.ActionDevOpsRequirementReview {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return asPeer(a, k, id)
+		}
+		if _, e := qa.Tests(ctx, project, another, "", refused); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("revoked review grant", e)
+		}
+		if p, e := qa.Tests(ctx, project, another, "", asPeer); e != nil || len(p.Items) != 1 || p.Items[0].TestStatus != "PENDING" || p.Items[0].ID != review.ID || !p.Testing {
+			t.Fatal("inbox scope", e)
+		}
+		decision := handoff
+		decision.Action, decision.Note, decision.Expected = "RETURN", "Missing result for alternate address", 1
+		if _, e := qa.Test(ctx, project, actor, decision, "return", permit); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("developer signed off", e)
+		}
+		if _, e := qa.Test(ctx, project, another, decision, "return", refused); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("revoked decision", e)
+		}
+		if _, e := qa.Test(ctx, project, another, decision, "return", asPeer); e != nil {
+			t.Fatal("return", e)
+		}
+		if duplicate, e := qa.Test(ctx, project, actor, handoff, "test", permit); e != nil || duplicate.Event != first.Event {
+			t.Fatal("lost request receipt", e)
+		}
+		if p, e := qa.Read(ctx, project, actor, review.ID, permit); e != nil || p.Items[0].TestStatus != "RETURNED" || p.Items[0].Tests.Events[1].Note != decision.Note {
+			t.Fatal("return not visible", e)
+		}
+		handoff.Expected, handoff.Note = 2, "Included alternate address evidence"
+		if _, e := qa.Test(ctx, project, actor, handoff, "test", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("changed replay", e)
+		}
+		if _, e := qa.Test(ctx, project, actor, handoff, "retest", permit); e != nil {
+			t.Fatal("retest", e)
+		}
+		if _, e := qa.Test(ctx, project, another, decision, "stale", asPeer); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("stale verdict", e)
+		}
+		decision.Action, decision.Expected, decision.Note = "PASS", 3, "Both address cases verified"
+		verdicts := make(chan error, 2)
+		for _, key := range []string{"pass-one", "pass-two"} {
+			go func() { _, err := qa.Test(ctx, project, another, decision, key, asPeer); verdicts <- err }()
+		}
+		a1, a2 := <-verdicts, <-verdicts
+		if !(a1 == nil && errors.Is(a2, domain.ErrFlowConflict) || a2 == nil && errors.Is(a1, domain.ErrFlowConflict)) {
+			t.Fatal("duplicate verdict", a1, a2)
+		}
+		if p, e := restart().Read(ctx, project, actor, review.ID, permit); e != nil || p.Items[0].TestStatus != "PASSED" || len(p.Items[0].Tests.Events) != 4 || p.Items[0].Instance != running.Instance {
+			t.Fatal("verdict after restart", e)
+		}
+
 		cycle := domain.DevelopmentCommand{Action: "CREATE_ITERATION", Title: "March checkout", Start: "2027-03-01", End: "2027-03-10", PlanVersion: &zero}
 		if _, e := team.Plan(ctx, project, another, cycle, "no-plan", asPeer); !errors.Is(e, port.ErrPermissionDenied) {
 			t.Fatal("peer planned", e)
@@ -4792,6 +4873,19 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if failed := get(); failed.StateOfFlow != "FAILED" || failed.Runs[0].State != "FAILED" || failed.Runs[1].State != "SKIPPED" || failed.Runs[1].Run != "" {
 			t.Fatal("continued after checkout timeout", failed)
 		}
+		handoff.ID, handoff.Expected = d.ID, 0
+		if _, e := qa.Test(ctx, project, actor, handoff, "failed-test", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("failed check sent to QA", e)
+		}
+		req.Expected = &v1
+		req.Criteria = "New criteria"
+		if _, e := ledger.Requirement(ctx, "", project, "address", 0, actor, &req, "next-revision", permit); e != nil {
+			t.Fatal("new revision", e)
+		}
+		if p, e := qa.Tests(ctx, project, another, review.ID, asPeer); e != nil || p.Items[0].TestStatus != "STALE" || p.Items[0].Tests.Criteria != "check address" || len(p.Items[0].Tests.Events) != 4 {
+			t.Fatal("QA followed another requirement revision", e)
+		}
+
 	})
 
 	// The two subscriptions consume the same run journal but have separate

@@ -16,11 +16,15 @@ import (
 
 type DevelopmentRecord struct {
 	Task         domain.DevelopmentTask
+	Tests        *domain.TaskVerification
 	Merge        *domain.TaskMerge
 	Key, Request string
 }
 type developmentTransaction interface {
 	WorkflowTransaction
+	ReviewRecords(context.Context, domain.DevelopmentRoute, string) ([]DevelopmentRecord, error)
+	PreviousTaskTest(context.Context, domain.DevelopmentRoute, string) (domain.TaskTestEvent, bool, error)
+	AppendTaskTest(context.Context, domain.DevelopmentTask, domain.TaskTestEvent, string, string) error
 	PlanEntries(context.Context, domain.DevelopmentRoute) ([]PlanEntry, error)
 	AppendPlan(context.Context, domain.DevelopmentRoute, PlanEntry, string) error
 	AppendTaskMerge(context.Context, domain.DevelopmentTask, domain.TaskMerge) error
@@ -62,12 +66,18 @@ type DevelopmentRun struct {
 }
 type DevelopmentView struct {
 	domain.DevelopmentTask
-	Merge       *domain.TaskMerge `json:"merge,omitempty"`
-	Instance    string            `json:"instanceId,omitempty"`
-	StateOfFlow string            `json:"workflowState,omitempty"`
-	Runs        []DevelopmentRun  `json:"runs,omitempty"`
+	TestStatus   string                   `json:"testStatus,omitempty"`
+	TestReviewer string                   `json:"testReviewerId,omitempty"`
+	TestedAt     time.Time                `json:"testUpdatedAt,omitzero"`
+	Tests        *domain.TaskVerification `json:"tests,omitempty"`
+	Merge        *domain.TaskMerge        `json:"merge,omitempty"`
+	Instance     string                   `json:"instanceId,omitempty"`
+	StateOfFlow  string                   `json:"workflowState,omitempty"`
+	Runs         []DevelopmentRun         `json:"runs,omitempty"`
 }
 type DevelopmentPage struct {
+	Testing    bool                   `json:"testing,omitempty"`
+	Reviewers  []string               `json:"reviewerIds,omitempty"`
 	Plan       domain.DevelopmentPlan `json:"plan"`
 	CanPlan    bool                   `json:"canPlan"`
 	Assignees  []string               `json:"assigneeIds"`
@@ -204,17 +214,26 @@ func latestTasks(rows []DevelopmentRecord) []DevelopmentRecord {
 	return tasks
 }
 func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Authorization, id string, auth TaskAuthorization) (DevelopmentPage, error) {
-	var zero DevelopmentPage
+
 	if id != "" && !domain.ValidDevelopmentID(id) {
-		return zero, domain.ErrDevelopment
+		return DevelopmentPage{}, domain.ErrDevelopment
 	}
 	x, err := s.access(ctx, p, a, auth, false)
 	if err != nil {
-		return zero, err
+		return DevelopmentPage{}, err
 	}
-	r := x.route
-	page := DevelopmentPage{Plan: domain.NewDevelopmentPlan(), CanPlan: r.CanPlan, Assignees: s.eligible(r), Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Repository: x.binding.Spec.RepositoryPath, Target: x.binding.Spec.TrustedDefaultBranch, Workflow: x.definition.Name}
-	err = s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
+	return s.read(ctx, x, a, id, auth, false)
+}
+
+func (s *Development) read(ctx context.Context, x developmentAccess, a port.Authorization, id string, auth TaskAuthorization, testing bool) (DevelopmentPage, error) {
+	var zero DevelopmentPage
+	r, p := x.route, x.route.Project
+	page := DevelopmentPage{Testing: testing, Plan: domain.NewDevelopmentPlan(), CanPlan: r.CanPlan, Assignees: s.eligible(r), Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Repository: x.binding.Spec.RepositoryPath, Target: x.binding.Spec.TrustedDefaultBranch, Workflow: x.definition.Name}
+	if testing {
+		page.CanPlan = false
+		page.Assignees = []string{r.Owner}
+	}
+	err := s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
 		t, ok := tx.(developmentTransaction)
 		if !ok {
 			return ErrPreconditionFailed
@@ -222,7 +241,11 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 		if err := x.verify(ctx, t, false); err != nil {
 			return err
 		}
-		rows, err := t.DevelopmentRecords(ctx, r, id)
+		fetch := t.DevelopmentRecords
+		if testing {
+			fetch = t.ReviewRecords
+		}
+		rows, err := fetch(ctx, r, id)
 		if err != nil {
 			return err
 		}
@@ -235,10 +258,30 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 			d := record.Task
 			owner := r.Execution()
 			owner.Owner = d.Owner
-			if !slices.Contains(page.Assignees, d.Owner) || d.Owner != r.Owner && d.AssignedBy != r.Owner || !d.Matches(owner, x.binding, x.connection) {
+			if !d.Matches(owner, x.binding, x.connection) {
+				continue
+			}
+			if testing {
+				if !assignedTest(record, r.Owner) {
+					return domain.ErrFlowConflict
+				}
+			} else if !slices.Contains(page.Assignees, d.Owner) || d.Owner != r.Owner && d.AssignedBy != r.Owner {
 				continue
 			}
 			view := DevelopmentView{DevelopmentTask: d, Merge: record.Merge}
+			if v := record.Tests; v != nil {
+				view.TestStatus = v.Status()
+				if n := len(v.Events); n > 0 {
+					view.TestReviewer = v.Events[n-1].Reviewer
+					view.TestedAt = v.Events[n-1].At
+				}
+				if id != "" {
+					view.Tests = v
+					if !testing && r.Owner == d.Owner && (view.TestStatus == "AVAILABLE" || view.TestStatus == "RETURNED") && len(v.Events) < domain.MaxTaskTestEvents {
+						page.Reviewers = s.testers(d)
+					}
+				}
+			}
 			if id != "" && d.State == domain.TaskInReview {
 				i, found, err := t.LoadWorkflow(ctx, p, d.InstanceID())
 				if err != nil {
@@ -262,6 +305,9 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 				return ErrReplayConflict
 			}
 			page.Items = append(page.Items, view)
+		}
+		if testing {
+			sortTests(page.Items)
 		}
 		if id != "" && len(page.Items) != 1 {
 			return ErrPreconditionFailed

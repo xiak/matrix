@@ -44,3 +44,6 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: var(--xiak-spacing-default);
 }
+.note { display: grid; gap: var(--xiak-spacing-tight); white-space: pre-wrap; line-height: 1.5; }
+.block li[data-test-event] { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: var(--xiak-spacing-default); }
+.block li[data-test-event] bdi, .block li[data-test-event] strong { flex: none; max-width: 100%; }

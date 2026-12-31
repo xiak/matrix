@@ -19,6 +19,7 @@ var developmentSHA = regexp.MustCompile("^[a-f0-9]{40}$")
 // An operator grants a specific Matrix member a single project repository and
 // an executable change workflow. No client-supplied URL, ref or commit.
 type DevelopmentRoute struct {
+	CanTest    bool              `json:"canTest,omitempty"`
 	CanPlan    bool              `json:"canPlan,omitempty"`
 	Tenant     devops.TenantID   `json:"tenantId"`
 	Project    devops.ResourceID `json:"projectId"`
@@ -29,8 +30,8 @@ type DevelopmentRoute struct {
 	Digest     string            `json:"workflowDigest"`
 }
 
-// Execution authority never inherits a coordinator's planning permission.
-func (r DevelopmentRoute) Execution() DevelopmentRoute { r.CanPlan = false; return r }
+// Operator capabilities are not part of a task's frozen execution identity.
+func (r DevelopmentRoute) Execution() DevelopmentRoute { r.CanPlan, r.CanTest = false, false; return r }
 
 func (r DevelopmentRoute) Valid() bool {
 	return devops.ValidateResourceScope(devops.ResourceScope{TenantID: r.Tenant}) == nil && devops.ValidateID("project", string(r.Project)) == nil &&
@@ -122,7 +123,7 @@ func (d DevelopmentTask) Spec() devops.RepositoryBindingSpec {
 }
 func validTip(s string) bool { return developmentSHA.MatchString(s) && strings.Trim(s, "0") != "" }
 func (d DevelopmentTask) Valid() bool {
-	if d.CanPlan || d.AssignedBy != "" && (d.AssignedBy == d.Owner || !validProjectText(d.AssignedBy, 128, false)) || !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
+	if d.CanTest || d.CanPlan || d.AssignedBy != "" && (d.AssignedBy == d.Owner || !validProjectText(d.AssignedBy, 128, false)) || !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
 		(d.Requirement != "" && (!ValidRequirementID(d.Requirement) || d.RequirementVersion == 0)) || d.Requirement == "" && d.RequirementVersion != 0 ||
 		devops.ValidateDigest("sourceDigest", d.SourceDigest) != nil || devops.ValidateID("binding", string(d.Binding)) != nil || devops.ValidateDigest("bindingDigest", d.BindingDigest) != nil ||
 		devops.ValidateRepositoryBindingSpec(d.Spec()) != nil || d.Branch != "feat/devops-candidates/"+d.ID || d.Branch == d.Target || devops.ValidateTrustedDefaultBranch(d.Target) != nil || devops.ValidateTrustedDefaultBranch(d.Branch) != nil {
