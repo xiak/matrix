@@ -19,6 +19,7 @@ import { RunDetails } from "./DeliveryWorkbench";
 import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
 import { ReleaseDutyDialog } from "./ReleaseDutyDialog";
 import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
+import { JiraAccess } from "./JiraAccess";
 import { RequirementEditor } from "./RequirementEditor";
 import { ScheduleTools, VersionCalendar, type ScheduleView } from "./VersionCalendar";
 import { ReleaseBaseline } from "./ReleaseBaseline";
@@ -48,6 +49,7 @@ function State({ value }: { value: RequirementState }) {
 export default function ProjectRequirements({ routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new">();
+  const [jira, showJira] = useState(false);
   const [pages, browse] = useState<string[]>([]);
   const [position, remember] = useState<CursorPosition>();
   const [view, update] = useState<ScheduleView>({});
@@ -74,7 +76,12 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
       back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
       refresh={{ action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
         onClick: () => { deny(false); reload(revision + 1); } }}
-      actions={!denied && !salesClosed && !linked && <CreateButton data-action="new-requirement" label={t("new")} onClick={() => open("new")} />} />}
+      actions={!denied && !linked && <>
+        <Button variant="secondary" data-action="jira-access" aria-haspopup="dialog" onClick={() => showJira(true)}>{t("jira.title")}</Button>
+        {!salesClosed && <CreateButton data-action="new-requirement" label={t("new")} onClick={() => open("new")} />}
+      </>} />}
+    {jira && !selection && !denied && <JiraAccess key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
+      expired={onExpired} close={() => showJira(false)} />}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
       !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} result={result} pages={pages}
         initial={position} remember={remember} browse={browse} open={open} view={view} update={update} search={(release) => {
@@ -174,7 +181,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
   const [reviewing, review] = useState(false);
   const [decision, decide] = useState<Decision>();
   const [busy, pending] = useState(false);
-  const [problem, fail] = useState<"changed" | "createConflict" | "unknown" | "invalid">();
+  const [problem, fail] = useState<"changed" | "createConflict" | "jiraConflict" | "unknown" | "invalid">();
   const draftId = useRef<string>(undefined);
   const key = useRef<{ intent: string; token: string }>(undefined);
   const request = useRef<AbortController>(undefined);
@@ -218,7 +225,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
         source.onDenied();
         if (code === 401) source.onExpired();
       } else if (code === 409) {
-        fail(item ? "changed" : "createConflict");
+        fail(item ? "changed" : command.action === "SAVE" && command.jira ? "jiraConflict" : "createConflict");
       } else fail(code === 400 || code === 422 ? "invalid" : "unknown");
     } finally {
       clearTimeout(timer);
@@ -267,7 +274,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
     {result?.error && <Alert status="warning">{t(result.error)}</Alert>}
     {problem && <Alert status="warning">{t(problem)}</Alert>}
     {!result && !editable && <Spinner />}
-    {editable ? <RequirementEditor source={source} item={item ?? undefined} busy={busy} stale={problem === "changed"}
+    {editable ? <RequirementEditor client={client} subject={subjectId} source={source} item={item ?? undefined} busy={busy} stale={problem === "changed"}
       onCancel={() => {
         if (!item) return open();
         edit(false);
@@ -307,6 +314,9 @@ function Details({ item, busy, inspect, check }: {
   return <div className={styles.split}>
     <section className={styles.content}>
       <Typography.Title level={2} as="h3">{item.title}</Typography.Title>
+      {item.jira && <div className={styles.row} data-jira-source={item.jira.key}>
+        <strong>{t("jira.source")} · {item.jira.key}</strong><Badge status="info">{item.jira.status}</Badge>
+        <span>{item.jira.updatedAt}</span></div>}
       <section><h4>{t("design")}</h4><p>{item.design}</p></section>
       <section><h4>{t("criteria")}</h4><p>{item.criteria}</p></section>
       <section>

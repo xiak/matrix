@@ -41,7 +41,7 @@ func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, 
 		return out, nil
 	}
 	r := &out.Item
-	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || len(out.Decisions) < 3 || r.Changes == nil || len(r.Changes) > 8 {
+	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || r.Jira != (domain.TicketRevision{}) && !r.Jira.Valid() || len(out.Decisions) < 3 || r.Changes == nil || len(r.Changes) > 8 {
 		return mainline.RequirementRecord{}, domain.ErrPublicationDenied
 	}
 	return out, nil

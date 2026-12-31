@@ -1219,7 +1219,7 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		fact := WorkflowChange{Scope: d.Scope, Project: d.Project, Source: "git", Repository: "123", Binding: "binding", BindingDigest: ContentDigest([]byte("bound")), Branch: "topic", Target: "main", Change: normalizedChange().Change}
+		fact := WorkflowTrigger{Scope: d.Scope, Project: d.Project, Source: "git", Repository: "123", Binding: "binding", BindingDigest: ContentDigest([]byte("bound")), Branch: "topic", Target: "main", Change: normalizedChange().Change}
 		return d, WorkflowStart{ID: fact.InstanceID(d.ID), Trigger: fact, Workflow: d.ID, Revision: d.Revision, Digest: d.Digest, At: now.Add(2 * time.Second), Targets: map[devops.ResourceID]devops.PipelineRevisionReference{"build": {ID: "pipeline-revision-" + devops.ResourceID(strings.Repeat("e", 48)), ContentDigest: ContentDigest([]byte("build")), Revision: 3}}}
 	}
 	d, start := setup(graph)
@@ -1306,5 +1306,87 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 		if _, err := RestoreWorkflow(def, fact, nil); !errors.Is(err, ErrInvalidFlow) {
 			t.Fatal("unsupported node ran", n.Kind, err)
 		}
+	}
+}
+
+func TestTicketWorkflowBindsClaimReceiptAndObservedVersion(t *testing.T) {
+	now := time.Now().UTC()
+	actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "editor"}
+	g := WorkflowGraph{Stages: []WorkflowStage{{ID: "first", Name: "Load"}, {ID: "last", Name: "Move"}}, Nodes: []WorkflowNode{
+		{ID: "issue", Stage: "first", Name: "Issue", Kind: "JIRA_SYNC", KindVersion: 1, Direction: "PULL", Needs: []string{}},
+		{ID: "advance", Stage: "last", Name: "Advance", Kind: "JIRA_TRANSITION", KindVersion: 1, TargetStatus: "Done", Needs: []string{"issue"}},
+	}}
+	var zero uint64
+	d, err := (WorkflowDefinition{}).Apply("org", "shop", actor, WorkflowCommand{Action: "SAVE", Name: "Issue progress", Expected: &zero, Subject: "REQUIREMENT", Graph: &g}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = d.Apply("org", "shop", actor, WorkflowCommand{Action: "ACTIVATE", ID: d.ID, Digest: d.Digest, Expected: &d.Revision}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := JiraIssue{Revision: TicketRevision{Connection: ContentDigest([]byte("route")), Grant: ContentDigest([]byte("first")), ProjectID: "1", ID: "2", Key: "OPS-2", StatusID: "5", Status: "Ready", Updated: now}, Summary: "Delivery"}
+	issue.Revision.Digest = issue.Digest()
+	c := WorkflowTrigger{Scope: d.Scope, Project: d.Project, Ticket: issue.Revision}
+	start := WorkflowStart{ID: c.InstanceID(d.ID), Trigger: c, Workflow: d.ID, Revision: d.Revision, Digest: d.Digest, At: now, Targets: map[devops.ResourceID]devops.PipelineRevisionReference{}}
+	reconnected := c
+	reconnected.Ticket.Grant = ContentDigest([]byte("second"))
+	if start.ID != reconnected.InstanceID(d.ID) {
+		t.Fatal("reconnect replayed an observed ticket")
+	}
+	reconnected.Ticket.Updated = now.Add(time.Millisecond)
+	if start.ID == reconnected.InstanceID(d.ID) {
+		t.Fatal("distinct update suppressed")
+	}
+	move := JiraMove{ID: "23", Name: "Finish", TargetID: "7", Target: "Done"}
+	withScreen := move
+	withScreen.RequiresInput = true
+	for _, moves := range [][]JiraMove{nil, {move, move}, {withScreen}} {
+		if _, err := issue.Resolve(moves, move.Target); err == nil {
+			t.Fatal("unavailable or ambiguous move")
+		}
+	}
+	syncEvent := WorkflowEvent{Sequence: 1, At: now, Kind: WorkflowSynced, Node: "issue", Snapshot: issue}
+	claim := WorkflowEvent{Sequence: 2, At: now, Kind: WorkflowClaimed, Node: "advance", Move: move}
+	after := issue
+	after.Revision.StatusID, after.Revision.Status = move.TargetID, move.Target
+	after.Revision.Digest = after.Digest()
+	receipt := WorkflowEvent{Sequence: 3, At: now, Kind: WorkflowTransitioned, Node: "advance", Receipt: after.Revision}
+	replay := func(events ...WorkflowEvent) (WorkflowInstance, error) { return RestoreWorkflow(d, start, events) }
+	wait, err := replay(syncEvent, claim)
+	if err != nil || wait.State != "RUNNING" || len(wait.Ready()) != 0 {
+		t.Fatal("claimed write became callable after restart", err)
+	}
+	for _, modify := range []func(*TicketRevision){
+		func(r *TicketRevision) { r.ID = "99" },
+		func(r *TicketRevision) { r.Grant = reconnected.Ticket.Grant },
+		func(r *TicketRevision) { r.Connection = ContentDigest([]byte("other")) },
+		func(r *TicketRevision) { r.StatusID = move.ID },
+		func(r *TicketRevision) { r.Updated = now.Add(-time.Minute) },
+	} {
+		wrong := receipt
+		modify(&wrong.Receipt)
+		if _, err := replay(syncEvent, claim, wrong); err == nil {
+			t.Fatal("foreign receipt accepted")
+		}
+	}
+	premature := receipt
+	premature.Sequence = 2
+	if _, err := replay(syncEvent, premature); err == nil {
+		t.Fatal("success before claim")
+	}
+	unconfirmed := WorkflowEvent{Sequence: 3, At: now.Add(2 * time.Minute), Kind: WorkflowUnconfirmed, Node: "advance"}
+	review, err := replay(syncEvent, claim, unconfirmed)
+	if err != nil || review.Steps["advance"].Reason != "VERIFY_JIRA" || review.State != "FAILED" {
+		t.Fatal("missing verification state", err)
+	}
+	late := receipt
+	late.At, late.Sequence = now.Add(3*time.Minute), 4
+	if err := review.Apply(late); err == nil {
+		t.Fatal("late receipt rewrote a terminal result")
+	}
+	done, err := replay(syncEvent, claim, receipt)
+	if err != nil || done.State != "SUCCEEDED" {
+		t.Fatal("matching receipt", err)
 	}
 }

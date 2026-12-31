@@ -36,6 +36,7 @@ type RequirementSummary struct {
 }
 
 type Requirement struct {
+	Jira TicketRevision `json:"jira,omitzero"`
 	RequirementSummary
 	Scope    devops.ResourceScope `json:"scope"`
 	Project  devops.ResourceID    `json:"projectId"`
@@ -50,6 +51,7 @@ type Requirement struct {
 }
 
 type RequirementCommand struct {
+	Jira      TicketRevision      `json:"jira,omitzero"`
 	Action    string              `json:"action"`
 	Expected  *uint64             `json:"expectedVersion"`
 	Title     string              `json:"title,omitempty"`
@@ -77,7 +79,7 @@ func validProjectText(s string, limit int, lines bool) bool {
 func ValidRequirementRelease(name string) bool { return validProjectText(name, 64, false) }
 
 func (c RequirementCommand) Validate() error {
-	if c.Expected == nil || *c.Expected >= devops.MaximumContractInteger {
+	if c.Jira != (TicketRevision{}) && (c.Action != "SAVE" || !c.Jira.Valid()) || c.Expected == nil || *c.Expected >= devops.MaximumContractInteger {
 		return ErrInvalidRequirement
 	}
 	switch c.Action {
@@ -125,6 +127,7 @@ func (r Requirement) Apply(actor devops.SubjectRef, c RequirementCommand, now ti
 		if r.State == "ACCEPTED" {
 			return Requirement{}, ErrRequirementConflict
 		}
+		r.Jira = c.Jira
 		r.Title, r.Release, r.PlannedAt = c.Title, c.Release, c.PlannedAt.UTC()
 		r.Risk, r.Design, r.Criteria = c.Risk, c.Design, c.Criteria
 		r.Changes = append([]RequirementChange{}, c.Changes...)

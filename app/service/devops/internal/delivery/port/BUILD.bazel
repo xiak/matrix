@@ -6,6 +6,7 @@ matrix_go_library(
     srcs = [
         "audit.go",
         "build_executor.go",
+        "jira.go",
         "runner.go",
         "security.go",
         "source.go",
@@ -17,6 +18,7 @@ matrix_go_library(
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//api/iam/v1:iam",
+        "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/runnerlog",
     ],
 )

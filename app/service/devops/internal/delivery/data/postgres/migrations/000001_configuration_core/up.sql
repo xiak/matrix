@@ -1482,6 +1482,41 @@ CREATE TABLE IF NOT EXISTS delivery.gitlab_grants (
 ALTER TABLE delivery.gitlab_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.gitlab_grants FORCE ROW LEVEL SECURITY;
 
+-- Empty member denotes project automation. Only the current sealed material
+-- is retained. Revision tombstones fence concurrent refresh and revocation.
+CREATE TABLE IF NOT EXISTS delivery.jira_grants (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    member_id text COLLATE "C" NOT NULL CHECK (member_id='' OR member_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'),
+    connection_digest text COLLATE "C" NOT NULL CHECK (connection_digest ~ '^sha256:[a-f0-9]{64}$'),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    sealed bytea CHECK (octet_length(sealed) BETWEEN 28 AND 65536),
+    PRIMARY KEY (tenant_id,member_id,connection_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id)
+);
+ALTER TABLE delivery.jira_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.jira_grants FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS delivery.jira_grant_log (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    member_id text COLLATE "C" NOT NULL,
+    connection_digest text COLLATE "C" NOT NULL,
+    version bigint NOT NULL CHECK (version>0),
+    action text NOT NULL CHECK (action IN ('AUTHORIZE','EXCHANGE','EXCHANGE_CONFIRMED','ENABLE','DISCONNECT','PAUSE','RESUME','REFRESH','REFRESH_CONFIRMED')),
+    actor text NOT NULL,
+    decision text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,member_id,connection_digest,version),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    FOREIGN KEY (tenant_id,member_id,connection_digest)
+        REFERENCES delivery.jira_grants(tenant_id,member_id,connection_digest),
+    CHECK ((actor<>'' AND decision<>'' AND (member_id='' OR member_id=actor))
+        OR (actor='' AND decision='' AND action IN ('REFRESH','REFRESH_CONFIRMED')))
+);
+ALTER TABLE delivery.jira_grant_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.jira_grant_log FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.repository_lookups (
     tenant_id text COLLATE "C" NOT NULL,
     ticket text COLLATE "C" NOT NULL,
@@ -2575,7 +2610,7 @@ ALTER TABLE delivery.workflow_instances FORCE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS delivery.workflow_node_events (
     tenant_id text COLLATE "C" NOT NULL,
     instance_id text COLLATE "C" NOT NULL,
-    sequence integer NOT NULL CHECK (sequence BETWEEN 1 AND 64),
+    sequence integer NOT NULL CHECK (sequence BETWEEN 1 AND 67),
     node_id text COLLATE "C" NOT NULL,
     kind text COLLATE "C" NOT NULL,
     run_id text COLLATE "C",
@@ -2593,8 +2628,13 @@ CREATE TABLE IF NOT EXISTS delivery.workflow_node_events (
         AND document->>'sourceEventId' IS NOT DISTINCT FROM source_event_id
         AND document->>'inputDigest' IS NOT DISTINCT FROM input_digest
         AND ((kind='INVOCATION_BLOCKED'
-               AND document->>'reason' IN ('CHANGE_SUPERSEDED','WORKFLOW_CHANGED','REVISION_CHANGED','SALES_CLOSED')
+               AND document->>'reason' IN ('CHANGE_SUPERSEDED','WORKFLOW_CHANGED','REVISION_CHANGED','SALES_CLOSED','JIRA_MOVE_UNAVAILABLE')
                AND run_id IS NULL AND input_digest IS NULL AND source_event_id IS NULL)
+           OR (kind IN ('ISSUE_SYNCED','TRANSITION_CLAIMED','ISSUE_TRANSITIONED','TRANSITION_UNCONFIRMED')
+               AND run_id IS NULL AND input_digest IS NULL AND source_event_id IS NULL
+               AND (document ? 'snapshot')=(kind='ISSUE_SYNCED')
+               AND (document ? 'move')=(kind='TRANSITION_CLAIMED')
+               AND (document ? 'receipt')=(kind='ISSUE_TRANSITIONED'))
            OR (kind IN ('PIPELINE_INVOKED','PIPELINE_COMPLETED') AND run_id IS NOT NULL
                AND source_event_id IS NOT NULL AND input_digest IS NOT NULL))
         AND CASE WHEN kind='PIPELINE_COMPLETED' THEN document->>'outcome' IN ('SUCCEEDED','FAILED','CANCELLED')
@@ -3221,7 +3261,7 @@ BEGIN
         'source_archives', 'build_receipts', 'check_receipts',
         'pipeline_run_logs', 'check_history', 'stage_history',
         'mutations', 'audit_operations',
-        'repository_lookups', 'gitlab_grants',
+        'repository_lookups', 'gitlab_grants', 'jira_grants', 'jira_grant_log',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
         'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
@@ -5210,7 +5250,14 @@ BEGIN
           AND i.project_id=admitted_project_id AND i.document#>'{trigger,change}'=submitted_event#>'{spec,change}'
           AND i.document#>>'{trigger,repositoryBindingId}'=admitted_repository_binding_id
           AND i.document#>>'{trigger,repositoryBindingDigest}'=admitted_repository_binding_digest
-          AND d.document->>'action'='ACTIVATE' AND d.document->>'subject'='CHANGE'
+          AND d.document->>'action'='ACTIVATE'
+          AND ((d.document->>'subject'='CHANGE' AND NOT (i.document->'trigger' ? 'ticket'))
+            OR (d.document->>'subject'='REQUIREMENT' AND EXISTS (
+                SELECT FROM delivery.workflow_node_events s
+                CROSS JOIN LATERAL jsonb_array_elements(d.document#>'{graph,nodes}') root
+                WHERE s.tenant_id=i.tenant_id AND s.instance_id=i.id AND s.sequence=1 AND s.kind='ISSUE_SYNCED'
+                  AND root->>'id'=s.node_id AND root->>'kind'='JIRA_SYNC' AND root->>'direction'='PULL'
+                  AND root->>'kindVersion'='1' AND s.document#>'{snapshot,revision}'=i.document#>'{trigger,ticket}')))
           AND d.document->>'digest'=i.document->>'digest'
           AND node->>'id'=e.node_id AND node->>'kind'='PIPELINE' AND node->>'kindVersion'='1'
           AND node->>'mode'='INVOKE' AND node->>'pipelineId'=submitted_runs#>>'{0,pipelineId}'
@@ -11511,6 +11558,9 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
          matrix_devops_check_reporter;
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.jira_grants TO matrix_devops_api;
+GRANT UPDATE (version,sealed) ON delivery.jira_grants TO matrix_devops_api;
+GRANT INSERT ON delivery.jira_grant_log TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.team_task_revisions, delivery.workflow_definitions,
     delivery.workflow_instances, delivery.workflow_node_events TO matrix_devops_api;

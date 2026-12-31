@@ -12,6 +12,7 @@ matrix_go_library(
         "//app/service/devops/internal/delivery/data/executorgatewayhttp",
         "//app/service/devops/internal/delivery/data/gitea",
         "//app/service/devops/internal/delivery/data/iamhttp",
+        "//app/service/devops/internal/delivery/data/jira",
         "//app/service/devops/internal/delivery/data/paashttp",
         "//app/service/devops/internal/delivery/data/postgres",
         "//app/service/devops/internal/delivery/data/sourcecredentialfile",

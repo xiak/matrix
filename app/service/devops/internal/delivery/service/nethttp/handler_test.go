@@ -305,6 +305,71 @@ func TestRepositorySourceDirectoryIsProjectScopedAndReturnsOnlyLabels(t *testing
 	}
 }
 
+type jiraAccounts struct {
+	port.Jira
+	principal port.JiraPrincipal
+}
+
+func (j *jiraAccounts) Account(_ context.Context, p port.JiraPrincipal, _ port.Authorization, c port.JiraAccountCommand) (port.JiraAccount, error) {
+	j.principal = p
+	return port.JiraAccount{Connection: domain.ContentDigest([]byte("installed")), ProjectKey: "TEST", ProjectID: "10000", Team: c.Team, Status: "UNLINKED", BaseURL: "https://jira.example.test/jira"}, nil
+}
+
+func TestJiraCommandBindsTheCallingUserOrProjectAndNeverEchoesSecrets(t *testing.T) {
+	const path = "/v1/projects/project-one/jira"
+	for _, tc := range []struct {
+		body   string
+		deny   int
+		status int
+		member string
+	}{
+		{`{"action":"STATUS"}`, 0, 200, "user-authorized"},
+		{`{"action":"STATUS","team":true}`, 0, 200, ""},
+		{`{"action":"STATUS"}`, 2, 403, ""},
+		{`{"action":"STATUS","team":true}`, 3, 403, ""},
+		{`{"action":"STATUS","team":true}`, 4, 403, ""},
+		{`{"action":"STATUS","actor":"hidden"}`, 0, 400, ""},
+		{`{"action":"STATUS","code":""}`, 0, 400, ""},
+		{`{"action":"STATUS","expectedVersion":null}`, 0, 400, ""},
+		{`{"action":"STATUS","team":null}`, 0, 400, ""},
+		{`{"action":"AUTHORIZE","accessToken":"example-secret","expectedVersion":0}`, 0, 400, ""},
+		{`{"action":"DISCONNECT","expectedVersion":1,"team":false,"team":true}`, 0, 400, ""},
+		{`{"action":"PAUSE","expectedVersion":1}`, 0, 400, ""},
+		{`{"action":"ISSUE","issueKey":"DEV-1","url":"https://example.org"}`, 0, 400, ""},
+		{`{"action":"EXCHANGE","state":"wrong","expectedVersion":1,"code":"example-secret"}`, 0, 400, ""},
+	} {
+		a := &permissionViewer{}
+		a.denyAt = tc.deny
+		a.check = func(r port.AuthorizationRequest, d *port.Authorization) error {
+			d.DecisionID = "decision-" + string(r.Action)
+			return nil
+		}
+		provider := &jiraAccounts{}
+		h, e := NewHandler(a, newFakeWorkflow(t), Config{
+			Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+			SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: &personalDirectory{}, Jira: provider},
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		req := httptest.NewRequest("POST", path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer browser")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != tc.status || res.Header().Get("Cache-Control") != "no-store" || strings.Contains(res.Body.String(), "example-secret") || tc.status == 400 && a.calls != 0 {
+			t.Fatalf("status %d want %d, IAM calls %d, request %s", res.Code, tc.status, a.calls, tc.body)
+		}
+		if tc.status == 200 {
+			if provider.principal != (port.JiraPrincipal{Tenant: "tenant-authorized", Project: "project-one", Member: tc.member}) || !strings.Contains(res.Body.String(), "jira.example.test") {
+				t.Fatal("wrong Jira identity")
+			}
+		} else if provider.principal != (port.JiraPrincipal{}) {
+			t.Fatal("unauthorized connector call")
+		}
+	}
+}
+
 func TestGitLabAccountUsesCallerOnlyAndRejectsUnscopedPayloads(t *testing.T) {
 	const path = "/v1/projects/project-one/source-connections/connection-one/gitlab-account"
 	for _, tc := range []struct {

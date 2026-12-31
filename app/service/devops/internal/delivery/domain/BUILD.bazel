@@ -11,6 +11,7 @@ matrix_go_library(
         "execution_origin.go",
         "executor.go",
         "integration.go",
+        "jira.go",
         "joint_check.go",
         "mainline.go",
         "pipeline.go",

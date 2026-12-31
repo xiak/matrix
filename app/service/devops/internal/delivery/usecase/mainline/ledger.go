@@ -96,6 +96,7 @@ type Repository interface {
 }
 
 type Ledger struct {
+	Jira              port.Jira
 	Previews          *VerificationPreviews
 	IntegrationReader IntegrationReader
 	Installation      string

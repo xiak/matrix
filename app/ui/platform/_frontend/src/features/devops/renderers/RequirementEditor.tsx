@@ -9,7 +9,9 @@ import {
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { limits, planTime, risks, validText } from "../domain/requirement";
 import { validSearch, type ChangeReference, type deliveryClient } from "../repositories/delivery";
-import type { Requirement, RequirementContent } from "../repositories/requirements";
+import { JiraAccess } from "./JiraAccess";
+import type { JiraIssue } from "../repositories/jira";
+import type { Requirement, RequirementContent, requirementsClient } from "../repositories/requirements";
 import { runMarkers } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
@@ -79,7 +81,8 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
   </Dialog>;
 }
 
-export function RequirementEditor({ source, item, busy, stale, onSave, onCancel }: {
+export function RequirementEditor({ client, subject, source, item, busy, stale, onSave, onCancel }: {
+  client: ReturnType<typeof requirementsClient>; subject?: string;
   source: Source; item?: Requirement; busy: boolean; stale: boolean;
   onSave(content: RequirementContent): void; onCancel(): void;
 }) {
@@ -95,6 +98,8 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
   const [changes, setChanges] = useState(item?.changes ?? []);
   const [picker, showPicker] = useState(false);
   const [checked, check] = useState(false);
+  const [importing, showJira] = useState(false);
+  const [ticket, setTicket] = useState<JiraIssue>();
   function field(key: keyof typeof fields) {
     const Control = key === "design" || key === "criteria" ? TextArea : Input;
     const invalid = checked && !validText(key, fields[key]);
@@ -102,7 +107,10 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
     return <FormField label={label} id={"requirement-" + key}
       error={invalid && (fields[key] ? t("textError", { count: limits[key] }) : formText("fieldRequired", { label }))}>
       <Control id={"requirement-" + key} name={key} value={fields[key]} required
-        onChange={(e) => setFields({ ...fields, [key]: e.currentTarget.value })} />
+        onChange={(e) => {
+          if (key === "title" || (key === "design" && ticket?.description)) setTicket(undefined);
+          setFields({ ...fields, [key]: e.currentTarget.value });
+        }} />
     </FormField>;
   }
   return <>
@@ -110,14 +118,20 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
       <Button variant="secondary" disabled={busy} data-action="cancel-edit" onClick={onCancel}>{t("cancel")}</Button>
       <Button type="submit" data-action="SAVE" loading={busy} disabled={stale}>{t("SAVE")}</Button>
     </>} onSubmit={form => {
-      if (busy || stale || picker) return;
+      if (busy || stale || picker || importing) return;
       check(true);
       const invalid = (["title", "release", "plannedAt", "design", "criteria"] as const)
         .find(key => key === "plannedAt" ? !plannedAt : !validText(key, fields[key]));
       if (invalid) form.querySelector<HTMLElement>(`[name="${invalid}"]`)?.focus();
-      else if (plannedAt) onSave({ ...fields, plannedAt, risk, changes });
+      else if (plannedAt) onSave({ ...fields, plannedAt, risk, changes, ...(ticket && { jira: ticket.revision }) });
     }}>
       <fieldset className={styles.formGrid} disabled={busy || stale}>
+        <div className={styles.row}>
+          <Button variant="secondary" data-action="jira-import" aria-haspopup="dialog" onClick={() => showJira(true)}>{t("jira.import")}</Button>
+          {ticket ? <><strong>{ticket.revision.key} · {ticket.revision.status}</strong>
+            <Button variant="ghost" onClick={() => setTicket(undefined)}>{t("jira.unlink")}</Button></> :
+            item?.jira && <span>{t("jira.previous")}</span>}
+        </div>
         {field("title")}
         <FormField.Group columns={3}>
           {field("release")}
@@ -144,6 +158,12 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
         </FormField.Section>
       </fieldset>
     </Wizard.Page>
+    {importing && <JiraAccess client={client} subject={subject} close={() => showJira(false)} expired={source.onExpired}
+      apply={issue => {
+        setTicket(issue);
+        setFields({ ...fields, title: issue.summary, design: issue.description });
+        showJira(false);
+      }} />}
     {picker && <ChangePicker source={source} selected={changes} onCancel={() => showPicker(false)}
       onApply={(refs) => { setChanges(refs); showPicker(false); }} />}
   </>;

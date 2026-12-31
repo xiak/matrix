@@ -4467,6 +4467,172 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	if err := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE pipeline_id=$2),count(*) FILTER(WHERE pipeline_id<>$2) FROM delivery.pipeline_runs WHERE tenant_id=$1`, tenant, pipeline).Scan(&selected, &extra); err != nil || selected != 3 || extra != 0 {
 		t.Fatal("workflow scope", selected, extra, err)
 	}
+
+	// The two subscriptions consume the same run journal but have separate
+	// inboxes. Only the Jira subscription can claim the external transition.
+	principal := port.JiraPrincipal{Tenant: tenant, Project: project, Member: "user-one"}
+	cipher := []byte(strings.Repeat("x", 64))
+	bindingKey := domain.ContentDigest([]byte("installed"))
+	replace := func(seq uint64, b []byte, action string) error {
+		return repository.ReplaceJiraGrant(ctx, principal, bindingKey, seq, b, action, "user-one", "decision")
+	}
+	if err := replace(0, cipher, "AUTHORIZE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := replace(0, cipher, "AUTHORIZE"); !errors.Is(err, domain.ErrJiraChanged) {
+		t.Fatal("raced grant", err)
+	}
+	other := principal
+	other.Member = ""
+	if v, b, err := repository.JiraGrant(ctx, other, bindingKey); err != nil || v != 0 || b != nil {
+		t.Fatal("team read personal grant", err)
+	}
+	if err := replace(1, nil, "DISCONNECT"); err != nil {
+		t.Fatal(err)
+	}
+	if v, b, err := repository.JiraGrant(ctx, principal, bindingKey); err != nil || v != 2 || b != nil {
+		t.Fatal("grant not cleared", err)
+	}
+	if err := replace(1, cipher, "EXCHANGE_CONFIRMED"); !errors.Is(err, domain.ErrJiraChanged) {
+		t.Fatal("disconnect lost", err)
+	}
+	if err := replace(2, cipher, "UNSUPPORTED"); err == nil {
+		t.Fatal("write without valid audit")
+	}
+	if v, b, err := repository.JiraGrant(ctx, principal, bindingKey); err != nil || v != 2 || b != nil {
+		t.Fatal("unaudited write", err)
+	}
+	jira := &jiraFixture{issue: domain.JiraIssue{Summary: "Fix billing", Description: "Update thresholds", Revision: domain.TicketRevision{Connection: bindingKey, Grant: domain.ContentDigest([]byte("grant")), ProjectID: "42", ID: "123", Key: "TEST-1", StatusID: "1", Status: "Open", Updated: time.Now().UTC().Truncate(time.Millisecond)}}}
+	jira.issue.Revision.Digest = jira.issue.Digest()
+	ledger.Jira = jira
+	read := authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+	allow := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		return authorize(a, k, id), nil
+	}
+	denyAdmin := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if a == iamv1.ActionDevOpsReleaseActivate {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		return allow(a, k, id)
+	}
+	if _, err := ledger.JiraAccess(ctx, project, read, port.JiraAccountCommand{Action: "ISSUE", Team: true, IssueKey: "TEST-1"}, denyAdmin); err == nil {
+		t.Fatal("team access without management authority")
+	}
+	snapshot, err := ledger.JiraAccess(ctx, project, read, port.JiraAccountCommand{Action: "ISSUE", IssueKey: "TEST-1"}, denyAdmin)
+	if err != nil || snapshot.Issue == nil || *snapshot.Issue != jira.issue {
+		t.Fatal("personal preview", err)
+	}
+	cmd := domain.RequirementCommand{Action: "SAVE", Expected: &zero, Title: jira.issue.Summary, Design: jira.issue.Description, Changes: []domain.RequirementChange{}, Risk: "LOW", Release: "spring", PlannedAt: time.Now().UTC().Truncate(time.Second), Criteria: "Verify amounts", Jira: jira.issue.Revision}
+	syncReq := func() (mainline.RequirementView, error) {
+		return ledger.Requirement(ctx, "", project, "sync", 0, read, &cmd, "import-jira", allow)
+	}
+	cmd.Title = "foreign"
+	if _, err := syncReq(); !errors.Is(err, domain.ErrJiraChanged) {
+		t.Fatal("different content", err)
+	}
+	cmd.Title = jira.issue.Summary
+	synced, err := syncReq()
+	if err != nil || synced.State != "DRAFT" || synced.Jira != cmd.Jira {
+		t.Fatal("sync draft", err)
+	}
+	pull := domain.WorkflowNode{Kind: "JIRA_SYNC", KindVersion: 1, Stage: "pull", Name: "Read", Direction: "PULL", ID: "ticket", Needs: []string{}}
+	move := domain.WorkflowNode{Kind: "JIRA_TRANSITION", KindVersion: 1, Stage: "write", Name: "Advance", TargetStatus: "Done", ID: "done", Needs: []string{"check"}}
+	graph := domain.WorkflowGraph{Stages: []domain.WorkflowStage{{ID: "pull", Name: "Issue"}, {ID: "verify", Name: "Verify"}, {ID: "write", Name: "Update"}}, Nodes: []domain.WorkflowNode{pull, {Kind: "PIPELINE", KindVersion: 1, Stage: "verify", Name: "Checks", Mode: "INVOKE", Pipeline: pipeline, ID: "check", Needs: []string{"ticket"}}, move}}
+	activateTicket := func(key string, graph domain.WorkflowGraph) domain.WorkflowDefinition {
+		saved := save("define-"+key, domain.WorkflowCommand{Action: "SAVE", Name: key, Subject: "REQUIREMENT", Expected: &zero, Graph: &graph})
+		return save("enable-"+key, domain.WorkflowCommand{Action: "ACTIVATE", ID: saved.ID, Expected: &saved.Revision, Digest: saved.Digest})
+	}
+	d := activateTicket("jira-mr", graph)
+	js := sub
+	js.Workflow, js.Digest = d.ID, d.Digest
+	js.IssueKey, js.IssueID, js.StatusID = "TEST-1", "123", "1"
+	reader = workflowSource{strings.Repeat("4", 40)}
+	next := func(w runadmission.WorkflowSubscription) domain.WorkflowInstance {
+		items, err := admission.PollJiraWorkflow(ctx, jira, reader, w)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("ticket poll %s got %d, %v", w.Workflow, len(items), err)
+		}
+		i, err := admission.WorkflowInstance(ctx, tenant, project, items[0].Start.ID)
+		if err != nil || !reflect.DeepEqual(i, items[0]) {
+			t.Fatal("ticket replay", err)
+		}
+		return i
+	}
+	started := next(js)
+	if len(started.Events) != 2 || started.Events[0].Snapshot != jira.issue || started.Steps["check"].State != "RUNNING" || started.Steps["done"].State != "WAITING" || jira.writes != 0 {
+		t.Fatal("early transition")
+	}
+	succeed(started.Steps["check"].Run)
+	if _, err := admission.PollGitLabWorkflow(ctx, reader, js); err == nil {
+		t.Fatal("ticket consumed by gitlab")
+	}
+	done := next(js)
+	if done.State != "SUCCEEDED" || len(done.Events) != 5 || done.Events[3].Kind != domain.WorkflowClaimed || done.Events[4].Receipt.StatusID != "2" || jira.writes != 1 {
+		t.Fatal("transition did not follow pipeline", done.Steps)
+	}
+	if items, err := admission.PollJiraWorkflow(ctx, jira, reader, js); err != nil || len(items) != 0 || jira.writes != 1 {
+		t.Fatal("duplicate claimed")
+	}
+	if replay, err := syncReq(); err != nil || replay.Version != 1 || replay.Jira != cmd.Jira {
+		t.Fatal("committed import changed", err)
+	}
+	jira.reset()
+	stale := next(js)
+	succeed(stale.Steps["check"].Run)
+	jira.issue.Revision.StatusID = "3"
+	jira.issue.Revision.Digest = jira.issue.Digest()
+	if i := next(js); i.State != "FAILED" || i.Steps["done"].Reason != "CHANGE_SUPERSEDED" || jira.writes != 1 {
+		t.Fatal("status changed during build")
+	}
+	jira.reset()
+	move.Needs = []string{"ticket"}
+	d = activateTicket("jira-alone", domain.WorkflowGraph{Stages: []domain.WorkflowStage{graph.Stages[0], graph.Stages[2]}, Nodes: []domain.WorkflowNode{pull, move}})
+	js.Source, js.Repository, js.Branch = "", "", ""
+	js.Workflow, js.Digest = d.ID, d.Digest
+	jira.unknown = true
+	if i := next(js); i.State != "FAILED" || i.Steps["done"].Reason != "VERIFY_JIRA" || jira.writes != 2 || len(i.Start.Targets) != 0 {
+		t.Fatal("ambiguous non-CI flow", i.Steps)
+	}
+	if out, err := admission.PollJiraWorkflow(ctx, jira, nil, js); err != nil || len(out) != 0 || jira.writes != 2 {
+		t.Fatal("retried ambiguous transition", err)
+	}
+}
+
+type jiraFixture struct {
+	issue   domain.JiraIssue
+	writes  int
+	unknown bool
+}
+
+func (f *jiraFixture) reset() {
+	f.issue.Revision.Updated = f.issue.Revision.Updated.Add(time.Minute)
+	f.issue.Revision.StatusID, f.issue.Revision.Status = "1", "Open"
+	f.issue.Revision.Digest = f.issue.Digest()
+}
+func (f *jiraFixture) Account(context.Context, port.JiraPrincipal, port.Authorization, port.JiraAccountCommand) (port.JiraAccount, error) {
+	return port.JiraAccount{}, domain.ErrJiraDenied
+}
+func (f *jiraFixture) Issue(_ context.Context, p port.JiraPrincipal, key string, moves bool) (domain.JiraIssue, []domain.JiraMove, error) {
+	if p.Tenant != "tenant-workflow" || p.Project != "example" || p.Member != "" && p.Member != "user-one" || key != f.issue.Revision.Key || moves != (p.Member == "") {
+		return domain.JiraIssue{}, nil, domain.ErrJiraDenied
+	}
+	var choices []domain.JiraMove
+	if moves {
+		choices = []domain.JiraMove{{ID: "31", Name: "Resolve", Target: "Done", TargetID: "2"}}
+	}
+	return f.issue, choices, nil
+}
+func (f *jiraFixture) Transition(_ context.Context, p port.JiraPrincipal, before domain.TicketRevision, m domain.JiraMove) (domain.JiraIssue, error) {
+	f.writes++
+	if p.Member != "" || m.ID != "31" || before != f.issue.Revision {
+		return domain.JiraIssue{}, domain.ErrJiraChanged
+	}
+	if f.unknown {
+		return domain.JiraIssue{}, domain.ErrJiraUncertain
+	}
+	f.issue.Revision.StatusID, f.issue.Revision.Status = m.TargetID, m.Target
+	f.issue.Revision.Digest = f.issue.Digest()
+	return f.issue, nil
 }
 
 type integrationProbe domain.MergeObservation

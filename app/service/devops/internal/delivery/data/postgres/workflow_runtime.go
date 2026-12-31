@@ -100,9 +100,12 @@ func (t *admissionTransaction) NextWorkflowResult(ctx context.Context, w runadmi
    AND r.source_event_id=e.source_event_id AND r.input_digest=e.input_digest AND r.completed_at IS NOT NULL
  WHERE i.tenant_id=$1 AND i.project_id=$2 AND i.workflow_id=$3
    AND i.document#>>'{trigger,sourceConnectionId}'=$4 AND i.document#>>'{trigger,externalRepositoryId}'=$5
-   AND i.document#>>'{trigger,sourceBranch}'=$6 AND i.document->>'digest'=$7 AND NOT EXISTS (
+   AND i.document#>>'{trigger,sourceBranch}'=$6 AND i.document->>'digest'=$7
+   AND coalesce(i.document#>>'{trigger,ticket,key}','')=$8
+   AND coalesce(i.document#>>'{trigger,ticket,id}','')=$9
+   AND coalesce(i.document#>>'{trigger,ticket,statusId}','')=$10 AND NOT EXISTS (
     SELECT FROM delivery.workflow_node_events ack WHERE ack.tenant_id=e.tenant_id AND ack.run_id=e.run_id AND ack.kind='PIPELINE_COMPLETED')
- ORDER BY r.completed_at,r.id LIMIT 1`, t.tenantID, w.Project, w.Workflow, w.Source, w.Repository, w.Branch, w.Digest).Scan(&instance, &raw)
+ ORDER BY r.completed_at,r.id LIMIT 1`, t.tenantID, w.Project, w.Workflow, w.Source, w.Repository, w.Branch, w.Digest, w.IssueKey, w.IssueID, w.StatusID).Scan(&instance, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", e, nil
 	}
@@ -113,4 +116,20 @@ func (t *admissionTransaction) NextWorkflowResult(ctx context.Context, w runadmi
 		return "", e, domain.ErrFlowConflict
 	}
 	return instance, e, nil
+}
+
+func (t *admissionTransaction) ExpiredTransition(ctx context.Context, w runadmission.WorkflowSubscription) (string, error) {
+	var id string
+	err := t.tx.QueryRow(ctx, `SELECT i.id FROM delivery.workflow_instances i
+ JOIN delivery.workflow_node_events e ON e.tenant_id=i.tenant_id AND e.instance_id=i.id AND e.kind='TRANSITION_CLAIMED'
+ WHERE i.tenant_id=$1 AND i.project_id=$2 AND i.workflow_id=$3 AND i.document->>'digest'=$4
+   AND i.document#>>'{trigger,ticket,key}'=$5 AND i.document#>>'{trigger,ticket,id}'=$6 AND i.document#>>'{trigger,ticket,statusId}'=$7
+   AND i.document#>>'{trigger,sourceConnectionId}'=$8 AND i.document#>>'{trigger,externalRepositoryId}'=$9 AND i.document#>>'{trigger,sourceBranch}'=$10
+   AND (e.document->>'recordedAt')::timestamptz < transaction_timestamp()-interval '2 minutes'
+   AND NOT EXISTS (SELECT FROM delivery.workflow_node_events f WHERE f.tenant_id=e.tenant_id AND f.instance_id=e.instance_id AND f.sequence>e.sequence)
+ ORDER BY i.id LIMIT 1`, t.tenantID, w.Project, w.Workflow, w.Digest, w.IssueKey, w.IssueID, w.StatusID, w.Source, w.Repository, w.Branch).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }

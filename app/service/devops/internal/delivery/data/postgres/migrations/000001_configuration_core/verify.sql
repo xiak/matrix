@@ -70,7 +70,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'), ('gitlab_grants'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'), ('gitlab_grants'), ('jira_grants'), ('jira_grant_log'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks'),
             ('source_fetcher_heartbeat'), ('source_observer_heartbeat'),
@@ -105,7 +105,7 @@ BEGIN
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
             ('pipeline_run_tasks'), ('source_archives'), ('build_receipts'),
-            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'), ('gitlab_grants'),
+            ('check_receipts'), ('pipeline_run_logs'), ('check_history'), ('stage_history'), ('repository_lookups'), ('gitlab_grants'), ('jira_grants'), ('jira_grant_log'),
             ('mutations'), ('audit_operations'),
             ('audit_outbox'), ('source_observation_tasks')
      ) AS required(table_name)
@@ -146,7 +146,7 @@ BEGIN
       OR NOT has_table_privilege('matrix_devops_api','delivery.hosting_observations','INSERT')
       OR has_table_privilege('matrix_devops_api','delivery.hosting_observations','UPDATE,DELETE,TRUNCATE')
       OR has_any_column_privilege('matrix_devops_api','delivery.hosting_observations','UPDATE')
-      OR EXISTS (SELECT FROM unnest(ARRAY['hosting_observations','workflow_definitions','workflow_instances','workflow_node_events']) target(name)
+      OR EXISTS (SELECT FROM unnest(ARRAY['hosting_observations','workflow_definitions','workflow_instances','workflow_node_events','jira_grants','jira_grant_log']) target(name)
             WHERE (SELECT count(*) FROM pg_policies WHERE schemaname='delivery' AND tablename=target.name) <> 1
                OR NOT EXISTS (SELECT FROM pg_policies WHERE schemaname='delivery' AND tablename=target.name
                     AND policyname='tenant_isolation' AND cmd='ALL'
@@ -175,7 +175,7 @@ BEGIN
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.team_task_revisions'::regclass AND tgname='team_task_revision' AND tgenabled='O')
       OR EXISTS (SELECT FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_fetcher',
             'matrix_devops_source_observer','matrix_devops_check_reporter']) r(name)
-            CROSS JOIN unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events']) target(name)
+            CROSS JOIN unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events','jira_grants','jira_grant_log']) target(name)
             WHERE has_table_privilege(r.name,'delivery.'||target.name,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
                OR has_any_column_privilege(r.name,'delivery.'||target.name,'SELECT,INSERT,UPDATE'))
       OR EXISTS (SELECT FROM unnest(ARRAY['workflow_definitions','workflow_instances','workflow_node_events']) target(name)
@@ -183,6 +183,14 @@ BEGIN
                OR NOT has_table_privilege('matrix_devops_api','delivery.'||target.name,'INSERT')
                OR has_table_privilege('matrix_devops_api','delivery.'||target.name,'UPDATE,DELETE,TRUNCATE')
                OR has_any_column_privilege('matrix_devops_api','delivery.'||target.name,'UPDATE'))
+      OR NOT has_table_privilege('matrix_devops_api','delivery.jira_grants','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.jira_grants','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.jira_grants','UPDATE,DELETE,TRUNCATE')
+      OR EXISTS (SELECT FROM unnest(ARRAY['tenant_id','project_id','member_id','connection_digest','version','sealed']) c(name)
+          WHERE has_column_privilege('matrix_devops_api','delivery.jira_grants',c.name,'UPDATE') <> (c.name IN ('version','sealed')))
+      OR NOT has_table_privilege('matrix_devops_api','delivery.jira_grant_log','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.jira_grant_log','SELECT,UPDATE,DELETE,TRUNCATE')
+      OR has_any_column_privilege('matrix_devops_api','delivery.jira_grant_log','SELECT,UPDATE')
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.workflow_definitions'::regclass AND tgname='workflow_definition' AND tgenabled='O')
       OR EXISTS (SELECT FROM unnest(ARRAY['matrix_devops_worker','matrix_devops_source_fetcher',
             'matrix_devops_source_observer','matrix_devops_check_reporter']) r(name)
