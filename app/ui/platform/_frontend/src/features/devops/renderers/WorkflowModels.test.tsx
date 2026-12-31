@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connectionIssue, draftIssue, example, presets, type WorkflowGraph } from "../domain/workflowModel";
@@ -7,17 +7,22 @@ import { installedRoutes } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
 import WorkflowModels from "./WorkflowModels";
 import TaskMarket from "./TaskMarket";
-import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, stageWidth } from "./jobLayout";
+import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, placement, readPlacements, stageAt, stageWidth, type Placements } from "./jobLayout";
+import type { StageDrag } from "./useStageDrag";
 
 // Isolate editor behavior from the SDK's browser-only viewport and render all real cards.
+const canvas = vi.hoisted(() => vi.fn<(move?: StageDrag, placed?: Placements) => void>());
 vi.mock("./PipelineJobGraph", () => ({
-  PipelineJobGraph: ({ columns }: { columns: {
+  PipelineJobGraph: ({ columns, stageDrag, placements }: { stageDrag?: StageDrag; placements?: Placements; columns: {
     heading: ReactNode; requested?: { height: number };
     jobs: { id: string; content: ReactNode; requested?: { height: number } }[];
-  }[] }) => columns.map((c, i) => <div key={i} data-frame-height={c.requested?.height || 192}>
-    {c.heading}
-    {c.jobs.map(job => <div key={job.id} data-frame-height={job.requested?.height || 114}>{job.content}</div>)}
-  </div>)
+  }[] }) => {
+    canvas(stageDrag, placements);
+    return columns.map((c, i) => <div key={i} data-frame-height={c.requested?.height || 192}>
+      {c.heading}
+      {c.jobs.map(job => <div key={job.id} data-frame-height={job.requested?.height || 114}>{job.content}</div>)}
+    </div>);
+  }
 }));
 
 const project = { id: "shop", name: "Shop" };
@@ -133,6 +138,69 @@ function desktopCanvas() {
     unobserve() {}
   });
 }
+
+it("moves across stages only when all upstream and downstream dependencies survive the drop", async () => {
+  desktopCanvas();
+  const expanded = { ...graph, stages: [...graph.stages.slice(0, 2), { id: "extra", name: "Parallel" }, ...graph.stages.slice(2)] };
+  const moved = { ...expanded, nodes: expanded.nodes.map(n => n.id === "n3" ? { ...n, stageId: "extra" } : n) };
+  const api = service([first], catalog, [{ ...first, graph: expanded },
+    { ...first, graph: moved, digest: "sha256:" + "b".repeat(64), revision: 2, version: 2 }]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await waitFor(() => expect(canvas.mock.lastCall?.[0]).toBeTruthy());
+  const drag = () => canvas.mock.lastCall![0]!;
+  expect(drag().allowed("n3", "s2")).toBe(false);
+  expect(drag().allowed("n3", "s4")).toBe(false);
+  expect(drag().allowed("n3", "missing")).toBe(false);
+  act(() => drag().place("job-n3", { x: 9, y: 88 }, "s2"));
+  expect(screen.getByText(/无法移入该阶段/)).toBeTruthy();
+  expect(action("save-model").disabled).toBe(true);
+  expect(drag().allowed("n3", "extra")).toBe(true);
+  act(() => drag().place("job-n3", { x: 9, y: 88 }, "extra"));
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  fireEvent.click(query("[data-model-node=n3]"));
+  expect(field("node-stage").value).toBe("extra");
+  expect(action("save-model").disabled).toBe(false);
+  click("save-model");
+  await waitFor(() => expect(action("save-model").disabled).toBe(true));
+  const requests = api.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(requests).toHaveLength(1);
+  expect(JSON.parse(String(requests[0]![1].body))).toEqual({
+    action: "SAVE", expectedRevision: 1, name: first.name, subject: first.subject, id, graph: moved
+  });
+});
+
+it("restores layout for the same reader without writing a definition or leaking unsaved placements", async () => {
+  desktopCanvas();
+  const open = async (subjectId: string) => {
+    const api = service([first], catalog, [{ ...first, graph }]);
+    render(<LocaleProvider><WorkflowModels {...props} subjectId={subjectId} /></LocaleProvider>);
+    await ready("open-model");
+    click("open-model");
+    await waitFor(() => expect(query("[data-resize-node=n2]")).toBeTruthy());
+    return api;
+  };
+  const drag = () => canvas.mock.lastCall![0]!;
+  const saved = () => canvas.mock.lastCall![1]!.get("job-n2");
+  const point = { x: -470, y: 42 };
+  const api = await open("alice");
+  act(() => drag().place("job-n2", point));
+  expect(action("save-model").disabled).toBe(true);
+  fireEvent.click(query("[data-model-node=n2]"));
+  fill("node-name", "Changed");
+  act(() => drag().place("job-n2", { x: 1, y: 2 }));
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  cleanup();
+  await open("bob");
+  expect(saved()).toBeUndefined();
+  cleanup();
+  await open("alice");
+  expect(saved()).toEqual(point);
+  act(() => drag().arrange());
+  expect(saved()).toBeUndefined();
+  expect(action("save-model").disabled).toBe(true);
+});
 
 it("resizes individual stages and nodes without editing the saved definition or its dependencies", async () => {
   desktopCanvas();
@@ -468,6 +536,37 @@ it("opens the node market on demand, using the same codes, uses and parameter ra
   expect(onModel).toHaveBeenCalledOnce();
   expect(api.mock.calls.filter(([url]) => url.endsWith("workflow-node-types"))).toHaveLength(1);
   expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("moves the whole group, hit-tests its full frame and fits a detached node with reverse connections", () => {
+  const columns = [
+    { stageId: "a", jobs: [{ id: "job-a", after: [] }] },
+    { stageId: "b", jobs: [{ id: "job-b", after: ["job-a"] }, { id: "job-c", after: [] }] }
+  ];
+  const placements = new Map([["stage-b", { x: 300, y: -100 }], ["job-b", { x: -1000, y: -260 }]]);
+  const draw = () => jobLayout({ modeling: true, dense: false, columns, placements });
+  const before = draw();
+  expect(stageAt(before, { x: 550, y: 240 })).toBe("b");
+  expect(stageAt(before, { x: 250, y: -120 })).toBeUndefined();
+  const delta = { x: -14, y: 52 };
+  placements.set("stage-b", placement(before, "column-1", delta));
+  const after = draw();
+  expect(placement(after, "job-b", { x: 0, y: 0 })).toEqual({ x: -1000, y: -260 });
+  const bounds = modelingBounds(after);
+  expect(bounds.left).toBe(-714);
+  expect(bounds.top).toBe(-308);
+  for (const item of after.nodes) {
+    const start = before.nodes.find(n => n.id === item.id)!.meta!.position!;
+    const { x, y } = item.meta!.position!;
+    expect({ x: x - start.x, y: y - start.y }).toEqual(item.data?.stage === "b" ? delta : { x: 0, y: 0 });
+  }
+  expect(after.edges).toEqual([{ sourceNodeID: "job-a", targetNodeID: "job-b" }]);
+});
+
+it("ignores malformed or excessive stored coordinates", () => {
+  localStorage.setItem("broken", '[["job-n1",null,5],["job-n2",1e80,4],["not-an-id",1,2]]');
+  expect(readPlacements("broken").size).toBe(0);
+  localStorage.removeItem("broken");
 });
 
 it("lets stages grow independently while keeping their children and routing lanes clear", () => {

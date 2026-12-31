@@ -5,7 +5,10 @@ export type JobLane = { lane: number; bend: number; lead?: number } |
   { lane?: undefined; bend?: undefined; lead: number };
 export type Size = { width: number; height: number };
 type StageFrame = Size & { cards: (Size & { top: number })[] };
-type Layout = { columns: { jobs: JobDependency[]; frame?: StageFrame }[]; dense: boolean; detailed?: boolean; modeling?: boolean };
+export type Point = { x: number; y: number };
+export type Placements = ReadonlyMap<string, Point>;
+type Layout = { columns: { jobs: JobDependency[]; frame?: StageFrame; stageId?: string }[];
+  dense: boolean; detailed?: boolean; modeling?: boolean; placements?: Placements };
 
 const regularStride = 236;
 const compactRunStride = 170;
@@ -58,7 +61,7 @@ export function runGraphDensity(width: number, columns: number) {
 
 // Each edge keeps its real endpoints. Only dependencies spanning intervening
 // columns use lanes outside the cards, with shorter spans nearest the rows.
-export function jobLayout({ columns, dense, detailed, modeling }: Layout): WorkflowJSON {
+export function jobLayout({ columns, dense, detailed, modeling, placements }: Layout): WorkflowJSON {
   const nodes: WorkflowJSON["nodes"] = [];
   const edges: WorkflowEdgeJSON[] = [];
   const rows = Math.max(...columns.map(c => c.jobs.length));
@@ -72,9 +75,10 @@ export function jobLayout({ columns, dense, detailed, modeling }: Layout): Workf
   const labels = columns.map((group, column) => {
     if (!modeling) return { x: column * stride, y: 0 };
     const { width } = frames[column]!;
-    const x = left + width / 2;
+    const anchor = placements?.get("stage-" + group.stageId);
+    const x = (anchor?.x ?? left) + width / 2;
     left += width + stageGap;
-    return { x, y: (rows - Math.max(1, group.jobs.length)) * modelRow / 2 };
+    return { x, y: anchor?.y ?? (rows - Math.max(1, group.jobs.length)) * modelRow / 2 };
   });
   const parents = new Set(columns.flatMap(c => c.jobs.flatMap(j => j.after)));
   const cells = new Map<string, { column: number; row: number; lead: number }>();
@@ -84,7 +88,7 @@ export function jobLayout({ columns, dense, detailed, modeling }: Layout): Workf
     const frame = frames[column];
     nodes.push({
       type: "label", id: "column-" + column, meta: { position },
-      ...(frame && { data: { width: frame.width, height: frame.height } })
+      ...(frame && { data: { width: frame.width, height: frame.height, stage: group.stageId } })
     });
     for (const [index, job] of group.jobs.entries()) {
       const row = index + (rows - group.jobs.length) / 2;
@@ -93,12 +97,23 @@ export function jobLayout({ columns, dense, detailed, modeling }: Layout): Workf
       const lead = card && frame ? frame.width - stageWidth(card.width) : 0;
       cells.set(job.id, { column, row, lead });
       const type = !job.after.length ? "start" : parents.has(job.id) ? "work" : "end";
-      const x = position.x - lead / 2;
-      const y = card ? position.y + card.top : firstRow + row * spacing;
-      nodes.push({ id: job.id, type, meta: { position: { x, y } } });
+      // Manual offsets are relative to the stage's top left, including cards
+      // placed outside its frame. Moving a stage preserves those offsets.
+      const local = card && placements?.get(job.id);
+      const x = local ? position.x - (frame!.width - card.width) / 2 + local.x : position.x - lead / 2;
+      const y = card ? position.y + (local?.y ?? card.top) : firstRow + row * spacing;
+      nodes.push({ id: job.id, type, meta: { position: { x, y } },
+        ...(card && { data: { width: card.width, height: card.height, stage: group.stageId } }) });
       for (const parent of job.after) {
         const source = cells.get(parent)!;
         const edge: WorkflowEdgeJSON = { sourceNodeID: parent, targetNodeID: job.id };
+        // The fixed column router assumes left-to-right endpoints. FlowGram's
+        // native curves also handle nodes placed to the left of their inputs.
+        if (modeling && (placements?.has(parent) || local || placements?.has("stage-" + group.stageId) ||
+          placements?.has("stage-" + columns[source.column]!.stageId))) {
+          edges.push(edge);
+          continue;
+        }
         if (source.lead) edge.data = { lead: source.lead };
         edges.push(edge);
         const span = column - source.column;
@@ -126,12 +141,60 @@ export function jobLayout({ columns, dense, detailed, modeling }: Layout): Workf
 
 export function modelingBounds(layout: WorkflowJSON) {
   const tracks = layout.edges.flatMap(e => typeof e.data?.lane === "number" ? [e.data.lane] : []);
-  const labels = layout.nodes.filter(n => n.type === "label");
-  const left = Math.min(...labels.map(n => n.meta!.position!.x - n.data!.width / 2));
-  const top = Math.min(0, ...tracks);
-  const right = Math.max(...labels.map(n => n.meta!.position!.x + n.data!.width / 2));
-  const bottom = Math.max(...labels.map(n => n.meta!.position!.y + n.data!.height), ...tracks);
+  const frames = layout.nodes.filter(n => n.data?.width);
+  const left = Math.min(...frames.map(n => n.meta!.position!.x - n.data!.width / 2));
+  const top = Math.min(...frames.map(n => n.meta!.position!.y), ...tracks);
+  const right = Math.max(...frames.map(n => n.meta!.position!.x + n.data!.width / 2));
+  const bottom = Math.max(...frames.map(n => n.meta!.position!.y + n.data!.height), ...tracks);
   return { left, top, width: right - left, height: bottom - top };
+}
+
+export function stageAt(layout: WorkflowJSON, point: Point) {
+  // Labels are drawn below the cards. Hit-test their full stage frames in
+  // canvas space so the dragged card never masks the destination.
+  for (let i = layout.nodes.length - 1; i >= 0; i--) {
+    const n = layout.nodes[i]!;
+    if (n.type !== "label") continue;
+    const { x, y } = n.meta!.position!;
+    if (Math.abs(point.x - x) <= n.data!.width / 2 && point.y >= y && point.y <= y + n.data!.height)
+      return n.data!.stage as string;
+  }
+}
+
+export function placement(layout: WorkflowJSON, id: string, delta: Point) {
+  const node = layout.nodes.find(n => n.id === id)!;
+  const { x, y } = node.meta!.position!;
+  const left = x - node.data!.width / 2;
+  if (node.type === "label") return { x: left + delta.x, y: y + delta.y };
+  const parent = layout.nodes.find(n => n.type === "label" && n.data!.stage === node.data!.stage)!;
+  const origin = parent.meta!.position!;
+  return { x: left + delta.x - origin.x + parent.data!.width / 2, y: y + delta.y - origin.y };
+}
+
+// Never serialize an SDK graph, workflow parameters, or authorization data.
+// Positions in the browser are only preferences for an independently read model.
+export function readPlacements(key?: string): Placements {
+  const result = new Map<string, Point>();
+  if (key) try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw || raw.length > 10000) return result;
+    const saved: unknown = JSON.parse(raw);
+    if (!Array.isArray(saved) || saved.length > 60) return result;
+    for (const entry of saved) {
+      if (!Array.isArray(entry)) continue;
+      const [id, x, y] = entry;
+      if (typeof id === "string" && /^(stage|job)-[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(id) &&
+        Number.isFinite(x) && Number.isFinite(y) && Math.max(Math.abs(x), Math.abs(y)) <= 100000) result.set(id, { x, y });
+    }
+  } catch { /* Storage is optional. */ }
+  return result;
+}
+
+export function rememberPlacements(key: string, positions: Placements) {
+  try {
+    if (positions.size) window.localStorage.setItem(key, JSON.stringify([...positions].map(([id, p]) => [id, p.x, p.y])));
+    else window.localStorage.removeItem(key);
+  } catch { /* Private browsing and quota failures must not block editing. */ }
 }
 
 
